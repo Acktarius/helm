@@ -283,6 +283,8 @@ fn handle_command_core(
         Command::UpdateSettings {
             theme,
             first_run_seen,
+            pane_split_percent,
+            fn_bar_hidden,
             preset,
             editor,
             default_mode,
@@ -290,10 +292,13 @@ fn handle_command_core(
             sort_key,
             sort_direction,
             confirm_permanent_delete,
+            density,
         } => {
             workspace.update_settings(
                 theme,
                 first_run_seen,
+                pane_split_percent,
+                fn_bar_hidden,
                 preset,
                 editor,
                 default_mode,
@@ -301,6 +306,7 @@ fn handle_command_core(
                 sort_key,
                 sort_direction,
                 confirm_permanent_delete,
+                density,
             )?;
             Ok(None)
         }
@@ -647,18 +653,21 @@ fn handle_query_core(
     match q {
         Query::ListWindow { tab, offset, len } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
-            // Apply a settled cursor landing (navigation's parent/enter
-            // placement, or a session-restore rebind) before answering: this
-            // is the query the panels poll, so it is the earliest moment the
-            // landing can become visible — deferring to the next command
-            // would show no cursor until the user touched a key.
-            if let Some(found) = workspace.find_tab_mut(tab) {
-                found.try_rebind_pending();
-            }
-            let found = workspace
-                .find_tab(tab)
-                .ok_or(CoreError::UnknownTab(tab.get()))?;
-            Ok(QueryResult::Window(found.query_window(offset, len)))
+            // `query_list_window` applies a settled cursor landing (navigation's
+            // parent/enter placement, or a session-restore rebind) before
+            // answering: this is the query the panels poll, so it is the
+            // earliest moment the landing can become visible — deferring to
+            // the next command would show no cursor until the user touched a
+            // key. It is also where a tab's find-results overlay is served
+            // (and a stale one cleared). An unknown `tab` is
+            // [`CoreError::UnknownTab`].
+            Ok(QueryResult::Window(
+                workspace.query_list_window(tab, offset, len)?,
+            ))
+        }
+        Query::PaneChrome { tab } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::PaneChrome(workspace.pane_chrome(tab)?))
         }
         Query::Workspace => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
@@ -760,6 +769,8 @@ fn handle_query_core(
             Ok(QueryResult::Find(helm_api::FindResult {
                 window,
                 find_cursor: workspace.find_cursor() as u64,
+                scanned: workspace.find_scanned().unwrap_or(0),
+                current_dir: workspace.find_current_dir(),
             }))
         }
         Query::MultiRenamePreview => {
@@ -966,6 +977,9 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
         ui: helm_api::UiSettingsSnapshot {
             theme: to_api_theme(settings.ui.theme),
             first_run_seen: settings.ui.first_run_seen,
+            pane_split_percent: settings.ui.pane_split_percent,
+            fn_bar_hidden: settings.ui.fn_bar_hidden,
+            density: to_api_density(settings.ui.density),
         },
         keymap: helm_api::KeymapSettingsSnapshot {
             preset: to_api_keymap_preset(settings.keymap.preset),
@@ -1033,6 +1047,14 @@ fn to_api_theme(theme: crate::ThemeChoice) -> helm_api::ThemeChoice {
     }
 }
 
+fn to_api_density(density: crate::settings::DensityChoice) -> helm_api::DensityChoice {
+    match density {
+        crate::settings::DensityChoice::Compact => helm_api::DensityChoice::Compact,
+        crate::settings::DensityChoice::Default => helm_api::DensityChoice::Default,
+        crate::settings::DensityChoice::Comfortable => helm_api::DensityChoice::Comfortable,
+    }
+}
+
 /// Map core's [`crate::KeymapPreset`] onto the wire's
 /// [`helm_api::KeymapPreset`] — see [`to_api_theme`] for why the wire
 /// mirrors the engine's enum instead of sharing it.
@@ -1096,23 +1118,40 @@ fn to_api_chord_resolution(resolution: Resolution) -> ApiChordResolution {
 /// onto the wire enums), and the active-view entry count (cheap: `total` is
 /// computed by [`crate::session::ListingSession::query_window`] with `len =
 /// 0`, which short-circuits before materializing any rows).
-fn tab_snapshot(tab: &Tab) -> TabSnapshot {
+fn tab_snapshot(tab: &Tab, find_total: Option<u64>) -> TabSnapshot {
     let (sort_key, sort_direction) = tab.session().sort();
+    // A fed tab's snapshot describes the find overlay: `total` is the find
+    // hit count (keeping the invariant that it matches what `ListWindow`
+    // serves for this tab), not the listing underneath.
+    let find_total = if tab.find_view().is_some() {
+        find_total
+    } else {
+        None
+    };
     TabSnapshot {
         tab: tab.id(),
         path: tab.path().display().into(),
         sort_key: to_api_sort_key(sort_key),
         sort_direction: to_api_sort_direction(sort_direction),
         filter: tab.session().filter(),
-        total: tab.session().query_window(0, 0).total,
+        total: find_total.unwrap_or_else(|| tab.session().query_window(0, 0).total),
+        listing_kind: if find_total.is_some() {
+            helm_api::ListingKind::FindResults
+        } else {
+            helm_api::ListingKind::Directory
+        },
     }
 }
 
 /// Build one column's [`PaneSnapshot`].
-fn pane_snapshot(column: &PaneColumn) -> PaneSnapshot {
+fn pane_snapshot(column: &PaneColumn, find_total: Option<u64>) -> PaneSnapshot {
     PaneSnapshot {
         side: column.side(),
-        tabs: column.tabs().iter().map(tab_snapshot).collect(),
+        tabs: column
+            .tabs()
+            .iter()
+            .map(|tab| tab_snapshot(tab, find_total))
+            .collect(),
         active_tab: column.active().id(),
     }
 }
@@ -1122,10 +1161,13 @@ fn pane_snapshot(column: &PaneColumn) -> PaneSnapshot {
 /// [`PaneSnapshot`]s, each with as many [`TabSnapshot`]s as that column has
 /// open tabs.
 fn workspace_snapshot(workspace: &Workspace) -> WorkspaceSnapshot {
+    let find_total = workspace
+        .find_session()
+        .map(|session| session.query_window(0, 0).total);
     WorkspaceSnapshot {
         active_side: workspace.active_side(),
-        left: pane_snapshot(workspace.column(PaneSide::Left)),
-        right: pane_snapshot(workspace.column(PaneSide::Right)),
+        left: pane_snapshot(workspace.column(PaneSide::Left), find_total),
+        right: pane_snapshot(workspace.column(PaneSide::Right), find_total),
     }
 }
 
@@ -1227,6 +1269,9 @@ fn locations_snapshot(workspace: &Workspace) -> Vec<LocationInfo> {
             id: loc.id,
             label: loc.label,
             kind: to_api_location_kind(loc.kind),
+            availability: crate::location_availability(loc.kind),
+            total_bytes: loc.total_bytes,
+            available_bytes: loc.available_bytes,
             root: match VPath::from_os_path(&loc.root) {
                 Ok(vp) => VPathRepr::from(vp.display()),
                 Err(_) => VPathRepr::from(loc.root.to_string_lossy().into_owned()),
@@ -1283,7 +1328,9 @@ fn connections_snapshot(workspace: &Workspace) -> Result<Vec<ConnectionInfo>> {
             username: conn.username,
             remote_root: conn.remote_root,
             auto_reconnect: conn.auto_reconnect,
+            location_id,
             connected,
+            availability: crate::connection_availability(connected),
             credential_present,
         });
     }
@@ -1528,6 +1575,13 @@ mod dispatch_tests {
         ws
     }
 
+    fn attach_temp_hotlist_store(ws: &mut Workspace) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("temp hotlist dir");
+        ws.attach_hotlist_store(crate::HotlistStore::at(dir.path().join("hotlist.toml")))
+            .expect("attach empty hotlist store");
+        dir
+    }
+
     fn list_window(tab: TabId, offset: u64, len: u32) -> Query {
         Query::ListWindow { tab, offset, len }
     }
@@ -1761,6 +1815,163 @@ mod dispatch_tests {
             ws.column(PaneSide::Left).active().path(),
             &vp("/a"),
             "Execute(nav.parent) must really move the active tab"
+        );
+    }
+
+    /// The pointer-modifier selection commands must cross the wire-level
+    /// `Command::Execute` boundary, mutate the active tab, and remain
+    /// discoverable through `Query::Commands` with their typed arguments.
+    #[test]
+    fn modifier_selection_execute_updates_fresh_queries_and_is_discoverable() {
+        let fixture_names = [
+            "alpha.txt",
+            "bravo.txt",
+            "charlie.txt",
+            "delta.txt",
+            "echo.txt",
+        ];
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/alpha.txt", 1)
+            .file("/a/bravo.txt", 2)
+            .file("/a/charlie.txt", 3)
+            .file("/a/delta.txt", 4)
+            .file("/a/echo.txt", 5)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let tab_id = ws.column(PaneSide::Left).active().id();
+
+        let initial = expect_window(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                list_window(tab_id, 0, u32::MAX),
+            )
+            .expect("initial window query"),
+        );
+        let visible_names: Vec<&str> = initial.rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(
+            visible_names, fixture_names,
+            "fixture order must be established by the fresh listing query"
+        );
+        let index_of = |name: &str| {
+            initial
+                .rows
+                .iter()
+                .position(|row| row.name == name)
+                .unwrap_or_else(|| panic!("fixture row {name:?} must be visible"))
+        };
+        let toggle_target = fixture_names[fixture_names.len() - 1];
+        let toggle_index = index_of(toggle_target);
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "select.toggle_at".into(),
+                args: serde_json::json!({ "index": toggle_index }),
+            },
+        )
+        .expect("select.toggle_at Execute dispatch");
+
+        let toggled = expect_window(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                list_window(tab_id, 0, u32::MAX),
+            )
+            .expect("fresh window after toggle"),
+        );
+        let toggled_names: Vec<&str> = toggled
+            .rows
+            .iter()
+            .filter(|row| row.selected)
+            .map(|row| row.name.as_str())
+            .collect();
+        assert_eq!(toggled_names, vec![toggle_target]);
+        let toggled_cursor = toggled
+            .cursor_index
+            .and_then(|index| toggled.rows.get(index as usize))
+            .map(|row| row.name.as_str());
+        assert_eq!(toggled_cursor, Some(toggle_target));
+
+        let range_anchor = fixture_names[1];
+        let range_target = fixture_names[3];
+        let anchor_index = index_of(range_anchor);
+        let target_index = index_of(range_target);
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "cursor.to".into(),
+                args: serde_json::json!({ "index": anchor_index }),
+            },
+        )
+        .expect("seed range anchor through Execute");
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "select.range_to".into(),
+                args: serde_json::json!({ "index": target_index, "additive": false }),
+            },
+        )
+        .expect("select.range_to Execute dispatch");
+
+        let ranged = expect_window(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                list_window(tab_id, 0, u32::MAX),
+            )
+            .expect("fresh window after range"),
+        );
+        let ranged_names: Vec<&str> = ranged
+            .rows
+            .iter()
+            .filter(|row| row.selected)
+            .map(|row| row.name.as_str())
+            .collect();
+        let expected_range = &fixture_names[anchor_index..=target_index];
+        assert_eq!(ranged_names, expected_range);
+        let ranged_cursor = ranged
+            .cursor_index
+            .and_then(|index| ranged.rows.get(index as usize))
+            .map(|row| row.name.as_str());
+        assert_eq!(ranged_cursor, Some(range_target));
+
+        let commands = match handle_query(None, &registry, &keymap, Query::Commands { query: None })
+            .expect("fresh registry query")
+        {
+            QueryResult::Commands(commands) => commands,
+            other => panic!("expected QueryResult::Commands, got {other:?}"),
+        };
+        let toggle = commands
+            .iter()
+            .find(|command| command.id == "select.toggle_at")
+            .expect("select.toggle_at must be discoverable");
+        assert_eq!(toggle.args_schema["required"], serde_json::json!(["index"]));
+        assert_eq!(
+            toggle.args_schema["properties"]["index"]["type"],
+            serde_json::json!("integer")
+        );
+        let range = commands
+            .iter()
+            .find(|command| command.id == "select.range_to")
+            .expect("select.range_to must be discoverable");
+        assert_eq!(range.args_schema["required"], serde_json::json!(["index"]));
+        assert_eq!(
+            range.args_schema["properties"]["index"]["type"],
+            serde_json::json!("integer")
+        );
+        assert_eq!(
+            range.args_schema["properties"]["additive"]["type"],
+            serde_json::json!("boolean")
         );
     }
 
@@ -2006,6 +2217,88 @@ mod dispatch_tests {
     }
 
     #[test]
+    fn tab_activate_execute_switches_inactive_owner_without_disturbing_sibling_pane() {
+        let vfs = FakeVfs::builder()
+            .dir("/left")
+            .file("/left/left.txt", 1)
+            .dir("/right")
+            .file("/right/right.txt", 2)
+            .build();
+        let mut ws = workspace(vfs, "/left", "/right");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        // Give the right pane a background tab, then return to the left so
+        // direct activation has to locate an opaque id in the inactive pane.
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "panel.switch".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect("switch to right pane");
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "tab.new".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect("open a second right tab");
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "panel.switch".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect("return to left pane");
+
+        let before = match handle_query(Some(&mut ws), &registry, &keymap, Query::Workspace)
+            .expect("fresh pre-command workspace query")
+        {
+            QueryResult::Workspace(snapshot) => snapshot,
+            other => panic!("expected QueryResult::Workspace, got {other:?}"),
+        };
+        let target = before
+            .right
+            .tabs
+            .iter()
+            .find(|tab| tab.tab != before.right.active_tab)
+            .expect("right fixture must contain a background tab")
+            .tab;
+        let sibling_before = before.left.clone();
+        assert_eq!(before.active_side, PaneSide::Left);
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "tab.activate".into(),
+                args: serde_json::json!({ "tab": target.get() }),
+            },
+        )
+        .expect("tab.activate Execute dispatch");
+
+        let after = match handle_query(Some(&mut ws), &registry, &keymap, Query::Workspace)
+            .expect("fresh post-command workspace query")
+        {
+            QueryResult::Workspace(snapshot) => snapshot,
+            other => panic!("expected QueryResult::Workspace, got {other:?}"),
+        };
+        assert_eq!(after.active_side, PaneSide::Right);
+        assert_eq!(after.right.active_tab, target);
+        assert_eq!(
+            after.left, sibling_before,
+            "activating a right tab must leave the entire sibling pane snapshot intact"
+        );
+    }
+
+    #[test]
     fn query_workspace_reports_pane_and_tab_structure() {
         let vfs = FakeVfs::builder()
             .dir("/a")
@@ -2051,6 +2344,7 @@ mod dispatch_tests {
     fn query_hotlist_reports_an_entry_added_through_execute() {
         let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
         let mut ws = workspace(vfs, "/a/b", "/a");
+        let _hotlist_dir = attach_temp_hotlist_store(&mut ws);
         let registry = build_registry().expect("registry must build");
         let keymap = test_keymap();
 
@@ -2081,8 +2375,8 @@ mod dispatch_tests {
 
     /// frontend-api "Locations are queryable": with an injected drive probe
     /// that yields at least one system/local root, `Query::Locations` returns
-    /// that location's id, label, kind, and root — derived from the fixture,
-    /// never from a hard-coded brief claim. Paths/metadata only.
+    /// that location's id, label, kind, root, and raw capacity — derived from
+    /// the fixture, never from a hard-coded brief claim.
     #[test]
     fn query_locations_reports_injected_drive_roots() {
         use helm_platform::drives::{
@@ -2105,11 +2399,22 @@ mod dispatch_tests {
                 root: PathBuf::from("/"),
                 label: "/".to_owned(),
                 kind: VolumeKind::System,
+                total_bytes: Some(8 * 1024 * 1024),
+                available_bytes: Some(2 * 1024 * 1024),
             },
             DriveEntry {
                 root: PathBuf::from("/mnt/data"),
                 label: "data".to_owned(),
                 kind: VolumeKind::Local,
+                total_bytes: None,
+                available_bytes: None,
+            },
+            DriveEntry {
+                root: PathBuf::from("/mnt/nas"),
+                label: "nas".to_owned(),
+                kind: VolumeKind::Network,
+                total_bytes: None,
+                available_bytes: None,
             },
         ];
         let probe = FixedProbe {
@@ -2122,6 +2427,7 @@ mod dispatch_tests {
             .dir("/")
             .dir("/mnt")
             .dir("/mnt/data")
+            .dir("/mnt/nas")
             .build();
         let mut ws = Workspace::new_with_drives(
             mounts(vfs),
@@ -2157,6 +2463,8 @@ mod dispatch_tests {
             assert_eq!(info.id, loc.id);
             assert_eq!(info.label, loc.label);
             assert_eq!(info.root.as_str(), loc.root.to_string_lossy().as_ref());
+            assert_eq!(info.total_bytes, loc.total_bytes);
+            assert_eq!(info.available_bytes, loc.available_bytes);
             let expected_kind = match loc.kind {
                 crate::LocationKind::System => helm_api::LocationKind::System,
                 crate::LocationKind::Local => helm_api::LocationKind::Local,
@@ -2164,7 +2472,25 @@ mod dispatch_tests {
                 crate::LocationKind::Remote => helm_api::LocationKind::Remote,
             };
             assert_eq!(info.kind, expected_kind);
+            let expected_availability = crate::location_availability(loc.kind);
+            assert_eq!(info.availability, expected_availability);
         }
+        assert!(
+            infos.iter().any(|i| {
+                i.kind == helm_api::LocationKind::Network
+                    && i.availability == helm_api::LocationAvailability::Unknown
+            }),
+            "unprobed OS network location must remain Unknown, got {infos:?}"
+        );
+        assert!(infos
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i.kind,
+                    helm_api::LocationKind::System | helm_api::LocationKind::Local
+                )
+            })
+            .all(|i| i.availability == helm_api::LocationAvailability::Available));
         // Discriminating fixture: both System and Local must appear, so a
         // buggy mapper that collapsed every kind to System would fail.
         assert!(
@@ -2244,6 +2570,8 @@ mod dispatch_tests {
                     root: PathBuf::from("/"),
                     label: "/".to_owned(),
                     kind: VolumeKind::System,
+                    total_bytes: None,
+                    available_bytes: None,
                 }],
                 errors: Vec::new(),
             }),
@@ -2327,6 +2655,8 @@ mod dispatch_tests {
         assert_eq!(live.remote_root.as_deref(), Some("/"));
         assert!(!live.auto_reconnect);
         assert_eq!(live.kind, helm_api::ConnectionKind::Sftp);
+        assert_eq!(live.location_id, expected_live_id);
+        assert_eq!(live.availability, helm_api::LocationAvailability::Available);
         assert!(
             live.connected,
             "live must be connected after connect_saved, got {live:?}"
@@ -2338,8 +2668,33 @@ mod dispatch_tests {
         assert_eq!(cold.username, "cold-user");
         assert_eq!(cold.remote_root.as_deref(), Some("/srv"));
         assert!(cold.auto_reconnect);
+        assert_eq!(
+            cold.location_id,
+            sftp_location_id("cold-user", "cold.example", 2222, "/srv")
+        );
         assert!(!cold.connected, "cold must not be connected, got {cold:?}");
+        assert_eq!(cold.availability, helm_api::LocationAvailability::Unknown);
+        assert_ne!(
+            cold.availability,
+            helm_api::LocationAvailability::Unavailable,
+            "disconnected means Unknown, never Unavailable"
+        );
         assert_eq!(cold.credential_present, expected_cold_cred);
+
+        let mounted_infos = match handle_query(Some(&mut ws), &registry, &keymap, Query::Locations)
+            .expect("Query::Locations must succeed")
+        {
+            QueryResult::Locations(infos) => infos,
+            other => panic!("expected QueryResult::Locations, got {other:?}"),
+        };
+        let mounted = mounted_infos
+            .iter()
+            .find(|location| location.id == live.location_id)
+            .expect("connected saved SFTP must share its mounted Location id");
+        assert_eq!(
+            mounted.availability,
+            helm_api::LocationAvailability::Available
+        );
 
         // Discriminating: connected XOR credential_present across the two.
         assert_ne!(live.connected, cold.connected);
@@ -2929,12 +3284,133 @@ mod dispatch_tests {
             helm_api::EnumerationPhase::Complete
         );
         assert_eq!(find.find_cursor, cursor_from_fixture as u64);
+        assert_eq!(
+            find.scanned, 4,
+            "scanned must report every entry the walk visited under /search"
+        );
+        assert_eq!(
+            find.current_dir, None,
+            "a settled walk is no longer in any directory"
+        );
 
         let returned: Vec<&str> = find.window.rows.iter().map(|r| r.name.as_str()).collect();
         assert!(
             returned.iter().all(|n| expected_hit_names.contains(n)),
             "row names must be hit paths from the fixture; got {returned:?}"
         );
+    }
+
+    /// frontend-api: a fed tab's `PaneChrome` / `Workspace` snapshots report
+    /// find-results mode with the query summary; the unfed pane reports a
+    /// plain directory, and the fed tab's chrome path stays its real
+    /// directory (the listing underneath the overlay).
+    #[test]
+    fn pane_chrome_and_workspace_report_find_results_mode_for_a_fed_tab() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/here")
+            .file("/here/a.txt", 1)
+            .file("/here/b.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/here", "/");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "find.start".into(),
+                args: serde_json::json!({ "name": "*.txt", "root": "/" }),
+            },
+        )
+        .expect("find.start");
+        wait_find_session(ws.find_session().expect("find session"));
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "find.feed_to_listbox".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect("feed");
+
+        let left_tab = ws.column(PaneSide::Left).active().id();
+        let right_tab = ws.column(PaneSide::Right).active().id();
+
+        let chrome = handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            Query::PaneChrome { tab: left_tab },
+        )
+        .expect("PaneChrome for the fed tab");
+        let chrome = match chrome {
+            QueryResult::PaneChrome(chrome) => chrome,
+            other => panic!("expected QueryResult::PaneChrome, got {other:?}"),
+        };
+        assert_eq!(chrome.listing_kind, helm_api::ListingKind::FindResults);
+        assert_eq!(
+            chrome.find_results,
+            Some(helm_api::FindResultsInfo {
+                root: "/".into(),
+                pattern: "*.txt".into(),
+                total: 2,
+            }),
+            "the badge summary must name the query and the hit count"
+        );
+        assert_eq!(
+            chrome.path.as_str(),
+            "/here",
+            "chrome path stays the tab's real directory in find-results mode"
+        );
+        assert!(
+            chrome
+                .breadcrumbs
+                .iter()
+                .any(|b| b.target.as_str() == "/here"),
+            "breadcrumbs still target the real directory"
+        );
+
+        let right_chrome = handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            Query::PaneChrome { tab: right_tab },
+        )
+        .expect("PaneChrome for the unfed tab");
+        let right_chrome = match right_chrome {
+            QueryResult::PaneChrome(chrome) => chrome,
+            other => panic!("expected QueryResult::PaneChrome, got {other:?}"),
+        };
+        assert_eq!(right_chrome.listing_kind, helm_api::ListingKind::Directory);
+        assert_eq!(right_chrome.find_results, None);
+
+        let workspace_result = handle_query(Some(&mut ws), &registry, &keymap, Query::Workspace)
+            .expect("Query::Workspace");
+        let snapshot = match workspace_result {
+            QueryResult::Workspace(snapshot) => snapshot,
+            other => panic!("expected QueryResult::Workspace, got {other:?}"),
+        };
+        let left = snapshot
+            .left
+            .tabs
+            .iter()
+            .find(|t| t.tab == left_tab)
+            .expect("left tab in snapshot");
+        let right = snapshot
+            .right
+            .tabs
+            .iter()
+            .find(|t| t.tab == right_tab)
+            .expect("right tab in snapshot");
+        assert_eq!(left.listing_kind, helm_api::ListingKind::FindResults);
+        assert_eq!(
+            left.total, 2,
+            "a fed tab's snapshot total is the find hit count, matching its window"
+        );
+        assert_eq!(right.listing_kind, helm_api::ListingKind::Directory);
     }
 
     /// frontend-api: mid-walk find query reports incomplete (no wall-clock sleep —
@@ -3004,6 +3480,11 @@ mod dispatch_tests {
             find.window.enumeration_phase,
             helm_api::EnumerationPhase::Failed,
             "hung list is not a failure"
+        );
+        assert_eq!(
+            find.current_dir.as_deref(),
+            Some("/search"),
+            "mid-walk the query must name the directory being listed"
         );
 
         gate.release();
@@ -3830,6 +4311,8 @@ mod dispatch_tests {
         Command::UpdateSettings {
             theme: theme.map(str::to_owned),
             first_run_seen,
+            pane_split_percent: None,
+            fn_bar_hidden: None,
             preset: None,
             editor: None,
             default_mode: None,
@@ -3837,6 +4320,7 @@ mod dispatch_tests {
             sort_key: None,
             sort_direction: None,
             confirm_permanent_delete: None,
+            density: None,
         }
     }
 
@@ -3889,6 +4373,9 @@ mod dispatch_tests {
             ui: helm_api::UiSettingsSnapshot {
                 theme,
                 first_run_seen,
+                pane_split_percent: crate::settings::PANE_SPLIT_DEFAULT_PERCENT,
+                fn_bar_hidden: false,
+                density: helm_api::DensityChoice::Default,
             },
             keymap: helm_api::KeymapSettingsSnapshot { preset },
             tools: helm_api::ToolsSettingsSnapshot {
@@ -4018,6 +4505,82 @@ mod dispatch_tests {
         );
     }
 
+    #[test]
+    fn update_settings_pane_split_round_trips_and_invalid_value_is_atomic() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let starting_percent = crate::settings::PANE_SPLIT_MIN_PERCENT;
+        let fixture_percent = starting_percent + 13;
+        let (_dir, store) = temp_settings_store(&format!(
+            "version = 1\n[ui]\ntheme = \"dark\"\nfirst_run_seen = true\npane_split_percent = {starting_percent}\n"
+        ));
+        ws.set_settings_store(store);
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::UpdateSettings {
+                theme: None,
+                first_run_seen: None,
+                pane_split_percent: Some(i64::from(fixture_percent)),
+                fn_bar_hidden: None,
+                preset: None,
+                editor: None,
+                default_mode: None,
+                show_hidden: None,
+                sort_key: None,
+                sort_direction: None,
+                confirm_permanent_delete: None,
+                density: None,
+            },
+        )
+        .expect("valid pane split must update");
+
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
+            .expect("Settings query must succeed");
+        let QueryResult::Settings(snapshot) = result else {
+            panic!("expected settings snapshot");
+        };
+        assert_eq!(snapshot.ui.pane_split_percent, fixture_percent);
+        let store_path = ws
+            .settings_store()
+            .expect("settings store must remain attached")
+            .path()
+            .to_owned();
+        let stored_before_refusal =
+            std::fs::read_to_string(&store_path).expect("settings file before refusal");
+
+        for invalid_percent in [-1_i64, 256] {
+            let command: Command = serde_json::from_value(serde_json::json!({
+                "UpdateSettings": {
+                    "theme": "light",
+                    "pane_split_percent": invalid_percent
+                }
+            }))
+            .expect("out-of-range integers must cross the JSON transport");
+            let err = handle_command(&mut ws, &registry, command)
+                .expect_err("out-of-range pane split must refuse the whole update");
+            assert_eq!(err.kind, ApiErrorKind::SettingsInvalidChoice);
+            assert_eq!(err.target.as_deref(), Some("ui.pane_split_percent"));
+
+            let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
+                .expect("Settings query must succeed after refusal");
+            let QueryResult::Settings(snapshot) = result else {
+                panic!("expected settings snapshot");
+            };
+            assert_eq!(snapshot.ui.pane_split_percent, fixture_percent);
+            assert_eq!(snapshot.ui.theme, helm_api::ThemeChoice::Dark);
+            let stored_after_refusal =
+                std::fs::read_to_string(&store_path).expect("settings file after refusal");
+            assert_eq!(
+                stored_after_refusal, stored_before_refusal,
+                "mixed update with invalid split {invalid_percent} must write no sibling field"
+            );
+        }
+    }
+
     /// Task 1.3: every field task 1.1 added to the settings schema must
     /// genuinely reach the store through `Command::UpdateSettings` and come
     /// back through `Query::Settings` — not parse and get dropped. Every
@@ -4048,6 +4611,8 @@ mod dispatch_tests {
             Command::UpdateSettings {
                 theme: None,
                 first_run_seen: None,
+                pane_split_percent: None,
+                fn_bar_hidden: None,
                 preset: Some("vanilla-tc".into()),
                 editor: Some("nvim".into()),
                 default_mode: Some("hex".into()),
@@ -4055,6 +4620,7 @@ mod dispatch_tests {
                 sort_key: Some("size".into()),
                 sort_direction: Some("desc".into()),
                 confirm_permanent_delete: Some(false),
+                density: None,
             },
         )
         .expect("update naming every new field must succeed");
@@ -4120,6 +4686,8 @@ mod dispatch_tests {
             Command::UpdateSettings {
                 theme: None,
                 first_run_seen: None,
+                pane_split_percent: None,
+                fn_bar_hidden: None,
                 preset: None,
                 editor: Some("nvim".into()),
                 default_mode: None,
@@ -4127,6 +4695,7 @@ mod dispatch_tests {
                 sort_key: Some("not-a-real-key".into()),
                 sort_direction: None,
                 confirm_permanent_delete: None,
+                density: None,
             },
         )
         .expect_err("an out-of-set sort_key must refuse the whole update");
@@ -4157,6 +4726,8 @@ mod dispatch_tests {
                 Command::UpdateSettings {
                     theme: None,
                     first_run_seen: None,
+                    pane_split_percent: None,
+                    fn_bar_hidden: None,
                     preset: Some("emacs".into()),
                     editor: None,
                     default_mode: None,
@@ -4164,6 +4735,7 @@ mod dispatch_tests {
                     sort_key: None,
                     sort_direction: None,
                     confirm_permanent_delete: None,
+                    density: None,
                 },
                 "keymap.preset",
             ),
@@ -4171,6 +4743,8 @@ mod dispatch_tests {
                 Command::UpdateSettings {
                     theme: None,
                     first_run_seen: None,
+                    pane_split_percent: None,
+                    fn_bar_hidden: None,
                     preset: None,
                     editor: None,
                     default_mode: Some("image".into()),
@@ -4178,6 +4752,7 @@ mod dispatch_tests {
                     sort_key: None,
                     sort_direction: None,
                     confirm_permanent_delete: None,
+                    density: None,
                 },
                 "viewer.default_mode",
             ),
@@ -4185,6 +4760,8 @@ mod dispatch_tests {
                 Command::UpdateSettings {
                     theme: None,
                     first_run_seen: None,
+                    pane_split_percent: None,
+                    fn_bar_hidden: None,
                     preset: None,
                     editor: None,
                     default_mode: None,
@@ -4192,6 +4769,7 @@ mod dispatch_tests {
                     sort_key: Some("owner".into()),
                     sort_direction: None,
                     confirm_permanent_delete: None,
+                    density: None,
                 },
                 "panel.sort_key",
             ),
@@ -4199,6 +4777,8 @@ mod dispatch_tests {
                 Command::UpdateSettings {
                     theme: None,
                     first_run_seen: None,
+                    pane_split_percent: None,
+                    fn_bar_hidden: None,
                     preset: None,
                     editor: None,
                     default_mode: None,
@@ -4206,6 +4786,7 @@ mod dispatch_tests {
                     sort_key: None,
                     sort_direction: Some("sideways".into()),
                     confirm_permanent_delete: None,
+                    density: None,
                 },
                 "panel.sort_direction",
             ),

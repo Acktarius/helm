@@ -1,0 +1,183 @@
+# desktop-discoverability Specification
+
+## Purpose
+TBD - created by archiving change v2-b-mouse-pane-interactions. Update Purpose after archive.
+## Requirements
+### Requirement: The dual-pane splitter is visible, bounded, and accessible
+The desktop SHALL render a visible separator between the two file panes. A pointer drag SHALL resize the panes continuously, and the focused separator SHALL support keyboard resizing. The split SHALL remain within 25–75 percent so neither pane can be collapsed or made unusable.
+
+The separator SHALL expose native accessibility semantics including vertical orientation and its current, minimum, and maximum values. Rows SHALL retain the no-row-motion rule; only pane geometry changes during a drag.
+
+#### Scenario: Pointer drag resizes both panes
+- **WHEN** the user drags the separator toward the right
+- **THEN** the left pane grows, the right pane shrinks, and neither crosses the configured bound
+
+#### Scenario: Keyboard resizes and resets
+- **WHEN** the focused separator receives Left, Right, Home, End, or Enter
+- **THEN** it adjusts toward the corresponding bound or resets to 50 percent and reports the new accessible value
+
+#### Scenario: Resize never collapses a pane
+- **WHEN** pointer movement continues beyond either side of the window
+- **THEN** the split clamps at 25 or 75 percent rather than hiding a pane
+
+### Requirement: The split persists without blocking interaction
+The desktop SHALL load the split from typed settings before rendering the pane grid and SHALL persist one final value when a pointer or keyboard resize completes. A failed settings write SHALL leave the current process usable and surface the failure; it MUST NOT report persistence success.
+
+#### Scenario: Restart restores the split
+- **WHEN** the user completes a resize and restarts Helm with the same settings store
+- **THEN** the pane grid restores the persisted percentage
+
+#### Scenario: Persistence failure stays visible
+- **WHEN** the settings store rejects a completed resize
+- **THEN** the live panes remain usable and the shell shows the actionable settings error
+
+### Requirement: Live pane chrome is accessible and pane-responsive
+Pane chrome SHALL preserve existing virtualized list/listbox semantics and use a pane-labelled native sort-button group (`aria-pressed`, key-and-direction accessible names, visible direction, no `aria-sort`), a pane-labelled breadcrumb `nav` with `aria-current="location"`, a pane-labelled search input, one duplicate-suppressing polite match/status live region per pane, failure alerts, visible focus, role-named tokens, and stable hooks. Shared header/row columns and container queries SHALL respond to pane width without row motion.
+
+#### Scenario: Real WebKit exposes exact semantics and focus
+- **WHEN** the dedicated product test inspects both panes and drives sort, breadcrumb, Ctrl+F, and Escape
+- **THEN** it observes the required native elements/attributes and pane-specific labels, no `aria-sort`, one current crumb, one polite region per pane, focused search after Ctrl+F, and focused row scroller after Escape
+
+#### Scenario: Narrow pane preserves primary actions
+- **WHEN** one pane crosses a narrow container threshold
+- **THEN** its own chrome adapts without viewport width while sort, breadcrumb, location, and filter remain keyboard reachable
+
+### Requirement: Location menu is availability-honest
+Desktop SHALL offer locations through an on-demand, pane-anchored menu opened by a visible per-pane drive-menu button or the `panel.drive_menu` chord, not through an always-on strip. The menu SHALL deduplicate Locations/connections by `location_id`, prefer a mounted Location, and choose action/copy from mounted and `connected` facts rather than availability. Mounted items open; a disconnected unmounted saved SFTP item offers connect. Unknown MUST NOT be labelled offline; deterministic connected/disconnected action state SHALL be labelled separately.
+
+#### Scenario: Drive-menu button opens the menu for its pane
+- **WHEN** the user activates a pane's drive-menu button (or Alt+F1/F2 targets the pane)
+- **THEN** the locations menu opens anchored to that pane and confirms navigate that pane's active tab
+
+#### Scenario: Connected SFTP appears once
+- **WHEN** mounted Location and connected saved connection share `location_id`
+- **THEN** one mounted item renders with Available availability and open action
+
+#### Scenario: Disconnected saved SFTP connects without false availability
+- **WHEN** a disconnected saved SFTP has no mounted Location
+- **THEN** it shows Unknown availability plus separate disconnected/connect action state, never Unavailable/offline
+
+#### Scenario: Unknown network location is not offline
+- **WHEN** an OS network Location reports Unknown
+- **THEN** the menu communicates unknown availability and retains its mounted open action
+
+### Requirement: Function-key bar is a live, hideable, active-pane surface
+Desktop SHALL render a single global function-key bar along the bottom of the
+shell that acts on the active pane. The bar SHALL present one accessible button
+per command in a fixed roster — F3 `view.open`, F4 `file.edit`, F5 `file.copy`,
+F6 `file.move`, F7 `file.mkdir`, F8 `file.trash`, F9 `shell.open_terminal`,
+Alt+F7 `find.start`, Ctrl+P `palette.open` — plus a right-end menu button.
+Each button's visible label and key-cap SHALL be derived from the live
+`Query::Commands` result (`title` and current `bindings`), never from hardcoded
+text, so the bar cannot drift from the loaded keymap. The bar SHALL be hideable
+via the persisted `ui.fn_bar_hidden` preference. Every button SHALL dispatch
+through the one workspace-wide `CoreCommandGateway`; the bar SHALL hold no
+file-panel or registry domain state.
+
+#### Scenario: Buttons carry live titles and key-caps
+- **WHEN** the fn-bar renders with the default keymap loaded
+- **THEN** each button shows the command's registry `title` and its live binding key-cap (e.g. `F5` for `file.copy`, `Alt+F7` for `find.start`)
+
+#### Scenario: A file-command button acts on the active pane
+- **WHEN** the user focuses a pane and clicks the F5 (`file.copy`) button
+- **THEN** the `file.copy` command is dispatched through the gateway against that active pane, identical to pressing F5
+
+#### Scenario: Rebound key updates the cap without code change
+- **WHEN** the loaded keymap binds a listed command to a different chord
+- **THEN** the button's key-cap reflects that live binding rather than a compiled-in default
+
+#### Scenario: Unbound command still renders and dispatches
+- **WHEN** a listed command has no binding in the loaded keymap
+- **THEN** its button renders the title with an empty key-cap and still dispatches the command by id on click
+
+### Requirement: Function-key bar menu opens routed overlays
+The fn-bar's right-end menu button SHALL open Settings, Keyboard Help, and Themes through the same overlay routing helper the command palette uses, so an overlay-opening command behaves identically whether invoked from the palette or the fn-bar. The menu SHALL use an ordered command-id roster and derive each visible title from the live `Query::Commands` result rather than hardcoded labels. The `palette.open` button and menu items SHALL route through that helper rather than a bare command execute.
+
+#### Scenario: Menu opens Settings like the palette does
+- **WHEN** the user activates the menu button and chooses Settings
+- **THEN** the same Settings overlay opens that the palette's Settings entry opens, via the shared routing helper
+
+#### Scenario: Menu opens live Help
+- **WHEN** the user chooses Keyboard Help from the fn-bar menu
+- **THEN** the same Help dialog opens as the active keymap's `ui.help_open` command and its label comes from the live registry
+
+#### Scenario: Palette button opens the palette overlay
+- **WHEN** the user clicks the Ctrl+P (`palette.open`) button
+- **THEN** the command palette overlay opens through the routing helper, not a bare command execute
+
+### Requirement: File rows expose live-registry context actions
+The desktop SHALL expose a compact context menu for the file row under the pointer and
+for the core cursor through Shift+F10. The menu MUST use an ordered desktop-owned roster
+of existing row-action command ids while deriving each visible title and shortcut hint
+from the current `Query::Commands` result. Missing registry commands MUST be omitted;
+unbound commands SHALL remain visible without a shortcut hint.
+
+#### Scenario: Pointer opens actions for its row
+- **WHEN** the user right-clicks a file row that is not the current cursor
+- **THEN** that row becomes the core cursor before the context menu opens
+- **AND** the menu presents the registered common actions for that row
+
+#### Scenario: Rebinding changes the menu hint
+- **WHEN** a roster command has been rebound in the active keymap
+- **THEN** the context menu displays the current registry binding rather than a hardcoded shortcut
+
+#### Scenario: Missing and unbound commands degrade honestly
+- **WHEN** a roster command is absent or has no active binding
+- **THEN** an absent command is omitted and an unbound command is shown without a shortcut hint
+
+### Requirement: Context menu interaction matches desktop menu conventions
+The file context menu SHALL remain within the viewport, SHALL NOT be clipped by the file
+scroller, and MUST support pointer activation plus Arrow Up/Down, Home/End, Enter/Space,
+Escape, and Shift+F10. It MUST expose menu/menuitem semantics, close on activation,
+outside pointer press, focus departure, scroll, or pane/tab change, and return focus to
+the originating file list when dismissed by keyboard.
+
+#### Scenario: Keyboard menu round trip
+- **WHEN** focus is on a file list and the user presses Shift+F10, moves with arrow keys, and presses Escape
+- **THEN** the menu opens at the core cursor, exposes menu semantics, wraps focus among actions, closes, and restores focus to that file list
+
+#### Scenario: Edge opening stays visible
+- **WHEN** the user opens the menu on a row near any viewport edge
+- **THEN** the entire measured menu is positioned inside the viewport inset
+
+### Requirement: Keyboard Help projects the complete live keymap
+The desktop SHALL render a dedicated read-only Keyboard Help dialog from a fresh full `Query::Commands` result on every open. It MUST show every command's live title, stable id, category, and every active binding; commands with no binding SHALL remain visible as `Unbound`. It MUST NOT execute commands or contain a separately authored command/binding catalog.
+
+#### Scenario: Every registered command is represented
+- **WHEN** Help opens with the active registry loaded
+- **THEN** its command id set equals the registry's command id set and every row displays the current bindings or `Unbound`
+
+#### Scenario: Reopened Help reflects a real rebind
+- **WHEN** the user changes a binding through the Config UI, closes it, and reopens Help
+- **THEN** Help displays the new chord and no longer teaches the displaced mapping
+
+### Requirement: Help search matches what the reference displays
+The Help search SHALL apply case-insensitive, trimmed, all-token matching across command title, id, category, and every current binding. An empty query SHALL show all commands in deterministic registry order within stable category groups. The dialog SHALL expose a labelled search field, polite result count, semantic group/list structure, explicit loading/error/no-results states, and an always-reachable Close control.
+
+#### Scenario: A live chord finds its command
+- **WHEN** the user searches for `F5` or an alternate chord such as `Ctrl+PgUp`
+- **THEN** Help shows each command carrying that live binding even though bindings are not part of core's title/id fuzzy query
+
+#### Scenario: Multiple tokens narrow across fields
+- **WHEN** the user enters multiple tokens that occur across a command's title, id, category, or bindings
+- **THEN** the command remains only when every token matches at least one displayed field
+
+#### Scenario: No matches remain operable
+- **WHEN** no command matches the search
+- **THEN** Help announces zero results and the user can still clear search or close the dialog
+
+### Requirement: Desktop rows remain contained by the native window
+The desktop SHALL size its shared top-level layout track within the native
+window viewport. The pane row, both panes, separator, and function-key bar MUST
+shrink with that track rather than increasing the document width or clipping
+the right-hand pane. Pane-local container queries SHALL continue to adapt each
+pane's columns from its rendered pane width.
+
+#### Scenario: Opening at the default window size fits all desktop rows
+- **WHEN** Helm opens at its configured default native window size
+- **THEN** the pane row and function-key bar fit within the viewport, and both panes plus the separator exactly consume the pane row width
+
+#### Scenario: Native resize reflows the existing two-pane layout
+- **WHEN** the native window becomes narrower or wider
+- **THEN** both panes resize within the viewport and each pane selects responsive columns from its own rendered width without document-level horizontal overflow
+

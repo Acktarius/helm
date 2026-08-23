@@ -1,24 +1,47 @@
 //! Dual-pane TUI: draw loop state and key/command dispatch.
 
 use helm_api::{
-    ApiError, ChordResolution, Command, ConflictDecision, JobId, JobInfo, JobState, PaneSide,
-    Query, QueryResult, Row, TabSnapshot, WindowResult, WorkspaceSnapshot,
+    ApiError, ChordResolution, Command, ConflictDecision, EnumerationPhase, Event as ApiEvent,
+    JobErrorWindow, JobId, JobInfo, JobState, PaneSide, Query, QueryResult, Row, TabSnapshot,
+    ThemeChoice, ViewResult, WindowResult, WorkspaceSnapshot,
 };
 use helm_core::{handle_command, handle_query, Chord};
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph};
 use ratatui::Frame;
 
 use std::collections::HashSet;
 
+use crate::connections::{
+    project_connections, ConnectionField, ConnectionLayout, ConnectionManagerState, NestedPrompt,
+};
+use crate::layout::{
+    calculate_layout, calculate_search_layout, calculate_viewer_layout, ShellContent, ShellSurface,
+    ViewerContent, ViewerSurface,
+};
+use crate::locations::LocationPickerState;
 use crate::mode::{
     confirm_delete_prompt, confirmed_name_args, conflict_key_hints, format_conflict_body,
-    name_prompt_label, requires_name_prompt, UiMode,
+    name_prompt_label, requires_name_prompt, JobPanelView, UiMode,
+};
+use crate::palette::{project_palette, PaletteLayout, PaletteState};
+use crate::queue::{
+    aggregate_queue, can_cancel_job, conflict_job_command, primary_job_command, QueueKind,
+    QueueSummary,
+};
+use crate::search::{
+    project_search, SearchDrafts, SearchFocus, SearchProjectionState, SearchSelection,
 };
 use crate::state::ShellState;
-use crate::window::{scroll_to_show_cursor, window_for, Viewport, WindowRequest};
+use crate::theme::TuiTheme;
+use crate::viewer::{
+    parse_goto_offset, project_view, GotoOffsetError, ProjectionState, ViewerOffsets,
+};
+use crate::window::{scroll_to_show_cursor, window_for, Travel, Viewport, WindowRequest};
+
+const JOB_ERRORS_PAGE_LEN: u32 = 20;
 
 /// Outcome of feeding one chord — surfaced for tests and the live loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +50,10 @@ pub enum FeedOutcome {
     Pending,
     Unbound,
     Executed {
+        id: String,
+    },
+    /// A resolved `find.start` opened the draft form without starting core work.
+    SearchOpened {
         id: String,
     },
     NeedsName {
@@ -58,6 +85,98 @@ pub enum FeedOutcome {
 #[derive(Debug, Clone, Copy, Default)]
 struct PaneScroll {
     top: u64,
+    /// Last observed listing total for this side. Lets the page keys clamp
+    /// their viewport step without a fresh workspace round-trip; a stale
+    /// value is safe because build_pane's reveal pass corrects any drift.
+    total: u64,
+    /// Cursor view index as of the last rendered frame for this side — lets
+    /// build_pane derive cursor TRAVEL direction (reveal margins follow it)
+    /// without threading command ids through the render path.
+    cursor: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+struct FullViewerState {
+    offsets: ViewerOffsets,
+    last_good: Option<ViewResult>,
+    stale_error: Option<String>,
+    goto_input: String,
+    goto_error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+enum QuickViewContent {
+    Preview(ViewResult),
+    NoPreview,
+    Error(String),
+}
+
+#[derive(Debug, Clone)]
+struct QuickViewerState {
+    offsets: ViewerOffsets,
+    content: QuickViewContent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SearchLifecycle {
+    Draft,
+    Live,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SearchMove {
+    RowUp,
+    RowDown,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SearchAction {
+    Jump,
+    FeedToListbox,
+}
+
+#[derive(Debug, Clone)]
+struct SearchState {
+    lifecycle: SearchLifecycle,
+    drafts: SearchDrafts,
+    focus: SearchFocus,
+    selection: SearchSelection,
+    window_offset: u64,
+    last_good: Option<helm_api::FindResult>,
+    last_good_offset: u64,
+    last_good_len: u32,
+    stale_error: Option<ApiError>,
+    next_generation: u64,
+    applied_generation: u64,
+}
+
+fn apply_search_answer(
+    search: &mut SearchState,
+    generation: u64,
+    offset: u64,
+    len: u32,
+    answer: Result<helm_api::FindResult, ApiError>,
+) -> bool {
+    if generation < search.applied_generation {
+        return false;
+    }
+    search.applied_generation = generation;
+    match answer {
+        Ok(result) => {
+            search.selection.reconcile(result.window.total);
+            search.window_offset = offset;
+            search.last_good = Some(result);
+            search.last_good_offset = offset;
+            search.last_good_len = len;
+            search.stale_error = None;
+        }
+        Err(error) => search.stale_error = Some(error),
+    }
+    true
 }
 
 /// The TUI application shell: owns [`ShellState`], mode, and viewport scroll.
@@ -69,6 +188,16 @@ pub struct App {
     conflict_dismissed: HashSet<JobId>,
     left_scroll: PaneScroll,
     right_scroll: PaneScroll,
+    /// Travel hint for the next reveal: cursor commands declare how the
+    /// cursor moved (directional steps get context-row margins; page keys
+    /// and absolute jumps keep bare visibility so a kept screen line is
+    /// never yanked). Consumed by the active pane's next build_pane.
+    pending_travel: std::cell::Cell<Option<Travel>>,
+    /// Last rendered active side — lets the page keys adjust the viewport
+    /// without a workspace round-trip before dispatching. Refreshed every
+    /// draw; a stale value only mis-targets one press and is corrected by
+    /// the reveal pass.
+    active_side: std::cell::Cell<PaneSide>,
     /// The last rendered pane's visible row count — the page size
     /// `cursor.page_up`/`cursor.page_down` need, which only the renderer
     /// knows (core's `PageArgs` doc: core has no viewport notion). `Cell`
@@ -76,13 +205,49 @@ pub struct App {
     /// on the `&mut self` key path. `1` before the first draw: the same
     /// degenerate step `PageArgs` itself defaults to.
     page_rows: std::cell::Cell<u32>,
+    /// Useful viewer content rows from the latest terminal geometry.
+    viewer_rows: std::cell::Cell<u32>,
+    search_rows: std::cell::Cell<u32>,
+    palette_size: std::cell::Cell<(u16, u16)>,
+    viewer: Option<FullViewerState>,
+    quick_view: Option<QuickViewerState>,
+    search: Option<SearchState>,
+    palette: Option<PaletteState>,
+    palette_needs_initial_refresh: bool,
+    connections: Option<ConnectionManagerState>,
+    locations: Option<LocationPickerState>,
     pub should_quit: bool,
     last_error: Option<String>,
+    queue_jobs: Vec<JobInfo>,
+    job_cache: std::collections::HashMap<JobId, JobInfo>,
+    job_generations: std::collections::HashMap<JobId, u64>,
+    visible_job_errors: Option<JobId>,
+    job_error_cache: std::collections::HashMap<JobId, JobErrorWindow>,
+    #[cfg(test)]
+    query_counts: std::cell::Cell<QueryCounts>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct QueryCounts {
+    commands: u32,
+    jobs: u32,
+    job: u32,
+    job_errors: u32,
+    workspace: u32,
+    list_window: u32,
+    view: u32,
+    quick_view: u32,
+    last_quick_view_len: Option<u32>,
+    find: u32,
+    last_find_len: Option<u32>,
 }
 
 /// Fetched pane data for one draw pass.
 struct PaneRender {
+    tab: helm_api::TabId,
     path: String,
+    filter: Option<String>,
     active: bool,
     window: WindowResult,
     request: WindowRequest,
@@ -100,24 +265,200 @@ impl App {
             conflict_dismissed: HashSet::new(),
             left_scroll: PaneScroll::default(),
             right_scroll: PaneScroll::default(),
+            active_side: std::cell::Cell::new(PaneSide::Left),
+            pending_travel: std::cell::Cell::new(None),
             page_rows: std::cell::Cell::new(1),
+            viewer_rows: std::cell::Cell::new(1),
+            search_rows: std::cell::Cell::new(0),
+            palette_size: std::cell::Cell::new((80, 24)),
+            viewer: None,
+            quick_view: None,
+            search: None,
+            palette: None,
+            palette_needs_initial_refresh: false,
+            connections: None,
+            locations: None,
             should_quit: false,
             last_error: None,
+            queue_jobs: Vec::new(),
+            job_cache: std::collections::HashMap::new(),
+            job_generations: std::collections::HashMap::new(),
+            visible_job_errors: None,
+            job_error_cache: std::collections::HashMap::new(),
+            #[cfg(test)]
+            query_counts: std::cell::Cell::new(QueryCounts::default()),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shell(&self) -> &ShellState {
+        &self.shell
     }
 
     pub fn mode(&self) -> &UiMode {
         &self.mode
     }
 
+    /// Apply terminal geometry immediately, before the next event refresh.
+    pub fn handle_resize(&mut self, width: u16, height: u16) {
+        self.palette_size.set((width, height));
+        if matches!(self.mode, UiMode::Palette)
+            && self.palette_needs_initial_refresh
+            && PaletteLayout::for_size(width, height)
+                .visible_rows()
+                .is_some()
+        {
+            self.palette_needs_initial_refresh = false;
+            let query = self.palette.as_ref().map(PaletteState::query);
+            if let Some(query) = query {
+                match self.query_commands(&query) {
+                    Ok(commands) => {
+                        if let Some(palette) = self.palette.as_mut() {
+                            palette.apply_result(commands);
+                        }
+                    }
+                    Err(error) => {
+                        let message = format_typed_api_error(&error);
+                        if let Some(palette) = self.palette.as_mut() {
+                            palette.apply_error(message.clone());
+                        }
+                        self.last_error = Some(message);
+                    }
+                }
+            }
+        }
+        let rows = calculate_search_layout(Rect::new(0, 0, width, height))
+            .result_area()
+            .map_or(0, |results| u32::from(results.height.saturating_sub(2)));
+        self.search_rows.set(rows);
+    }
+
     /// Workspace snapshot — test helper.
     pub fn workspace_snapshot(&self) -> Result<WorkspaceSnapshot, ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.workspace += 1);
         self.shell.with_workspace(|ws, reg, km| {
             match handle_query(Some(ws), reg, km, Query::Workspace)? {
                 QueryResult::Workspace(snapshot) => Ok(snapshot),
                 other => Err(api_internal(format!("expected Workspace, got {other:?}"))),
             }
         })
+    }
+
+    /// Apply a drained batch, refreshing each changed job at most once.
+    pub fn handle_events(&mut self, events: impl IntoIterator<Item = ApiEvent>) -> bool {
+        let mut jobs = std::collections::HashMap::<JobId, u64>::new();
+        let mut saw_listing = false;
+        for event in events {
+            match event {
+                ApiEvent::JobUpdated { job, generation } => {
+                    jobs.entry(job)
+                        .and_modify(|seen| *seen = (*seen).max(generation))
+                        .or_insert(generation);
+                }
+                ApiEvent::ListingInvalidated { .. } | ApiEvent::ListingUpdated { .. } => {
+                    saw_listing = true;
+                }
+            }
+        }
+        jobs.retain(|job, generation| {
+            self.job_generations
+                .get(job)
+                .is_none_or(|seen| *generation > *seen)
+        });
+        let search_changed = self.refresh_visible_search();
+        if jobs.is_empty() {
+            return saw_listing || search_changed;
+        }
+
+        let refreshed = (|| -> Result<(), ApiError> {
+            self.queue_jobs = self.query_jobs()?;
+            for job in jobs.keys().copied() {
+                match self.query_job(job)? {
+                    Some(info) => {
+                        self.job_cache.insert(job, info);
+                    }
+                    None => {
+                        self.job_cache.remove(&job);
+                    }
+                }
+            }
+            if let Some((visible, offset)) = self.sync_visible_job_errors() {
+                if jobs.contains_key(&visible) {
+                    let errors =
+                        self.query_job_errors_window(visible, offset, JOB_ERRORS_PAGE_LEN)?;
+                    self.job_error_cache.insert(visible, errors);
+                }
+            }
+            Ok(())
+        })();
+
+        match refreshed {
+            Ok(()) => {
+                self.job_generations.extend(jobs);
+                true
+            }
+            Err(err) => {
+                self.last_error = Some(format_api_error(&err));
+                false
+            }
+        }
+    }
+
+    fn refresh_visible_search(&mut self) -> bool {
+        if !matches!(self.mode, UiMode::Search) {
+            return false;
+        }
+        let len = self.search_rows.get();
+        if len == 0 {
+            return false;
+        }
+        let should_refresh = self.search.as_ref().is_some_and(|search| {
+            search.lifecycle == SearchLifecycle::Live
+                && search.last_good.as_ref().is_none_or(|result| {
+                    matches!(
+                        result.window.enumeration_phase,
+                        EnumerationPhase::Streaming | EnumerationPhase::Slow
+                    ) || search.last_good_offset != search.window_offset
+                        || search.last_good_len != len
+                })
+        });
+        if !should_refresh {
+            return false;
+        }
+        let (offset, generation) = {
+            let Some(search) = self.search.as_mut() else {
+                return false;
+            };
+            search.next_generation = search.next_generation.saturating_add(1);
+            (search.window_offset, search.next_generation)
+        };
+        let answer = self.query_find(offset, len);
+        let Some(search) = self.search.as_mut() else {
+            return false;
+        };
+        apply_search_answer(search, generation, offset, len, answer)
+    }
+
+    pub fn handle_event(&mut self, event: ApiEvent) -> bool {
+        self.handle_events(std::iter::once(event))
+    }
+
+    #[cfg(test)]
+    fn bump_query_count(&self, update: impl FnOnce(&mut QueryCounts)) {
+        let mut counts = self.query_counts.get();
+        update(&mut counts);
+        self.query_counts.set(counts);
+    }
+
+    #[cfg(test)]
+    fn reset_query_counts(&self) {
+        self.query_counts.set(QueryCounts::default());
+    }
+
+    #[cfg(test)]
+    fn query_counts(&self) -> QueryCounts {
+        self.query_counts.get()
     }
 
     /// Dispatch a registered command by id (test helper and prompt confirm in 2.3).
@@ -139,9 +480,39 @@ impl App {
     /// Feed one core chord through the keymap resolver.
     pub fn handle_chord(&mut self, chord: Chord) -> FeedOutcome {
         match &self.mode {
-            UiMode::NamePrompt { .. } | UiMode::Conflict { .. } | UiMode::ConfirmDelete { .. } => {
-                return FeedOutcome::Ignored;
+            UiMode::Viewer => {
+                let sequence = vec![chord.to_string()];
+                return match self.resolve_sequence(&sequence) {
+                    Ok(ChordResolution::Command { id, .. }) if id == "view.open" => {
+                        self.close_full_view()
+                    }
+                    Ok(_) => FeedOutcome::Ignored,
+                    Err(err) => self.record_outcome(FeedOutcome::Failed {
+                        message: format_api_error(&err),
+                    }),
+                };
             }
+            UiMode::ViewerGoto => {
+                let sequence = vec![chord.to_string()];
+                return match self.resolve_sequence(&sequence) {
+                    Ok(ChordResolution::Command { id, .. }) if id == "view.open" => {
+                        self.close_full_view()
+                    }
+                    Ok(_) => FeedOutcome::Ignored,
+                    Err(err) => self.record_outcome(FeedOutcome::Failed {
+                        message: format_api_error(&err),
+                    }),
+                };
+            }
+            UiMode::NamePrompt { .. }
+            | UiMode::Conflict { .. }
+            | UiMode::ConfirmDelete { .. }
+            | UiMode::QuickFilter { .. }
+            | UiMode::Jobs { .. }
+            | UiMode::Search
+            | UiMode::Palette
+            | UiMode::Connections
+            | UiMode::Locations => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
 
@@ -172,17 +543,188 @@ impl App {
             }
             ChordResolution::Command { id, args } => {
                 self.pending_chords.clear();
-                if requires_name_prompt(&id) {
-                    self.name_prompt_input.clear();
-                    self.mode = UiMode::NamePrompt {
-                        command_id: id.clone(),
-                    };
-                    return self.record_outcome(FeedOutcome::NeedsName { id });
-                }
-                let args = self.with_page_rows(&id, args);
-                self.execute_or_confirm(&id, args)
+                self.route_resolved_command(id, args)
             }
         }
+    }
+
+    fn route_resolved_command(&mut self, id: String, args: serde_json::Value) -> FeedOutcome {
+        if id == "panel.drive_menu" {
+            return match self.open_locations_picker(args) {
+                Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
+                Err(err) => self.record_outcome(FeedOutcome::Failed {
+                    message: format_typed_api_error(&err),
+                }),
+            };
+        }
+        if id == "palette.open" {
+            return match self.open_palette() {
+                Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
+                Err(err) => self.record_outcome(FeedOutcome::Failed {
+                    message: format_api_error(&err),
+                }),
+            };
+        }
+        if id == "find.start" {
+            return match self.open_or_resume_search() {
+                Ok(()) => self.record_outcome(FeedOutcome::SearchOpened { id }),
+                Err(err) => self.record_outcome(FeedOutcome::Failed {
+                    message: format_api_error(&err),
+                }),
+            };
+        }
+        if id == "ui.quick_filter_open" {
+            return match self.open_quick_filter() {
+                Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
+                Err(err) => self.record_outcome(FeedOutcome::Failed {
+                    message: format_api_error(&err),
+                }),
+            };
+        }
+        if requires_name_prompt(&id) {
+            self.name_prompt_input.clear();
+            self.mode = UiMode::NamePrompt {
+                command_id: id.clone(),
+            };
+            return self.record_outcome(FeedOutcome::NeedsName { id });
+        }
+        let args = self.with_page_rows(&id, args);
+        match id.as_str() {
+            "cursor.up" => self.pending_travel.set(Some(Travel::Up)),
+            "cursor.down" => self.pending_travel.set(Some(Travel::Down)),
+            "cursor.page_up" | "cursor.page_down" | "cursor.first" | "cursor.last" => {
+                self.pending_travel.set(Some(Travel::Jump))
+            }
+            _ => {}
+        }
+        let paging = matches!(id.as_str(), "cursor.page_up" | "cursor.page_down");
+        if paging {
+            // Total Commander page semantics: PgUp/PgDn move the VIEWPORT by
+            // the same amount as the cursor, so the highlighted row keeps
+            // its screen line and the content scrolls underneath it — not
+            // the reveal-derived edge-pinning that makes the highlight leap
+            // to the bottom/top of the pane. Core owns the cursor half (the
+            // dispatched command); this is the viewport half, applied to the
+            // stored scroll before the next fetch. build_pane's reveal stays
+            // as the backstop for stale geometry: worst case it degrades to
+            // the old behavior at a boundary, never to an invisible cursor.
+            let rows = args.get("rows").and_then(serde_json::Value::as_u64);
+            if let Some(rows) = rows.filter(|&rows| rows > 0) {
+                let scroll = match self.active_side.get() {
+                    PaneSide::Left => &mut self.left_scroll,
+                    PaneSide::Right => &mut self.right_scroll,
+                };
+                let max_top = scroll.total.saturating_sub(rows);
+                scroll.top = match id.as_str() {
+                    "cursor.page_down" => scroll.top.saturating_add(rows).min(max_top),
+                    _ => scroll.top.saturating_sub(rows),
+                };
+            }
+        }
+        self.execute_or_confirm(&id, args)
+    }
+
+    fn open_locations_picker(&mut self, args: serde_json::Value) -> Result<(), ApiError> {
+        self.dispatch_execute("panel.drive_menu", args.clone())?;
+        let pane = serde_json::from_value::<helm_core::PaneArgs>(args)
+            .map_err(|error| api_internal(format!("invalid panel.drive_menu args: {error}")))?
+            .pane;
+        let locations = self.query_locations()?;
+        self.locations = Some(LocationPickerState::new(pane, locations));
+        self.mode = UiMode::Locations;
+        Ok(())
+    }
+
+    fn open_palette(&mut self) -> Result<(), ApiError> {
+        self.dispatch_execute("palette.open", serde_json::Value::Null)?;
+        let mut palette = PaletteState::default();
+        let (width, height) = self.palette_size.get();
+        if PaletteLayout::for_size(width, height)
+            .visible_rows()
+            .is_some()
+        {
+            palette.apply_result(self.query_commands(&palette.query())?);
+            self.palette_needs_initial_refresh = false;
+        } else {
+            self.palette_needs_initial_refresh = true;
+        }
+        self.close_connection_manager();
+        self.palette = Some(palette);
+        self.mode = UiMode::Palette;
+        Ok(())
+    }
+
+    fn open_search_form(&mut self) -> Result<(), ApiError> {
+        let snapshot = self.workspace_snapshot()?;
+        let pane = pane_snapshot(&snapshot, snapshot.active_side);
+        let tab = find_tab(&pane.tabs, pane.active_tab)
+            .ok_or_else(|| api_internal("active search tab missing from snapshot".to_string()))?;
+        self.search = Some(SearchState {
+            lifecycle: SearchLifecycle::Draft,
+            drafts: SearchDrafts {
+                root: display_path(&tab.path),
+                ..SearchDrafts::default()
+            },
+            focus: SearchFocus::Name,
+            selection: SearchSelection::default(),
+            window_offset: 0,
+            last_good: None,
+            last_good_offset: 0,
+            last_good_len: 0,
+            stale_error: None,
+            next_generation: 0,
+            applied_generation: 0,
+        });
+        self.mode = UiMode::Search;
+        Ok(())
+    }
+
+    fn open_or_resume_search(&mut self) -> Result<(), ApiError> {
+        let Some(lifecycle) = self.search.as_ref().map(|search| search.lifecycle) else {
+            return self.open_search_form();
+        };
+        if lifecycle == SearchLifecycle::Draft || self.search_rows.get() == 0 {
+            self.mode = UiMode::Search;
+            return Ok(());
+        }
+
+        let len = self.search_rows.get();
+        let offset = self
+            .search
+            .as_ref()
+            .map_or(0, |search| search.window_offset);
+        let generation = if let Some(search) = self.search.as_mut() {
+            search.next_generation = search.next_generation.saturating_add(1);
+            search.next_generation
+        } else {
+            0
+        };
+        let answer = self.query_find(offset, len);
+        let Some(search) = self.search.as_mut() else {
+            return self.open_search_form();
+        };
+        match answer {
+            Ok(result) => {
+                apply_search_answer(search, generation, offset, len, Ok(result));
+            }
+            Err(error) if error.kind == helm_api::ApiErrorKind::NoFindSession => {
+                search.lifecycle = SearchLifecycle::Draft;
+                search.focus = SearchFocus::Name;
+                search.selection = SearchSelection::default();
+                search.window_offset = 0;
+                search.last_good = None;
+                search.last_good_offset = 0;
+                search.last_good_len = 0;
+                search.stale_error = None;
+                search.next_generation = 0;
+                search.applied_generation = 0;
+            }
+            Err(error) => {
+                apply_search_answer(search, generation, offset, len, Err(error));
+            }
+        }
+        self.mode = UiMode::Search;
+        Ok(())
     }
 
     /// Dispatch an execute; on core's typed `ConfirmationRequired` refusal of
@@ -192,7 +734,36 @@ impl App {
     /// end, no in-app way to confirm at the shipped default).
     fn execute_or_confirm(&mut self, id: &str, args: serde_json::Value) -> FeedOutcome {
         match self.dispatch_execute(id, args) {
-            Ok(()) => self.record_outcome(FeedOutcome::Executed { id: id.to_string() }),
+            Ok(()) => {
+                if id == "view.open" {
+                    self.enter_full_view();
+                }
+                if id == "view.quick_toggle" {
+                    self.sync_quick_view(ViewerOffsets::default());
+                } else if self.quick_view.is_some() {
+                    if changes_active_tab_or_pane(id) {
+                        self.shell.with_workspace_mut(|ws, _| ws.sync_quick_view());
+                    }
+                    self.sync_quick_view(ViewerOffsets::default());
+                }
+                if id == "queue.panel_open" {
+                    if let Err(err) = self.open_jobs_panel() {
+                        return self.record_outcome(FeedOutcome::Failed {
+                            message: format_api_error(&err),
+                        });
+                    }
+                }
+                if id == "connections.manager_open" {
+                    let mut connections = ConnectionManagerState::default();
+                    match self.query_connections() {
+                        Ok(rows) => connections.apply_result(rows),
+                        Err(error) => connections.apply_error(format_typed_api_error(&error)),
+                    }
+                    self.connections = Some(connections);
+                    self.mode = UiMode::Connections;
+                }
+                self.record_outcome(FeedOutcome::Executed { id: id.to_string() })
+            }
             Err(err)
                 if err.kind == helm_api::ApiErrorKind::ConfirmationRequired
                     && id == "file.delete_permanent" =>
@@ -202,7 +773,11 @@ impl App {
                 self.record_outcome(FeedOutcome::NeedsConfirmation { id: id.to_string() })
             }
             Err(err) => self.record_outcome(FeedOutcome::Failed {
-                message: format_api_error(&err),
+                message: if id.starts_with("view.") {
+                    format_typed_api_error(&err)
+                } else {
+                    format_api_error(&err)
+                },
             }),
         }
     }
@@ -223,15 +798,73 @@ impl App {
         serde_json::json!({ "rows": self.page_rows.get() })
     }
 
+    fn enter_full_view(&mut self) {
+        let offsets = ViewerOffsets::default();
+        let query = self.query_view(offsets.domain);
+        self.viewer = Some(match query {
+            Ok(result) => FullViewerState {
+                offsets,
+                last_good: Some(result),
+                stale_error: None,
+                goto_input: String::new(),
+                goto_error: None,
+            },
+            Err(err) => FullViewerState {
+                offsets,
+                last_good: None,
+                stale_error: Some(format_typed_api_error(&err)),
+                goto_input: String::new(),
+                goto_error: None,
+            },
+        });
+        self.mode = UiMode::Viewer;
+    }
+
     /// Handle a crossterm key: local quit keys, then mode-specific input.
     pub fn handle_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
 
-        if event.code == KeyCode::Char('q') && event.modifiers.is_empty() {
+        if matches!(self.mode, UiMode::Palette) {
+            return self.handle_palette_key(event);
+        }
+        if event.code == KeyCode::Char('c') && event.modifiers.contains(KeyModifiers::CONTROL) {
+            self.clear_pending_connect();
             self.should_quit = true;
             return FeedOutcome::Quit;
         }
-        if event.code == KeyCode::Char('c') && event.modifiers.contains(KeyModifiers::CONTROL) {
+        if matches!(self.mode, UiMode::Locations) {
+            return self.handle_locations_key(event);
+        }
+        if matches!(self.mode, UiMode::Viewer | UiMode::ViewerGoto) {
+            return self.handle_viewer_key(event);
+        }
+        if matches!(self.mode, UiMode::Search) {
+            return self.handle_search_key(event);
+        }
+        if matches!(self.mode, UiMode::Connections) {
+            return self.handle_connections_key(event);
+        }
+        if matches!(self.mode, UiMode::QuickFilter { .. }) {
+            return self.handle_quick_filter_key(event);
+        }
+        if matches!(self.mode, UiMode::Jobs { .. }) {
+            if event.code == KeyCode::Char('q')
+                && event.modifiers.is_empty()
+                && !matches!(
+                    self.mode,
+                    UiMode::Jobs {
+                        view: JobPanelView::ConfirmCancel,
+                        ..
+                    }
+                )
+            {
+                self.should_quit = true;
+                return FeedOutcome::Quit;
+            }
+            return self.handle_jobs_key(event);
+        }
+        if event.code == KeyCode::Char('q') && event.modifiers.is_empty() {
+            self.clear_pending_connect();
             self.should_quit = true;
             return FeedOutcome::Quit;
         }
@@ -240,12 +873,1199 @@ impl App {
             UiMode::NamePrompt { .. } => return self.handle_name_prompt_key(event),
             UiMode::Conflict { .. } => return self.handle_conflict_key(event),
             UiMode::ConfirmDelete { .. } => return self.handle_confirm_delete_key(event),
+            UiMode::QuickFilter { .. } => unreachable!("quick filter returned above"),
+            UiMode::Jobs { .. } => unreachable!("jobs returned above"),
+            UiMode::Viewer => return FeedOutcome::Ignored,
+            UiMode::ViewerGoto => return FeedOutcome::Ignored,
+            UiMode::Search => return FeedOutcome::Ignored,
+            UiMode::Palette => return FeedOutcome::Ignored,
+            UiMode::Connections => return FeedOutcome::Ignored,
+            UiMode::Locations => return FeedOutcome::Ignored,
             UiMode::Normal => {}
+        }
+
+        if self.quick_view.is_some() && event.modifiers.is_empty() {
+            if let Some(outcome) = self.handle_quick_view_key(event.code) {
+                return outcome;
+            }
         }
 
         match crate::chord::chord_from_key(event) {
             Some(chord) => self.handle_chord(chord),
             None => FeedOutcome::Ignored,
+        }
+    }
+
+    fn handle_palette_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        if !matches!(event.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) {
+            return FeedOutcome::Ignored;
+        }
+        if event.code == KeyCode::Esc {
+            self.palette = None;
+            self.palette_needs_initial_refresh = false;
+            self.mode = UiMode::Normal;
+            return FeedOutcome::Ignored;
+        }
+        let (width, height) = self.palette_size.get();
+        let rows = PaletteLayout::for_size(width, height)
+            .visible_rows()
+            .map_or(1, |rows| rows.get());
+        match event.code {
+            KeyCode::Up => self.palette.as_mut().map(PaletteState::row_up),
+            KeyCode::Down => self.palette.as_mut().map(PaletteState::row_down),
+            KeyCode::PageUp => self.palette.as_mut().map(|state| state.page_up(rows)),
+            KeyCode::PageDown => self.palette.as_mut().map(|state| state.page_down(rows)),
+            KeyCode::Home => self.palette.as_mut().map(PaletteState::home),
+            KeyCode::End => self.palette.as_mut().map(PaletteState::end),
+            KeyCode::Backspace => {
+                let mut filter = self
+                    .palette
+                    .as_ref()
+                    .map(|state| state.filter().to_string())
+                    .unwrap_or_default();
+                filter.pop();
+                return self.refresh_palette_filter(filter);
+            }
+            KeyCode::Char(character) => {
+                let mut filter = self
+                    .palette
+                    .as_ref()
+                    .map(|state| state.filter().to_string())
+                    .unwrap_or_default();
+                filter.push(character);
+                return self.refresh_palette_filter(filter);
+            }
+            KeyCode::Enter => return self.execute_palette_selection(),
+            _ => None,
+        };
+        FeedOutcome::Ignored
+    }
+
+    fn handle_locations_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::KeyCode;
+
+        match event.code {
+            KeyCode::Up => {
+                if let Some(locations) = self.locations.as_mut() {
+                    locations.move_up();
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Down => {
+                if let Some(locations) = self.locations.as_mut() {
+                    locations.move_down();
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Enter => self.open_selected_location(),
+            KeyCode::Esc => {
+                self.locations = None;
+                self.mode = UiMode::Normal;
+                FeedOutcome::Ignored
+            }
+            _ => FeedOutcome::Ignored,
+        }
+    }
+
+    fn open_selected_location(&mut self) -> FeedOutcome {
+        let Some((id, pane)) = self.locations.as_ref().and_then(|locations| {
+            locations
+                .selected()
+                .map(|selected| (selected.id.clone(), locations.target()))
+        }) else {
+            return FeedOutcome::Ignored;
+        };
+        match self.dispatch_execute(
+            "locations.open",
+            serde_json::json!({ "id": id, "pane": pane }),
+        ) {
+            Ok(()) => {
+                self.locations = None;
+                self.mode = UiMode::Normal;
+                self.record_outcome(FeedOutcome::Executed {
+                    id: "locations.open".to_string(),
+                })
+            }
+            Err(error) => self.record_outcome(FeedOutcome::Failed {
+                message: format_typed_api_error(&error),
+            }),
+        }
+    }
+
+    fn handle_connections_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        let password_prompt = self.connections.as_ref().is_some_and(|connections| {
+            matches!(
+                connections.prompt.as_ref(),
+                Some(crate::connections::NestedPrompt::Password { .. })
+            )
+        });
+        let allowed_character_modifiers =
+            password_prompt && matches!(event.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT);
+        if matches!(event.code, KeyCode::Char(_))
+            && event.modifiers != KeyModifiers::NONE
+            && !allowed_character_modifiers
+        {
+            return FeedOutcome::Ignored;
+        }
+
+        if password_prompt {
+            return match event.code {
+                KeyCode::Enter => {
+                    let prompt = self
+                        .connections
+                        .as_mut()
+                        .and_then(|connections| connections.prompt.take());
+                    match prompt {
+                        Some(crate::connections::NestedPrompt::Password { nickname, input }) => {
+                            self.connect_selected_with_password(nickname, input)
+                        }
+                        _ => FeedOutcome::Ignored,
+                    }
+                }
+                KeyCode::Esc => {
+                    if let Some(connections) = self.connections.as_mut() {
+                        connections.prompt = None;
+                        connections.clear_pending_connect();
+                    }
+                    FeedOutcome::Ignored
+                }
+                KeyCode::Backspace => {
+                    if let Some(crate::connections::NestedPrompt::Password { input, .. }) = self
+                        .connections
+                        .as_mut()
+                        .and_then(|connections| connections.prompt.as_mut())
+                    {
+                        input.pop();
+                    }
+                    FeedOutcome::Ignored
+                }
+                KeyCode::Char(character) => {
+                    if let Some(crate::connections::NestedPrompt::Password { input, .. }) = self
+                        .connections
+                        .as_mut()
+                        .and_then(|connections| connections.prompt.as_mut())
+                    {
+                        input.push(character);
+                    }
+                    FeedOutcome::Ignored
+                }
+                _ => FeedOutcome::Ignored,
+            };
+        }
+
+        if let Some(prompt) = self
+            .connections
+            .as_ref()
+            .and_then(|connections| connections.prompt.clone())
+        {
+            return match (prompt, event.code) {
+                (crate::connections::NestedPrompt::Delete { nickname }, KeyCode::Char('y')) => {
+                    if let Some(connections) = self.connections.as_mut() {
+                        connections.prompt = None;
+                    }
+                    self.delete_connection(nickname)
+                }
+                (
+                    crate::connections::NestedPrompt::Delete { .. },
+                    KeyCode::Char('n') | KeyCode::Esc,
+                ) => {
+                    if let Some(connections) = self.connections.as_mut() {
+                        connections.prompt = None;
+                    }
+                    FeedOutcome::Ignored
+                }
+                (crate::connections::NestedPrompt::HostKeyUntrusted { .. }, KeyCode::Char('y')) => {
+                    if let Some(connections) = self.connections.as_mut() {
+                        connections.prompt = None;
+                    }
+                    self.retry_pending_connection(true)
+                }
+                (
+                    crate::connections::NestedPrompt::HostKeyUntrusted { .. }
+                    | crate::connections::NestedPrompt::HostKeyMismatch { .. },
+                    KeyCode::Esc,
+                ) => {
+                    if let Some(connections) = self.connections.as_mut() {
+                        connections.prompt = None;
+                        connections.clear_pending_connect();
+                    }
+                    FeedOutcome::Ignored
+                }
+                _ => FeedOutcome::Ignored,
+            };
+        }
+
+        if self
+            .connections
+            .as_ref()
+            .is_some_and(|connections| connections.form.is_some())
+        {
+            let Some(connections) = self.connections.as_mut() else {
+                return FeedOutcome::Ignored;
+            };
+            match event.code {
+                KeyCode::Enter => return self.save_connection_form(),
+                KeyCode::Tab => connections.focus_next(),
+                KeyCode::BackTab => connections.focus_previous(),
+                KeyCode::Backspace => connections.backspace(),
+                KeyCode::Esc => connections.cancel_form(),
+                KeyCode::Char(character) => connections.type_character(character),
+                _ => {}
+            }
+            return FeedOutcome::Ignored;
+        }
+
+        match event.code {
+            KeyCode::Up => {
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.row_up();
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Down => {
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.row_down();
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Char('n') => {
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.begin_new();
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Char('e') => {
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.begin_edit_selected();
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Char('r') => self.refresh_connections(),
+            KeyCode::Char('c') => self.connect_selected_connection(),
+            KeyCode::Char('x') => self.disconnect_selected_connection(),
+            KeyCode::Char('o') => self.open_selected_connection(),
+            KeyCode::Char('d') => {
+                let nickname = self
+                    .connections
+                    .as_ref()
+                    .and_then(ConnectionManagerState::selected_nickname)
+                    .map(str::to_owned);
+                if let (Some(connections), Some(nickname)) = (self.connections.as_mut(), nickname) {
+                    connections.prompt =
+                        Some(crate::connections::NestedPrompt::Delete { nickname });
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Esc => {
+                self.close_connection_manager();
+                self.mode = UiMode::Normal;
+                FeedOutcome::Ignored
+            }
+            _ => FeedOutcome::Ignored,
+        }
+    }
+
+    fn refresh_connections(&mut self) -> FeedOutcome {
+        match self.query_connections() {
+            Ok(rows) => {
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.apply_result(rows);
+                }
+                FeedOutcome::Ignored
+            }
+            Err(error) => {
+                let message = format_typed_api_error(&error);
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.apply_error(message.clone());
+                }
+                self.record_outcome(FeedOutcome::Failed { message })
+            }
+        }
+    }
+
+    fn save_connection_form(&mut self) -> FeedOutcome {
+        let args = self
+            .connections
+            .as_ref()
+            .map(ConnectionManagerState::validated_form_save_args);
+        let args = match args {
+            None | Some(Ok(None)) => return FeedOutcome::Ignored,
+            Some(Ok(Some(args))) => args,
+            Some(Err(message)) => {
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.apply_action_error(message.clone());
+                }
+                return self.record_outcome(FeedOutcome::Failed { message });
+            }
+        };
+        if let Err(error) = self.dispatch_execute("connections.save", args) {
+            return self.record_connection_failure(error);
+        }
+        if let Some(connections) = self.connections.as_mut() {
+            connections.cancel_form();
+        }
+        self.refresh_connections_after_mutation("connections.save")
+    }
+
+    fn delete_connection(&mut self, nickname: String) -> FeedOutcome {
+        if let Err(error) = self.dispatch_execute(
+            "connections.delete",
+            serde_json::json!({ "nickname": nickname }),
+        ) {
+            return self.record_connection_failure(error);
+        }
+        self.refresh_connections_after_mutation("connections.delete")
+    }
+
+    fn disconnect_selected_connection(&mut self) -> FeedOutcome {
+        let Some(location_id) = self
+            .connections
+            .as_ref()
+            .and_then(ConnectionManagerState::selected_connection)
+            .map(|connection| connection.location_id.clone())
+        else {
+            return FeedOutcome::Ignored;
+        };
+        if let Err(error) = self.dispatch_execute(
+            "locations.disconnect",
+            serde_json::json!({ "id": location_id }),
+        ) {
+            return self.record_connection_failure(error);
+        }
+        self.refresh_connections_after_mutation("locations.disconnect")
+    }
+
+    fn connect_selected_connection(&mut self) -> FeedOutcome {
+        self.clear_pending_connect();
+        let Some(connection) = self
+            .connections
+            .as_ref()
+            .and_then(ConnectionManagerState::selected_connection)
+            .cloned()
+        else {
+            return FeedOutcome::Ignored;
+        };
+        if !connection.credential_present {
+            if let Some(connections) = self.connections.as_mut() {
+                connections.prompt = Some(crate::connections::NestedPrompt::password(
+                    connection.nickname,
+                    String::new(),
+                ));
+            }
+            return FeedOutcome::Ignored;
+        }
+        let known_hosts_path = self
+            .shell
+            .known_hosts_path()
+            .map(|path| path.display().to_string());
+        if let Some(connections) = self.connections.as_mut() {
+            connections.retain_keychain_connect(&connection);
+        }
+        self.retry_pending_connection_with_path(false, known_hosts_path)
+    }
+
+    fn connect_selected_with_password(
+        &mut self,
+        nickname: String,
+        password: String,
+    ) -> FeedOutcome {
+        let Some(connection) = self
+            .connections
+            .as_ref()
+            .and_then(|connections| {
+                connections
+                    .connections()
+                    .iter()
+                    .find(|connection| connection.nickname == nickname)
+            })
+            .cloned()
+        else {
+            return FeedOutcome::Ignored;
+        };
+        if let Some(connections) = self.connections.as_mut() {
+            connections.retain_password_connect(&connection, password);
+        }
+        self.retry_pending_connection(false)
+    }
+
+    fn retry_pending_connection(&mut self, accept_new_host_key: bool) -> FeedOutcome {
+        let known_hosts_path = self
+            .shell
+            .known_hosts_path()
+            .map(|path| path.display().to_string());
+        self.retry_pending_connection_with_path(accept_new_host_key, known_hosts_path)
+    }
+
+    fn retry_pending_connection_with_path(
+        &mut self,
+        accept_new_host_key: bool,
+        known_hosts_path: Option<String>,
+    ) -> FeedOutcome {
+        let command = self.pending_connection_command(accept_new_host_key, known_hosts_path);
+        let Some((id, args, location_id)) = command else {
+            return self.record_outcome(FeedOutcome::Failed {
+                message: "no pending connection to retry".into(),
+            });
+        };
+        if let Err(error) = self.dispatch_execute(id, args) {
+            match self.query_connections() {
+                Ok(rows) => {
+                    if let Some(connections) = self.connections.as_mut() {
+                        connections.apply_result(rows);
+                    }
+                }
+                Err(query_error) => {
+                    let message = format_typed_api_error(&query_error);
+                    if let Some(connections) = self.connections.as_mut() {
+                        connections.apply_error(message);
+                    }
+                }
+            }
+            return self.record_connection_failure(error);
+        }
+        match self.refresh_connections_after_mutation(id) {
+            FeedOutcome::Executed { .. } => self.open_connection_location(location_id),
+            failed => failed,
+        }
+    }
+
+    fn pending_connection_command(
+        &self,
+        accept_new_host_key: bool,
+        known_hosts_path: Option<String>,
+    ) -> Option<(&'static str, serde_json::Value, String)> {
+        self.connections
+            .as_ref()
+            .and_then(ConnectionManagerState::pending_connect)
+            .map(|pending| match pending {
+                crate::connections::PendingConnect::Keychain {
+                    nickname,
+                    host,
+                    port,
+                    username,
+                    remote_root,
+                } if !accept_new_host_key => (
+                    "connections.connect",
+                    serde_json::json!({
+                        "nickname": nickname,
+                        "insecure_accept_any_host_key": false,
+                        "accept_new_host_key": false,
+                        "known_hosts_path": known_hosts_path.clone(),
+                    }),
+                    helm_core::sftp_location_id(username, host, *port, remote_root),
+                ),
+                crate::connections::PendingConnect::Keychain {
+                    host,
+                    port,
+                    username,
+                    remote_root,
+                    ..
+                } => (
+                    "locations.connect",
+                    serde_json::json!({
+                        "host": host,
+                        "port": port,
+                        "username": username,
+                        "remote_root": remote_root,
+                        "insecure_accept_any_host_key": false,
+                        "accept_new_host_key": true,
+                        "store_password": false,
+                        "known_hosts_path": known_hosts_path.clone(),
+                    }),
+                    helm_core::sftp_location_id(username, host, *port, remote_root),
+                ),
+                crate::connections::PendingConnect::Password {
+                    host,
+                    port,
+                    username,
+                    remote_root,
+                    password,
+                    ..
+                } => (
+                    "locations.connect",
+                    serde_json::json!({
+                        "host": host,
+                        "port": port,
+                        "username": username,
+                        "password": password,
+                        "remote_root": remote_root,
+                        "insecure_accept_any_host_key": false,
+                        "accept_new_host_key": accept_new_host_key,
+                        "store_password": true,
+                        "known_hosts_path": known_hosts_path,
+                    }),
+                    helm_core::sftp_location_id(username, host, *port, remote_root),
+                ),
+            })
+    }
+
+    fn open_selected_connection(&mut self) -> FeedOutcome {
+        let Some(location_id) = self
+            .connections
+            .as_ref()
+            .and_then(ConnectionManagerState::selected_connection)
+            .map(|connection| connection.location_id.clone())
+        else {
+            return FeedOutcome::Ignored;
+        };
+        self.open_connection_location(location_id)
+    }
+
+    fn open_connection_location(&mut self, location_id: String) -> FeedOutcome {
+        let pane = match self.workspace_snapshot() {
+            Ok(snapshot) => snapshot.active_side,
+            Err(error) => return self.record_connection_failure(error),
+        };
+        match self.dispatch_execute(
+            "locations.open",
+            serde_json::json!({ "id": location_id, "pane": pane }),
+        ) {
+            Ok(()) => {
+                self.close_connection_manager();
+                self.mode = UiMode::Normal;
+                self.record_outcome(FeedOutcome::Executed {
+                    id: "locations.open".into(),
+                })
+            }
+            Err(error) => {
+                match self.query_connections() {
+                    Ok(rows) => {
+                        if let Some(connections) = self.connections.as_mut() {
+                            connections.apply_result(rows);
+                        }
+                    }
+                    Err(query_error) => {
+                        let message = format_typed_api_error(&query_error);
+                        if let Some(connections) = self.connections.as_mut() {
+                            connections.apply_error(message);
+                        }
+                    }
+                }
+                self.record_connection_failure(error)
+            }
+        }
+    }
+
+    fn refresh_connections_after_mutation(&mut self, id: &str) -> FeedOutcome {
+        self.clear_pending_connect();
+        match self.query_connections() {
+            Ok(rows) => {
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.apply_result(rows);
+                }
+                self.record_outcome(FeedOutcome::Executed { id: id.into() })
+            }
+            Err(error) => {
+                let message = format_typed_api_error(&error);
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.apply_error(message.clone());
+                }
+                self.record_outcome(FeedOutcome::Failed { message })
+            }
+        }
+    }
+
+    fn record_connection_failure(&mut self, error: ApiError) -> FeedOutcome {
+        let message = format_typed_api_error(&error);
+        match &error.kind {
+            helm_api::ApiErrorKind::HostKeyUntrusted { host, port } => {
+                let pending_matches = self
+                    .connections
+                    .as_ref()
+                    .and_then(ConnectionManagerState::pending_connect)
+                    .map(|pending| pending.matches_endpoint(host, *port));
+                if pending_matches == Some(true) {
+                    if let Some(connections) = self.connections.as_mut() {
+                        connections.prompt =
+                            Some(crate::connections::NestedPrompt::HostKeyUntrusted {
+                                host: host.clone(),
+                                port: *port,
+                            });
+                    }
+                    return self.record_outcome(FeedOutcome::Failed { message });
+                }
+                if pending_matches == Some(false) {
+                    let drift_message = format!(
+                        "connection endpoint changed before host-key review; reconnect to review {host}:{port}"
+                    );
+                    if let Some(connections) = self.connections.as_mut() {
+                        connections.clear_pending_connect();
+                        connections.prompt = None;
+                        connections.apply_action_error(drift_message.clone());
+                    }
+                    return self.record_outcome(FeedOutcome::Failed {
+                        message: drift_message,
+                    });
+                }
+            }
+            helm_api::ApiErrorKind::HostKeyMismatch { host, port } => {
+                self.clear_pending_connect();
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.prompt = Some(crate::connections::NestedPrompt::HostKeyMismatch {
+                        host: host.clone(),
+                        port: *port,
+                    });
+                    connections.apply_action_error(message.clone());
+                }
+                return self.record_outcome(FeedOutcome::Failed { message });
+            }
+            _ => {}
+        }
+        self.clear_pending_connect();
+        if let Some(connections) = self.connections.as_mut() {
+            connections.prompt = None;
+            connections.apply_action_error(message.clone());
+        }
+        self.record_outcome(FeedOutcome::Failed { message })
+    }
+
+    fn clear_pending_connect(&mut self) {
+        if let Some(connections) = self.connections.as_mut() {
+            connections.clear_pending_connect();
+        }
+    }
+
+    fn close_connection_manager(&mut self) {
+        self.clear_pending_connect();
+        self.connections = None;
+    }
+
+    fn execute_palette_selection(&mut self) -> FeedOutcome {
+        let Some(id) = self
+            .palette
+            .as_ref()
+            .and_then(PaletteState::selected_id)
+            .map(str::to_string)
+        else {
+            return FeedOutcome::Ignored;
+        };
+        let retained = self.palette.take();
+        self.palette_needs_initial_refresh = false;
+        self.mode = UiMode::Normal;
+        let outcome = self.route_resolved_command(id, serde_json::Value::Null);
+        if let FeedOutcome::Failed { message } = &outcome {
+            self.palette = retained;
+            if let Some(palette) = self.palette.as_mut() {
+                palette.apply_error(message.clone());
+            }
+            self.mode = UiMode::Palette;
+        }
+        outcome
+    }
+
+    fn refresh_palette_filter(&mut self, filter: String) -> FeedOutcome {
+        let Some(palette) = self.palette.as_mut() else {
+            return FeedOutcome::Ignored;
+        };
+        palette.set_filter(filter);
+        let query = palette.query();
+        match self.query_commands(&query) {
+            Ok(commands) => {
+                if let Some(palette) = self.palette.as_mut() {
+                    palette.apply_result(commands);
+                }
+                FeedOutcome::Ignored
+            }
+            Err(error) => {
+                if let Some(palette) = self.palette.as_mut() {
+                    palette.apply_error(format_typed_api_error(&error));
+                }
+                self.record_outcome(FeedOutcome::Failed {
+                    message: format_typed_api_error(&error),
+                })
+            }
+        }
+    }
+
+    fn handle_search_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        if event.code == KeyCode::F(7) && event.modifiers.contains(KeyModifiers::ALT) {
+            let Some(chord) = crate::chord::chord_from_key(event) else {
+                return FeedOutcome::Ignored;
+            };
+            return match self.resolve_sequence(&[chord.to_string()]) {
+                Ok(ChordResolution::Command { id, .. }) if id == "find.start" => {
+                    self.mode = UiMode::Normal;
+                    self.record_outcome(FeedOutcome::Executed { id })
+                }
+                Ok(_) => FeedOutcome::Ignored,
+                Err(error) => self.record_outcome(FeedOutcome::Failed {
+                    message: format_typed_api_error(&error),
+                }),
+            };
+        }
+        if event.code == KeyCode::Esc && event.modifiers.is_empty() {
+            return match self.dispatch_execute("find.cancel", serde_json::Value::Null) {
+                Ok(()) => {
+                    self.search = None;
+                    self.mode = UiMode::Normal;
+                    self.record_outcome(FeedOutcome::Executed {
+                        id: "find.cancel".to_string(),
+                    })
+                }
+                Err(error) => {
+                    if let Some(search) = self.search.as_mut() {
+                        search.stale_error = Some(error.clone());
+                    }
+                    self.record_outcome(FeedOutcome::Failed {
+                        message: format_typed_api_error(&error),
+                    })
+                }
+            };
+        }
+
+        let Some(search) = self.search.as_mut() else {
+            return FeedOutcome::Ignored;
+        };
+        match event.code {
+            KeyCode::Up if event.modifiers.is_empty() => {
+                return self.move_search_result(SearchMove::RowUp);
+            }
+            KeyCode::Down if event.modifiers.is_empty() => {
+                return self.move_search_result(SearchMove::RowDown);
+            }
+            KeyCode::PageUp if event.modifiers.is_empty() => {
+                return self.move_search_result(SearchMove::PageUp);
+            }
+            KeyCode::PageDown if event.modifiers.is_empty() => {
+                return self.move_search_result(SearchMove::PageDown);
+            }
+            KeyCode::Home if event.modifiers.is_empty() => {
+                return self.move_search_result(SearchMove::Home);
+            }
+            KeyCode::End if event.modifiers.is_empty() => {
+                return self.move_search_result(SearchMove::End);
+            }
+            KeyCode::Enter
+                if event.modifiers.is_empty() && search.focus == SearchFocus::Results =>
+            {
+                return self.execute_search_action(SearchAction::Jump);
+            }
+            KeyCode::Char('f')
+                if event.modifiers.is_empty() && search.focus == SearchFocus::Results =>
+            {
+                return self.execute_search_action(SearchAction::FeedToListbox);
+            }
+            KeyCode::Tab if event.modifiers.is_empty() => {
+                search.focus = search.focus.next();
+                return FeedOutcome::Ignored;
+            }
+            KeyCode::BackTab => {
+                search.focus = search.focus.previous();
+                return FeedOutcome::Ignored;
+            }
+            KeyCode::Backspace if event.modifiers.is_empty() => {
+                search.drafts.backspace(search.focus);
+                return FeedOutcome::Ignored;
+            }
+            KeyCode::Char(character)
+                if event.modifiers.is_empty() || event.modifiers == KeyModifiers::SHIFT =>
+            {
+                search.drafts.push(search.focus, character);
+                return FeedOutcome::Ignored;
+            }
+            KeyCode::Enter
+                if event.modifiers.is_empty() && search.focus != SearchFocus::Results => {}
+            _ => return FeedOutcome::Ignored,
+        }
+
+        let args = serde_json::json!({
+            "name": search.drafts.name,
+            "content": non_empty(&search.drafts.content),
+            "root": non_empty(&search.drafts.root),
+        });
+        match self.dispatch_execute("find.start", args) {
+            Ok(()) => {
+                if let Some(search) = self.search.as_mut() {
+                    search.lifecycle = SearchLifecycle::Live;
+                    search.selection = SearchSelection::default();
+                    search.window_offset = 0;
+                    search.last_good = None;
+                    search.last_good_offset = 0;
+                    search.last_good_len = 0;
+                    search.stale_error = None;
+                }
+                let len = self.search_rows.get();
+                if len != 0 {
+                    let generation = if let Some(search) = self.search.as_mut() {
+                        search.next_generation = search.next_generation.saturating_add(1);
+                        search.next_generation
+                    } else {
+                        0
+                    };
+                    let answer = self.query_find(0, len);
+                    if let Some(search) = self.search.as_mut() {
+                        apply_search_answer(search, generation, 0, len, answer);
+                    }
+                }
+                self.record_outcome(FeedOutcome::Executed {
+                    id: "find.start".to_string(),
+                })
+            }
+            Err(err) => {
+                if let Some(search) = self.search.as_mut() {
+                    search.stale_error = Some(err.clone());
+                }
+                self.record_outcome(FeedOutcome::Failed {
+                    message: format_typed_api_error(&err),
+                })
+            }
+        }
+    }
+
+    fn move_search_result(&mut self, movement: SearchMove) -> FeedOutcome {
+        let len = self.search_rows.get();
+        if len == 0 {
+            return FeedOutcome::Ignored;
+        }
+        let Some(search) = self.search.as_mut() else {
+            return FeedOutcome::Ignored;
+        };
+        if search.lifecycle != SearchLifecycle::Live || search.focus != SearchFocus::Results {
+            return FeedOutcome::Ignored;
+        }
+        let Some(total) = search.last_good.as_ref().map(|result| result.window.total) else {
+            return FeedOutcome::Ignored;
+        };
+        let Some(page_rows) = std::num::NonZeroU16::new(u16::try_from(len).unwrap_or(u16::MAX))
+        else {
+            return FeedOutcome::Ignored;
+        };
+        let mut proposed_selection = search.selection;
+        match movement {
+            SearchMove::RowUp => proposed_selection.row_up(total),
+            SearchMove::RowDown => proposed_selection.row_down(total),
+            SearchMove::PageUp => proposed_selection.page_up(page_rows, total),
+            SearchMove::PageDown => proposed_selection.page_down(page_rows, total),
+            SearchMove::Home => proposed_selection.home(total),
+            SearchMove::End => proposed_selection.end(total),
+        }
+        let Some(highlighted) = proposed_selection.highlighted() else {
+            return FeedOutcome::Ignored;
+        };
+        let query_len = len;
+        let len = u64::from(query_len);
+        let next_offset = if highlighted < search.last_good_offset {
+            highlighted
+        } else if highlighted >= search.last_good_offset.saturating_add(len) {
+            highlighted.saturating_add(1).saturating_sub(len)
+        } else {
+            search.last_good_offset
+        }
+        .min(total.saturating_sub(len));
+        if next_offset == search.last_good_offset && query_len == search.last_good_len {
+            search.selection = proposed_selection;
+            return FeedOutcome::Ignored;
+        }
+        search.next_generation = search.next_generation.saturating_add(1);
+        let generation = search.next_generation;
+
+        let answer = self.query_find(next_offset, query_len);
+        let Some(search) = self.search.as_mut() else {
+            return FeedOutcome::Ignored;
+        };
+        match answer {
+            Ok(result) => {
+                let loaded_end = next_offset.saturating_add(result.window.rows.len() as u64);
+                if highlighted >= next_offset && highlighted < loaded_end {
+                    search.selection = proposed_selection;
+                    apply_search_answer(search, generation, next_offset, query_len, Ok(result));
+                }
+            }
+            Err(error) => {
+                apply_search_answer(search, generation, next_offset, query_len, Err(error));
+            }
+        }
+        FeedOutcome::Ignored
+    }
+
+    fn execute_search_action(&mut self, action: SearchAction) -> FeedOutcome {
+        let Some(search) = self.search.as_ref() else {
+            return FeedOutcome::Ignored;
+        };
+        if search.lifecycle != SearchLifecycle::Live || search.focus != SearchFocus::Results {
+            return FeedOutcome::Ignored;
+        }
+        let (id, args) = match action {
+            SearchAction::Jump => {
+                let Some(index) = search.selection.highlighted() else {
+                    return FeedOutcome::Ignored;
+                };
+                let loaded_end = search.last_good_offset.saturating_add(
+                    search
+                        .last_good
+                        .as_ref()
+                        .map_or(0, |result| result.window.rows.len() as u64),
+                );
+                if index < search.last_good_offset || index >= loaded_end {
+                    return FeedOutcome::Ignored;
+                }
+                ("find.jump", serde_json::json!({ "index": index }))
+            }
+            SearchAction::FeedToListbox => ("find.feed_to_listbox", serde_json::Value::Null),
+        };
+        match self.dispatch_execute(id, args) {
+            Ok(()) => {
+                self.search = None;
+                self.mode = UiMode::Normal;
+                self.record_outcome(FeedOutcome::Executed { id: id.to_string() })
+            }
+            Err(error) => {
+                if let Some(search) = self.search.as_mut() {
+                    search.stale_error = Some(error.clone());
+                }
+                self.record_outcome(FeedOutcome::Failed {
+                    message: format_typed_api_error(&error),
+                })
+            }
+        }
+    }
+
+    fn handle_quick_view_key(&mut self, code: crossterm::event::KeyCode) -> Option<FeedOutcome> {
+        use crossterm::event::KeyCode;
+
+        let current = self.quick_view.as_ref()?.offsets;
+        let mut proposed = current;
+        match code {
+            KeyCode::PageUp => proposed.page_up(u64::from(self.viewer_rows.get().max(1))),
+            KeyCode::PageDown => proposed.page_down(u64::from(self.viewer_rows.get().max(1))),
+            KeyCode::Left => {
+                if let Some(quick) = self.quick_view.as_mut() {
+                    quick.offsets.horizontal_left();
+                }
+                return Some(FeedOutcome::Ignored);
+            }
+            KeyCode::Right => {
+                if let Some(quick) = self.quick_view.as_mut() {
+                    quick.offsets.horizontal_right();
+                }
+                return Some(FeedOutcome::Ignored);
+            }
+            KeyCode::Home => {
+                proposed.reset();
+                if current.domain == 0 {
+                    if let Some(quick) = self.quick_view.as_mut() {
+                        quick.offsets = proposed;
+                    }
+                    return Some(FeedOutcome::Ignored);
+                }
+            }
+            _ => return None,
+        }
+        self.sync_quick_view(proposed);
+        Some(FeedOutcome::Ignored)
+    }
+
+    fn handle_viewer_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::KeyCode;
+
+        if matches!(self.mode, UiMode::ViewerGoto) {
+            return self.handle_viewer_goto_key(event);
+        }
+
+        if !event.modifiers.is_empty() {
+            return FeedOutcome::Ignored;
+        }
+        if event.code == KeyCode::Esc {
+            return self.close_full_view();
+        }
+        if event.code == KeyCode::F(3) {
+            return crate::chord::chord_from_key(event)
+                .map_or(FeedOutcome::Ignored, |chord| self.handle_chord(chord));
+        }
+        if let KeyCode::Char(key @ ('t' | 'h' | 'i' | 'a')) = event.code {
+            let mode = match key {
+                't' => "text",
+                'h' => "hex",
+                'i' => "image",
+                'a' => "auto",
+                _ => unreachable!("matched viewer mode key"),
+            };
+            return self.set_full_view_mode(mode);
+        }
+        if event.code == KeyCode::Char('g') {
+            if let Some(viewer) = self.viewer.as_mut() {
+                viewer.goto_input.clear();
+                viewer.goto_error = None;
+            }
+            self.mode = UiMode::ViewerGoto;
+            return FeedOutcome::Ignored;
+        }
+        let Some(current) = self.viewer.as_ref().map(|viewer| viewer.offsets) else {
+            return FeedOutcome::Ignored;
+        };
+        let mut proposed = current;
+        match event.code {
+            KeyCode::Up => proposed.row_up(),
+            KeyCode::Down => proposed.row_down(),
+            KeyCode::PageUp => proposed.page_up(u64::from(self.viewer_rows.get().max(1))),
+            KeyCode::PageDown => proposed.page_down(u64::from(self.viewer_rows.get().max(1))),
+            KeyCode::Left => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.offsets.horizontal_left();
+                }
+                return FeedOutcome::Ignored;
+            }
+            KeyCode::Right => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.offsets.horizontal_right();
+                }
+                return FeedOutcome::Ignored;
+            }
+            KeyCode::Home => proposed.reset(),
+            _ => return FeedOutcome::Ignored,
+        }
+        self.refresh_full_view(proposed)
+    }
+
+    fn close_full_view(&mut self) -> FeedOutcome {
+        match self.dispatch_execute("view.close", serde_json::Value::Null) {
+            Ok(()) => {
+                self.viewer = None;
+                self.mode = UiMode::Normal;
+                if self.quick_view.is_some() {
+                    self.sync_quick_view(ViewerOffsets::default());
+                }
+                self.record_outcome(FeedOutcome::Executed {
+                    id: "view.close".to_string(),
+                })
+            }
+            Err(err) => self.record_viewer_failure(err),
+        }
+    }
+
+    fn handle_viewer_goto_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        if event.code == KeyCode::F(3) {
+            return crate::chord::chord_from_key(event)
+                .map_or(FeedOutcome::Ignored, |chord| self.handle_chord(chord));
+        }
+
+        match event.code {
+            KeyCode::Esc => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.goto_input.clear();
+                    viewer.goto_error = None;
+                }
+                self.mode = UiMode::Viewer;
+                FeedOutcome::Ignored
+            }
+            KeyCode::Backspace => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.goto_input.pop();
+                    viewer.goto_error = None;
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Char(c)
+                if event.modifiers.is_empty() || event.modifiers == KeyModifiers::SHIFT =>
+            {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.goto_input.push(c);
+                    viewer.goto_error = None;
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Enter => {
+                let input = self
+                    .viewer
+                    .as_ref()
+                    .map(|viewer| viewer.goto_input.as_str())
+                    .unwrap_or_default();
+                let offset = match parse_goto_offset(input) {
+                    Ok(offset) => offset,
+                    Err(error) => {
+                        if let Some(viewer) = self.viewer.as_mut() {
+                            viewer.goto_error = Some(goto_error_text(error).to_string());
+                        }
+                        return FeedOutcome::Ignored;
+                    }
+                };
+                let mut proposed = self
+                    .viewer
+                    .as_ref()
+                    .map(|viewer| viewer.offsets)
+                    .unwrap_or_default();
+                proposed.domain = offset;
+                match self.dispatch_and_refresh_view(
+                    "view.goto",
+                    serde_json::json!({ "offset": offset }),
+                    proposed,
+                ) {
+                    outcome @ FeedOutcome::Executed { .. } => {
+                        if let Some(viewer) = self.viewer.as_mut() {
+                            viewer.goto_input.clear();
+                            viewer.goto_error = None;
+                        }
+                        self.mode = UiMode::Viewer;
+                        outcome
+                    }
+                    failed => failed,
+                }
+            }
+            _ => FeedOutcome::Ignored,
+        }
+    }
+
+    fn set_full_view_mode(&mut self, mode: &str) -> FeedOutcome {
+        self.dispatch_and_refresh_view(
+            "view.set_mode",
+            serde_json::json!({ "mode": mode }),
+            ViewerOffsets::default(),
+        )
+    }
+
+    fn dispatch_and_refresh_view(
+        &mut self,
+        id: &str,
+        args: serde_json::Value,
+        proposed: ViewerOffsets,
+    ) -> FeedOutcome {
+        if let Err(err) = self.dispatch_execute(id, args) {
+            return self.record_viewer_failure(err);
+        }
+        match self.query_view(proposed.domain) {
+            Ok(result) => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.offsets = proposed;
+                    viewer.last_good = Some(result);
+                    viewer.stale_error = None;
+                }
+                self.record_outcome(FeedOutcome::Executed { id: id.to_string() })
+            }
+            Err(err) => self.record_viewer_failure(err),
+        }
+    }
+
+    fn record_viewer_failure(&mut self, err: ApiError) -> FeedOutcome {
+        let message = format_typed_api_error(&err);
+        if let Some(viewer) = self.viewer.as_mut() {
+            viewer.stale_error = Some(message.clone());
+            if matches!(self.mode, UiMode::ViewerGoto) {
+                viewer.goto_error = Some(message.clone());
+            }
+        }
+        self.record_outcome(FeedOutcome::Failed { message })
+    }
+
+    fn refresh_full_view(&mut self, proposed: ViewerOffsets) -> FeedOutcome {
+        match self.query_view(proposed.domain) {
+            Ok(result) => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.offsets = proposed;
+                    viewer.last_good = Some(result);
+                    viewer.stale_error = None;
+                }
+                self.last_error = None;
+                FeedOutcome::Ignored
+            }
+            Err(err) => self.record_viewer_failure(err),
         }
     }
 
@@ -288,6 +2108,375 @@ impl App {
             }
             _ => FeedOutcome::Ignored,
         }
+    }
+
+    fn handle_quick_filter_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        match event.code {
+            KeyCode::Enter => {
+                self.mode = UiMode::Normal;
+                FeedOutcome::Ignored
+            }
+            KeyCode::Esc => {
+                let outcome = self.apply_filter_edit(String::new());
+                if !matches!(outcome, FeedOutcome::Failed { .. }) {
+                    self.mode = UiMode::Normal;
+                }
+                outcome
+            }
+            KeyCode::Backspace => {
+                let mut candidate = match &self.mode {
+                    UiMode::QuickFilter { draft, .. } => draft.clone(),
+                    _ => return FeedOutcome::Ignored,
+                };
+                if candidate.pop().is_none() {
+                    return FeedOutcome::Ignored;
+                }
+                self.apply_filter_edit(candidate)
+            }
+            KeyCode::Char(c)
+                if event.modifiers.is_empty() || event.modifiers == KeyModifiers::SHIFT =>
+            {
+                let mut candidate = match &self.mode {
+                    UiMode::QuickFilter { draft, .. } => draft.clone(),
+                    _ => return FeedOutcome::Ignored,
+                };
+                candidate.push(c);
+                self.apply_filter_edit(candidate)
+            }
+            _ => FeedOutcome::Ignored,
+        }
+    }
+
+    fn open_jobs_panel(&mut self) -> Result<(), ApiError> {
+        let jobs = self.query_jobs()?;
+        let selected = jobs.first().map(|job| job.id);
+        self.queue_jobs = jobs;
+        self.mode = UiMode::Jobs {
+            selected,
+            scroll: 0,
+            view: JobPanelView::List,
+        };
+        self.visible_job_errors = None;
+        Ok(())
+    }
+
+    fn handle_jobs_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::KeyCode;
+
+        if matches!(
+            self.mode,
+            UiMode::Jobs {
+                view: JobPanelView::ConfirmCancel,
+                ..
+            }
+        ) {
+            return match event.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    let selected = match self.mode {
+                        UiMode::Jobs { selected, .. } => selected,
+                        _ => None,
+                    };
+                    selected.map_or(FeedOutcome::Ignored, |job| {
+                        self.run_job_command(Command::CancelJob { job }, "job.cancel")
+                    })
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                    if let UiMode::Jobs { view, .. } = &mut self.mode {
+                        *view = JobPanelView::List;
+                    }
+                    FeedOutcome::Ignored
+                }
+                _ => FeedOutcome::Ignored,
+            };
+        }
+
+        if let UiMode::Jobs {
+            view: JobPanelView::Errors { offset },
+            ..
+        } = &mut self.mode
+        {
+            match event.code {
+                KeyCode::PageUp => {
+                    *offset = offset.saturating_sub(JOB_ERRORS_PAGE_LEN as u64);
+                    return FeedOutcome::Ignored;
+                }
+                KeyCode::PageDown => {
+                    *offset = offset.saturating_add(JOB_ERRORS_PAGE_LEN as u64);
+                    return FeedOutcome::Ignored;
+                }
+                _ => {}
+            }
+        }
+        if matches!(
+            event.code,
+            KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Home
+                | KeyCode::End
+                | KeyCode::PageUp
+                | KeyCode::PageDown
+        ) {
+            self.move_job_selection(event.code);
+            return FeedOutcome::Ignored;
+        }
+        if event.code == KeyCode::Char('e') {
+            let selected = match self.mode {
+                UiMode::Jobs { selected, .. } => selected,
+                _ => None,
+            };
+            if let Some(info) = selected.and_then(|id| self.queue_jobs.iter().find(|j| j.id == id))
+            {
+                if matches!(info.state, JobState::Failed | JobState::CompletedWithErrors) {
+                    if let UiMode::Jobs { view, .. } = &mut self.mode {
+                        *view = JobPanelView::Errors { offset: 0 };
+                    }
+                    self.visible_job_errors = selected;
+                }
+            }
+            return FeedOutcome::Ignored;
+        }
+        if event.code == KeyCode::Esc {
+            let nested = matches!(
+                self.mode,
+                UiMode::Jobs {
+                    view: JobPanelView::Actions | JobPanelView::Errors { .. },
+                    ..
+                }
+            );
+            if nested {
+                if let UiMode::Jobs { view, .. } = &mut self.mode {
+                    *view = JobPanelView::List;
+                }
+                self.visible_job_errors = None;
+            } else {
+                self.mode = UiMode::Normal;
+                self.visible_job_errors = None;
+            }
+        }
+        if event.code == KeyCode::Enter {
+            if let UiMode::Jobs { view, .. } = &mut self.mode {
+                *view = JobPanelView::Actions;
+            }
+            self.visible_job_errors = None;
+            return FeedOutcome::Ignored;
+        }
+        if event.code == KeyCode::Char('p') {
+            let selected = match self.mode {
+                UiMode::Jobs { selected, .. } => selected,
+                _ => None,
+            };
+            let command = selected
+                .and_then(|id| self.queue_jobs.iter().find(|job| job.id == id))
+                .and_then(primary_job_command);
+            return command.map_or(FeedOutcome::Ignored, |command| {
+                self.run_job_command(command, "job.control")
+            });
+        }
+        if let KeyCode::Char(key @ ('o' | 's' | 'r' | 'f' | '1' | '2' | '3' | '4')) = event.code {
+            let selected = match self.mode {
+                UiMode::Jobs { selected, .. } => selected,
+                _ => None,
+            };
+            let command = selected
+                .and_then(|id| self.queue_jobs.iter().find(|job| job.id == id))
+                .and_then(|job| conflict_job_command(job, key));
+            return command.map_or(FeedOutcome::Ignored, |command| {
+                self.run_job_command(command, "job.resolve_conflict")
+            });
+        }
+        if event.code == KeyCode::Char('c') {
+            let selected = match self.mode {
+                UiMode::Jobs { selected, .. } => selected,
+                _ => None,
+            };
+            let cancellable = selected
+                .and_then(|id| self.queue_jobs.iter().find(|job| job.id == id))
+                .is_some_and(can_cancel_job);
+            if cancellable {
+                if let UiMode::Jobs { view, .. } = &mut self.mode {
+                    *view = JobPanelView::ConfirmCancel;
+                }
+                self.visible_job_errors = None;
+            }
+            return FeedOutcome::Ignored;
+        }
+        FeedOutcome::Ignored
+    }
+
+    fn run_job_command(&mut self, command: Command, label: &str) -> FeedOutcome {
+        let job = match &command {
+            Command::PauseJob { job }
+            | Command::ResumeJob { job }
+            | Command::ResumeRecovered { job }
+            | Command::CancelJob { job }
+            | Command::ResolveConflict { job, .. } => *job,
+            _ => return FeedOutcome::Ignored,
+        };
+        let dispatched = self
+            .shell
+            .with_workspace_mut(|ws, reg| handle_command(ws, reg, command));
+        if let Err(err) = dispatched {
+            return self.record_outcome(FeedOutcome::Failed {
+                message: format_api_error(&err),
+            });
+        }
+        match (self.query_jobs(), self.query_job(job)) {
+            (Ok(jobs), Ok(info)) => {
+                self.queue_jobs = jobs;
+                if let Some(info) = info {
+                    self.job_cache.insert(job, info);
+                } else {
+                    self.job_cache.remove(&job);
+                }
+                self.reconcile_job_selection();
+                if let UiMode::Jobs { view, .. } = &mut self.mode {
+                    *view = JobPanelView::List;
+                }
+                self.visible_job_errors = None;
+                self.record_outcome(FeedOutcome::Executed {
+                    id: label.to_string(),
+                })
+            }
+            (Err(err), _) | (_, Err(err)) => self.record_outcome(FeedOutcome::Failed {
+                message: format_api_error(&err),
+            }),
+        }
+    }
+
+    fn move_job_selection(&mut self, key: crossterm::event::KeyCode) {
+        use crossterm::event::KeyCode;
+        if self.queue_jobs.is_empty() {
+            return;
+        }
+        let current = match self.mode {
+            UiMode::Jobs { selected, .. } => selected,
+            _ => return,
+        };
+        let index = current
+            .and_then(|id| self.queue_jobs.iter().position(|job| job.id == id))
+            .unwrap_or(0);
+        let next = match key {
+            KeyCode::Up => index.saturating_sub(1),
+            KeyCode::Down => (index + 1).min(self.queue_jobs.len() - 1),
+            KeyCode::Home => 0,
+            KeyCode::End => self.queue_jobs.len() - 1,
+            KeyCode::PageUp => index.saturating_sub(self.page_rows.get() as usize),
+            KeyCode::PageDown => {
+                (index + self.page_rows.get() as usize).min(self.queue_jobs.len() - 1)
+            }
+            _ => index,
+        };
+        if let UiMode::Jobs {
+            selected,
+            scroll,
+            view,
+        } = &mut self.mode
+        {
+            let changed = *selected != Some(self.queue_jobs[next].id);
+            *selected = Some(self.queue_jobs[next].id);
+            *scroll = next as u64;
+            if changed {
+                *view = JobPanelView::List;
+                self.visible_job_errors = None;
+            }
+        }
+    }
+
+    fn open_quick_filter(&mut self) -> Result<(), ApiError> {
+        let snapshot = self.workspace_snapshot()?;
+        let pane = pane_snapshot(&snapshot, snapshot.active_side);
+        let tab = find_tab(&pane.tabs, pane.active_tab)
+            .ok_or_else(|| api_internal("active filter tab missing".to_string()))?;
+        let committed = tab.filter.clone().unwrap_or_default();
+        self.mode = UiMode::QuickFilter {
+            side: snapshot.active_side,
+            tab: tab.tab,
+            draft: committed.clone(),
+            committed,
+        };
+        Ok(())
+    }
+
+    fn apply_filter_edit(&mut self, candidate: String) -> FeedOutcome {
+        let (side, tab) = match self.mode {
+            UiMode::QuickFilter { side, tab, .. } => (side, tab),
+            _ => return FeedOutcome::Ignored,
+        };
+        match self.commit_filter(side, tab, &candidate) {
+            Ok(committed) => {
+                if let UiMode::QuickFilter {
+                    draft,
+                    committed: stored,
+                    ..
+                } = &mut self.mode
+                {
+                    *draft = candidate;
+                    *stored = committed;
+                }
+                self.last_error = None;
+                FeedOutcome::Ignored
+            }
+            Err(err) => {
+                if let UiMode::QuickFilter { draft, .. } = &mut self.mode {
+                    *draft = candidate;
+                }
+                self.record_outcome(FeedOutcome::Failed {
+                    message: format_api_error(&err),
+                })
+            }
+        }
+    }
+
+    fn commit_filter(
+        &self,
+        side: PaneSide,
+        tab: helm_api::TabId,
+        pattern: &str,
+    ) -> Result<String, ApiError> {
+        let visible_rows = self.page_rows.get().max(1);
+        let scroll_top = if side == PaneSide::Left {
+            self.left_scroll.top
+        } else {
+            self.right_scroll.top
+        };
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.workspace += 2);
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.list_window += 1);
+        self.shell.with_workspace(|ws, reg, km| {
+            let before = query_workspace(ws, reg, km)?;
+            let pane = pane_snapshot(&before, side);
+            if before.active_side != side || pane.active_tab != tab {
+                return Err(api_internal(format!(
+                    "quick filter target is no longer active ({side:?} tab {tab:?})"
+                )));
+            }
+
+            handle_command(
+                ws,
+                reg,
+                Command::SetFilter {
+                    pattern: pattern.to_string(),
+                },
+            )?;
+
+            let after = query_workspace(ws, reg, km)?;
+            let tab_snapshot =
+                find_tab(&pane_snapshot(&after, side).tabs, tab).ok_or_else(|| {
+                    api_internal(format!("quick filter target tab {tab:?} disappeared"))
+                })?;
+            let request = window_for(
+                Viewport {
+                    visible_rows,
+                    scroll_top,
+                },
+                tab_snapshot.total,
+            );
+            let _fresh_window = query_list_window(ws, reg, km, tab, &request)?;
+            Ok(tab_snapshot.filter.clone().unwrap_or_default())
+        })
     }
 
     fn handle_conflict_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
@@ -377,46 +2566,873 @@ impl App {
         }
     }
 
-    /// Draw both panes into `frame`.
+    /// Draw the responsive shell into `frame`.
     pub fn draw(&mut self, frame: &mut Frame) {
         self.sync_conflict_mode();
 
         let area = frame.area();
-        let status_h = if self.needs_status_line() { 1 } else { 0 };
-        let main = if status_h > 0 {
-            let chunks =
-                Layout::vertical([Constraint::Min(1), Constraint::Length(status_h)]).split(area);
-            self.draw_status(frame, chunks[1]);
-            chunks[0]
-        } else {
-            area
+        self.palette_size.set((area.width, area.height));
+        let (theme, settings_error) = match self.query_theme() {
+            Ok(choice) => (TuiTheme::from_choice(choice), None),
+            Err(err) => {
+                let reason = self
+                    .shell
+                    .settings_error()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format_api_error(&err));
+                (
+                    TuiTheme::from_choice(ThemeChoice::System),
+                    Some(format!("Settings: using System theme — {reason}")),
+                )
+            }
         };
+        frame.render_widget(Block::default().style(theme.surface), area);
 
-        let panes = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
-            .split(main);
+        let viewer_layout = calculate_viewer_layout(area, ViewerSurface::Full);
+        let viewer_rows = viewer_layout
+            .view_area()
+            // Two border rows plus the projected metadata header are not
+            // file payload. Page movement and Query::View must use the rows
+            // that can actually show payload, or each page skips one line.
+            .map(|view| u32::from(view.height.saturating_sub(3)).max(1))
+            .unwrap_or(1);
+        self.viewer_rows.set(viewer_rows);
 
-        let (left, right, active) = match self.fetch_workspace_layout(main.height) {
+        if matches!(self.mode, UiMode::Viewer | UiMode::ViewerGoto) {
+            self.draw_viewer_shell(frame, area, &theme, settings_error.as_deref());
+            return;
+        }
+
+        if matches!(self.mode, UiMode::Search) {
+            let search_layout = calculate_search_layout(area);
+            self.search_rows.set(
+                search_layout
+                    .result_area()
+                    .map(|results| u32::from(results.height.saturating_sub(2)))
+                    .unwrap_or(0),
+            );
+            self.draw_search_shell(frame, area, &theme);
+            return;
+        }
+
+        if matches!(self.mode, UiMode::Palette) {
+            self.draw_palette_shell(frame, area, &theme);
+            return;
+        }
+
+        if matches!(self.mode, UiMode::Connections) {
+            self.draw_connections_shell(frame, area, &theme);
+            return;
+        }
+
+        if matches!(self.mode, UiMode::Locations) {
+            self.draw_locations_shell(frame, area, &theme);
+            return;
+        }
+
+        if matches!(self.mode, UiMode::Jobs { .. }) {
+            self.draw_jobs_shell(frame, area, &theme, settings_error.as_deref());
+            return;
+        }
+
+        let active = match self.workspace_snapshot() {
+            Ok(snapshot) => snapshot.active_side,
+            Err(err) => {
+                self.last_error = Some(format_api_error(&err));
+                PaneSide::Left
+            }
+        };
+        if self.quick_view.is_some() {
+            self.draw_quick_view_shell(frame, area, active, &theme, settings_error.as_deref());
+            return;
+        }
+        let layout = calculate_layout(area, ShellSurface::Browse(active));
+
+        if let ShellContent::Minimum { area } = layout.content {
+            self.draw_minimum_size(frame, area, &theme);
+            return;
+        }
+
+        let pane_height = layout
+            .listing_areas()
+            .next()
+            .map(|pane| pane.height)
+            .unwrap_or(0);
+        let (left, right, active) = match self.fetch_workspace_layout(pane_height) {
             Ok(data) => data,
             Err(err) => {
                 self.last_error = Some(format_api_error(&err));
+                self.draw_status(frame, layout.status, &theme, settings_error.as_deref());
                 return;
             }
         };
 
-        self.draw_pane(frame, panes[0], &left);
-        self.draw_pane(frame, panes[1], &right);
+        match layout.content {
+            ShellContent::Dual {
+                left: left_area,
+                right: right_area,
+            } => {
+                self.draw_pane(frame, left_area, PaneSide::Left, &left, &theme);
+                self.draw_pane(frame, right_area, PaneSide::Right, &right, &theme);
+            }
+            ShellContent::Single { pane, side } => {
+                let rendered = if side == PaneSide::Left {
+                    &left
+                } else {
+                    &right
+                };
+                self.draw_pane(frame, pane, side, rendered, &theme);
+            }
+            ShellContent::Jobs { .. } | ShellContent::Minimum { .. } => {}
+        }
 
+        let active_filter_pane = match self.mode {
+            UiMode::QuickFilter {
+                side: PaneSide::Right,
+                ..
+            } => &right,
+            UiMode::QuickFilter {
+                side: PaneSide::Left,
+                ..
+            } => &left,
+            _ if active == PaneSide::Right => &right,
+            _ => &left,
+        };
+        let filter_target = match self.mode {
+            UiMode::QuickFilter { side, tab, .. } if active_filter_pane.tab != tab => {
+                Some((side, tab))
+            }
+            _ => None,
+        };
+        let addressed_filter_pane = match filter_target {
+            Some((side, tab)) => match self.fetch_filter_target(pane_height, side, tab) {
+                Ok(pane) => Some(pane),
+                Err(err) => {
+                    self.last_error = Some(format_api_error(&err));
+                    None
+                }
+            },
+            None => None,
+        };
+        let filter_pane = addressed_filter_pane.as_ref().unwrap_or(active_filter_pane);
+        self.draw_quick_filter(frame, layout.quick_filter, filter_pane, &theme);
+        let queue = match self.query_jobs() {
+            Ok(jobs) => {
+                self.queue_jobs = jobs;
+                aggregate_queue(
+                    self.shell.writes_available(),
+                    self.shell.queue_error(),
+                    &self.queue_jobs,
+                )
+            }
+            Err(err) => QueueSummary {
+                kind: QueueKind::Unavailable,
+                text: format!("[UNAVAILABLE] queue status: {}", format_api_error(&err)),
+            },
+        };
+        self.draw_queue_strip(frame, layout.progress, &theme, &queue);
+        self.draw_status(frame, layout.status, &theme, settings_error.as_deref());
+
+        self.left_scroll.total = left.window.total;
+        self.left_scroll.cursor = left.window.cursor_index;
+        self.right_scroll.total = right.window.total;
+        self.right_scroll.cursor = right.window.cursor_index;
         if active == PaneSide::Left {
             self.left_scroll.top = left.scroll_top;
         } else {
             self.right_scroll.top = right.scroll_top;
         }
+        self.active_side.set(active);
+    }
+
+    fn draw_viewer_shell(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &TuiTheme,
+        settings_error: Option<&str>,
+    ) {
+        let layout = calculate_viewer_layout(area, ViewerSurface::Full);
+        let ViewerContent::Full { view } = layout.content else {
+            self.draw_minimum_size(frame, area, theme);
+            return;
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme.border)
+            .title(" Viewer ");
+        let inner = block.inner(view);
+        frame.render_widget(block, view);
+
+        let lines = match self.viewer.as_ref() {
+            Some(state) => match (&state.last_good, &state.stale_error) {
+                (Some(result), Some(error)) => project_view(
+                    ProjectionState::Stale {
+                        last_good: result,
+                        error,
+                    },
+                    state.offsets.horizontal,
+                    inner.width,
+                    inner.height,
+                )
+                .into_iter()
+                .enumerate()
+                .map(|(index, line)| {
+                    Line::styled(
+                        line,
+                        if index == 0 {
+                            theme.warning
+                        } else {
+                            theme.primary
+                        },
+                    )
+                })
+                .collect(),
+                (Some(result), None) => project_view(
+                    ProjectionState::Fresh(result),
+                    state.offsets.horizontal,
+                    inner.width,
+                    inner.height,
+                )
+                .into_iter()
+                .map(|line| Line::styled(line, theme.primary))
+                .collect(),
+                (None, Some(error)) => {
+                    project_view(ProjectionState::Error(error), 0, inner.width, inner.height)
+                        .into_iter()
+                        .map(|line| Line::styled(line, theme.failure))
+                        .collect()
+                }
+                (None, None) => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        frame.render_widget(Paragraph::new(lines), inner);
+        self.draw_status(frame, layout.status, theme, settings_error);
+    }
+
+    fn draw_search_shell(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        let layout = calculate_search_layout(area);
+        let crate::layout::SearchContent::Workspace { form, results, .. } = layout.content else {
+            self.draw_search_minimum_size(frame, area, theme);
+            return;
+        };
+        let Some(search) = self.search.as_ref() else {
+            self.draw_search_minimum_size(frame, area, theme);
+            return;
+        };
+
+        let form_line = |focus, label: &str, value: &str| {
+            let focused = search.focus == focus;
+            let marker = if focused { "[>] " } else { "[ ] " };
+            Line::styled(
+                format!("{marker}{label}: {value}"),
+                if focused {
+                    theme.active_border
+                } else {
+                    theme.primary
+                },
+            )
+        };
+        let form_lines = vec![
+            form_line(SearchFocus::Name, "Name", &search.drafts.name),
+            form_line(SearchFocus::Content, "Content", &search.drafts.content),
+            form_line(SearchFocus::Root, "Root", &search.drafts.root),
+        ];
+        frame.render_widget(Paragraph::new(form_lines), form);
+
+        let result_block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme.border)
+            .title(if search.focus == SearchFocus::Results {
+                " [>] Results "
+            } else {
+                " [ ] Results "
+            });
+        let result_inner = result_block.inner(results);
+        frame.render_widget(result_block, results);
+        let progress_style = match (search.lifecycle, &search.last_good, &search.stale_error) {
+            (SearchLifecycle::Draft, _, Some(_)) => theme.failure,
+            (SearchLifecycle::Draft, _, None) => theme.muted,
+            (_, Some(_), Some(_)) => theme.warning,
+            (_, None, Some(_)) => theme.failure,
+            (_, Some(result), None)
+                if result.window.enumeration_phase == EnumerationPhase::Failed =>
+            {
+                theme.failure
+            }
+            (_, Some(result), None)
+                if result.window.enumeration_phase == EnumerationPhase::Complete =>
+            {
+                theme.success
+            }
+            _ => theme.progress,
+        };
+        let state = match (search.lifecycle, &search.last_good, &search.stale_error) {
+            (SearchLifecycle::Draft, _, Some(error)) => SearchProjectionState::Error(error),
+            (SearchLifecycle::Draft, _, None) => SearchProjectionState::Ready,
+            (_, Some(last_good), Some(error)) => SearchProjectionState::Stale { last_good, error },
+            (_, Some(result), None) => SearchProjectionState::Fresh(result),
+            (_, None, Some(error)) => SearchProjectionState::Error(error),
+            (_, None, None) => SearchProjectionState::Starting,
+        };
+        let projection = project_search(
+            state,
+            result_inner.width.saturating_sub(2),
+            result_inner.height,
+        );
+        frame.render_widget(
+            List::new(
+                projection
+                    .rows
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, row)| {
+                        let absolute = search
+                            .last_good_offset
+                            .saturating_add(u64::try_from(index).unwrap_or(u64::MAX));
+                        let highlighted = search.selection.highlighted() == Some(absolute);
+                        let marker = if highlighted { "> " } else { "  " };
+                        ListItem::new(Line::styled(
+                            format!("{marker}{row}"),
+                            if highlighted {
+                                theme.cursor
+                            } else {
+                                theme.primary
+                            },
+                        ))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            result_inner,
+        );
+        frame.render_widget(
+            Paragraph::new(Line::styled(projection.status, progress_style)),
+            layout.progress,
+        );
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                "Tab fields/results  Enter start  Alt+F7 hide  Esc cancel",
+                theme.muted,
+            )),
+            layout.status,
+        );
+    }
+
+    fn draw_palette_shell(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        let Some(palette) = self.palette.as_ref() else {
+            self.draw_minimum_size(frame, area, theme);
+            return;
+        };
+        let layout = PaletteLayout::for_size(area.width, area.height);
+        let projection = project_palette(palette, layout);
+        if projection.minimum_size {
+            frame.render_widget(
+                Paragraph::new("Resize terminal (minimum 28×6) for Command Palette.")
+                    .style(theme.warning),
+                area,
+            );
+            return;
+        }
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme.border)
+            .title(" Command Palette ");
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let filter_area = Rect::new(inner.x, inner.y, inner.width, inner.height.min(1));
+        let rows_area = Rect::new(
+            inner.x,
+            inner.y.saturating_add(1),
+            inner.width,
+            inner.height.saturating_sub(2),
+        );
+        let hints_area = Rect::new(
+            inner.x,
+            inner.bottom().saturating_sub(1),
+            inner.width,
+            inner.height.min(1),
+        );
+        let state_marker = match (&projection.error, projection.rows.is_empty()) {
+            (Some(error), true) => format!("  [ERROR] {error}"),
+            (Some(error), false) => format!("  [STALE] {error}"),
+            (None, _) => String::new(),
+        };
+        frame.render_widget(
+            Paragraph::new(format!("Filter: {}{state_marker}", palette.filter())).style(
+                if projection.stale {
+                    theme.warning
+                } else {
+                    theme.primary
+                },
+            ),
+            filter_area,
+        );
+        frame.render_widget(
+            List::new(
+                projection
+                    .rows
+                    .into_iter()
+                    .map(|row| {
+                        let marker = if row.selected { "> " } else { "  " };
+                        let binding = if row.binding.is_empty() {
+                            "[unbound]"
+                        } else {
+                            row.binding.as_str()
+                        };
+                        ListItem::new(Line::styled(
+                            format!(
+                                "{marker}{}  [{}]  {}  {binding}",
+                                row.title, row.category, row.id
+                            ),
+                            if row.selected {
+                                theme.cursor
+                            } else {
+                                theme.primary
+                            },
+                        ))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            rows_area,
+        );
+        let hints = if area.width >= 80 {
+            "[↑/↓] Move  [PgUp/PgDn] Page  [Home/End] First/Last  [Enter] Run  [Esc] Close"
+        } else {
+            "[↑↓] Move [Enter] Run [Esc] Close"
+        };
+        frame.render_widget(Paragraph::new(hints).style(theme.muted), hints_area);
+    }
+
+    fn draw_connections_shell(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        let Some(connections) = self.connections.as_ref() else {
+            self.draw_connections_minimum_size(frame, area, theme);
+            return;
+        };
+        let projection = project_connections(
+            connections,
+            ConnectionLayout::for_size(area.width, area.height),
+        );
+        if projection.minimum_size {
+            self.draw_connections_minimum_size(frame, area, theme);
+            return;
+        }
+
+        let title = if connections.form_is_new() {
+            " New Connection "
+        } else if connections.form.is_some() {
+            " Edit Connection "
+        } else {
+            " Saved Connections "
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme.border)
+            .title(title);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+
+        let hints_area = Rect::new(
+            inner.x,
+            inner.bottom().saturating_sub(1),
+            inner.width,
+            inner.height.min(1),
+        );
+        let body = Rect::new(
+            inner.x,
+            inner.y,
+            inner.width,
+            inner.height.saturating_sub(1),
+        );
+
+        if let Some(prompt) = connections.prompt.as_ref() {
+            let (body_text, hints, style) = match prompt {
+                NestedPrompt::Password { nickname, input } => (
+                    format!(
+                        "Password for {nickname}: {}",
+                        "•".repeat(input.chars().count())
+                    ),
+                    "Enter Connect  Esc Cancel",
+                    theme.warning,
+                ),
+                NestedPrompt::HostKeyUntrusted { host, port } => (
+                    format!("First-seen host key for {host}:{port}"),
+                    "Y Accept and retry  Esc Cancel",
+                    theme.warning,
+                ),
+                NestedPrompt::HostKeyMismatch { host, port } => (
+                    format!("Host key mismatch for {host}:{port}"),
+                    "No accept action  Esc Cancel",
+                    theme.failure,
+                ),
+                NestedPrompt::Delete { nickname } => (
+                    format!("Delete {nickname}?"),
+                    "Y Delete  Esc Cancel",
+                    theme.warning,
+                ),
+            };
+            let error = projection
+                .error
+                .as_deref()
+                .map(|error| format!("\n{error}"))
+                .unwrap_or_default();
+            frame.render_widget(
+                Paragraph::new(format!("{body_text}{error}")).style(style),
+                body,
+            );
+            frame.render_widget(Paragraph::new(hints).style(theme.muted), hints_area);
+            return;
+        }
+
+        if let Some(form) = connections.form.as_ref() {
+            let focus = connections.form_focus();
+            let field = |which, label: &str, value: String| {
+                let selected = focus == Some(which);
+                Line::styled(
+                    format!("{} {label}: {value}", if selected { "[>]" } else { "[ ]" }),
+                    if selected {
+                        theme.active_border
+                    } else {
+                        theme.primary
+                    },
+                )
+            };
+            let lines = vec![
+                field(ConnectionField::Nickname, "Nickname", form.nickname.clone()),
+                field(ConnectionField::Host, "Host", form.host.clone()),
+                field(ConnectionField::Port, "Port", form.port.to_string()),
+                field(ConnectionField::Username, "Username", form.username.clone()),
+                field(
+                    ConnectionField::RemoteRoot,
+                    "Remote root",
+                    form.remote_root.clone().unwrap_or_default(),
+                ),
+                field(
+                    ConnectionField::AutoReconnect,
+                    "Auto reconnect",
+                    if form.auto_reconnect { "yes" } else { "no" }.into(),
+                ),
+            ];
+            let error_height = if projection.error.is_some() {
+                body.height.min(2)
+            } else {
+                0
+            };
+            if let Some(error) = projection.error.as_deref() {
+                frame.render_widget(
+                    Paragraph::new(format!("[ERROR] {error}")).style(theme.failure),
+                    Rect::new(body.x, body.y, body.width, error_height),
+                );
+            }
+            let fields_area = Rect::new(
+                body.x,
+                body.y.saturating_add(error_height),
+                body.width,
+                body.height.saturating_sub(error_height),
+            );
+            let focus_index: usize = match focus.unwrap_or(ConnectionField::Nickname) {
+                ConnectionField::Nickname => 0,
+                ConnectionField::Host => 1,
+                ConnectionField::Port => 2,
+                ConnectionField::Username => 3,
+                ConnectionField::RemoteRoot => 4,
+                ConnectionField::AutoReconnect => 5,
+            };
+            let visible = usize::from(fields_area.height);
+            let start = focus_index
+                .saturating_sub(visible.saturating_sub(1))
+                .min(lines.len().saturating_sub(visible));
+            frame.render_widget(
+                Paragraph::new(
+                    lines
+                        .into_iter()
+                        .skip(start)
+                        .take(visible)
+                        .collect::<Vec<_>>(),
+                ),
+                fields_area,
+            );
+            frame.render_widget(
+                Paragraph::new("Tab/Shift+Tab Fields  Enter Save  Esc Cancel").style(theme.muted),
+                hints_area,
+            );
+            return;
+        }
+
+        let error_height = if projection.error.is_some() {
+            body.height.min(2)
+        } else {
+            0
+        };
+        let projection = project_connections(
+            connections,
+            ConnectionLayout::for_visible_rows(body.height.saturating_sub(error_height)),
+        );
+        if let Some(error) = projection.error.as_deref() {
+            let marker = if projection.stale {
+                "[STALE]"
+            } else {
+                "[ERROR]"
+            };
+            frame.render_widget(
+                Paragraph::new(format!("{marker} {error}")).style(if projection.stale {
+                    theme.warning
+                } else {
+                    theme.failure
+                }),
+                Rect::new(body.x, body.y, body.width, error_height),
+            );
+        }
+        let rows_area = Rect::new(
+            body.x,
+            body.y.saturating_add(error_height),
+            body.width,
+            body.height.saturating_sub(error_height),
+        );
+        if projection.rows.is_empty() && projection.error.is_none() {
+            frame.render_widget(
+                Paragraph::new("No saved connections. Press n to create one.").style(theme.muted),
+                rows_area,
+            );
+        } else {
+            frame.render_widget(
+                List::new(projection.rows.into_iter().map(|row| {
+                    let marker = if row.selected { ">" } else { " " };
+                    let connected = if row.connected {
+                        "connected"
+                    } else {
+                        "disconnected"
+                    };
+                    let credential = if row.credential_present {
+                        "credential"
+                    } else {
+                        "no credential"
+                    };
+                    let auto = if row.auto_reconnect { " [auto]" } else { "" };
+                    ListItem::new(Line::styled(
+                        format!(
+                            "{marker} {} [{}] {} {} [{connected}] [{credential}]{auto} {}",
+                            row.nickname, row.kind, row.endpoint, row.root, row.availability
+                        ),
+                        if row.selected {
+                            theme.cursor
+                        } else {
+                            theme.primary
+                        },
+                    ))
+                })),
+                rows_area,
+            );
+        }
+        let hints = if area.width >= 80 {
+            "[n] New [e] Edit [c] Connect [x] Disconnect [o] Open [d] Delete [r] Refresh [Esc] Close"
+        } else {
+            "[n] New [c] Connect [Esc] Close"
+        };
+        frame.render_widget(Paragraph::new(hints).style(theme.muted), hints_area);
+    }
+
+    fn draw_connections_minimum_size(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        frame.render_widget(
+            Paragraph::new("Terminal too small\nConnections\nresize to at least 30×6")
+                .style(theme.warning),
+            area,
+        );
+    }
+
+    fn draw_locations_shell(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        const ROW_HEIGHT: u16 = 3;
+
+        if area.width < 30 || area.height < 7 {
+            frame.render_widget(
+                Paragraph::new("Terminal too small\nLocations\nresize to at least 30×7")
+                    .style(theme.warning),
+                area,
+            );
+            return;
+        }
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme.border)
+            .title(" Locations ");
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+
+        let hints_area = Rect::new(
+            inner.x,
+            inner.bottom().saturating_sub(1),
+            inner.width,
+            inner.height.min(1),
+        );
+        let content_area = Rect::new(
+            inner.x,
+            inner.y,
+            inner.width,
+            inner.height.saturating_sub(1),
+        );
+        let error_height = u16::from(self.last_error.is_some()).min(content_area.height);
+        if let Some(error) = self.last_error.as_deref() {
+            frame.render_widget(
+                Paragraph::new(format!("[ERROR] {error}")).style(theme.failure),
+                Rect::new(
+                    content_area.x,
+                    content_area.y,
+                    content_area.width,
+                    error_height,
+                ),
+            );
+        }
+        let rows_area = Rect::new(
+            content_area.x,
+            content_area.y.saturating_add(error_height),
+            content_area.width,
+            content_area.height.saturating_sub(error_height),
+        );
+        let Some(locations) = self.locations.as_ref() else {
+            frame.render_widget(
+                Paragraph::new("Locations unavailable").style(theme.failure),
+                rows_area,
+            );
+            return;
+        };
+        let selected = locations.selected().map(|row| row.id.as_str());
+        let rows = locations.visible_rows(usize::from(rows_area.height / ROW_HEIGHT));
+        if rows.is_empty() {
+            frame.render_widget(
+                Paragraph::new("No locations available.").style(theme.muted),
+                rows_area,
+            );
+        } else {
+            frame.render_widget(
+                List::new(rows.into_iter().map(|row| {
+                    let is_selected = selected == Some(row.id.as_str());
+                    let marker = if is_selected { ">" } else { " " };
+                    let style = if is_selected {
+                        theme.cursor
+                    } else {
+                        theme.primary
+                    };
+                    ListItem::new(vec![
+                        Line::styled(format!("{marker} {} [{}]", row.label, row.kind), style),
+                        Line::styled(format!("  {}", row.root), style),
+                        Line::styled(format!("  {}", row.capacity), style),
+                    ])
+                })),
+                rows_area,
+            );
+        }
+        frame.render_widget(
+            Paragraph::new("[↑/↓] Move  [Enter] Open  [Esc] Close").style(theme.muted),
+            hints_area,
+        );
+    }
+
+    fn draw_quick_view_shell(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        active: PaneSide,
+        theme: &TuiTheme,
+        settings_error: Option<&str>,
+    ) {
+        let layout = calculate_viewer_layout(area, ViewerSurface::Quick { active });
+        let Some(view_area) = layout.view_area() else {
+            self.draw_minimum_size(frame, area, theme);
+            return;
+        };
+        self.viewer_rows
+            .set(u32::from(view_area.height.saturating_sub(3)).max(1));
+
+        if let ViewerContent::QuickWide { active_list, .. } = layout.content {
+            let pane = match self.fetch_active_pane(active_list.height, active) {
+                Ok(pane) => pane,
+                Err(err) => {
+                    self.last_error = Some(format_api_error(&err));
+                    self.draw_status(frame, layout.status, theme, settings_error);
+                    return;
+                }
+            };
+            self.draw_pane(frame, active_list, active, &pane, theme);
+            match active {
+                PaneSide::Left => {
+                    self.left_scroll.top = pane.scroll_top;
+                    self.left_scroll.total = pane.window.total;
+                    self.left_scroll.cursor = pane.window.cursor_index;
+                }
+                PaneSide::Right => {
+                    self.right_scroll.top = pane.scroll_top;
+                    self.right_scroll.total = pane.window.total;
+                    self.right_scroll.cursor = pane.window.cursor_index;
+                }
+            }
+            self.active_side.set(active);
+        }
+
+        self.draw_quick_preview(frame, view_area, theme);
+        let queue = match self.query_jobs() {
+            Ok(jobs) => {
+                self.queue_jobs = jobs;
+                aggregate_queue(
+                    self.shell.writes_available(),
+                    self.shell.queue_error(),
+                    &self.queue_jobs,
+                )
+            }
+            Err(err) => QueueSummary {
+                kind: QueueKind::Unavailable,
+                text: format!("[UNAVAILABLE] queue status: {}", format_api_error(&err)),
+            },
+        };
+        self.draw_queue_strip(frame, layout.progress, theme, &queue);
+        self.draw_status(frame, layout.status, theme, settings_error);
+    }
+
+    fn draw_quick_preview(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme.border)
+            .title(" Quick View ");
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let lines = match self.quick_view.as_ref() {
+            Some(QuickViewerState {
+                offsets,
+                content: QuickViewContent::Preview(result),
+            }) => project_view(
+                ProjectionState::Fresh(result),
+                offsets.horizontal,
+                inner.width,
+                inner.height,
+            )
+            .into_iter()
+            .map(|line| Line::styled(line, theme.primary))
+            .collect(),
+            Some(QuickViewerState {
+                content: QuickViewContent::NoPreview,
+                ..
+            }) => project_view(ProjectionState::NoPreview, 0, inner.width, inner.height)
+                .into_iter()
+                .map(|line| Line::styled(line, theme.muted))
+                .collect(),
+            Some(QuickViewerState {
+                content: QuickViewContent::Error(error),
+                ..
+            }) => project_view(ProjectionState::Error(error), 0, inner.width, inner.height)
+                .into_iter()
+                .map(|line| Line::styled(line, theme.failure))
+                .collect(),
+            None => Vec::new(),
+        };
+        frame.render_widget(Paragraph::new(lines), inner);
     }
 
     fn fetch_workspace_layout(
         &mut self,
         pane_body_hint: u16,
     ) -> Result<(PaneRender, PaneRender, PaneSide), ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.workspace += 1);
         self.shell.with_workspace(|ws, reg, km| {
             let snapshot = match handle_query(Some(ws), reg, km, Query::Workspace)? {
                 QueryResult::Workspace(s) => s,
@@ -425,7 +3441,7 @@ impl App {
                 }
             };
 
-            let body_height = pane_body_hint.saturating_sub(3).max(1);
+            let body_height = pane_body_hint.saturating_sub(2).max(1);
             let left_tab =
                 find_tab(&snapshot.left.tabs, snapshot.left.active_tab).ok_or_else(|| {
                     api_internal("active left tab missing from workspace snapshot".to_string())
@@ -438,7 +3454,7 @@ impl App {
                 left_tab,
                 snapshot.active_side == PaneSide::Left,
                 body_height,
-                self.left_scroll.top,
+                &self.left_scroll,
                 snapshot.left.active_tab,
                 ws,
                 reg,
@@ -448,7 +3464,7 @@ impl App {
                 right_tab,
                 snapshot.active_side == PaneSide::Right,
                 body_height,
-                self.right_scroll.top,
+                &self.right_scroll,
                 snapshot.right.active_tab,
                 ws,
                 reg,
@@ -458,21 +3474,82 @@ impl App {
         })
     }
 
+    fn fetch_active_pane(
+        &self,
+        pane_body_hint: u16,
+        side: PaneSide,
+    ) -> Result<PaneRender, ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.workspace += 1);
+        let body_height = pane_body_hint.saturating_sub(2).max(1);
+        let pane_scroll = match side {
+            PaneSide::Left => &self.left_scroll,
+            PaneSide::Right => &self.right_scroll,
+        };
+        self.shell.with_workspace(|ws, reg, km| {
+            let snapshot = query_workspace(ws, reg, km)?;
+            let pane = pane_snapshot(&snapshot, side);
+            let tab = find_tab(&pane.tabs, pane.active_tab).ok_or_else(|| {
+                api_internal("active quick-view pane tab missing from snapshot".to_string())
+            })?;
+            self.build_pane(
+                tab,
+                true,
+                body_height,
+                pane_scroll,
+                pane.active_tab,
+                ws,
+                reg,
+                km,
+            )
+        })
+    }
+
+    fn fetch_filter_target(
+        &self,
+        pane_body_hint: u16,
+        side: PaneSide,
+        tab: helm_api::TabId,
+    ) -> Result<PaneRender, ApiError> {
+        let body_height = pane_body_hint.saturating_sub(2).max(1);
+        let pane_scroll = match side {
+            PaneSide::Left => &self.left_scroll,
+            PaneSide::Right => &self.right_scroll,
+        };
+        self.shell.with_workspace(|ws, reg, km| {
+            let snapshot = query_workspace(ws, reg, km)?;
+            let tab_snapshot =
+                find_tab(&pane_snapshot(&snapshot, side).tabs, tab).ok_or_else(|| {
+                    api_internal(format!("quick filter target tab {tab:?} disappeared"))
+                })?;
+            self.build_pane(
+                tab_snapshot,
+                false,
+                body_height,
+                pane_scroll,
+                tab,
+                ws,
+                reg,
+                km,
+            )
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn build_pane(
         &self,
         tab: &TabSnapshot,
         active: bool,
         body_height: u16,
-        scroll_top: u64,
+        scroll: &PaneScroll,
         tab_id: helm_api::TabId,
         ws: &mut helm_core::Workspace,
         reg: &helm_core::Registry<helm_core::Workspace>,
         km: &helm_core::Keymap,
     ) -> Result<PaneRender, ApiError> {
-        let visible_rows = u32::from(body_height.saturating_sub(1));
+        let visible_rows = u32::from(body_height);
         self.page_rows.set(visible_rows.max(1));
-        let mut scroll_top = scroll_top;
+        let mut scroll_top = scroll.top;
         let mut request = window_for(
             Viewport {
                 visible_rows,
@@ -480,15 +3557,40 @@ impl App {
             },
             tab.total,
         );
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.list_window += 1);
         let mut window = query_list_window(ws, reg, km, tab_id, &request)?;
 
         if let Some(cursor) = window.cursor_index {
+            // Travel comes from the PREVIOUS rendered frame's cursor for
+            // this side: a step reveals which edge the cursor is heading
+            // for, so the reveal can park it with a context row beyond.
+            // Equal/absent (page keys keeping their screen line, Home/End,
+            // mouse clicks, restores) is treated as an absolute jump and
+            // gets bare-visibility handling only.
+            let derived = match scroll.cursor {
+                Some(prev) if cursor > prev => Travel::Down,
+                Some(prev) if cursor < prev => Travel::Up,
+                _ => Travel::Jump,
+            };
+            let travel = if active {
+                self.pending_travel.take().unwrap_or(derived)
+            } else {
+                derived
+            };
+            #[cfg(test)]
+            eprintln!(
+                "DBG bp active={active} cur={cursor} prev={:?} top={scroll_top} derived={derived:?} use={travel:?} h={visible_rows} total={} adj_hint",
+                scroll.cursor, tab.total,
+            );
             let adjusted = scroll_to_show_cursor(
                 cursor,
                 Viewport {
                     visible_rows,
                     scroll_top,
                 },
+                tab.total,
+                travel,
             );
             if adjusted != scroll_top {
                 scroll_top = adjusted;
@@ -499,12 +3601,16 @@ impl App {
                     },
                     tab.total,
                 );
+                #[cfg(test)]
+                self.bump_query_count(|counts| counts.list_window += 1);
                 window = query_list_window(ws, reg, km, tab_id, &request)?;
             }
         }
 
         Ok(PaneRender {
+            tab: tab_id,
             path: display_path(&tab.path),
+            filter: tab.filter.clone(),
             active,
             window,
             request,
@@ -513,30 +3619,39 @@ impl App {
         })
     }
 
-    fn draw_pane(&self, frame: &mut Frame, area: Rect, pane: &PaneRender) {
+    fn draw_pane(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        side: PaneSide,
+        pane: &PaneRender,
+        theme: &TuiTheme,
+    ) {
         let border_style = if pane.active {
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
+            theme.active_border
         } else {
-            Style::default().fg(Color::DarkGray)
+            theme.border
         };
 
+        let side_label = match (side, pane.active) {
+            (PaneSide::Left, true) => "[L active]",
+            (PaneSide::Right, true) => "[R active]",
+            (PaneSide::Left, false) => "[L]",
+            (PaneSide::Right, false) => "[R]",
+        };
         let title = format!(" {} ", pane.path);
         let block = Block::default()
             .borders(Borders::ALL)
+            .style(theme.surface)
             .border_style(border_style)
-            .title(title);
+            .title(title)
+            .title_bottom(format!(" {side_label} "));
 
         let inner = block.inner(area);
         frame.render_widget(block, area);
 
-        let items = pane_rows(pane);
-        let list = List::new(items).highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        );
+        let items = pane_rows(pane, theme);
+        let list = List::new(items).style(theme.primary);
 
         let list_area = inner.height.min(pane.body_height);
         let list_rect = Rect {
@@ -548,16 +3663,339 @@ impl App {
         frame.render_widget(list, list_rect);
     }
 
-    fn draw_status(&self, frame: &mut Frame, area: Rect) {
-        let text = match &self.mode {
-            UiMode::NamePrompt { command_id } => {
+    fn draw_jobs_shell(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &TuiTheme,
+        settings_error: Option<&str>,
+    ) {
+        let layout = calculate_layout(area, ShellSurface::Jobs);
+        let ShellContent::Jobs { area: jobs_area } = layout.content else {
+            self.draw_minimum_size(frame, area, theme);
+            return;
+        };
+
+        match self.query_jobs() {
+            Ok(jobs) => self.queue_jobs = jobs,
+            Err(err) => self.last_error = Some(format_api_error(&err)),
+        }
+        self.reconcile_job_selection();
+
+        let selected = match self.mode {
+            UiMode::Jobs { selected, .. } => selected,
+            _ => None,
+        };
+        let selected_info = selected.and_then(|job| match self.query_job(job) {
+            Ok(Some(info)) => {
+                self.job_cache.insert(job, info.clone());
+                Some(info)
+            }
+            Ok(None) => None,
+            Err(err) => {
+                self.last_error = Some(format_api_error(&err));
+                None
+            }
+        });
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme.active_border)
+            .style(theme.surface)
+            .title(" Jobs ");
+        let inner = block.inner(jobs_area);
+        frame.render_widget(block, jobs_area);
+
+        if self.queue_jobs.is_empty() {
+            frame.render_widget(
+                Paragraph::new("Queue is empty. File operations will appear here.")
+                    .style(theme.muted),
+                inner,
+            );
+        } else {
+            let detail_height = 4_u16.min(inner.height);
+            let list_height = inner.height.saturating_sub(detail_height);
+            self.page_rows.set(u32::from(list_height.max(1)));
+            let list_area = Rect::new(inner.x, inner.y, inner.width, list_height);
+            let detail_area = Rect::new(
+                inner.x,
+                inner.y.saturating_add(list_height),
+                inner.width,
+                detail_height,
+            );
+            let scroll = match self.mode {
+                UiMode::Jobs { scroll, .. } => scroll as usize,
+                _ => 0,
+            };
+            let items = self
+                .queue_jobs
+                .iter()
+                .skip(scroll)
+                .take(list_height as usize)
+                .map(|job| {
+                    let marker = if Some(job.id) == selected { ">" } else { " " };
+                    ListItem::new(format!(
+                        "{marker} #{} {} [{}]",
+                        job.id,
+                        job.verb,
+                        job_state_marker(job)
+                    ))
+                    .style(if Some(job.id) == selected {
+                        theme.selection
+                    } else {
+                        theme.primary
+                    })
+                });
+            frame.render_widget(List::new(items), list_area);
+
+            if let Some(job) = selected_info.as_ref() {
+                frame.render_widget(
+                    Paragraph::new(job_detail_text(job)).style(job_style(job, theme)),
+                    detail_area,
+                );
+            }
+        }
+
+        self.draw_job_nested_surface(frame, jobs_area, selected_info.as_ref(), theme);
+        frame.render_widget(
+            Paragraph::new("↑/↓ Select  Enter: Actions  e: Errors  Esc: Browse").style(theme.muted),
+            layout.quick_filter,
+        );
+        let queue = aggregate_queue(
+            self.shell.writes_available(),
+            self.shell.queue_error(),
+            &self.queue_jobs,
+        );
+        self.draw_queue_strip(frame, layout.progress, theme, &queue);
+        self.draw_status(frame, layout.status, theme, settings_error);
+    }
+
+    fn reconcile_job_selection(&mut self) {
+        let ids: Vec<JobId> = self.queue_jobs.iter().map(|job| job.id).collect();
+        if let UiMode::Jobs {
+            selected,
+            scroll,
+            view,
+        } = &mut self.mode
+        {
+            let before = *selected;
+            if selected.is_none_or(|id| !ids.contains(&id)) {
+                *selected = ids.first().copied();
+            }
+            *scroll = selected
+                .and_then(|id| ids.iter().position(|candidate| *candidate == id))
+                .unwrap_or(0) as u64;
+            if *selected != before {
+                *view = JobPanelView::List;
+                self.visible_job_errors = None;
+            }
+        }
+    }
+
+    fn sync_visible_job_errors(&mut self) -> Option<(JobId, u64)> {
+        let target = match self.mode {
+            UiMode::Jobs {
+                selected: Some(job),
+                view: JobPanelView::Errors { offset },
+                ..
+            } => Some((job, offset)),
+            _ => None,
+        };
+        let eligible = target.filter(|(job, _)| {
+            self.job_cache
+                .get(job)
+                .or_else(|| self.queue_jobs.iter().find(|info| info.id == *job))
+                .is_some_and(job_errors_eligible)
+        });
+        self.visible_job_errors = eligible.map(|(job, _)| job);
+        eligible
+    }
+
+    fn draw_job_nested_surface(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        selected: Option<&JobInfo>,
+        theme: &TuiTheme,
+    ) {
+        let view = match self.mode {
+            UiMode::Jobs { ref view, .. } => view.clone(),
+            _ => return,
+        };
+        let JobPanelView::Errors { offset } = view else {
+            if view == JobPanelView::Actions {
+                if let Some(job) = selected {
+                    let primary = if job.awaiting_resume {
+                        "p: Resume recovered"
+                    } else {
+                        match job.state {
+                            JobState::Running => "p: Pause",
+                            JobState::Paused => "p: Resume",
+                            _ => "p: No pause/resume action",
+                        }
+                    };
+                    let cancel = if can_cancel_job(job) {
+                        "c: Cancel (confirmation required)"
+                    } else {
+                        "c: Cancel unavailable (terminal)"
+                    };
+                    let conflict =
+                        if job.state == JobState::AwaitingDecision && job.parked_on.is_some() {
+                            "o/s/r/f: Overwrite / Skip / Rename / Fail"
+                        } else {
+                            "o/s/r/f: No parked conflict"
+                        };
+                    frame.render_widget(
+                        Paragraph::new(format!(
+                            "Actions #{}\n{primary}\n{cancel}\n{conflict}\nEsc: Back",
+                            job.id
+                        ))
+                        .block(
+                            Block::default()
+                                .borders(Borders::ALL)
+                                .title(" Job actions "),
+                        )
+                        .style(theme.warning),
+                        area,
+                    );
+                }
+            } else if view == JobPanelView::ConfirmCancel {
+                if let Some(job) = selected {
+                    frame.render_widget(
+                        Paragraph::new(format!(
+                            "Cancel job #{}? [y] Confirm  [n/Esc] Keep running",
+                            job.id
+                        ))
+                        .block(
+                            Block::default()
+                                .borders(Borders::ALL)
+                                .title(" Confirm cancel "),
+                        )
+                        .style(theme.warning),
+                        area,
+                    );
+                }
+            }
+            return;
+        };
+        let Some(job) = selected.filter(|job| job_errors_eligible(job)) else {
+            self.visible_job_errors = None;
+            if let UiMode::Jobs { view, .. } = &mut self.mode {
+                *view = JobPanelView::List;
+            }
+            return;
+        };
+        self.visible_job_errors = Some(job.id);
+        let errors = match self.query_job_errors_window(job.id, offset, JOB_ERRORS_PAGE_LEN) {
+            Ok(errors) => {
+                self.job_error_cache.insert(job.id, errors.clone());
+                errors
+            }
+            Err(err) => {
+                self.last_error = Some(format_api_error(&err));
+                return;
+            }
+        };
+        let lines = if errors.errors.is_empty() {
+            vec![Line::from("No recorded failures on this page.")]
+        } else {
+            errors
+                .errors
+                .iter()
+                .map(|error| Line::from(format!("{} — {}", error.path.as_str(), error.reason)))
+                .collect()
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme.failure)
+            .title(format!(
+                " Errors #{} — {} total — offset {} — Esc: Back ",
+                job.id, errors.total, offset
+            ));
+        frame.render_widget(
+            Paragraph::new(lines).block(block).style(theme.failure),
+            area,
+        );
+    }
+
+    fn draw_queue_strip(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &TuiTheme,
+        summary: &QueueSummary,
+    ) {
+        let style = match summary.kind {
+            QueueKind::Unavailable | QueueKind::Failure => theme.failure,
+            QueueKind::Waiting => theme.warning,
+            QueueKind::Active => theme.progress,
+            QueueKind::Idle => theme.success,
+        };
+        frame.render_widget(Paragraph::new(summary.text.as_str()).style(style), area);
+    }
+
+    fn draw_quick_filter(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        pane: &PaneRender,
+        theme: &TuiTheme,
+    ) {
+        let (text, style) = match &self.mode {
+            UiMode::QuickFilter {
+                tab,
+                draft,
+                committed,
+                ..
+            } if *tab == pane.tab => {
+                if draft == committed {
+                    (
+                        format!("Filter [editing]: {draft}█ — {} matches", pane.window.total),
+                        theme.selection,
+                    )
+                } else {
+                    let committed = if committed.is_empty() {
+                        "off"
+                    } else {
+                        committed
+                    };
+                    (
+                        format!(
+                            "Filter [editing]: {draft}█ — not applied; committed: {committed} — {} matches",
+                            pane.window.total
+                        ),
+                        theme.warning,
+                    )
+                }
+            }
+            _ => {
+                let filter = pane.filter.as_deref().unwrap_or("off");
+                (
+                    format!("Filter: {filter} — {} matches", pane.window.total),
+                    theme.muted,
+                )
+            }
+        };
+        frame.render_widget(Paragraph::new(text).style(style), area);
+    }
+
+    fn draw_status(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &TuiTheme,
+        settings_error: Option<&str>,
+    ) {
+        let (text, style) = match &self.mode {
+            UiMode::NamePrompt { command_id } => (
                 format!(
-                    "{}: {}{}",
+                    "Prompt: {}: {}{}",
                     name_prompt_label(command_id),
                     self.name_prompt_input,
                     "█"
-                )
-            }
+                ),
+                theme.warning,
+            ),
             UiMode::Conflict { job } => {
                 let body = self
                     .query_job(*job)
@@ -567,25 +4005,85 @@ impl App {
                     .as_ref()
                     .map(|c| format_conflict_body(Some(c)))
                     .unwrap_or_else(|| format_conflict_body(None));
-                format!("Conflict #{job} — {body} — {}", conflict_key_hints())
+                (
+                    format!("Conflict: #{job} — {body} — {}", conflict_key_hints()),
+                    theme.failure,
+                )
             }
-            UiMode::Normal => self.normal_status_text(),
-            UiMode::ConfirmDelete { target } => confirm_delete_prompt(target),
+            UiMode::Normal => {
+                if let Some(error) = settings_error {
+                    (error.to_string(), theme.failure)
+                } else if let Some(error) = self.normal_status_text(theme) {
+                    error
+                } else {
+                    (String::new(), theme.primary)
+                }
+            }
+            UiMode::ConfirmDelete { target } => (
+                format!("Confirm: {}", confirm_delete_prompt(target)),
+                theme.warning,
+            ),
+            UiMode::QuickFilter { .. } => self
+                .normal_status_text(theme)
+                .unwrap_or_else(|| (String::new(), theme.primary)),
+            UiMode::Jobs { .. } => self
+                .normal_status_text(theme)
+                .unwrap_or_else(|| (String::new(), theme.primary)),
+            UiMode::Viewer => self
+                .normal_status_text(theme)
+                .unwrap_or_else(|| ("Viewer: Esc/F3 close".to_string(), theme.muted)),
+            UiMode::ViewerGoto => {
+                let (input, error) = self
+                    .viewer
+                    .as_ref()
+                    .map(|viewer| (viewer.goto_input.as_str(), viewer.goto_error.as_deref()))
+                    .unwrap_or_default();
+                let suffix = error.map(|error| format!(" — {error}")).unwrap_or_default();
+                (format!("Goto offset: {input}█{suffix}"), theme.warning)
+            }
+            UiMode::Search => self
+                .last_error
+                .as_ref()
+                .map(|error| (format!("Search: {error}"), theme.failure))
+                .unwrap_or_else(|| ("Search".to_string(), theme.muted)),
+            UiMode::Palette => ("Command Palette".to_string(), theme.muted),
+            UiMode::Connections => ("Connections".to_string(), theme.muted),
+            UiMode::Locations => ("Locations".to_string(), theme.muted),
         };
         if text.is_empty() {
             return;
         }
-        let paragraph = Paragraph::new(Line::from(Span::styled(
-            text,
-            Style::default().fg(Color::Yellow),
-        )));
+        let paragraph = Paragraph::new(Line::from(Span::styled(text, style)));
         frame.render_widget(paragraph, area);
+    }
+
+    fn draw_minimum_size(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        frame.render_widget(
+            Paragraph::new("Terminal too small — resize to at least 24×6.").style(theme.warning),
+            area,
+        );
+    }
+
+    fn draw_search_minimum_size(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        frame.render_widget(
+            Paragraph::new("Terminal too small — resize to at least 24×8.").style(theme.warning),
+            area,
+        );
     }
 
     fn sync_conflict_mode(&mut self) {
         if matches!(
             self.mode,
-            UiMode::NamePrompt { .. } | UiMode::ConfirmDelete { .. }
+            UiMode::NamePrompt { .. }
+                | UiMode::ConfirmDelete { .. }
+                | UiMode::QuickFilter { .. }
+                | UiMode::Jobs { .. }
+                | UiMode::Viewer
+                | UiMode::ViewerGoto
+                | UiMode::Search
+                | UiMode::Palette
+                | UiMode::Connections
+                | UiMode::Locations
         ) {
             return;
         }
@@ -621,6 +4119,8 @@ impl App {
     }
 
     fn query_jobs(&self) -> Result<Vec<JobInfo>, ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.jobs += 1);
         self.shell.with_workspace(|ws, reg, km| {
             match handle_query(Some(ws), reg, km, Query::Jobs)? {
                 QueryResult::Jobs(jobs) => Ok(jobs),
@@ -629,13 +4129,152 @@ impl App {
         })
     }
 
+    fn query_commands(&self, query: &Query) -> Result<Vec<helm_api::CommandInfo>, ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.commands += 1);
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, query.clone())? {
+                QueryResult::Commands(commands) => Ok(commands),
+                other => Err(api_internal(format!("expected Commands, got {other:?}"))),
+            }
+        })
+    }
+
+    fn query_connections(&self) -> Result<Vec<helm_api::ConnectionInfo>, ApiError> {
+        if let Some(reason) = self.shell.connections_error() {
+            return Err(ApiError {
+                kind: helm_api::ApiErrorKind::ConnectionsIo,
+                target: None,
+                reason: reason.to_owned(),
+                action: None,
+            });
+        }
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::Connections)? {
+                QueryResult::Connections(connections) => Ok(connections),
+                other => Err(api_internal(format!("expected Connections, got {other:?}"))),
+            }
+        })
+    }
+
+    fn query_locations(&self) -> Result<Vec<helm_api::LocationInfo>, ApiError> {
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::Locations)? {
+                QueryResult::Locations(locations) => Ok(locations),
+                other => Err(api_internal(format!("expected Locations, got {other:?}"))),
+            }
+        })
+    }
+
     fn query_job(&self, job: JobId) -> Result<Option<JobInfo>, ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.job += 1);
         self.shell.with_workspace(|ws, reg, km| {
             match handle_query(Some(ws), reg, km, Query::Job { job })? {
                 QueryResult::Job(info) => Ok(info),
                 other => Err(api_internal(format!("expected Job, got {other:?}"))),
             }
         })
+    }
+
+    fn query_job_errors_window(
+        &self,
+        job: JobId,
+        offset: u64,
+        len: u32,
+    ) -> Result<JobErrorWindow, ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.job_errors += 1);
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::JobErrors { job, offset, len })? {
+                QueryResult::JobErrors(errors) => Ok(errors),
+                other => Err(api_internal(format!("expected JobErrors, got {other:?}"))),
+            }
+        })
+    }
+
+    fn query_theme(&self) -> Result<ThemeChoice, ApiError> {
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::Settings)? {
+                QueryResult::Settings(settings) => Ok(settings.ui.theme),
+                other => Err(api_internal(format!("expected Settings, got {other:?}"))),
+            }
+        })
+    }
+
+    fn query_view(&self, offset: u64) -> Result<ViewResult, ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.view += 1);
+        let len = self.viewer_rows.get().max(1);
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::View { offset, len })? {
+                QueryResult::View(view) => Ok(view),
+                other => Err(api_internal(format!("expected View, got {other:?}"))),
+            }
+        })
+    }
+
+    fn query_quick_view(&self, offset: u64) -> Result<ViewResult, ApiError> {
+        let len = self.viewer_rows.get().max(1);
+        #[cfg(test)]
+        self.bump_query_count(|counts| {
+            counts.quick_view += 1;
+            counts.last_quick_view_len = Some(len);
+        });
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::QuickView { offset, len })? {
+                QueryResult::View(view) => Ok(view),
+                other => Err(api_internal(format!(
+                    "expected QuickView result, got {other:?}"
+                ))),
+            }
+        })
+    }
+
+    fn query_find(&self, offset: u64, len: u32) -> Result<helm_api::FindResult, ApiError> {
+        debug_assert_ne!(len, 0, "find queries must be viewport bounded and non-zero");
+        #[cfg(test)]
+        self.bump_query_count(|counts| {
+            counts.find += 1;
+            counts.last_find_len = Some(len);
+        });
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::Find { offset, len })? {
+                QueryResult::Find(result) => Ok(result),
+                other => Err(api_internal(format!("expected Find, got {other:?}"))),
+            }
+        })
+    }
+
+    fn sync_quick_view(&mut self, offsets: ViewerOffsets) {
+        match self.query_quick_view(offsets.domain) {
+            Ok(result) => {
+                self.quick_view = Some(QuickViewerState {
+                    offsets,
+                    content: QuickViewContent::Preview(result),
+                });
+                self.last_error = None;
+            }
+            Err(err) if err.kind == helm_api::ApiErrorKind::QuickViewDisabled => {
+                self.quick_view = None;
+                self.last_error = None;
+            }
+            Err(err) if err.kind == helm_api::ApiErrorKind::NoViewerSession => {
+                self.quick_view = Some(QuickViewerState {
+                    offsets,
+                    content: QuickViewContent::NoPreview,
+                });
+                self.last_error = None;
+            }
+            Err(err) => {
+                let message = format_typed_api_error(&err);
+                self.quick_view = Some(QuickViewerState {
+                    offsets,
+                    content: QuickViewContent::Error(message.clone()),
+                });
+                self.last_error = Some(message);
+            }
+        }
     }
 
     fn resolve_sequence(&self, sequence: &[String]) -> Result<ChordResolution, ApiError> {
@@ -671,34 +4310,52 @@ impl App {
             })
     }
 
-    fn needs_status_line(&self) -> bool {
-        self.last_error.is_some() || self.mode != UiMode::Normal || !self.shell.writes_available()
-    }
-
-    fn normal_status_text(&self) -> String {
+    fn normal_status_text(&self, theme: &TuiTheme) -> Option<(String, Style)> {
         if let Some(err) = &self.last_error {
-            return err.clone();
+            return Some((format!("Error: {err}"), theme.failure));
         }
         if !self.shell.writes_available() {
-            return self
+            let message = self
                 .shell
                 .queue_error()
                 .map(str::to_owned)
                 .unwrap_or_else(|| "writes unavailable".to_string());
+            return Some((format!("Warning: {message}"), theme.warning));
         }
-        String::new()
+        if self.quick_view.is_some() {
+            return Some((
+                "Quick View: ↑/↓ select  PgUp/PgDn scroll  ←/→ clip  Home reset  Ctrl+Q close"
+                    .to_string(),
+                theme.muted,
+            ));
+        }
+        None
     }
 
     fn record_outcome(&mut self, outcome: FeedOutcome) -> FeedOutcome {
         match &outcome {
             FeedOutcome::Failed { message } => self.last_error = Some(message.clone()),
             FeedOutcome::Executed { .. }
+            | FeedOutcome::SearchOpened { .. }
             | FeedOutcome::NeedsName { .. }
             | FeedOutcome::ConflictResolved { .. } => self.last_error = None,
             _ => {}
         }
         outcome
     }
+}
+
+fn changes_active_tab_or_pane(command_id: &str) -> bool {
+    matches!(
+        command_id,
+        "panel.switch"
+            | "panel.swap"
+            | "tab.next"
+            | "tab.prev"
+            | "tab.new"
+            | "tab.close"
+            | "tab.activate"
+    )
 }
 
 fn query_list_window(
@@ -727,6 +4384,18 @@ fn format_api_error(err: &ApiError) -> String {
     err.reason.clone()
 }
 
+fn format_typed_api_error(err: &ApiError) -> String {
+    format!("{:?}: {}", err.kind, err.reason)
+}
+
+fn goto_error_text(error: GotoOffsetError) -> &'static str {
+    match error {
+        GotoOffsetError::Empty => "Invalid offset: enter a whole number",
+        GotoOffsetError::Invalid => "Invalid offset: use decimal digits only",
+        GotoOffsetError::Overflow => "Invalid offset: number is too large",
+    }
+}
+
 fn api_internal(message: String) -> ApiError {
     ApiError {
         kind: helm_api::ApiErrorKind::Ops,
@@ -740,50 +4409,148 @@ fn find_tab(tabs: &[TabSnapshot], active: helm_api::TabId) -> Option<&TabSnapsho
     tabs.iter().find(|t| t.tab == active)
 }
 
+fn pane_snapshot(snapshot: &WorkspaceSnapshot, side: PaneSide) -> &helm_api::PaneSnapshot {
+    if side == PaneSide::Left {
+        &snapshot.left
+    } else {
+        &snapshot.right
+    }
+}
+
+fn job_state_marker(job: &JobInfo) -> &'static str {
+    if job.awaiting_resume {
+        return "RECOVERY";
+    }
+    match job.state {
+        JobState::Queued => "QUEUED",
+        JobState::Running => "RUNNING",
+        JobState::Paused => "PAUSED",
+        JobState::AwaitingDecision => "WAITING",
+        JobState::Completed => "DONE",
+        JobState::CompletedWithErrors => "DONE WITH ERRORS",
+        JobState::Failed => "FAILED",
+        JobState::Cancelled => "CANCELLED",
+    }
+}
+
+fn job_errors_eligible(job: &JobInfo) -> bool {
+    matches!(job.state, JobState::Failed | JobState::CompletedWithErrors)
+}
+
+fn job_detail_text(job: &JobInfo) -> String {
+    let progress = if job.progress.bytes_total > 0 {
+        format!(
+            "{}/{} bytes",
+            job.progress.bytes_done, job.progress.bytes_total
+        )
+    } else if job.progress.items_total > 0 {
+        format!(
+            "{}/{} items",
+            job.progress.items_done, job.progress.items_total
+        )
+    } else {
+        "progress indeterminate".to_string()
+    };
+    format!(
+        "#{} {} [{}] — {progress}\nfailures: {}  skipped: {}  recovery: {}  conflict: {}",
+        job.id,
+        job.verb,
+        job_state_marker(job),
+        job.failure_count,
+        job.skipped,
+        if job.awaiting_resume {
+            "required"
+        } else {
+            "no"
+        },
+        if job.parked_on.is_some() {
+            "waiting"
+        } else {
+            "none"
+        },
+    )
+}
+
+fn job_style(job: &JobInfo, theme: &TuiTheme) -> Style {
+    match job.state {
+        JobState::AwaitingDecision => theme.warning,
+        JobState::Failed => theme.failure,
+        JobState::CompletedWithErrors if job.failure_count > 0 => theme.failure,
+        state if state.is_terminal() => theme.success,
+        _ => theme.progress,
+    }
+}
+
+fn query_workspace(
+    ws: &mut helm_core::Workspace,
+    reg: &helm_core::Registry<helm_core::Workspace>,
+    km: &helm_core::Keymap,
+) -> Result<WorkspaceSnapshot, ApiError> {
+    match handle_query(Some(ws), reg, km, Query::Workspace)? {
+        QueryResult::Workspace(snapshot) => Ok(snapshot),
+        other => Err(api_internal(format!("expected Workspace, got {other:?}"))),
+    }
+}
+
 fn display_path(path: &helm_api::VPathRepr) -> String {
     path.as_str().to_string()
 }
 
-fn pane_rows(pane: &PaneRender) -> Vec<ListItem<'static>> {
-    let offset = pane.request.offset;
+fn non_empty(value: &str) -> Option<&str> {
+    (!value.is_empty()).then_some(value)
+}
+
+fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
+    // The fetched window starts OVERSCAN_ROWS above the viewport (clamped
+    // against both listing ends), so the first window row is usually NOT
+    // scroll_top. Rendering must begin AT scroll_top: ratatui's List draws
+    // from item 0 of whatever it is handed, so without this skip every row
+    // shifts down by the overscan once scrolled — pushing the highlighted
+    // row off-screen in one direction while up-scrolling re-aligns it
+    // differently (asymmetric-looking scrolling).
+    let skipped = pane.scroll_top.saturating_sub(pane.request.offset);
+    let skip = usize::try_from(skipped).unwrap_or(usize::MAX);
     let cursor = pane.window.cursor_index;
     pane.window
         .rows
         .iter()
+        .skip(skip)
         .enumerate()
         .map(|(i, row)| {
-            let index = offset + u64::try_from(i).unwrap_or(0);
+            let index = pane
+                .scroll_top
+                .saturating_add(u64::try_from(i).unwrap_or(0));
             let is_cursor = cursor == Some(index);
-            ListItem::new(format_row(row, is_cursor))
+            ListItem::new(format_row(row, is_cursor, theme))
         })
         .collect()
 }
 
-fn format_row(row: &Row, is_cursor: bool) -> Line<'static> {
+fn format_row(row: &Row, is_cursor: bool, theme: &TuiTheme) -> Line<'static> {
     let mark = if row.selected {
-        Span::styled("* ", Style::default().fg(Color::Yellow))
+        Span::styled("* ", theme.selection)
     } else {
-        Span::raw("  ")
+        Span::styled("  ", theme.primary)
     };
-    let name_style = row_style(row, is_cursor);
+    let name_style = row_style(row, is_cursor, theme);
     let name = Span::styled(row.name.clone(), name_style);
-    let size = Span::raw(format_size(row));
-    Line::from(vec![mark, name, Span::raw(" "), size])
+    let size = Span::styled(format_size(row), theme.muted);
+    Line::from(vec![mark, name, Span::styled(" ", theme.primary), size])
 }
 
-fn row_style(row: &Row, is_cursor: bool) -> Style {
+fn row_style(row: &Row, is_cursor: bool, theme: &TuiTheme) -> Style {
     let mut style = if row.is_dir {
-        Style::default().fg(Color::Blue)
+        theme.directory
     } else if row.is_symlink {
-        Style::default().fg(Color::Magenta)
+        theme.symlink
     } else {
-        Style::default()
+        theme.primary
     };
     if row.is_hidden {
-        style = style.dim();
+        style = style.add_modifier(Modifier::DIM);
     }
     if is_cursor {
-        style = style.add_modifier(Modifier::REVERSED);
+        style = style.patch(theme.cursor);
     }
     style
 }
@@ -816,6 +4583,7 @@ fn format_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use ratatui::backend::TestBackend;
+    use ratatui::style::Color;
     use ratatui::Terminal;
     use std::path::Path;
     use std::str::FromStr;
@@ -830,13 +4598,4224 @@ mod tests {
         dir
     }
 
-    /// Every open in this module goes through `test_support`, which pins the
-    /// queue directory and settings file per call under the one process-wide
+    /// Every open in this module goes through `test_support`, which pins every
+    /// ambient store path per call under the one process-wide
     /// environment lock. This helper used to call `ShellState::open` with no
     /// lock and no overrides at all, which is what made the suite fail about
     /// one run in twelve on tests that never touched the environment (F40).
     fn open_app(root: &Path) -> crate::test_support::IsolatedApp {
         crate::test_support::open_isolated_app(root)
+    }
+
+    #[test]
+    fn drive_menu_route_opens_locations_for_command_target_pane() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+
+        assert_eq!(
+            app.handle_chord(Chord::from_str("Alt+F2").expect("Alt+F2")),
+            FeedOutcome::Executed {
+                id: "panel.drive_menu".to_string(),
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Locations);
+        let picker = app.locations.as_ref().expect("locations picker");
+        assert_eq!(picker.target(), PaneSide::Right);
+        assert!(!picker.rows().is_empty());
+    }
+
+    #[test]
+    fn locations_picker_renders_capacity_from_projected_rows() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let gib = 1024_u64.pow(3);
+        let long_root = "/this/is/a/very/long/location/root/that/must/not/hide/capacity";
+        app.locations = Some(LocationPickerState::new(
+            PaneSide::Left,
+            vec![
+                helm_api::LocationInfo {
+                    id: "hidden".to_string(),
+                    label: "Hidden first row".to_string(),
+                    kind: helm_api::LocationKind::Local,
+                    root: helm_api::VPathRepr::new("/hidden"),
+                    availability: helm_api::LocationAvailability::Available,
+                    total_bytes: Some(128 * gib),
+                    available_bytes: Some(8 * gib),
+                },
+                helm_api::LocationInfo {
+                    id: "fixture".to_string(),
+                    label: "Fixture".to_string(),
+                    kind: helm_api::LocationKind::System,
+                    root: helm_api::VPathRepr::new(long_root),
+                    availability: helm_api::LocationAvailability::Available,
+                    total_bytes: Some(256 * gib),
+                    available_bytes: Some(12 * gib),
+                },
+            ],
+        ));
+        app.mode = UiMode::Locations;
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Down,
+        ));
+        app.reset_query_counts();
+
+        let text = buffer_text(&render_buffer(&mut app, 30, 7));
+        assert!(text.contains("Locations"), "picker title missing: {text}");
+        assert!(
+            !text.contains("Hidden first row"),
+            "physical row height must bound the visible slice: {text}"
+        );
+        assert!(text.contains("Fixture"), "label missing: {text}");
+        assert!(text.contains("System"), "kind missing: {text}");
+        assert!(text.contains("/this/is/a/"), "root missing: {text}");
+        assert!(
+            text.contains("12.0 GiB free of 256 GiB"),
+            "capacity missing: {text}"
+        );
+        assert_eq!(
+            app.query_counts().jobs,
+            0,
+            "locations redraw must not poll the job queue"
+        );
+    }
+
+    #[test]
+    fn locations_picker_failed_open_keeps_and_renders_typed_error() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.locations = Some(LocationPickerState::new(
+            PaneSide::Left,
+            vec![helm_api::LocationInfo {
+                id: "missing-location".to_string(),
+                label: "Missing".to_string(),
+                kind: helm_api::LocationKind::Remote,
+                root: helm_api::VPathRepr::new("/missing"),
+                availability: helm_api::LocationAvailability::Unavailable,
+                total_bytes: None,
+                available_bytes: None,
+            }],
+        ));
+        app.mode = UiMode::Locations;
+
+        let message = match app.handle_key(KeyEvent::from(KeyCode::Enter)) {
+            FeedOutcome::Failed { message } => message,
+            other => panic!("expected typed open failure, got {other:?}"),
+        };
+        assert_eq!(app.mode(), &UiMode::Locations);
+        assert!(app.locations.is_some());
+        assert_eq!(app.last_error.as_deref(), Some(message.as_str()));
+
+        let text = buffer_text(&render_buffer(&mut app, 100, 10));
+        assert!(text.contains("[ERROR]"), "error marker missing: {text}");
+        assert!(
+            text.contains(&message),
+            "typed open error must remain visible: {text}"
+        );
+    }
+
+    #[test]
+    fn locations_picker_enter_opens_selected_location_in_stored_pane() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let before = app.workspace_snapshot().expect("workspace before picker");
+        app.handle_chord(Chord::from_str("Alt+F2").expect("Alt+F2"));
+        let selected_root = app
+            .locations
+            .as_ref()
+            .and_then(LocationPickerState::selected)
+            .expect("selected location")
+            .root
+            .clone();
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed {
+                id: "locations.open".to_string(),
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(app.locations.is_none());
+
+        let after = app.workspace_snapshot().expect("workspace after open");
+        assert_eq!(after.left, before.left, "left pane must not change");
+        let right_tab = find_tab(&after.right.tabs, after.right.active_tab).expect("right tab");
+        assert_eq!(right_tab.path.as_str(), selected_root);
+    }
+
+    #[test]
+    fn locations_picker_escape_closes_without_navigation() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let before = app.workspace_snapshot().expect("workspace before picker");
+        app.handle_chord(Chord::from_str("Alt+F1").expect("Alt+F1"));
+        let row_count = app
+            .locations
+            .as_ref()
+            .expect("locations picker")
+            .rows()
+            .len();
+        app.handle_key(KeyEvent::from(KeyCode::Up));
+        assert_eq!(
+            app.locations
+                .as_ref()
+                .expect("locations picker")
+                .selected_index(),
+            Some(0)
+        );
+        for _ in 0..=row_count {
+            app.handle_key(KeyEvent::from(KeyCode::Down));
+        }
+        assert_eq!(
+            app.locations
+                .as_ref()
+                .expect("locations picker")
+                .selected_index(),
+            Some(row_count - 1)
+        );
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(app.locations.is_none());
+        assert_eq!(
+            app.workspace_snapshot().expect("workspace after escape"),
+            before
+        );
+    }
+
+    fn save_connection_fixture(app: &mut App, nickname: &str, host: &str) {
+        app.execute_command(
+            "connections.save",
+            serde_json::json!({
+                "nickname": nickname,
+                "kind": "sftp",
+                "host": host,
+                "port": 2222,
+                "username": "fixture-user",
+                "remote_root": "/srv/fixture",
+                "auto_reconnect": true
+            }),
+        )
+        .expect("save connection fixture");
+    }
+
+    fn connections_path(app: &App) -> std::path::PathBuf {
+        app.shell.with_workspace(|ws, _, _| {
+            ws.connection_store()
+                .expect("connection store")
+                .path()
+                .to_path_buf()
+        })
+    }
+
+    #[test]
+    fn task_3_1_manager_refresh_failure_preserves_marked_last_good_rows() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "last-good", "good.example");
+
+        assert_eq!(
+            app.execute_or_confirm("connections.manager_open", serde_json::Value::Null),
+            FeedOutcome::Executed {
+                id: "connections.manager_open".into()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Connections);
+        let manager = app.connections.as_ref().expect("manager state");
+        assert_eq!(manager.connections().len(), 1);
+        assert_eq!(manager.connections()[0].nickname, "last-good");
+
+        std::fs::write(connections_path(&app), "not valid = [")
+            .expect("corrupt connection fixture");
+        let outcome = app.handle_key(KeyEvent::from(KeyCode::Char('r')));
+
+        assert!(matches!(outcome, FeedOutcome::Failed { .. }));
+        let manager = app.connections.as_ref().expect("manager remains open");
+        assert_eq!(manager.connections().len(), 1);
+        assert_eq!(manager.connections()[0].host, "good.example");
+        let projection = crate::connections::project_connections(
+            manager,
+            crate::connections::ConnectionLayout::for_size(100, 16),
+        );
+        assert!(projection.stale);
+        assert!(
+            projection
+                .error
+                .as_deref()
+                .is_some_and(|error| { error.contains("Connections") && error.contains("TOML") }),
+            "typed refresh error: {:?}",
+            projection.error
+        );
+    }
+
+    #[test]
+    fn task_3_1_manual_refresh_failure_takes_priority_over_older_action_error() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "priority", "remote.example");
+        register_fixture_remote(&app, true);
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        let open_failure = app.handle_key(KeyEvent::from(KeyCode::Char('o')));
+        assert!(matches!(
+            open_failure,
+            FeedOutcome::Failed { ref message } if message.contains("fixture open denied")
+        ));
+
+        std::fs::write(connections_path(&app), "newer refresh = [")
+            .expect("corrupt connection fixture");
+        app.handle_key(KeyEvent::from(KeyCode::Char('r')));
+
+        let manager = app.connections.as_ref().expect("manager remains open");
+        assert_eq!(manager.connections()[0].nickname, "priority");
+        let projection = crate::connections::project_connections(
+            manager,
+            crate::connections::ConnectionLayout::for_size(100, 16),
+        );
+        assert!(projection.stale);
+        let error = projection.error.expect("combined error context");
+        let query_index = error.find("Connections").expect("query error first");
+        let action_index = error
+            .find("fixture open denied")
+            .expect("older action context retained");
+        assert!(
+            query_index < action_index,
+            "new query error must have priority: {error}"
+        );
+    }
+
+    #[test]
+    fn task_3_2_connection_form_keyboard_lifecycle_is_secret_free() {
+        use crate::connections::ConnectionField;
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "editable", "old.example");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('n')));
+        let manager = app.connections.as_ref().expect("manager state");
+        assert_eq!(manager.form_focus(), Some(ConnectionField::Nickname));
+        assert_eq!(manager.form.as_ref().expect("new form").port, 22);
+        assert!(manager.form.as_ref().expect("new form").nickname.is_empty());
+
+        for character in "fresh".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        for character in "new.example".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        app.handle_key(KeyEvent::from(KeyCode::Backspace));
+        app.handle_key(KeyEvent::from(KeyCode::Backspace));
+        for character in "2200".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        for character in "alice".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        for character in "/srv/new".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        app.handle_key(KeyEvent::from(KeyCode::Char(' ')));
+
+        let manager = app.connections.as_ref().expect("manager state");
+        let args = manager.form_save_args().expect("save args");
+        assert_eq!(args["nickname"], "fresh");
+        assert_eq!(args["host"], "new.example");
+        assert_eq!(args["port"], 2200);
+        assert_eq!(args["username"], "alice");
+        assert_eq!(args["remote_root"], "/srv/new");
+        assert_eq!(args["auto_reconnect"], true);
+        assert!(args.get("password").is_none());
+
+        app.handle_key(KeyEvent::from(KeyCode::BackTab));
+        assert_eq!(
+            app.connections.as_ref().expect("manager").form_focus(),
+            Some(ConnectionField::RemoteRoot)
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert!(app.connections.as_ref().expect("manager").form.is_none());
+        assert_eq!(app.mode(), &UiMode::Connections);
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('e')));
+        let edit = app
+            .connections
+            .as_ref()
+            .and_then(|manager| manager.form.as_ref())
+            .expect("edit form");
+        assert_eq!(edit.nickname, "editable");
+        assert_eq!(edit.host, "old.example");
+    }
+
+    #[test]
+    fn task_3_2_modified_character_keys_do_not_type_or_trigger_manager_actions() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "protected", "protected.example");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+
+        for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            assert_eq!(
+                app.handle_key(KeyEvent::new(KeyCode::Char('d'), modifiers)),
+                FeedOutcome::Ignored
+            );
+            assert!(app.connections.as_ref().expect("manager").prompt.is_none());
+            assert_eq!(
+                app.handle_key(KeyEvent::new(KeyCode::Char('n'), modifiers)),
+                FeedOutcome::Ignored
+            );
+            assert!(app.connections.as_ref().expect("manager").form.is_none());
+        }
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('n')));
+        for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            app.handle_key(KeyEvent::new(KeyCode::Char('x'), modifiers));
+        }
+        assert!(app
+            .connections
+            .as_ref()
+            .and_then(|manager| manager.form.as_ref())
+            .expect("new form")
+            .nickname
+            .is_empty());
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('d')));
+        for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            app.handle_key(KeyEvent::new(KeyCode::Char('y'), modifiers));
+            assert!(app
+                .query_connections()
+                .expect("connection remains before plain confirmation")
+                .iter()
+                .any(|connection| connection.nickname == "protected"));
+        }
+        assert!(app.connections.as_ref().expect("manager").prompt.is_some());
+    }
+
+    #[test]
+    fn task_3_3_save_upserts_and_confirmed_delete_mutate_the_store() {
+        use crate::connections::{ConnectionForm, NestedPrompt};
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "alpha", "alpha.example");
+        save_connection_fixture(&mut app, "bravo", "bravo.example");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        app.handle_key(KeyEvent::from(KeyCode::Down));
+        assert_eq!(
+            app.connections
+                .as_ref()
+                .and_then(ConnectionManagerState::selected_nickname),
+            Some("bravo")
+        );
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('e')));
+        app.connections.as_mut().expect("manager").form = Some(ConnectionForm {
+            nickname: "bravo".into(),
+            host: "updated.example".into(),
+            port: 2201,
+            username: "updated-user".into(),
+            remote_root: Some("/updated".into()),
+            auto_reconnect: false,
+        });
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed {
+                id: "connections.save".into()
+            }
+        );
+        let saved = app.query_connections().expect("query saved connections");
+        assert_eq!(saved.len(), 2, "save must upsert the selected nickname");
+        let updated = saved
+            .iter()
+            .find(|connection| connection.nickname == "bravo")
+            .expect("updated connection");
+        assert_eq!(updated.host, "updated.example");
+        assert_eq!(updated.remote_root.as_deref(), Some("/updated"));
+        assert_eq!(
+            app.connections
+                .as_ref()
+                .and_then(ConnectionManagerState::selected_nickname),
+            Some("bravo"),
+            "refresh must reconcile selection by nickname"
+        );
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('d')));
+        assert!(matches!(
+            app.connections.as_ref().and_then(|manager| manager.prompt.as_ref()),
+            Some(NestedPrompt::Delete { nickname }) if nickname == "bravo"
+        ));
+        assert!(app
+            .query_connections()
+            .expect("query before confirmation")
+            .iter()
+            .any(|connection| connection.nickname == "bravo"));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('e'))),
+            FeedOutcome::Ignored,
+            "the nested prompt must own input"
+        );
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            FeedOutcome::Executed {
+                id: "connections.delete".into()
+            }
+        );
+        let after_delete = app.query_connections().expect("query after delete");
+        assert!(!after_delete
+            .iter()
+            .any(|connection| connection.nickname == "bravo"));
+        assert_eq!(
+            app.connections
+                .as_ref()
+                .and_then(ConnectionManagerState::selected_nickname),
+            Some("alpha")
+        );
+    }
+
+    #[test]
+    fn task_3_3_failed_save_keeps_last_good_truth_and_typed_error() {
+        use crate::connections::ConnectionForm;
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "truth", "truth.example");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        std::fs::write(connections_path(&app), "broken = [").expect("break store");
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('e')));
+        app.connections.as_mut().expect("manager").form = Some(ConnectionForm {
+            nickname: "truth".into(),
+            host: "not-saved.example".into(),
+            port: 22,
+            username: "fixture-user".into(),
+            remote_root: None,
+            auto_reconnect: false,
+        });
+        let failed = app.handle_key(KeyEvent::from(KeyCode::Enter));
+
+        assert!(matches!(
+            failed,
+            FeedOutcome::Failed { ref message } if message.contains("Connections")
+        ));
+        let manager = app.connections.as_ref().expect("manager remains open");
+        assert!(manager.form.is_some(), "failed save keeps the user's draft");
+        assert_eq!(manager.connections()[0].host, "truth.example");
+        let projection = crate::connections::project_connections(
+            manager,
+            crate::connections::ConnectionLayout::for_size(100, 16),
+        );
+        assert!(!projection.stale);
+        assert!(projection
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("Connections")));
+    }
+
+    #[test]
+    fn task_3_3_save_validates_and_trims_without_mutating_store() {
+        use crate::connections::ConnectionForm;
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "existing", "existing.example");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+
+        let invalid = [
+            ("   ", "host.example", "user", 22, "nickname is required"),
+            ("new", "  ", "user", 22, "host is required"),
+            ("new", "host.example", "\t", 22, "username is required"),
+            (
+                "new",
+                "host.example",
+                "user",
+                0,
+                "port must be between 1 and 65535",
+            ),
+        ];
+        for (nickname, host, username, port, expected_error) in invalid {
+            app.connections.as_mut().expect("manager").form = Some(ConnectionForm {
+                nickname: nickname.into(),
+                host: host.into(),
+                port,
+                username: username.into(),
+                remote_root: None,
+                auto_reconnect: false,
+            });
+            let failed = app.handle_key(KeyEvent::from(KeyCode::Enter));
+            assert!(matches!(
+                failed,
+                FeedOutcome::Failed { ref message } if message == expected_error
+            ));
+            let manager = app.connections.as_ref().expect("manager remains open");
+            assert!(manager.form.is_some());
+            let projection = crate::connections::project_connections(
+                manager,
+                crate::connections::ConnectionLayout::for_size(100, 16),
+            );
+            assert!(!projection.stale);
+            assert_eq!(projection.error.as_deref(), Some(expected_error));
+            assert_eq!(app.query_connections().expect("unchanged store").len(), 1);
+        }
+
+        app.connections.as_mut().expect("manager").form = Some(ConnectionForm {
+            nickname: "  trimmed  ".into(),
+            host: " host.example ".into(),
+            port: u16::MAX,
+            username: " user ".into(),
+            remote_root: Some("/root".into()),
+            auto_reconnect: false,
+        });
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed { .. }
+        ));
+        let saved = app.query_connections().expect("saved valid edge port");
+        let trimmed = saved
+            .iter()
+            .find(|connection| connection.nickname == "trimmed")
+            .expect("trimmed row");
+        assert_eq!(trimmed.host, "host.example");
+        assert_eq!(trimmed.username, "user");
+        assert_eq!(trimmed.port, u16::MAX);
+    }
+
+    fn register_fixture_remote(app: &App, fail_open: bool) -> helm_core::Location {
+        use std::sync::Arc;
+
+        use helm_testkit::{FakeVfs, FaultRule, OpKind};
+        use helm_vfs::{VPath, VfsError};
+
+        let location =
+            helm_core::Location::sftp("fixture-user", "remote.example", 2222, "/srv/fixture");
+        let remote = FakeVfs::builder()
+            .dir("/")
+            .file("/remote-marker.txt", 7)
+            .build();
+        if fail_open {
+            remote.schedule(
+                FaultRule::fail(
+                    OpKind::Metadata,
+                    VfsError::Other {
+                        message: "fixture open denied".into(),
+                    },
+                )
+                .on_path(&VPath::parse("/").expect("remote root")),
+            );
+        }
+        app.shell.with_workspace_mut(|ws, _| {
+            ws.register_remote(location.clone(), Arc::new(remote))
+                .expect("register fixture remote");
+        });
+        location
+    }
+
+    #[test]
+    fn task_3_4_disconnect_and_open_use_queried_location_id() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_vfs::VPath;
+
+        let open_fixture = fixture();
+        let mut opening_app = open_app(open_fixture.path());
+        save_connection_fixture(&mut opening_app, "opaque-open", "remote.example");
+        let open_location = register_fixture_remote(&opening_app, false);
+        opening_app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        let queried = &opening_app
+            .connections
+            .as_ref()
+            .expect("manager")
+            .connections()[0];
+        assert!(queried.connected);
+        assert_eq!(queried.location_id, open_location.id);
+
+        assert_eq!(
+            opening_app.handle_key(KeyEvent::from(KeyCode::Char('o'))),
+            FeedOutcome::Executed {
+                id: "locations.open".into()
+            }
+        );
+        assert_eq!(opening_app.mode(), &UiMode::Normal);
+        let opened_path = opening_app
+            .workspace_snapshot()
+            .expect("workspace after open")
+            .left
+            .tabs
+            .iter()
+            .find(|tab| {
+                tab.tab
+                    == opening_app
+                        .workspace_snapshot()
+                        .expect("workspace")
+                        .left
+                        .active_tab
+            })
+            .expect("active left tab")
+            .path
+            .as_str()
+            .to_owned();
+        assert_eq!(
+            opened_path,
+            VPath::from_os_path(&open_location.root)
+                .expect("remote mount path")
+                .to_string()
+        );
+
+        let disconnect_fixture = fixture();
+        let mut disconnect_app = open_app(disconnect_fixture.path());
+        save_connection_fixture(&mut disconnect_app, "opaque-disconnect", "remote.example");
+        let disconnect_location = register_fixture_remote(&disconnect_app, false);
+        disconnect_app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        assert_eq!(
+            disconnect_app.handle_key(KeyEvent::from(KeyCode::Char('x'))),
+            FeedOutcome::Executed {
+                id: "locations.disconnect".into()
+            }
+        );
+        assert_eq!(disconnect_app.mode(), &UiMode::Connections);
+        assert!(!disconnect_app.query_connections().expect("refreshed query")[0].connected);
+        disconnect_app.shell.with_workspace(|ws, _, _| {
+            assert!(ws
+                .list_locations(false)
+                .iter()
+                .all(|location| location.id != disconnect_location.id));
+        });
+    }
+
+    #[test]
+    fn task_3_4_failed_open_keeps_current_connected_truth_visible() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "failed-open", "remote.example");
+        register_fixture_remote(&app, true);
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        assert!(app.connections.as_ref().expect("manager").connections()[0].connected);
+
+        let failed = app.handle_key(KeyEvent::from(KeyCode::Char('o')));
+
+        assert!(matches!(
+            failed,
+            FeedOutcome::Failed { ref message } if message.contains("fixture open denied")
+        ));
+        assert_eq!(app.mode(), &UiMode::Connections);
+        let manager = app.connections.as_ref().expect("manager remains open");
+        assert!(manager.connections()[0].connected);
+        let projection = crate::connections::project_connections(
+            manager,
+            crate::connections::ConnectionLayout::for_size(100, 16),
+        );
+        assert!(!projection.stale);
+        assert!(projection
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("fixture open denied")));
+    }
+
+    #[test]
+    fn task_3_4_failed_open_and_failed_followup_query_keep_both_errors_and_last_good() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "dual-failure", "remote.example");
+        register_fixture_remote(&app, true);
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        assert!(app.connections.as_ref().expect("manager").connections()[0].connected);
+        std::fs::write(connections_path(&app), "followup query = [")
+            .expect("break follow-up query");
+
+        let failed = app.handle_key(KeyEvent::from(KeyCode::Char('o')));
+
+        assert!(matches!(
+            failed,
+            FeedOutcome::Failed { ref message } if message.contains("fixture open denied")
+        ));
+        let manager = app.connections.as_ref().expect("manager remains open");
+        assert_eq!(manager.connections()[0].nickname, "dual-failure");
+        assert!(manager.connections()[0].connected);
+        let projection = crate::connections::project_connections(
+            manager,
+            crate::connections::ConnectionLayout::for_size(100, 16),
+        );
+        assert!(projection.stale);
+        let error = projection.error.expect("both failures visible");
+        assert!(error.contains("Connections") && error.contains("TOML"));
+        assert!(error.contains("fixture open denied"));
+    }
+
+    #[test]
+    fn task_4_1_credential_present_connect_uses_saved_credential_and_refreshes() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
+        use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let server = FixtureServer::start(&[("stored-credential.txt", FixtureNode::File(b"ok"))]);
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        server.write_known_hosts(
+            app.shell
+                .known_hosts_path()
+                .expect("isolated known_hosts path"),
+        );
+        app.execute_command(
+            "connections.save",
+            serde_json::json!({
+                "nickname": "stored-route",
+                "kind": "sftp",
+                "host": host,
+                "port": port,
+                "username": FIXTURE_USER,
+                "remote_root": "/",
+                "auto_reconnect": false
+            }),
+        )
+        .expect("save connection fixture");
+        let account = sftp_account(FIXTURE_USER, &host, port);
+        app.shell
+            .fake_credentials()
+            .expect("fake credential store")
+            .set(SFTP_SERVICE, &account, FIXTURE_PASS)
+            .expect("seed saved credential");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        assert!(app.connections.as_ref().expect("manager").connections()[0].credential_present);
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
+            FeedOutcome::Executed {
+                id: "locations.open".into()
+            }
+        );
+
+        assert_eq!(app.mode(), &UiMode::Normal);
+        let refreshed = app
+            .query_connections()
+            .expect("fresh query after auto-open");
+        let refreshed = &refreshed[0];
+        assert!(refreshed.connected);
+        assert!(refreshed.credential_present);
+        assert!(app.shell.with_workspace(|ws, _, _| ws
+            .list_locations(false)
+            .iter()
+            .any(|location| location.id == refreshed.location_id)));
+        let saved = std::fs::read_to_string(connections_path(&app)).expect("saved connections");
+        assert!(!saved.contains(FIXTURE_PASS));
+        assert!(!saved.to_ascii_lowercase().contains("password"));
+    }
+
+    #[test]
+    fn task_4_1_first_time_connect_waits_for_password_then_stores_and_refreshes() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
+        use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let server = FixtureServer::start(&[("first-time.txt", FixtureNode::File(b"ok"))]);
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        server.write_known_hosts(
+            app.shell
+                .known_hosts_path()
+                .expect("isolated known_hosts path"),
+        );
+        app.execute_command(
+            "connections.save",
+            serde_json::json!({
+                "nickname": "first-time-route",
+                "kind": "sftp",
+                "host": host,
+                "port": port,
+                "username": FIXTURE_USER,
+                "remote_root": "/",
+                "auto_reconnect": false
+            }),
+        )
+        .expect("save connection fixture");
+        let account = sftp_account(FIXTURE_USER, &host, port);
+        assert!(!app
+            .shell
+            .fake_credentials()
+            .expect("fake credential store")
+            .has(SFTP_SERVICE, &account)
+            .expect("credential starts absent"));
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
+            FeedOutcome::Ignored
+        );
+        assert!(matches!(
+            app.connections.as_ref().and_then(|manager| manager.prompt.as_ref()),
+            Some(crate::connections::NestedPrompt::Password { nickname, input })
+                if nickname == "first-time-route" && input.is_empty()
+        ));
+        assert!(!app.connections.as_ref().expect("manager").connections()[0].connected);
+        assert!(!app
+            .shell
+            .fake_credentials()
+            .expect("fake credential store")
+            .has(SFTP_SERVICE, &account)
+            .expect("prompt must not dispatch"));
+
+        for character in FIXTURE_PASS.chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed {
+                id: "locations.open".into()
+            }
+        );
+
+        assert_eq!(app.mode(), &UiMode::Normal);
+        let refreshed = app
+            .query_connections()
+            .expect("fresh query after auto-open");
+        let refreshed = &refreshed[0];
+        assert!(refreshed.connected);
+        assert!(refreshed.credential_present);
+        assert_eq!(
+            app.shell
+                .fake_credentials()
+                .expect("fake credential store")
+                .get(SFTP_SERVICE, &account)
+                .expect("submitted password stored through credential port"),
+            FIXTURE_PASS
+        );
+        let saved = std::fs::read_to_string(connections_path(&app)).expect("saved connections");
+        assert!(!saved.contains(FIXTURE_PASS));
+        assert!(!saved.to_ascii_lowercase().contains("password"));
+    }
+
+    #[test]
+    fn task_4_1_password_prompt_accepts_shifted_text_rejects_commands_and_aborts() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "password-input", "unused.example");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+
+        for event in [
+            KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT),
+            KeyEvent::new(KeyCode::Char('!'), KeyModifiers::SHIFT),
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::ALT),
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::SUPER),
+        ] {
+            app.handle_key(event);
+        }
+        assert!(matches!(
+            app.connections.as_ref().and_then(|manager| manager.prompt.as_ref()),
+            Some(crate::connections::NestedPrompt::Password { input, .. }) if input == "A!x"
+        ));
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            FeedOutcome::Ignored
+        );
+        assert!(app
+            .connections
+            .as_ref()
+            .expect("manager remains open")
+            .prompt
+            .is_none());
+        assert_eq!(app.mode(), &UiMode::Connections);
+    }
+
+    #[test]
+    fn task_4_1_storage_failure_refreshes_live_mount_before_showing_error() {
+        use std::sync::Arc;
+
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::credentials::{CredentialError, CredentialStore, FakeCredentialStore};
+        use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        struct StoreThenFail {
+            inner: FakeCredentialStore,
+        }
+
+        impl CredentialStore for StoreThenFail {
+            fn get(
+                &self,
+                service: &str,
+                account: &str,
+            ) -> helm_platform::credentials::Result<String> {
+                self.inner.get(service, account)
+            }
+
+            fn set(
+                &self,
+                service: &str,
+                account: &str,
+                secret: &str,
+            ) -> helm_platform::credentials::Result<()> {
+                self.inner.set(service, account, secret)?;
+                Err(CredentialError::Backend {
+                    service: service.into(),
+                    account: account.into(),
+                    reason: "fixture store refused after write".into(),
+                })
+            }
+
+            fn delete(
+                &self,
+                service: &str,
+                account: &str,
+            ) -> helm_platform::credentials::Result<()> {
+                self.inner.delete(service, account)
+            }
+
+            fn has(
+                &self,
+                service: &str,
+                account: &str,
+            ) -> helm_platform::credentials::Result<bool> {
+                self.inner.has(service, account)
+            }
+        }
+
+        let server =
+            FixtureServer::start(&[("mounted-before-store-error.txt", FixtureNode::File(b"ok"))]);
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        server.write_known_hosts(
+            app.shell
+                .known_hosts_path()
+                .expect("isolated known_hosts path"),
+        );
+        app.execute_command(
+            "connections.save",
+            serde_json::json!({
+                "nickname": "store-fails-after-mount",
+                "kind": "sftp",
+                "host": host,
+                "port": port,
+                "username": FIXTURE_USER,
+                "remote_root": "/",
+                "auto_reconnect": false
+            }),
+        )
+        .expect("save connection fixture");
+        app.shell.with_workspace_mut(|ws, _| {
+            ws.set_credential_store(Arc::new(StoreThenFail {
+                inner: FakeCredentialStore::new(),
+            }));
+        });
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+        for character in FIXTURE_PASS.chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+
+        let failed = app.handle_key(KeyEvent::from(KeyCode::Enter));
+
+        assert!(matches!(
+            failed,
+            FeedOutcome::Failed { ref message }
+                if message.contains("fixture store refused after write")
+        ));
+        let manager = app.connections.as_ref().expect("manager remains open");
+        assert!(manager.prompt.is_none(), "submitted secret must be dropped");
+        assert!(manager.connections()[0].connected);
+        assert!(manager.connections()[0].credential_present);
+        let location_id = manager.connections()[0].location_id.clone();
+        assert!(app.shell.with_workspace(|ws, _, _| ws
+            .list_locations(false)
+            .iter()
+            .any(|location| location.id == location_id)));
+        let projection = crate::connections::project_connections(
+            manager,
+            crate::connections::ConnectionLayout::for_size(100, 16),
+        );
+        assert!(!projection.stale);
+        assert!(projection
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("fixture store refused after write")));
+    }
+
+    fn retain_task_4_2_password_retry(app: &mut App, secret: &str) {
+        let connection = app
+            .connections
+            .as_ref()
+            .and_then(ConnectionManagerState::selected_connection)
+            .expect("selected connection")
+            .clone();
+        let manager = app.connections.as_mut().expect("manager");
+        manager.retain_password_connect(&connection, secret.to_string());
+        manager.prompt = Some(crate::connections::NestedPrompt::HostKeyUntrusted {
+            host: connection.host,
+            port: connection.port,
+        });
+    }
+
+    fn task_4_2_app_with_pending(
+        secret: &str,
+    ) -> (tempfile::TempDir, crate::test_support::IsolatedApp) {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        save_connection_fixture(&mut app, "task-4-2", "pending.example");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        retain_task_4_2_password_retry(&mut app, secret);
+        (fixture, app)
+    }
+
+    #[test]
+    fn task_4_2_submit_clears_visible_secret_and_terminal_results_clear_pending_retry() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let secret = "task-4-2-submit-secret";
+        let fixture = fixture();
+        let mut submitted = open_app(fixture.path());
+        save_connection_fixture(&mut submitted, "submit-clears", "unused.example");
+        submitted.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        submitted.handle_key(KeyEvent::from(KeyCode::Char('c')));
+        for character in secret.chars() {
+            submitted.handle_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        let failed = submitted.handle_key(KeyEvent::from(KeyCode::Enter));
+        let manager = submitted
+            .connections
+            .as_ref()
+            .expect("manager remains open");
+        assert!(
+            manager.prompt.is_none(),
+            "visible password clears before dispatch"
+        );
+        assert!(manager.pending_connect().is_none());
+        assert!(!format!("{failed:?}").contains(secret));
+        assert!(!format!("{manager:?}").contains(secret));
+        assert!(!format!(
+            "{:?}",
+            crate::connections::project_connections(
+                manager,
+                crate::connections::ConnectionLayout::for_size(100, 16),
+            )
+        )
+        .contains(secret));
+        assert!(!std::fs::read_to_string(connections_path(&submitted))
+            .expect("saved connections")
+            .contains(secret));
+
+        let (_fixture, mut success) = task_4_2_app_with_pending(secret);
+        success.refresh_connections_after_mutation("locations.connect");
+        assert!(success
+            .connections
+            .as_ref()
+            .expect("manager")
+            .pending_connect()
+            .is_none());
+
+        for kind in [
+            helm_api::ApiErrorKind::HostKeyMismatch {
+                host: "pending.example".into(),
+                port: 22,
+            },
+            helm_api::ApiErrorKind::Vfs,
+        ] {
+            let (_fixture, mut failed_app) = task_4_2_app_with_pending(secret);
+            failed_app.record_connection_failure(ApiError {
+                kind,
+                target: Some("pending.example:22".into()),
+                reason: "connection refused".into(),
+                action: None,
+            });
+            let manager = failed_app.connections.as_ref().expect("manager");
+            assert!(manager.pending_connect().is_none());
+            let projection = crate::connections::project_connections(
+                manager,
+                crate::connections::ConnectionLayout::for_size(100, 16),
+            );
+            assert!(!format!("{projection:?}").contains(secret));
+        }
+    }
+
+    #[test]
+    fn task_4_2_aborts_close_palette_quit_and_replacement_clear_pending_retry() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let secret = "task-4-2-terminal-secret";
+
+        let (_fixture, mut host_abort) = task_4_2_app_with_pending(secret);
+        host_abort.handle_key(KeyEvent::from(KeyCode::Esc));
+        let manager = host_abort.connections.as_ref().expect("manager stays open");
+        assert!(manager.prompt.is_none());
+        assert!(manager.pending_connect().is_none());
+
+        let (_fixture, mut password_abort) = task_4_2_app_with_pending(secret);
+        password_abort.connections.as_mut().expect("manager").prompt = Some(
+            crate::connections::NestedPrompt::password("task-4-2".into(), secret.into()),
+        );
+        password_abort.handle_key(KeyEvent::from(KeyCode::Esc));
+        let manager = password_abort
+            .connections
+            .as_ref()
+            .expect("manager stays open");
+        assert!(manager.prompt.is_none());
+        assert!(manager.pending_connect().is_none());
+
+        let (_fixture, mut close) = task_4_2_app_with_pending(secret);
+        close.connections.as_mut().expect("manager").prompt = None;
+        close.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert!(close.connections.is_none());
+        assert_eq!(close.mode(), &UiMode::Normal);
+
+        let (_fixture, mut palette) = task_4_2_app_with_pending(secret);
+        palette
+            .open_palette()
+            .expect("palette transition closes manager");
+        assert!(palette.connections.is_none());
+        assert_eq!(palette.mode(), &UiMode::Palette);
+
+        let (_fixture, mut quit) = task_4_2_app_with_pending(secret);
+        assert_eq!(
+            quit.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            FeedOutcome::Quit
+        );
+        assert!(quit.should_quit);
+        assert!(quit
+            .connections
+            .as_ref()
+            .expect("manager retained until app teardown")
+            .pending_connect()
+            .is_none());
+
+        let (_fixture, mut quit_with_q) = task_4_2_app_with_pending(secret);
+        quit_with_q.mode = UiMode::Normal;
+        assert_eq!(
+            quit_with_q.handle_key(KeyEvent::from(KeyCode::Char('q'))),
+            FeedOutcome::Quit
+        );
+        assert!(quit_with_q.should_quit);
+        assert!(quit_with_q
+            .connections
+            .as_ref()
+            .expect("manager retained until app teardown")
+            .pending_connect()
+            .is_none());
+
+        let (_fixture, mut replacement) = task_4_2_app_with_pending(secret);
+        let first = replacement
+            .connections
+            .as_ref()
+            .expect("manager")
+            .selected_connection()
+            .expect("first attempt")
+            .clone();
+        let mut different = first.clone();
+        different.nickname = "task-4-2-different".into();
+        different.host = "different.example".into();
+        let manager = replacement.connections.as_mut().expect("manager");
+        manager.apply_result(vec![first.clone(), different]);
+        manager.retain_password_connect(&first, secret.into());
+        manager.prompt = None;
+        manager.row_down();
+        replacement.handle_key(KeyEvent::from(KeyCode::Char('c')));
+        let manager = replacement.connections.as_ref().expect("manager");
+        assert!(matches!(
+            manager.prompt.as_ref(),
+            Some(crate::connections::NestedPrompt::Password { nickname, input })
+                if nickname == "task-4-2-different" && input.is_empty()
+        ));
+        assert!(manager.pending_connect().is_none());
+        assert!(!format!("{manager:?}").contains(secret));
+    }
+
+    fn save_task_4_3_sftp(app: &mut App, nickname: &str, host: &str, port: u16, username: &str) {
+        app.execute_command(
+            "connections.save",
+            serde_json::json!({
+                "nickname": nickname,
+                "kind": "sftp",
+                "host": host,
+                "port": port,
+                "username": username,
+                "remote_root": "/",
+                "auto_reconnect": false
+            }),
+        )
+        .expect("save task 4.3 connection");
+    }
+
+    fn submit_task_4_3_password(app: &mut App, password: &str) -> FeedOutcome {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
+            FeedOutcome::Ignored
+        );
+        for character in password.chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Enter))
+    }
+
+    fn write_foreign_task_4_3_key(
+        server: &helm_vfs::sftp_fixture::FixtureServer,
+        foreign: &helm_vfs::sftp_fixture::FixtureServer,
+        known_hosts: &std::path::Path,
+    ) {
+        let foreign_file = tempfile::NamedTempFile::new().expect("foreign known-hosts fixture");
+        foreign.write_known_hosts(foreign_file.path());
+        let foreign_line = std::fs::read_to_string(foreign_file.path()).expect("foreign key line");
+        let mut fields = foreign_line.split_whitespace();
+        let _foreign_endpoint = fields.next().expect("foreign endpoint");
+        let algorithm = fields.next().expect("foreign key algorithm");
+        let key = fields.next().expect("foreign public key");
+        let host = server.addr().ip();
+        let port = server.addr().port();
+        let endpoint = if port == 22 {
+            host.to_string()
+        } else {
+            format!("[{host}]:{port}")
+        };
+        std::fs::write(known_hosts, format!("{endpoint} {algorithm} {key}\n"))
+            .expect("write mismatched key");
+    }
+
+    fn task_4_4_saved_connection(nickname: &str, host: &str, port: u16, username: &str) -> String {
+        format!(
+            r#"[[connection]]
+nickname = "{nickname}"
+kind = "sftp"
+host = "{host}"
+port = {port}
+username = "{username}"
+remote_root = "/"
+auto_reconnect = true
+"#
+        )
+    }
+
+    fn task_4_4_query_window(app: &App, tab: helm_api::TabId) -> helm_api::WindowResult {
+        for _ in 0..1_000 {
+            let result = app.shell.with_workspace(|ws, registry, keymap| {
+                handle_query(
+                    Some(ws),
+                    registry,
+                    keymap,
+                    Query::ListWindow {
+                        tab,
+                        offset: 0,
+                        len: 16,
+                    },
+                )
+            });
+            let QueryResult::Window(window) = result.expect("bounded pane query") else {
+                panic!("expected bounded pane window");
+            };
+            if window.complete {
+                return window;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("remote listing did not complete within bounded work steps");
+    }
+
+    #[test]
+    fn task_4_4_auto_open_first_time_connect_disconnect_and_delete_round_trip() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
+        use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let marker = "task-4-4-remote-marker.txt";
+        let marker_bytes = b"task-4-4-unique-remote-bytes";
+        let server = FixtureServer::start(&[(marker, FixtureNode::File(marker_bytes))]);
+        let root = fixture();
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        let source = task_4_4_saved_connection("integration", &host, port, FIXTURE_USER);
+        let mut app =
+            crate::test_support::open_isolated_app_with_connections(root.path(), Some(&source));
+        let store_path = connections_path(&app);
+        let known_hosts = app
+            .shell
+            .known_hosts_path()
+            .expect("isolated known-hosts path")
+            .to_path_buf();
+        let account = sftp_account(FIXTURE_USER, &host, port);
+        assert!(!app
+            .shell
+            .fake_credentials()
+            .expect("retained fake credential store")
+            .has(SFTP_SERVICE, &account)
+            .expect("empty fake credential store"));
+
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
+            FeedOutcome::Ignored
+        );
+        for character in FIXTURE_PASS.chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Failed { .. }
+        ));
+        assert!(format!(
+            "{:?}",
+            app.connections
+                .as_ref()
+                .and_then(|manager| manager.prompt.as_ref())
+        )
+        .contains("HostKeyUntrusted"));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            FeedOutcome::Executed {
+                id: "locations.open".into()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+
+        let connected = app.query_connections().expect("fresh connected query");
+        let connected = connected.first().expect("saved connection after connect");
+        assert!(connected.connected);
+        assert!(connected.credential_present);
+        let location_id = connected.location_id.clone();
+        let location_root = app.shell.with_workspace(|ws, _, _| {
+            ws.list_locations(false)
+                .into_iter()
+                .find(|location| location.id == location_id)
+                .expect("queried remote location")
+                .root
+        });
+        assert!(std::fs::read_to_string(&known_hosts)
+            .expect("learned known-hosts")
+            .contains(&host));
+
+        let persisted = std::fs::read_to_string(&store_path).expect("connections.toml");
+        for field in [
+            "integration",
+            &host,
+            FIXTURE_USER,
+            "remote_root",
+            "auto_reconnect",
+        ] {
+            assert!(persisted.contains(field), "missing persisted field {field}");
+        }
+        assert!(!persisted.contains(FIXTURE_PASS));
+        assert!(!persisted.contains(std::str::from_utf8(marker_bytes).expect("fixture bytes utf8")));
+        assert_eq!(
+            app.shell
+                .fake_credentials()
+                .expect("retained fake credential store")
+                .get(SFTP_SERVICE, &account)
+                .expect("stored password"),
+            FIXTURE_PASS
+        );
+
+        let snapshot = app
+            .workspace_snapshot()
+            .expect("workspace after remote open");
+        let pane = pane_snapshot(&snapshot, snapshot.active_side);
+        let tab = pane.active_tab;
+        let active = find_tab(&pane.tabs, tab).expect("active remote tab");
+        assert_eq!(
+            active.path.as_str(),
+            helm_vfs::VPath::from_os_path(&location_root)
+                .expect("queried remote root is a VPath")
+                .to_string()
+        );
+        let window = task_4_4_query_window(&app, tab);
+        assert!(window.rows.iter().any(|row| row.name == marker));
+
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('x'))),
+            FeedOutcome::Executed {
+                id: "locations.disconnect".into()
+            }
+        );
+        let disconnected = app.query_connections().expect("fresh disconnected query");
+        assert!(!disconnected[0].connected);
+        assert!(app.shell.with_workspace(|ws, _, _| ws
+            .list_locations(false)
+            .iter()
+            .all(|location| location.id != location_id)));
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('d')));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            FeedOutcome::Executed {
+                id: "connections.delete".into()
+            }
+        );
+        assert!(app
+            .query_connections()
+            .expect("query after delete")
+            .is_empty());
+        assert!(!std::fs::read_to_string(store_path)
+            .expect("persisted delete")
+            .contains("integration"));
+    }
+
+    #[test]
+    fn task_4_4_auto_open_stored_credential_uses_real_registry_and_listing() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
+        use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let marker = "task-4-4-stored-credential-marker.txt";
+        let server = FixtureServer::start(&[(marker, FixtureNode::File(b"stored-route"))]);
+        let root = fixture();
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        let source = task_4_4_saved_connection("stored-integration", &host, port, FIXTURE_USER);
+        let mut app =
+            crate::test_support::open_isolated_app_with_connections(root.path(), Some(&source));
+        server.write_known_hosts(
+            app.shell
+                .known_hosts_path()
+                .expect("isolated known-hosts path"),
+        );
+        app.shell
+            .fake_credentials()
+            .expect("retained fake credential store")
+            .set(
+                SFTP_SERVICE,
+                &sftp_account(FIXTURE_USER, &host, port),
+                FIXTURE_PASS,
+            )
+            .expect("seed stored credential");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        assert!(app.connections.as_ref().expect("manager").connections()[0].credential_present);
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
+            FeedOutcome::Executed {
+                id: "locations.open".into()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+
+        let queried = app.query_connections().expect("fresh query after connect");
+        assert!(queried[0].connected);
+        assert!(queried[0].credential_present);
+        let snapshot = app.workspace_snapshot().expect("workspace after auto-open");
+        let pane = pane_snapshot(&snapshot, snapshot.active_side);
+        let window = task_4_4_query_window(&app, pane.active_tab);
+        assert!(window.rows.iter().any(|row| row.name == marker));
+    }
+
+    #[test]
+    fn task_4_4_auto_open_failure_keeps_connected_manager_truth_and_error() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
+        use helm_vfs::sftp_fixture::{FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let server = FixtureServer::start(&[]);
+        let root = fixture();
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        let source = task_4_4_saved_connection("open-fails", &host, port, FIXTURE_USER)
+            .replace("remote_root = \"/\"", "remote_root = \"/missing\"");
+        let mut app =
+            crate::test_support::open_isolated_app_with_connections(root.path(), Some(&source));
+        server.write_known_hosts(
+            app.shell
+                .known_hosts_path()
+                .expect("isolated known-hosts path"),
+        );
+        app.shell
+            .fake_credentials()
+            .expect("retained fake credential store")
+            .set(
+                SFTP_SERVICE,
+                &sftp_account(FIXTURE_USER, &host, port),
+                FIXTURE_PASS,
+            )
+            .expect("seed stored credential");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+
+        let failed = app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+
+        assert!(
+            matches!(
+                failed,
+                FeedOutcome::Failed { ref message } if message.contains("path not found")
+            ),
+            "unexpected open failure: {failed:?}"
+        );
+        assert_eq!(app.mode(), &UiMode::Connections);
+        let manager = app.connections.as_ref().expect("manager remains visible");
+        assert!(manager.connections()[0].connected);
+        let projection = crate::connections::project_connections(
+            manager,
+            crate::connections::ConnectionLayout::for_size(100, 16),
+        );
+        assert!(projection
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("path not found")));
+        assert!(app.query_connections().expect("fresh connected truth")[0].connected);
+    }
+
+    #[test]
+    fn task_4_4_malformed_store_keeps_browse_and_refresh_recovers() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = fixture();
+        let mut app = crate::test_support::open_isolated_app_with_connections(
+            root.path(),
+            Some("malformed = ["),
+        );
+        let before = app
+            .workspace_snapshot()
+            .expect("browse survives malformed store");
+
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        let manager = app.connections.as_ref().expect("manager opens");
+        let projection = crate::connections::project_connections(
+            manager,
+            crate::connections::ConnectionLayout::for_size(100, 16),
+        );
+        assert!(
+            projection.stale,
+            "malformed data is never a fresh empty list"
+        );
+        assert!(projection
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("Connections") && error.contains("TOML")));
+        assert_eq!(
+            app.workspace_snapshot().expect("browse remains usable"),
+            before
+        );
+
+        let repaired = task_4_4_saved_connection("repaired", "fixed.example", 2222, "alice");
+        std::fs::write(connections_path(&app), repaired).expect("repair connections.toml");
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('r'))),
+            FeedOutcome::Ignored
+        );
+        let manager = app.connections.as_ref().expect("manager after refresh");
+        assert_eq!(manager.connections()[0].nickname, "repaired");
+        let projection = crate::connections::project_connections(
+            manager,
+            crate::connections::ConnectionLayout::for_size(100, 16),
+        );
+        assert!(!projection.stale);
+        assert!(projection.error.is_none());
+    }
+
+    #[test]
+    fn task_4_4_known_host_mismatch_mounts_and_stores_nothing() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
+        use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let server = FixtureServer::start(&[(
+            "task-4-4-must-not-mount.txt",
+            FixtureNode::File(b"task-4-4-mismatch-bytes"),
+        )]);
+        let foreign = FixtureServer::start(&[]);
+        let root = fixture();
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        let source = task_4_4_saved_connection("mismatch-integration", &host, port, FIXTURE_USER);
+        let mut app =
+            crate::test_support::open_isolated_app_with_connections(root.path(), Some(&source));
+        let known_hosts = app
+            .shell
+            .known_hosts_path()
+            .expect("isolated known-hosts path")
+            .to_path_buf();
+        write_foreign_task_4_3_key(&server, &foreign, &known_hosts);
+        let known_before = std::fs::read_to_string(&known_hosts).expect("foreign key");
+        let store_before = std::fs::read_to_string(connections_path(&app)).expect("saved row");
+
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        submit_task_4_3_password(&mut app, FIXTURE_PASS);
+        let manager = app.connections.as_ref().expect("manager after mismatch");
+        assert!(format!("{:?}", manager.prompt.as_ref()).contains("HostKeyMismatch"));
+        assert!(manager.pending_connect().is_none());
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            FeedOutcome::Ignored,
+            "mismatch must offer no acceptance route"
+        );
+        assert!(!app.shell.with_workspace(|ws, _, _| ws
+            .list_locations(false)
+            .iter()
+            .any(|location| location.id.starts_with("loc:sftp:"))));
+        let account = sftp_account(FIXTURE_USER, &host, port);
+        assert!(!app
+            .shell
+            .fake_credentials()
+            .expect("retained fake credential store")
+            .has(SFTP_SERVICE, &account)
+            .expect("credential absence"));
+        assert_eq!(
+            std::fs::read_to_string(&known_hosts).expect("known-hosts after mismatch"),
+            known_before
+        );
+        let store_after =
+            std::fs::read_to_string(connections_path(&app)).expect("store after mismatch");
+        assert_eq!(store_after, store_before);
+        assert!(!store_after.contains(FIXTURE_PASS));
+        assert!(!store_after.contains("task-4-4-mismatch-bytes"));
+    }
+
+    fn task_5_1_connection(
+        nickname: &str,
+        connected: bool,
+        credential_present: bool,
+    ) -> helm_api::ConnectionInfo {
+        helm_api::ConnectionInfo {
+            nickname: nickname.into(),
+            kind: helm_api::ConnectionKind::Sftp,
+            host: format!("{nickname}.example"),
+            port: 2222,
+            username: "alice".into(),
+            remote_root: Some("/srv/files".into()),
+            auto_reconnect: true,
+            location_id: format!("sftp:{nickname}"),
+            connected,
+            availability: if connected {
+                helm_api::LocationAvailability::Available
+            } else {
+                helm_api::LocationAvailability::Unknown
+            },
+            credential_present,
+        }
+    }
+
+    #[test]
+    fn task_5_1_connection_list_and_form_render_full_state() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let mut manager = ConnectionManagerState::default();
+        manager.apply_result(vec![
+            task_5_1_connection("production", true, true),
+            task_5_1_connection("backup", false, false),
+        ]);
+        app.connections = Some(manager);
+        app.mode = UiMode::Connections;
+
+        let list = buffer_text(&render_buffer(&mut app, 120, 14));
+        for expected in [
+            "Saved Connections",
+            "production",
+            "SFTP",
+            "alice@production.example:2222",
+            "/srv/files",
+            "connected",
+            "credential",
+            "auto",
+            "New",
+            "Edit",
+            "Connect",
+            "Disconnect",
+            "Open",
+            "Delete",
+            "Refresh",
+            "Close",
+        ] {
+            assert!(list.contains(expected), "missing {expected:?} in {list:?}");
+        }
+
+        app.connections
+            .as_mut()
+            .expect("manager")
+            .begin_edit_selected();
+        let form = buffer_text(&render_buffer(&mut app, 80, 14));
+        for expected in [
+            "Edit Connection",
+            "Nickname: production",
+            "Host: production.example",
+            "Port: 2222",
+            "Username: alice",
+            "Remote root: /srv/files",
+            "Auto reconnect: yes",
+            "Tab/Shift+Tab",
+            "Enter Save",
+            "Esc Cancel",
+        ] {
+            assert!(form.contains(expected), "missing {expected:?} in {form:?}");
+        }
+    }
+
+    #[test]
+    fn task_5_1_empty_connection_list_is_fresh_and_actionable() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.connections = Some(ConnectionManagerState::default());
+        app.mode = UiMode::Connections;
+
+        let rendered = buffer_text(&render_buffer(&mut app, 60, 10));
+        assert!(rendered.contains("No saved connections"));
+        assert!(rendered.contains("[n] New"));
+        assert!(!rendered.contains("STALE"));
+        assert!(!rendered.contains("ERROR"));
+    }
+
+    #[test]
+    fn task_1_1_connection_resolution_failure_is_rendered_without_blocking_browse() {
+        let fixture = fixture();
+        let reason = "platform connection data directory unavailable";
+        let mut app =
+            crate::test_support::open_isolated_app_with_connections_error(fixture.path(), reason);
+        assert!(app.workspace_snapshot().is_ok(), "browse still starts");
+
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        let rendered = buffer_text(&render_buffer(&mut app, 80, 10));
+
+        assert!(
+            rendered.contains("[STALE]"),
+            "missing failure chrome: {rendered:?}"
+        );
+        assert!(
+            rendered.contains(reason),
+            "missing exact diagnostic: {rendered:?}"
+        );
+        assert!(
+            !rendered.contains("No saved connections"),
+            "resolution failure masqueraded as fresh empty state: {rendered:?}"
+        );
+    }
+
+    #[test]
+    fn task_5_1_nested_prompts_render_and_exclusively_own_input() {
+        use crate::connections::NestedPrompt;
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let mut manager = ConnectionManagerState::default();
+        manager.apply_result(vec![task_5_1_connection("production", false, false)]);
+        manager.prompt = Some(NestedPrompt::password(
+            "production".into(),
+            "do-not-render-this".into(),
+        ));
+        app.connections = Some(manager);
+        app.mode = UiMode::Connections;
+
+        let panes_before = app.workspace_snapshot().expect("workspace");
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('n'))),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(
+            app.handle_chord(Chord::from_str("Tab").expect("Tab")),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(
+            app.workspace_snapshot().expect("unchanged panes"),
+            panes_before
+        );
+        assert!(app.connections.as_ref().expect("manager").form.is_none());
+
+        let password = buffer_text(&render_buffer(&mut app, 80, 12));
+        assert!(password.contains("Password for production"));
+        assert!(password.contains("Enter Connect"));
+        assert!(password.contains("Esc Cancel"));
+        assert!(!password.contains("do-not-render-this"));
+
+        let prompt_cases = [
+            (
+                NestedPrompt::HostKeyUntrusted {
+                    host: "new.example".into(),
+                    port: 2222,
+                },
+                "First-seen host key for new.example:2222",
+                Some("Y Accept and retry"),
+            ),
+            (
+                NestedPrompt::HostKeyMismatch {
+                    host: "changed.example".into(),
+                    port: 2200,
+                },
+                "Host key mismatch for changed.example:2200",
+                None,
+            ),
+            (
+                NestedPrompt::Delete {
+                    nickname: "production".into(),
+                },
+                "Delete production?",
+                Some("Y Delete"),
+            ),
+        ];
+        for (prompt, expected, accept_hint) in prompt_cases {
+            let expected_prompt = prompt.clone();
+            app.connections.as_mut().expect("manager").prompt = Some(prompt);
+            assert_eq!(
+                app.handle_key(KeyEvent::from(KeyCode::F(7))),
+                FeedOutcome::Ignored,
+                "unrelated manager/pane input must be blocked"
+            );
+            assert_eq!(
+                app.connections.as_ref().expect("manager").prompt.as_ref(),
+                Some(&expected_prompt),
+                "nested prompt must keep input ownership"
+            );
+            let rendered = buffer_text(&render_buffer(&mut app, 80, 12));
+            assert!(rendered.contains(expected), "missing {expected:?}");
+            assert!(rendered.contains("Esc Cancel"));
+            if let Some(accept_hint) = accept_hint {
+                assert!(rendered.contains(accept_hint));
+            } else {
+                assert!(!rendered.contains("Accept"));
+                assert!(rendered.contains("No accept action"));
+            }
+        }
+    }
+
+    #[test]
+    fn task_5_1_connection_renderer_marks_stale_errors_resize_and_minimum() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let mut manager = ConnectionManagerState::default();
+        manager.apply_result(vec![task_5_1_connection("last-good", true, true)]);
+        manager.apply_action_error("open failed".into());
+        manager.apply_error("connections file malformed".into());
+        app.connections = Some(manager);
+        app.mode = UiMode::Connections;
+
+        let wide = buffer_text(&render_buffer(&mut app, 100, 12));
+        assert!(wide.contains("STALE"));
+        assert!(wide.contains("connections file malformed"));
+        assert!(wide.contains("Previous action also failed: open failed"));
+        assert!(wide.contains("last-good"));
+
+        let narrow = buffer_text(&render_buffer(&mut app, 40, 8));
+        assert!(narrow.contains("last-good"));
+        assert!(narrow.contains("[c] Connect"));
+        assert!(narrow.contains("[Esc] Close"));
+
+        let minimum = buffer_text(&render_buffer(&mut app, 29, 5));
+        assert!(minimum.contains("Terminal too small"));
+        assert!(minimum.contains("resize to at least 30×6"));
+        assert!(minimum.contains("Connections"));
+    }
+
+    #[test]
+    fn task_5_1_form_validation_error_stays_visible_with_focused_field() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let validation_fixture = fixture();
+        let mut app = open_app(validation_fixture.path());
+        app.connections = Some(ConnectionManagerState::default());
+        app.mode = UiMode::Connections;
+        app.handle_key(KeyEvent::from(KeyCode::Char('n')));
+
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Failed { ref message } if message.contains("nickname is required")
+        ));
+        let rendered = buffer_text(&render_buffer(&mut app, 40, 8));
+        assert!(rendered.contains("nickname is required"));
+        assert!(rendered.contains("[>] Nickname:"));
+
+        let saved_fixture = fixture();
+        let mut save_failure = open_app(saved_fixture.path());
+        save_connection_fixture(&mut save_failure, "truth", "truth.example");
+        save_failure.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        std::fs::write(connections_path(&save_failure), "broken = [")
+            .expect("break connection store");
+        save_failure.handle_key(KeyEvent::from(KeyCode::Char('e')));
+        assert!(matches!(
+            save_failure.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Failed { .. }
+        ));
+        let rendered = buffer_text(&render_buffer(&mut save_failure, 80, 10));
+        assert!(rendered.contains("Connections"));
+        assert!(rendered.contains("[>] Nickname: truth"));
+    }
+
+    #[test]
+    fn task_5_1_minimum_form_viewport_keeps_every_focused_value_visible() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let mut manager = ConnectionManagerState::default();
+        manager.apply_result(vec![task_5_1_connection("production", true, true)]);
+        manager.begin_edit_selected();
+        app.connections = Some(manager);
+        app.mode = UiMode::Connections;
+
+        for expected in [
+            "[>] Nickname: production",
+            "[>] Host: production.example",
+            "[>] Port: 2222",
+            "[>] Username: alice",
+            "[>] Remote root: /srv/files",
+            "[>] Auto reconnect: yes",
+        ] {
+            let rendered = buffer_text(&render_buffer(&mut app, 30, 6));
+            assert!(
+                rendered.contains(expected),
+                "missing {expected:?} in {rendered:?}"
+            );
+            app.handle_key(KeyEvent::from(KeyCode::Tab));
+        }
+    }
+
+    #[test]
+    fn task_5_1_stale_chrome_keeps_boundary_selection_visible() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let mut manager = ConnectionManagerState::default();
+        manager.apply_result(vec![
+            task_5_1_connection("first", false, false),
+            task_5_1_connection("second", false, false),
+            task_5_1_connection("third", false, false),
+            task_5_1_connection("fourth", false, false),
+        ]);
+        manager.row_down();
+        manager.row_down();
+        manager.row_down();
+        manager.apply_error("refresh failed".into());
+        app.connections = Some(manager);
+        app.mode = UiMode::Connections;
+
+        let rendered = buffer_text(&render_buffer(&mut app, 50, 8));
+        assert!(rendered.contains("[STALE] refresh failed"));
+        assert!(
+            rendered.contains("> fourth"),
+            "selected row clipped: {rendered:?}"
+        );
+    }
+
+    #[test]
+    fn task_5_1_new_and_edit_forms_have_truthful_titles() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let mut manager = ConnectionManagerState::default();
+        manager.apply_result(vec![task_5_1_connection("production", false, false)]);
+        app.connections = Some(manager);
+        app.mode = UiMode::Connections;
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('n')));
+        let new_form = buffer_text(&render_buffer(&mut app, 60, 10));
+        assert!(new_form.contains("New Connection"));
+        assert!(!new_form.contains("Edit Connection"));
+
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        app.handle_key(KeyEvent::from(KeyCode::Char('e')));
+        let edit_form = buffer_text(&render_buffer(&mut app, 60, 10));
+        assert!(edit_form.contains("Edit Connection"));
+        assert!(!edit_form.contains("New Connection"));
+    }
+
+    #[test]
+    fn task_4_3_typed_untrusted_password_accepts_exact_retry_and_mounts_real_sftp() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let server = FixtureServer::start(&[("tofu-mounted.txt", FixtureNode::File(b"ok"))]);
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        let known_hosts = app
+            .shell
+            .known_hosts_path()
+            .expect("isolated known-hosts path")
+            .to_path_buf();
+        assert!(std::fs::read_to_string(&known_hosts)
+            .expect("empty known-hosts fixture")
+            .is_empty());
+        save_task_4_3_sftp(&mut app, "tofu-password", &host, port, FIXTURE_USER);
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+
+        let first = submit_task_4_3_password(&mut app, FIXTURE_PASS);
+
+        assert!(matches!(first, FeedOutcome::Failed { .. }));
+        let manager = app.connections.as_ref().expect("manager remains open");
+        let prompt = format!("{:?}", manager.prompt.as_ref().expect("TOFU prompt"));
+        assert!(prompt.contains("HostKeyUntrusted"));
+        assert!(prompt.contains(&host));
+        assert!(prompt.contains(&port.to_string()));
+        assert!(matches!(
+            manager.pending_connect(),
+            Some(crate::connections::PendingConnect::Password {
+                host: pending_host,
+                port: pending_port,
+                username,
+                remote_root,
+                password,
+                ..
+            }) if pending_host == &host
+                && *pending_port == port
+                && username == FIXTURE_USER
+                && remote_root == "/"
+                && password == FIXTURE_PASS
+        ));
+        assert!(std::fs::read_to_string(&known_hosts)
+            .expect("known-hosts before accept")
+            .is_empty());
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            FeedOutcome::Executed {
+                id: "locations.open".into()
+            }
+        );
+
+        let learned = std::fs::read_to_string(&known_hosts).expect("learned known-hosts");
+        assert!(!learned.is_empty());
+        assert!(learned.contains(&host));
+        assert_eq!(app.mode(), &UiMode::Normal);
+        let connected = app
+            .query_connections()
+            .expect("fresh query after auto-open")
+            .into_iter()
+            .find(|connection| connection.nickname == "tofu-password")
+            .expect("refreshed connection");
+        assert!(connected.connected);
+        assert!(app.shell.with_workspace(|ws, _, _| ws
+            .list_locations(false)
+            .iter()
+            .any(|location| location.id == connected.location_id)));
+    }
+
+    #[test]
+    fn task_4_3_typed_mismatch_refuses_retry_and_clears_password() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let server = FixtureServer::start(&[("must-not-mount.txt", FixtureNode::File(b"no"))]);
+        let foreign = FixtureServer::start(&[]);
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        let known_hosts = app
+            .shell
+            .known_hosts_path()
+            .expect("isolated known-hosts path")
+            .to_path_buf();
+        write_foreign_task_4_3_key(&server, &foreign, &known_hosts);
+        let before = std::fs::read_to_string(&known_hosts).expect("mismatched known-hosts");
+        save_task_4_3_sftp(&mut app, "mismatch", &host, port, FIXTURE_USER);
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+
+        let failed = submit_task_4_3_password(&mut app, FIXTURE_PASS);
+
+        assert!(matches!(failed, FeedOutcome::Failed { .. }));
+        let manager = app.connections.as_ref().expect("manager remains open");
+        let prompt = format!("{:?}", manager.prompt.as_ref().expect("mismatch refusal"));
+        assert!(prompt.contains("HostKeyMismatch"));
+        assert!(prompt.contains(&host));
+        assert!(prompt.contains(&port.to_string()));
+        assert!(manager.pending_connect().is_none());
+        assert!(!format!("{manager:?}").contains(FIXTURE_PASS));
+
+        for code in [KeyCode::Char('y'), KeyCode::Enter, KeyCode::Char('c')] {
+            assert_eq!(app.handle_key(KeyEvent::from(code)), FeedOutcome::Ignored);
+        }
+        assert_eq!(
+            std::fs::read_to_string(&known_hosts).expect("known-hosts after refused input"),
+            before
+        );
+        assert!(!app.shell.with_workspace(|ws, _, _| ws
+            .list_locations(false)
+            .iter()
+            .any(|location| location.id.starts_with("loc:sftp:"))));
+        assert!(app.connections.as_ref().expect("manager").prompt.is_some());
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert!(app.connections.as_ref().expect("manager").prompt.is_none());
+    }
+
+    #[test]
+    fn task_4_3_keychain_tofu_retry_retains_non_secret_snapshot() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
+        use helm_vfs::sftp_fixture::{FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let server = FixtureServer::start(&[]);
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        save_task_4_3_sftp(&mut app, "tofu-keychain", &host, port, FIXTURE_USER);
+        app.shell
+            .fake_credentials()
+            .expect("fake credential store")
+            .set(
+                SFTP_SERVICE,
+                &sftp_account(FIXTURE_USER, &host, port),
+                FIXTURE_PASS,
+            )
+            .expect("seed keychain password");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+
+        let first = app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+
+        assert!(matches!(first, FeedOutcome::Failed { .. }));
+        let manager = app.connections.as_ref().expect("manager");
+        assert!(matches!(
+            manager.pending_connect(),
+            Some(crate::connections::PendingConnect::Keychain {
+                nickname,
+                host: pending_host,
+                port: pending_port,
+                username,
+                remote_root,
+            }) if nickname == "tofu-keychain"
+                && pending_host == &host
+                && *pending_port == port
+                && username == FIXTURE_USER
+                && remote_root == "/"
+        ));
+        assert!(!format!("{manager:?}").contains(FIXTURE_PASS));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            FeedOutcome::Executed {
+                id: "locations.open".into()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(app.query_connections().expect("fresh query")[0].connected);
+    }
+
+    #[test]
+    fn task_4_3_keychain_tofu_accepts_the_retained_endpoint_after_store_drift() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
+        use helm_vfs::sftp_fixture::{FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let prompted_server = FixtureServer::start(&[]);
+        let changed_server = FixtureServer::start(&[]);
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let prompted_host = prompted_server.addr().ip().to_string();
+        let prompted_port = prompted_server.addr().port();
+        let changed_host = changed_server.addr().ip().to_string();
+        let changed_port = changed_server.addr().port();
+        let known_hosts = app
+            .shell
+            .known_hosts_path()
+            .expect("isolated known-hosts path")
+            .to_path_buf();
+        save_task_4_3_sftp(
+            &mut app,
+            "tofu-keychain-drift",
+            &prompted_host,
+            prompted_port,
+            FIXTURE_USER,
+        );
+        let credentials = app.shell.fake_credentials().expect("fake credential store");
+        for (host, port) in [
+            (&prompted_host, prompted_port),
+            (&changed_host, changed_port),
+        ] {
+            credentials
+                .set(
+                    SFTP_SERVICE,
+                    &sftp_account(FIXTURE_USER, host, port),
+                    FIXTURE_PASS,
+                )
+                .expect("seed keychain password");
+        }
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
+            FeedOutcome::Failed { .. }
+        ));
+        let prompt = format!(
+            "{:?}",
+            app.connections
+                .as_ref()
+                .and_then(|manager| manager.prompt.as_ref())
+        );
+        assert!(prompt.contains(&prompted_host));
+        assert!(prompt.contains(&prompted_port.to_string()));
+        let (initial_id, initial_args, _) = app
+            .pending_connection_command(false, Some(known_hosts.display().to_string()))
+            .expect("stored-credential initial command");
+        assert_eq!(initial_id, "connections.connect");
+        assert_eq!(initial_args["nickname"], "tofu-keychain-drift");
+        assert!(initial_args.get("password").is_none());
+        app.dispatch_execute(
+            "connections.save",
+            serde_json::json!({
+                "nickname": "tofu-keychain-drift",
+                "kind": "sftp",
+                "host": changed_host,
+                "port": changed_port,
+                "username": FIXTURE_USER,
+                "remote_root": "/changed",
+                "auto_reconnect": false,
+            }),
+        )
+        .expect("mutate saved endpoint while prompt is open");
+
+        let (id, args, location_id) = app
+            .pending_connection_command(true, Some(known_hosts.display().to_string()))
+            .expect("pending accepted retry command");
+        assert_eq!(id, "locations.connect");
+        assert_eq!(args["host"], prompted_host);
+        assert_eq!(args["port"], prompted_port);
+        assert_eq!(args["username"], FIXTURE_USER);
+        assert_eq!(args["remote_root"], "/");
+        assert_eq!(args["accept_new_host_key"], true);
+        assert_eq!(args["store_password"], false);
+        assert!(args.get("nickname").is_none());
+        assert!(args.get("password").is_none());
+        assert!(!args.to_string().contains(&changed_port.to_string()));
+        assert_eq!(
+            location_id,
+            helm_core::sftp_location_id(FIXTURE_USER, &prompted_host, prompted_port, "/")
+        );
+
+        let accepted = app.handle_key(KeyEvent::from(KeyCode::Char('y')));
+
+        assert_eq!(
+            accepted,
+            FeedOutcome::Executed {
+                id: "locations.open".into()
+            }
+        );
+        let endpoint_a =
+            helm_core::sftp_location_id(FIXTURE_USER, &prompted_host, prompted_port, "/");
+        let endpoint_b =
+            helm_core::sftp_location_id(FIXTURE_USER, &changed_host, changed_port, "/changed");
+        assert!(app.shell.with_workspace(|ws, _, _| {
+            let locations = ws.list_locations(false);
+            locations.iter().any(|location| location.id == endpoint_a)
+                && locations.iter().all(|location| location.id != endpoint_b)
+        }));
+        assert_eq!(app.mode(), &UiMode::Normal);
+        let saved_b = app.query_connections().expect("mutated saved record");
+        assert_eq!(saved_b[0].host, changed_host);
+        assert_eq!(saved_b[0].port, changed_port);
+        assert!(!saved_b[0].connected);
+    }
+
+    #[test]
+    fn task_4_3_keychain_initial_tofu_refuses_a_different_resolved_endpoint() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
+        use helm_vfs::sftp_fixture::{FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let retained_server = FixtureServer::start(&[]);
+        let resolved_server = FixtureServer::start(&[]);
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let retained_host = retained_server.addr().ip().to_string();
+        let retained_port = retained_server.addr().port();
+        let resolved_host = resolved_server.addr().ip().to_string();
+        let resolved_port = resolved_server.addr().port();
+        let known_hosts = app
+            .shell
+            .known_hosts_path()
+            .expect("isolated known-hosts path")
+            .to_path_buf();
+        let known_before = std::fs::read(&known_hosts).expect("known-hosts before connect");
+        save_task_4_3_sftp(
+            &mut app,
+            "initial-drift",
+            &retained_host,
+            retained_port,
+            FIXTURE_USER,
+        );
+        let credentials = app.shell.fake_credentials().expect("fake credential store");
+        for (host, port) in [
+            (&retained_host, retained_port),
+            (&resolved_host, resolved_port),
+        ] {
+            credentials
+                .set(
+                    SFTP_SERVICE,
+                    &sftp_account(FIXTURE_USER, host, port),
+                    FIXTURE_PASS,
+                )
+                .expect("seed stored credential");
+        }
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        let retained = app
+            .connections
+            .as_ref()
+            .and_then(ConnectionManagerState::selected_connection)
+            .expect("retained endpoint A row")
+            .clone();
+        app.connections
+            .as_mut()
+            .expect("manager")
+            .retain_keychain_connect(&retained);
+        app.dispatch_execute(
+            "connections.save",
+            serde_json::json!({
+                "nickname": "initial-drift",
+                "kind": "sftp",
+                "host": resolved_host,
+                "port": resolved_port,
+                "username": FIXTURE_USER,
+                "remote_root": "/resolved-b",
+                "auto_reconnect": false,
+            }),
+        )
+        .expect("mutate nickname to endpoint B before core lookup");
+
+        let first = app.retry_pending_connection(false);
+
+        assert!(
+            matches!(first, FeedOutcome::Failed { ref message } if message.contains("endpoint changed") && message.contains("reconnect")),
+            "unexpected endpoint-drift outcome: {first:?}"
+        );
+        let manager = app.connections.as_ref().expect("manager remains open");
+        assert!(
+            manager.prompt.is_none(),
+            "different endpoint must offer no accept route"
+        );
+        assert!(manager.pending_connect().is_none());
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(
+            std::fs::read(&known_hosts).expect("known-hosts after refusal"),
+            known_before
+        );
+        let endpoint_a =
+            helm_core::sftp_location_id(FIXTURE_USER, &retained_host, retained_port, "/");
+        let endpoint_b =
+            helm_core::sftp_location_id(FIXTURE_USER, &resolved_host, resolved_port, "/resolved-b");
+        assert!(app.shell.with_workspace(|ws, _, _| {
+            ws.list_locations(false)
+                .iter()
+                .all(|location| location.id != endpoint_a && location.id != endpoint_b)
+        }));
+    }
+
+    #[test]
+    fn task_4_3_password_tofu_refuses_a_different_typed_endpoint() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let retained = task_5_1_connection("password-endpoint", false, false);
+        let mut manager = ConnectionManagerState::default();
+        manager.apply_result(vec![retained.clone()]);
+        manager.retain_password_connect(&retained, "private-pending-secret".into());
+        app.connections = Some(manager);
+        app.mode = UiMode::Connections;
+
+        let outcome = app.record_connection_failure(ApiError {
+            kind: helm_api::ApiErrorKind::HostKeyUntrusted {
+                host: "different.example".into(),
+                port: retained.port.saturating_add(1),
+            },
+            target: Some("different.example".into()),
+            reason: "typed endpoint differs".into(),
+            action: None,
+        });
+
+        assert!(
+            matches!(outcome, FeedOutcome::Failed { ref message } if message.contains("endpoint changed") && message.contains("reconnect"))
+        );
+        let manager = app.connections.as_ref().expect("manager");
+        assert!(manager.prompt.is_none());
+        assert!(manager.pending_connect().is_none());
+        assert!(!format!("{manager:?}").contains("private-pending-secret"));
+    }
+
+    #[test]
+    fn task_4_3_second_terminal_error_and_message_text_counter_clear_retry() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_vfs::sftp_fixture::{FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let server = FixtureServer::start(&[]);
+        let foreign = FixtureServer::start(&[]);
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        let known_hosts = app
+            .shell
+            .known_hosts_path()
+            .expect("isolated known-hosts path")
+            .to_path_buf();
+        save_task_4_3_sftp(&mut app, "second-error", &host, port, FIXTURE_USER);
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        submit_task_4_3_password(&mut app, FIXTURE_PASS);
+        assert!(app
+            .connections
+            .as_ref()
+            .expect("manager")
+            .pending_connect()
+            .is_some());
+
+        write_foreign_task_4_3_key(&server, &foreign, &known_hosts);
+        let retry = app.handle_key(KeyEvent::from(KeyCode::Char('y')));
+
+        assert!(matches!(retry, FeedOutcome::Failed { .. }));
+        let manager = app.connections.as_ref().expect("manager");
+        assert!(manager.pending_connect().is_none());
+        assert!(
+            format!("{:?}", manager.prompt.as_ref().expect("mismatch refusal"))
+                .contains("HostKeyMismatch")
+        );
+        let connection = manager.selected_connection().expect("selected").clone();
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            FeedOutcome::Ignored,
+            "a mismatch has no retry route"
+        );
+
+        let manager = app.connections.as_mut().expect("manager");
+        manager.prompt = None;
+        manager.retain_password_connect(&connection, "message-counter-secret".into());
+        let ordinary = app.record_connection_failure(ApiError {
+            kind: helm_api::ApiErrorKind::Vfs,
+            target: Some(format!("{host}:{port}")),
+            reason: "HostKeyUntrusted HostKeyMismatch accept-new".into(),
+            action: None,
+        });
+        assert!(matches!(ordinary, FeedOutcome::Failed { .. }));
+        let manager = app.connections.as_ref().expect("manager");
+        assert!(manager.prompt.is_none());
+        assert!(manager.pending_connect().is_none());
+        assert!(!format!("{manager:?}").contains("message-counter-secret"));
+        assert!(matches!(
+            app.retry_pending_connection(true),
+            FeedOutcome::Failed { ref message } if message == "no pending connection to retry"
+        ));
+    }
+
+    #[test]
+    fn task_2_1_resolved_palette_open_enters_catalog_without_changing_workspace() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let before = app.workspace_snapshot().expect("workspace before palette");
+
+        assert_eq!(
+            app.handle_chord(Chord::from_str("Ctrl+P").expect("Ctrl+P")),
+            FeedOutcome::Executed {
+                id: "palette.open".to_string()
+            }
+        );
+        assert_ne!(app.mode(), &UiMode::Normal);
+        assert_eq!(
+            app.workspace_snapshot().expect("workspace after palette"),
+            before,
+            "the UI-entry command must not change pane state"
+        );
+
+        let screen = buffer_text(&render_buffer(&mut app, 80, 14));
+        assert!(screen.contains("Command Palette"));
+        let palette_open = app
+            .palette
+            .as_ref()
+            .expect("palette state")
+            .commands()
+            .iter()
+            .find(|command| command.id == "palette.open")
+            .expect("fresh catalog includes palette.open");
+        assert_eq!(palette_open.bindings, vec!["Ctrl+P"]);
+    }
+
+    #[test]
+    fn task_2_2_palette_keyboard_lifecycle_is_bounded_and_exclusive() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_resize(80, 10);
+        app.handle_chord(Chord::from_str("Ctrl+P").expect("Ctrl+P"));
+        assert_eq!(app.query_counts().commands, 1);
+
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            FeedOutcome::Ignored,
+            "Palette owns Ctrl+C instead of passing it to global quit"
+        );
+        assert!(!app.should_quit);
+        assert_eq!(app.mode(), &UiMode::Palette);
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('f')));
+        assert_eq!(
+            app.palette.as_ref().expect("palette").query(),
+            Query::Commands {
+                query: Some("f".to_string())
+            }
+        );
+        assert_eq!(app.query_counts().commands, 2);
+        app.handle_key(KeyEvent::from(KeyCode::Backspace));
+        assert_eq!(
+            app.palette.as_ref().expect("palette").query(),
+            Query::Commands { query: None }
+        );
+
+        let ids: Vec<String> = app
+            .palette
+            .as_ref()
+            .expect("palette")
+            .commands()
+            .iter()
+            .map(|command| command.id.clone())
+            .collect();
+        assert!(
+            ids.len() > 8,
+            "fixture must discriminate row and page moves"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Down));
+        assert_eq!(
+            app.palette.as_ref().and_then(PaletteState::selected_id),
+            Some(ids[1].as_str())
+        );
+        app.handle_key(KeyEvent::from(KeyCode::PageDown));
+        assert_eq!(
+            app.palette.as_ref().and_then(PaletteState::selected_id),
+            Some(ids[7].as_str())
+        );
+        app.handle_key(KeyEvent::from(KeyCode::PageUp));
+        assert_eq!(
+            app.palette.as_ref().and_then(PaletteState::selected_id),
+            Some(ids[1].as_str())
+        );
+        app.handle_key(KeyEvent::from(KeyCode::End));
+        assert_eq!(
+            app.palette.as_ref().and_then(PaletteState::selected_id),
+            ids.last().map(String::as_str)
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Home));
+        assert_eq!(
+            app.palette.as_ref().and_then(PaletteState::selected_id),
+            Some(ids[0].as_str())
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Up));
+        assert_eq!(
+            app.palette.as_ref().and_then(PaletteState::selected_id),
+            Some(ids[0].as_str())
+        );
+
+        let before_resize = app.query_counts().commands;
+        app.handle_resize(40, 7);
+        assert_eq!(
+            app.query_counts().commands,
+            before_resize,
+            "resize only changes projection"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(app.palette.is_none());
+
+        let mut minimum = open_app(fixture.path());
+        minimum.handle_resize(20, 3);
+        minimum.reset_query_counts();
+        minimum.handle_chord(Chord::from_str("Ctrl+P").expect("Ctrl+P"));
+        assert_eq!(minimum.mode(), &UiMode::Palette);
+        assert_eq!(minimum.query_counts().commands, 0);
+        assert!(buffer_text(&render_buffer(&mut minimum, 20, 3)).contains("Resize"));
+
+        minimum.handle_resize(28, 6);
+        assert_eq!(
+            minimum.query_counts().commands,
+            1,
+            "crossing into usable geometry performs the deferred first refresh"
+        );
+        assert!(
+            minimum
+                .palette
+                .as_ref()
+                .and_then(PaletteState::selected_id)
+                .is_some(),
+            "the deferred refresh populates and selects the catalog without typing"
+        );
+        minimum.handle_resize(80, 20);
+        assert_eq!(
+            minimum.query_counts().commands,
+            1,
+            "later usable-to-usable resizes only change projection"
+        );
+    }
+
+    #[test]
+    fn task_2_3_palette_enter_reuses_every_tui_aware_command_route() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        fn select(app: &mut App, id: &str) {
+            app.handle_resize(100, 20);
+            app.handle_chord(Chord::from_str("Ctrl+P").expect("Ctrl+P"));
+            let query = {
+                let palette = app.palette.as_mut().expect("palette");
+                palette.set_filter(id.to_string());
+                palette.query()
+            };
+            let commands = app.query_commands(&query).expect("filtered commands");
+            app.palette
+                .as_mut()
+                .expect("palette")
+                .apply_result(commands);
+            assert_eq!(
+                app.palette.as_ref().and_then(PaletteState::selected_id),
+                Some(id),
+                "filter fixture must select the intended route"
+            );
+        }
+
+        let fixture = fixture();
+
+        let mut search = open_app(fixture.path());
+        select(&mut search, "find.start");
+        assert!(matches!(
+            search.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::SearchOpened { .. }
+        ));
+        assert_eq!(search.mode(), &UiMode::Search);
+
+        let mut viewer = open_app(fixture.path());
+        move_active_cursor_to_name(&mut viewer, "alpha.txt");
+        select(&mut viewer, "view.open");
+        assert!(matches!(
+            viewer.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed { ref id } if id == "view.open"
+        ));
+        assert_eq!(viewer.mode(), &UiMode::Viewer);
+
+        let mut jobs = open_app(fixture.path());
+        select(&mut jobs, "queue.panel_open");
+        assert!(matches!(
+            jobs.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed { ref id } if id == "queue.panel_open"
+        ));
+        assert!(matches!(jobs.mode(), UiMode::Jobs { .. }));
+
+        let mut quick_filter = open_app(fixture.path());
+        select(&mut quick_filter, "ui.quick_filter_open");
+        assert!(matches!(
+            quick_filter.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed { ref id } if id == "ui.quick_filter_open"
+        ));
+        assert!(matches!(quick_filter.mode(), UiMode::QuickFilter { .. }));
+
+        let mut connections = open_app(fixture.path());
+        select(&mut connections, "connections.manager_open");
+        assert!(matches!(
+            connections.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed { ref id } if id == "connections.manager_open"
+        ));
+        assert_eq!(format!("{:?}", connections.mode()), "Connections");
+
+        let mut ordinary = open_app(fixture.path());
+        let before_theme = ordinary.query_theme().expect("theme before");
+        select(&mut ordinary, "ui.theme_cycle");
+        assert!(matches!(
+            ordinary.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed { ref id } if id == "ui.theme_cycle"
+        ));
+        assert_ne!(ordinary.query_theme().expect("theme after"), before_theme);
+        assert_eq!(ordinary.mode(), &UiMode::Normal);
+
+        let mut unsupported = open_app(fixture.path());
+        let before = unsupported
+            .workspace_snapshot()
+            .expect("workspace before refusal");
+        select(&mut unsupported, "connections.delete");
+        assert!(matches!(
+            unsupported.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Failed { .. }
+        ));
+        assert_eq!(unsupported.mode(), &UiMode::Palette);
+        assert_eq!(
+            unsupported
+                .workspace_snapshot()
+                .expect("workspace after refusal"),
+            before
+        );
+    }
+
+    #[test]
+    fn task_2_4_palette_renderer_shows_metadata_state_hints_and_minimum() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_resize(100, 12);
+        app.handle_chord(Chord::from_str("Ctrl+P").expect("Ctrl+P"));
+        let query = {
+            let palette = app.palette.as_mut().expect("palette");
+            palette.set_filter("nav.parent".to_string());
+            palette.query()
+        };
+        let commands = app
+            .query_commands(&query)
+            .expect("filtered command fixture");
+        app.palette
+            .as_mut()
+            .expect("palette")
+            .apply_result(commands);
+        let command = app
+            .palette
+            .as_ref()
+            .expect("palette")
+            .commands()
+            .first()
+            .expect("filtered row")
+            .clone();
+
+        let wide = buffer_text(&render_buffer(&mut app, 100, 12));
+        let category = format!("{:?}", command.category);
+        for expected in [
+            "Command Palette",
+            "Filter: nav.parent",
+            command.title.as_str(),
+            command.id.as_str(),
+            category.as_str(),
+            "> ",
+            "[↑/↓] Move  [PgUp/PgDn] Page  [Home/End] First/Last  [Enter] Run  [Esc] Close",
+        ] {
+            assert!(wide.contains(expected), "wide palette omitted {expected:?}");
+        }
+        for binding in &command.bindings {
+            assert!(
+                wide.contains(binding),
+                "wide palette omitted current binding {binding}"
+            );
+        }
+
+        let narrow = buffer_text(&render_buffer(&mut app, 40, 8));
+        assert!(narrow.contains("Command Palette"));
+        assert!(narrow.contains("Filter: nav.parent"));
+        assert!(narrow.contains("[↑↓] Move [Enter] Run [Esc] Close"));
+
+        app.palette
+            .as_mut()
+            .expect("palette")
+            .apply_error("registry unavailable now".to_string());
+        let stale = buffer_text(&render_buffer(&mut app, 100, 12));
+        assert!(stale.contains("[STALE]"));
+        assert!(stale.contains("registry unavailable now"));
+        assert!(
+            stale.contains(command.id.as_str()),
+            "last-good row must remain visible"
+        );
+
+        let mut error_only = open_app(fixture.path());
+        let mut failed = PaletteState::default();
+        failed.apply_error("catalog failed before first result".to_string());
+        error_only.palette = Some(failed);
+        error_only.mode = UiMode::Palette;
+        let error = buffer_text(&render_buffer(&mut error_only, 80, 10));
+        assert!(error.contains("[ERROR]"));
+        assert!(error.contains("catalog failed before first result"));
+
+        let minimum = buffer_text(&render_buffer(&mut app, 20, 3));
+        assert!(minimum.contains("Resize"));
+        assert!(!minimum.contains(command.id.as_str()));
+    }
+
+    fn wait_for_search_total(app: &mut App, total: u64) {
+        for _work_step in 0..50_000 {
+            app.handle_events(std::iter::empty());
+            if app
+                .search
+                .as_ref()
+                .and_then(|search| search.last_good.as_ref())
+                .is_some_and(|result| result.window.complete && result.window.total == total)
+            {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_micros(100));
+        }
+        panic!("find fixture did not complete within deterministic work steps");
+    }
+
+    #[test]
+    fn search_alt_f7_opens_form_without_starting_core_session() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let before = app.workspace_snapshot().expect("workspace before search");
+
+        assert_eq!(
+            app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7")),
+            FeedOutcome::SearchOpened {
+                id: "find.start".to_string()
+            }
+        );
+
+        assert_ne!(app.mode(), &UiMode::Normal);
+        let search = app.search.as_ref().expect("search form state");
+        let active = pane_snapshot(&before, before.active_side);
+        let active_tab = find_tab(&active.tabs, active.active_tab).expect("active tab");
+        assert_eq!(search.drafts.root, display_path(&active_tab.path));
+        assert_eq!(search.focus, SearchFocus::Name);
+        assert_eq!(
+            app.workspace_snapshot().expect("workspace after search"),
+            before,
+            "opening the form must not change pane state"
+        );
+        let error = app
+            .shell
+            .with_workspace(|ws, reg, km| {
+                handle_query(Some(ws), reg, km, Query::Find { offset: 0, len: 1 })
+            })
+            .expect_err("opening the form must not start a core find session");
+        assert_eq!(error.kind, helm_api::ApiErrorKind::NoFindSession);
+    }
+
+    #[test]
+    fn search_rejected_start_preserves_drafts_and_panes() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let before = app.workspace_snapshot().expect("workspace before start");
+        let search = app.search.as_mut().expect("search form state");
+        search.drafts.name = "*.txt".to_string();
+        search.drafts.content = "needle".to_string();
+        search.drafts.root = "relative/path".to_string();
+        let expected_drafts = search.drafts.clone();
+
+        let outcome = app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Enter,
+        ));
+
+        assert!(matches!(outcome, FeedOutcome::Failed { .. }));
+        assert_eq!(app.mode(), &UiMode::Search);
+        assert_eq!(
+            app.search.as_ref().expect("search retained").drafts,
+            expected_drafts
+        );
+        assert_eq!(
+            app.workspace_snapshot().expect("workspace after start"),
+            before,
+            "a rejected start must not change pane state"
+        );
+        let error_text = buffer_text(&render_buffer(&mut app, 100, 24));
+        assert!(error_text.contains("InvalidPath"));
+    }
+
+    #[test]
+    fn search_form_edits_exact_drafts_and_starts_one_bounded_find() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        let nested = fixture.path().join("nested");
+        let expected_root = helm_vfs::VPath::from_os_path(&nested)
+            .expect("nested vpath")
+            .to_string();
+        std::fs::create_dir(&nested).expect("nested directory");
+        std::fs::write(nested.join("wanted.rs"), b"unique needle\n").expect("wanted file");
+        std::fs::write(nested.join("wrong.rs"), b"other content\n").expect("wrong content");
+        std::fs::write(nested.join("wanted.txt"), b"unique needle\n").expect("wrong name");
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let width = 100;
+        let height = 24;
+        let layout = crate::layout::calculate_search_layout(Rect::new(0, 0, width, height));
+        let expected_len = u32::from(
+            layout
+                .result_area()
+                .expect("search result viewport")
+                .height
+                .saturating_sub(2),
+        );
+        let _ = render_buffer(&mut app, width, height);
+
+        for character in "*.rs".chars() {
+            app.handle_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char(character),
+                crossterm::event::KeyModifiers::NONE,
+            ));
+        }
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Tab,
+        ));
+        for character in "unique needle".chars() {
+            app.handle_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char(character),
+                crossterm::event::KeyModifiers::NONE,
+            ));
+        }
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Tab,
+        ));
+        let root_len = app
+            .search
+            .as_ref()
+            .expect("search")
+            .drafts
+            .root
+            .chars()
+            .count();
+        for _ in 0..root_len {
+            app.handle_key(crossterm::event::KeyEvent::from(
+                crossterm::event::KeyCode::Backspace,
+            ));
+        }
+        for character in expected_root.chars() {
+            app.handle_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char(character),
+                crossterm::event::KeyModifiers::NONE,
+            ));
+        }
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Tab,
+        ));
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::BackTab,
+            crossterm::event::KeyModifiers::SHIFT,
+        ));
+        let search = app.search.as_ref().expect("search");
+        assert_eq!(search.focus, SearchFocus::Root);
+        assert_eq!(search.drafts.name, "*.rs");
+        assert_eq!(search.drafts.content, "unique needle");
+        assert_eq!(search.drafts.root, expected_root);
+        app.reset_query_counts();
+
+        assert_eq!(
+            app.handle_key(crossterm::event::KeyEvent::from(
+                crossterm::event::KeyCode::Enter,
+            )),
+            FeedOutcome::Executed {
+                id: "find.start".to_string()
+            }
+        );
+
+        assert_eq!(app.query_counts().find, 1);
+        assert_eq!(app.query_counts().last_find_len, Some(expected_len));
+        assert!(expected_len > 0);
+        assert_eq!(app.mode(), &UiMode::Search);
+        wait_for_search_total(&mut app, 1);
+        let rows = app
+            .search
+            .as_ref()
+            .and_then(|search| search.last_good.as_ref())
+            .expect("completed find")
+            .window
+            .rows
+            .clone();
+        assert_eq!(
+            rows.len(),
+            1,
+            "name and content drafts both filter the fixture"
+        );
+        assert!(rows[0].name.ends_with("/nested/wanted.rs"));
+    }
+
+    #[test]
+    fn search_tick_refreshes_one_current_bounded_window_and_minimum_queries_none() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let width = 100;
+        let height = 24;
+        let layout = calculate_search_layout(Rect::new(0, 0, width, height));
+        let expected_len = u32::from(
+            layout
+                .result_area()
+                .expect("search result viewport")
+                .height
+                .saturating_sub(2),
+        );
+        let _ = render_buffer(&mut app, width, height);
+        app.search.as_mut().expect("search").drafts.name = "*.txt".to_string();
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Enter,
+        ));
+        let initial_generation = app.search.as_ref().expect("search").applied_generation;
+        assert!(
+            initial_generation > 0,
+            "the initial bounded query is generation-tagged"
+        );
+        app.search.as_mut().expect("search").last_good = None;
+        app.reset_query_counts();
+
+        app.handle_events(std::iter::empty());
+
+        assert_eq!(
+            app.query_counts().find,
+            1,
+            "one query per drained tick batch"
+        );
+        assert_eq!(app.query_counts().last_find_len, Some(expected_len));
+        assert!(app.search.as_ref().expect("search").last_good.is_some());
+        assert!(
+            app.search.as_ref().expect("search").applied_generation > initial_generation,
+            "each synchronous tick query advances the monotonic generation"
+        );
+
+        let mut minimum = open_app(fixture.path());
+        minimum.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut minimum, 20, 4);
+        minimum.search.as_mut().expect("search").drafts.name = "*.txt".to_string();
+        minimum.reset_query_counts();
+        minimum.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Enter,
+        ));
+        minimum.handle_events(std::iter::empty());
+        assert_eq!(minimum.query_counts().find, 0);
+        assert_eq!(minimum.query_counts().list_window, 0);
+    }
+
+    #[test]
+    fn search_tick_does_not_query_before_explicit_start() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let panes_before = app.workspace_snapshot().expect("workspace before search");
+        assert!(matches!(
+            app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7")),
+            FeedOutcome::SearchOpened { .. }
+        ));
+        let drafts_before = app.search.as_ref().expect("search").drafts.clone();
+        let _ = render_buffer(&mut app, 100, 24);
+        app.reset_query_counts();
+
+        assert!(!app.handle_events(std::iter::empty()));
+
+        assert_eq!(app.query_counts().find, 0);
+        let search = app.search.as_ref().expect("search remains open");
+        assert_eq!(search.drafts, drafts_before);
+        assert!(search.stale_error.is_none());
+        assert_eq!(
+            app.workspace_snapshot().expect("workspace after idle tick"),
+            panes_before
+        );
+        let screen = buffer_text(&render_buffer(&mut app, 100, 24));
+        assert!(!screen.contains("NoFindSession"));
+    }
+
+    #[test]
+    fn search_draw_keeps_last_good_rows_stale_and_never_calls_failed_empty() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, 100, 24);
+        app.search.as_mut().expect("search").drafts.name = "*.txt".to_string();
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Enter,
+        ));
+        wait_for_search_total(&mut app, 2);
+        let last_good = app
+            .search
+            .as_ref()
+            .and_then(|search| search.last_good.clone())
+            .expect("last-good result");
+        app.execute_command("find.cancel", serde_json::Value::Null)
+            .expect("cancel session behind visible presentation");
+        app.search
+            .as_mut()
+            .expect("search")
+            .last_good
+            .as_mut()
+            .expect("last good")
+            .window
+            .enumeration_phase = EnumerationPhase::Streaming;
+
+        app.handle_events(std::iter::empty());
+        let stale = buffer_text(&render_buffer(&mut app, 100, 24));
+        assert!(stale.contains("Stale"));
+        assert!(stale.contains("NoFindSession"));
+        assert!(stale.contains("alpha.txt"));
+        assert_eq!(
+            app.search
+                .as_ref()
+                .expect("search")
+                .last_good
+                .as_ref()
+                .expect("preserved")
+                .window
+                .rows,
+            last_good.window.rows
+        );
+
+        let failed_error = ApiError {
+            kind: helm_api::ApiErrorKind::Vfs,
+            target: Some("/fixture".to_string()),
+            reason: "walk denied".to_string(),
+            action: Some("check access".to_string()),
+        };
+        app.search.as_mut().expect("search").last_good = Some(helm_api::FindResult {
+            window: WindowResult {
+                rows: Vec::new(),
+                total: 0,
+                generation: last_good.window.generation.saturating_add(1),
+                cursor_index: None,
+                complete: true,
+                enumeration_phase: EnumerationPhase::Failed,
+                listing_error: Some(failed_error),
+            },
+            find_cursor: 0,
+            scanned: 0,
+            current_dir: None,
+        });
+        app.search.as_mut().expect("search").stale_error = None;
+        let failed = buffer_text(&render_buffer(&mut app, 100, 24));
+        assert!(failed.contains("Failed"));
+        assert!(failed.contains("walk denied"));
+        assert!(!failed.contains("No matches"));
+    }
+
+    #[test]
+    fn search_result_rows_home_and_end_move_only_the_highlight_with_bounded_fetches() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        for index in 0..24 {
+            std::fs::write(
+                fixture.path().join(format!("result-{index:02}.txt")),
+                b"search fixture\n",
+            )
+            .expect("write search fixture");
+        }
+        let mut app = open_app(fixture.path());
+        let width = 100;
+        let height = 18;
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, width, height);
+        app.search.as_mut().expect("search").drafts.name = "result-*.txt".to_string();
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Enter,
+        ));
+        for _ in 0..3 {
+            app.handle_key(crossterm::event::KeyEvent::from(
+                crossterm::event::KeyCode::Tab,
+            ));
+        }
+        wait_for_search_total(&mut app, 24);
+        let panes_before = app.workspace_snapshot().expect("panes before movement");
+        let cursor_before = app.shell.with_workspace(|ws, reg, km| {
+            handle_query(Some(ws), reg, km, Query::CursorPath).expect("cursor before movement")
+        });
+        let rows = app.search_rows.get();
+        assert!(rows > 0 && rows < 24);
+        app.reset_query_counts();
+
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Down,
+        ));
+        assert_eq!(
+            app.search
+                .as_ref()
+                .expect("search after down")
+                .selection
+                .highlighted(),
+            Some(1)
+        );
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::End,
+        ));
+        let search = app.search.as_ref().expect("search after end");
+        assert_eq!(search.selection.highlighted(), Some(23));
+        assert_eq!(search.window_offset, 24 - u64::from(rows));
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Home,
+        ));
+        let search = app.search.as_ref().expect("search after home");
+        assert_eq!(search.selection.highlighted(), Some(0));
+        assert_eq!(search.window_offset, 0);
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Up,
+        ));
+        assert_eq!(
+            app.search
+                .as_ref()
+                .expect("search after up")
+                .selection
+                .highlighted(),
+            Some(0)
+        );
+        assert_eq!(app.query_counts().find, 2);
+        assert_eq!(app.query_counts().last_find_len, Some(rows));
+        assert_eq!(
+            app.workspace_snapshot().expect("panes after movement"),
+            panes_before
+        );
+        assert_eq!(
+            app.shell.with_workspace(|ws, reg, km| {
+                handle_query(Some(ws), reg, km, Query::CursorPath).expect("cursor after movement")
+            }),
+            cursor_before
+        );
+    }
+
+    #[test]
+    fn search_result_page_keys_use_resized_viewport_and_keep_absolute_highlight() {
+        use crossterm::event::KeyCode;
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        for index in 0..48 {
+            std::fs::write(
+                fixture.path().join(format!("page-{index:02}.txt")),
+                b"search fixture\n",
+            )
+            .expect("write search fixture");
+        }
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, 100, 20);
+        app.search.as_mut().expect("search").drafts.name = "page-*.txt".to_string();
+        app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Enter));
+        for _ in 0..3 {
+            app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Tab));
+        }
+        wait_for_search_total(&mut app, 48);
+        let first_rows = app.search_rows.get();
+        let panes_before = app.workspace_snapshot().expect("panes before paging");
+        app.reset_query_counts();
+
+        app.handle_key(crossterm::event::KeyEvent::from(KeyCode::PageDown));
+
+        assert_eq!(
+            app.search
+                .as_ref()
+                .expect("search after first page")
+                .selection
+                .highlighted(),
+            Some(u64::from(first_rows))
+        );
+        assert_eq!(app.query_counts().find, 1);
+        assert_eq!(app.query_counts().last_find_len, Some(first_rows));
+
+        let prior_highlight = app
+            .search
+            .as_ref()
+            .expect("search before resize")
+            .selection
+            .highlighted();
+        let prior_offset = app
+            .search
+            .as_ref()
+            .expect("search before resize")
+            .window_offset;
+        let _ = render_buffer(&mut app, 76, 14);
+        let resized_rows = app.search_rows.get();
+        assert!(resized_rows > 0 && resized_rows < first_rows);
+        assert_eq!(
+            app.search
+                .as_ref()
+                .expect("search after resize")
+                .selection
+                .highlighted(),
+            prior_highlight
+        );
+        assert_eq!(
+            app.search
+                .as_ref()
+                .expect("search after resize")
+                .window_offset,
+            prior_offset
+        );
+        app.reset_query_counts();
+
+        app.handle_key(crossterm::event::KeyEvent::from(KeyCode::PageDown));
+
+        let second_highlight = u64::from(first_rows) + u64::from(resized_rows);
+        assert_eq!(
+            app.search
+                .as_ref()
+                .expect("search after resized page")
+                .selection
+                .highlighted(),
+            Some(second_highlight)
+        );
+        assert_eq!(app.query_counts().find, 1);
+        assert_eq!(app.query_counts().last_find_len, Some(resized_rows));
+
+        let search = app
+            .search
+            .as_mut()
+            .expect("search before streaming refresh");
+        let result = search.last_good.as_mut().expect("last-good result");
+        result.window.total = second_highlight + 1;
+        result.window.complete = false;
+        result.window.enumeration_phase = EnumerationPhase::Streaming;
+        app.reset_query_counts();
+        app.handle_events(std::iter::empty());
+        assert_eq!(app.query_counts().find, 1);
+        assert_eq!(app.query_counts().last_find_len, Some(resized_rows));
+        assert_eq!(
+            app.search
+                .as_ref()
+                .expect("search after growing total")
+                .selection
+                .highlighted(),
+            Some(second_highlight),
+            "a growing streamed total must not move the absolute highlight"
+        );
+
+        app.reset_query_counts();
+        app.handle_key(crossterm::event::KeyEvent::from(KeyCode::PageUp));
+        assert_eq!(
+            app.search
+                .as_ref()
+                .expect("search after page up")
+                .selection
+                .highlighted(),
+            Some(u64::from(first_rows))
+        );
+        assert_eq!(app.query_counts().find, 1);
+        assert_eq!(app.query_counts().last_find_len, Some(resized_rows));
+        assert_eq!(
+            app.workspace_snapshot().expect("panes after paging"),
+            panes_before
+        );
+    }
+
+    #[test]
+    fn search_result_enter_jumps_exact_highlight_and_closes_only_after_success() {
+        use crossterm::event::KeyCode;
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        for directory in ["a", "b"] {
+            let nested = fixture.path().join(directory);
+            std::fs::create_dir(&nested).expect("create nested directory");
+            std::fs::write(nested.join("jump-target.txt"), b"target\n").expect("write target");
+        }
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, 100, 20);
+        app.search.as_mut().expect("search").drafts.name = "jump-target.txt".to_string();
+        app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Enter));
+        for _ in 0..3 {
+            app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Tab));
+        }
+        wait_for_search_total(&mut app, 2);
+        app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Down));
+        let expected_hit = app
+            .search
+            .as_ref()
+            .and_then(|search| search.last_good.as_ref())
+            .and_then(|result| result.window.rows.get(1))
+            .expect("second result")
+            .name
+            .clone();
+
+        assert_eq!(
+            app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed {
+                id: "find.jump".to_string()
+            }
+        );
+
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(app.search.is_none());
+        let cursor = app.shell.with_workspace(|ws, reg, km| {
+            handle_query(Some(ws), reg, km, Query::CursorPath).expect("cursor after jump")
+        });
+        assert_eq!(
+            cursor,
+            QueryResult::CursorPath(Some(expected_hit.clone().into()))
+        );
+        let snapshot = app.workspace_snapshot().expect("workspace after jump");
+        let pane = pane_snapshot(&snapshot, snapshot.active_side);
+        let tab = find_tab(&pane.tabs, pane.active_tab).expect("active tab after jump");
+        let expected_parent = expected_hit
+            .rsplit_once('/')
+            .map(|(parent, _)| parent)
+            .expect("hit parent");
+        assert_eq!(tab.path.as_str(), expected_parent);
+
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, 100, 20);
+        app.search.as_mut().expect("search").drafts.name = "jump-target.txt".to_string();
+        app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Enter));
+        for _ in 0..3 {
+            app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Tab));
+        }
+        wait_for_search_total(&mut app, 1);
+        let panes_before_failure = app.workspace_snapshot().expect("panes before failed jump");
+        app.execute_command("find.cancel", serde_json::Value::Null)
+            .expect("remove session before failed jump");
+        let search = app.search.as_mut().expect("search before failed jump");
+        let drafts_before_failure = search.drafts.clone();
+        let last_good_before_failure = search.last_good.clone();
+        let selection_before_failure = search.selection;
+
+        let failure = app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Enter));
+
+        assert!(matches!(failure, FeedOutcome::Failed { .. }));
+        assert_eq!(app.mode(), &UiMode::Search);
+        let search = app
+            .search
+            .as_ref()
+            .expect("search retained after failed jump");
+        assert_eq!(search.selection, selection_before_failure);
+        assert_eq!(search.drafts, drafts_before_failure);
+        assert_eq!(search.last_good, last_good_before_failure);
+        assert_eq!(
+            search.stale_error.as_ref().map(|error| &error.kind),
+            Some(&helm_api::ApiErrorKind::NoFindSession)
+        );
+        assert_eq!(
+            app.workspace_snapshot().expect("panes after failed jump"),
+            panes_before_failure
+        );
+    }
+
+    #[test]
+    fn search_result_f_feeds_hits_to_the_pane_and_closes_only_after_success() {
+        use crossterm::event::KeyCode;
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        std::fs::write(fixture.path().join("alpha.txt"), b"alpha\n").expect("alpha");
+        std::fs::write(fixture.path().join("beta.txt"), b"beta\n").expect("beta");
+        std::fs::write(fixture.path().join("other.bin"), b"other\n").expect("other");
+        let nested = fixture.path().join("nested");
+        std::fs::create_dir(&nested).expect("nested directory");
+        std::fs::write(nested.join("nested.txt"), b"nested\n").expect("nested hit");
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, 100, 20);
+        app.search.as_mut().expect("search").drafts.name = "*.txt".to_string();
+        app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Enter));
+        for _ in 0..3 {
+            app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Tab));
+        }
+        wait_for_search_total(&mut app, 3);
+
+        assert_eq!(
+            app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Char('f'))),
+            FeedOutcome::Executed {
+                id: "find.feed_to_listbox".to_string()
+            }
+        );
+
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(app.search.is_none());
+        let snapshot = app.workspace_snapshot().expect("workspace after feed");
+        let pane = pane_snapshot(&snapshot, snapshot.active_side);
+        let active_tab = find_tab(&pane.tabs, pane.active_tab).expect("active tab after feed");
+        let window = app
+            .shell
+            .with_workspace(|ws, reg, km| {
+                query_list_window(
+                    ws,
+                    reg,
+                    km,
+                    active_tab.tab,
+                    &WindowRequest {
+                        offset: 0,
+                        len: u32::try_from(active_tab.total)
+                            .expect("fixture listing fits u32")
+                            .max(1),
+                    },
+                )
+            })
+            .expect("list window after feed");
+        // Feed-to-listbox is a pane mode: the fed pane lists every hit flat,
+        // as full paths, regardless of which directory the pane is in.
+        let names = window
+            .rows
+            .into_iter()
+            .map(|row| row.name)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names.len(),
+            3,
+            "the fed pane must list every find hit, got {names:?}"
+        );
+        for leaf in ["alpha.txt", "beta.txt", "nested.txt"] {
+            assert!(
+                names.iter().any(|name| name.ends_with(leaf)),
+                "fed pane must show a hit row ending in {leaf}, got {names:?}"
+            );
+        }
+        assert_eq!(
+            window.cursor_index,
+            Some(0),
+            "the fed pane's cursor starts on the first hit"
+        );
+
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, 100, 20);
+        app.search.as_mut().expect("search").drafts.name = "*.txt".to_string();
+        app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Enter));
+        for _ in 0..3 {
+            app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Tab));
+        }
+        wait_for_search_total(&mut app, 3);
+        app.execute_command("find.cancel", serde_json::Value::Null)
+            .expect("cancel behind visible search");
+        let panes_before_failure = app.workspace_snapshot().expect("panes before failed feed");
+        let search_before_failure = app.search.clone().expect("search before failed feed");
+
+        let failure = app.handle_key(crossterm::event::KeyEvent::from(KeyCode::Char('f')));
+
+        assert!(matches!(failure, FeedOutcome::Failed { .. }));
+        assert_eq!(app.mode(), &UiMode::Search);
+        let search = app
+            .search
+            .as_ref()
+            .expect("search retained after failed feed");
+        assert_eq!(search.drafts, search_before_failure.drafts);
+        assert_eq!(search.selection, search_before_failure.selection);
+        assert_eq!(search.last_good, search_before_failure.last_good);
+        assert_eq!(
+            search.stale_error.as_ref().map(|error| &error.kind),
+            Some(&helm_api::ApiErrorKind::NoFindSession)
+        );
+        assert_eq!(
+            app.workspace_snapshot().expect("panes after failed feed"),
+            panes_before_failure
+        );
+    }
+
+    #[test]
+    fn search_alt_f7_hides_without_polling_and_resumes_or_falls_back_with_one_bounded_query() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, 100, 20);
+        app.search.as_mut().expect("search").drafts.name = "*.txt".to_string();
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        let rows = app.search_rows.get();
+        assert!(rows > 0);
+        let drafts = app.search.as_ref().expect("live search").drafts.clone();
+        let alt_f7 = KeyEvent::new(KeyCode::F(7), KeyModifiers::ALT);
+        app.reset_query_counts();
+
+        assert_eq!(
+            app.handle_key(alt_f7),
+            FeedOutcome::Executed {
+                id: "find.start".to_string()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(
+            app.search.is_some(),
+            "hidden search retains presentation state"
+        );
+        assert_eq!(app.query_counts().find, 0, "hide must not query or cancel");
+        app.handle_events(std::iter::empty());
+        assert_eq!(app.query_counts().find, 0, "hidden search must not poll");
+
+        assert!(matches!(
+            app.handle_key(alt_f7),
+            FeedOutcome::SearchOpened { .. }
+        ));
+        assert_eq!(app.mode(), &UiMode::Search);
+        let resumed = app.search.as_ref().expect("resumed search");
+        assert_eq!(resumed.lifecycle, SearchLifecycle::Live);
+        assert_eq!(resumed.drafts, drafts);
+        assert_eq!(app.query_counts().find, 1);
+        assert_eq!(app.query_counts().last_find_len, Some(rows));
+
+        app.handle_key(alt_f7);
+        app.execute_command("find.cancel", serde_json::Value::Null)
+            .expect("remove hidden core session");
+        app.reset_query_counts();
+
+        assert!(matches!(
+            app.handle_key(alt_f7),
+            FeedOutcome::SearchOpened { .. }
+        ));
+        assert_eq!(app.mode(), &UiMode::Search);
+        let fallback = app.search.as_ref().expect("fallback form");
+        assert_eq!(fallback.lifecycle, SearchLifecycle::Draft);
+        assert_eq!(fallback.drafts, drafts);
+        assert!(fallback.last_good.is_none());
+        assert!(fallback.stale_error.is_none());
+        assert_eq!(app.query_counts().find, 1);
+        assert_eq!(app.query_counts().last_find_len, Some(rows));
+
+        let fallback_drafts = fallback.drafts.clone();
+        app.handle_key(alt_f7);
+        app.reset_query_counts();
+        assert!(matches!(
+            app.handle_key(alt_f7),
+            FeedOutcome::SearchOpened { .. }
+        ));
+        assert_eq!(
+            app.search.as_ref().expect("reopened draft").drafts,
+            fallback_drafts
+        );
+        assert_eq!(app.query_counts().find, 0, "draft reopen must not query");
+    }
+
+    #[test]
+    fn search_escape_cancels_core_or_retains_ownership_on_failure_and_blocks_other_modes() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, 100, 20);
+        app.search.as_mut().expect("search").drafts.name = "*.txt".to_string();
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        let panes_before = app
+            .workspace_snapshot()
+            .expect("panes before blocked chords");
+
+        for code in [KeyCode::F(2), KeyCode::F(3), KeyCode::F(8)] {
+            assert_eq!(app.handle_key(KeyEvent::from(code)), FeedOutcome::Ignored);
+            assert_eq!(app.mode(), &UiMode::Search);
+        }
+        assert_eq!(
+            app.workspace_snapshot()
+                .expect("panes after blocked chords"),
+            panes_before
+        );
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            FeedOutcome::Executed {
+                id: "find.cancel".to_string()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(app.search.is_none());
+        let error = app
+            .query_find(0, 1)
+            .expect_err("cancel removes core session");
+        assert_eq!(error.kind, helm_api::ApiErrorKind::NoFindSession);
+
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let draft_before = app.search.clone().expect("draft before failed cancel");
+        let failed = app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert!(matches!(failed, FeedOutcome::Failed { .. }));
+        assert_eq!(app.mode(), &UiMode::Search);
+        let retained = app
+            .search
+            .as_ref()
+            .expect("search retained after failed cancel");
+        assert_eq!(retained.drafts, draft_before.drafts);
+        assert_eq!(retained.focus, draft_before.focus);
+        assert_eq!(retained.last_good, draft_before.last_good);
+        assert_eq!(
+            retained.stale_error.as_ref().map(|error| &error.kind),
+            Some(&helm_api::ApiErrorKind::NoFindSession)
+        );
+    }
+
+    #[test]
+    fn search_render_matrix_marks_focus_selection_and_every_state_without_mutating_state() {
+        let fixture = fixture();
+        for (name, choice) in [
+            ("system", ThemeChoice::System),
+            ("dark", ThemeChoice::Dark),
+            ("light", ThemeChoice::Light),
+            ("night-helm", ThemeChoice::NightHelm),
+        ] {
+            let settings = format!("version = 1\n[ui]\ntheme = \"{name}\"\n");
+            let mut app =
+                crate::test_support::open_isolated_app_with_settings(fixture.path(), &settings);
+            app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+            let panes_before = app
+                .workspace_snapshot()
+                .expect("panes before render matrix");
+            let search = app.search.as_mut().expect("search");
+            search.lifecycle = SearchLifecycle::Live;
+            search.drafts.name = "*.rs🦀".into();
+            search.drafts.content = "exact needle".into();
+            search.focus = SearchFocus::Content;
+            search.selection = SearchSelection::new(2);
+            search.selection.row_down(2);
+            search.last_good = Some(test_find_result(
+                vec!["/tmp/very-long-路径/alpha.rs", "/tmp/beta.rs"],
+                2,
+                EnumerationPhase::Streaming,
+                None,
+            ));
+            let expected_drafts = search.drafts.clone();
+            let expected_highlight = search.selection.highlighted();
+            let theme = TuiTheme::from_choice(choice);
+
+            let wide = render_buffer(&mut app, 100, 20);
+            let wide_text = buffer_text(&wide);
+            assert!(wide_text.contains("[ ] Name: *.rs🦀"));
+            assert!(wide_text.contains("[>] Content: exact needle"));
+            assert!(wide_text.contains("Searching · 2 hits"));
+            assert!(wide_text.contains("Tab fields/results"));
+            assert_cell_style(
+                cell_at_text(&wide, "/tmp/beta.rs"),
+                theme.cursor,
+                "highlighted search result",
+            );
+
+            let narrow = buffer_text(&render_buffer(&mut app, 60, 12));
+            assert!(narrow.contains("[>] Content: exact needle"));
+            assert!(narrow.contains("Searching · 2 hits"));
+            let _ = render_buffer(&mut app, 100, 20);
+            let search = app.search.as_ref().expect("search after resize");
+            assert_eq!(search.drafts, expected_drafts);
+            assert_eq!(search.selection.highlighted(), expected_highlight);
+            assert_eq!(
+                app.workspace_snapshot().expect("panes after resize"),
+                panes_before
+            );
+
+            app.search.as_mut().expect("search").last_good = Some(test_find_result(
+                Vec::new(),
+                0,
+                EnumerationPhase::Complete,
+                None,
+            ));
+            let empty = render_buffer(&mut app, 60, 12);
+            assert!(buffer_text(&empty).contains("Complete · No matches"));
+            assert_cell_style(
+                cell_at_text(&empty, "Complete"),
+                theme.success,
+                "complete state",
+            );
+
+            let failure = ApiError {
+                kind: helm_api::ApiErrorKind::Ops,
+                target: Some("fixture".into()),
+                reason: "walk denied".into(),
+                action: Some("retry".into()),
+            };
+            app.search.as_mut().expect("search").last_good = Some(test_find_result(
+                Vec::new(),
+                0,
+                EnumerationPhase::Failed,
+                Some(failure.clone()),
+            ));
+            let failed = render_buffer(&mut app, 100, 20);
+            assert_cell_style(
+                cell_at_text(&failed, "Failed"),
+                theme.failure,
+                "failed state",
+            );
+
+            let search = app.search.as_mut().expect("search");
+            search.last_good = Some(test_find_result(
+                vec!["/tmp/beta.rs"],
+                1,
+                EnumerationPhase::Complete,
+                None,
+            ));
+            search.stale_error = Some(failure.clone());
+            let stale = render_buffer(&mut app, 60, 12);
+            assert_cell_style(cell_at_text(&stale, "Stale"), theme.warning, "stale state");
+
+            let search = app.search.as_mut().expect("search");
+            search.last_good = None;
+            search.stale_error = Some(failure);
+            let error = render_buffer(&mut app, 100, 20);
+            assert_cell_style(
+                cell_at_text(&error, "Ops: walk denied"),
+                theme.failure,
+                "error state",
+            );
+
+            let minimum = buffer_text(&render_buffer(&mut app, 20, 4));
+            assert!(minimum.contains("Terminal too small"));
+            assert_eq!(
+                app.search.as_ref().expect("minimum state").drafts,
+                expected_drafts
+            );
+            assert_eq!(
+                app.workspace_snapshot().expect("minimum panes"),
+                panes_before
+            );
+        }
+    }
+
+    #[test]
+    fn search_draft_and_empty_results_focus_have_honest_text_markers_in_every_theme() {
+        let fixture = fixture();
+        for name in ["system", "dark", "light", "night-helm"] {
+            let settings = format!("version = 1\n[ui]\ntheme = \"{name}\"\n");
+            let mut app =
+                crate::test_support::open_isolated_app_with_settings(fixture.path(), &settings);
+            app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+            for _ in 0..3 {
+                app.handle_key(crossterm::event::KeyEvent::from(
+                    crossterm::event::KeyCode::Tab,
+                ));
+            }
+
+            let wide = buffer_text(&render_buffer(&mut app, 100, 20));
+            assert!(wide.contains("[>] Results"));
+            assert!(wide.contains("Ready"));
+            assert!(!wide.contains("Starting"));
+            let narrow = buffer_text(&render_buffer(&mut app, 60, 12));
+            assert!(narrow.contains("[>] Results"));
+            assert!(narrow.contains("Ready"));
+        }
+    }
+
+    fn test_find_result(
+        names: Vec<&str>,
+        total: u64,
+        phase: EnumerationPhase,
+        listing_error: Option<ApiError>,
+    ) -> helm_api::FindResult {
+        helm_api::FindResult {
+            window: WindowResult {
+                rows: names
+                    .into_iter()
+                    .map(|name| Row {
+                        name: name.into(),
+                        size: 0,
+                        is_dir: false,
+                        is_symlink: false,
+                        is_hidden: false,
+                        mtime: None,
+                        selected: false,
+                    })
+                    .collect(),
+                total,
+                generation: 1,
+                cursor_index: None,
+                complete: matches!(phase, EnumerationPhase::Complete | EnumerationPhase::Failed),
+                enumeration_phase: phase,
+                listing_error,
+            },
+            find_cursor: 0,
+            scanned: 0,
+            current_dir: None,
+        }
+    }
+
+    #[test]
+    fn search_regression_keeps_current_generation_bounded_unicode_and_typed_errors_exact() {
+        use ratatui::text::Line;
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        let long_name = format!("{}-路径-🦀.rs", "very-long-name-".repeat(8));
+        std::fs::write(fixture.path().join(&long_name), b"needle\n").expect("unicode fixture");
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, 60, 14);
+        app.search.as_mut().expect("search").drafts.name = "*.rs".into();
+        let drafts = app.search.as_ref().expect("search").drafts.clone();
+        let panes = app.workspace_snapshot().expect("panes before search");
+        let len = app.search_rows.get();
+        app.reset_query_counts();
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Enter,
+        ));
+        assert_eq!(app.query_counts().find, 1);
+        assert_eq!(app.query_counts().last_find_len, Some(len));
+
+        let mut ready = false;
+        for _work_step in 0..20_000 {
+            let before = app.query_counts().find;
+            app.handle_events(std::iter::empty());
+            assert!(app.query_counts().find.saturating_sub(before) <= 1);
+            if app
+                .search
+                .as_ref()
+                .and_then(|search| search.last_good.as_ref())
+                .is_some_and(|result| result.window.complete && result.window.total == 1)
+            {
+                ready = true;
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert!(
+            ready,
+            "fixture must complete within deterministic work steps"
+        );
+        let rendered = render_buffer(&mut app, 60, 14);
+        assert_eq!(rendered.area.width, 60);
+        let screen = buffer_text(&rendered);
+        assert!(screen.contains("very-long-name"));
+        let result = app
+            .search
+            .as_ref()
+            .and_then(|search| search.last_good.as_ref())
+            .expect("unicode result");
+        let clipped = project_search(SearchProjectionState::Fresh(result), 56, 4);
+        assert!(
+            clipped
+                .rows
+                .iter()
+                .all(|row| Line::from(row.as_str()).width() <= 56),
+            "Unicode result projection must fit the result viewport"
+        );
+        assert_eq!(app.search.as_ref().expect("search").drafts, drafts);
+        assert_eq!(app.workspace_snapshot().expect("panes after render"), panes);
+
+        let search = app
+            .search
+            .as_mut()
+            .expect("search before generation regression");
+        let last_good = search.last_good.clone();
+        search.applied_generation = 10;
+        let typed = ApiError {
+            kind: helm_api::ApiErrorKind::Ops,
+            target: Some("fixture".into()),
+            reason: "current query failed".into(),
+            action: Some("retry".into()),
+        };
+        assert!(apply_search_answer(search, 11, 0, len, Err(typed.clone())));
+        assert!(!apply_search_answer(
+            search,
+            9,
+            0,
+            len,
+            Ok(test_find_result(
+                vec!["/stale/result.rs"],
+                1,
+                EnumerationPhase::Complete,
+                None,
+            )),
+        ));
+        assert_eq!(search.applied_generation, 11);
+        assert_eq!(search.last_good, last_good);
+        let error = search.stale_error.as_ref().expect("typed current error");
+        assert_eq!(error.kind, typed.kind);
+        assert_eq!(error.reason, typed.reason);
+        assert_eq!(search.drafts, drafts);
+    }
+
+    #[test]
+    fn search_resize_growth_and_failed_page_fetch_keep_window_and_highlight_transactional() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        for index in 0..48 {
+            std::fs::write(
+                fixture.path().join(format!("transaction-{index:02}.txt")),
+                b"search fixture\n",
+            )
+            .expect("write fixture");
+        }
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, 60, 12);
+        app.search.as_mut().expect("search").drafts.name = "transaction-*.txt".into();
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        for _ in 0..3 {
+            app.handle_key(KeyEvent::from(KeyCode::Tab));
+        }
+        wait_for_search_total(&mut app, 48);
+        let small_len = app.search.as_ref().expect("small window").last_good_len;
+        assert_eq!(small_len, app.search_rows.get());
+
+        let _ = render_buffer(&mut app, 100, 24);
+        let grown_len = app.search_rows.get();
+        assert!(grown_len > small_len);
+        app.reset_query_counts();
+        app.handle_events(std::iter::empty());
+        let grown = app.search.as_ref().expect("grown window");
+        assert_eq!(app.query_counts().find, 1);
+        assert_eq!(app.query_counts().last_find_len, Some(grown_len));
+        assert_eq!(grown.last_good_len, grown_len);
+        assert_eq!(grown.last_good_offset, 0);
+
+        app.handle_key(KeyEvent::from(KeyCode::PageDown));
+        let before_failure = app.search.as_ref().expect("successful page").clone();
+        assert!(before_failure.last_good_offset > 0);
+        app.execute_command("find.cancel", serde_json::Value::Null)
+            .expect("remove session before page failure");
+        app.reset_query_counts();
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::PageDown)),
+            FeedOutcome::Ignored
+        );
+        let after_failure = app.search.as_ref().expect("failed page retained");
+        assert_eq!(app.query_counts().find, 1);
+        assert_eq!(app.query_counts().last_find_len, Some(grown_len));
+        assert_eq!(after_failure.window_offset, before_failure.window_offset);
+        assert_eq!(
+            after_failure.last_good_offset,
+            before_failure.last_good_offset
+        );
+        assert_eq!(after_failure.last_good_len, before_failure.last_good_len);
+        assert_eq!(after_failure.selection, before_failure.selection);
+        assert_eq!(after_failure.last_good, before_failure.last_good);
+        assert_eq!(
+            after_failure.stale_error.as_ref().map(|error| &error.kind),
+            Some(&helm_api::ApiErrorKind::NoFindSession)
+        );
+    }
+
+    #[test]
+    fn search_resize_event_gates_visible_refresh_and_hidden_resume_on_current_geometry() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, 100, 24);
+        app.search.as_mut().expect("search").drafts.name = "*.txt".into();
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        wait_for_search_total(&mut app, 2);
+
+        app.handle_resize(24, 7);
+        app.reset_query_counts();
+        app.handle_events(std::iter::empty());
+        assert_eq!(app.query_counts().find, 0);
+        assert_eq!(app.query_counts().list_window, 0);
+        assert_eq!(app.search_rows.get(), 0);
+
+        let alt_f7 = KeyEvent::new(KeyCode::F(7), KeyModifiers::ALT);
+        app.handle_key(alt_f7);
+        app.handle_resize(60, 12);
+        let narrow_len = u32::from(
+            calculate_search_layout(Rect::new(0, 0, 60, 12))
+                .result_area()
+                .expect("narrow search")
+                .height
+                .saturating_sub(2),
+        );
+        app.reset_query_counts();
+        assert!(matches!(
+            app.handle_key(alt_f7),
+            FeedOutcome::SearchOpened { .. }
+        ));
+        assert_eq!(app.query_counts().find, 1);
+        assert_eq!(app.query_counts().last_find_len, Some(narrow_len));
+
+        app.handle_key(alt_f7);
+        app.handle_resize(24, 7);
+        app.reset_query_counts();
+        assert!(matches!(
+            app.handle_key(alt_f7),
+            FeedOutcome::SearchOpened { .. }
+        ));
+        assert_eq!(app.query_counts().find, 0);
+        assert_eq!(app.search_rows.get(), 0);
+        assert_eq!(app.mode(), &UiMode::Search);
+        assert!(buffer_text(&render_buffer(&mut app, 24, 7)).contains("Terminal too small"));
+    }
+
+    #[test]
+    fn search_and_shared_shell_render_truthful_distinct_minimum_sizes() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+
+        let browse = buffer_text(&render_buffer(&mut app, 80, 5));
+        assert!(browse.contains("resize to at least 24×6"));
+        assert!(!browse.contains("24×8"));
+
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let search = buffer_text(&render_buffer(&mut app, 80, 7));
+        assert!(search.contains("resize to at least 24×8"));
+        assert!(!search.contains("24×6"));
+    }
+
+    /// Wait for the asynchronous listing to expose `name`, then select it
+    /// through the same core `cursor.to` command the live App uses.
+    fn move_active_cursor_to_name(app: &mut App, name: &str) -> u64 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let snapshot = app.workspace_snapshot().expect("workspace");
+            let pane = pane_snapshot(&snapshot, snapshot.active_side);
+            let tab = pane
+                .tabs
+                .iter()
+                .find(|tab| tab.tab == pane.active_tab)
+                .expect("active tab");
+            let len = u32::try_from(tab.total)
+                .expect("test listing fits u32")
+                .max(1);
+            let window = app
+                .shell
+                .with_workspace(|ws, reg, km| {
+                    query_list_window(
+                        ws,
+                        reg,
+                        km,
+                        pane.active_tab,
+                        &WindowRequest { offset: 0, len },
+                    )
+                })
+                .expect("list window");
+            if let Some(index) = window.rows.iter().position(|row| row.name == name) {
+                let index = index as u64;
+                app.execute_command("cursor.to", serde_json::json!({ "index": index }))
+                    .expect("move cursor by real row index");
+                return index;
+            }
+            assert!(std::time::Instant::now() < deadline, "named row {name}");
+            std::thread::yield_now();
+        }
+    }
+
+    fn submit_copy_job(app: &App, source: &Path, destination: &Path) -> JobId {
+        use helm_api::{ConflictPolicy, ErrorPolicy, JobSubmission, VPathRepr};
+        use helm_vfs::VPath;
+
+        let source = VPath::from_os_path(&std::fs::canonicalize(source).expect("source path"))
+            .expect("source vpath")
+            .to_string();
+        let destination =
+            VPath::from_os_path(&std::fs::canonicalize(destination).expect("destination path"))
+                .expect("destination vpath")
+                .to_string();
+        let result = app.shell.with_workspace_mut(|ws, reg| {
+            handle_command(
+                ws,
+                reg,
+                Command::SubmitJob {
+                    submission: JobSubmission::Copy {
+                        sources: vec![VPathRepr::from(source)],
+                        destination: VPathRepr::from(destination),
+                    },
+                    conflict: ConflictPolicy::Ask,
+                    error: ErrorPolicy::Continue,
+                },
+            )
+        });
+        match result.expect("SubmitJob") {
+            Some(QueryResult::JobQueued(id)) => id,
+            other => panic!("expected JobQueued, got {other:?}"),
+        }
+    }
+
+    fn queried_job(app: &App, id: JobId) -> JobInfo {
+        match app
+            .shell
+            .with_workspace(|ws, reg, km| handle_query(Some(ws), reg, km, Query::Job { job: id }))
+            .expect("Job query")
+        {
+            QueryResult::Job(Some(info)) => info,
+            other => panic!("expected Job(Some) for {id}, got {other:?}"),
+        }
+    }
+
+    fn wait_for_job(app: &App, id: JobId, predicate: impl Fn(JobState) -> bool) -> JobInfo {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let info = queried_job(app, id);
+            if predicate(info.state) {
+                return info;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("job {id} did not reach the expected state")
+    }
+
+    fn open_panel_on(app: &mut App, id: JobId) {
+        if matches!(app.mode(), UiMode::Jobs { .. }) {
+            app.handle_key(crossterm::event::KeyEvent::from(
+                crossterm::event::KeyCode::Esc,
+            ));
+        }
+        assert_eq!(
+            app.handle_chord(Chord::from_str("F2").expect("F2")),
+            FeedOutcome::Executed {
+                id: "queue.panel_open".to_string()
+            }
+        );
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::End,
+        ));
+        assert!(matches!(
+            app.mode(),
+            UiMode::Jobs {
+                selected: Some(selected),
+                ..
+            } if *selected == id
+        ));
     }
 
     fn render_buffer(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
@@ -851,6 +8830,2065 @@ mod tests {
 
     fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
         buffer.content().iter().map(|c| c.symbol()).collect()
+    }
+
+    /// Directory-entry numbers ("file-NN.txt") rendered within the first
+    /// `x_max` columns of the buffer, top to bottom — lets tests assert
+    /// which listing rows are actually on screen, and in what order.
+    fn file_row_numbers(buffer: &ratatui::buffer::Buffer, x_max: u16) -> Vec<u64> {
+        let mut nums = Vec::new();
+        for y in 0..buffer.area.height {
+            let mut line = String::new();
+            for x in 0..x_max.min(buffer.area.width) {
+                line.push_str(buffer[(x, y)].symbol());
+            }
+            if let Some(start) = line.find("file-") {
+                let digits: String = line[start + 5..]
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                if let Ok(num) = digits.parse::<u64>() {
+                    nums.push(num);
+                }
+            }
+        }
+        nums
+    }
+
+    fn viewer_result(
+        payload: helm_api::ViewPayload,
+        mode: helm_api::ResolvedViewerMode,
+    ) -> ViewResult {
+        ViewResult {
+            path: helm_api::VPathRepr::new("/fixture/viewer.bin"),
+            mode,
+            encoding: None,
+            file_size: 321,
+            payload,
+        }
+    }
+
+    #[test]
+    fn group4_task_4_1_render_matrix_uses_semantic_viewer_states() {
+        use helm_api::{
+            DetectedEncoding, ResolvedViewerMode, ViewHexRow, ViewHexWindow, ViewImageFormat,
+            ViewImageInfo, ViewPayload, ViewTextLine, ViewTextWindow,
+        };
+
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::write(root.path().join("alpha.txt"), b"alpha\n").expect("fixture");
+        let text = viewer_result(
+            ViewPayload::Text(ViewTextWindow {
+                lines: vec![ViewTextLine {
+                    line_index: 0,
+                    byte_offset: 0,
+                    text: "long viewer text abcdefghijklmnopqrstuvwxyz".into(),
+                }],
+                spans: Vec::new(),
+                exhausted: true,
+            }),
+            ResolvedViewerMode::Text,
+        );
+        let mut lossy = text.clone();
+        lossy.encoding = Some(DetectedEncoding::Utf8Lossy);
+        let hex = viewer_result(
+            ViewPayload::Hex(ViewHexWindow {
+                rows: vec![ViewHexRow {
+                    offset: 16,
+                    hex: "ff 00 41".into(),
+                    ascii: "..A".into(),
+                }],
+            }),
+            ResolvedViewerMode::Hex,
+        );
+        let image = viewer_result(
+            ViewPayload::Image(ViewImageInfo {
+                format: ViewImageFormat::Png,
+                width: 640,
+                height: 480,
+                preview: Some(vec![1, 2, 3]),
+            }),
+            ResolvedViewerMode::Image,
+        );
+
+        for (name, choice) in [
+            ("system", ThemeChoice::System),
+            ("dark", ThemeChoice::Dark),
+            ("light", ThemeChoice::Light),
+            ("night-helm", ThemeChoice::NightHelm),
+        ] {
+            let settings = format!("version = 1\n[ui]\ntheme = \"{name}\"\n");
+            let mut app =
+                crate::test_support::open_isolated_app_with_settings(root.path(), &settings);
+            let theme = TuiTheme::from_choice(choice);
+            app.mode = UiMode::Viewer;
+            app.viewer = Some(FullViewerState {
+                offsets: ViewerOffsets::default(),
+                last_good: Some(lossy.clone()),
+                stale_error: None,
+                goto_input: String::new(),
+                goto_error: None,
+            });
+            let wide = render_buffer(&mut app, 100, 12);
+            let wide_text = buffer_text(&wide);
+            assert!(wide_text.contains("text / utf-8 lossy"));
+            assert!(wide_text.contains("Viewer: Esc/F3 close"));
+
+            app.viewer.as_mut().expect("viewer").last_good = Some(hex.clone());
+            assert!(buffer_text(&render_buffer(&mut app, 60, 12)).contains("ff 00 41"));
+            app.viewer.as_mut().expect("viewer").last_good = Some(image.clone());
+            let image_text = buffer_text(&render_buffer(&mut app, 100, 12));
+            assert!(image_text.contains("dimensions: 640 x 480"));
+            assert!(image_text.contains("preview: available"));
+
+            let viewer = app.viewer.as_mut().expect("viewer");
+            viewer.last_good = Some(text.clone());
+            viewer.stale_error = Some("read failed".into());
+            let stale = render_buffer(&mut app, 60, 12);
+            assert_cell_style(
+                cell_at_text(&stale, "STALE:"),
+                theme.warning,
+                "stale marker",
+            );
+
+            let viewer = app.viewer.as_mut().expect("viewer");
+            viewer.last_good = None;
+            viewer.stale_error = Some("query failed".into());
+            let error = render_buffer(&mut app, 100, 12);
+            assert_cell_style(
+                cell_at_text(&error, "ERROR:"),
+                theme.failure,
+                "viewer error",
+            );
+
+            app.mode = UiMode::Normal;
+            app.viewer = None;
+            app.quick_view = Some(QuickViewerState {
+                offsets: ViewerOffsets::default(),
+                content: QuickViewContent::Preview(lossy.clone()),
+            });
+            assert!(buffer_text(&render_buffer(&mut app, 100, 12)).contains("text / utf-8 lossy"));
+            app.quick_view.as_mut().expect("quick view").content =
+                QuickViewContent::Preview(hex.clone());
+            assert!(buffer_text(&render_buffer(&mut app, 60, 12)).contains("ff 00 41"));
+            app.quick_view.as_mut().expect("quick view").content =
+                QuickViewContent::Preview(image.clone());
+            let quick_image = buffer_text(&render_buffer(&mut app, 100, 12));
+            assert!(quick_image.contains("dimensions: 640 x 480"));
+            assert!(quick_image.contains("preview: available"));
+            assert!(quick_image.contains("Quick View: ↑/↓ select"));
+
+            app.quick_view.as_mut().expect("quick view").content = QuickViewContent::NoPreview;
+            let no_preview = render_buffer(&mut app, 60, 12);
+            assert_cell_style(
+                cell_at_text(&no_preview, "No preview"),
+                theme.muted,
+                "no-preview state",
+            );
+            app.quick_view.as_mut().expect("quick view").content =
+                QuickViewContent::Error("typed failure".into());
+            let quick_error = render_buffer(&mut app, 100, 12);
+            assert_cell_style(
+                cell_at_text(&quick_error, "ERROR:"),
+                theme.failure,
+                "quick-view error",
+            );
+
+            assert!(buffer_text(&render_buffer(&mut app, 20, 5)).contains("Terminal too small"));
+        }
+    }
+
+    #[test]
+    fn group4_task_4_2_viewers_are_independent_and_restore_exact_panes() {
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            root.path().join("alpha.txt"),
+            b"alpha preview\nsecond line\n",
+        )
+        .expect("alpha");
+        std::fs::write(root.path().join("beta.txt"), b"beta preview\n").expect("beta");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 100, 12);
+        move_active_cursor_to_name(&mut app, "alpha.txt");
+        app.handle_chord(Chord::from_str("Tab").expect("switch right"));
+        move_active_cursor_to_name(&mut app, "beta.txt");
+        app.handle_chord(Chord::from_str("Tab").expect("switch left"));
+        app.execute_command("select.toggle", serde_json::Value::Null)
+            .expect("select alpha");
+        app.execute_command(
+            "nav.quick_filter",
+            serde_json::json!({ "pattern": "alpha" }),
+        )
+        .expect("filter alpha");
+
+        let panes_before = app.workspace_snapshot().expect("workspace before");
+        let left_before = app
+            .shell
+            .with_workspace(|ws, reg, km| {
+                query_list_window(
+                    ws,
+                    reg,
+                    km,
+                    panes_before.left.active_tab,
+                    &WindowRequest { offset: 0, len: 10 },
+                )
+            })
+            .expect("left window before");
+        assert!(left_before.rows[0].selected);
+        assert_eq!(panes_before.left.tabs[0].filter.as_deref(), Some("alpha"));
+
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
+        let quick_path = match &app.quick_view.as_ref().expect("quick view").content {
+            QuickViewContent::Preview(result) => result.path.clone(),
+            _ => panic!("expected preview"),
+        };
+        app.handle_chord(Chord::from_str("F3").expect("F3"));
+        assert_eq!(app.mode(), &UiMode::Viewer);
+        let core_quick = app
+            .shell
+            .with_workspace(|ws, reg, km| {
+                handle_query(Some(ws), reg, km, Query::QuickView { offset: 0, len: 2 })
+            })
+            .expect("quick-view core session remains active during F3");
+        assert!(matches!(core_quick, QueryResult::View(_)));
+
+        app.reset_query_counts();
+        app.handle_chord(Chord::from_str("F3").expect("F3"));
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert_eq!(
+            app.query_counts().quick_view,
+            1,
+            "closing F3 refreshes the independent current preview"
+        );
+        let resumed = match &app.quick_view.as_ref().expect("resumed quick view").content {
+            QuickViewContent::Preview(result) => result,
+            _ => panic!("expected resumed preview"),
+        };
+        assert_eq!(resumed.path, quick_path);
+        let resumed_text = buffer_text(&render_buffer(&mut app, 60, 12));
+        let expected_preview = if quick_path.as_str().ends_with("alpha.txt") {
+            "alpha preview"
+        } else {
+            "beta preview"
+        };
+        assert!(resumed_text.contains(expected_preview), "{resumed_text}");
+
+        app.reset_query_counts();
+        assert!(buffer_text(&render_buffer(&mut app, 20, 5)).contains("Terminal too small"));
+        assert_eq!(app.query_counts().list_window, 0);
+        assert_eq!(app.query_counts().view, 0);
+        assert_eq!(app.query_counts().quick_view, 0);
+
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
+        assert_eq!(
+            app.workspace_snapshot().expect("workspace restored"),
+            panes_before
+        );
+        let left_after = app
+            .shell
+            .with_workspace(|ws, reg, km| {
+                query_list_window(
+                    ws,
+                    reg,
+                    km,
+                    panes_before.left.active_tab,
+                    &WindowRequest { offset: 0, len: 10 },
+                )
+            })
+            .expect("left window after");
+        assert_eq!(left_after.cursor_index, left_before.cursor_index);
+        assert_eq!(left_after.rows, left_before.rows);
+    }
+
+    #[test]
+    fn group4_task_4_3_viewer_integration_bounds_input_content_and_failures() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_api::ViewPayload;
+
+        let empty = tempfile::tempdir().expect("empty tempdir");
+        let mut refused = open_app(empty.path());
+        let typed = refused
+            .dispatch_execute("view.open", serde_json::Value::Null)
+            .expect_err("directory cursor is not viewable");
+        let expected = format_typed_api_error(&typed);
+        let outcome = refused.handle_chord(Chord::from_str("F3").expect("F3"));
+        assert_eq!(outcome, FeedOutcome::Failed { message: expected });
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend((0..50).flat_map(|line| {
+            format!("lossy-{line}-abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz\n")
+                .into_bytes()
+        }));
+        std::fs::write(root.path().join("alpha.txt"), bytes).expect("lossy fixture");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 40, 10);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("cursor on fixture");
+        app.reset_query_counts();
+        app.handle_chord(Chord::from_str("F3").expect("F3"));
+        assert_eq!(app.query_counts().view, 1);
+        let view = app
+            .viewer
+            .as_ref()
+            .and_then(|viewer| viewer.last_good.as_ref())
+            .expect("bounded viewer result");
+        let ViewPayload::Text(window) = &view.payload else {
+            panic!("lossy text fixture must remain text");
+        };
+        assert!(window.lines.len() <= usize::try_from(app.viewer_rows.get()).expect("rows fit"));
+        let first_buffer = render_buffer(&mut app, 40, 10);
+        let first = buffer_text(&first_buffer);
+        assert!(first.contains("utf-8 lossy"));
+        for y in first_buffer.area.y..first_buffer.area.bottom() {
+            let row: String = (first_buffer.area.x..first_buffer.area.right())
+                .map(|x| first_buffer.cell((x, y)).expect("cell").symbol())
+                .collect();
+            assert!(
+                !row.contains("abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"),
+                "long content must clip within one terminal row: {row}"
+            );
+        }
+
+        let panes = app
+            .workspace_snapshot()
+            .expect("panes before exclusive input");
+        app.reset_query_counts();
+        for key in [KeyCode::Tab, KeyCode::F(5), KeyCode::Char('q')] {
+            assert_eq!(app.handle_key(KeyEvent::from(key)), FeedOutcome::Ignored);
+        }
+        assert_eq!(app.workspace_snapshot().expect("exclusive panes"), panes);
+        assert!(!app.should_quit);
+        assert_eq!(app.query_counts().list_window, 0);
+
+        app.reset_query_counts();
+        app.handle_key(KeyEvent::from(KeyCode::PageDown));
+        assert_eq!(app.query_counts().view, 1);
+        let next = app
+            .viewer
+            .as_ref()
+            .and_then(|viewer| viewer.last_good.as_ref())
+            .expect("next bounded result");
+        let ViewPayload::Text(next_window) = &next.payload else {
+            panic!("text remains text");
+        };
+        assert!(
+            next_window.lines.len()
+                <= usize::try_from(app.viewer_rows.get()).expect("viewer rows fit")
+        );
+
+        app.execute_command("view.close", serde_json::Value::Null)
+            .expect("remove core viewer session");
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Down)),
+            FeedOutcome::Failed { ref message } if message.contains("NoViewerSession")
+        ));
+    }
+
+    #[test]
+    fn group4_task_4_3_quick_view_queries_are_viewport_bounded() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_api::ViewPayload;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let contents = (0..100)
+            .map(|line| format!("quick-preview-line-{line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(root.path().join("alpha.txt"), contents).expect("long fixture");
+        let mut app = open_app(root.path());
+        let terminal = Rect::new(0, 0, 100, 12);
+        render_buffer(&mut app, terminal.width, terminal.height);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("cursor on file");
+        let preview = calculate_viewer_layout(
+            terminal,
+            ViewerSurface::Quick {
+                active: PaneSide::Left,
+            },
+        )
+        .view_area()
+        .expect("preview area");
+        let payload_rows = u32::from(preview.height.saturating_sub(3)).max(1);
+
+        app.reset_query_counts();
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
+        assert_eq!(app.query_counts().quick_view, 1);
+        assert_eq!(app.query_counts().last_quick_view_len, Some(payload_rows));
+        let first = match &app.quick_view.as_ref().expect("quick view").content {
+            QuickViewContent::Preview(result) => result,
+            _ => panic!("expected preview payload"),
+        };
+        let ViewPayload::Text(first_window) = &first.payload else {
+            panic!("text fixture must produce text preview");
+        };
+        assert!(!first_window.lines.is_empty());
+        assert!(first_window.lines.len() <= usize::try_from(payload_rows).expect("rows fit"));
+
+        app.reset_query_counts();
+        app.handle_key(KeyEvent::from(KeyCode::PageDown));
+        assert_eq!(app.query_counts().quick_view, 1);
+        assert_eq!(app.query_counts().last_quick_view_len, Some(payload_rows));
+        assert_eq!(
+            app.quick_view.as_ref().expect("quick view").offsets.domain,
+            u64::from(payload_rows)
+        );
+        let second = match &app.quick_view.as_ref().expect("quick view").content {
+            QuickViewContent::Preview(result) => result,
+            _ => panic!("expected paged preview payload"),
+        };
+        let ViewPayload::Text(second_window) = &second.payload else {
+            panic!("text fixture must remain text preview");
+        };
+        assert!(!second_window.lines.is_empty());
+        assert!(second_window.lines.len() <= usize::try_from(payload_rows).expect("rows fit"));
+    }
+
+    #[test]
+    fn quick_view_toggle_uses_core_resolution_and_tracks_typed_states() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::write(root.path().join("alpha.txt"), b"alpha preview\n")
+            .expect("write quick-view fixture");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 80, 10);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor on file");
+        app.reset_query_counts();
+
+        let ctrl_q = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
+        assert_eq!(
+            app.handle_key(ctrl_q),
+            FeedOutcome::Executed {
+                id: "view.quick_toggle".to_string()
+            }
+        );
+        let quick = app.quick_view.as_ref().expect("enabled quick view");
+        let QuickViewContent::Preview(result) = &quick.content else {
+            panic!("readable cursor must produce a preview");
+        };
+        assert!(result.path.as_str().ends_with("alpha.txt"));
+        assert_eq!(app.query_counts().quick_view, 1);
+
+        assert_eq!(
+            app.handle_key(ctrl_q),
+            FeedOutcome::Executed {
+                id: "view.quick_toggle".to_string()
+            }
+        );
+        assert!(app.quick_view.is_none(), "QuickViewDisabled means off");
+        let disabled = app
+            .shell
+            .with_workspace(|ws, reg, km| {
+                handle_query(Some(ws), reg, km, Query::QuickView { offset: 0, len: 1 })
+            })
+            .expect_err("disabled quick view must remain typed");
+        assert_eq!(disabled.kind, helm_api::ApiErrorKind::QuickViewDisabled);
+
+        let empty = tempfile::tempdir().expect("empty tempdir");
+        let mut no_file = open_app(empty.path());
+        assert_eq!(
+            no_file.handle_key(ctrl_q),
+            FeedOutcome::Executed {
+                id: "view.quick_toggle".to_string()
+            }
+        );
+        assert!(matches!(
+            no_file.quick_view.as_ref().map(|quick| &quick.content),
+            Some(QuickViewContent::NoPreview)
+        ));
+    }
+
+    #[test]
+    fn quick_view_resize_switches_wide_and_narrow_without_changing_panes() {
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::write(root.path().join("alpha.txt"), b"distinct-preview-body\n")
+            .expect("write quick-view fixture");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 100, 12);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place left cursor on file");
+        app.handle_chord(Chord::from_str("Tab").expect("Tab"));
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place right cursor on file");
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
+        let panes_before = app.workspace_snapshot().expect("panes before resize");
+        assert_eq!(panes_before.active_side, PaneSide::Right);
+
+        app.reset_query_counts();
+        let wide = buffer_text(&render_buffer(&mut app, 100, 12));
+        assert!(wide.contains("distinct-preview-body"));
+        assert!(wide.contains("[R active]"));
+        assert!(
+            !wide.contains("[L]"),
+            "preview must replace inactive left pane"
+        );
+        assert_eq!(
+            app.query_counts().list_window,
+            1,
+            "wide quick view queries only its visible active list"
+        );
+
+        app.reset_query_counts();
+        let narrow = buffer_text(&render_buffer(&mut app, 60, 12));
+        assert!(narrow.contains("distinct-preview-body"));
+        assert!(!narrow.contains("[R active]"));
+        assert_eq!(
+            app.query_counts().list_window,
+            0,
+            "narrow quick view must not query a hidden list"
+        );
+        assert_eq!(
+            app.workspace_snapshot().expect("panes after resize"),
+            panes_before,
+            "resize changes presentation only"
+        );
+
+        assert_eq!(
+            app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q")),
+            FeedOutcome::Executed {
+                id: "view.quick_toggle".to_string()
+            }
+        );
+        assert_eq!(
+            app.workspace_snapshot().expect("panes after toggle off"),
+            panes_before,
+            "toggle off restores the exact pane state"
+        );
+        let restored = buffer_text(&render_buffer(&mut app, 100, 12));
+        assert!(restored.contains("[L]"));
+        assert!(restored.contains("[R active]"));
+    }
+
+    #[test]
+    fn quick_view_follows_core_cursor_and_clears_directory_preview() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::write(root.path().join("alpha.txt"), b"preview-from-alpha\n")
+            .expect("write alpha");
+        std::fs::write(root.path().join("beta.txt"), b"preview-from-beta\n").expect("write beta");
+        std::fs::create_dir(root.path().join("gamma-dir")).expect("create directory");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 100, 12);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("move past parent");
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor on alpha");
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
+        assert!(buffer_text(&render_buffer(&mut app, 100, 12)).contains("preview-from-alpha"));
+
+        app.reset_query_counts();
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Down)),
+            FeedOutcome::Executed {
+                id: "cursor.down".to_string()
+            }
+        );
+        let QuickViewContent::Preview(beta) = &app.quick_view.as_ref().expect("quick view").content
+        else {
+            panic!("beta must have a preview");
+        };
+        assert!(beta.path.as_str().ends_with("beta.txt"));
+        assert_eq!(app.query_counts().quick_view, 1);
+        let beta_frame = buffer_text(&render_buffer(&mut app, 100, 12));
+        assert!(beta_frame.contains("preview-from-beta"));
+        assert!(!beta_frame.contains("preview-from-alpha"));
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Up)),
+            FeedOutcome::Executed {
+                id: "cursor.up".to_string()
+            }
+        );
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Up)),
+            FeedOutcome::Executed {
+                id: "cursor.up".to_string()
+            }
+        );
+        assert!(matches!(
+            app.quick_view.as_ref().map(|quick| &quick.content),
+            Some(QuickViewContent::NoPreview)
+        ));
+        let directory_frame = buffer_text(&render_buffer(&mut app, 100, 12));
+        assert!(directory_frame.contains("No preview for selected item"));
+        assert!(!directory_frame.contains("preview-from-beta"));
+    }
+
+    #[test]
+    fn quick_view_typed_query_error_replaces_old_preview() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let original = root.path().join("alpha.txt");
+        let moved = root.path().join("moved.txt");
+        let contents = (0..20_000)
+            .map(|line| format!("old-preview-{line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&original, contents).expect("write large preview fixture");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 100, 12);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor on file");
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
+        assert!(buffer_text(&render_buffer(&mut app, 100, 12)).contains("old-preview-0"));
+
+        std::fs::rename(&original, moved).expect("make viewer path unreadable");
+        app.quick_view.as_mut().expect("quick view").offsets.domain = 100_000;
+        app.handle_key(KeyEvent::from(KeyCode::PageDown));
+        let QuickViewContent::Error(error) = &app.quick_view.as_ref().expect("quick view").content
+        else {
+            panic!("fresh typed query error must replace the preview");
+        };
+        assert!(!error.is_empty());
+        let rendered = buffer_text(&render_buffer(&mut app, 100, 12));
+        assert!(rendered.contains("ERROR:"));
+        assert!(!rendered.contains("old-preview-0"));
+    }
+
+    #[test]
+    fn quick_view_follows_every_active_tab_change() {
+        fn preview_path(app: &App) -> &str {
+            let QuickViewContent::Preview(result) =
+                &app.quick_view.as_ref().expect("quick view").content
+            else {
+                panic!("expected file preview");
+            };
+            result.path.as_str()
+        }
+
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(root.path().join("one")).expect("create one");
+        std::fs::create_dir(root.path().join("two")).expect("create two");
+        std::fs::write(root.path().join("root.txt"), b"root-tab\n").expect("write root");
+        std::fs::write(root.path().join("one/one.txt"), b"one-tab\n").expect("write one");
+        std::fs::write(root.path().join("two/two.txt"), b"two-tab\n").expect("write two");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 100, 12);
+
+        move_active_cursor_to_name(&mut app, "root.txt");
+        let root_tab = app
+            .workspace_snapshot()
+            .expect("root snapshot")
+            .left
+            .active_tab;
+
+        app.execute_command("tab.new", serde_json::Value::Null)
+            .expect("new one tab");
+        move_active_cursor_to_name(&mut app, "one");
+        app.execute_command("nav.enter", serde_json::Value::Null)
+            .expect("enter one");
+        move_active_cursor_to_name(&mut app, "one.txt");
+        let one_tab = app
+            .workspace_snapshot()
+            .expect("one snapshot")
+            .left
+            .active_tab;
+
+        app.execute_command("tab.new", serde_json::Value::Null)
+            .expect("new two tab");
+        app.execute_command("nav.parent", serde_json::Value::Null)
+            .expect("return to root");
+        move_active_cursor_to_name(&mut app, "two");
+        app.execute_command("nav.enter", serde_json::Value::Null)
+            .expect("enter two");
+        move_active_cursor_to_name(&mut app, "two.txt");
+        let two_tab = app
+            .workspace_snapshot()
+            .expect("two snapshot")
+            .left
+            .active_tab;
+
+        let cursor_path = app.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::CursorPath).expect("cursor path query") {
+                QueryResult::CursorPath(Some(path)) => path,
+                other => panic!("expected cursor path, got {other:?}"),
+            }
+        });
+        assert!(cursor_path.as_str().ends_with("two/two.txt"));
+
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
+        assert!(preview_path(&app).ends_with("two/two.txt"));
+
+        app.execute_or_confirm("tab.prev", serde_json::Value::Null);
+        assert!(preview_path(&app).ends_with("one/one.txt"));
+        app.execute_or_confirm("tab.next", serde_json::Value::Null);
+        assert!(preview_path(&app).ends_with("two/two.txt"));
+
+        app.execute_or_confirm("tab.activate", serde_json::json!({ "tab": root_tab.get() }));
+        assert!(preview_path(&app).ends_with("root.txt"));
+        app.execute_or_confirm("tab.activate", serde_json::json!({ "tab": one_tab.get() }));
+        assert!(preview_path(&app).ends_with("one/one.txt"));
+
+        app.execute_or_confirm("tab.new", serde_json::Value::Null);
+        assert!(matches!(
+            app.quick_view.as_ref().map(|quick| &quick.content),
+            Some(QuickViewContent::NoPreview)
+        ));
+        app.execute_or_confirm("tab.close", serde_json::Value::Null);
+        assert!(preview_path(&app).ends_with("two/two.txt"));
+
+        app.execute_or_confirm("tab.activate", serde_json::json!({ "tab": two_tab.get() }));
+        assert!(preview_path(&app).ends_with("two/two.txt"));
+        app.execute_or_confirm("tab.close", serde_json::Value::Null);
+        assert!(preview_path(&app).ends_with("one/one.txt"));
+    }
+
+    #[test]
+    fn group4_task_4_3_deterministic_quick_view_keys_page_and_clip_preview() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let alpha = (0..30)
+            .map(|line| format!("alpha-payload-{line}-abcdefghij"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(root.path().join("alpha.txt"), alpha).expect("write alpha");
+        std::fs::write(root.path().join("beta.txt"), b"right-pane-beta\n").expect("write beta");
+        let mut app = open_app(root.path());
+        let terminal = Rect::new(0, 0, 100, 12);
+        render_buffer(&mut app, terminal.width, terminal.height);
+        move_active_cursor_to_name(&mut app, "alpha.txt");
+        app.handle_chord(Chord::from_str("Tab").expect("Tab"));
+        move_active_cursor_to_name(&mut app, "beta.txt");
+        app.handle_chord(Chord::from_str("Tab").expect("Tab"));
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
+        render_buffer(&mut app, terminal.width, terminal.height);
+        let panes_before = app
+            .workspace_snapshot()
+            .expect("panes before preview movement");
+        let view = calculate_viewer_layout(
+            terminal,
+            ViewerSurface::Quick {
+                active: PaneSide::Left,
+            },
+        )
+        .view_area()
+        .expect("quick-view area");
+        let payload_rows = u64::from(view.height.saturating_sub(3).max(1));
+
+        app.reset_query_counts();
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::PageDown)),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(
+            app.quick_view.as_ref().expect("quick view").offsets.domain,
+            payload_rows
+        );
+        assert_eq!(app.query_counts().quick_view, 1);
+        assert!(buffer_text(&render_buffer(&mut app, 100, 12))
+            .contains(&format!("alpha-payload-{payload_rows}")));
+
+        app.reset_query_counts();
+        app.handle_key(KeyEvent::from(KeyCode::Right));
+        assert_eq!(
+            app.quick_view
+                .as_ref()
+                .expect("quick view")
+                .offsets
+                .horizontal,
+            1
+        );
+        assert_eq!(app.query_counts().quick_view, 0);
+        assert_eq!(
+            app.workspace_snapshot().expect("panes after local keys"),
+            panes_before
+        );
+
+        app.handle_key(KeyEvent::from(KeyCode::Home));
+        assert_eq!(
+            app.quick_view.as_ref().expect("quick view").offsets,
+            ViewerOffsets::default()
+        );
+        assert_eq!(app.query_counts().quick_view, 1);
+        app.handle_key(KeyEvent::from(KeyCode::Right));
+        app.reset_query_counts();
+        app.handle_key(KeyEvent::from(KeyCode::Home));
+        assert_eq!(
+            app.query_counts().quick_view,
+            0,
+            "domain zero needs no refresh"
+        );
+
+        assert_eq!(
+            app.handle_chord(Chord::from_str("Tab").expect("Tab")),
+            FeedOutcome::Executed {
+                id: "panel.switch".to_string()
+            }
+        );
+        let after_tab = app.workspace_snapshot().expect("panes after Tab");
+        assert_eq!(after_tab.active_side, PaneSide::Right);
+        let QuickViewContent::Preview(beta) = &app.quick_view.as_ref().expect("quick view").content
+        else {
+            panic!("right cursor must preview beta");
+        };
+        assert!(beta.path.as_str().ends_with("beta.txt"));
+    }
+
+    #[test]
+    fn full_view_open_owns_input_and_failed_open_preserves_browse() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let contents = (0..12)
+            .map(|line| format!("line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(root.path().join("alpha.txt"), contents).expect("write viewer fixture");
+        let mut app = open_app(root.path());
+
+        render_buffer(&mut app, 80, 10);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor on viewer fixture");
+        assert_eq!(
+            app.handle_chord(Chord::from_str("F3").expect("F3")),
+            FeedOutcome::Executed {
+                id: "view.open".to_string()
+            }
+        );
+        assert!(
+            format!("{:?}", app.mode()).starts_with("Viewer"),
+            "successful resolved view.open must transfer input ownership"
+        );
+        let viewer = app.viewer.as_ref().expect("viewer state");
+        let helm_api::ViewPayload::Text(window) = &viewer
+            .last_good
+            .as_ref()
+            .expect("initial bounded result")
+            .payload
+        else {
+            panic!("text fixture must produce a text window");
+        };
+        assert_eq!(
+            window.lines.len(),
+            usize::try_from(app.viewer_rows.get()).expect("viewer rows fit usize"),
+            "initial Query::View length must match useful content height"
+        );
+        let rendered = buffer_text(&render_buffer(&mut app, 80, 10));
+        assert!(rendered.contains("text / utf-8"));
+
+        let empty = tempfile::tempdir().expect("empty tempdir");
+        let mut refused = open_app(empty.path());
+        let before = refused.workspace_snapshot().expect("workspace before F3");
+        let outcome = refused.handle_chord(Chord::from_str("F3").expect("F3"));
+        assert!(matches!(outcome, FeedOutcome::Failed { .. }));
+        assert_eq!(refused.mode(), &UiMode::Normal);
+        assert_eq!(
+            refused.workspace_snapshot().expect("workspace after F3"),
+            before,
+            "a refused view.open must not disturb panes"
+        );
+    }
+
+    #[test]
+    fn full_view_controls_refresh_without_pane_navigation_and_rollback_on_failure() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let contents = (0..30)
+            .map(|line| format!("line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(root.path().join("alpha.txt"), contents).expect("write viewer fixture");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 80, 10);
+        move_active_cursor_to_name(&mut app, "alpha.txt");
+        app.handle_chord(Chord::from_str("F3").expect("F3"));
+        let panes_before = app.workspace_snapshot().expect("workspace before movement");
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Down)),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(app.viewer.as_ref().expect("viewer").offsets.domain, 1);
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::PageDown)),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(
+            app.viewer.as_ref().expect("viewer").offsets.domain,
+            1 + u64::from(app.viewer_rows.get())
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Right));
+        assert_eq!(app.viewer.as_ref().expect("viewer").offsets.horizontal, 1);
+        app.handle_key(KeyEvent::from(KeyCode::Left));
+        assert_eq!(app.viewer.as_ref().expect("viewer").offsets.horizontal, 0);
+        app.handle_key(KeyEvent::from(KeyCode::Home));
+        assert_eq!(
+            app.viewer.as_ref().expect("viewer").offsets,
+            ViewerOffsets::default()
+        );
+        assert_eq!(
+            app.workspace_snapshot().expect("workspace after movement"),
+            panes_before
+        );
+
+        let last_good = app
+            .viewer
+            .as_ref()
+            .and_then(|viewer| viewer.last_good.clone())
+            .expect("last good viewer payload");
+        app.execute_command("view.close", serde_json::Value::Null)
+            .expect("force query failure");
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Down)),
+            FeedOutcome::Failed { .. }
+        ));
+        let viewer = app.viewer.as_ref().expect("viewer remains");
+        assert_eq!(viewer.offsets, ViewerOffsets::default());
+        assert_eq!(viewer.last_good.as_ref(), Some(&last_good));
+        assert!(viewer
+            .stale_error
+            .as_deref()
+            .is_some_and(|error| error.contains("NoViewerSession")));
+        assert!(buffer_text(&render_buffer(&mut app, 80, 10)).contains("STALE:"));
+    }
+
+    #[test]
+    fn full_view_page_step_matches_visible_payload_rows_without_gaps() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let contents = (0..20)
+            .map(|line| format!("payload-{line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(root.path().join("alpha.txt"), contents).expect("write viewer fixture");
+        let mut app = open_app(root.path());
+        let terminal = Rect::new(0, 0, 80, 10);
+        let view = calculate_viewer_layout(terminal, ViewerSurface::Full)
+            .view_area()
+            .expect("useful viewer area");
+        let expected_payload_rows = u64::from(view.height.saturating_sub(3).max(1));
+
+        render_buffer(&mut app, terminal.width, terminal.height);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor");
+        app.handle_chord(Chord::from_str("F3").expect("F3"));
+        let first_page = buffer_text(&render_buffer(&mut app, terminal.width, terminal.height));
+        assert!(first_page.contains(&format!(
+            "payload-{}",
+            expected_payload_rows.saturating_sub(1)
+        )));
+
+        app.handle_key(KeyEvent::from(KeyCode::PageDown));
+        assert_eq!(
+            app.viewer.as_ref().expect("viewer").offsets.domain,
+            expected_payload_rows,
+            "page movement must advance by visible payload rows, excluding border and metadata"
+        );
+        let second_page = buffer_text(&render_buffer(&mut app, terminal.width, terminal.height));
+        assert!(
+            second_page.contains(&format!("payload-{expected_payload_rows}")),
+            "the first unseen payload row must become the next page's first row"
+        );
+    }
+
+    #[test]
+    fn full_view_horizontal_scroll_is_presentation_only_without_view_query() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::write(root.path().join("alpha.txt"), b"abcdefghij\n")
+            .expect("write viewer fixture");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 40, 10);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor");
+        app.handle_chord(Chord::from_str("F3").expect("F3"));
+        let before = buffer_text(&render_buffer(&mut app, 40, 10));
+        assert!(before.contains("1: abcdefghij"));
+        app.reset_query_counts();
+
+        app.handle_key(KeyEvent::from(KeyCode::Right));
+        let shifted = buffer_text(&render_buffer(&mut app, 40, 10));
+        assert!(shifted.contains("1: bcdefghij"));
+        assert!(!shifted.contains("1: abcdefghij"));
+        assert_eq!(
+            app.query_counts().view,
+            0,
+            "horizontal clipping must not issue Query::View"
+        );
+        assert!(app.viewer.as_ref().expect("viewer").stale_error.is_none());
+
+        app.handle_key(KeyEvent::from(KeyCode::Left));
+        let restored = buffer_text(&render_buffer(&mut app, 40, 10));
+        assert!(restored.contains("1: abcdefghij"));
+        assert_eq!(app.query_counts().view, 0);
+    }
+
+    #[test]
+    fn full_view_mode_keys_and_goto_use_registered_commands_success_only() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_api::ResolvedViewerMode;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let png = [
+            0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 0, 0, 0, 13, b'I', b'H', b'D', b'R',
+            0, 0, 0, 2, 0, 0, 0, 3,
+        ];
+        std::fs::write(root.path().join("alpha.png"), png).expect("write png");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 80, 10);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor");
+        app.handle_chord(Chord::from_str("F3").expect("F3"));
+
+        app.handle_key(KeyEvent::from(KeyCode::Down));
+        app.handle_key(KeyEvent::from(KeyCode::Right));
+        for (key, expected) in [
+            ('h', ResolvedViewerMode::Hex),
+            ('t', ResolvedViewerMode::Text),
+            ('i', ResolvedViewerMode::Image),
+            ('h', ResolvedViewerMode::Hex),
+            ('a', ResolvedViewerMode::Image),
+        ] {
+            assert_eq!(
+                app.handle_key(KeyEvent::from(KeyCode::Char(key))),
+                FeedOutcome::Executed {
+                    id: "view.set_mode".to_string()
+                }
+            );
+            let viewer = app.viewer.as_ref().expect("viewer");
+            assert_eq!(viewer.offsets, ViewerOffsets::default());
+            assert_eq!(
+                viewer.last_good.as_ref().expect("fresh mode result").mode,
+                expected
+            );
+        }
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('g')));
+        assert_eq!(format!("{:?}", app.mode()), "ViewerGoto");
+        app.handle_key(KeyEvent::from(KeyCode::Char('1')));
+        app.handle_key(KeyEvent::from(KeyCode::Char('x')));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(format!("{:?}", app.mode()), "ViewerGoto");
+        assert_eq!(
+            app.shell.with_workspace(|ws, _, _| ws.viewer_offset()),
+            0,
+            "invalid input must not dispatch view.goto"
+        );
+        assert!(buffer_text(&render_buffer(&mut app, 80, 10)).contains("Invalid"));
+        app.handle_key(KeyEvent::from(KeyCode::Backspace));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed {
+                id: "view.goto".to_string()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Viewer);
+        assert_eq!(app.viewer.as_ref().expect("viewer").offsets.domain, 1);
+        assert_eq!(app.shell.with_workspace(|ws, _, _| ws.viewer_offset()), 1);
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('g')));
+        app.handle_key(KeyEvent::from(KeyCode::Char('9')));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(app.mode(), &UiMode::Viewer);
+        assert_eq!(app.viewer.as_ref().expect("viewer").offsets.domain, 1);
+
+        let before_failure = app
+            .viewer
+            .as_ref()
+            .and_then(|viewer| viewer.last_good.clone())
+            .expect("last good");
+        app.execute_command("view.close", serde_json::Value::Null)
+            .expect("force mode refusal");
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('h'))),
+            FeedOutcome::Failed { .. }
+        ));
+        let viewer = app.viewer.as_ref().expect("viewer retained");
+        assert_eq!(viewer.offsets.domain, 1);
+        assert_eq!(viewer.last_good.as_ref(), Some(&before_failure));
+        assert!(viewer
+            .stale_error
+            .as_deref()
+            .is_some_and(|error| error.contains("NoViewerSession")));
+    }
+
+    #[test]
+    fn full_view_close_dispatches_core_and_exclusively_owns_input() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::write(root.path().join("alpha.txt"), b"one\ntwo\nthree\n")
+            .expect("write viewer fixture");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 80, 10);
+        move_active_cursor_to_name(&mut app, "alpha.txt");
+        app.handle_chord(Chord::from_str("F3").expect("F3"));
+
+        let panes = app.workspace_snapshot().expect("viewer panes");
+        for chord in ["Tab", "F5", "F7", "F2", "Ctrl+F", "Ctrl+Q"] {
+            assert_eq!(
+                app.handle_chord(Chord::from_str(chord).expect("valid chord")),
+                FeedOutcome::Ignored,
+                "{chord} must be suppressed while viewer owns input"
+            );
+        }
+        assert_eq!(app.workspace_snapshot().expect("unchanged panes"), panes);
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('q'))),
+            FeedOutcome::Ignored
+        );
+        assert!(!app.should_quit);
+        app.handle_key(KeyEvent::from(KeyCode::Char('g')));
+        assert_eq!(format!("{:?}", app.mode()), "ViewerGoto");
+        for chord in ["Tab", "F5", "F7", "F2", "Ctrl+F", "Ctrl+Q"] {
+            assert_eq!(
+                app.handle_chord(Chord::from_str(chord).expect("valid chord")),
+                FeedOutcome::Ignored,
+                "{chord} must be suppressed while goto owns input"
+            );
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(app.mode(), &UiMode::Viewer, "Esc cancels only goto first");
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('g')));
+        assert_eq!(app.mode(), &UiMode::ViewerGoto);
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::F(3))),
+            FeedOutcome::Executed {
+                id: "view.close".to_string()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(app.viewer.is_none());
+        let closed_from_goto = app
+            .shell
+            .with_workspace(|ws, reg, km| {
+                handle_query(Some(ws), reg, km, Query::View { offset: 0, len: 1 })
+            })
+            .expect_err("F3 from goto must close the core viewer session");
+        assert_eq!(
+            closed_from_goto.kind,
+            helm_api::ApiErrorKind::NoViewerSession
+        );
+
+        app.handle_chord(Chord::from_str("F3").expect("reopen F3"));
+
+        assert_eq!(
+            app.handle_chord(Chord::from_str("F3").expect("F3")),
+            FeedOutcome::Executed {
+                id: "view.close".to_string()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(app.viewer.is_none());
+        let no_session = app
+            .shell
+            .with_workspace(|ws, reg, km| {
+                handle_query(Some(ws), reg, km, Query::View { offset: 0, len: 1 })
+            })
+            .expect_err("successful close removes core session");
+        assert_eq!(no_session.kind, helm_api::ApiErrorKind::NoViewerSession);
+
+        app.handle_chord(Chord::from_str("F3").expect("reopen F3"));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            FeedOutcome::Executed {
+                id: "view.close".to_string()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+
+        app.handle_chord(Chord::from_str("F3").expect("reopen F3"));
+        app.execute_command("view.close", serde_json::Value::Null)
+            .expect("remove core session behind UI");
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            FeedOutcome::Failed { .. }
+        ));
+        assert_eq!(app.mode(), &UiMode::Viewer);
+        assert!(app
+            .viewer
+            .as_ref()
+            .expect("viewer retained")
+            .stale_error
+            .as_deref()
+            .is_some_and(|error| error.contains("NoViewerSession")));
+
+        let mut goto_failure = open_app(root.path());
+        render_buffer(&mut goto_failure, 80, 10);
+        move_active_cursor_to_name(&mut goto_failure, "alpha.txt");
+        goto_failure.handle_chord(Chord::from_str("F3").expect("open viewer"));
+        goto_failure.handle_key(KeyEvent::from(KeyCode::Char('g')));
+        goto_failure
+            .execute_command("view.close", serde_json::Value::Null)
+            .expect("remove core session behind goto UI");
+        assert!(matches!(
+            goto_failure.handle_key(KeyEvent::from(KeyCode::F(3))),
+            FeedOutcome::Failed { .. }
+        ));
+        assert_eq!(goto_failure.mode(), &UiMode::ViewerGoto);
+        assert!(goto_failure.viewer.is_some());
+    }
+
+    fn cell_at_text<'a>(
+        buffer: &'a ratatui::buffer::Buffer,
+        needle: &str,
+    ) -> &'a ratatui::buffer::Cell {
+        for y in buffer.area.y..buffer.area.bottom() {
+            let row: String = (buffer.area.x..buffer.area.right())
+                .map(|x| buffer.cell((x, y)).expect("cell in buffer").symbol())
+                .collect();
+            if let Some(x) = row.find(needle) {
+                return buffer
+                    .cell((
+                        buffer.area.x + u16::try_from(x).expect("ASCII test text"),
+                        y,
+                    ))
+                    .expect("matched cell in buffer");
+            }
+        }
+        panic!("{needle:?} not found in rendered buffer");
+    }
+
+    fn assert_cell_style(cell: &ratatui::buffer::Cell, expected: Style, message: &str) {
+        assert_eq!(cell.fg, expected.fg.unwrap_or(Color::Reset), "{message}");
+        assert_eq!(cell.bg, expected.bg.unwrap_or(Color::Reset), "{message}");
+        assert_eq!(cell.modifier, expected.add_modifier, "{message}");
+    }
+
+    #[test]
+    fn themed_responsive_render_uses_settings_roles_and_safe_shapes() {
+        use helm_api::ThemeChoice;
+        use ratatui::style::Modifier;
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        std::fs::write(fixture.path().join("alpha.txt"), b"a").expect("file");
+        std::fs::create_dir(fixture.path().join("docs")).expect("directory");
+        let path = fixture
+            .path()
+            .canonicalize()
+            .expect("path")
+            .display()
+            .to_string();
+
+        for (name, choice) in [
+            ("system", ThemeChoice::System),
+            ("dark", ThemeChoice::Dark),
+            ("light", ThemeChoice::Light),
+            ("night-helm", ThemeChoice::NightHelm),
+        ] {
+            let settings = format!("version = 1\n[ui]\ntheme = \"{name}\"\n");
+            let mut app =
+                crate::test_support::open_isolated_app_with_settings(fixture.path(), &settings);
+            move_active_cursor_to_name(&mut app, "docs");
+            move_active_cursor_to_name(&mut app, "alpha.txt");
+            let theme = crate::theme::TuiTheme::from_choice(choice);
+            let buffer = render_buffer(&mut app, 80, 24);
+            assert_cell_style(
+                buffer.cell((0, 0)).expect("active border"),
+                theme.active_border,
+                &format!("{name} must style the active pane through its semantic role"),
+            );
+            assert_cell_style(
+                cell_at_text(&buffer, "docs"),
+                theme.directory,
+                &format!("{name} must style directories through the directory role"),
+            );
+            assert_eq!(buffer_text(&buffer).matches(&path).count(), 2);
+        }
+
+        let mut narrow = crate::test_support::open_isolated_app_with_settings(
+            fixture.path(),
+            "version = 1\n[ui]\ntheme = \"dark\"\n",
+        );
+        move_active_cursor_to_name(&mut narrow, "alpha.txt");
+        let narrow_left = buffer_text(&render_buffer(&mut narrow, 60, 20));
+        assert!(narrow_left.contains("[L active]"));
+        assert_eq!(narrow_left.matches(&path).count(), 1);
+        narrow.handle_chord(Chord::from_str("Tab").expect("Tab"));
+        let narrow_right = buffer_text(&render_buffer(&mut narrow, 60, 20));
+        assert!(narrow_right.contains("[R active]"));
+        assert_eq!(narrow_right.matches(&path).count(), 1);
+
+        let minimum = buffer_text(&render_buffer(&mut narrow, 20, 5));
+        assert!(minimum.contains("Terminal too small"));
+
+        narrow.handle_chord(Chord::from_str("F7").expect("F7"));
+        let prompt = render_buffer(&mut narrow, 80, 24);
+        let prompt_cell = cell_at_text(&prompt, "Prompt:");
+        assert_eq!(prompt_cell.fg, Color::Yellow);
+        assert!(prompt_cell.modifier.contains(Modifier::BOLD));
+
+        let mut broken = crate::test_support::open_isolated_app_with_settings(
+            fixture.path(),
+            "version = 1\n[ui]\ntheme = \"ultraviolet\"\n",
+        );
+        move_active_cursor_to_name(&mut broken, "alpha.txt");
+        let fallback = render_buffer(&mut broken, 80, 24);
+        let fallback_text = buffer_text(&fallback);
+        assert!(fallback_text.contains("Settings:"));
+        assert!(fallback_text.contains("using System theme"));
+        assert!(fallback_text.contains("alpha.txt"));
+        assert_eq!(fallback.cell((0, 0)).expect("border").bg, Color::Reset);
+    }
+
+    #[test]
+    fn quick_filter_input_opens_edits_keeps_and_clears_core_filter() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+
+        fn key(code: KeyCode) -> KeyEvent {
+            KeyEvent {
+                code,
+                modifiers: KeyModifiers::NONE,
+                kind: KeyEventKind::Press,
+                state: KeyEventState::NONE,
+            }
+        }
+
+        fn active_filter(app: &App) -> Option<String> {
+            let snapshot = app.workspace_snapshot().expect("workspace");
+            let pane = if snapshot.active_side == PaneSide::Left {
+                &snapshot.left
+            } else {
+                &snapshot.right
+            };
+            find_tab(&pane.tabs, pane.active_tab)
+                .expect("active tab")
+                .filter
+                .clone()
+        }
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let before = app.workspace_snapshot().expect("workspace");
+        let opened = app.handle_chord(Chord::from_str("Ctrl+F").expect("Ctrl+F"));
+        assert_eq!(
+            opened,
+            FeedOutcome::Executed {
+                id: "ui.quick_filter_open".to_string()
+            },
+            "the composed keymap command must be the only editor entry point"
+        );
+        assert!(matches!(
+            app.mode(),
+            UiMode::QuickFilter {
+                side: PaneSide::Left,
+                tab,
+                draft,
+                committed,
+            } if *tab == before.left.active_tab && draft.is_empty() && committed.is_empty()
+        ));
+
+        app.handle_key(key(KeyCode::Char('a')));
+        assert_eq!(active_filter(&app).as_deref(), Some("a"));
+        app.handle_key(key(KeyCode::Backspace));
+        assert_eq!(active_filter(&app), None);
+        app.handle_key(key(KeyCode::Char('b')));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(app.mode(), UiMode::Normal));
+        assert_eq!(active_filter(&app).as_deref(), Some("b"));
+
+        app.handle_chord(Chord::from_str("Ctrl+F").expect("Ctrl+F"));
+        assert!(matches!(
+            app.mode(),
+            UiMode::QuickFilter { draft, committed, .. }
+                if draft == "b" && committed == "b"
+        ));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.mode(), UiMode::Normal));
+        assert_eq!(active_filter(&app), None);
+    }
+
+    #[test]
+    fn quick_filter_live_core_renders_subset_count_and_independent_tabs() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+
+        fn type_text(app: &mut App, text: &str) {
+            for c in text.chars() {
+                app.handle_key(KeyEvent {
+                    code: KeyCode::Char(c),
+                    modifiers: KeyModifiers::NONE,
+                    kind: KeyEventKind::Press,
+                    state: KeyEventState::NONE,
+                });
+            }
+        }
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        for name in ["alpha.txt", "almond.txt", "beta.log"] {
+            std::fs::write(fixture.path().join(name), name).expect("file");
+        }
+        let mut app = open_app(fixture.path());
+        render_buffer(&mut app, 80, 24);
+
+        app.handle_chord(Chord::from_str("Ctrl+F").expect("Ctrl+F"));
+        type_text(&mut app, "*.txt");
+        let left_render = buffer_text(&render_buffer(&mut app, 60, 24));
+        assert!(left_render.contains("Filter [editing]: *.txt█ — 2 matches"));
+        assert!(left_render.contains("alpha.txt"));
+        assert!(left_render.contains("almond.txt"));
+        assert!(!left_render.contains("beta.log"));
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+
+        app.handle_chord(Chord::from_str("Tab").expect("Tab"));
+        app.handle_chord(Chord::from_str("Ctrl+F").expect("Ctrl+F"));
+        type_text(&mut app, "beta*");
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+
+        let snapshot = app.workspace_snapshot().expect("workspace");
+        let left = find_tab(&snapshot.left.tabs, snapshot.left.active_tab).expect("left tab");
+        let right = find_tab(&snapshot.right.tabs, snapshot.right.active_tab).expect("right tab");
+        assert_eq!(left.filter.as_deref(), Some("*.txt"));
+        assert_eq!(left.total, 2);
+        assert_eq!(right.filter.as_deref(), Some("beta*"));
+        assert_eq!(right.total, 1);
+    }
+
+    #[test]
+    fn quick_filter_hardened_refuses_target_drift_without_faking_commit() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        render_buffer(&mut app, 60, 20);
+        app.handle_chord(Chord::from_str("Ctrl+F").expect("Ctrl+F"));
+        app.handle_key(KeyEvent::from(KeyCode::Char('a')));
+
+        let (side, tab) = match app.mode() {
+            UiMode::QuickFilter { side, tab, .. } => (*side, *tab),
+            other => panic!("expected quick filter mode, got {other:?}"),
+        };
+        app.execute_command("tab.new", serde_json::Value::Null)
+            .expect("simulate same-pane tab drift outside the filter input path");
+
+        let typed = app
+            .commit_filter(side, tab, "ab")
+            .expect_err("inactive addressed tab must be refused before SetFilter");
+        assert_eq!(typed.kind, helm_api::ApiErrorKind::Ops);
+        assert!(typed.reason.contains("no longer active"));
+
+        let outcome = app.handle_key(KeyEvent::from(KeyCode::Char('b')));
+        assert!(matches!(
+            outcome,
+            FeedOutcome::Failed { ref message } if message.contains("no longer active")
+        ));
+        assert!(matches!(
+            app.mode(),
+            UiMode::QuickFilter { side: PaneSide::Left, tab: focused, draft, committed }
+                if *focused == tab && draft == "ab" && committed == "a"
+        ));
+
+        let snapshot = app.workspace_snapshot().expect("workspace");
+        let left = find_tab(&snapshot.left.tabs, tab).expect("addressed left tab");
+        let new_active =
+            find_tab(&snapshot.left.tabs, snapshot.left.active_tab).expect("new active left tab");
+        let right = find_tab(&snapshot.right.tabs, snapshot.right.active_tab).expect("right tab");
+        assert_eq!(left.filter.as_deref(), Some("a"));
+        assert_eq!(
+            new_active.filter, None,
+            "target drift must not filter the new tab"
+        );
+        assert_eq!(
+            right.filter, None,
+            "target drift must not filter the other pane"
+        );
+
+        let rendered = buffer_text(&render_buffer(&mut app, 60, 20));
+        assert!(rendered.contains("not applied; committed: a"));
+        assert!(rendered.contains("no longer active"));
+
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert!(matches!(app.mode(), UiMode::Normal));
+        assert_eq!(
+            find_tab(&app.workspace_snapshot().expect("workspace").left.tabs, tab,)
+                .expect("left tab")
+                .filter
+                .as_deref(),
+            Some("a"),
+            "Enter after a rejection must keep the last successful core filter"
+        );
+    }
+
+    #[test]
+    fn queue_progress_render_is_visible_in_dual_narrow_and_unavailable_states() {
+        let fixture = fixture();
+        let mut idle = open_app(fixture.path());
+        let dual = buffer_text(&render_buffer(&mut idle, 80, 24));
+        assert!(dual.contains("[IDLE] Queue is clear"));
+        let narrow = buffer_text(&render_buffer(&mut idle, 60, 20));
+        assert!(narrow.contains("[IDLE] Queue is clear"));
+
+        let _guard = helm_testkit::env::env_lock();
+        let queue = tempfile::tempdir().expect("queue");
+        let blocking = queue.path().join("queue.jsonl");
+        std::fs::create_dir_all(&blocking).expect("block journal path");
+        let mut unavailable =
+            crate::test_support::open_isolated_app_with_queue(fixture.path(), queue.path());
+        let text = buffer_text(&render_buffer(&mut unavailable, 80, 24));
+        assert!(text.contains("[UNAVAILABLE]"));
+        assert!(text.contains("queue.jsonl") || text.contains("queue journal"));
+        assert!(!text.contains("[IDLE]"));
+    }
+
+    #[test]
+    fn job_event_invalidation_refreshes_only_bounded_job_queries_and_coalesces() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.reset_query_counts();
+
+        let event = helm_api::Event::JobUpdated {
+            job: JobId::new(9_999),
+            generation: 7,
+        };
+        assert!(app.handle_event(event.clone()));
+        assert_eq!(
+            app.query_counts(),
+            QueryCounts {
+                jobs: 1,
+                job: 1,
+                job_errors: 0,
+                workspace: 0,
+                list_window: 0,
+                view: 0,
+                quick_view: 0,
+                last_quick_view_len: None,
+                ..QueryCounts::default()
+            },
+            "a job event refreshes bounded job summaries only"
+        );
+
+        assert!(!app.handle_event(event), "same generation must coalesce");
+        assert!(!app.handle_event(helm_api::Event::JobUpdated {
+            job: JobId::new(9_999),
+            generation: 6,
+        }));
+        assert_eq!(app.query_counts().jobs, 1);
+        assert_eq!(app.query_counts().job, 1);
+        assert_eq!(app.query_counts().workspace, 0);
+        assert_eq!(app.query_counts().list_window, 0);
+    }
+
+    #[test]
+    fn job_event_batch_keeps_max_generation_and_queries_each_job_once() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.reset_query_counts();
+        let first = JobId::new(8_001);
+        let second = JobId::new(8_002);
+        assert!(app.handle_events([
+            ApiEvent::JobUpdated {
+                job: first,
+                generation: 1,
+            },
+            ApiEvent::JobUpdated {
+                job: first,
+                generation: 2,
+            },
+            ApiEvent::JobUpdated {
+                job: first,
+                generation: 3,
+            },
+            ApiEvent::JobUpdated {
+                job: second,
+                generation: 4,
+            },
+        ]));
+        assert_eq!(app.query_counts().jobs, 1);
+        assert_eq!(app.query_counts().job, 2);
+        assert_eq!(app.query_counts().job_errors, 0);
+        assert_eq!(app.job_generations.get(&first), Some(&3));
+        assert_eq!(app.job_generations.get(&second), Some(&4));
+
+        app.reset_query_counts();
+        assert!(!app.handle_events([
+            ApiEvent::JobUpdated {
+                job: first,
+                generation: 2,
+            },
+            ApiEvent::JobUpdated {
+                job: first,
+                generation: 3,
+            },
+        ]));
+        assert_eq!(app.query_counts(), QueryCounts::default());
+
+        let snapshot = app.workspace_snapshot().expect("workspace");
+        app.reset_query_counts();
+        assert!(app.handle_events([ApiEvent::ListingInvalidated {
+            pane: PaneSide::Left,
+            tab: snapshot.left.active_tab,
+        }]));
+        assert_eq!(app.query_counts(), QueryCounts::default());
+    }
+
+    #[test]
+    fn job_event_batch_refreshes_visible_errors_once_for_ascending_generations() {
+        let root = tempfile::tempdir().expect("root");
+        let destination = root.path().join("destination");
+        let queue = root.path().join("queue");
+        let source = root.path().join("failed.txt");
+        std::fs::create_dir_all(&destination).expect("destination");
+        std::fs::create_dir_all(&queue).expect("queue");
+        std::fs::write(&source, b"new").expect("source");
+        std::fs::write(destination.join("failed.txt"), b"old").expect("target");
+        let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+        let id = submit_copy_job(&app, &source, &destination);
+        wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+        app.shell
+            .with_workspace_mut(|ws, reg| {
+                handle_command(
+                    ws,
+                    reg,
+                    Command::ResolveConflict {
+                        job: id,
+                        decision: ConflictDecision::Fail,
+                        apply_to_all: false,
+                    },
+                )
+            })
+            .expect("fail decision");
+        let failed = wait_for_job(&app, id, JobState::is_terminal);
+        assert!(job_errors_eligible(&failed));
+        app.queue_jobs = vec![failed.clone()];
+        app.job_cache.insert(id, failed.clone());
+        app.mode = UiMode::Jobs {
+            selected: Some(id),
+            scroll: 0,
+            view: JobPanelView::Errors { offset: 0 },
+        };
+        app.visible_job_errors = Some(id);
+        app.reset_query_counts();
+
+        assert!(app.handle_events([
+            ApiEvent::JobUpdated {
+                job: id,
+                generation: failed.generation + 1,
+            },
+            ApiEvent::JobUpdated {
+                job: id,
+                generation: failed.generation + 2,
+            },
+            ApiEvent::JobUpdated {
+                job: id,
+                generation: failed.generation + 3,
+            },
+        ]));
+        assert_eq!(app.query_counts().jobs, 1);
+        assert_eq!(app.query_counts().job, 1);
+        assert_eq!(app.query_counts().job_errors, 1);
+    }
+
+    #[test]
+    fn job_panel_state_opens_only_through_f2_command_and_closes_to_browse() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let opened = app.handle_chord(Chord::from_str("F2").expect("F2"));
+        assert_eq!(
+            opened,
+            FeedOutcome::Executed {
+                id: "queue.panel_open".to_string()
+            }
+        );
+        assert!(matches!(
+            app.mode(),
+            UiMode::Jobs {
+                selected: None,
+                scroll: 0,
+                view: JobPanelView::List,
+            }
+        ));
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            FeedOutcome::Ignored
+        );
+        assert!(matches!(app.mode(), UiMode::Normal));
+    }
+
+    #[test]
+    fn job_panel_render_uses_full_screen_geometry_and_lazy_bounded_queries() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("F2").expect("F2"));
+        app.reset_query_counts();
+        let rendered = buffer_text(&render_buffer(&mut app, 80, 24));
+        assert!(rendered.contains("Jobs"));
+        assert!(rendered.contains("Queue is empty"));
+        assert!(rendered.contains("Esc: Browse"));
+        assert!(!rendered.contains("[L active]"));
+        assert!(!rendered.contains("[R active]"));
+        assert_eq!(app.query_counts().list_window, 0);
+        assert_eq!(app.query_counts().job_errors, 0);
+    }
+
+    #[test]
+    fn job_panel_error_selection_clears_visibility_and_never_queries_ineligible_job() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_api::JobProgress;
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let failed = JobInfo {
+            id: JobId::new(76),
+            verb: "copy".to_string(),
+            state: JobState::Failed,
+            progress: JobProgress::default(),
+            generation: 1,
+            failure_count: 1,
+            skipped: 0,
+            parked_on: None,
+            awaiting_resume: false,
+        };
+        let running = JobInfo {
+            id: JobId::new(77),
+            state: JobState::Running,
+            failure_count: 0,
+            ..failed.clone()
+        };
+        app.queue_jobs = vec![failed.clone(), running.clone()];
+        app.mode = UiMode::Jobs {
+            selected: Some(failed.id),
+            scroll: 0,
+            view: JobPanelView::Errors { offset: 0 },
+        };
+        app.visible_job_errors = Some(failed.id);
+
+        app.handle_key(KeyEvent::from(KeyCode::Down));
+        assert!(matches!(
+            app.mode(),
+            UiMode::Jobs {
+                selected: Some(selected),
+                view: JobPanelView::List,
+                ..
+            } if *selected == running.id
+        ));
+        assert_eq!(app.visible_job_errors, None);
+
+        app.mode = UiMode::Jobs {
+            selected: Some(running.id),
+            scroll: 1,
+            view: JobPanelView::Errors { offset: 0 },
+        };
+        app.visible_job_errors = Some(running.id);
+        app.reset_query_counts();
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| {
+                app.draw_job_nested_surface(
+                    frame,
+                    frame.area(),
+                    Some(&running),
+                    &TuiTheme::from_choice(ThemeChoice::System),
+                );
+            })
+            .expect("draw");
+        assert_eq!(app.query_counts().job_errors, 0);
+        assert_eq!(app.visible_job_errors, None);
+        assert!(matches!(
+            app.mode(),
+            UiMode::Jobs {
+                view: JobPanelView::List,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn job_panel_controls_require_cancel_confirmation() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_api::JobProgress;
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let job = JobInfo {
+            id: JobId::new(77),
+            verb: "copy".to_string(),
+            state: JobState::Running,
+            progress: JobProgress::default(),
+            generation: 1,
+            failure_count: 0,
+            skipped: 0,
+            parked_on: None,
+            awaiting_resume: false,
+        };
+        app.queue_jobs = vec![job.clone()];
+        app.mode = UiMode::Jobs {
+            selected: Some(job.id),
+            scroll: 0,
+            view: JobPanelView::List,
+        };
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
+            FeedOutcome::Ignored
+        );
+        assert!(matches!(
+            app.mode(),
+            UiMode::Jobs {
+                view: JobPanelView::ConfirmCancel,
+                ..
+            }
+        ));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('n'))),
+            FeedOutcome::Ignored
+        );
+        assert!(matches!(
+            app.mode(),
+            UiMode::Jobs {
+                view: JobPanelView::List,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn job_panel_confirm_cancel_owns_input_and_jobs_q_quits() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_api::JobProgress;
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let first = JobInfo {
+            id: JobId::new(91),
+            verb: "copy".to_string(),
+            state: JobState::Running,
+            progress: JobProgress::default(),
+            generation: 1,
+            failure_count: 0,
+            skipped: 0,
+            parked_on: None,
+            awaiting_resume: false,
+        };
+        let second = JobInfo {
+            id: JobId::new(92),
+            ..first.clone()
+        };
+        app.queue_jobs = vec![first.clone(), second];
+        app.mode = UiMode::Jobs {
+            selected: Some(first.id),
+            scroll: 0,
+            view: JobPanelView::ConfirmCancel,
+        };
+        for key in [
+            KeyCode::Char('p'),
+            KeyCode::Char('o'),
+            KeyCode::Char('c'),
+            KeyCode::Char('q'),
+            KeyCode::Down,
+        ] {
+            assert_eq!(app.handle_key(KeyEvent::from(key)), FeedOutcome::Ignored);
+            assert!(matches!(
+                app.mode(),
+                UiMode::Jobs {
+                    selected: Some(selected),
+                    scroll: 0,
+                    view: JobPanelView::ConfirmCancel,
+                } if *selected == first.id
+            ));
+            assert!(!app.should_quit);
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert!(matches!(
+            app.mode(),
+            UiMode::Jobs {
+                view: JobPanelView::List,
+                ..
+            }
+        ));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('q'))),
+            FeedOutcome::Quit
+        );
+        assert!(app.should_quit);
+    }
+
+    #[test]
+    fn job_panel_vanished_selection_resets_scroll_to_visible_replacement() {
+        use helm_api::JobProgress;
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let replacement = JobInfo {
+            id: JobId::new(102),
+            verb: "copy".to_string(),
+            state: JobState::Completed,
+            progress: JobProgress::default(),
+            generation: 1,
+            failure_count: 0,
+            skipped: 0,
+            parked_on: None,
+            awaiting_resume: false,
+        };
+        app.queue_jobs = vec![replacement.clone()];
+        app.mode = UiMode::Jobs {
+            selected: Some(JobId::new(999)),
+            scroll: 77,
+            view: JobPanelView::Actions,
+        };
+        app.reconcile_job_selection();
+        assert!(matches!(
+            app.mode(),
+            UiMode::Jobs {
+                selected: Some(selected),
+                scroll: 0,
+                view: JobPanelView::List,
+            } if *selected == replacement.id
+        ));
+    }
+
+    #[test]
+    fn job_panel_confirmed_cancel_dispatches_and_queries_cancelled_state() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = tempfile::tempdir().expect("root");
+        let source = root.path().join("cancel.txt");
+        let destination = root.path().join("destination");
+        let queue = root.path().join("queue");
+        std::fs::create_dir_all(&destination).expect("destination");
+        std::fs::create_dir_all(&queue).expect("queue");
+        std::fs::write(&source, b"new").expect("source");
+        std::fs::write(destination.join("cancel.txt"), b"existing").expect("existing");
+
+        let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+        let id = submit_copy_job(&app, &source, &destination);
+        wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+        open_panel_on(&mut app, id);
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            FeedOutcome::Executed {
+                id: "job.cancel".to_string()
+            }
+        );
+        assert_eq!(
+            wait_for_job(&app, id, |state| state == JobState::Cancelled).state,
+            JobState::Cancelled
+        );
+        assert_eq!(app.job_cache.get(&id).map(|job| job.id), Some(id));
+    }
+
+    #[test]
+    fn job_panel_conflict_handlers_drive_all_real_engine_outcomes_and_esc_parks() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = tempfile::tempdir().expect("root");
+        let destination = root.path().join("destination");
+        let queue = root.path().join("queue");
+        std::fs::create_dir_all(&destination).expect("destination");
+        std::fs::create_dir_all(&queue).expect("queue");
+        let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+
+        for (name, key) in [
+            ("overwrite.txt", 'o'),
+            ("skip.txt", 's'),
+            ("rename.txt", 'r'),
+            ("fail.txt", 'f'),
+        ] {
+            let source = root.path().join(name);
+            let target = destination.join(name);
+            std::fs::write(&source, format!("new-{name}")).expect("source");
+            std::fs::write(&target, format!("old-{name}")).expect("target");
+            let id = submit_copy_job(&app, &source, &destination);
+            wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+            open_panel_on(&mut app, id);
+
+            assert_eq!(
+                app.handle_key(KeyEvent::from(KeyCode::Char(key))),
+                FeedOutcome::Executed {
+                    id: "job.resolve_conflict".to_string()
+                },
+                "decision key {key} must use the panel production handler"
+            );
+            let resolved = wait_for_job(&app, id, JobState::is_terminal);
+            match key {
+                'o' => {
+                    assert_eq!(resolved.state, JobState::Completed);
+                    assert_eq!(
+                        std::fs::read(&target).expect("overwritten"),
+                        b"new-overwrite.txt"
+                    );
+                }
+                's' => {
+                    assert_eq!(resolved.state, JobState::CompletedWithErrors);
+                    assert_eq!(std::fs::read(&target).expect("skipped"), b"old-skip.txt");
+                }
+                'r' => {
+                    assert_eq!(resolved.state, JobState::Completed);
+                    assert_eq!(std::fs::read(&target).expect("original"), b"old-rename.txt");
+                    assert_eq!(
+                        std::fs::read(destination.join("rename (2).txt")).expect("renamed copy"),
+                        b"new-rename.txt"
+                    );
+                }
+                'f' => {
+                    assert!(resolved.failure_count > 0);
+                    assert_eq!(
+                        std::fs::read(&target).expect("failed target"),
+                        b"old-fail.txt"
+                    );
+                }
+                _ => unreachable!(),
+            }
+        }
+
+        let source = root.path().join("escape.txt");
+        let target = destination.join("escape.txt");
+        std::fs::write(&source, b"new-escape").expect("source");
+        std::fs::write(&target, b"old-escape").expect("target");
+        let id = submit_copy_job(&app, &source, &destination);
+        wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+        open_panel_on(&mut app, id);
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(queried_job(&app, id).state, JobState::AwaitingDecision);
+        assert_eq!(std::fs::read(target).expect("parked target"), b"old-escape");
+    }
+
+    #[test]
+    fn job_panel_recovered_resume_dispatches_through_handler_and_restarts_work() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let root = tempfile::tempdir().expect("root");
+        let source = root.path().join("recovered.txt");
+        let destination = root.path().join("destination");
+        let queue = root.path().join("queue");
+        std::fs::create_dir_all(&destination).expect("destination");
+        std::fs::create_dir_all(&queue).expect("queue");
+        std::fs::write(&source, b"new").expect("source");
+        std::fs::write(destination.join("recovered.txt"), b"existing").expect("target");
+
+        let id = {
+            let app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+            let id = submit_copy_job(&app, &source, &destination);
+            wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+            id
+        };
+
+        let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+        let recovered = queried_job(&app, id);
+        assert_eq!(recovered.state, JobState::Queued);
+        assert!(recovered.awaiting_resume);
+        open_panel_on(&mut app, id);
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('p'))),
+            FeedOutcome::Executed {
+                id: "job.control".to_string()
+            }
+        );
+        let restarted = wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+        assert!(!restarted.awaiting_resume);
     }
 
     #[test]
@@ -870,6 +10908,285 @@ mod tests {
         assert!(
             text.contains("alpha") && text.contains("beta"),
             "both entries must stay visible after cursor down from top; got: {text}"
+        );
+    }
+
+    #[test]
+    fn pane_rows_start_at_scroll_top_not_window_offset() {
+        let rows: Vec<Row> = (5..35)
+            .map(|i| Row {
+                name: format!("file-{i:02}.txt"),
+                size: 0,
+                is_dir: false,
+                is_symlink: false,
+                is_hidden: false,
+                mtime: None,
+                selected: false,
+            })
+            .collect();
+        let window = WindowResult {
+            rows,
+            total: 60,
+            generation: 0,
+            cursor_index: Some(10),
+            complete: true,
+            enumeration_phase: EnumerationPhase::Complete,
+            listing_error: None,
+        };
+        let pane = PaneRender {
+            tab: helm_api::TabId::new(1),
+            path: "/fixture".to_string(),
+            filter: None,
+            active: true,
+            request: WindowRequest { offset: 5, len: 30 },
+            scroll_top: 8,
+            body_height: 10,
+            window,
+        };
+        let theme = TuiTheme::from_choice(ThemeChoice::System);
+        let items = pane_rows(&pane, &theme);
+        let buffer = render_items_buffer(&items);
+        let nums = file_row_numbers(&buffer, u16::MAX);
+        assert_eq!(
+            nums,
+            (8u64..35).collect::<Vec<_>>(),
+            "rendering must start at scroll_top (8), skipping the 3 overscan rows above it"
+        );
+    }
+
+    /// Render `items` through a TestBackend list and return the buffer.
+    fn render_items_buffer(items: &[ListItem<'static>]) -> ratatui::buffer::Buffer {
+        let height = u16::try_from(items.len()).unwrap_or(u16::MAX);
+        let mut terminal = Terminal::new(TestBackend::new(30, height)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                frame.render_widget(
+                    List::new(items.to_vec()),
+                    Rect {
+                        x: 0,
+                        y: 0,
+                        width: 30,
+                        height,
+                    },
+                );
+            })
+            .expect("draw")
+            .buffer
+            .clone()
+    }
+
+    #[test]
+    fn cursor_down_past_page_boundary_keeps_active_row_visible() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for i in 0..60u32 {
+            std::fs::write(dir.path().join(format!("file-{i:02}.txt")), b"x").expect("write");
+        }
+        let mut app = open_app(dir.path());
+        render_buffer(&mut app, 100, 40);
+        // Render between steps exactly like the real event loop does: the
+        // reveal consumes per-frame state, so a walk without draws would
+        // exercise nothing.
+        for _ in 0..41 {
+            app.execute_command("cursor.down", serde_json::Value::Null)
+                .expect("cursor.down");
+            render_buffer(&mut app, 100, 40);
+        }
+        let buffer = render_buffer(&mut app, 100, 40);
+        let cursor = app
+            .shell
+            .with_workspace(active_cursor)
+            .expect("cursor index");
+        let top = app.left_scroll.top;
+        let nums = file_row_numbers(&buffer, buffer.area.width / 2);
+        assert_eq!(
+            nums.last(),
+            Some(&(cursor + 1)),
+            "active row must be rendered with its context row below after paging past one screen; got {nums:?}"
+        );
+        assert_eq!(
+            nums.first(),
+            Some(&top),
+            "first rendered row must be the scroll position {top}; got {nums:?}"
+        );
+        assert!(
+            nums.windows(2).all(|w| w[1] == w[0] + 1),
+            "rendered rows must be contiguous; got {nums:?}"
+        );
+    }
+
+    /// Total Commander paging: PgDn/PgUp move the viewport by the SAME
+    /// amount as the cursor, so the highlighted row keeps its screen line
+    /// instead of snapping to the pane edge — and a PgDn/PgUp round trip
+    /// restores the exact starting view.
+    #[test]
+    fn page_scrolling_keeps_the_cursor_screen_line_and_round_trips() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for i in 0..300u32 {
+            std::fs::write(dir.path().join(format!("file-{i:03}.txt")), b"x").expect("write");
+        }
+        let mut app = open_app(dir.path());
+        let size = (100u16, 40);
+
+        render_buffer(&mut app, size.0, size.1);
+        let page = u64::from(app.page_rows.get().max(1));
+
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("cursor.down");
+        render_buffer(&mut app, size.0, size.1);
+        assert_eq!(app.left_scroll.top, 0);
+        assert_eq!(
+            app.shell.with_workspace(active_cursor).expect("cursor"),
+            0,
+            "start from row 0"
+        );
+
+        // Two pages down through the REAL key path (keymap → route →
+        // dispatch): viewport and cursor move together, so the cursor's
+        // screen line never changes.
+        for expected_page in 1..=2u64 {
+            let outcome = app.handle_chord(Chord::from_str("PgDn").expect("PgDn"));
+            assert_eq!(
+                outcome,
+                FeedOutcome::Executed {
+                    id: "cursor.page_down".to_string()
+                }
+            );
+            render_buffer(&mut app, size.0, size.1);
+            let cursor = app.shell.with_workspace(active_cursor).expect("cursor");
+            assert_eq!(cursor, expected_page * page, "cursor moved one full page");
+            assert_eq!(
+                app.left_scroll.top, cursor,
+                "viewport moved one full page too — screen line stays 0"
+            );
+        }
+
+        // Two pages up restores the exact starting view.
+        for expected_page in (0..=1u64).rev() {
+            app.handle_chord(Chord::from_str("PgUp").expect("PgUp"));
+            render_buffer(&mut app, size.0, size.1);
+            let cursor = app.shell.with_workspace(active_cursor).expect("cursor");
+            assert_eq!(cursor, expected_page * page);
+            assert_eq!(app.left_scroll.top, expected_page * page);
+        }
+    }
+
+    #[test]
+    fn large_directory_scroll_is_stable_and_symmetric() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for i in 0..500u32 {
+            std::fs::write(dir.path().join(format!("file-{i:03}.txt")), b"x").expect("write");
+        }
+        let mut app = open_app(dir.path());
+        let size = (100u16, 40);
+
+        // Stability: two consecutive renders with no command in between must
+        // show the same rows — a pure redraw may not move the active row.
+        render_buffer(&mut app, size.0, size.1);
+        let first = file_row_numbers(&render_buffer(&mut app, size.0, size.1), 50);
+        let second = file_row_numbers(&render_buffer(&mut app, size.0, size.1), 50);
+        assert_eq!(first, second, "redraw without input must not move rows");
+
+        // Walk down one row at a time; every intermediate frame must render
+        // the cursor row exactly once inside a contiguous band anchored at
+        // the persisted scroll_top.
+        for _ in 0..120u32 {
+            app.execute_command("cursor.down", serde_json::Value::Null)
+                .expect("cursor.down");
+            let buffer = render_buffer(&mut app, size.0, size.1);
+            let cursor = app
+                .shell
+                .with_workspace(active_cursor)
+                .expect("cursor index");
+            let top = app.left_scroll.top;
+            let nums = file_row_numbers(&buffer, 50);
+            assert_eq!(
+                nums.iter().filter(|&&n| n == cursor).count(),
+                1,
+                "cursor row {cursor} must be rendered exactly once (top={top}, band={nums:?})"
+            );
+            assert_eq!(
+                nums.first(),
+                Some(&top),
+                "band must start at scroll_top {top}; got {nums:?}"
+            );
+            assert!(
+                nums.windows(2).all(|w| w[1] == w[0] + 1),
+                "band must be contiguous; got {nums:?}"
+            );
+        }
+
+        // Walk back up the same distance; same per-frame guarantees.
+        for _ in 0..120u32 {
+            app.execute_command("cursor.up", serde_json::Value::Null)
+                .expect("cursor.up");
+            let buffer = render_buffer(&mut app, size.0, size.1);
+            let cursor = app
+                .shell
+                .with_workspace(active_cursor)
+                .expect("cursor index");
+            let top = app.left_scroll.top;
+            let nums = file_row_numbers(&buffer, 50);
+            assert_eq!(
+                nums.iter().filter(|&&n| n == cursor).count(),
+                1,
+                "cursor row {cursor} must be rendered exactly once on the way up (top={top})"
+            );
+            assert_eq!(
+                nums.first(),
+                Some(&top),
+                "band must start at scroll_top {top}"
+            );
+        }
+
+        // Symmetry: after returning to the top the pane must look like it
+        // did before the round trip.
+        let final_nums = file_row_numbers(&render_buffer(&mut app, size.0, size.1), 50);
+        assert_eq!(final_nums, second, "up-walk must restore the original view");
+    }
+
+    #[test]
+    fn end_and_home_reveal_cursor_symmetrically() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for i in 0..60u32 {
+            std::fs::write(dir.path().join(format!("file-{i:02}.txt")), b"x").expect("write");
+        }
+        let mut app = open_app(dir.path());
+
+        app.execute_command("cursor.last", serde_json::Value::Null)
+            .expect("cursor.last");
+        let buffer = render_buffer(&mut app, 100, 40);
+        let top = app.left_scroll.top;
+        let nums = file_row_numbers(&buffer, buffer.area.width / 2);
+        assert!(top > 0, "End must scroll down; scroll_top stayed {top}");
+        assert_eq!(
+            nums.first(),
+            Some(&top),
+            "first rendered row after End must be the scroll position {top}; got {nums:?}"
+        );
+        assert_eq!(
+            nums.last(),
+            Some(&59),
+            "last row must be on screen after End; got {nums:?}"
+        );
+        assert!(
+            nums.windows(2).all(|w| w[1] == w[0] + 1),
+            "rendered rows must be contiguous after End; got {nums:?}"
+        );
+
+        app.execute_command("cursor.first", serde_json::Value::Null)
+            .expect("cursor.first");
+        let buffer = render_buffer(&mut app, 100, 40);
+        let top = app.left_scroll.top;
+        let nums = file_row_numbers(&buffer, buffer.area.width / 2);
+        assert_eq!(top, 0, "Home must scroll back to the top; got {top}");
+        assert_eq!(
+            nums.first(),
+            Some(&0),
+            "first row must be back at the top of the pane after Home; got {nums:?}"
+        );
+        assert!(
+            nums.windows(2).all(|w| w[1] == w[0] + 1),
+            "rendered rows must be contiguous after Home; got {nums:?}"
         );
     }
 
@@ -974,7 +11291,7 @@ mod tests {
     /// PageUp/PageDown moved exactly one row ("doesn't work"). The page size
     /// is the last rendered pane's visible row count.
     #[test]
-    fn page_down_moves_cursor_by_the_rendered_page_size() {
+    fn group4_task_4_3_deterministic_page_down_uses_rendered_page_size() {
         let dir = tempfile::tempdir().expect("tempdir");
         for i in 0..60 {
             std::fs::write(dir.path().join(format!("file-{i:02}.txt")), b"x").expect("write");
@@ -984,8 +11301,7 @@ mod tests {
         let page = app.page_rows.get();
         assert!(page > 1, "a 24-row terminal must yield a real page size");
 
-        app.execute_command("cursor.down", serde_json::Value::Null)
-            .expect("land cursor on row 0");
+        assert_eq!(move_active_cursor_to_name(&mut app, "file-00.txt"), 0);
         let outcome = app.handle_chord(Chord::from_str("PgDn").expect("PgDn"));
         assert_eq!(
             outcome,

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { themeAttribute, themeCycleAutorunSucceeded } from "./theme";
+import { densityAttribute, themeAttribute, themeCycleAutorunSucceeded } from "./theme";
 
 describe("mapping a persisted theme to the data-theme attribute", () => {
   afterEach(() => {
@@ -39,6 +39,39 @@ describe("mapping a persisted theme to the data-theme attribute", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     themeAttribute("system");
+
+    expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+describe("mapping a persisted density to the data-density attribute", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("maps default to null so the base row grid in tokens.css keeps driving it", () => {
+    expect(densityAttribute("default")).toBeNull();
+  });
+
+  it("passes explicit densities through unchanged", () => {
+    expect(densityAttribute("compact")).toBe("compact");
+    expect(densityAttribute("comfortable")).toBe("comfortable");
+  });
+
+  it("falls back to default (null) for an unrecognized density and warns", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const result = densityAttribute("cozy");
+
+    expect(result).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toContain("cozy");
+  });
+
+  it("does not warn for default — it is a recognized value, not a fallback", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    densityAttribute("default");
 
     expect(warn).not.toHaveBeenCalled();
   });

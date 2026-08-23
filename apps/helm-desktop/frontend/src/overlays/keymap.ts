@@ -52,7 +52,8 @@
  *   rather than left to find out at keypress time. They cannot express that
  *   sequence here yet; nothing they type is silently accepted-and-discarded.
  */
-import { dispatch, query } from "../api";
+import { query } from "../api";
+import { dispatch } from "../coreCommandGateway";
 import { formatBindingsForIntro } from "../intro/registry";
 import { chordFromEvent, type KeyEventLike } from "../keys/chord";
 import { loadPaletteCommands } from "./palette";
@@ -197,8 +198,12 @@ export async function loadKeymapPreset(): Promise<KeymapPreset> {
 /** Persist a preset pick — re-queries after the write rather than trusting
  *  `preset`, the same "show what the store actually holds" rule
  *  `appearance.ts`'s `selectTheme` follows. */
-export async function selectKeymapPreset(preset: KeymapPreset): Promise<KeymapPreset> {
+export async function selectKeymapPreset(
+  preset: KeymapPreset,
+  onWritten?: () => void,
+): Promise<KeymapPreset> {
   await dispatch({ UpdateSettings: { preset } });
+  onWritten?.();
   return loadKeymapPreset();
 }
 
@@ -225,6 +230,8 @@ export interface KeymapListCallbacks {
   onPresetApplied: (preset: KeymapPreset) => void;
   /** `null` clears a previously-shown error. */
   onError: (message: string | null) => void;
+  /** A successful keymap write changed the shared command registry. */
+  onRegistryChange?: () => void;
 }
 
 /**
@@ -236,7 +243,7 @@ export interface KeymapListCallbacks {
  * reviewer measured three ArrowDown presses landing two positions short.
  * `#highlightIndex` here is the same fix: a private field this class alone
  * advances, synchronously, on every `move()` call — never derived from
- * `onCommandsChange`'s (async) reload. This list is far longer (68 commands,
+ * `onCommandsChange`'s (async) reload. This list is far longer (69 commands,
  * filtered) than the four-item theme list, so the same defect would be
  * worse: `move()` never awaits anything.
  *
@@ -271,7 +278,8 @@ export class KeymapEditorController {
     // initialize before the constructor body, where `callbacks` is assigned.
     this.#preset = new SettingChoiceController<KeymapPreset>(
       KEYMAP_PRESET_OPTIONS,
-      selectKeymapPreset,
+      (preset) =>
+        selectKeymapPreset(preset, () => callbacks.onRegistryChange?.()),
       {
         onHighlightChange: (index) => callbacks.onPresetHighlightChange(index),
         onApplied: (preset) => callbacks.onPresetApplied(preset),
@@ -391,6 +399,7 @@ export class KeymapEditorController {
 
     try {
       const result = await rebindChord(chord, command.id);
+      this.callbacks.onRegistryChange?.();
       this.callbacks.onRebound(chord, result.displaced);
       await this.#reload();
     } catch (err) {
@@ -402,6 +411,7 @@ export class KeymapEditorController {
   async unbind(chord: string): Promise<void> {
     try {
       await unbindChord(chord);
+      this.callbacks.onRegistryChange?.();
       this.callbacks.onError(null);
       await this.#reload();
     } catch (err) {
@@ -414,6 +424,7 @@ export class KeymapEditorController {
   async resetChord(chord: string): Promise<void> {
     try {
       await resetKeymapChord(chord);
+      this.callbacks.onRegistryChange?.();
       this.callbacks.onError(null);
       await this.#reload();
     } catch (err) {
@@ -475,6 +486,7 @@ export class KeymapEditorController {
     this.callbacks.onResetAllArmedChange(false);
     try {
       await resetKeymapChord(null);
+      this.callbacks.onRegistryChange?.();
       this.callbacks.onError(null);
       await this.#reload();
     } catch (err) {

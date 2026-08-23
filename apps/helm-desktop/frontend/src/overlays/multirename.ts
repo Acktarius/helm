@@ -268,8 +268,11 @@ export function createMultiRenameController(deps: {
       );
     }
     state = { ...state, loading: true, error: null };
+    // No `args` key: the command takes NoArgs (a unit struct), and serde
+    // refuses `{}` ("invalid type: map, expected unit struct NoArgs") — with
+    // args present the Undo button dispatched an error on every click.
     await deps.dispatch({
-      Execute: { id: "file.multi_rename.undo", args: {} },
+      Execute: { id: "file.multi_rename.undo" },
     });
     await fetchPreview({ loading: false });
     await refreshJobs();

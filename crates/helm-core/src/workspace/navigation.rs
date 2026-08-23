@@ -206,6 +206,30 @@ impl Workspace {
     pub fn enter(&mut self) -> Result<()> {
         let side = self.active_side;
         let index = self.column(side).active_index();
+        // Find-results mode: Enter acts on the hit under the find cursor. A
+        // directory hit navigates into it; a file hit lands exactly like
+        // `find.jump` (parent directory, cursor on the leaf). Both paths go
+        // through `navigate_tab`, whose `apply_navigation` clears the
+        // overlay — the pane is back in directory mode afterwards.
+        let find_hit = self
+            .active_find_view()
+            .map(|(cursor, session)| (cursor, session.hit_at(cursor)));
+        if let Some((cursor, hit)) = find_hit {
+            match hit {
+                // Fed pane with no hits (or a cursor past them): Enter is a
+                // no-op, same as Enter with no cursor in directory mode.
+                None => return Ok(()),
+                Some(hit) if hit.is_dir => {
+                    self.navigate_tab(side, index, hit.path, HistoryMode::Push)?;
+                    self.queue_first_row_landing(side, index);
+                    return Ok(());
+                }
+                Some(_) => {
+                    self.find_cursor = cursor;
+                    return self.jump_find(None);
+                }
+            }
+        }
         if let Some(target) = cursor_target(self.column(side).active()) {
             self.navigate_tab(side, index, target, HistoryMode::Push)?;
             self.queue_first_row_landing(side, index);
@@ -365,7 +389,14 @@ impl Workspace {
     /// `nav.quick_filter`: set the active tab's filter pattern. Does not
     /// replace the session — [`crate::ListingSession::set_filter`] mutates
     /// the live view in place, same as any other `ListingSession` setter.
+    ///
+    /// A no-op in find-results mode: the pane shows find hits, not the
+    /// listing, and the underlying session's filter must survive untouched
+    /// for when the overlay exits.
     pub fn quick_filter(&mut self, pattern: &str) -> Result<()> {
+        if self.active_tab_in_find_mode() {
+            return Ok(());
+        }
         self.column(self.active_side)
             .active()
             .session()
@@ -375,8 +406,12 @@ impl Workspace {
 
     /// Set the active tab's sort key/direction directly (engine types, no
     /// toggle policy). The mechanical primitive [`Self::apply_sort`] builds
-    /// on for `view.sort`.
+    /// on for `view.sort`. A no-op in find-results mode (see
+    /// [`Self::quick_filter`]).
     pub fn set_sort(&mut self, key: SortKey, direction: SortDirection) {
+        if self.active_tab_in_find_mode() {
+            return;
+        }
         self.column(self.active_side)
             .active()
             .session()

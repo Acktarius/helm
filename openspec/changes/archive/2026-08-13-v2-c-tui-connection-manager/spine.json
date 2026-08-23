@@ -1,0 +1,42 @@
+{
+  "change": "v2-c-tui-connection-manager",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Bounded Ctrl+P command palette and TUI-aware dispatch",
+      "library": "apps/helm-tui palette projection, input, layout, and App routing",
+      "runtimeOwner": "apps/helm-tui main::run_loop -> App::handle_key -> registry palette.open and Query::Commands",
+      "writes": "exclusive Palette mode, bounded selection, and ordinary command domain effects",
+      "reads": "composed keymap, filtered command metadata, terminal geometry, and command results",
+      "uiConsumer": "full-screen TUI palette and the selected command's existing TUI surface",
+      "evidence": "tasks 1.3 and 2.1-2.4 TDD; PTY Ctrl+P/manager-open assertions; green forge e2e run"
+    },
+    {
+      "capability": "Saved-connection store, manager CRUD, disconnect, and pane open",
+      "library": "apps/helm-tui connection projection/form plus helm_core::ConnectionStore and workspace commands",
+      "runtimeOwner": "ShellState::open and App Connections handler -> Query::Connections and connections/locations registry commands",
+      "writes": "connections.toml non-secret records, mounted/disconnected Locations, and active-pane path",
+      "reads": "saved ConnectionInfo rows, active pane, connection-store diagnostic, and terminal form input",
+      "uiConsumer": "full-screen TUI connection list/form, badges, stale/error status, and restored remote pane",
+      "evidence": "tasks 1.1-1.2 and 3.1-3.4 TDD/integration; PTY lifecycle and remote-listing assertions; green forge e2e run"
+    },
+    {
+      "capability": "Credential-aware connect, TOFU retry, and host-key mismatch refusal",
+      "library": "apps/helm-tui pending-connect state plus helm-platform credential store and helm-vfs SFTP trust path",
+      "runtimeOwner": "App Connections password/host-key handlers -> connections.connect or locations.connect",
+      "writes": "OS credential entry, known_hosts first-seen key, mounted SFTP Location, and cleared pending secret state",
+      "reads": "ConnectionInfo credential status, transient password input, structured ApiErrorKind, and known_hosts",
+      "uiConsumer": "TUI password, TOFU, and mismatch prompts plus connected/credential badges",
+      "evidence": "tasks 4.1-4.4 independent security review and tests; PTY TOFU/mismatch and secret-free persistence assertions; green forge e2e run"
+    },
+    {
+      "capability": "Real TUI connection-manager product workflow",
+      "library": "openspec change PTY shell wrapper and dependency-free terminal driver using the existing SFTP fixture harness",
+      "runtimeOwner": "target/release/helm-tui production binary under a real pseudo-terminal",
+      "writes": "remote pane navigation, credential/known-hosts state, and final secret-free connections TOML",
+      "reads": "isolated SFTP fixture, terminal renders, connection store, credential store, known_hosts, settings, and queue",
+      "uiConsumer": "PTY screen assertions and TUI_CONNECTIONS_OK acceptance marker",
+      "evidence": "tasks 5.2-5.4 and current .forge session e2e-results.json"
+    }
+  ]
+}

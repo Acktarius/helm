@@ -117,11 +117,15 @@ test.describe("desktop find form → results → jump", () => {
     });
 
     await test.step("3: Jump closes and lands the pane cursor on a hit", async () => {
-      const firstHit = page.locator('[data-testid="find-results"] .shell-overlay__row').first();
+      const firstHit = page.locator('[data-testid="find-hit-0"]');
       await expect(firstHit).toBeVisible({ timeout: 10_000 });
-      const hitPath = ((await firstHit.textContent()) ?? "").trim();
-      expect(hitPath.length, "hit row had no path text").toBeGreaterThan(0);
-      const leaf = hitPath.split(/[/\\]/).filter(Boolean).pop() ?? "";
+      // Rows are columned (icon + name + parent path + size + modified); the
+      // leaf to compare against the pane cursor is the hit's name cell.
+      // (`[find-results] .row:first .cell` chaining is rejected by the
+      // WebKit bridge — address the hit by its stable testid instead.)
+      const nameCell = page.locator('[data-testid="find-hit-0"] .find-overlay__hit-name');
+      const leaf = ((await nameCell.textContent()) ?? "").trim();
+      expect(leaf.length, "hit row had no name text").toBeGreaterThan(0);
 
       await page.click('[data-testid="find-jump"]');
 
@@ -141,7 +145,7 @@ test.describe("desktop find form → results → jump", () => {
       const cursorName = ((await cursorRow.textContent()) ?? "").trim();
       expect(
         cursorName,
-        `cursor landed on "${cursorName}", expected leaf "${leaf}" from hit "${hitPath}"`,
+        `cursor landed on "${cursorName}", expected leaf "${leaf}" from the first hit`,
       ).toBe(leaf);
     });
   });

@@ -50,6 +50,8 @@ impl DriveProbe for CountingProbe {
                 root: self.root.clone(),
                 label: self.label.clone(),
                 kind: VolumeKind::System,
+                total_bytes: None,
+                available_bytes: None,
             }],
             errors: Vec::new(),
         }
@@ -152,6 +154,8 @@ fn malformed_drive_entry_is_skipped_instead_of_mounted() {
             root,
             label,
             kind: VolumeKind::Local,
+            total_bytes: None,
+            available_bytes: None,
         }],
         errors: Vec::new(),
     };
@@ -186,6 +190,8 @@ fn from_drive_snapshot_mounts_come_from_the_snapshot_not_a_hardcoded_real_os_pat
             root: dir.path().to_path_buf(),
             label: entry_label,
             kind: VolumeKind::Local,
+            total_bytes: None,
+            available_bytes: None,
         }],
         errors: Vec::new(),
     };
@@ -221,11 +227,15 @@ fn unix_multi_mount_snapshot_keeps_root_covering_ordinary_paths() {
                 root: PathBuf::from("/"),
                 label: "/".into(),
                 kind: VolumeKind::System,
+                total_bytes: None,
+                available_bytes: None,
             },
             DriveEntry {
                 root: PathBuf::from("/mnt/nas"),
                 label: "nas".into(),
                 kind: VolumeKind::Network,
+                total_bytes: None,
+                available_bytes: None,
             },
         ],
         errors: Vec::new(),

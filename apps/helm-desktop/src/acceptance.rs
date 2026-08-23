@@ -141,6 +141,12 @@ pub(crate) const MULTI_RENAME_UI_OK: &str = "MULTI_RENAME_UI_OK";
 /// verified via fresh queries, and host-key-mismatch refusal observed.
 pub(crate) const CONNECTIONS_UI_OK: &str = "CONNECTIONS_UI_OK";
 
+/// Machine-readable success token for `HELM_UI_AUTORUN=context-menu`.
+pub(crate) const CONTEXT_MENU_OK: &str = "CONTEXT_MENU_OK";
+
+pub(crate) const CONTEXT_MENU_AUTORUN_FILE_A: &str = "helm-context-menu-autorun-a.txt";
+pub(crate) const CONTEXT_MENU_AUTORUN_FILE_B: &str = "helm-context-menu-autorun-b.txt";
+
 /// Basename the viewer autorun seeds under the workspace root for the
 /// scroll segment (many lines so `loadNextPage` / View offset advances).
 pub(crate) const VIEWER_AUTORUN_LARGE_FILE: &str = "helm-viewer-autorun-large.txt";
@@ -251,6 +257,9 @@ pub(crate) enum AutorunMode {
     /// → disconnect → delete, plus host-key-mismatch refusal, before printing
     /// [`CONNECTIONS_UI_OK`].
     Connections,
+    /// Context menu product loop: target a fixture row that is not the core
+    /// cursor, publish through the production menu orchestration, then View it.
+    ContextMenu,
 }
 
 /// How long the shell waits for the frontend's report before giving up.
@@ -336,6 +345,7 @@ pub(crate) fn autorun_mode() -> AutorunMode {
         Ok(value) if value == "find" => AutorunMode::Find,
         Ok(value) if value == "multi-rename" => AutorunMode::MultiRename,
         Ok(value) if value == "connections" => AutorunMode::Connections,
+        Ok(value) if value == "context-menu" => AutorunMode::ContextMenu,
         _ => AutorunMode::Off,
     }
 }
@@ -734,6 +744,37 @@ pub(crate) fn viewer_autorun_requested() -> bool {
     matches!(autorun_mode(), AutorunMode::Viewer)
 }
 
+#[tauri::command]
+pub(crate) fn context_menu_autorun_requested() -> bool {
+    matches!(autorun_mode(), AutorunMode::ContextMenu)
+}
+
+#[tauri::command]
+pub(crate) fn report_context_menu_result(
+    ok: bool,
+    initial_cursor_path: Option<String>,
+    target_path: Option<String>,
+    cursor_before_action: Option<String>,
+    view_path_after_action: Option<String>,
+) {
+    let initial = initial_cursor_path.as_deref().unwrap_or("none");
+    let target = target_path.as_deref().unwrap_or("none");
+    let cursor = cursor_before_action.as_deref().unwrap_or("none");
+    let view = view_path_after_action.as_deref().unwrap_or("none");
+    if ok {
+        println!(
+            "{CONTEXT_MENU_OK} initial={initial} target={target} cursor_before_action={cursor} view={view}"
+        );
+    } else {
+        eprintln!(
+            "helm-desktop context-menu autorun: production orchestration did not prove cursor-before-action (initial={initial}, target={target}, cursor_before_action={cursor}, view={view})"
+        );
+    }
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(i32::from(!ok));
+}
+
 /// Receive what the frontend's viewer autorun observed — payload after open,
 /// mode after `view.set_mode` hex, whether close cleared the session, scroll
 /// page count, and frame samples — print the machine-readable token, and exit.
@@ -952,6 +993,22 @@ pub(crate) fn seed_quickview_fixture(root: &std::path::Path) {
     }
 }
 
+pub(crate) fn seed_context_menu_fixture(root: &std::path::Path) {
+    let pairs = [
+        (CONTEXT_MENU_AUTORUN_FILE_A, "context-menu-autorun-body-A\n"),
+        (CONTEXT_MENU_AUTORUN_FILE_B, "context-menu-autorun-body-B\n"),
+    ];
+    for (name, body) in pairs {
+        let path = root.join(name);
+        if let Err(err) = std::fs::write(&path, body) {
+            eprintln!(
+                "context-menu autorun: could not seed {}: {err}",
+                path.display()
+            );
+        }
+    }
+}
+
 /// Seed the find-autorun fixture tree: a subdirectory with one matching hit
 /// and one discriminating decoy. Idempotent overwrite.
 pub(crate) fn seed_find_fixture(root: &std::path::Path) {
@@ -1153,6 +1210,18 @@ mod tests {
             "viewer-autorun-line-{:04}",
             VIEWER_AUTORUN_LARGE_LINES - 1
         ))));
+    }
+
+    #[test]
+    fn context_menu_fixture_has_two_discriminating_rows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        seed_context_menu_fixture(dir.path());
+        let a = std::fs::read_to_string(dir.path().join(CONTEXT_MENU_AUTORUN_FILE_A))
+            .expect("fixture A");
+        let b = std::fs::read_to_string(dir.path().join(CONTEXT_MENU_AUTORUN_FILE_B))
+            .expect("fixture B");
+        assert_ne!(CONTEXT_MENU_AUTORUN_FILE_A, CONTEXT_MENU_AUTORUN_FILE_B);
+        assert_ne!(a, b);
     }
 
     /// Task 3.3: A and B fixtures differ in both basename and body so a

@@ -11,6 +11,8 @@ export interface OverlayChordState {
   introOpen: boolean;
   namePromptOpen: boolean;
   paletteOpen: boolean;
+  /** Read-only Keyboard Help dialog; its search field owns editable input. */
+  helpOpen: boolean;
   hotlistOpen: boolean;
   historyOpen: boolean;
   locationsOpen: boolean;
@@ -35,6 +37,9 @@ export interface OverlayChordState {
   /** Connection manager overlay (phase-7-iii). Palette-opened; workspace
    *  chords must not leak while the form / list / TOFU prompt own focus. */
   connectionsOpen: boolean;
+  /** File context menu. Its own key handler owns menu traversal; unhandled
+   *  bound keys must not leak through to workspace commands. */
+  contextMenuOpen: boolean;
 }
 
 /** True when workspace chords must not reach the resolver. */
@@ -43,6 +48,7 @@ export function shouldSuppressChords(state: OverlayChordState): boolean {
     state.introOpen ||
     state.namePromptOpen ||
     state.paletteOpen ||
+    state.helpOpen ||
     state.hotlistOpen ||
     state.historyOpen ||
     state.locationsOpen ||
@@ -51,6 +57,7 @@ export function shouldSuppressChords(state: OverlayChordState): boolean {
     state.viewerOpen ||
     state.findOpen ||
     state.multiRenameOpen ||
-    state.connectionsOpen
+    state.connectionsOpen ||
+    state.contextMenuOpen
   );
 }

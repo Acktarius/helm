@@ -29,6 +29,15 @@ function candidateBinaries(): string[] {
 }
 
 async function resolveBinary(): Promise<string> {
+  const selected = process.env.HELM_DESKTOP_BIN;
+  if (selected) {
+    try {
+      await access(selected, constants.X_OK);
+      return selected;
+    } catch {
+      throw new Error(`HELM_DESKTOP_BIN is not an executable file: ${selected}`);
+    }
+  }
   for (const path of candidateBinaries()) {
     try {
       await access(path, constants.X_OK);
@@ -56,8 +65,21 @@ async function removeStaleSocket(): Promise<void> {
  * Launch helm-desktop on a fresh fixture, isolated from the developer's
  * queue/session/settings, and wait for the Playwright control socket.
  */
-export async function startDesktop(timeoutMs = 45_000): Promise<RunningDesktop> {
+export async function startDesktop(
+  timeoutMs = 45_000,
+): Promise<RunningDesktop> {
   const fixture = await createSmokeFixture();
+  return startDesktopWithFixture(fixture, timeoutMs);
+}
+
+/**
+ * Launch helm-desktop with an existing fixture. This is intentionally a start
+ * seam, not a restart helper: callers own the old process lifecycle explicitly.
+ */
+export async function startDesktopWithFixture(
+  fixture: SmokeFixture,
+  timeoutMs = 45_000,
+): Promise<RunningDesktop> {
   const binary = await resolveBinary();
   await removeStaleSocket();
 
@@ -68,18 +90,27 @@ export async function startDesktop(timeoutMs = 45_000): Promise<RunningDesktop> 
   // ~/.local/share/helm/keymap.toml. The file need not exist — a missing
   // override file is an empty override document.
   const keymapFile = join(fixture.isolation, "keymap.toml");
+  const hotlistFile = join(fixture.isolation, "hotlist.toml");
   const queueDir = join(fixture.isolation, "queue");
 
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
-    // Fresh store → both panes open on launch root (see state.rs tests).
+    // A new fixture opens both panes on its launch root; reusing the fixture
+    // intentionally restores this same isolated session store.
     HELM_SESSION_FILE: sessionFile,
     HELM_SETTINGS_FILE: settingsFile,
     HELM_KEYMAP_FILE: keymapFile,
+    HELM_HOTLIST_FILE: hotlistFile,
     HELM_QUEUE_DIR: queueDir,
   };
   // Never inherit autorun acceptance while under Playwright.
   delete env.HELM_UI_AUTORUN;
+  // This private seam exists only in e2e-featured binaries. Only the pane-
+  // capacity fixture owns a gate, so every other desktop run starts normally.
+  delete env.HELM_E2E_PANE_CAPACITY_GATE;
+  if (fixture.capacityHydrationGate) {
+    env.HELM_E2E_PANE_CAPACITY_GATE = fixture.capacityHydrationGate;
+  }
 
   const child = spawn(binary, [fixture.root], {
     env,
@@ -91,7 +122,10 @@ export async function startDesktop(timeoutMs = 45_000): Promise<RunningDesktop> 
     stderrChunks.push(chunk);
   });
 
-  let exitedEarly: { code: number | null; signal: NodeJS.Signals | null } | null = null;
+  let exitedEarly: {
+    code: number | null;
+    signal: NodeJS.Signals | null;
+  } | null = null;
   child.once("exit", (code, signal) => {
     exitedEarly = { code, signal };
   });

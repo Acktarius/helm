@@ -94,15 +94,43 @@ The polling loop it previously ran existed only because the event channel could 
 - **THEN** a command or query dispatched from the UI still runs without waiting for an event to arrive
 
 ### Requirement: The panel keeps the cursor in view
-When the core-reported cursor index moves outside the visible viewport, the file panel SHALL adjust its scroll position so that cursor row is visible (reveal), without inventing a local cursor. Scrolling that stays within the already-visible range MUST NOT force a jump.
+When the core-reported cursor index moves within the same listing, the file panel SHALL keep the viewport fixed while the cursor remains inside a symmetric one-row safe region. When the cursor crosses that region, the panel SHALL move by only the minimum distance needed to leave one full row visible beyond the cursor in its direction of travel, whenever the listing boundary and viewport height allow it. A one-row cursor move MUST NOT move the viewport by more than one row or in the opposite direction. Reversing direction while the cursor remains in the safe region MUST NOT move the viewport. The panel SHALL reduce the margin only where a listing boundary or short viewport makes one context row impossible. Initial or changed-listing projections SHALL use the same minimum-movement rule, and manual scrolling without a cursor change MUST NOT snap back to the cursor. Keyboard cursor following MUST be immediate rather than animated.
 
-#### Scenario: Cursor below the viewport scrolls down
-- **WHEN** the cursor index advances past the last fully visible row
-- **THEN** the scroller's scrollTop increases so that row is within the viewport
+#### Scenario: Cursor moves freely inside the safe region
+- **WHEN** the core cursor moves to another row with at least one full visible row above and below it
+- **THEN** the panel leaves scrollTop unchanged
 
-#### Scenario: Cursor already visible leaves scrollTop alone
-- **WHEN** the cursor moves between two rows that are both fully visible
-- **THEN** scrollTop is unchanged by that cursor move
+#### Scenario: Downward navigation follows by minimum movement
+- **WHEN** a one-row downward cursor move crosses the bottom one-row safe edge and a later row exists
+- **THEN** scrollTop increases by exactly one row and leaves one full row below the cursor
+
+#### Scenario: Upward navigation follows by minimum movement
+- **WHEN** a one-row upward cursor move crosses the top one-row safe edge and an earlier row exists
+- **THEN** scrollTop decreases by exactly one row and leaves one full row above the cursor
+
+#### Scenario: Direction reversal does not reanchor the viewport
+- **WHEN** the cursor reverses direction by one row while remaining inside the safe region
+- **THEN** scrollTop remains unchanged and the viewport does not jump opposite to the cursor
+
+#### Scenario: Listing boundaries collapse the margin
+- **WHEN** the cursor approaches the first or last entry and one context row does not exist beyond it
+- **THEN** scrollTop stays within the listing's legal range and the cursor remains visible
+
+#### Scenario: Short panes keep a valid cursor region
+- **WHEN** the viewport cannot fit the cursor row plus two context rows
+- **THEN** the panel reduces the top and bottom margins symmetrically so the cursor row remains visible
+
+#### Scenario: Changed listing uses minimum movement
+- **WHEN** an initial or changed-listing projection reports a cursor
+- **THEN** the panel reveals that cursor with minimum movement rather than forcing it to a fixed anchor
+
+#### Scenario: Manual scroll with unchanged cursor remains stable
+- **WHEN** a bounded window refresh reports the same cursor in the same listing after manual scrolling
+- **THEN** scrollTop remains at the manual position
+
+#### Scenario: Keyboard following is immediate
+- **WHEN** rapid or held Arrow input produces successive core cursor projections
+- **THEN** each required viewport adjustment is applied directly without a queued scroll animation
 
 ### Requirement: Cursor-only updates do not remount the panel from a workspace refetch
 Moving the cursor or toggling selection SHALL update the rendered window without requiring a full workspace resource remount. Path-changing and listing-mutating commands MAY still refresh the workspace snapshot.
@@ -112,15 +140,31 @@ Moving the cursor or toggling selection SHALL update the rendered window without
 - **THEN** the panel shows the new cursor row and does not recreate the pane chrome solely to apply that update
 
 ### Requirement: The mouse places the cursor
-A single click on a row SHALL dispatch `cursor.to` with that row's view index; when the click lands in the inactive pane, the shell SHALL switch the active pane first (`panel.switch`), because `cursor.to` acts on core's active pane. A double-click SHALL place the cursor and then dispatch `nav.enter`. Row DOM nodes SHALL be position-keyed, so a re-fetched window updates row contents without re-creating the nodes — a re-created row under the pointer visibly drops the hover state on every cursor move.
+A plain single click on a row SHALL dispatch `cursor.to` with that row's view index; when the click lands in the inactive pane, the shell SHALL switch the active pane first because the index-addressed command acts on core's active pane. A Ctrl-click SHALL dispatch core's toggle-at-index selection command. A Shift-click SHALL dispatch core's inclusive range-to-index command, with Ctrl+Shift requesting additive range behavior. A double-click SHALL place the cursor and then dispatch `nav.enter`.
+
+Pointer hover alone MUST remain visually passive: it SHALL NOT add a row highlight or change the core cursor, selection, or active pane. Keyboard navigation MUST continue to show one unambiguous core cursor while the pointer remains over any row.
+
+The frontend MUST forward the index and modifier intent but MUST NOT hold a range anchor, entry identity, cursor, selection, or input-modality state locally. Row DOM nodes SHALL be position-keyed, so a re-fetched window updates row contents without re-creating the nodes.
+
+#### Scenario: Hover then keyboard navigation keeps one cursor
+- **WHEN** the pointer remains over a non-cursor row and the user navigates with Arrow Up or Arrow Down
+- **THEN** only the core-reported cursor row is visually marked as the cursor and the hovered row receives no separate highlight
 
 #### Scenario: Click places the cursor
-- **WHEN** the user clicks a row in the active pane
-- **THEN** the cursor lands on that row
+- **WHEN** the user clicks a row in the active pane without a selection modifier
+- **THEN** the cursor lands on that row and existing selection membership is unchanged
 
 #### Scenario: Click in the inactive pane switches first
 - **WHEN** the user clicks a row in the inactive pane
-- **THEN** that pane becomes active and the cursor lands on the clicked row
+- **THEN** that pane becomes active before the corresponding cursor or selection command runs
+
+#### Scenario: Ctrl-click toggles through core
+- **WHEN** the user Ctrl-clicks a visible row
+- **THEN** core reports the row's toggled selection state and the cursor on that row
+
+#### Scenario: Shift-click selects through core
+- **WHEN** the user Shift-clicks a visible row with a resolvable cursor anchor
+- **THEN** core reports the inclusive range selected and the cursor on the clicked row
 
 #### Scenario: Double-click enters the directory
 - **WHEN** the user double-clicks a directory row
@@ -153,4 +197,112 @@ indistinguishable from an empty directory; the wire already carries
 
 - **WHEN** the window query fails
 - **THEN** the panel shows the error message, not the empty state
+
+### Requirement: Tab labels activate opaque tabs
+Each rendered tab label SHALL be an actionable native control that dispatches direct activation with the tab's opaque id. Its close action SHALL remain separately named and MUST NOT activate the tab before closing it.
+
+#### Scenario: Click activates a background tab
+- **WHEN** the user clicks a background tab label
+- **THEN** core reports that tab and its owning pane active
+
+#### Scenario: Close does not activate first
+- **WHEN** the user clicks the close control on a background tab
+- **THEN** that tab closes without first changing the active tab or active pane
+
+### Requirement: Panel chrome renders core-owned sort and path state
+Each file panel SHALL preserve its existing virtualized list/listbox semantics and render a native sort-button group labelled for that pane with Name, Size, and Modified buttons. Every button SHALL expose `aria-pressed`, an accessible label naming key and current direction, and a visible direction indicator; `aria-sort` MUST NOT be used. Breadcrumbs SHALL be labelled pane-specific `nav` landmarks built from `PaneChromeSnapshot`, with the current crumb carrying `aria-current="location"`. Directly below the breadcrumb row and above quick filter, each pane SHALL render a compact fixed-height capacity strip from the same live `PaneChromeSnapshot`, outside the virtualized listing rows. The desktop SHALL start one drive-cache hydration after mounting without holding its workspace lock during native probing, show a pending state until that request settles, and then trigger the existing chrome-only refresh for both panes. Header actions dispatch registered `view.sort {key}` and breadcrumb actions dispatch typed navigation through the workspace-wide `CoreCommandGateway`. Extension sort SHALL remain visibly represented on Name.
+
+#### Scenario: Header toggles core sort with valid semantics
+- **WHEN** a user activates a visible sort button
+- **THEN** core toggles its sort through the gateway, row order refreshes, exactly one active button is pressed, and its name and visible indicator expose current direction without `aria-sort`
+
+#### Scenario: Breadcrumb is typed and current location is identified
+- **WHEN** a user inspects and activates a parent breadcrumb
+- **THEN** the pane-labelled navigation has one current-location crumb and dispatches that parent's typed target
+
+#### Scenario: Known capacity is glanceable and accessible
+- **WHEN** a pane snapshot contains a nonzero total and available byte pair
+- **THEN** its strip shows a bounded used-space meter and binary-formatted used/free copy, the accessible meter label names used, free, and total values, and the value is not exposed as a live announcement
+
+#### Scenario: Active and inactive panes preserve visual hierarchy
+- **WHEN** both panes show known capacity and keyboard focus changes panes
+- **THEN** only the active pane uses the existing accent fill while the inactive pane uses the existing neutral fill, with no animation or added interaction
+
+#### Scenario: Narrow panes retain the most useful value
+- **WHEN** a pane crosses the existing narrow container threshold
+- **THEN** its strip keeps the meter and available-space copy while hiding the redundant visible used-space copy without changing strip height
+
+#### Scenario: Startup capacity hydrates without blocking the workspace
+- **WHEN** the desktop opens with a cold drive cache and the native probe remains blocked
+- **THEN** both panes and unrelated workspace queries remain usable, and absent-capacity strips show muted `Checking space…` in their fixed-height rows
+
+#### Scenario: Startup hydration refreshes both panes automatically
+- **WHEN** the startup drive probe publishes capacity for the mounted location
+- **THEN** both panes reread cache-only chrome and show known capacity without the user opening the Locations menu
+
+#### Scenario: Unknown capacity after hydration preserves pane alignment
+- **WHEN** startup hydration has settled and one pane still has no capacity object
+- **THEN** that pane shows muted `Space unavailable` with no fabricated meter in the same fixed-height strip, leaving both panes' quick filters and listing headers vertically aligned
+
+#### Scenario: Invalid and zero arithmetic remains truthful
+- **WHEN** total bytes are zero or available bytes exceed total bytes
+- **THEN** the strip formats the raw known values, clamps computed used bytes at zero, and renders no misleading determinate fill
+
+### Requirement: Quick filter reflects committed core state and exact window count
+Each panel SHALL provide a pane-specifically labelled native search input whose draft is only an edit buffer. Live input commits through typed `SetFilter` via an atomic addressed gateway unit; successful chrome refresh supplies committed filter, while `N matches` comes solely from the exact `WindowResult` supplying displayed rows/lifecycle. Each pane SHALL have one polite match/status live region that suppresses unchanged duplicate announcements. Escape clears through core and returns focus to that pane's row scroller. No denominator, chrome total, or extra scan is allowed.
+
+#### Scenario: Live filter updates bounded rows and count
+- **WHEN** the newest filter commits
+- **THEN** the panel displays its committed pattern, bounded rows, and total from one fresh `WindowResult`
+
+#### Scenario: Duplicate status does not chatter
+- **WHEN** refetch yields the same match/status message as already announced
+- **THEN** the pane's sole polite live region does not announce it again
+
+#### Scenario: Escape clears and returns row focus
+- **WHEN** the labelled search input has focus and Escape is pressed
+- **THEN** core commits empty filter, chrome/window refresh, and focus returns to that pane's row scroller
+
+### Requirement: Listing lifecycle stays visible and truthful
+Panel presentation SHALL derive Streaming, Slow, Failed, rows, and total from one existing bounded `WindowResult`; failure/listing error SHALL win over stale rows and use an alert, Slow SHALL differ from ordinary Streaming, and Complete SHALL select ready or empty. Nonfailure match/status uses the pane's one polite region.
+
+#### Scenario: Failure wins over landed rows
+- **WHEN** `WindowResult` reports Failed or listing error after rows land
+- **THEN** the panel presents an alert rather than implying completion
+
+#### Scenario: Slow and streaming remain distinct
+- **WHEN** enumeration is Slow or incomplete Streaming
+- **THEN** the panel presents the corresponding status without claiming completion
+
+### Requirement: Rows drag the chosen set to the opposite pane
+The desktop file panel SHALL expose each rendered file or directory row as an in-app drag source and the opposite pane as the only valid drop target. A valid drop SHALL target the destination pane's current active directory. It MUST NOT treat a hovered child directory as a nested destination, accept an external drag, or submit work for a same-pane drop.
+
+The drag SHALL use the existing chosen-set rule: a non-empty core selection takes precedence; otherwise the dragged row is used after its current view index is resolved by core. Default and Ctrl-modified drops SHALL copy, Shift-modified drops SHALL move, and Ctrl SHALL win when both modifiers are held.
+
+#### Scenario: Unselected state copies the dragged row
+- **WHEN** the selection is empty and a rendered row is dragged to the opposite pane without Shift
+- **THEN** the row is resolved through core and `file.copy` targets the destination pane's current directory
+
+#### Scenario: Existing selection remains the chosen set
+- **WHEN** one or more entries are selected and any rendered row is dragged to the opposite pane
+- **THEN** the existing selected set is submitted through the same selection-or-cursor rule used by F5/F6
+
+#### Scenario: Shift changes the operation to move
+- **WHEN** a valid cross-pane drop ends with Shift held and Ctrl not held
+- **THEN** `file.move` is submitted instead of `file.copy`
+
+#### Scenario: Invalid sources and targets do no work
+- **WHEN** a drag is external, malformed, or dropped in its source pane
+- **THEN** no file-operation job is submitted
+
+### Requirement: Drag feedback is truthful and temporary
+During an accepted in-app drag, the destination pane SHALL visibly identify itself and the current Copy or Move effect using existing theme tokens without moving the pane or row layout. The feedback SHALL clear after drop, cancellation, drag end, refusal, or failure. The desktop SHALL keep F5/F6 as the keyboard-equivalent copy/move path.
+
+#### Scenario: Modifier feedback matches the committed command
+- **WHEN** the pointer enters or changes modifiers over a valid destination pane
+- **THEN** the pane identifies the destination and displays the same Copy or Move effect that a drop would submit
+
+#### Scenario: Feedback clears on every terminal path
+- **WHEN** a drag ends by success, cancellation, refusal, or error
+- **THEN** neither pane remains marked as a drag destination
 

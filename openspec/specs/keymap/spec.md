@@ -107,7 +107,7 @@ The default keymap SHALL bind `Shift+F4` to `file.create`. That chord MUST NOT b
 - **THEN** it yields `file.create`
 
 ### Requirement: A terminal keymap variant ships as data
-`helm-core` SHALL ship a terminal keymap variant that layers over the default Total Commander map, adding or overriding chords that terminals commonly cannot deliver, without redefining the whole base map. F3–F8, Tab, Enter, and Backspace MUST remain bound to their default commands on the layered map.
+`helm-core` SHALL ship a terminal keymap variant that layers over the default Total Commander map, adding or overriding chords that terminals commonly cannot deliver and terminal-specific UI entry points, without redefining the whole base map. The terminal variant SHALL bind `F2` to `queue.panel_open`. F3–F8, Tab, Enter, and Backspace MUST remain bound to their default commands on the layered map, and the base default map MUST remain unchanged by the F2 addition.
 
 #### Scenario: Layered map keeps F8 on trash
 - **WHEN** the default map is layered with the terminal variant and `F8` is resolved
@@ -116,6 +116,18 @@ The default keymap SHALL bind `Shift+F4` to `file.create`. That chord MUST NOT b
 #### Scenario: Variant adds an alternate without removing the base chord
 - **WHEN** the terminal variant adds an alternate chord for a command already bound in the base
 - **THEN** both the base chord and the alternate resolve to that command
+
+#### Scenario: F2 opens the TUI job panel entry point
+- **WHEN** F2 is resolved against the default map layered with the terminal variant
+- **THEN** the result is `queue.panel_open` with no arguments
+
+#### Scenario: Base map is unchanged by the terminal entry point
+- **WHEN** F2 is resolved against the base default map without the terminal variant
+- **THEN** it does not resolve to `queue.panel_open`
+
+#### Scenario: User override can replace the terminal binding
+- **WHEN** a user keymap layer rebinds or masks F2 after the terminal variant
+- **THEN** the composed map follows the user layer and the TUI does not intercept F2 locally
 
 ### Requirement: Alt+F5 binds pack
 The default keymap SHALL bind `Alt+F5` to `file.pack`. That chord MUST NOT bind to `file.copy`.
@@ -207,4 +219,22 @@ it.
 - **WHEN** the chords the compatibility contract names are resolved against
   the default keymap
 - **THEN** each still yields the command id it yielded before this change
+
+### Requirement: Ctrl+F opens quick-filter editing
+The shipped desktop/default keymap SHALL bind Ctrl+F to `ui.quick_filter_open`. `nav.quick_filter` SHALL have no shipped default chord and SHALL remain dispatchable with explicit pattern arguments.
+
+#### Scenario: Ctrl+F resolves without applying an empty filter
+- **WHEN** core resolves Ctrl+F in the default keymap
+- **THEN** it resolves to `ui.quick_filter_open` with no arguments rather than `nav.quick_filter`
+
+### Requirement: F1 opens live-keymap Help through core resolution
+The shipped default keymap SHALL bind `F1` to `ui.help_open`, and the binding SHALL be snapshot-guarded with the rest of the default map. Help MUST open only when the active keymap resolves the entered chord to that command; the desktop MUST NOT intercept F1 independently of core resolution.
+
+#### Scenario: Default F1 resolves to Help
+- **WHEN** the default keymap resolves the F1 chord
+- **THEN** it returns `ui.help_open`
+
+#### Scenario: Rebinding changes F1 behavior
+- **WHEN** the active keymap moves `ui.help_open` away from F1 or binds F1 to another command
+- **THEN** the desktop follows the new core resolution and does not hardcode Help on F1
 

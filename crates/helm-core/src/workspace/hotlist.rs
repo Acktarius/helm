@@ -1,6 +1,5 @@
-//! In-memory directory hotlist (Task 5.9): named shortcuts to directories,
-//! added from and navigated to via the active tab. Persistence is
-//! explicitly out of scope (workspace-session spec).
+//! Ordered directory hotlist: named shortcuts loaded from and written to an
+//! attached [`crate::HotlistStore`].
 
 use helm_vfs::VPath;
 
@@ -65,16 +64,46 @@ pub(super) fn default_label(path: &VPath) -> String {
 }
 
 impl Workspace {
+    /// Load and attach a durable hotlist store.
+    ///
+    /// Loading happens before either live field is replaced. A malformed or
+    /// unreadable replacement therefore leaves both the current entries and
+    /// the previously attached store untouched.
+    pub fn attach_hotlist_store(&mut self, store: crate::HotlistStore) -> Result<()> {
+        let loaded = store.load().map_err(CoreError::from)?;
+        self.hotlist = loaded;
+        self.hotlist_store = Some(store);
+        Ok(())
+    }
+
+    /// The durable hotlist store currently attached to this workspace.
+    pub fn hotlist_store(&self) -> Option<&crate::HotlistStore> {
+        self.hotlist_store.as_ref()
+    }
+
     /// `hotlist.add`: add the active side's active tab's path to the
     /// hotlist, labeled with its last path segment (see [`default_label`]
     /// — `hotlist.add` takes no arguments, so there is no explicit label to
     /// use instead). Adding under a name that's already present overwrites
-    /// it (see [`Hotlist::add`]).
+    /// it (see [`Hotlist::add`]). The store reloads before applying the
+    /// upsert, and live state changes only after the atomic write succeeds.
+    ///
+    /// # Errors
+    /// A typed hotlist I/O error when no store is attached, or the attached
+    /// store's typed load/save error. In every error case the live hotlist is
+    /// unchanged.
     pub fn hotlist_add(&mut self) -> Result<()> {
         let side = self.active_side();
         let path = self.column(side).active().path().clone();
         let label = default_label(&path);
-        self.hotlist.add(label, path);
+        let store = self.hotlist_store.as_ref().ok_or_else(|| {
+            CoreError::from(crate::HotlistError::Io {
+                path: "<hotlist store>".to_owned(),
+                reason: "no hotlist store configured".to_owned(),
+            })
+        })?;
+        let saved = store.upsert(label, path).map_err(CoreError::from)?;
+        self.hotlist = saved;
         Ok(())
     }
 
@@ -169,6 +198,13 @@ mod tests {
         ws
     }
 
+    fn attach_temp_store(ws: &mut Workspace) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("temp hotlist dir");
+        ws.attach_hotlist_store(crate::HotlistStore::at(dir.path().join("hotlist.toml")))
+            .expect("attach empty hotlist store");
+        dir
+    }
+
     /// workspace-session spec scenario: activating a hotlist entry pointing
     /// at `/a/b` navigates the active tab there.
     #[test]
@@ -178,6 +214,7 @@ mod tests {
             .dir("/a/b")
             .build();
         let mut ws = workspace(vfs, "/a/b", "/a");
+        let _hotlist_dir = attach_temp_store(&mut ws);
 
         ws.hotlist_add().expect("hotlist add must succeed");
         assert_eq!(

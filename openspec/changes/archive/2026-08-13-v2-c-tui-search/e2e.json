@@ -1,0 +1,17 @@
+{
+  "change": "v2-c-tui-search",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-release-tui",
+      "cmd": "cargo build --release -p helm-tui",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "tui-search-closed-product-loop",
+      "cmd": "bash openspec/changes/v2-c-tui-search/scripts/e2e-tui-search.sh",
+      "expect": "TUI_SEARCH_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

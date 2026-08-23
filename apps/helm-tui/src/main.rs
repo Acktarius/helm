@@ -46,7 +46,8 @@ fn run_tui(state: ShellState) -> io::Result<()> {
     stdout().execute(EnterAlternateScreen)?;
 
     let mut terminal = setup_terminal()?;
-    let result = run_loop(&mut terminal, App::new(state));
+    let events = state.subscribe();
+    let result = run_loop(&mut terminal, App::new(state), events);
 
     disable_raw_mode()?;
     stdout().execute(LeaveAlternateScreen)?;
@@ -61,8 +62,18 @@ fn setup_terminal() -> io::Result<TuiTerminal> {
     Ok(terminal)
 }
 
-fn run_loop(terminal: &mut TuiTerminal, mut app: App) -> io::Result<()> {
+fn run_loop(
+    terminal: &mut TuiTerminal,
+    mut app: App,
+    events: helm_core::EventSubscription,
+) -> io::Result<()> {
     loop {
+        app.handle_events(
+            events
+                .drain()
+                .into_iter()
+                .filter_map(helm_core::to_api_event),
+        );
         terminal.draw(|frame| app.draw(frame))?;
 
         if app.should_quit {
@@ -74,7 +85,7 @@ fn run_loop(terminal: &mut TuiTerminal, mut app: App) -> io::Result<()> {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     app.handle_key(key);
                 }
-                Event::Resize(_, _) => {}
+                Event::Resize(width, height) => app.handle_resize(width, height),
                 _ => {}
             }
         }

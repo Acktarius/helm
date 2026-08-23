@@ -1,0 +1,51 @@
+{
+  "change": "v2-b-live-pane-chrome",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "bounded typed pane chrome and layered provider identity",
+      "library": "helm-vfs non-exhaustive ProviderKind/MountTable; helm-core explicit refinement/labels; helm-api exhaustive ProviderKind and PaneChrome",
+      "runtimeOwner": "helm-desktop pane controller Query::PaneChrome; helm-cli query pane-chrome <left|right>",
+      "writes": "none; background-tab query reads typed path/sort/filter and serving mount identity",
+      "reads": "logical VPath, MountTable, cached typed Locations, committed sort/filter; no listing total",
+      "uiConsumer": "FilePanel sort-button group and provider breadcrumb",
+      "evidence": "all-variant conversion/schema/core background-tab tests; spawned CLI fresh queries; real-WebKit attributes/path"
+    },
+    {
+      "capability": "pure availability and location action projection",
+      "library": "helm-core pure cached classification/mounted-id/connected projection; helm-api LocationInfo/ConnectionInfo",
+      "runtimeOwner": "helm-desktop location composer; helm-cli query locations/connections",
+      "writes": "existing open/connect actions selected from mounted/connected facts, not availability",
+      "reads": "cached classification, mounted ids, connected and location_id only; no provider/probe/timer/event handle",
+      "uiConsumer": "FilePanel location strip with separate availability and action labels",
+      "evidence": "pure-boundary core tests, API snapshots, spawned CLI identity/Unknown tests, WebKit local-open scenario"
+    },
+    {
+      "capability": "exclusive desktop command gateway and atomic addressed chrome",
+      "library": "helm-core registry/workspace active-context dispatch and bounded listing",
+      "runtimeOwner": "one workspace-wide helm-desktop CoreCommandGateway owns every product Command/Execute dispatch; helm-cli execute/query",
+      "writes": "one-off commands occupy one exclusive unit; addressed actions atomically activate/confirm/cancel-check/mutate/refetch",
+      "reads": "PaneChromeSnapshot and exact bounded WindowResult",
+      "uiConsumer": "all desktop command producers: keyboard/confirmation; tabs; pane/rows; palette; every overlay including settings/connections; queue/jobs; shipped autoruns; and pane chrome",
+      "evidence": "gateway-only bridge structural guard and exhaustive call-site inventory; header/filter overlaps every context-changer class with both-tab state and full dispatch-trace assertions; spawned CLI fresh queries; WebKit order/path"
+    },
+    {
+      "capability": "live quick filter and UI entry",
+      "library": "helm-core registry/keymap/filter dispatch",
+      "runtimeOwner": "single desktop CoreCommandGateway atomic addressed unit plus per-pane coalescing/presentation tokens; actual helm-cli binary",
+      "writes": "active-tab filter after activation confirmation and cancellation check; ui.quick_filter_open writes nothing",
+      "reads": "PaneChrome committed filter; displayed rows/count/lifecycle from one WindowResult",
+      "uiConsumer": "pane-labelled search and one duplicate-suppressing polite status region",
+      "evidence": "same-tab pre-mutation cancellation test, registry/keymap snapshots, spawned CLI no-op/filter tests, WebKit count/focus"
+    },
+    {
+      "capability": "accessible truthful pane presentation",
+      "library": "helm-api WindowResult total/rows/enumeration_phase/listing_error",
+      "runtimeOwner": "helm-desktop bounded-window state controller and exact native chrome structure",
+      "writes": "presentation only; failure alert",
+      "reads": "one bounded WindowResult for rows, total, and lifecycle",
+      "uiConsumer": "preserved virtual list/listbox; pane sort group, breadcrumb nav, search/status/alert",
+      "evidence": "pure precedence/announcement tests; real WebKit exact attributes, duplicate suppression and focus; lifecycle edge timing remains pure-test only"
+    }
+  ]
+}

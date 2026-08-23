@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  CURSOR_SCROLL_MARGIN_ROWS,
   needsRefetch,
   OVERSCAN_ROWS,
   pageRowCount,
   placeRows,
+  scrollTopAfterPage,
   scrollTopToRevealCursor,
   visibleRowCount,
   windowFor,
@@ -156,24 +158,144 @@ describe("the cursor comes from core", () => {
 });
 
 describe("scroll follows the cursor", () => {
-  it("leaves scrollTop alone when the cursor is already fully visible", () => {
-    const view = viewport(800, 10 * ROW);
-    // Rows 10..~46 visible; cursor 20 is inside.
-    expect(scrollTopToRevealCursor(20, view, 1000)).toBe(view.scrollTopPx);
+  it("uses a one-row cursor margin", () => {
+    expect(CURSOR_SCROLL_MARGIN_ROWS).toBe(1);
   });
 
-  it("scrolls down when the cursor is below the viewport", () => {
-    const view = viewport(800, 0);
-    const next = scrollTopToRevealCursor(50, view, 1000);
-    expect(next).toBeGreaterThan(view.scrollTopPx);
-    // Cursor row bottom sits at or above the new viewport bottom.
-    expect(50 * ROW + ROW).toBeLessThanOrEqual(next + view.heightPx);
+  it("keeps the viewport fixed while the cursor stays inside the symmetric safe region", () => {
+    const visibleRows = CURSOR_SCROLL_MARGIN_ROWS * 2 + 5;
+    const firstVisible = 10;
+    const view = viewport(visibleRows * ROW, firstVisible * ROW);
+    const firstSafeCursor = firstVisible + CURSOR_SCROLL_MARGIN_ROWS;
+    const lastSafeCursor = firstVisible + visibleRows - CURSOR_SCROLL_MARGIN_ROWS - 1;
+
+    for (let cursorIndex = firstSafeCursor; cursorIndex <= lastSafeCursor; cursorIndex += 1) {
+      expect(scrollTopToRevealCursor(cursorIndex, view, 1_000)).toBe(view.scrollTopPx);
+    }
   });
 
-  it("scrolls up when the cursor is above the viewport", () => {
-    const view = viewport(800, 100 * ROW);
-    const next = scrollTopToRevealCursor(5, view, 1000);
-    expect(next).toBeLessThan(view.scrollTopPx);
-    expect(next).toBe(5 * ROW);
+  it("follows a one-row move past the bottom safe edge by one row", () => {
+    const visibleRows = CURSOR_SCROLL_MARGIN_ROWS * 2 + 5;
+    const firstVisible = 10;
+    const view = viewport(visibleRows * ROW, firstVisible * ROW);
+    const lastSafeCursor = firstVisible + visibleRows - CURSOR_SCROLL_MARGIN_ROWS - 1;
+    const cursorIndex = lastSafeCursor + 1;
+
+    const next = scrollTopToRevealCursor(cursorIndex, view, 1_000);
+    const expected = (cursorIndex + 1 + CURSOR_SCROLL_MARGIN_ROWS) * ROW - view.heightPx;
+
+    expect(next).toBe(expected);
+    expect(next - view.scrollTopPx).toBe(ROW);
+    expect(next + view.heightPx - (cursorIndex + 1) * ROW).toBe(
+      CURSOR_SCROLL_MARGIN_ROWS * ROW,
+    );
+  });
+
+  it("follows a one-row move past the top safe edge by one row", () => {
+    const visibleRows = CURSOR_SCROLL_MARGIN_ROWS * 2 + 5;
+    const firstVisible = 20;
+    const view = viewport(visibleRows * ROW, firstVisible * ROW);
+    const firstSafeCursor = firstVisible + CURSOR_SCROLL_MARGIN_ROWS;
+    const cursorIndex = firstSafeCursor - 1;
+    const next = scrollTopToRevealCursor(cursorIndex, view, 1_000);
+    const expected = (cursorIndex - CURSOR_SCROLL_MARGIN_ROWS) * ROW;
+
+    expect(next).toBe(expected);
+    expect(view.scrollTopPx - next).toBe(ROW);
+    expect(cursorIndex * ROW - next).toBe(CURSOR_SCROLL_MARGIN_ROWS * ROW);
+  });
+
+  it("does not move the viewport when movement reverses inside the safe region", () => {
+    const visibleRows = CURSOR_SCROLL_MARGIN_ROWS * 2 + 5;
+    const heightPx = visibleRows * ROW;
+    const firstVisible = 20;
+    const view = viewport(heightPx, firstVisible * ROW);
+    const lastSafeCursor = firstVisible + visibleRows - CURSOR_SCROLL_MARGIN_ROWS - 1;
+    const downCursor = lastSafeCursor + 1;
+    const down = scrollTopToRevealCursor(downCursor, view, 1_000);
+    const upCursor = downCursor - 1;
+    const reversedUp = scrollTopToRevealCursor(upCursor, viewport(heightPx, down), 1_000);
+    const reversedDown = scrollTopToRevealCursor(downCursor, viewport(heightPx, reversedUp), 1_000);
+
+    expect(down - view.scrollTopPx).toBe(ROW);
+    expect(reversedUp).toBe(down);
+    expect(reversedDown).toBe(down);
+  });
+
+  it("uses the same minimum movement for a changed listing reveal", () => {
+    const visibleRows = CURSOR_SCROLL_MARGIN_ROWS * 2 + 5;
+    const firstVisible = 20;
+    const view = viewport(visibleRows * ROW, firstVisible * ROW);
+    const cursorIndex = firstVisible + visibleRows + 3;
+
+    const next = scrollTopToRevealCursor(cursorIndex, view, 1_000);
+    const expected = (cursorIndex + 1 + CURSOR_SCROLL_MARGIN_ROWS) * ROW - view.heightPx;
+
+    expect(next).toBe(expected);
+    expect(next + view.heightPx - (cursorIndex + 1) * ROW).toBe(
+      CURSOR_SCROLL_MARGIN_ROWS * ROW,
+    );
+  });
+
+  it("clamps the one-row margin at both listing bounds", () => {
+    const visibleRows = CURSOR_SCROLL_MARGIN_ROWS * 2 + 5;
+    const total = visibleRows * 3;
+    const heightPx = visibleRows * ROW;
+    const maxScroll = total * ROW - heightPx;
+    const topCursor = 0;
+    const bottomCursor = total - 1;
+
+    const atTop = scrollTopToRevealCursor(topCursor, viewport(heightPx, 10 * ROW), total);
+    const atBottom = scrollTopToRevealCursor(bottomCursor, viewport(heightPx), total);
+
+    expect(atTop).toBe(0);
+    expect(atBottom).toBe(maxScroll);
+    expect(topCursor * ROW).toBeGreaterThanOrEqual(atTop);
+    expect((bottomCursor + 1) * ROW).toBeLessThanOrEqual(atBottom + heightPx);
+  });
+
+  it("shrinks the top and bottom margins symmetrically in a short viewport", () => {
+    const visibleRows = CURSOR_SCROLL_MARGIN_ROWS + 1;
+    const effectiveMarginPx = (visibleRows * ROW - ROW) / 2;
+    const downCursor = visibleRows - 1;
+    const downView = viewport(visibleRows * ROW, 0);
+    const upCursor = 10;
+    const upView = viewport(visibleRows * ROW, 10 * ROW);
+
+    const down = scrollTopToRevealCursor(downCursor, downView, 1_000);
+    const up = scrollTopToRevealCursor(upCursor, upView, 1_000);
+
+    expect(down).toBe((downCursor + 1) * ROW + effectiveMarginPx - downView.heightPx);
+    expect(up).toBe(upCursor * ROW - effectiveMarginPx);
+    expect(down + downView.heightPx - (downCursor + 1) * ROW).toBe(effectiveMarginPx);
+    expect(upCursor * ROW - up).toBe(effectiveMarginPx);
+  });
+});
+
+describe("paging moves the viewport a full page", () => {
+  const heightPx = 10 * ROW;
+
+  it("steps down by exactly the page, keeping the screen line", () => {
+    // Cursor and viewport move together: whatever row was at the top stays
+    // at the top of the new view offset by the page — the selection keeps
+    // its screen line instead of snapping to an edge.
+    expect(scrollTopAfterPage(0, heightPx, ROW, 1_000, 10, 1)).toBe(10 * ROW);
+    expect(scrollTopAfterPage(5 * ROW, heightPx, ROW, 1_000, 10, 1)).toBe(15 * ROW);
+  });
+
+  it("steps up by exactly the page", () => {
+    expect(scrollTopAfterPage(15 * ROW, heightPx, ROW, 1_000, 10, -1)).toBe(5 * ROW);
+  });
+
+  it("rests flush at the top and never scrolls past the last page", () => {
+    expect(scrollTopAfterPage(3 * ROW, heightPx, ROW, 1_000, 10, -1)).toBe(0);
+    const maxScroll = 1_000 * ROW - heightPx;
+    expect(scrollTopAfterPage(maxScroll - 2 * ROW, heightPx, ROW, 1_000, 10, 1)).toBe(maxScroll);
+  });
+
+  it("keeps degenerate geometry inert instead of producing NaN", () => {
+    expect(scrollTopAfterPage(5 * ROW, heightPx, 0, 1_000, 10, 1)).toBe(5 * ROW);
+    expect(scrollTopAfterPage(5 * ROW, 0, ROW, 1_000, 10, 1)).toBe(5 * ROW);
+    expect(scrollTopAfterPage(5 * ROW, heightPx, ROW, 1_000, 0, 1)).toBe(5 * ROW);
   });
 });

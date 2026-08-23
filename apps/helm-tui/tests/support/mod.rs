@@ -1,8 +1,9 @@
 //! Per-test isolation for integration tests that open a real [`ShellState`].
 //!
-//! `ShellState::open` reads `HELM_QUEUE_DIR` and `HELM_SETTINGS_FILE`, falling
-//! back to the platform data directory for whichever is unset. Each of this
-//! package's three test binaries used to roll its own helper and its own
+//! `ShellState::open` reads `HELM_QUEUE_DIR`, `HELM_SETTINGS_FILE`,
+//! `HELM_CONNECTIONS_FILE`, and `HELM_HOTLIST_FILE`, falling back to the
+//! platform data directory for whichever is unset. This package's test
+//! binaries used to roll their own helper and their own
 //! `static ENV_LOCK`, and one of them (`settings_keymap_reuse.rs`) pinned only
 //! the settings file — so every run created and deleted a write probe inside
 //! the developer's real `~/.local/share/helm/queue` and replayed their real
@@ -21,6 +22,8 @@ use std::ops::Deref;
 use std::path::Path;
 
 use helm_testkit::env::scoped_var;
+use helm_tui::connections_file::CONNECTIONS_FILE_ENV;
+use helm_tui::hotlist_file::HOTLIST_FILE_ENV;
 use helm_tui::queue_dir::QUEUE_DIR_ENV;
 use helm_tui::settings_file::SETTINGS_FILE_ENV;
 use helm_tui::ShellState;
@@ -47,21 +50,27 @@ impl Deref for IsolatedShell {
     }
 }
 
-/// Open a shell on `root` with a private queue directory and settings file.
+/// Open a shell on `root` with private ambient store paths.
 pub fn open_isolated(root: &Path) -> IsolatedShell {
-    open_inner(root, None, None).expect("shell must open")
+    open_inner(root, None, None, None).expect("shell must open")
 }
 
 /// Open a shell on `root` against caller-supplied stores.
 ///
-/// `None` for either means a private path under this shell's own tempdir —
-/// never the platform default, which is the whole point.
+/// `None` for either caller-selectable path means a private path under this
+/// shell's own tempdir — never the platform default, which is the whole point.
 pub fn open_isolated_with(
     root: &Path,
     queue: Option<&Path>,
     settings: Option<&Path>,
 ) -> IsolatedShell {
-    open_inner(root, queue, settings).expect("shell must open")
+    open_inner(root, queue, settings, None).expect("shell must open")
+}
+
+/// Open a shell against a caller-supplied hotlist file while keeping every
+/// other ambient store private.
+pub fn open_isolated_with_hotlist(root: &Path, hotlist: &Path) -> IsolatedShell {
+    open_inner(root, None, None, Some(hotlist)).expect("shell must open")
 }
 
 /// As [`open_isolated_with`], but hands back the open result.
@@ -73,19 +82,24 @@ pub fn try_open_isolated_with(
     queue: Option<&Path>,
     settings: Option<&Path>,
 ) -> Result<IsolatedShell, helm_tui::ShellError> {
-    open_inner(root, queue, settings)
+    open_inner(root, queue, settings, None)
 }
 
 fn open_inner(
     root: &Path,
     queue: Option<&Path>,
     settings: Option<&Path>,
+    hotlist: Option<&Path>,
 ) -> Result<IsolatedShell, helm_tui::ShellError> {
     let stores = tempfile::tempdir().expect("store tempdir");
     let private_queue = stores.path().join("queue");
     // A settings path that does not exist: the shipped defaults, which is what
     // a clean checkout gives on every machine.
     let private_settings = stores.path().join("settings.toml");
+    let private_hotlist = stores.path().join("hotlist.toml");
+    let private_connections = stores.path().join("connections.toml");
+    let private_known_hosts = stores.path().join("known_hosts");
+    std::fs::write(&private_known_hosts, "").expect("write private known_hosts");
 
     let guard = env_lock();
     let _queue_var = scoped_var(
@@ -96,7 +110,21 @@ fn open_inner(
         SETTINGS_FILE_ENV,
         Some(settings.unwrap_or(&private_settings).as_os_str()),
     );
+    let _hotlist_var = scoped_var(
+        HOTLIST_FILE_ENV,
+        Some(hotlist.unwrap_or(&private_hotlist).as_os_str()),
+    );
+    let _connections_var = scoped_var(CONNECTIONS_FILE_ENV, Some(private_connections.as_os_str()));
+    let _known_hosts_var = scoped_var(
+        "HELM_SFTP_KNOWN_HOSTS",
+        Some(private_known_hosts.as_os_str()),
+    );
+    let _credentials_var = scoped_var("HELM_FAKE_CREDENTIALS", Some(std::ffi::OsStr::new("1")));
     let opened = ShellState::open(root);
+    drop(_credentials_var);
+    drop(_known_hosts_var);
+    drop(_connections_var);
+    drop(_hotlist_var);
     drop(_settings_var);
     drop(_queue_var);
     drop(guard);

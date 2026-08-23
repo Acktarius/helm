@@ -1,0 +1,30 @@
+{
+  "change": "persist-hotlist",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "prove two-process headless persistence and navigation",
+      "cmd": "cargo test -p helm-cli --test hotlist_persistence",
+      "expect": "test result: ok",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "build desktop frontend assets",
+      "cmd": "cd apps/helm-desktop/frontend && npm run build",
+      "expect": "built in",
+      "timeoutMs": 240000
+    },
+    {
+      "name": "build exact e2e-featured release desktop",
+      "cmd": "cargo build -p helm-desktop --features e2e-testing --release",
+      "expect": "Finished `release` profile",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "prove real-WebKit add restart restore and navigate",
+      "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npm run test:e2e -- e2e/hotlist-persistence.spec.ts",
+      "expect": "[1-9][0-9]* passed",
+      "timeoutMs": 300000
+    }
+  ]
+}

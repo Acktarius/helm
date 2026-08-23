@@ -1,0 +1,24 @@
+{
+  "change": "persist-hotlist",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "hotlist-store + workspace-session durable add/query/go",
+      "library": "crates/helm-core/src/hotlist_store.rs; crates/helm-core/src/workspace/hotlist.rs",
+      "runtimeOwner": "helm_core command hotlist.add / hotlist.go and Query::Hotlist",
+      "writes": "versioned hotlist.toml via atomic replacement",
+      "reads": "active workspace tab path and ordered persisted entries",
+      "uiConsumer": "desktop HotlistOverlay; helm-cli workspace query hotlist; TUI in-process workspace",
+      "evidence": ".forge/sessions/20260816T102900Z-persist-hotlist-ca98c9/tasks/1.2/test-evidence.md; apps/helm-cli/tests/hotlist_persistence.rs"
+    },
+    {
+      "capability": "desktop-shell + helm-cli-ls + helm-tui store attachment",
+      "library": "helm_core::HotlistStore default/injected path contract",
+      "runtimeOwner": "desktop ShellState::open; helm-cli run_workspace; TUI ShellState::open",
+      "writes": "attached workspace hotlist store and shell hotlist-load diagnostic",
+      "reads": "HELM_HOTLIST_FILE or --hotlist-store PATH",
+      "uiConsumer": "desktop startup/config diagnostics and hotlist picker; CLI stdout",
+      "evidence": "apps/helm-cli/tests/hotlist_persistence.rs; apps/helm-desktop/frontend/e2e/hotlist-persistence.spec.ts"
+    }
+  ]
+}

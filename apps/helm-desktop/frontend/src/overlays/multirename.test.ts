@@ -325,8 +325,9 @@ describe("createMultiRenameController", () => {
     );
 
     await ctrl.undo();
+    // No `args` key — the command takes NoArgs and serde refuses `{}`.
     expect(commands).toEqual([
-      { Execute: { id: "file.multi_rename.undo", args: {} } },
+      { Execute: { id: "file.multi_rename.undo" } },
     ]);
     expect(ctrl.snapshot().undoSlotArmed).toBe(false);
     expect(canUndo(ctrl.snapshot().undoSlotArmed, ctrl.snapshot().applyJobCompleted)).toBe(

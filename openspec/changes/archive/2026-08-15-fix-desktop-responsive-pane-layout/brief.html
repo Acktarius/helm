@@ -1,0 +1,61 @@
+<!-- forge-brief-specs-hash:eb480d18c41e6a60 -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Helm responsive desktop layout fix</title>
+  <style>
+    body { margin: 0; background: #f7f7f8; color: #202124; font: 16px/1.55 system-ui, sans-serif; }
+    main { max-width: 48rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+    h1 { font-size: 2rem; line-height: 1.2; }
+    h2 { margin-top: 2rem; font-size: 1.25rem; }
+    code { padding: .1rem .3rem; background: #e9eaec; border-radius: 4px; }
+    li + li { margin-top: .35rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Responsive desktop layout fix</h1>
+
+    <h2>TL;DR</h2>
+    <p>Helm will fit its content to the native window instead of keeping a
+      hidden minimum width and clipping the right pane. Both file panes and
+      the bottom function-key bar will resize from the first frame.</p>
+
+    <h2>What you'll get</h2>
+    <ul>
+      <li>Both panes remain visible when the desktop window changes width.</li>
+      <li>The right pane no longer extends beyond the window edge.</li>
+      <li>Narrow panes continue using their existing compact file columns.</li>
+      <li>The function-key bar stays inside the visible window.</li>
+    </ul>
+
+    <h2>How it works</h2>
+    <p>The desktop's shared grid column currently takes the full natural width
+      of the function-key labels, which can be wider than the window. The fix
+      makes that one shared column shrink to the viewport. Existing pane and
+      button rules then adapt inside the correct available width.</p>
+
+    <h2>What changes for you</h2>
+    <p>No new commands or settings are added. Opening and resizing Helm simply
+      keeps the existing desktop controls inside the window.</p>
+
+    <h2>Risks and open questions</h2>
+    <p>At small widths, long function-key labels may ellipsize sooner. Their
+      full accessible names remain available. There are no open design
+      questions.</p>
+
+    <h2>Out of scope</h2>
+    <ul>
+      <li>Switching the desktop to a single-pane mode.</li>
+      <li>Changing splitter limits or saved split behavior.</li>
+      <li>Changing core, CLI, TUI, API, settings, or dependencies.</li>
+    </ul>
+
+    <h2>Work overview</h2>
+    <p>One four-task group: add a failing guard, fix the root grid track, prove
+      launch geometry in real WebKit, then run focused and resize checks.</p>
+  </main>
+</body>
+</html>

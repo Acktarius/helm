@@ -1,0 +1,92 @@
+<!-- forge-brief-specs-hash:e7dfe14e09919349 -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Helm TUI connection manager</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #172033; background: #f5f7fa; }
+    body { margin: 0; }
+    main { max-width: 48rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; background: #fff; }
+    h1 { margin-top: 0; font-size: 2rem; }
+    h2 { margin-top: 2rem; border-top: 1px solid #d8dee9; padding-top: 1.25rem; }
+    p, li { line-height: 1.55; }
+    code { background: #eef1f5; padding: 0.1rem 0.3rem; border-radius: 0.25rem; }
+    .summary { font-size: 1.1rem; color: #33415c; }
+    .risk { border-left: 0.25rem solid #b26a00; padding-left: 0.9rem; }
+    pre.mermaid { overflow-x: auto; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+<main>
+  <h1>Helm TUI connection manager</h1>
+
+  <h2>TL;DR</h2>
+  <p class="summary">Ctrl+P will become a real command palette in the terminal, and it will open a full-screen connection manager. From there, a user can save an SFTP connection, handle its password and first host-key check, connect and open the remote pane, then disconnect or delete it without leaving Helm.</p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>A searchable Ctrl+P palette over Helm's live command catalog and bindings.</li>
+    <li>A keyboard-only list and editor for saved SFTP connections.</li>
+    <li>Clear connected, credential-on-file, remote-root, and auto-reconnect status.</li>
+    <li>First-time password entry that stores the secret in the keychain, never in <code>connections.toml</code>.</li>
+    <li>A first-seen host-key prompt with accept-and-retry, plus a changed-key refusal that cannot be accepted.</li>
+    <li>Connect-and-open in the active pane, direct open for an existing connection, disconnect, refresh, and confirmed delete.</li>
+    <li>A real terminal test against Helm's SFTP fixture, not only unit tests.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>The TUI stays a thin frontend. It reads commands and connections through the existing queries, then sends the same commands already used by the CLI and desktop. Core owns saved data and locations; the platform layer owns credentials; the SFTP provider owns host-key checks.</p>
+  <pre class="mermaid">
+flowchart TD
+  A[Ctrl+P] --> B[Command palette]
+  B --> C[Open Connection Manager]
+  C --> D[Fresh connection query]
+  D --> E{Credential on file?}
+  E -- yes --> F[Connect saved nickname]
+  E -- no --> G[Password prompt]
+  G --> H[Connect and store in keychain]
+  F --> I{Host key result}
+  H --> I
+  I -- first seen --> J[Accept or abort]
+  I -- changed --> K[Refuse; no accept]
+  I -- trusted --> L[Refresh connected state]
+  J -- accept --> L
+  L --> M[Open remote in active pane]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <p>Press Ctrl+P in <code>helm-tui</code>, type part of a command name, and press Enter. Choosing “Open Connection Manager” takes over the terminal until you open a remote or press Esc. On-screen hints show the keys for creating, editing, connecting, opening, disconnecting, refreshing, and deleting.</p>
+  <p>If the connections file is broken, normal file browsing still starts. The manager shows the real parse or path error instead of pretending there are no saved connections.</p>
+
+  <h2>Risks and open questions</h2>
+  <div class="risk">
+    <p><strong>Password lifetime:</strong> a password may remain briefly in private memory while a first-seen host key waits for a decision. It is removed on success, refusal, failure, abort, or manager close, and it never enters render or diagnostic text.</p>
+    <p><strong>Headless keychain test:</strong> CI will reuse Helm's existing fake-credential switch because a PTY runner has no desktop Secret Service. The release binary still runs the real commands, SFTP provider, known-hosts checks, and connection-file writes.</p>
+    <p><strong>Commands without terminal forms:</strong> the palette shows the shared catalog. If a command needs arguments the TUI cannot collect yet, it shows the core error and makes no change.</p>
+    <p><strong>Partial success:</strong> if SFTP connects but opening the pane fails, the manager stays open and shows the now-connected truth plus the open error.</p>
+  </div>
+  <p>There are no open design questions.</p>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>New remote provider types or a new connection-file format.</li>
+    <li>A general terminal modal framework or mouse controls.</li>
+    <li>Changes to the desktop manager.</li>
+    <li>Static-binary packaging and the final plain-SSH V2-c release check.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Store and presentation foundations — 4 tasks.</li>
+    <li>Command palette runtime path — 4 tasks.</li>
+    <li>Connection CRUD and pane lifecycle — 4 tasks.</li>
+    <li>Credentials and host-key trust — 4 tasks.</li>
+    <li>Terminal surface and release-binary proof — 4 tasks.</li>
+  </ul>
+</main>
+</body>
+</html>

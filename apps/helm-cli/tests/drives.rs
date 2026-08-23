@@ -18,12 +18,19 @@ fn drives_prints_at_least_one_real_listable_root() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let roots: Vec<&str> = stdout.lines().filter(|l| !l.is_empty()).collect();
+    let rows: Vec<&str> = stdout.lines().filter(|l| !l.is_empty()).collect();
     assert!(
-        !roots.is_empty(),
+        !rows.is_empty(),
         "expected at least one enumerated mount root, got empty output"
     );
-    for root in &roots {
+    for row in &rows {
+        let (root, capacity) = row
+            .split_once('\t')
+            .unwrap_or_else(|| panic!("drive row must contain a capacity suffix: `{row}`"));
+        assert!(
+            capacity == "space unknown" || capacity.contains(" free of "),
+            "drive row must contain known or explicit unknown capacity: `{row}`"
+        );
         let path = Path::new(root);
         assert!(
             path.exists(),

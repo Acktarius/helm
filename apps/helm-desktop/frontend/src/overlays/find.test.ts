@@ -14,10 +14,14 @@ import { readFileSync } from "node:fs";
 import {
   FIND_POLL_MS,
   FIND_WINDOW_LEN,
+  buildFindStartArgs,
   createFindController,
   defaultFindForm,
   dismissFind,
   findFooterLabel,
+  parseSizeInput,
+  relativeHitParent,
+  splitNameMatch,
 } from "./find";
 
 function hitRow(name: string): Row {
@@ -39,12 +43,16 @@ function findFixture(
     phase?: EnumerationPhase;
     listing_error?: ApiError | null;
     find_cursor?: number;
+    scanned?: number;
+    current_dir?: string | null;
     generation?: number;
   } = {},
 ): FindResult {
   const rows = overrides.rows ?? [];
   return {
     find_cursor: overrides.find_cursor ?? 0,
+    scanned: overrides.scanned ?? 0,
+    current_dir: overrides.current_dir ?? null,
     window: {
       rows,
       total: overrides.total ?? rows.length,
@@ -350,7 +358,7 @@ describe("createFindController", () => {
     await find.cancel();
 
     expect(commands.at(-1)).toEqual({
-      Execute: { id: "find.cancel", args: {} },
+      Execute: { id: "find.cancel" },
     });
     expect(find.snapshot().polling).toBe(false);
     await vi.advanceTimersByTimeAsync(FIND_POLL_MS * 2);
@@ -399,6 +407,184 @@ describe("createFindController", () => {
       },
     });
   });
+
+  it("marshals the full criteria set through start (regex, target, sizes, depth)", async () => {
+    const commands: Command[] = [];
+    const find = createFindController({
+      query: async () => ({
+        Find: findFixture({ complete: true, phase: "Complete" }),
+      }),
+      dispatch: async (c) => {
+        commands.push(c);
+        return null;
+      },
+    });
+    find.setOpen(true);
+    find.setForm({
+      name: "^report-\\d+$",
+      content: "needle",
+      root: "/search",
+      matchCase: true,
+      regex: true,
+      wholeWords: true,
+      target: "files",
+      sizeMin: "500K",
+      sizeMax: "10M",
+      modified: "30",
+      maxDepth: "2",
+    });
+    await find.start();
+
+    expect(commands[0]).toEqual({
+      Execute: {
+        id: "find.start",
+        args: {
+          name: "^report-\\d+$",
+          content: "needle",
+          root: "/search",
+          match_case: true,
+          regex: true,
+          whole_words: true,
+          target: "files",
+          size_min: 512000,
+          size_max: 10 * 1024 * 1024,
+          modified_within_days: 30,
+          max_depth: 2,
+        },
+      },
+    });
+  });
+
+  it("refuses to start on malformed size input — no dispatch, inline error", async () => {
+    const dispatch = vi.fn(async (): Promise<QueryResult | null> => null);
+    const find = createFindController({
+      query: async () => ({
+        Find: findFixture({ complete: true, phase: "Complete" }),
+      }),
+      dispatch,
+    });
+    find.setOpen(true);
+    find.setForm({ name: "x", root: "/search", sizeMin: "abc" });
+    await find.start();
+
+    expect(dispatch).not.toHaveBeenCalled();
+    const snap = find.snapshot();
+    expect(snap.error).toBe("Invalid minimum size: abc");
+    expect(snap.failed).toBe(false);
+    expect(snap.loading).toBe(false);
+  });
+
+  it("a rejected find.start dispatch (invalid regex) surfaces via the error path", async () => {
+    const find = createFindController({
+      query: async () => ({
+        Find: findFixture({ complete: true, phase: "Complete" }),
+      }),
+      dispatch: async () => {
+        throw new Error("invalid regex: unclosed group");
+      },
+    });
+    find.setOpen(true);
+    find.setForm({ name: "(", regex: true, root: "/search" });
+    await find.start();
+
+    const snap = find.snapshot();
+    expect(snap.error).toBe("invalid regex: unclosed group");
+    expect(snap.failed).toBe(false);
+    expect(snap.loading).toBe(false);
+    expect(snap.polling).toBe(false);
+  });
+
+  it("carries the scanned count from the Find result into the snapshot", async () => {
+    const find = createFindController({
+      query: async () => ({
+        Find: findFixture({
+          rows: [hitRow("/search/a.txt")],
+          total: 1,
+          complete: false,
+          phase: "Streaming",
+          scanned: 340,
+        }),
+      }),
+      dispatch: async () => null,
+    });
+    find.setOpen(true);
+    find.setForm({ name: "*", root: "/search" });
+    await find.start();
+
+    expect(find.snapshot().scanned).toBe(340);
+  });
+
+  it("carries the walk's current directory into the snapshot; null once settled", async () => {
+    const walking = findFixture({
+      rows: [hitRow("/search/a.txt")],
+      total: 1,
+      complete: false,
+      phase: "Streaming",
+      scanned: 340,
+      current_dir: "/search/big/dir",
+    });
+    const settled = findFixture({
+      rows: [hitRow("/search/a.txt")],
+      total: 1,
+      complete: true,
+      phase: "Complete",
+      scanned: 341,
+      current_dir: null,
+    });
+    // Discriminating: the two polls differ on exactly the field under test.
+    expect(walking.current_dir).not.toBe(settled.current_dir);
+
+    let calls = 0;
+    const find = createFindController({
+      query: async (): Promise<QueryResult> => {
+        calls += 1;
+        return { Find: calls === 1 ? walking : settled };
+      },
+      dispatch: async () => null,
+    });
+    find.setOpen(true);
+    find.setForm({ name: "*", root: "/search" });
+    await find.start();
+
+    expect(find.snapshot().currentDir).toBe("/search/big/dir");
+
+    await vi.advanceTimersByTimeAsync(FIND_POLL_MS);
+    expect(find.snapshot().currentDir).toBeNull();
+    expect(find.snapshot().complete).toBe(true);
+  });
+
+  it("stop dispatches find.stop and keeps the session queryable", async () => {
+    const streaming = findFixture({
+      rows: [hitRow("/search/a.txt")],
+      total: 1,
+      complete: false,
+      phase: "Streaming",
+      scanned: 12,
+    });
+    const commands: Command[] = [];
+    const find = createFindController({
+      query: async () => ({ Find: streaming }),
+      dispatch: async (c) => {
+        commands.push(c);
+        return null;
+      },
+    });
+    find.setOpen(true);
+    find.setForm({ name: "x", root: "/search" });
+    await find.start();
+    commands.length = 0;
+
+    await find.stop();
+
+    expect(commands).toEqual([{ Execute: { id: "find.stop" } }]);
+    // Discriminating: stop is not cancel — no find.cancel, polling continues
+    // so the final counts still land, and rows stay on screen.
+    expect(commands).not.toContainEqual({
+      Execute: { id: "find.cancel" },
+    });
+    expect(find.snapshot().rows).toHaveLength(1);
+    expect(find.snapshot().polling).toBe(true);
+  });
 });
 
 describe("findFooterLabel", () => {
@@ -409,6 +595,8 @@ describe("findFooterLabel", () => {
       complete: true,
       phase: "Failed",
       total: 0,
+      scanned: 340,
+      currentDir: "/no-such-root",
       loading: false,
       polling: false,
     });
@@ -416,21 +604,280 @@ describe("findFooterLabel", () => {
     expect(label).toContain("root missing");
     expect(label).not.toMatch(/^0 hits$/);
     expect(label).not.toContain("Complete · 0 hits");
+    // Failure copy names the error, not progress counters.
+    expect(label).not.toContain("scanned");
+    // …and never a stale progress directory.
+    expect(label).not.toContain("/no-such-root");
   });
 
-  it("shows Complete with the fixture hit count", () => {
-    const total = 3;
+  it("shows Complete with the hit count and the scanned count", () => {
     expect(
       findFooterLabel({
         failed: false,
         error: null,
         complete: true,
         phase: "Complete",
-        total,
+        total: 3,
+        scanned: 340,
+        currentDir: null,
         loading: false,
         polling: false,
       }),
-    ).toBe(`Complete · ${total} hits`);
+    ).toBe("Complete · 3 hits · 340 scanned");
+  });
+
+  it("shows Searching with hit and scanned counts while streaming", () => {
+    expect(
+      findFooterLabel({
+        failed: false,
+        error: null,
+        complete: false,
+        phase: "Streaming",
+        total: 12,
+        scanned: 340,
+        currentDir: null,
+        loading: false,
+        polling: true,
+      }),
+    ).toBe("Searching… 12 hits · 340 scanned");
+  });
+
+  it("names the directory being listed while searching, never once complete", () => {
+    expect(
+      findFooterLabel({
+        failed: false,
+        error: null,
+        complete: false,
+        phase: "Streaming",
+        total: 12,
+        scanned: 340,
+        currentDir: "/tmp/big/dir",
+        loading: false,
+        polling: true,
+      }),
+    ).toBe("Searching… 12 hits · 340 scanned · /tmp/big/dir");
+    expect(
+      findFooterLabel({
+        failed: false,
+        error: null,
+        complete: false,
+        phase: "Slow",
+        total: 12,
+        scanned: 340,
+        currentDir: "/tmp/big/dir",
+        loading: false,
+        polling: true,
+      }),
+    ).toBe("Slow · 12 hits · 340 scanned · /tmp/big/dir");
+    // Settled copy is unchanged even if a stale dir were still attached.
+    expect(
+      findFooterLabel({
+        failed: false,
+        error: null,
+        complete: true,
+        phase: "Complete",
+        total: 12,
+        scanned: 340,
+        currentDir: "/tmp/big/dir",
+        loading: false,
+        polling: false,
+      }),
+    ).toBe("Complete · 12 hits · 340 scanned");
+  });
+
+  it("singularizes a lone hit", () => {
+    expect(
+      findFooterLabel({
+        failed: false,
+        error: null,
+        complete: true,
+        phase: "Complete",
+        total: 1,
+        scanned: 5,
+        currentDir: null,
+        loading: false,
+        polling: false,
+      }),
+    ).toBe("Complete · 1 hit · 5 scanned");
+  });
+});
+
+describe("relativeHitParent", () => {
+  it("strips the root prefix, tolerating a trailing separator either way", () => {
+    expect(relativeHitParent("/tmp/root/sub/file.txt", "/tmp/root")).toBe("sub");
+    expect(relativeHitParent("/tmp/root/sub/file.txt", "/tmp/root/")).toBe("sub");
+    expect(relativeHitParent("/tmp/root/a/b/file.txt", "/tmp/root")).toBe("a/b");
+  });
+
+  it("renders a hit directly under the root as the root itself", () => {
+    expect(relativeHitParent("/tmp/root/file.txt", "/tmp/root")).toBe(".");
+    expect(relativeHitParent("/tmp/root/file.txt", "/tmp/root/")).toBe(".");
+  });
+
+  it("falls back to the absolute parent for an unrelated root or no root", () => {
+    expect(relativeHitParent("/elsewhere/sub/file.txt", "/tmp/root")).toBe(
+      "/elsewhere/sub",
+    );
+    expect(relativeHitParent("/tmp/root/sub/file.txt", "")).toBe("/tmp/root/sub");
+    // The root itself as a hit: its parent is unrelated to the root.
+    expect(relativeHitParent("/tmp/root", "/tmp/root")).toBe("/tmp");
+  });
+
+  it("does not strip a mere string-prefix root that is not a path ancestor", () => {
+    expect(relativeHitParent("/tmp/rooted/file.txt", "/tmp/root")).toBe(
+      "/tmp/rooted",
+    );
+  });
+
+  it("handles a filesystem root as the search root", () => {
+    expect(relativeHitParent("/etc/hosts", "/")).toBe("etc");
+  });
+});
+
+describe("splitNameMatch", () => {
+  const base = { name: "report", matchCase: false, regex: false };
+
+  it("splits the first case-insensitive match for a plain substring pattern", () => {
+    expect(splitNameMatch("annual-Report-2026.pdf", base)).toEqual({
+      pre: "annual-",
+      match: "Report",
+      post: "-2026.pdf",
+    });
+  });
+
+  it("honours Match case", () => {
+    expect(
+      splitNameMatch("annual-Report-2026.pdf", { ...base, matchCase: true }),
+    ).toBeNull();
+    expect(
+      splitNameMatch("annual-Report-2026.pdf", {
+        ...base,
+        name: "Report",
+        matchCase: true,
+      }),
+    ).toEqual({ pre: "annual-", match: "Report", post: "-2026.pdf" });
+  });
+
+  it("highlights the first matching part of a multi-pattern", () => {
+    expect(
+      splitNameMatch("notes.md", { ...base, name: "report; notes" }),
+    ).toEqual({ pre: "", match: "notes", post: ".md" });
+  });
+
+  it("skips glob and regex patterns — no honest literal run to mark", () => {
+    expect(splitNameMatch("report-2026.pdf", { ...base, name: "report*" })).toBeNull();
+    expect(splitNameMatch("report-2026.pdf", { ...base, name: "rep?rt" })).toBeNull();
+    expect(
+      splitNameMatch("report-2026.pdf", { ...base, name: "report; *.pdf" }),
+    ).toBeNull();
+    expect(
+      splitNameMatch("report-2026.pdf", { ...base, regex: true }),
+    ).toBeNull();
+  });
+
+  it("returns null when the pattern does not occur or is empty", () => {
+    expect(splitNameMatch("notes.md", base)).toBeNull();
+    expect(splitNameMatch("report.pdf", { ...base, name: "" })).toBeNull();
+    expect(splitNameMatch("report.pdf", { ...base, name: " ; " })).toBeNull();
+  });
+});
+
+describe("parseSizeInput", () => {
+  it("parses plain bytes and K/M/G suffixes (case-insensitive, optional space)", () => {
+    expect(parseSizeInput("1024")).toBe(1024);
+    expect(parseSizeInput("500K")).toBe(512000);
+    expect(parseSizeInput("500 k")).toBe(512000);
+    expect(parseSizeInput("10M")).toBe(10 * 1024 * 1024);
+    expect(parseSizeInput("2G")).toBe(2 * 1024 * 1024 * 1024);
+    // Discriminating: distinct suffixes must not collapse to one multiplier.
+    expect(parseSizeInput("10M")).not.toBe(parseSizeInput("10K"));
+    expect(parseSizeInput("2G")).not.toBe(parseSizeInput("2M"));
+  });
+
+  it("treats empty input as no bound (null), malformed input as invalid (undefined)", () => {
+    expect(parseSizeInput("")).toBeNull();
+    expect(parseSizeInput("   ")).toBeNull();
+    expect(parseSizeInput("abc")).toBeUndefined();
+    expect(parseSizeInput("10X")).toBeUndefined();
+    expect(parseSizeInput("-5")).toBeUndefined();
+    expect(parseSizeInput("1.5M")).toBeUndefined();
+  });
+});
+
+describe("buildFindStartArgs", () => {
+  it("marshals only non-default fields onto the wire", () => {
+    const built = buildFindStartArgs({
+      ...defaultFindForm("/search"),
+      name: "*.rs",
+    });
+    expect(built).toEqual({ args: { name: "*.rs", root: "/search" } });
+    // Discriminating: defaults must NOT appear.
+    const args = (built as { args: Record<string, unknown> }).args;
+    expect(args).not.toHaveProperty("match_case");
+    expect(args).not.toHaveProperty("regex");
+    expect(args).not.toHaveProperty("whole_words");
+    expect(args).not.toHaveProperty("target");
+    expect(args).not.toHaveProperty("size_min");
+    expect(args).not.toHaveProperty("size_max");
+    expect(args).not.toHaveProperty("modified_within_days");
+    expect(args).not.toHaveProperty("max_depth");
+  });
+
+  it("marshals every set criterion, with target dirs and parsed size bounds", () => {
+    const built = buildFindStartArgs({
+      ...defaultFindForm("/search"),
+      name: "*.rs; README*",
+      content: "needle",
+      matchCase: true,
+      regex: true,
+      wholeWords: true,
+      target: "dirs",
+      sizeMin: "500K",
+      sizeMax: "10M",
+      modified: "7",
+      maxDepth: "3",
+    });
+    expect(built).toEqual({
+      args: {
+        name: "*.rs; README*",
+        content: "needle",
+        root: "/search",
+        match_case: true,
+        regex: true,
+        whole_words: true,
+        target: "dirs",
+        size_min: 512000,
+        size_max: 10 * 1024 * 1024,
+        modified_within_days: 7,
+        max_depth: 3,
+      },
+    });
+  });
+
+  it("sends whole_words only when set", () => {
+    const unset = buildFindStartArgs({ ...defaultFindForm(), name: "x" });
+    expect(unset).toEqual({ args: { name: "x" } });
+    const set = buildFindStartArgs({
+      ...defaultFindForm(),
+      name: "x",
+      wholeWords: true,
+    });
+    expect(set).toEqual({ args: { name: "x", whole_words: true } });
+  });
+
+  it("refuses malformed size and depth input before any dispatch", () => {
+    const badSize = buildFindStartArgs({
+      ...defaultFindForm(),
+      name: "x",
+      sizeMax: "lots",
+    });
+    expect(badSize).toEqual({ error: "Invalid maximum size: lots" });
+    const badDepth = buildFindStartArgs({
+      ...defaultFindForm(),
+      name: "x",
+      maxDepth: "-1",
+    });
+    expect(badDepth).toEqual({ error: "Invalid max depth: -1" });
   });
 });
 
@@ -478,9 +925,7 @@ describe("jump / feedToListbox / dismissFind", () => {
       },
     });
     await find.feedToListbox();
-    expect(commands).toEqual([
-      { Execute: { id: "find.feed_to_listbox", args: {} } },
-    ]);
+    expect(commands).toEqual([{ Execute: { id: "find.feed_to_listbox" } }]);
   });
 
   it("dismissFind with cancel=true executes find.cancel then clears and focuses", async () => {
@@ -525,27 +970,112 @@ describe("FindOverlay.tsx source shape", () => {
     return readFileSync(new URL("./FindOverlay.tsx", import.meta.url), "utf8");
   }
 
-  it("is a native shell-overlay dialog wired to createFindController", () => {
+  it("is a wide native shell-overlay dialog wired to createFindController", () => {
     const source = code();
-    expect(source).toContain('class="shell-overlay"');
+    expect(source).toContain('class="shell-overlay find-overlay"');
     expect(source).toContain('data-testid="find-overlay"');
     expect(source).toContain("createFindController");
     expect(source).toContain('from "./find"');
   });
 
-  it("exposes form fields, results list, honest footer, jump and feed actions", () => {
+  it("exposes the full criteria form: fields, flags, segmented target, advanced section", () => {
     const source = code();
     expect(source).toContain('data-testid="find-form"');
     expect(source).toContain('data-testid="find-name-input"');
+    expect(source).toContain('data-testid="find-content-input"');
     expect(source).toContain('data-testid="find-root-input"');
+    expect(source).toContain('data-testid="find-root-current"');
+    expect(source).toContain('data-testid="find-match-case"');
+    expect(source).toContain('data-testid="find-regex"');
+    expect(source).toContain('data-testid="find-whole-words"');
+    expect(source).toContain('data-testid="find-target-files"');
+    expect(source).toContain('data-testid="find-target-dirs"');
+    expect(source).toContain('data-testid="find-target-all"');
+    expect(source).toContain('data-testid="find-advanced-toggle"');
+    expect(source).toContain("aria-expanded");
+    expect(source).toContain('data-testid="find-size-min"');
+    expect(source).toContain('data-testid="find-size-max"');
+    expect(source).toContain('data-testid="find-modified"');
+    expect(source).toContain('data-testid="find-max-depth"');
+  });
+
+  it("exposes the results table, honest footer, and start/stop/jump/feed actions", () => {
+    const source = code();
     expect(source).toContain('data-testid="find-results"');
     expect(source).toContain('data-testid="find-footer"');
+    expect(source).toContain('data-testid="find-error"');
+    expect(source).toContain('data-testid="find-start"');
+    expect(source).toContain('data-testid="find-cancel"');
+    expect(source).toContain('data-testid="find-close"');
+    expect(source).toContain('data-testid="find-feed"');
+    expect(source).toContain('data-testid="find-jump"');
     expect(source).toContain("findFooterLabel");
     expect(source).toContain("jump");
     expect(source).toContain("feedToListbox");
+    // Start/Stop are the same button — the controller owns both commands.
+    expect(source).toContain("controller.stop");
+    expect(source).toContain("controller.start");
     // Commands live in find.ts — overlay must not inline Execute shapes.
     expect(source).not.toContain('"find.start"');
+    expect(source).not.toContain('"find.stop"');
     expect(source).not.toContain('"find.jump"');
     expect(source).not.toContain('"find.cancel"');
+  });
+
+  it("names content search in the header hint and the content field placeholder", () => {
+    const source = code();
+    expect(source).toContain("Search by name or file content — Alt+F7");
+    expect(source).toContain('placeholder="text inside files…"');
+  });
+
+  it("presents hits with a marked match, a root-relative parent, and live progress", () => {
+    const source = code();
+    // Matched-text highlight in the name cell (plain patterns only).
+    expect(source).toContain("splitNameMatch");
+    expect(source).toContain('class="find-overlay__hit-match"');
+    expect(source).toContain("<mark");
+    // Parent path relative to the search root.
+    expect(source).toContain("relativeHitParent");
+    // Live walk directory in the one-line footer, as its own truncatable span.
+    expect(source).toContain('class="shell-overlay__hint find-overlay__footer"');
+    expect(source).toContain('class="find-overlay__footer-dir"');
+    expect(source).toContain("footerDir");
+    expect(source).toContain("currentDir");
+  });
+});
+
+describe("FilePanel find-results badge source shape", () => {
+  const panel = readFileSync(
+    new URL("../panel/FilePanel.tsx", import.meta.url),
+    "utf8",
+  );
+  const styles = readFileSync(
+    new URL("../styles/base.css", import.meta.url),
+    "utf8",
+  );
+
+  it("renders an unmistakable accent chip when the pane is fed find results", () => {
+    expect(panel).toContain('snapshot().listing_kind === "find_results"');
+    expect(panel).toContain("snapshot().find_results ?? null");
+    expect(panel).toContain("panel__find-badge");
+    expect(panel).toContain("data-testid={`pane-${props.side}-find-badge`}");
+    expect(panel).toContain("Find results");
+    // The chip names the query: pattern, root, and hit count.
+    expect(panel).toContain("info().pattern");
+    expect(panel).toContain("info().root");
+    expect(panel).toContain("info().total");
+  });
+
+  it("keeps the existing provider and breadcrumb testids alongside the badge", () => {
+    expect(panel).toContain("data-testid={`pane-${props.side}-provider`}");
+    expect(panel).toContain("data-testid={`pane-${props.side}-breadcrumbs`}");
+  });
+
+  it("styles the chip from tokens with the accent fill, no literals", () => {
+    expect(styles).toMatch(/\.panel__find-badge-label\s*\{[^}]*background:\s*var\(--accent\)/s);
+    expect(styles).toMatch(/\.panel__find-badge-label\s*\{[^}]*color:\s*var\(--accent-ink\)/s);
+    // The truncating footer pieces and the match highlight exist too.
+    expect(styles).toContain(".find-overlay__footer-dir");
+    expect(styles).toContain(".find-overlay__hit-match");
   });
 });

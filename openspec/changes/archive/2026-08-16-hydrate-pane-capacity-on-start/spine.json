@@ -1,0 +1,24 @@
+{
+  "change": "hydrate-pane-capacity-on-start",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "platform-drives shared non-blocking cache hydration",
+      "library": "crates/helm-platform/src/drives.rs DriveCache",
+      "runtimeOwner": "helm-desktop startup hydration Tauri command on a blocking worker",
+      "writes": "one shared cached DriveSnapshot with native capacity",
+      "reads": "native DriveProbe enumeration and capacity results",
+      "uiConsumer": "cache-only helm-core Query::PaneChrome projection",
+      "evidence": "helm-platform gated concurrency tests and helm-desktop workspace-lock hydration test"
+    },
+    {
+      "capability": "file-panel automatic startup capacity state",
+      "library": "apps/helm-desktop frontend capacity presentation and chrome-refresh orchestration",
+      "runtimeOwner": "desktop main startup hydration call through the production Tauri handler",
+      "writes": "pending then known/unavailable fixed-height capacity strip DOM for both panes",
+      "reads": "shared DriveCache through cache-only PaneChrome snapshots",
+      "uiConsumer": "real Tauri/WebKit left and right file panes",
+      "evidence": "apps/helm-desktop/frontend/e2e/pane-capacity.spec.ts real-WebKit cold-start loop"
+    }
+  ]
+}

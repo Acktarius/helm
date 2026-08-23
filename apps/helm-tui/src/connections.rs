@@ -1,0 +1,741 @@
+use std::fmt;
+use std::num::NonZeroU16;
+
+use helm_api::{ConnectionInfo, ConnectionKind, LocationAvailability};
+
+const MIN_WIDTH: u16 = 30;
+const MIN_HEIGHT: u16 = 6;
+const CHROME_ROWS: u16 = 4;
+/// Frontend memory bound for the last-good saved-connections snapshot.
+pub(crate) const MAX_RETAINED_CONNECTIONS: usize = 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ConnectionForm {
+    pub(crate) nickname: String,
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) username: String,
+    pub(crate) remote_root: Option<String>,
+    pub(crate) auto_reconnect: bool,
+}
+
+impl Default for ConnectionForm {
+    fn default() -> Self {
+        Self {
+            nickname: String::new(),
+            host: String::new(),
+            port: 22,
+            username: String::new(),
+            remote_root: None,
+            auto_reconnect: false,
+        }
+    }
+}
+
+impl ConnectionForm {
+    pub(crate) fn from_connection(connection: &ConnectionInfo) -> Self {
+        Self {
+            nickname: connection.nickname.clone(),
+            host: connection.host.clone(),
+            port: connection.port,
+            username: connection.username.clone(),
+            remote_root: connection.remote_root.clone(),
+            auto_reconnect: connection.auto_reconnect,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConnectionField {
+    Nickname,
+    Host,
+    Port,
+    Username,
+    RemoteRoot,
+    AutoReconnect,
+}
+
+impl ConnectionField {
+    fn next(self) -> Self {
+        match self {
+            Self::Nickname => Self::Host,
+            Self::Host => Self::Port,
+            Self::Port => Self::Username,
+            Self::Username => Self::RemoteRoot,
+            Self::RemoteRoot => Self::AutoReconnect,
+            Self::AutoReconnect => Self::Nickname,
+        }
+    }
+
+    fn previous(self) -> Self {
+        match self {
+            Self::Nickname => Self::AutoReconnect,
+            Self::Host => Self::Nickname,
+            Self::Port => Self::Host,
+            Self::Username => Self::Port,
+            Self::RemoteRoot => Self::Username,
+            Self::AutoReconnect => Self::RemoteRoot,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum NestedPrompt {
+    Password { nickname: String, input: String },
+    HostKeyUntrusted { host: String, port: u16 },
+    HostKeyMismatch { host: String, port: u16 },
+    Delete { nickname: String },
+}
+
+impl NestedPrompt {
+    pub(crate) fn password(nickname: String, input: String) -> Self {
+        Self::Password { nickname, input }
+    }
+}
+
+impl fmt::Debug for NestedPrompt {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Password { nickname, .. } => formatter
+                .debug_struct("Password")
+                .field("nickname", nickname)
+                .field("input", &"<redacted>")
+                .finish(),
+            Self::HostKeyUntrusted { host, port } => formatter
+                .debug_struct("HostKeyUntrusted")
+                .field("host", host)
+                .field("port", port)
+                .finish(),
+            Self::HostKeyMismatch { host, port } => formatter
+                .debug_struct("HostKeyMismatch")
+                .field("host", host)
+                .field("port", port)
+                .finish(),
+            Self::Delete { nickname } => formatter
+                .debug_struct("Delete")
+                .field("nickname", nickname)
+                .finish(),
+        }
+    }
+}
+
+pub(crate) enum PendingConnect {
+    Keychain {
+        nickname: String,
+        host: String,
+        port: u16,
+        username: String,
+        remote_root: String,
+    },
+    Password {
+        nickname: String,
+        host: String,
+        port: u16,
+        username: String,
+        remote_root: String,
+        password: String,
+    },
+}
+
+impl Drop for PendingConnect {
+    fn drop(&mut self) {
+        if let Self::Password { password, .. } = self {
+            password.clear();
+        }
+    }
+}
+
+impl PendingConnect {
+    pub(crate) fn matches_endpoint(&self, host: &str, port: u16) -> bool {
+        match self {
+            Self::Keychain {
+                host: pending_host,
+                port: pending_port,
+                ..
+            }
+            | Self::Password {
+                host: pending_host,
+                port: pending_port,
+                ..
+            } => pending_host == host && *pending_port == port,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ConnectionManagerState {
+    connections: Vec<ConnectionInfo>,
+    selected: Option<usize>,
+    stale_error: Option<String>,
+    action_error: Option<String>,
+    pub(crate) form: Option<ConnectionForm>,
+    form_focus: Option<ConnectionField>,
+    form_is_new: bool,
+    pub(crate) prompt: Option<NestedPrompt>,
+    pending_connect: Option<PendingConnect>,
+}
+
+impl fmt::Debug for ConnectionManagerState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let pending_connect = self.pending_connect.as_ref().map(|pending| match pending {
+            PendingConnect::Keychain { .. } => "keychain",
+            PendingConnect::Password { .. } => "password-redacted",
+        });
+        formatter
+            .debug_struct("ConnectionManagerState")
+            .field("connections", &self.connections)
+            .field("selected", &self.selected)
+            .field("stale_error", &self.stale_error)
+            .field("action_error", &self.action_error)
+            .field("form", &self.form)
+            .field("form_focus", &self.form_focus)
+            .field("form_is_new", &self.form_is_new)
+            .field("prompt", &self.prompt)
+            .field("pending_connect", &pending_connect)
+            .finish()
+    }
+}
+
+impl ConnectionManagerState {
+    pub(crate) fn apply_result(&mut self, connections: Vec<ConnectionInfo>) {
+        let old_index = self.selected;
+        let selected_nickname = self.selected_nickname().map(str::to_owned);
+        self.connections = connections
+            .into_iter()
+            .take(MAX_RETAINED_CONNECTIONS)
+            .collect();
+        self.selected = if self.connections.is_empty() {
+            None
+        } else {
+            selected_nickname
+                .as_deref()
+                .and_then(|nickname| {
+                    self.connections
+                        .iter()
+                        .position(|connection| connection.nickname == nickname)
+                })
+                .or_else(|| {
+                    old_index.map(|index| index.min(self.connections.len().saturating_sub(1)))
+                })
+                .or(Some(0))
+        };
+        self.stale_error = None;
+        self.action_error = None;
+    }
+
+    pub(crate) fn apply_error(&mut self, error: String) {
+        self.stale_error = Some(error);
+    }
+
+    pub(crate) fn apply_action_error(&mut self, error: String) {
+        self.action_error = Some(error);
+    }
+
+    pub(crate) fn connections(&self) -> &[ConnectionInfo] {
+        &self.connections
+    }
+
+    pub(crate) fn selected_nickname(&self) -> Option<&str> {
+        self.selected
+            .and_then(|index| self.connections.get(index))
+            .map(|connection| connection.nickname.as_str())
+    }
+
+    pub(crate) fn selected_connection(&self) -> Option<&ConnectionInfo> {
+        self.selected.and_then(|index| self.connections.get(index))
+    }
+
+    pub(crate) fn retain_keychain_connect(&mut self, connection: &ConnectionInfo) {
+        self.pending_connect = Some(PendingConnect::Keychain {
+            nickname: connection.nickname.clone(),
+            host: connection.host.clone(),
+            port: connection.port,
+            username: connection.username.clone(),
+            remote_root: connection.remote_root.clone().unwrap_or_else(|| "/".into()),
+        });
+    }
+
+    pub(crate) fn retain_password_connect(
+        &mut self,
+        connection: &ConnectionInfo,
+        password: String,
+    ) {
+        self.pending_connect = Some(PendingConnect::Password {
+            nickname: connection.nickname.clone(),
+            host: connection.host.clone(),
+            port: connection.port,
+            username: connection.username.clone(),
+            remote_root: connection.remote_root.clone().unwrap_or_else(|| "/".into()),
+            password,
+        });
+    }
+
+    pub(crate) fn pending_connect(&self) -> Option<&PendingConnect> {
+        self.pending_connect.as_ref()
+    }
+
+    pub(crate) fn take_pending_connect(&mut self) -> Option<PendingConnect> {
+        self.pending_connect.take()
+    }
+
+    pub(crate) fn clear_pending_connect(&mut self) {
+        drop(self.take_pending_connect());
+    }
+
+    pub(crate) fn row_up(&mut self) {
+        self.selected = self.selected.map(|index| index.saturating_sub(1));
+    }
+
+    pub(crate) fn row_down(&mut self) {
+        self.selected = self.selected.map(|index| {
+            index
+                .saturating_add(1)
+                .min(self.connections.len().saturating_sub(1))
+        });
+    }
+
+    pub(crate) fn begin_new(&mut self) {
+        self.action_error = None;
+        self.form = Some(ConnectionForm::default());
+        self.form_focus = Some(ConnectionField::Nickname);
+        self.form_is_new = true;
+    }
+
+    pub(crate) fn begin_edit_selected(&mut self) {
+        let selected = self
+            .selected
+            .and_then(|index| self.connections.get(index))
+            .cloned();
+        if let Some(connection) = selected {
+            self.action_error = None;
+            self.form = Some(ConnectionForm::from_connection(&connection));
+            self.form_focus = Some(ConnectionField::Nickname);
+            self.form_is_new = false;
+        }
+    }
+
+    pub(crate) fn cancel_form(&mut self) {
+        self.form = None;
+        self.form_focus = None;
+        self.form_is_new = false;
+    }
+
+    pub(crate) fn form_is_new(&self) -> bool {
+        self.form_is_new
+    }
+
+    pub(crate) fn form_focus(&self) -> Option<ConnectionField> {
+        self.form_focus
+    }
+
+    pub(crate) fn focus_next(&mut self) {
+        self.form_focus = self.form_focus.map(ConnectionField::next);
+    }
+
+    pub(crate) fn focus_previous(&mut self) {
+        self.form_focus = self.form_focus.map(ConnectionField::previous);
+    }
+
+    pub(crate) fn type_character(&mut self, character: char) {
+        let (Some(form), Some(field)) = (self.form.as_mut(), self.form_focus) else {
+            return;
+        };
+        match field {
+            ConnectionField::Nickname => form.nickname.push(character),
+            ConnectionField::Host => form.host.push(character),
+            ConnectionField::Port if character.is_ascii_digit() => {
+                if let Some(digit) = character
+                    .to_digit(10)
+                    .and_then(|digit| u16::try_from(digit).ok())
+                {
+                    if let Some(port) = form
+                        .port
+                        .checked_mul(10)
+                        .and_then(|port| port.checked_add(digit))
+                    {
+                        form.port = port;
+                    }
+                }
+            }
+            ConnectionField::Username => form.username.push(character),
+            ConnectionField::RemoteRoot => form
+                .remote_root
+                .get_or_insert_with(String::new)
+                .push(character),
+            ConnectionField::AutoReconnect if character == ' ' => {
+                form.auto_reconnect = !form.auto_reconnect;
+            }
+            ConnectionField::Port | ConnectionField::AutoReconnect => {}
+        }
+    }
+
+    pub(crate) fn backspace(&mut self) {
+        let (Some(form), Some(field)) = (self.form.as_mut(), self.form_focus) else {
+            return;
+        };
+        match field {
+            ConnectionField::Nickname => {
+                form.nickname.pop();
+            }
+            ConnectionField::Host => {
+                form.host.pop();
+            }
+            ConnectionField::Port => form.port /= 10,
+            ConnectionField::Username => {
+                form.username.pop();
+            }
+            ConnectionField::RemoteRoot => {
+                if let Some(root) = form.remote_root.as_mut() {
+                    root.pop();
+                    if root.is_empty() {
+                        form.remote_root = None;
+                    }
+                }
+            }
+            ConnectionField::AutoReconnect => {}
+        }
+    }
+
+    pub(crate) fn form_save_args(&self) -> Option<serde_json::Value> {
+        self.form.as_ref().map(|form| {
+            serde_json::json!({
+                "nickname": form.nickname,
+                "kind": "sftp",
+                "host": form.host,
+                "port": form.port,
+                "username": form.username,
+                "remote_root": form.remote_root,
+                "auto_reconnect": form.auto_reconnect,
+            })
+        })
+    }
+
+    pub(crate) fn validated_form_save_args(&self) -> Result<Option<serde_json::Value>, String> {
+        let Some(form) = self.form.as_ref() else {
+            return Ok(None);
+        };
+        let nickname = form.nickname.trim();
+        if nickname.is_empty() {
+            return Err("nickname is required".into());
+        }
+        let host = form.host.trim();
+        if host.is_empty() {
+            return Err("host is required".into());
+        }
+        let username = form.username.trim();
+        if username.is_empty() {
+            return Err("username is required".into());
+        }
+        if form.port == 0 {
+            return Err("port must be between 1 and 65535".into());
+        }
+        Ok(Some(serde_json::json!({
+            "nickname": nickname,
+            "kind": "sftp",
+            "host": host,
+            "port": form.port,
+            "username": username,
+            "remote_root": form.remote_root,
+            "auto_reconnect": form.auto_reconnect,
+        })))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConnectionLayout {
+    Ready { visible_rows: NonZeroU16 },
+    Minimum,
+}
+
+impl ConnectionLayout {
+    pub(crate) fn for_size(width: u16, height: u16) -> Self {
+        if width < MIN_WIDTH || height < MIN_HEIGHT {
+            return Self::Minimum;
+        }
+        match NonZeroU16::new(height.saturating_sub(CHROME_ROWS)) {
+            Some(visible_rows) => Self::Ready { visible_rows },
+            None => Self::Minimum,
+        }
+    }
+
+    pub(crate) fn visible_rows(self) -> Option<NonZeroU16> {
+        match self {
+            Self::Ready { visible_rows } => Some(visible_rows),
+            Self::Minimum => None,
+        }
+    }
+
+    pub(crate) fn for_visible_rows(rows: u16) -> Self {
+        NonZeroU16::new(rows).map_or(Self::Minimum, |visible_rows| Self::Ready { visible_rows })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ConnectionRow {
+    pub(crate) nickname: String,
+    pub(crate) kind: String,
+    pub(crate) endpoint: String,
+    pub(crate) root: String,
+    pub(crate) auto_reconnect: bool,
+    pub(crate) connected: bool,
+    pub(crate) availability: String,
+    pub(crate) credential_present: bool,
+    pub(crate) selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ConnectionProjection {
+    pub(crate) rows: Vec<ConnectionRow>,
+    pub(crate) stale: bool,
+    pub(crate) error: Option<String>,
+    pub(crate) minimum_size: bool,
+}
+
+fn visible_error(state: &ConnectionManagerState) -> Option<String> {
+    match (&state.stale_error, &state.action_error) {
+        (Some(query), Some(action)) => {
+            Some(format!("{query}\nPrevious action also failed: {action}"))
+        }
+        (Some(query), None) => Some(query.clone()),
+        (None, Some(action)) => Some(action.clone()),
+        (None, None) => None,
+    }
+}
+
+pub(crate) fn project_connections(
+    state: &ConnectionManagerState,
+    layout: ConnectionLayout,
+) -> ConnectionProjection {
+    let Some(visible_rows) = layout.visible_rows() else {
+        return ConnectionProjection {
+            rows: Vec::new(),
+            stale: state.stale_error.is_some(),
+            error: visible_error(state),
+            minimum_size: true,
+        };
+    };
+    let count = usize::from(visible_rows.get());
+    let selected = state.selected.unwrap_or(0);
+    let start = selected / count * count;
+    let rows = state
+        .connections
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(count)
+        .map(|(index, connection)| ConnectionRow {
+            nickname: connection.nickname.clone(),
+            kind: match connection.kind {
+                ConnectionKind::Sftp => "SFTP".into(),
+            },
+            endpoint: format!(
+                "{}@{}:{}",
+                connection.username, connection.host, connection.port
+            ),
+            root: connection.remote_root.clone().unwrap_or_else(|| "/".into()),
+            auto_reconnect: connection.auto_reconnect,
+            connected: connection.connected,
+            availability: match connection.availability {
+                LocationAvailability::Available => "available",
+                LocationAvailability::Unavailable => "unavailable",
+                LocationAvailability::Unknown => "unknown",
+            }
+            .into(),
+            credential_present: connection.credential_present,
+            selected: state.selected == Some(index),
+        })
+        .collect();
+    ConnectionProjection {
+        rows,
+        stale: state.stale_error.is_some(),
+        error: visible_error(state),
+        minimum_size: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use helm_api::{ConnectionInfo, ConnectionKind, LocationAvailability};
+
+    use super::{
+        project_connections, ConnectionForm, ConnectionLayout, ConnectionManagerState,
+        NestedPrompt, PendingConnect, MAX_RETAINED_CONNECTIONS,
+    };
+
+    fn connection(nickname: &str, host: &str, connected: bool) -> ConnectionInfo {
+        ConnectionInfo {
+            nickname: nickname.into(),
+            kind: ConnectionKind::Sftp,
+            host: host.into(),
+            port: if connected { 2222 } else { 22 },
+            username: format!("{nickname}-user"),
+            remote_root: connected.then(|| "/srv/connected".into()),
+            auto_reconnect: connected,
+            location_id: format!("sftp:{nickname}"),
+            connected,
+            availability: if connected {
+                LocationAvailability::Available
+            } else {
+                LocationAvailability::Unknown
+            },
+            credential_present: !connected,
+        }
+    }
+
+    fn fixture() -> Vec<ConnectionInfo> {
+        vec![
+            connection("alpha-discriminating", "alpha.example", false),
+            connection("bravo-selected", "bravo.example", true),
+            connection("charlie-discriminating", "charlie.example", false),
+        ]
+    }
+
+    #[test]
+    fn task_1_4_projects_non_secret_connection_rows_and_status() {
+        let mut state = ConnectionManagerState::default();
+        state.apply_result(fixture());
+        state.row_down();
+
+        let projection = project_connections(&state, ConnectionLayout::for_size(100, 16));
+        let row = projection
+            .rows
+            .iter()
+            .find(|row| row.nickname == "bravo-selected")
+            .expect("selected fixture row");
+        assert_eq!(row.kind, "SFTP");
+        assert_eq!(row.endpoint, "bravo-selected-user@bravo.example:2222");
+        assert_eq!(row.root, "/srv/connected");
+        assert!(row.auto_reconnect);
+        assert!(row.connected);
+        assert!(!row.credential_present);
+        assert!(row.selected);
+    }
+
+    #[test]
+    fn task_1_4_selection_reconciles_by_discriminating_nickname() {
+        let rows = fixture();
+        let mut state = ConnectionManagerState::default();
+        state.apply_result(rows.clone());
+        state.row_down();
+        assert_eq!(state.selected_nickname(), Some("bravo-selected"));
+
+        state.apply_result(vec![rows[2].clone(), rows[1].clone(), rows[0].clone()]);
+        assert_eq!(state.selected_nickname(), Some("bravo-selected"));
+        state.row_down();
+        assert_eq!(state.selected_nickname(), Some("alpha-discriminating"));
+        let replacement = connection("delta-clamped", "delta.example", false);
+        state.apply_result(vec![rows[2].clone(), replacement]);
+        assert_eq!(state.selected_nickname(), Some("delta-clamped"));
+    }
+
+    #[test]
+    fn task_1_4_create_and_edit_forms_are_secret_free() {
+        let create = ConnectionForm::default();
+        assert!(create.nickname.is_empty());
+        assert_eq!(create.port, 22);
+
+        let saved = &fixture()[1];
+        let edit = ConnectionForm::from_connection(saved);
+        assert_eq!(edit.nickname, saved.nickname);
+        assert_eq!(edit.host, saved.host);
+        assert_eq!(edit.username, saved.username);
+        assert_eq!(edit.remote_root, saved.remote_root);
+        assert_eq!(edit.auto_reconnect, saved.auto_reconnect);
+        assert!(!format!("{edit:?}")
+            .to_ascii_lowercase()
+            .contains("password"));
+    }
+
+    #[test]
+    fn task_1_4_nested_prompts_are_explicit_and_password_debug_is_redacted() {
+        let password = NestedPrompt::password("bravo-selected".into(), "fixture-secret".into());
+        let host_key = NestedPrompt::HostKeyUntrusted {
+            host: "bravo.example".into(),
+            port: 22,
+        };
+        let delete = NestedPrompt::Delete {
+            nickname: "bravo-selected".into(),
+        };
+
+        assert!(matches!(password, NestedPrompt::Password { .. }));
+        assert!(matches!(host_key, NestedPrompt::HostKeyUntrusted { .. }));
+        assert!(matches!(delete, NestedPrompt::Delete { .. }));
+        let rendered = format!("{password:?}");
+        assert!(rendered.contains("<redacted>"));
+        assert!(!rendered.contains("fixture-secret"));
+    }
+
+    #[test]
+    fn task_4_2_pending_retry_is_typed_private_and_secret_free_in_debug_and_projection() {
+        let secret = "task-4-2-unique-secret";
+        let rows = fixture();
+        let mut state = ConnectionManagerState::default();
+        state.apply_result(rows.clone());
+
+        state.retain_password_connect(&rows[0], secret.to_string());
+        let Some(PendingConnect::Password {
+            nickname,
+            host,
+            port,
+            username,
+            remote_root,
+            password,
+        }) = state.pending_connect()
+        else {
+            panic!("password retry must be retained while TOFU is open");
+        };
+        assert_eq!(nickname, &rows[0].nickname);
+        assert_eq!(host, &rows[0].host);
+        assert_eq!(*port, rows[0].port);
+        assert_eq!(username, &rows[0].username);
+        assert_eq!(remote_root, "/");
+        assert_eq!(password, secret);
+        assert!(!format!("{state:?}").contains(secret));
+        let projection = project_connections(&state, ConnectionLayout::for_size(100, 16));
+        assert!(!format!("{projection:?}").contains(secret));
+
+        state.retain_keychain_connect(&rows[1]);
+        assert!(matches!(
+            state.pending_connect(),
+            Some(PendingConnect::Keychain { nickname, .. }) if nickname == "bravo-selected"
+        ));
+        assert!(!format!("{state:?}").contains(secret));
+
+        state.clear_pending_connect();
+        assert!(state.pending_connect().is_none());
+    }
+
+    #[test]
+    fn task_1_4_stale_and_responsive_minimum_projection_preserve_last_good() {
+        let mut state = ConnectionManagerState::default();
+        let oversized = (0..MAX_RETAINED_CONNECTIONS.saturating_add(3))
+            .map(|index| {
+                connection(
+                    &format!("bounded-{index}"),
+                    &format!("host-{index}.example"),
+                    false,
+                )
+            })
+            .collect::<Vec<_>>();
+        state.apply_result(oversized);
+        assert_eq!(state.connections().len(), MAX_RETAINED_CONNECTIONS);
+        let before = state.connections().to_vec();
+        state.apply_error("connections TOML malformed".into());
+
+        let narrow = ConnectionLayout::for_size(50, 8);
+        let wide = ConnectionLayout::for_size(100, 16);
+        assert!(
+            wide.visible_rows().expect("wide rows") > narrow.visible_rows().expect("narrow rows")
+        );
+        let stale = project_connections(&state, narrow);
+        assert!(stale.stale);
+        assert_eq!(state.connections(), before.as_slice());
+        assert!(!stale.rows.is_empty());
+
+        let minimum = ConnectionLayout::for_size(20, 3);
+        assert!(minimum.visible_rows().is_none());
+        let projection = project_connections(&state, minimum);
+        assert!(projection.minimum_size);
+        assert!(projection.rows.is_empty());
+    }
+}

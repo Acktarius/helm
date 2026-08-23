@@ -387,3 +387,40 @@ read and a command can never disagree about which entry the cursor is on.
 - **WHEN** a cursor command runs after such a `Rescan` and lands the cursor on an entry
 - **THEN** a file command dispatched afterwards resolves that entry normally and submits its job
 
+### Requirement: Quick-filter entry and application are distinct commands
+The registry SHALL enumerate no-argument `ui.quick_filter_open` as a UI entry command and SHALL retain `nav.quick_filter {pattern}` as the functional headless command. Dispatching the entry command MUST NOT invoke the functional command with an empty pattern.
+
+#### Scenario: Entry command is discoverable without mutation
+- **WHEN** a caller enumerates and dispatches `ui.quick_filter_open`
+- **THEN** it finds a registered no-argument command and dispatch succeeds without changing the filter
+
+#### Scenario: Functional command remains headlessly useful
+- **WHEN** a caller dispatches `nav.quick_filter` with a pattern
+- **THEN** core commits that pattern through the existing filter semantics
+
+### Requirement: Keyboard Help is a registered UI entry command
+The registry SHALL enumerate `ui.help_open` as a no-argument `Ui` command titled `Keyboard Help`. Executing it through the transport-neutral headless command path MUST succeed without mutating workspace state, and desktop presentation MUST remain a shell concern.
+
+#### Scenario: Headless execution succeeds
+- **WHEN** a CLI or other frontend executes `ui.help_open` with null arguments
+- **THEN** core reports success and leaves workspace state unchanged
+
+#### Scenario: Registry exposes Help metadata
+- **WHEN** a frontend queries the active command registry
+- **THEN** the result includes `ui.help_open`, its title, category, and every current binding
+
+### Requirement: The TUI job panel has a stable registered entry point
+The command registry SHALL contain a stable no-argument `queue.panel_open` command with a human-readable title and category. Dispatching it SHALL succeed as a UI entry-point no-op so a frontend can open its local job panel after ordinary key resolution; it MUST NOT submit, control, or mutate a job itself. The command SHALL be enumerable with every currently composed binding.
+
+#### Scenario: Job-panel entry point is enumerable
+- **WHEN** the command registry is enumerated with the terminal keymap active
+- **THEN** `queue.panel_open` appears with its title, no-argument schema, and F2 binding
+
+#### Scenario: Dispatch succeeds without changing queue state
+- **WHEN** `queue.panel_open` is dispatched against a live workspace
+- **THEN** it does not return `CommandNotWired` and no job is submitted, controlled, or resolved
+
+#### Scenario: Entry point rejects arguments
+- **WHEN** `queue.panel_open` is dispatched with a non-null argument payload
+- **THEN** argument validation returns a typed error and queue state does not change
+

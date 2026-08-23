@@ -86,7 +86,7 @@ fn run_workspace_script(root: &Path, script: &str) -> Output {
 fn window_entries(stdout: &str) -> Vec<(String, u64)> {
     stdout
         .lines()
-        .filter(|l| !l.is_empty())
+        .filter(|line| line.contains('\t'))
         .map(|line| {
             let (name, size) = line
                 .split_once('\t')

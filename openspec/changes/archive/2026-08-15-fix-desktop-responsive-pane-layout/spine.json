@@ -1,0 +1,5 @@
+{
+  "change": "fix-desktop-responsive-pane-layout",
+  "notApplicable": "Synchronous presentation-only CSS correction; no producer, consumer, job, API, or persisted domain write is introduced.",
+  "rows": []
+}

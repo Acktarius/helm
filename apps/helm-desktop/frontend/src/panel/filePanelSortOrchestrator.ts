@@ -1,0 +1,205 @@
+import type { AddressedOutcome, CoreCommandGateway } from "../coreCommandGateway";
+import type { PaneChromeSnapshot, PaneSide, SortKey, WindowResult, WorkspaceSnapshot } from "../generated/api";
+import { fetchPaneChrome, fetchPanelProjection, fetchPanelWindow, navigatePaneBreadcrumb, sortPaneByHeader, type CoreQuery } from "./paneChromeController";
+import type { WindowRequest } from "./window";
+
+export interface PanelProjection {
+  tab: number;
+  chrome: PaneChromeSnapshot;
+  window: WindowResult;
+}
+
+interface FilePanelSortOrchestratorOptions {
+  queryCore: CoreQuery;
+  commandGateway: CoreCommandGateway;
+  pane: () => PaneSide;
+  tab: () => number;
+  refreshWorkspace: () => Promise<WorkspaceSnapshot>;
+  chrome?: () => PaneChromeSnapshot | null;
+  window?: () => WindowResult | null;
+  publish: (projection: PanelProjection, request: WindowRequest, chromeFresh: boolean) => void;
+  publishChrome?: (tab: number, chrome: PaneChromeSnapshot) => boolean;
+  fail: (message: string) => void;
+  recordRoundtrip?: (milliseconds: number) => void;
+  now?: () => number;
+}
+
+/** Sequenced production orchestrator for listing and pane-chrome work. */
+export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestratorOptions) {
+  let sequence = 0;
+  let windowSequence = 0;
+  let capacitySequence = 0;
+  let settledSequence = 0;
+  let publishedSequence = 0;
+  let capacityRefreshRunning = false;
+  const capacityWaiters: Array<{ revision: number; settle: () => void }> = [];
+  const now = options.now ?? (() => performance.now());
+  const current = (seq: number, tab: number) => seq === sequence && tab === options.tab();
+  const latestCapacityRevision = () => capacityWaiters.at(-1)?.revision ?? 0;
+  const settleCapacityThrough = (revision: number) => {
+    const settled = capacityWaiters.filter((waiter) => waiter.revision <= revision);
+    const pending = capacityWaiters.filter((waiter) => waiter.revision > revision);
+    capacityWaiters.splice(0, capacityWaiters.length, ...pending);
+    for (const waiter of settled) waiter.settle();
+  };
+  const fullProjectionIsPublished = () => settledSequence === sequence && publishedSequence === sequence;
+  const runCapacityRefresh = async (revision: number): Promise<void> => {
+    const fullSequence = sequence;
+    const tab = options.tab();
+    const started = now();
+    try {
+      const result = await fetchPaneChrome(options.queryCore, tab);
+      options.recordRoundtrip?.(now() - started);
+      if (tab !== options.tab() || result.tab !== options.tab()) {
+        settleCapacityThrough(revision);
+      } else if (fullSequence !== sequence || !fullProjectionIsPublished()) {
+        // A newer full projection owns the panel. Keep this request queued so
+        // its capacity is reread only after that projection publishes.
+        return;
+      } else {
+        // A newer capacity revision supersedes this result. Its queued query
+        // will publish the newer cache snapshot instead.
+        if (revision === latestCapacityRevision()) {
+          options.publishChrome?.(tab, result.chrome);
+        }
+        settleCapacityThrough(revision);
+      }
+    } catch {
+      // Capacity is optional pane chrome. A failed attempt settles its callers
+      // without changing any listing or chrome state.
+      settleCapacityThrough(revision);
+    }
+  };
+  const startCapacityRefresh = () => {
+    if (
+      capacityRefreshRunning
+      || capacityWaiters.length === 0
+      || options.publishChrome == null
+      || !fullProjectionIsPublished()
+    ) return;
+    const revision = latestCapacityRevision();
+    capacityRefreshRunning = true;
+    void runCapacityRefresh(revision).finally(() => {
+      capacityRefreshRunning = false;
+      startCapacityRefresh();
+    });
+  };
+  const fail = (seq: number, tab: number, error: unknown) => {
+    if (current(seq, tab)) {
+      settledSequence = seq;
+      settleCapacityThrough(capacitySequence);
+      options.fail(error instanceof Error ? error.message : String(error));
+    }
+  };
+  const failWindow = (seq: number, tab: number, error: unknown) => {
+    if (seq === windowSequence && tab === options.tab()) {
+      options.fail(error instanceof Error ? error.message : String(error));
+    }
+  };
+  const publish = (seq: number, tab: number, request: WindowRequest, projection: PanelProjection, chromeFresh = true) => {
+    if (!current(seq, tab) || projection.tab !== options.tab()) return;
+    settledSequence = seq;
+    if (chromeFresh) windowSequence += 1;
+    options.publish(projection, request, chromeFresh);
+    if (!chromeFresh) return;
+    publishedSequence = seq;
+    startCapacityRefresh();
+  };
+
+  return {
+    /** Initial/tab load: one chrome/window pair. */
+    async initial(request: WindowRequest): Promise<void> {
+      const seq = ++sequence;
+      const tab = options.tab();
+      const started = now();
+      try {
+        const projection = await fetchPanelProjection(options.queryCore, tab, request);
+        options.recordRoundtrip?.(now() - started);
+        publish(seq, tab, request, projection);
+      } catch (error) { fail(seq, tab, error); }
+    },
+
+    /** Chrome-changing refresh (navigation, sorting). */
+    async fetch(request: WindowRequest): Promise<void> {
+      const seq = ++sequence;
+      const tab = options.tab();
+      const started = now();
+      try {
+        const projection = await fetchPanelProjection(options.queryCore, tab, request);
+        options.recordRoundtrip?.(now() - started);
+        publish(seq, tab, request, projection);
+      } catch (error) { fail(seq, tab, error); }
+    },
+
+    /** Scroll/total-stream refresh: exactly one ListWindow query. */
+    async fetchWindow(request: WindowRequest): Promise<void> {
+      const seq = ++windowSequence;
+      const tab = options.tab();
+      const started = now();
+      try {
+        const result = await fetchPanelWindow(options.queryCore, tab, request);
+        options.recordRoundtrip?.(now() - started);
+        const chrome = options.chrome?.();
+        if (seq === windowSequence && tab === options.tab() && result.tab === options.tab() && chrome != null) {
+          options.publish({ tab: result.tab, chrome, window: result.window }, request, false);
+        }
+      } catch (error) { failWindow(seq, tab, error); }
+    },
+
+    async activate(key: SortKey, request: WindowRequest): Promise<void> {
+      const seq = ++sequence;
+      const tab = options.tab();
+      try {
+        await sortPaneByHeader(options.commandGateway, {
+          pane: options.pane(), tab, refreshWorkspace: options.refreshWorkspace,
+          refetch: () => fetchPanelProjection(options.queryCore, tab, request),
+          publish: (projection) => publish(seq, tab, request, projection),
+        }, key);
+      } catch (error) { fail(seq, tab, error); }
+    },
+
+    async filter(pattern: string, request: WindowRequest): Promise<AddressedOutcome | "failed"> {
+      const seq = ++sequence;
+      const tab = options.tab();
+      const filterRequest = { offset: 0, len: request.len };
+      try {
+        return await options.commandGateway.addressed({
+          pane: options.pane(),
+          tab,
+          mutation: { SetFilter: { pattern } },
+          refreshWorkspace: options.refreshWorkspace,
+          refetch: () => fetchPanelProjection(options.queryCore, tab, filterRequest),
+          publish: (projection) => publish(seq, tab, filterRequest, projection),
+        });
+      } catch (error) {
+        fail(seq, tab, error);
+        return "failed";
+      }
+    },
+
+    async navigate(target: string, request: WindowRequest): Promise<void> {
+      const seq = ++sequence;
+      const tab = options.tab();
+      try {
+        await navigatePaneBreadcrumb(options.commandGateway, {
+          pane: options.pane(), tab, refreshWorkspace: options.refreshWorkspace,
+          refetch: () => fetchPanelProjection(options.queryCore, tab, request),
+          publish: (projection) => publish(seq, tab, request, projection),
+        }, target);
+      } catch (error) { fail(seq, tab, error); }
+    },
+
+    /** Optional cached-capacity refresh: merge chrome without touching listing state. */
+    async refreshChrome(): Promise<void> {
+      const revision = ++capacitySequence;
+      if (
+        options.publishChrome == null
+        || (settledSequence === sequence && publishedSequence !== sequence)
+      ) return;
+      return new Promise((settle) => {
+        capacityWaiters.push({ revision, settle });
+        startCapacityRefresh();
+      });
+    },
+  };
+}

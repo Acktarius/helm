@@ -5,13 +5,29 @@
 
 mod app;
 mod chord;
+#[allow(dead_code)]
+mod connections;
+pub mod connections_file;
 mod error;
+pub mod hotlist_file;
+mod layout;
+mod locations;
 mod mode;
+#[allow(dead_code)]
+mod palette;
+mod queue;
 pub mod queue_dir;
+// Pure search pieces are wired into the input/draw loop in later work groups.
+#[allow(dead_code)]
+mod search;
 pub mod settings_file;
 mod state;
 #[cfg(test)]
 mod test_support;
+mod theme;
+// Pure viewer pieces are wired into the input/draw loop in the next work groups.
+#[allow(dead_code)]
+mod viewer;
 mod window;
 
 pub use app::{App, FeedOutcome};

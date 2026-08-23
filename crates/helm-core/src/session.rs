@@ -210,6 +210,13 @@ thread_local! {
     /// neither leak into another test nor be consumed by a test helper.
     static BEFORE_VIEW_RESOLVE: std::cell::RefCell<Option<ViewResolveInterleave>> =
         const { std::cell::RefCell::new(None) };
+
+    /// Test-only one-shot probe run after a window has copied rows from the
+    /// table but before it reads the listing generation.
+    static AFTER_WINDOW_SNAPSHOT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the armed probe found the table lock still held by the query.
+    static WINDOW_SNAPSHOT_LOCK_HELD: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Arm [`BEFORE_VIEW_RESOLVE`] for this thread. Fires once, on the next
@@ -217,6 +224,19 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn arm_view_resolve_interleave(hook: impl FnOnce(&ListingSession) + 'static) {
     BEFORE_VIEW_RESOLVE.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
+/// Arm a deterministic same-thread `try_lock` probe after row capture.
+#[cfg(test)]
+pub(crate) fn arm_window_snapshot_try_lock_interleave() {
+    AFTER_WINDOW_SNAPSHOT.with(|slot| slot.set(true));
+    WINDOW_SNAPSHOT_LOCK_HELD.with(|slot| slot.set(None));
+}
+
+/// Take the result of the last armed window-snapshot lock probe.
+#[cfg(test)]
+pub(crate) fn take_window_snapshot_lock_held() -> bool {
+    WINDOW_SNAPSHOT_LOCK_HELD.with(|slot| slot.take().unwrap_or(false))
 }
 
 /// Build the wire [`Row`] for one live [`crate::listing::RowRef`], shared by
@@ -395,9 +415,8 @@ impl DirectorySizeHandle {
             return;
         }
         let applied = table.set_size(id, size);
-        drop(table);
         if applied {
-            self.shared.bump_and_emit();
+            self.shared.bump_and_emit_locked(&table);
         }
     }
 }
@@ -472,31 +491,21 @@ impl Shared {
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Current active-view length (`WindowResult.total`) — the `total`
-    /// value [`Self::emit`] needs. Cheap: `query_window(0, 0)` computes
-    /// `total` but short-circuits before touching `rows` (see its doc
-    /// comment), so this never allocates.
-    fn current_total(&self) -> u64 {
-        lock_or_recover(&self.table).query_window(0, 0).total
-    }
-
-    /// Send a [`ListingUpdated`] for the current generation and `total`.
-    /// Non-blocking; if [`Self::event_rx`] was never taken, or its
-    /// `Receiver` has since been dropped, the send is silently discarded —
-    /// nobody is left to observe it.
-    fn emit(&self, total: u64) {
+    /// Bump generation and emit while the caller still holds `table`'s lock.
+    /// This makes the table mutation, its generation, and event total one
+    /// published state transition.
+    fn bump_and_emit_locked(&self, table: &ListingTable) {
+        self.bump_generation();
         let generation = self.generation.load(Ordering::SeqCst);
+        let total = table.query_window(0, 0).total;
         let _ = self.event_tx.send(ListingUpdated { generation, total });
     }
 
-    /// Bump the generation counter and emit a [`ListingUpdated`] carrying
-    /// it plus the current `total` in one call — the shape every "state
-    /// changed" call site (landed batch, applied watch patch, sort/filter
-    /// change) wants.
+    /// Bump for a phase-only change. Taking the table lock keeps phase-only
+    /// generations ordered with table mutations and coherent window reads.
     fn bump_and_emit(&self) {
-        self.bump_generation();
-        let total = self.current_total();
-        self.emit(total);
+        let table = lock_or_recover(&self.table);
+        self.bump_and_emit_locked(&table);
     }
 
     fn phase(&self) -> EnumerationPhase {
@@ -514,10 +523,11 @@ impl Shared {
             return;
         }
         lock_or_recover(&self.errors).record(err);
+        let table = lock_or_recover(&self.table);
         self.set_phase(EnumerationPhase::Failed);
         self.complete.store(true, Ordering::SeqCst);
         self.cancel.store(true, Ordering::SeqCst);
-        self.bump_and_emit();
+        self.bump_and_emit_locked(&table);
     }
 }
 
@@ -574,6 +584,14 @@ fn new_shared() -> Arc<Shared> {
         #[cfg(feature = "soak-diag")]
         diag_watch_channel: OnceLock::new(),
     })
+}
+
+/// One atomic active-view observation for an inclusive range selection.
+pub(crate) struct RangeContext {
+    pub(crate) view_ids: Vec<EntryId>,
+    pub(crate) anchor: usize,
+    pub(crate) target: usize,
+    pub(crate) epoch: u64,
 }
 
 impl ListingSession {
@@ -737,10 +755,13 @@ impl ListingSession {
     /// of reaching for `Self::is_complete` directly — the wire-level answer
     /// to "is this listing still streaming?" (ADR-0004).
     pub fn query_window(&self, offset: u64, len: u32) -> WindowResult {
-        let mut result = lock_or_recover(&self.shared.table).query_window(offset, len);
+        let table = lock_or_recover(&self.shared.table);
+        let mut result = table.query_window(offset, len);
+        self.run_window_snapshot_interleave();
         result.generation = self.generation();
         result.complete = self.is_complete();
         self.decorate_enumeration_observability(&mut result);
+        drop(table);
         result
     }
 
@@ -767,11 +788,12 @@ impl ListingSession {
         offset: u64,
         len: u32,
     ) -> (WindowResult, Vec<EntryId>) {
-        let (mut result, ids) =
-            lock_or_recover(&self.shared.table).query_window_with_ids(offset, len);
+        let table = lock_or_recover(&self.shared.table);
+        let (mut result, ids) = table.query_window_with_ids(offset, len);
         result.generation = self.generation();
         result.complete = self.is_complete();
         self.decorate_enumeration_observability(&mut result);
+        drop(table);
         (result, ids)
     }
 
@@ -796,8 +818,9 @@ impl ListingSession {
     /// Re-sort the current view. A view change, so it bumps [`Self::generation`]
     /// and emits a [`ListingUpdated`], just like a landed batch does.
     pub fn set_sort(&self, key: SortKey, direction: SortDirection) {
-        lock_or_recover(&self.shared.table).set_sort(key, direction);
-        self.shared.bump_and_emit();
+        let mut table = lock_or_recover(&self.shared.table);
+        table.set_sort(key, direction);
+        self.shared.bump_and_emit_locked(&table);
     }
 
     /// Current active sort key/direction.
@@ -809,15 +832,17 @@ impl ListingSession {
     /// [`ListingTable::set_filter`] for pattern semantics). A view change,
     /// so it bumps [`Self::generation`] and emits a [`ListingUpdated`].
     pub fn set_filter(&self, pattern: &str) {
-        lock_or_recover(&self.shared.table).set_filter(pattern);
-        self.shared.bump_and_emit();
+        let mut table = lock_or_recover(&self.shared.table);
+        table.set_filter(pattern);
+        self.shared.bump_and_emit_locked(&table);
     }
 
     /// Clear the active filter, reverting to the full sorted view. A view
     /// change, so it bumps [`Self::generation`] and emits a [`ListingUpdated`].
     pub fn clear_filter(&self) {
-        lock_or_recover(&self.shared.table).clear_filter();
-        self.shared.bump_and_emit();
+        let mut table = lock_or_recover(&self.shared.table);
+        table.clear_filter();
+        self.shared.bump_and_emit_locked(&table);
     }
 
     /// The active filter pattern, if any.
@@ -838,8 +863,9 @@ impl ListingSession {
     /// [`ListingTable::set_show_hidden`] for how it composes with the
     /// active filter.
     pub fn set_show_hidden(&self, show_hidden: bool) {
-        lock_or_recover(&self.shared.table).set_show_hidden(show_hidden);
-        self.shared.bump_and_emit();
+        let mut table = lock_or_recover(&self.shared.table);
+        table.set_show_hidden(show_hidden);
+        self.shared.bump_and_emit_locked(&table);
     }
 
     /// Position of `id` in the current active view (sorted, and filtered
@@ -897,6 +923,34 @@ impl ListingSession {
             let hook = BEFORE_VIEW_RESOLVE.with(|slot| slot.borrow_mut().take());
             if let Some(hook) = hook {
                 hook(self);
+            }
+        }
+    }
+
+    /// Run (and disarm) this thread's [`AFTER_WINDOW_SNAPSHOT`] hook.
+    fn run_window_snapshot_interleave(&self) {
+        #[cfg(test)]
+        {
+            let armed = AFTER_WINDOW_SNAPSHOT.with(|slot| slot.replace(false));
+            if armed {
+                let lock_held = match self.shared.table.try_lock() {
+                    Ok(mut table) => {
+                        // Old split-lock query path: the row copy's guard was
+                        // already dropped. Mutate now, guaranteeing it returns
+                        // old rows with the new generation.
+                        table.set_sort(SortKey::Size, SortDirection::Desc);
+                        self.shared.bump_and_emit_locked(&table);
+                        false
+                    }
+                    Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                        let mut table = poisoned.into_inner();
+                        table.set_sort(SortKey::Size, SortDirection::Desc);
+                        self.shared.bump_and_emit_locked(&table);
+                        false
+                    }
+                    Err(std::sync::TryLockError::WouldBlock) => true,
+                };
+                WINDOW_SNAPSHOT_LOCK_HELD.with(|slot| slot.set(Some(lock_held)));
             }
         }
     }
@@ -1067,10 +1121,82 @@ impl ListingSession {
     /// `Tab::adopt_epoch_of` is what turns it into "and therefore nothing from
     /// an older enumeration survives".
     pub fn resolve_id_at(&self, index: u64) -> (Option<EntryId>, u64) {
+        let (id, _, epoch) = self.resolve_id_at_with_total(index);
+        (id, epoch)
+    }
+
+    /// Resolve everything `select.range_to` needs from one active-view
+    /// observation: visible ids, target, cursor anchor, bound, and epoch.
+    /// The cached cursor is eligible only when it belongs to this exact
+    /// enumeration and remains visible; otherwise the target anchors itself.
+    pub(crate) fn resolve_range_context(
+        &self,
+        index: u64,
+        cursor: Option<EntryId>,
+        cursor_epoch: u64,
+    ) -> std::result::Result<RangeContext, u64> {
         self.run_view_resolve_interleave();
         let table = lock_or_recover(&self.shared.table);
         let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
-        (table.id_at(index as usize), epoch)
+        let view_ids = table.view_ids();
+        let total = view_ids.len() as u64;
+        if index >= total {
+            return Err(total);
+        }
+        let target = index as usize;
+        let anchor = if cursor_epoch == epoch {
+            cursor
+                .and_then(|id| view_ids.iter().position(|&visible| visible == id))
+                .unwrap_or(target)
+        } else {
+            target
+        };
+        Ok(RangeContext {
+            view_ids,
+            anchor,
+            target,
+            epoch,
+        })
+    }
+
+    /// The id at `index`, the active-view total, and their enumeration epoch,
+    /// all observed under one table-lock hold. Index-addressed commands that
+    /// must report the observed bound without mutating on refusal use this
+    /// rather than issuing a separate total query.
+    pub(crate) fn resolve_id_at_with_total(&self, index: u64) -> (Option<EntryId>, u64, u64) {
+        self.run_view_resolve_interleave();
+        let table = lock_or_recover(&self.shared.table);
+        let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
+        let total = table.query_window(0, 0).total;
+        let id = (index < total)
+            .then(|| table.id_at(index as usize))
+            .flatten();
+        (id, total, epoch)
+    }
+
+    /// Resolve a generation-checked index, bound, and enumeration epoch from
+    /// one table-lock hold. Every table mutation bumps generation before
+    /// releasing this same lock, so a matching generation proves the index
+    /// and id belong to the caller's rendered view.
+    pub(crate) fn resolve_id_at_with_generation(
+        &self,
+        index: u64,
+        expected_generation: Option<u64>,
+    ) -> Result<(Option<EntryId>, u64, u64)> {
+        self.run_view_resolve_interleave();
+        let table = lock_or_recover(&self.shared.table);
+        let actual = self.generation();
+        if let Some(expected) = expected_generation {
+            if expected != actual {
+                return Err(CoreError::CursorGenerationMismatch { expected, actual });
+            }
+        }
+        let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
+        let total = table.query_window(0, 0).total;
+        let id = (index < total)
+            .then(|| table.id_at(index as usize))
+            .flatten();
+        Ok((id, total, epoch))
     }
 
     /// Monotonically increasing counter, bumped once per landed batch and
@@ -1299,9 +1425,6 @@ fn batch_loop(
         if !first_batch_landed && !buffer.is_empty() {
             land_batch(shared, &mut buffer);
             first_batch_landed = true;
-            if shared.phase() == EnumerationPhase::Slow {
-                shared.set_phase(EnumerationPhase::Streaming);
-            }
         }
 
         if apply_deadlines(shared, clock, policy, started, first_batch_landed) {
@@ -1317,10 +1440,6 @@ fn batch_loop(
             Ok(item) => {
                 if accept(shared, item, &mut buffer, &mut batch_opened) {
                     first_batch_landed = true;
-                    // Leaving Slow once results exist — Streaming until Complete.
-                    if shared.phase() == EnumerationPhase::Slow {
-                        shared.set_phase(EnumerationPhase::Streaming);
-                    }
                 }
                 continue;
             }
@@ -1343,18 +1462,12 @@ fn batch_loop(
             Ok(item) => {
                 if accept(shared, item, &mut buffer, &mut batch_opened) {
                     first_batch_landed = true;
-                    if shared.phase() == EnumerationPhase::Slow {
-                        shared.set_phase(EnumerationPhase::Streaming);
-                    }
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if !buffer.is_empty() {
                     land_batch(shared, &mut buffer);
                     first_batch_landed = true;
-                    if shared.phase() == EnumerationPhase::Slow {
-                        shared.set_phase(EnumerationPhase::Streaming);
-                    }
                 }
                 batch_opened = None;
             }
@@ -1390,8 +1503,9 @@ fn apply_deadlines(
             return true;
         }
         if elapsed >= policy.slow_after && shared.phase() == EnumerationPhase::Streaming {
+            let table = lock_or_recover(&shared.table);
             shared.set_phase(EnumerationPhase::Slow);
-            shared.bump_and_emit();
+            shared.bump_and_emit_locked(&table);
         }
         return false;
     }
@@ -1445,15 +1559,15 @@ fn finish(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
     if shared.phase() == EnumerationPhase::Failed {
         return;
     }
+    let table = lock_or_recover(&shared.table);
     shared.set_phase(EnumerationPhase::Complete);
     shared.complete.store(true, Ordering::SeqCst);
-    shared.bump_and_emit();
+    shared.bump_and_emit_locked(&table);
 }
 
-/// Land one accumulated batch: a single table-lock hold for the
-/// [`ListingTable::insert_batch`] merge, then the generation bump and
-/// [`ListingUpdated`] emission (which take the lock again, briefly, for the
-/// current total). `buffer` is left empty and reusable.
+/// Land one accumulated batch: a single table-lock hold covers the
+/// [`ListingTable::insert_batch`] merge, generation bump, phase transition,
+/// and [`ListingUpdated`] total. `buffer` is left empty and reusable.
 ///
 /// # What a concurrent query waits for
 /// The lock is held across the whole merge, which is O(n) in the
@@ -1474,8 +1588,12 @@ fn finish(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
 /// copies of the view and a much larger correctness surface, so it is
 /// deliberately not done here.
 fn land_batch(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
-    lock_or_recover(&shared.table).insert_batch(buffer.drain(..));
-    shared.bump_and_emit();
+    let mut table = lock_or_recover(&shared.table);
+    table.insert_batch(buffer.drain(..));
+    if shared.phase() == EnumerationPhase::Slow {
+        shared.set_phase(EnumerationPhase::Streaming);
+    }
+    shared.bump_and_emit_locked(&table);
 }
 
 /// Watch worker body (Task 4.5), spawned by
@@ -1685,9 +1803,8 @@ fn apply_watch_batch(
         } else {
             table.apply_patch_batch(removals, upserts);
         }
+        shared.bump_and_emit_locked(&table);
     }
-
-    shared.bump_and_emit();
 }
 
 /// Re-enumerate `watched_path` from scratch and replace the table's
@@ -1741,12 +1858,13 @@ fn rescan(shared: &Arc<Shared>, provider: &(dyn VfsProvider + Send + Sync), watc
             }
             *table = fresh;
             shared.enumeration_epoch.fetch_add(1, Ordering::SeqCst);
+            shared.bump_and_emit_locked(&table);
         }
         Err(err) => {
             lock_or_recover(&shared.errors).record(err);
+            shared.bump_and_emit();
         }
     }
-    shared.bump_and_emit();
 }
 
 #[cfg(test)]

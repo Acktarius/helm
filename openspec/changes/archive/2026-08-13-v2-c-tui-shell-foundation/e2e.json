@@ -1,0 +1,17 @@
+{
+  "change": "v2-c-tui-shell-foundation",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-release-tui",
+      "cmd": "cargo build --release -p helm-tui",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "tui-shell-closed-product-loop",
+      "cmd": "bash openspec/changes/v2-c-tui-shell-foundation/scripts/e2e-tui-shell.sh",
+      "expect": "TUI_SHELL_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

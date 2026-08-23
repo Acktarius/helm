@@ -1,0 +1,42 @@
+{
+  "change": "v2-c-tui-search",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Search open, form, and bounded refresh lifecycle",
+      "library": "apps/helm-tui search presentation module plus helm_core::Workspace FindSession",
+      "runtimeOwner": "apps/helm-tui main::run_loop -> App::handle_key/handle_events -> registry find.start and Query::Find",
+      "writes": "core FindSession and TUI bounded current-generation search presentation",
+      "reads": "active pane path, form drafts, bounded FindResult windows",
+      "uiConsumer": "full-screen TUI search form, result list, phase and error status",
+      "evidence": "tasks 1.1-2.4 TDD; PTY form/start/result assertions; green forge e2e run"
+    },
+    {
+      "capability": "Result navigation, jump, and feed-to-listbox",
+      "library": "apps/helm-tui search movement/input plus helm-core workspace find commands",
+      "runtimeOwner": "App Search key handler -> registry find.jump/find.feed_to_listbox -> workspace pane mutation",
+      "writes": "active pane parent/cursor or same-directory selection",
+      "reads": "highlighted absolute FindResult hit and active FindSession",
+      "uiConsumer": "restored TUI pane listings and selection markers",
+      "evidence": "tasks 3.1-3.4 TDD; PTY fixture-specific jump/feed pane effects; green forge e2e run"
+    },
+    {
+      "capability": "Hide, resume, cancel, and responsive themed presentation",
+      "library": "apps/helm-tui App mode/lifecycle, search projection, layout, and theme roles",
+      "runtimeOwner": "main::run_loop -> App Alt+F7/Esc handling -> Query::Find or registry find.cancel -> App::draw",
+      "writes": "search visibility/hidden marker, core session cleanup, rendered terminal surface",
+      "reads": "live FindSession, terminal geometry, persisted theme, pane state",
+      "uiConsumer": "wide/narrow/minimum TUI search and restored panes",
+      "evidence": "tasks 4.1-4.4 TDD; PTY hide/resume/resize/cancel assertions; green forge e2e run"
+    },
+    {
+      "capability": "Real TUI search product workflow",
+      "library": "openspec change scripts/e2e-tui-search.sh and dependency-free Python PTY driver",
+      "runtimeOwner": "target/release/helm-tui production binary under a real pseudo-terminal",
+      "writes": "fixture-specific pane cursor and selections plus removed FindSession on cancel",
+      "reads": "isolated nested fixture corpus and production terminal renders",
+      "uiConsumer": "PTY screen model assertions and TUI_SEARCH_OK acceptance marker",
+      "evidence": "tasks 5.1-5.2 ledgers and .forge session e2e-results.json"
+    }
+  ]
+}

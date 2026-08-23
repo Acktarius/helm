@@ -67,11 +67,11 @@ impl QueueStatus {
 /// extension of it (design decision D5): a settings parse error is not queue
 /// status, and `QueueStatus` is read on a polling path.
 ///
-/// Carries the reason (if any) each of the shell's four configuration stores
-/// failed to load — queue, settings, session, and keymap — so a user whose
-/// settings or keymap file is malformed sees an explanation somewhere in the
-/// window rather than silent working defaults. These are shell facts (which
-/// file *this process* resolved and why it failed), not core domain state, so
+/// Carries the reason (if any) each shell-owned store failed to load — queue,
+/// settings, session, keymap, and hotlist — so a malformed file is explained
+/// somewhere in the window rather than replaced by silent working defaults.
+/// These are shell facts (which file *this process* resolved and why it
+/// failed), not core domain state, so
 /// they live here rather than as a `helm-api` variant — `helm-api` is
 /// snapshot-guarded, and adding a variant for a desktop diagnostic would be
 /// scope creep on a reviewed contract.
@@ -98,10 +98,14 @@ pub struct ConfigDiagnostics {
     /// failure — that lands on [`Self::settings_error`] instead, even though
     /// composing the keymap is what discovers it.
     pub keymap_error: Option<String>,
+    /// Actionable reason the hotlist path could not be resolved, or its file
+    /// was malformed, unsupported, or unreadable. Browsing remains available
+    /// while hotlist mutation fails closed.
+    pub hotlist_error: Option<String>,
 }
 
 impl ConfigDiagnostics {
-    /// Forwards `ShellState`'s own four load-failure accessors verbatim —
+    /// Forwards `ShellState`'s own load-failure accessors verbatim —
     /// nothing here derives, formats, or decides. `pub(crate)`, not private:
     /// unlike [`QueueStatus::from_shell`] (only ever called from this
     /// module), `state.rs`'s own tests construct a `ShellState` with a
@@ -114,6 +118,7 @@ impl ConfigDiagnostics {
             settings_error: state.settings_error().map(str::to_owned),
             session_error: state.session_error().map(str::to_owned),
             keymap_error: state.keymap_error().map(str::to_owned),
+            hotlist_error: state.hotlist_error().map(str::to_owned),
         }
     }
 }
@@ -187,6 +192,66 @@ mod tests {
     /// where the file is, and cannot silently read a stale copy.
     const SOURCE: &str = include_str!("bridge.rs");
 
+    /// Plain JSON crosses the real desktop query adapter unchanged.
+    ///
+    /// The `State`-taking Tauri command remains a structural thin-wrapper
+    /// concern; this test exercises the private production adapter it calls,
+    /// rather than duplicating `with_workspace` and core dispatch in a test.
+    #[test]
+    fn pane_chrome_json_round_trips_through_ask() {
+        let root = tempfile::tempdir().expect("workspace tempdir");
+        let stores = tempfile::tempdir().expect("store tempdir");
+        let state = {
+            let _guard = helm_testkit::env::env_lock();
+            let _pinned = crate::test_support::pin_stores_in(stores.path());
+            crate::ShellState::open(root.path()).expect("isolated shell must open")
+        };
+
+        let workspace = super::ask(&state, helm_api::Query::Workspace)
+            .expect("workspace query must pass through ask");
+        let tab = match workspace {
+            helm_api::QueryResult::Workspace(snapshot) => snapshot.left.active_tab,
+            other => panic!("expected workspace response, got {other:?}"),
+        };
+        let request_json = serde_json::json!({"PaneChrome": {"tab": tab.get()}});
+        let request: helm_api::Query =
+            serde_json::from_value(request_json.clone()).expect("decode exact query JSON");
+        assert_eq!(request, helm_api::Query::PaneChrome { tab });
+
+        let result = super::ask(&state, request).expect("pane chrome must pass through ask");
+        let chrome = match &result {
+            helm_api::QueryResult::PaneChrome(chrome) => chrome,
+            other => panic!("expected pane chrome response, got {other:?}"),
+        };
+        let canonical = std::fs::canonicalize(root.path()).expect("canonical workspace root");
+        let logical = helm_vfs::VPath::from_os_path(&canonical).expect("absolute workspace root");
+        let mut breadcrumbs = vec![serde_json::json!({"label": "/", "target": "/"})];
+        for depth in 1..=logical.segments().len() {
+            let target = helm_vfs::VPath::from_segments(logical.segments()[..depth].to_vec());
+            breadcrumbs.push(serde_json::json!({
+                "label": logical.segments()[depth - 1].display(),
+                "target": target.display(),
+            }));
+        }
+
+        let response_json = serde_json::to_value(&result).expect("serialize bridge result");
+        assert_eq!(
+            response_json,
+            serde_json::json!({
+                "PaneChrome": {
+                    "path": logical.display(),
+                    "breadcrumbs": breadcrumbs,
+                    "provider_kind": chrome.provider_kind,
+                    "provider_label": chrome.provider_label,
+                    "sort_key": "Name",
+                    "sort_direction": "Asc",
+                    "filter": null,
+                    "listing_kind": "directory",
+                }
+            })
+        );
+    }
+
     fn bridge_code() -> String {
         let source = SOURCE;
 
@@ -223,6 +288,13 @@ mod tests {
             "Path::new",
             "to_lowercase",
             "chars()",
+            "select.toggle_at",
+            "select.range_to",
+            "tab.activate",
+            "pane_split_percent",
+            "paneSplitPercent",
+            "PANE_SPLIT_",
+            "validate_pane_split",
         ] {
             assert!(
                 !code.contains(forbidden),
@@ -390,5 +462,20 @@ mod tests {
             "cannot create /tmp/helm-queue: permission denied"
         );
         assert_eq!(json["writesAvailable"], false);
+    }
+
+    #[test]
+    fn config_diagnostics_serialises_the_hotlist_reason_for_the_frontend() {
+        let diagnostics = super::ConfigDiagnostics {
+            queue_error: None,
+            settings_error: None,
+            session_error: None,
+            keymap_error: None,
+            hotlist_error: Some("hotlist file is malformed".to_owned()),
+        };
+
+        let json = serde_json::to_value(&diagnostics).expect("serialise");
+
+        assert_eq!(json["hotlistError"], "hotlist file is malformed");
     }
 }

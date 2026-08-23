@@ -71,3 +71,15 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0065 | Local same-provider fast copy via kernel mechanisms | Accepted | 2026-08-08 |
 | 0066 | Desktop installers via Tauri bundling and draft GitHub Releases | Accepted | 2026-08-09 |
 | 0067 | Counterbalance relative copy-throughput acceptance | Accepted | 2026-08-10 |
+| 0068 | One desktop gateway owns core command dispatch | Accepted | 2026-08-12 |
+| 0069 | Discoverability chrome projects the command registry | Accepted | 2026-08-12 |
+| 0070 | View-index mutations carry listing generation | Accepted | 2026-08-12 |
+| 0071 | TUI shell state is query-backed presentation | Accepted | 2026-08-13 |
+| 0072 | Night Helm Mk II with Phosphor icons is Helm's visual identity | Accepted | 2026-08-13 |
+| 0073 | regex crate for find name patterns | Accepted | 2026-08-14 |
+| 0074 | Find results overlay a tab as a pane mode | Accepted | 2026-08-15 |
+| 0075 | Unix drive capacity uses libc statvfs at the platform boundary | Accepted | 2026-08-15 |
+| 0076 | Pane capacity is a cached location projection | Accepted | 2026-08-16 |
+| 0077 | Desktop hydrates the drive cache off the workspace lock | Accepted | 2026-08-16 |
+| 0078 | Hotlist favorites use a separate immediate-write store | Accepted | 2026-08-16 |
+| 0079 | Desktop file panel renders an optimistic cursor preview | Accepted | 2026-08-22 |

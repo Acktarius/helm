@@ -35,6 +35,9 @@ export interface WindowRequest {
  */
 export const OVERSCAN_ROWS = 40;
 
+/** Full rows kept between the core cursor and either viewport edge. */
+export const CURSOR_SCROLL_MARGIN_ROWS = 1;
+
 /**
  * How many rows a viewport of this height needs to be covered.
  *
@@ -147,13 +150,37 @@ export function placeRows<T>(
 }
 
 /**
- * Scroll offset that keeps `cursorIndex` fully visible in `viewport`.
+ * Scroll offset after a full-page step (`cursor.page_up`/`page_down`).
  *
- * Returns the current `scrollTopPx` when the cursor row is already fully
- * inside the viewport — keyboard moves inside the screen must not jump.
- * When the cursor is above or below, reveal it by aligning that row to the
- * nearest viewport edge. `total` clamps the result so the last rows of a
- * short directory do not request a negative or past-end scroll.
+ * Total-Commander paging: the VIEWPORT moves by the same amount as core
+ * moves the cursor, so the highlighted row keeps its screen line and the
+ * content scrolls underneath — instead of the cursor-reveal pass dragging
+ * the selection to a viewport edge. Clamping at `[0, maxScroll]` keeps the
+ * first/last pages flush; core's identical cursor clamp keeps the two ends
+ * consistent.
+ */
+export function scrollTopAfterPage(
+  scrollTopPx: number,
+  heightPx: number,
+  rowHeightPx: number,
+  total: number,
+  rows: number,
+  direction: 1 | -1,
+): number {
+  if (rowHeightPx <= 0 || heightPx <= 0 || rows <= 0) {
+    return scrollTopPx;
+  }
+  const maxScroll = Math.max(0, total * rowHeightPx - heightPx);
+  return Math.min(Math.max(0, scrollTopPx + rows * rowHeightPx * direction), maxScroll);
+}
+
+/**
+ * Scroll offset that reveals `cursorIndex` with minimum viewport movement.
+ *
+ * The viewport stays fixed while the cursor is inside the symmetric safe
+ * region. Crossing either edge moves only far enough to restore a one-row
+ * margin. A short viewport reduces both margins equally, and `total` clamps
+ * the result at listing boundaries.
  */
 export function scrollTopToRevealCursor(
   cursorIndex: number,
@@ -167,12 +194,21 @@ export function scrollTopToRevealCursor(
   const rowBottom = rowTop + viewport.rowHeightPx;
   const viewTop = viewport.scrollTopPx;
   const viewBottom = viewTop + viewport.heightPx;
+  const marginPx = Math.max(
+    0,
+    Math.min(
+      CURSOR_SCROLL_MARGIN_ROWS * viewport.rowHeightPx,
+      (viewport.heightPx - viewport.rowHeightPx) / 2,
+    ),
+  );
 
-  let next = viewTop;
-  if (rowTop < viewTop) {
-    next = rowTop;
-  } else if (rowBottom > viewBottom) {
-    next = rowBottom - viewport.heightPx;
+  let next: number;
+  if (rowTop < viewTop + marginPx) {
+    next = rowTop - marginPx;
+  } else if (rowBottom > viewBottom - marginPx) {
+    next = rowBottom + marginPx - viewport.heightPx;
+  } else {
+    next = viewTop;
   }
 
   const maxScroll = Math.max(0, total * viewport.rowHeightPx - viewport.heightPx);

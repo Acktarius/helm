@@ -1,0 +1,42 @@
+{
+  "change": "v2-b-live-keymap-help",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "command-registry + keymap — registered Help command and F1 resolution",
+      "library": "crates/helm-core command catalog, workspace handler, and default keymap data",
+      "runtimeOwner": "helm-core Execute/ResolveChord dispatch reached by CLI, TUI, and desktop gateway",
+      "writes": "active command registry metadata and composed F1 binding",
+      "reads": "registered NoArgs command metadata plus shipped/user keymap layers",
+      "uiConsumer": "CLI command listing and desktop Query::Commands / keyboard resolver",
+      "evidence": "tasks 1.1-1.3 TDD plus CLI/core compatibility and packaged Help F1 loop"
+    },
+    {
+      "capability": "desktop-discoverability — complete searchable live-keymap projection",
+      "library": "apps/helm-desktop/frontend/src/overlays/help.ts",
+      "runtimeOwner": "HelpOverlay mounted by App after shellOverlayForCommand(ui.help_open)",
+      "writes": "rendered grouped command rows, live chord caps, result count, and honest states",
+      "reads": "fresh Query::Commands full registry result and search input",
+      "uiConsumer": "F1/palette/fn-bar opened Keyboard Help dialog",
+      "evidence": "tasks 2.1-2.3 contracts and e2e/live-keymap-help.spec.ts"
+    },
+    {
+      "capability": "desktop-shell — one routed and suppressed Help lifecycle",
+      "library": "overlays/routing.ts, overlays/suppress.ts, fnbar projection, and dialog helpers",
+      "runtimeOwner": "App activateShellCommand/post-execute routing and shared overlay state",
+      "writes": "help-open state, modal lifecycle, and restored pane-list focus",
+      "reads": "resolved ui.help_open id, active pane identity, and live command registry",
+      "uiConsumer": "HelpOverlay plus fn-bar menu and palette entry points",
+      "evidence": "tasks 2.2-3.3 routing/suppression tests and exact WebKit focus/rebind proof"
+    },
+    {
+      "capability": "desktop-playwright + user-docs — final V2-b dual-input acceptance",
+      "library": "e2e V2-b fixture/workflow helpers and scoped documentation contracts",
+      "runtimeOwner": "exact packaged helm-desktop process driven through visible pointer or keyboard controls",
+      "writes": "copied/renamed fixture bytes, viewer/find visible state, and accepted V2-b status",
+      "reads": "isolated source/destination fixture, live listings, queue, registry, and overlay state",
+      "uiConsumer": "pointer-driven and keyboard-only real-WebKit workflows plus user/V2 docs",
+      "evidence": "tasks 4.1-4.3 and e2e/v2-b-workflows.spec.ts through forge e2e run"
+    }
+  ]
+}

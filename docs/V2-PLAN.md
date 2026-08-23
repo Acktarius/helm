@@ -116,6 +116,22 @@ The heart of the release. Reference: `design/gui-redesign/` mockups (updated to 
 - Help overlay (F1): searchable keymap **generated from the live keymap** — docs can
   never drift from bindings.
 
+**Context menu: implemented and accepted.** The packaged WebKit loop proves
+non-cursor targeting, View and prompt-backed Rename effects, live binding
+updates, accessible menu structure, viewport containment, keyboard traversal,
+Escape dismissal, and focus restoration.
+
+**In-app drag and drop: implemented and accepted.** The packaged WebKit loop
+proves durable copy and move effects, chosen-set behavior, refused drops, and
+feedback cleanup against the exact release binary.
+
+**V2-b: complete.** F1 Keyboard Help projects the full active registry and
+keymap, including alternate bindings, unbound commands, and a real Settings
+rebind after reopen. The pointer-driven and keyboard-only daily workflows both pass
+against the exact packaged WebKit release binary with durable file, viewer, and
+find assertions. Palette and Help expose every registered command; the fn-bar,
+context menu, pane chrome, and row controls retain the common mouse surfaces.
+
 **Exit:** a full TC-day workflow (navigate → filter → select → copy → rename → view →
 find) completable **mouse-only and keyboard-only** in the Playwright suite; every
 command discoverable via at least two surfaces (palette, fn-bar, context menu, help);
@@ -127,6 +143,26 @@ The Phase-3½ skeleton grown to a full daily driver (MVP-PLAN §6.1 scope, merge
 D5): viewer, search UI, connection manager, quick filter, theming within terminal
 constraints, job panel / progress strip. Single static binary packaging
 (`cargo install helm-tui`, scp-able to a NAS).
+
+**Foundation, viewer, search, palette, and connections complete (2026-08-13).** The shipped shell
+now has four semantic themes, responsive dual-pane (≥80 columns), active-only (<80), and
+minimum-safe layouts; live Ctrl+F filtering; an honest queue strip; and an F2 full-screen Jobs
+panel with bounded errors and typed pause/resume/recovery/cancel/conflict controls. A committed
+dependency-free PTY loop drives the real release binary through filter, resize, F5 copy, F2, and
+a parked conflict decision, then checks exact destination bytes and the durable terminal job
+state. F3 owns a bounded text/hex/image-metadata viewer, while Ctrl+Q adds cursor-following quick
+view. Alt+F7 owns a full-screen bounded search form and results workspace.
+
+Ctrl+P now opens the live command palette, including **Open Connection Manager**. The manager
+lists saved SFTP entries with connected and credential state, provides keyboard-only create,
+edit, connect, open, disconnect, refresh, and confirmed delete, and uses a secret-free form.
+Stored credentials connect without a prompt; first-time passwords are saved to the keychain only
+after success. First-seen host keys require typed acceptance, while changed keys have no accept
+route. A successful connection opens its remote root in the active pane. The connection view
+falls back to a resize message below 30×6. An isolated release-binary PTY loop proves palette
+entry, save, password and TOFU prompts, remote-pane open, disconnect, mismatch refusal, delete,
+and secret-free TOML persistence against an embedded SFTP fixture. Static packaging and the final
+plain-SSH acceptance remain open, so this does not mark V2-c complete.
 
 **Exit:** full daily workflow over plain ssh; every capability exercised through the
 same core code paths as desktop; terminal keymap variant honored.

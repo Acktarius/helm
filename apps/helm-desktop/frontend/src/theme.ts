@@ -14,7 +14,7 @@
  * comment. `applyTheme` below is the thin DOM-touching wrapper; it is not
  * itself unit-tested for the same reason.
  */
-import type { ThemeChoice } from "./generated/api";
+import type { DensityChoice, ThemeChoice } from "./generated/api";
 
 /** Every theme id besides `"system"` — the wire union minus the one value
  *  that means "no explicit theme", derived so this can never drift from
@@ -84,6 +84,63 @@ export function applyTheme(theme: string): void {
     document.documentElement.removeAttribute("data-theme");
   } else {
     document.documentElement.setAttribute("data-theme", attr);
+  }
+}
+
+/** Every density id besides `"default"` — the wire union minus the value
+ *  that means "no explicit density", derived so this can never drift from
+ *  `DensityChoice` by hand (same pattern as `ExplicitTheme` above). */
+export type ExplicitDensity = Exclude<DensityChoice, "default">;
+
+/**
+ * Source of truth for which non-`"default"` densities exist — a density core
+ * adds to `DensityChoice` is a compile error here rather than a picker that
+ * silently omits it, exactly like `EXPLICIT_THEME_MEMBERSHIP`.
+ */
+const EXPLICIT_DENSITY_MEMBERSHIP: Record<ExplicitDensity, true> = {
+  compact: true,
+  comfortable: true,
+};
+
+/** Exported for the Appearance section's density picker, like
+ *  `EXPLICIT_THEMES` above. */
+export const EXPLICIT_DENSITIES: Set<ExplicitDensity> = new Set(
+  Object.keys(EXPLICIT_DENSITY_MEMBERSHIP) as ExplicitDensity[],
+);
+
+/** The `data-density` attribute value to set, or `null` to remove it
+ *  (default density — the shipped 22px grid needs no attribute). */
+export type DensityAttribute = ExplicitDensity | null;
+
+/**
+ * Map a density string as it arrives from `Query::Settings` /
+ * `Command::UpdateSettings` to the `data-density` attribute value.
+ */
+export function densityAttribute(density: string): DensityAttribute {
+  if (density === "default") {
+    return null;
+  }
+  if ((EXPLICIT_DENSITIES as ReadonlySet<string>).has(density)) {
+    return density as DensityAttribute;
+  }
+  // Same degradation rule as `themeAttribute`: an out-of-schema value must
+  // fall back to the default grid rather than throw before mount.
+  console.warn(`helm: unrecognized density "${density}", falling back to default`);
+  return null;
+}
+
+/**
+ * Set (or clear) `data-density` on the root element. `tokens.css` re-picks
+ * `--row-height`/`--row-icon` per density; the virtualized panel re-reads the
+ * token when this attribute changes. Called at boot next to `applyTheme` and
+ * whenever a settings command changes `ui.density` while running.
+ */
+export function applyDensity(density: string): void {
+  const attr = densityAttribute(density);
+  if (attr === null) {
+    document.documentElement.removeAttribute("data-density");
+  } else {
+    document.documentElement.setAttribute("data-density", attr);
   }
 }
 

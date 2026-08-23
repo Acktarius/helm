@@ -9,11 +9,13 @@ expression: rendered
   "type": "object",
   "required": [
     "command",
+    "cursor_to_args",
     "error",
     "event",
     "event_job",
     "job_submission",
     "path",
+    "provider_kind",
     "query",
     "query_result_chord_resolution",
     "query_result_commands",
@@ -28,6 +30,7 @@ expression: rendered
     "query_result_keymap_rebound",
     "query_result_locations",
     "query_result_multi_rename_preview",
+    "query_result_pane_chrome",
     "query_result_session",
     "query_result_settings",
     "query_result_tab_history",
@@ -40,6 +43,9 @@ expression: rendered
   "properties": {
     "command": {
       "$ref": "#/definitions/Command"
+    },
+    "cursor_to_args": {
+      "$ref": "#/definitions/CursorToArgs"
     },
     "error": {
       "$ref": "#/definitions/ApiError"
@@ -55,6 +61,9 @@ expression: rendered
     },
     "path": {
       "type": "string"
+    },
+    "provider_kind": {
+      "$ref": "#/definitions/ProviderKind"
     },
     "query": {
       "$ref": "#/definitions/Query"
@@ -96,6 +105,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_multi_rename_preview": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_pane_chrome": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_session": {
@@ -315,6 +327,27 @@ expression: rendered
           ]
         },
         {
+          "description": "Hotlist TOML could not be parsed or failed schema validation.",
+          "type": "string",
+          "enum": [
+            "HotlistSyntax"
+          ]
+        },
+        {
+          "description": "The hotlist file declares a schema version this build does not support.",
+          "type": "string",
+          "enum": [
+            "HotlistUnsupportedVersion"
+          ]
+        },
+        {
+          "description": "Reading or writing the hotlist failed, or no store is attached.",
+          "type": "string",
+          "enum": [
+            "HotlistIo"
+          ]
+        },
+        {
           "description": "`locations.open` named an id not in the current locations registry.",
           "type": "string",
           "enum": [
@@ -334,6 +367,37 @@ expression: rendered
           "enum": [
             "CursorIndexOutOfRange"
           ]
+        },
+        {
+          "description": "`cursor.to` carried a listing generation that is no longer active.",
+          "type": "object",
+          "required": [
+            "CursorGenerationMismatch"
+          ],
+          "properties": {
+            "CursorGenerationMismatch": {
+              "type": "object",
+              "required": [
+                "actual",
+                "expected"
+              ],
+              "properties": {
+                "actual": {
+                  "description": "Generation active when core checked the command.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "expected": {
+                  "description": "Generation rendered by the caller.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         },
         {
           "description": "A workspace-scoped query (`Query::ListWindow`/`Workspace`/`Hotlist`/ `Locations`/`TabHistory`) was dispatched with no live workspace — `Query::Commands`/`ResolveChord` need none, but the rest do.",
@@ -567,6 +631,22 @@ expression: rendered
           ]
         }
       ]
+    },
+    "BreadcrumbItem": {
+      "description": "One cumulative, core-built breadcrumb in [`PaneChromeSnapshot`].\n\n`label` is presentation text. `target` is the typed logical path a caller echoes into navigation; frontends must not reconstruct it by parsing labels.",
+      "type": "object",
+      "required": [
+        "label",
+        "target"
+      ],
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      }
     },
     "Category": {
       "description": "Palette/enumeration grouping for [`CommandInfo`].\n\nWire-level mirror of `helm_core::command::Category` — see [`SortKey`]'s doc comment for why this is a distinct type rather than a shared one.",
@@ -919,6 +999,14 @@ expression: rendered
                     "null"
                   ]
                 },
+                "density": {
+                  "description": "`[ui] density` — `compact | default | comfortable`. `String`, not [`DensityChoice`] — see `preset`'s doc comment.",
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "editor": {
                   "description": "`[tools] editor` — freeform (not enumerated); empty means \"use the environment\".",
                   "default": null,
@@ -933,6 +1021,23 @@ expression: rendered
                     "boolean",
                     "null"
                   ]
+                },
+                "fn_bar_hidden": {
+                  "description": "`[ui] fn_bar_hidden` — hide the bottom function-key bar. A boolean has no invalid values to refuse.",
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "pane_split_percent": {
+                  "description": "Left pane's requested share of the dual-pane layout. This is a signed integer rather than `u8` so every out-of-range JSON integer reaches core and earns a typed range refusal. Persisted snapshots remain validated `u8` values in 25..=75.",
+                  "default": null,
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64"
                 },
                 "preset": {
                   "description": "`[keymap] preset` — `helm-default | vanilla-tc`. `String`, not [`KeymapPreset`], for the same reason as `theme`: an out-of-set value must survive deserialization and earn [`ApiErrorKind::SettingsInvalidChoice`] instead of failing at the transport with no typed error.",
@@ -1138,14 +1243,16 @@ expression: rendered
       ]
     },
     "ConnectionInfo": {
-      "description": "One saved remote connection — answers part of [`Query::Connections`].\n\nNon-secret fields only (nickname, kind, host, port, username, remote root, auto-reconnect) plus status flags. Secrets MUST NEVER appear here.",
+      "description": "One saved remote connection — answers part of [`Query::Connections`].\n\nNon-secret fields only (nickname, kind, host, port, username, remote root, auto-reconnect, shared location identity) plus separate availability, connected, and credential-presence facts. Secrets MUST NEVER appear here.",
       "type": "object",
       "required": [
         "auto_reconnect",
+        "availability",
         "connected",
         "credential_present",
         "host",
         "kind",
+        "location_id",
         "nickname",
         "port",
         "username"
@@ -1153,6 +1260,14 @@ expression: rendered
       "properties": {
         "auto_reconnect": {
           "type": "boolean"
+        },
+        "availability": {
+          "description": "Cached reachability only; separate from `connected` and action selection.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/LocationAvailability"
+            }
+          ]
         },
         "connected": {
           "description": "True when a remote [`LocationInfo`] matching this connection is mounted.",
@@ -1167,6 +1282,10 @@ expression: rendered
         },
         "kind": {
           "$ref": "#/definitions/ConnectionKind"
+        },
+        "location_id": {
+          "description": "Deterministic id shared with this connection's mounted [`LocationInfo`].",
+          "type": "string"
         },
         "nickname": {
           "type": "string"
@@ -1195,6 +1314,54 @@ expression: rendered
           "type": "string",
           "enum": [
             "sftp"
+          ]
+        }
+      ]
+    },
+    "CursorToArgs": {
+      "description": "Arguments for placing the cursor at a rendered active-view index.\n\n`generation` is optional so existing index-only callers keep working. A caller that rendered a [`WindowResult`] can echo its generation to make core refuse the command if that index may now name another row.",
+      "type": "object",
+      "required": [
+        "index"
+      ],
+      "properties": {
+        "generation": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "index": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "DensityChoice": {
+      "description": "Row-density selection carried by [`UiSettingsSnapshot`].\n\nWire-level mirror of `helm_core::DensityChoice` — see [`SortKey`]'s doc comment for why this is a distinct type rather than a shared one. Serialized with the settings file's own spelling (`compact`, `default`, `comfortable`).\n\n[`Command::UpdateSettings`] deliberately carries the density as a plain `String` instead — see that variant's doc comment.",
+      "oneOf": [
+        {
+          "description": "18px rows — the most listing per screen.",
+          "type": "string",
+          "enum": [
+            "compact"
+          ]
+        },
+        {
+          "description": "The shipped 22px row grid.",
+          "type": "string",
+          "enum": [
+            "default"
+          ]
+        },
+        {
+          "description": "26px rows — touchpads, presentations, tired eyes.",
+          "type": "string",
+          "enum": [
+            "comfortable"
           ]
         }
       ]
@@ -1364,11 +1531,26 @@ expression: rendered
       "type": "object",
       "required": [
         "find_cursor",
+        "scanned",
         "window"
       ],
       "properties": {
+        "current_dir": {
+          "description": "Directory the walk is currently listing (display string) — live progress feedback. `None` once the walk has settled (complete, failed, or cancelled): a settled walk is no longer \"in\" any directory.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "find_cursor": {
           "description": "Find-results cursor index used when `find.jump` omits an explicit index (workspace `find_cursor`).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "scanned": {
+          "description": "Entries visited by the walk so far — progress feedback only; says nothing about hit count (`window.total`).",
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
@@ -1380,6 +1562,31 @@ expression: rendered
               "$ref": "#/definitions/WindowResult"
             }
           ]
+        }
+      }
+    },
+    "FindResultsInfo": {
+      "description": "Find-query summary for a pane in [`ListingKind::FindResults`] mode — what a frontend needs to render a \"find results\" badge.",
+      "type": "object",
+      "required": [
+        "pattern",
+        "root",
+        "total"
+      ],
+      "properties": {
+        "pattern": {
+          "description": "Name pattern as typed.",
+          "type": "string"
+        },
+        "root": {
+          "description": "Walk root as a display string.",
+          "type": "string"
+        },
+        "total": {
+          "description": "Hit count so far (same value as the fed window's `total`).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
         }
       }
     },
@@ -1779,16 +1986,62 @@ expression: rendered
         }
       }
     },
+    "ListingKind": {
+      "description": "What a tab's pane is currently showing — part of [`TabSnapshot`] and [`PaneChromeSnapshot`].\n\nA tab always keeps its real directory session underneath; [`ListingKind::FindResults`] is a view overlay (`find.feed_to_listbox`) showing the workspace find session's hits in place of that listing.",
+      "oneOf": [
+        {
+          "description": "The tab's own directory listing.",
+          "type": "string",
+          "enum": [
+            "directory"
+          ]
+        },
+        {
+          "description": "The workspace find session's hits, fed to this pane.",
+          "type": "string",
+          "enum": [
+            "find_results"
+          ]
+        }
+      ]
+    },
+    "LocationAvailability": {
+      "description": "Known current reachability of a Location or saved connection.\n\nThis is deliberately separate from mounted/connected action state. `Unknown` means no cached reachability fact; it must not be presented as offline.",
+      "type": "string",
+      "enum": [
+        "Available",
+        "Unavailable",
+        "Unknown"
+      ]
+    },
     "LocationInfo": {
-      "description": "One browsable location root — answers part of [`Query::Locations`].\n\nBounded fields only (id, label, kind, root path); never a directory listing (ADR-0002).",
+      "description": "One browsable location root — answers part of [`Query::Locations`].\n\nBounded fields only (id, label, kind, root path, cached availability, and optional raw capacity); never a directory listing (ADR-0002).",
       "type": "object",
       "required": [
+        "availability",
         "id",
         "kind",
         "label",
         "root"
       ],
       "properties": {
+        "availability": {
+          "description": "Cached reachability only; never an instruction to open or connect.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/LocationAvailability"
+            }
+          ]
+        },
+        "available_bytes": {
+          "description": "Raw caller-available capacity reported by the platform, when available.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "id": {
           "type": "string"
         },
@@ -1800,6 +2053,15 @@ expression: rendered
         },
         "root": {
           "type": "string"
+        },
+        "total_bytes": {
+          "description": "Raw total capacity reported by the platform, when available.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
         }
       }
     },
@@ -1892,6 +2154,101 @@ expression: rendered
         "invalid"
       ]
     },
+    "PaneCapacity": {
+      "description": "Complete raw capacity for the mounted location serving a pane path.",
+      "type": "object",
+      "required": [
+        "available_bytes",
+        "total_bytes"
+      ],
+      "properties": {
+        "available_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "total_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "PaneChromeSnapshot": {
+      "description": "Bounded core-owned chrome for one opaque tab.\n\nThis projection is bounded by logical path depth. Listing rows, totals, and lifecycle deliberately remain in the exact [`WindowResult`] being rendered.",
+      "type": "object",
+      "required": [
+        "breadcrumbs",
+        "path",
+        "provider_kind",
+        "provider_label",
+        "sort_direction",
+        "sort_key"
+      ],
+      "properties": {
+        "breadcrumbs": {
+          "description": "Root plus one cumulative typed target per logical path segment. In find-results mode these still target the real directory — a breadcrumb navigation exits the overlay back to it.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BreadcrumbItem"
+          }
+        },
+        "capacity": {
+          "description": "Capacity from the same cached typed Location match as provider identity.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PaneCapacity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "filter": {
+          "description": "Committed core filter; frontend edit drafts do not appear here.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "find_results": {
+          "description": "Find-query summary for the badge, present exactly when [`Self::listing_kind`] is [`ListingKind::FindResults`].",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindResultsInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "listing_kind": {
+          "description": "Whether the pane shows its directory listing or fed find results.",
+          "default": "directory",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ListingKind"
+            }
+          ]
+        },
+        "path": {
+          "description": "Full logical path, not a provider-relative listing-session path. In [`ListingKind::FindResults`] mode this stays the tab's real directory (the listing underneath the overlay).",
+          "type": "string"
+        },
+        "provider_kind": {
+          "$ref": "#/definitions/ProviderKind"
+        },
+        "provider_label": {
+          "type": "string"
+        },
+        "sort_direction": {
+          "$ref": "#/definitions/SortDirection"
+        },
+        "sort_key": {
+          "$ref": "#/definitions/SortKey"
+        }
+      }
+    },
     "PaneSide": {
       "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
       "oneOf": [
@@ -1958,6 +2315,19 @@ expression: rendered
         }
       }
     },
+    "ProviderKind": {
+      "description": "Versioned provider identity exposed across the frontend API boundary.\n\nUnlike the evolving VFS-layer enum, this transport enum is exhaustive. A future wire variant is therefore an explicit schema-version change rather than something old clients silently accept.",
+      "type": "string",
+      "enum": [
+        "Unknown",
+        "System",
+        "Local",
+        "Network",
+        "Sftp",
+        "Archive",
+        "Virtual"
+      ]
+    },
     "Query": {
       "description": "Synchronous-feeling reads with bounded payloads.",
       "oneOf": [
@@ -1986,6 +2356,29 @@ expression: rendered
                   "format": "uint64",
                   "minimum": 0.0
                 },
+                "tab": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Bounded core-owned chrome for any open opaque tab. Contains typed path, breadcrumbs, provider identity, sort, and committed filter, but never listing rows or totals. Requires a live workspace.",
+          "type": "object",
+          "required": [
+            "PaneChrome"
+          ],
+          "properties": {
+            "PaneChrome": {
+              "type": "object",
+              "required": [
+                "tab"
+              ],
+              "properties": {
                 "tab": {
                   "type": "integer",
                   "format": "uint64",
@@ -2251,7 +2644,7 @@ expression: rendered
           ]
         },
         {
-          "description": "Saved remote connections plus per-connection connected / credential presence flags — see [`ConnectionInfo`]. Non-secret fields only; passwords and keychain secrets MUST NOT appear in the payload.\n\nNo store (or an empty store) answers with an empty list — absence is data, not an error. Requires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).",
+          "description": "Saved remote connections plus shared location identity, availability, connected, and credential-presence facts — see [`ConnectionInfo`]. Non-secret fields only; passwords and keychain secrets MUST NOT appear in the payload.\n\nNo store (or an empty store) answers with an empty list — absence is data, not an error. Requires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).",
           "type": "string",
           "enum": [
             "Connections"
@@ -2284,6 +2677,19 @@ expression: rendered
           "properties": {
             "Workspace": {
               "$ref": "#/definitions/WorkspaceSnapshot"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::PaneChrome`].",
+          "type": "object",
+          "required": [
+            "PaneChrome"
+          ],
+          "properties": {
+            "PaneChrome": {
+              "$ref": "#/definitions/PaneChromeSnapshot"
             }
           },
           "additionalProperties": false
@@ -2807,6 +3213,15 @@ expression: rendered
             "null"
           ]
         },
+        "listing_kind": {
+          "description": "Whether the pane shows its directory listing or fed find results.",
+          "default": "directory",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ListingKind"
+            }
+          ]
+        },
         "path": {
           "type": "string"
         },
@@ -2884,9 +3299,30 @@ expression: rendered
         "theme"
       ],
       "properties": {
+        "density": {
+          "description": "Row-density selection; default `default` (the shipped 22px grid).\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",
+          "default": "default",
+          "allOf": [
+            {
+              "$ref": "#/definitions/DensityChoice"
+            }
+          ]
+        },
         "first_run_seen": {
           "description": "Set once the first-run keymap intro has been dismissed.",
           "type": "boolean"
+        },
+        "fn_bar_hidden": {
+          "description": "Hide the bottom function-key bar; default `false` (bar visible).\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",
+          "default": false,
+          "type": "boolean"
+        },
+        "pane_split_percent": {
+          "description": "Left pane's share of the dual-pane layout (25..=75).\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",
+          "default": 50,
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0.0
         },
         "theme": {
           "$ref": "#/definitions/ThemeChoice"

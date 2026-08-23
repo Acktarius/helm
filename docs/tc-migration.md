@@ -50,7 +50,7 @@ rebind or the vanilla-TC preset where noted.
 
 | Chord | In TC | In Helm | Why |
 | ----- | ----- | ------- | --- |
-| **Ctrl+F** | FTP connect | Quick filter in the panel | Modern “find in view” expectation; connections live in the palette / connection manager / hotlist |
+| **Ctrl+F** | FTP connect | Focus the active pane's live quick filter | Modern “find in view” expectation; type to filter, then Esc to clear and return to the rows. Connections live in the palette / connection manager / hotlist |
 | **Ctrl+P** | Copy path to command line | **Command palette** | Discoverability backbone; `file.copy_path` exists as a palette command (no default chord until clipboard wiring is complete) |
 | **Alt+F4** | Exit (Windows) | Left to the OS | Window close is a platform convention |
 

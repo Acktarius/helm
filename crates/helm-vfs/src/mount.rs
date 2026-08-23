@@ -72,13 +72,7 @@ impl MountTable {
     pub fn resolve(&self, path: &VPath) -> Result<(Arc<dyn VfsProvider + Send + Sync>, VPath)> {
         let path_segments = path.segments();
 
-        let best = self
-            .mounts
-            .iter()
-            .filter(|mount| is_segment_prefix(mount.at.segments(), path_segments))
-            .max_by_key(|mount| mount.at.segments().len());
-
-        match best {
+        match self.best_mount(path) {
             Some(mount) => {
                 let relative = path_segments[mount.at.segments().len()..].to_vec();
                 Ok((Arc::clone(&mount.provider), VPath::from_segments(relative)))
@@ -87,6 +81,24 @@ impl MountTable {
                 path: path.display(),
             }),
         }
+    }
+
+    /// Resolve the coarse identity of the provider serving `path`.
+    ///
+    /// Selection uses the exact same segment-prefix ownership as [`Self::resolve`].
+    /// An uncovered path has no serving provider and therefore returns
+    /// [`crate::ProviderKind::Unknown`] rather than inventing an identity.
+    pub fn provider_kind(&self, path: &VPath) -> crate::ProviderKind {
+        self.best_mount(path)
+            .map_or(crate::ProviderKind::Unknown, |mount| mount.provider.kind())
+    }
+
+    fn best_mount(&self, path: &VPath) -> Option<&Mount> {
+        let path_segments = path.segments();
+        self.mounts
+            .iter()
+            .filter(|mount| is_segment_prefix(mount.at.segments(), path_segments))
+            .max_by_key(|mount| mount.at.segments().len())
     }
 
     /// Build the platform's default local-disk mount table (helm-cli Task
@@ -302,6 +314,16 @@ impl MountedProvider {
     pub fn capabilities_at(&self, path: &VPath) -> Result<crate::provider::Capabilities> {
         let (provider, _) = self.resolve(path)?;
         Ok(provider.capabilities())
+    }
+
+    /// Coarse identity of the provider serving `path`.
+    ///
+    /// Resolution clones the provider out under the same short read lock used
+    /// by [`Self::resolve`]; the lock is released before `kind` is read and
+    /// before callers perform any additional projection work.
+    pub fn provider_kind_at(&self, path: &VPath) -> Result<crate::ProviderKind> {
+        let (provider, _) = self.resolve(path)?;
+        Ok(provider.kind())
     }
 
     fn with_table<R>(&self, f: impl FnOnce(&MountTable) -> R) -> R {

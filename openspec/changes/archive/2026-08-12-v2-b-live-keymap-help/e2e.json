@@ -1,0 +1,42 @@
+{
+  "change": "v2-b-live-keymap-help",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "run live-help and V2-b frontend contracts",
+      "cmd": "cd apps/helm-desktop/frontend && npm test && npm run typecheck",
+      "expect": "Test Files.*passed",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "run registered-command and desktop consumer acceptance",
+      "cmd": "cargo test -p helm-api -p helm-core -p helm-cli -p helm-tui -p helm-desktop",
+      "expect": "test result: ok",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "build current frontend assets",
+      "cmd": "cd apps/helm-desktop/frontend && npm run build",
+      "expect": "built in",
+      "timeoutMs": 240000
+    },
+    {
+      "name": "build exact e2e-featured release desktop",
+      "cmd": "cargo build -p helm-desktop --release --features e2e-testing",
+      "expect": "Finished `release` profile",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "prove live-keymap Help in packaged WebKit",
+      "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npm run test:e2e -- e2e/live-keymap-help.spec.ts",
+      "expect": "[1-9][0-9]* passed",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "prove final pointer and keyboard V2-b workflows",
+      "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npm run test:e2e -- e2e/v2-b-workflows.spec.ts",
+      "expect": "[1-9][0-9]* passed",
+      "timeoutMs": 420000
+    }
+  ]
+}

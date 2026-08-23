@@ -118,6 +118,10 @@ impl SevenZArchiveProvider {
 }
 
 impl VfsProvider for SevenZArchiveProvider {
+    fn kind(&self) -> crate::ProviderKind {
+        crate::ProviderKind::Archive
+    }
+
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             list: true,

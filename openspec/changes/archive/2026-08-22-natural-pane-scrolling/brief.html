@@ -1,0 +1,52 @@
+<!-- forge-brief-specs-hash:68ec55913d2b3bef -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Natural pane scrolling</title>
+  <style>
+    body { max-width: 48rem; margin: 3rem auto; padding: 0 1.25rem; color: #20242a; background: #fff; font: 16px/1.55 system-ui, sans-serif; }
+    h1, h2 { line-height: 1.2; }
+    h1 { font-size: 2rem; }
+    h2 { margin-top: 2rem; font-size: 1.25rem; }
+    code { background: #f1f3f5; padding: .1rem .3rem; border-radius: .25rem; }
+    li + li { margin-top: .45rem; }
+  </style>
+</head>
+<body>
+  <h1>Natural pane scrolling</h1>
+
+  <h2>TL;DR</h2>
+  <p>The active file row will move naturally through a stable pane. The pane will scroll only when the row reaches a one-row safe edge, and reversing direction will no longer make the page or active row twitch.</p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Arrow navigation leaves the viewport still while the active row has room to move.</li>
+    <li>Once the row reaches an edge, each one-row cursor move scrolls by at most one row.</li>
+    <li>Pressing the opposite arrow does not jump the active row to another anchor.</li>
+    <li>Wheel, trackpad, scrollbar, paging, and large-directory windowing keep their current behavior.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>The desktop keeps using the cursor reported by core. A small shared calculation checks whether that row is inside a one-row safe region. If it is, nothing scrolls. If it is not, the pane moves only enough to restore that single context row. Keyboard following stays immediate so rapid input cannot queue animations behind the cursor.</p>
+
+  <h2>What changes for you</h2>
+  <p>No new controls or settings are added. Existing Arrow keys feel calmer: the highlighted row travels through the pane, the content follows at the edge, and a reversal is visually stable.</p>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>The pane shows one look-ahead row instead of four. This is intentional and follows the approved natural-scrolling model.</li>
+    <li>Real WebKit geometry can use fractional pixels, so the browser test allows only a tiny row-relative tolerance.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <p>This does not change cursor ownership, selection colors, key bindings, Page Up/Down size, pointer selection, API contracts, or Rust core logic.</p>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Natural scroll model — 2 tasks: regression tests, arithmetic, and runtime wiring.</li>
+    <li>Product proof — 2 tasks: real-WebKit rapid-navigation coverage and affected checks.</li>
+  </ul>
+</body>
+</html>

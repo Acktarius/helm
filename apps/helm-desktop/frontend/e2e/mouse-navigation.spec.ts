@@ -84,7 +84,7 @@ test.describe("mouse navigation in the file panel", () => {
     // Double-click enters the directory; the cursor lands on its first row.
     await row("subdir").dblclick();
     await expect(
-      page.locator(`.pane[data-side="${side}"] .pane__path`),
+      page.locator(`.pane[data-side="${side}"] [data-testid="pane-${side}-breadcrumbs"]`),
       "double-click must navigate into the directory",
     ).toContainText("subdir", { timeout: 10_000 });
     await expect(
@@ -99,6 +99,78 @@ test.describe("mouse navigation in the file panel", () => {
       row("subdir"),
       "returning to the parent must land the cursor on the exited directory",
     ).toHaveClass(/row--cursor/, { timeout: 10_000 });
+  });
+
+  test("hover then ArrowUp keeps one core cursor and no row hover paint", async ({
+    tauriPage,
+  }) => {
+    test.setTimeout(90_000);
+    if (!desktop) {
+      throw new Error("helm-desktop did not start (beforeAll failed)");
+    }
+
+    const page = await tauriPage.waitForWindow((w) => w.label === "main" || w.visible, {
+      timeout: 30_000,
+    });
+    await page.waitForSelector('[data-testid="pane-left"]', 30_000);
+
+    const activeSide = await page.getAttribute('.pane[data-active="true"]', "data-side");
+    expect(activeSide, "exactly one active pane before hover navigation").toMatch(/^(left|right)$/);
+    const side = activeSide as string;
+    const rows = page.getByTestId(`pane-${side}-rows`).locator(".row");
+    const row = (name: string) => rows.filter({ hasText: name }).first();
+    const [arrowTargetName, clickedName, hoveredName] = [...desktop.fixture.entryNames].sort();
+    if (!arrowTargetName || !clickedName || !hoveredName) {
+      throw new Error("mouse-navigation fixture needs three distinct rows");
+    }
+
+    await row(clickedName).click();
+    await expect(row(clickedName), "click must place the cursor before hover").toHaveClass(
+      /row--cursor/,
+      { timeout: 10_000 },
+    );
+
+    // The Tauri bridge forwards the pointer path but cannot set WebKit's
+    // :hover pseudo-class. Guard the loaded production CSS directly, then
+    // prove keyboard navigation still moves only the core cursor.
+    const hoveredRow = row(hoveredName);
+    await hoveredRow.hover();
+    await page.keyboard.press("ArrowUp");
+    await expect(
+      row(arrowTargetName),
+      "ArrowUp must move the core cursor while the pointer stays over another row",
+    ).toHaveClass(/row--cursor/, { timeout: 10_000 });
+    await expect(
+      page.getByTestId(`pane-${side}-rows`).locator(".row--cursor"),
+      "only the core cursor may be marked",
+    ).toHaveCount(1);
+
+    const rowHoverSelectors = await hoveredRow.evaluate(() => {
+      const selectors: string[] = [];
+      const visit = (rules: CSSRuleList) => {
+        for (const rule of Array.from(rules)) {
+          if (rule instanceof CSSStyleRule) {
+            selectors.push(
+              ...rule.selectorText
+                .split(",")
+                .map((selector) => selector.trim())
+                .filter(
+                  (selector) =>
+                    selector.includes(":hover") && /(^|[^\w-])\.row(?![\w-])/.test(selector),
+                ),
+            );
+          }
+          const nested = (rule as CSSRule & { cssRules?: CSSRuleList }).cssRules;
+          if (nested) visit(nested);
+        }
+      };
+      for (const sheet of Array.from(document.styleSheets)) visit(sheet.cssRules);
+      return selectors;
+    });
+    expect(
+      rowHoverSelectors,
+      "the loaded production CSS must not paint a separate row hover state",
+    ).toEqual([]);
   });
 
   test("clicking a row in the inactive pane switches panes first", async ({ tauriPage }) => {

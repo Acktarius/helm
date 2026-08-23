@@ -1,0 +1,42 @@
+{
+  "change": "v2-c-tui-viewer-quick-view",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "helm-tui bounded full-screen viewer lifecycle",
+      "library": "apps/helm-tui viewer projection/mode/layout + existing helm-core ViewerSession and helm-api ViewResult",
+      "runtimeOwner": "helm-tui binary crossterm input and draw loop after ResolveChord returns view.open",
+      "writes": "core Workspace full-view session through view.open/set_mode/goto/close commands; presentation offsets and terminal cells",
+      "reads": "viewport-bounded Query::View payloads",
+      "uiConsumer": "ratatui full-screen text, hex, image-metadata, goto, status, stale/error, and minimum-size surfaces",
+      "evidence": "apps/helm-tui full-view unit/integration/render tests; scripts/e2e-tui-viewer.sh F3 content/mode/cleanup assertions; green forge e2e run"
+    },
+    {
+      "capability": "helm-tui cursor-following quick view",
+      "library": "apps/helm-tui quick-view presentation/input rules + existing helm-core independent quick-view ViewerSession",
+      "runtimeOwner": "helm-tui binary browse key loop after ResolveChord returns view.quick_toggle and after successful cursor commands",
+      "writes": "core quick-view enabled/session state through view.quick_toggle; active cursor through ordinary navigation commands",
+      "reads": "viewport-bounded Query::QuickView plus Workspace/ListWindow cursor state",
+      "uiConsumer": "ratatui inactive-pane preview at wide widths and full-width replacement at narrow widths",
+      "evidence": "apps/helm-tui quick-view navigation/restore tests; scripts/e2e-tui-viewer.sh cursor-follow and toggle assertions; green forge e2e run"
+    },
+    {
+      "capability": "responsive viewer geometry and independent sessions",
+      "library": "apps/helm-tui pure layout/viewer projection modules and App surface coordination",
+      "runtimeOwner": "helm-tui binary draw loop on terminal resize and F3/quick-view transitions",
+      "writes": "presentation-only viewport geometry, clipping, last-good bounded payload, and terminal cells",
+      "reads": "terminal dimensions, full-view Query::View, quick-view Query::QuickView, and core pane snapshots",
+      "uiConsumer": "wide/narrow/resized/minimum viewer and restored browse layouts",
+      "evidence": "apps/helm-tui layout/render/query-count/session-independence tests; scripts/e2e-tui-viewer.sh resize/restoration assertions; green forge e2e run"
+    },
+    {
+      "capability": "real TUI viewer and quick-view product loop",
+      "library": "committed dependency-free PTY driver under the OpenSpec change scripts directory",
+      "runtimeOwner": "forge e2e run launching target/release/helm-tui through a real pseudo-terminal",
+      "writes": "core viewer/quick-view session transitions and observable terminal frames from distinct fixtures",
+      "reads": "production crossterm input, core command/query results, terminal resize state, and process exit status",
+      "uiConsumer": "release-shaped helm-tui process",
+      "evidence": "scripts/e2e-tui-viewer.sh emits TUI_VIEWER_OK only after fixture-specific content, cleanup, restoration, and clean-exit assertions"
+    }
+  ]
+}

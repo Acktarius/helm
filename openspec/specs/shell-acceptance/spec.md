@@ -212,3 +212,50 @@ path, and the segment's results SHALL participate in the relative baseline compa
 - **WHEN** the viewer autorun mode runs its scroll segment on the large fixture
 - **THEN** frame percentiles for the segment appear in the machine-readable result line and are compared against the baseline
 
+### Requirement: Mouse and splitter acceptance observes durable product effects
+The V2-b mouse-interaction product loop SHALL execute through the shipping desktop bridge and SHALL not treat handler invocation or CSS class changes as proof. Selection and tab activation MUST be verified by fresh core queries; split persistence MUST be verified from the settings store or a restarted shell.
+
+#### Scenario: Mouse selection is product-loop proven
+- **WHEN** the acceptance run applies Ctrl-click and Shift-click to fixture rows
+- **THEN** fresh listing queries report exactly the expected selected rows and cursor
+
+#### Scenario: Tab activation is product-loop proven
+- **WHEN** the acceptance run clicks a background tab in the other pane
+- **THEN** a fresh Workspace query reports that tab and pane active
+
+#### Scenario: Split persistence is product-loop proven
+- **WHEN** the acceptance run completes a resize and restarts with the same settings file
+- **THEN** the restarted separator reports the stored split rather than the default
+
+### Requirement: Live-chrome acceptance observes domain effects
+Shell acceptance SHALL prove sort order from fixture rows, typed breadcrumb navigation, committed filter, exact displayed `WindowResult` count/rows, clear state, WebKit focus return, and local Location navigation. It SHALL assert the specified real-WebKit accessible structure. Placeholder rows, direct bridge/core inspection, a pane-chrome total, or presentation-only arrows/badges MUST NOT satisfy the gate.
+
+#### Scenario: Chrome acceptance fails on a stub
+- **WHEN** shell returns placeholders or controls do not mutate core-owned state
+- **THEN** dedicated acceptance fails because expected fixture rows, ordering, paths, window counts, accessibility attributes, focus, or navigation effects are absent
+
+### Requirement: Function-key-bar acceptance observes domain effects
+Acceptance for the function-key bar SHALL observe durable product effects, not
+presentation-only DOM changes. It SHALL prove that a bar button dispatches the
+mapped core command (observed through the resulting core/session state or opened
+surface) and that toggling visibility persists the `ui.fn_bar_hidden` setting
+across a restart.
+
+#### Scenario: Button dispatch is observed as a core effect
+- **WHEN** acceptance clicks a file-command button on the fn-bar
+- **THEN** the corresponding core command's effect is observed (opened surface or changed core state), not merely a style change
+
+#### Scenario: Hidden preference is a durable, observed effect
+- **WHEN** acceptance hides the bar and reloads settings
+- **THEN** the persisted `ui.fn_bar_hidden = true` is observed in the settings store, and the bar is absent on relaunch
+
+### Requirement: Acceptance proves context action command ordering
+The desktop acceptance surface SHALL offer a bounded context-menu mode that uses a
+fixture workspace and production shell orchestration to place a non-cursor row and run
+at least one context action. Success MUST be based on the observed core cursor and
+command effect or dispatch order, not on a frontend-only flag or printed placeholder.
+
+#### Scenario: Acceptance targets before dispatch
+- **WHEN** the context-menu acceptance mode selects an action for a non-cursor fixture row
+- **THEN** it reports success only after proving the row became the core cursor before the action ran
+

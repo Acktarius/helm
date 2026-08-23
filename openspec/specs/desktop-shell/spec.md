@@ -249,20 +249,19 @@ function.
 
 ### Requirement: Config-load failures are reported to the frontend
 
-The shell SHALL make available to the frontend the reason each of its configuration stores failed
-to load — queue, settings, session, and keymap. Today only the queue reason reaches the frontend,
-so a user whose settings or keymap file is malformed sees working defaults with no explanation
-anywhere in the window.
+The shell SHALL make available to the frontend the reason each of its configuration stores failed to load — queue, settings, session, keymap, and hotlist. A user whose configuration or hotlist file is malformed MUST see an explanation somewhere in the window rather than silent working defaults or an apparently fresh hotlist.
 
-These are shell facts — which file this process resolved and why it failed — so they SHALL be
-carried on the shell's own bridge surface rather than added to the core API. Forwarding them MUST
-NOT introduce any decision into the bridge, which forwards and decides nothing.
+These are shell facts — which file this process resolved and why it failed — so they SHALL be carried on the shell's own bridge surface rather than added to the core API. Forwarding them MUST NOT introduce any decision into the bridge, which forwards and decides nothing.
 
 #### Scenario: A malformed settings file is explained in the window
 
 - **WHEN** the shell starts with an unparseable settings file
-- **THEN** the shell opens with working defaults, and the reason — naming the file and the problem
-  — is available to the frontend
+- **THEN** the shell opens with working defaults, and the reason — naming the file and the problem — is available to the frontend
+
+#### Scenario: A malformed hotlist is explained in the window
+
+- **WHEN** the shell starts with an unparseable hotlist file
+- **THEN** browsing remains available and the reason — naming the hotlist file and the problem — is available to the frontend
 
 #### Scenario: A healthy start reports no reason
 
@@ -273,4 +272,130 @@ NOT introduce any decision into the bridge, which forwards and decides nothing.
 
 - **WHEN** the bridge module is inspected
 - **THEN** it forwards these reasons without deriving, formatting or deciding any of them
+
+### Requirement: The shell owns splitter presentation state without owning panel domain state
+The desktop shell MAY hold the live pane percentage and pointer geometry needed to render a drag, but SHALL continue to obtain paths, tabs, cursor, selection, sort, and filter from core. Splitter input SHALL update only geometry and the typed settings command; it MUST NOT mutate workspace state through a frontend-only path.
+
+#### Scenario: Resize leaves workspace state unchanged
+- **WHEN** the splitter is dragged and a fresh Workspace query is made
+- **THEN** pane paths, tabs, cursor, and selection are unchanged while the rendered widths differ
+
+#### Scenario: Domain mutation still crosses the bridge
+- **WHEN** modifier selection or direct tab activation occurs beside the splitter
+- **THEN** it reaches core through the common command path rather than changing a SolidJS copy
+
+### Requirement: Pane and tab controls expose stable interaction hooks
+The desktop frontend SHALL expose stable selectors and accessible names for tab activation, tab closing, and the pane separator so real-webview tests and assistive technology do not depend on volatile CSS classes.
+
+#### Scenario: Playwright locates interaction controls
+- **WHEN** the desktop renders two panes with multiple tabs
+- **THEN** the separator and each tab's activate and close action can be located by stable semantics
+
+### Requirement: One workspace-wide gateway exclusively owns product command dispatch
+The desktop SHALL define exactly one workspace-wide `CoreCommandGateway` as the mandatory entry for every product core `Command` and registered `Execute` dispatch. Components and helpers SHALL NOT call the bridge command-dispatch adapter directly. A structural guard and maintained call-site inventory SHALL permit only the gateway adapter to reach bridge command dispatch and SHALL cover keyboard and confirmation follow-ups; tab-strip activate/close; pane switch and row pointer/double-click plans; palette; location/navigation/history, hotlist, viewer, find, multi-rename, connections, settings/keymap/appearance, and intro overlays; queue/job submission; shipped autoruns; and pane chrome. Queries MAY run outside the gateway but SHALL NOT dispatch commands.
+
+Each one-off command SHALL occupy one exclusive gateway queue unit. Each addressed chrome action SHALL occupy one atomic exclusive unit spanning activation of its opaque tab, confirmation refresh, cancellation check, active-context mutation, and chrome/window refetch. No standalone command, including a context changer, MAY interleave within that unit. Per-pane latest-intent tokens SHALL serve only coalescing and stale-presentation rejection, and no addressed core mutation command SHALL be added.
+
+#### Scenario: Standalone context changers cannot redirect addressed chrome
+- **WHEN** an atomic header or filter action overlaps standalone `tab.activate`, active `tab.close` with replacement, `panel.switch`, a location/navigation/overlay action, or a keyboard/palette context changer
+- **THEN** the gateway serializes the complete units, tests assert the final core state of both involved tabs, and the dispatch trace contains no interleaving inside the addressed unit
+
+#### Scenario: Dispatch-site classification is exhaustive and guarded
+- **WHEN** the desktop command call-site inventory and structural boundary test run
+- **THEN** every shipped product `Command`/registered `Execute` site belongs to the single gateway, every inventoried context-changing class has a representative adversarial overlap test, and only the gateway adapter can reach bridge command dispatch
+
+#### Scenario: Superseded same-tab filter is cancelled before mutation
+- **WHEN** rapid filter intents for one tab queue before dispatch
+- **THEN** cancellation is checked inside the atomic unit before mutation, so only the latest pattern reaches core and only its refetch renders
+
+### Requirement: Keyboard routing respects editable targets
+Global desktop chord routing SHALL ignore editable targets, while Ctrl+F dispatched as `ui.quick_filter_open` SHALL focus the active pane's labelled quick-filter input and that input SHALL own Escape behavior.
+
+#### Scenario: Typing in filter does not dispatch global chords
+- **WHEN** a key event originates from the quick-filter input or another editable target
+- **THEN** normal text editing proceeds without global chord dispatch
+
+### Requirement: The shell renders and applies the function-key bar without owning its domain
+The shell SHALL position the function-key bar within the app chrome (below the
+progress strip, above the status bar) and SHALL apply the persisted
+`ui.fn_bar_hidden` preference to show or hide it, reading it at startup before
+first render the same way the persisted split ratio is applied. The shell SHALL
+route every fn-bar dispatch through the one workspace-wide `CoreCommandGateway`
+and SHALL register those call sites in the command-boundary inventory. The shell
+SHALL NOT move file-panel, registry, or keymap domain state into the bar; button
+labels and bindings come from `Query::Commands`.
+
+#### Scenario: Bar is hidden when the preference is set
+- **WHEN** the shell starts with `ui.fn_bar_hidden = true` in settings
+- **THEN** the shell renders no function-key bar and the rest of the chrome lays out as if the bar were absent
+
+#### Scenario: Bar dispatches only through the gateway
+- **WHEN** any fn-bar button is activated
+- **THEN** the command is dispatched via the `CoreCommandGateway`, and every such call site is present in the command-boundary inventory
+
+### Requirement: Context actions use the shell's single command route
+The desktop shell SHALL place the target row cursor through the existing pointer route
+before publishing context-menu state. It MUST activate a chosen context action through
+the same shell command-id entry point used by the command palette and function-key bar,
+including existing prompt, overlay, refresh, quick-view, and error behavior. The menu
+component MUST NOT send bridge commands directly or hold cursor/selection state.
+
+#### Scenario: Prompt-backed action reuses shell handling
+- **WHEN** the user chooses Rename from the context menu
+- **THEN** the existing rename prompt opens and confirmation dispatches through the one workspace command gateway
+
+#### Scenario: Overlay action reuses shell routing
+- **WHEN** the user chooses View from the context menu
+- **THEN** the viewer opens through the shared post-execute overlay routing path
+
+#### Scenario: Cursor placement precedes action
+- **WHEN** a context action is chosen for a non-cursor row
+- **THEN** the gateway observes cursor placement before the chosen action and no frontend shadow cursor is consulted
+
+### Requirement: Cross-pane drops commit as one identity-checked command unit
+The desktop shell SHALL route an accepted in-app drop through the single workspace-wide `CoreCommandGateway`. The gateway SHALL serialize source-tab activation, source and destination identity confirmation, generation-checked source cursor placement, and the existing `file.copy` or `file.move` command as one unit that no independent command can enter between.
+
+The shell MUST capture the source pane, source opaque tab id, rendered view index, rendered listing generation, destination pane, and destination opaque tab id. It MUST refuse the operation before cursor placement or job submission when either captured tab is no longer the active tab of its captured pane. A source index from a changed listing generation MUST be refused by core rather than redirected to another row, including when the index remains in range.
+
+#### Scenario: Valid drop preserves command order
+- **WHEN** both captured tabs remain current at commit time
+- **THEN** the gateway confirms them and sends `tab.activate`, generation-checked `cursor.to`, and exactly one of `file.copy` or `file.move` in that order without interleaving
+
+#### Scenario: Destination tab changed during the drag
+- **WHEN** the destination pane's active tab differs from the captured destination tab at commit time
+- **THEN** the gateway reports a stale outcome and sends neither cursor placement nor a file-operation command
+
+#### Scenario: Source listing changed during the drag
+- **WHEN** the source tab's generation differs from the rendered generation captured at drag start, even though the captured index remains in range
+- **THEN** core refuses `cursor.to` with a typed generation-mismatch error and no copy or move job is submitted
+
+#### Scenario: Gateway remains usable after refusal
+- **WHEN** a drag unit is refused or fails
+- **THEN** the gateway clears that unit from its queue and a later ordinary product command can execute
+
+### Requirement: Help participates in the shared overlay lifecycle
+After successful `ui.help_open` execution, the desktop shell SHALL open Keyboard Help through the shared overlay router regardless of whether activation came from a chord, palette, or fn-bar menu. While Help is open, the shared suppression state MUST prevent workspace chords from reaching core while the search input continues to accept editable text. Escape and the visible Close control SHALL use one dismissal path and restore focus to the active pane's file list.
+
+#### Scenario: F1 opens Help without a new dispatch path
+- **WHEN** the active keymap resolves F1 to `ui.help_open` and the gateway executes it successfully
+- **THEN** the shell opens Help through post-execute routing and no component bypasses the workspace gateway
+
+#### Scenario: Search input does not feed workspace chords
+- **WHEN** the Help search field is focused and the user types or presses a chord bound to a workspace command
+- **THEN** the input receives editable text as appropriate and no workspace command is dispatched
+
+#### Scenario: Keyboard dismissal restores pane focus
+- **WHEN** Help opened from a focused pane and the user presses Escape
+- **THEN** the dialog closes and focus returns to that pane's file list
+
+### Requirement: The shell attaches the persistent hotlist store
+The desktop shell SHALL resolve `HELM_HOTLIST_FILE` as a complete path override or use the core default `data_dir()/hotlist.toml`, then load and attach that store before hotlist commands become available. A missing file SHALL start with an empty hotlist. A resolution or load failure MUST NOT prevent browsing and MUST be retained as a hotlist configuration diagnostic.
+
+#### Scenario: Override selects the complete store path
+- **WHEN** `HELM_HOTLIST_FILE` names an isolated file
+- **THEN** the shell loads and writes that file rather than the platform default
+
+#### Scenario: Broken store does not stop browsing
+- **WHEN** the configured hotlist file cannot be parsed or read
+- **THEN** ordinary panes remain usable, the hotlist store is not attached, and the shell retains the actionable reason
 

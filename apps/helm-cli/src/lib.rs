@@ -96,7 +96,8 @@ use helm_core::ListingSession;
 use helm_core::{
     build_registry, candidate_from_service, default_keymap_with_user_overrides, handle_command,
     handle_query, locations_from_snapshot, to_api_event, AutoReconnectOptions, ConnectionKind,
-    ConnectionStore, DiscoveredKind, Keymap, LocationKind, Registry, SavedConnection, Workspace,
+    ConnectionStore, DiscoveredKind, HotlistStore, Keymap, LocationKind, Registry, SavedConnection,
+    Workspace,
 };
 use helm_platform::credentials::{
     sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
@@ -338,6 +339,9 @@ pub struct WorkspaceConnectionsOptions {
     /// workspace opens [`helm_core::SessionStore::open_default`]
     /// (`data_dir()/session.toml`).
     pub session_store: Option<PathBuf>,
+    /// Override hotlist TOML path (`--hotlist-store`). When `None`, workspace
+    /// opens [`HotlistStore::open_default`] (`data_dir()/hotlist.toml`).
+    pub hotlist_store: Option<PathBuf>,
     /// Skip auto-reconnect on workspace open (`--no-auto-reconnect`).
     pub no_auto_reconnect: bool,
     /// Use in-memory [`FakeCredentialStore`] (fixture / CI; no OS keychain).
@@ -398,6 +402,40 @@ pub enum CliCaseTransform {
     Upper,
     Lower,
     Title,
+}
+
+/// Entry-kind restriction accepted by `helm-cli find --target`.
+///
+/// Mirrors [`helm_core::command::FindTargetArg`] lowercase wire strings
+/// without pulling clap into helm-core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliFindTarget {
+    All,
+    Files,
+    Dirs,
+}
+
+/// Map a parsed `--target` onto the `find.start` wire value.
+fn cli_find_target_wire(target: CliFindTarget) -> &'static str {
+    match target {
+        CliFindTarget::All => "all",
+        CliFindTarget::Files => "files",
+        CliFindTarget::Dirs => "dirs",
+    }
+}
+
+/// Optional power-search filters for [`run_find`]. `false` / `None` entries
+/// stay off the wire so `find.start` serde defaults apply.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FindFilterFlags {
+    pub match_case: bool,
+    pub regex: bool,
+    pub whole_words: bool,
+    pub target: Option<CliFindTarget>,
+    pub min_size: Option<u64>,
+    pub max_size: Option<u64>,
+    pub modified_within_days: Option<u32>,
+    pub max_depth: Option<u32>,
 }
 
 impl CliCaseTransform {
@@ -667,6 +705,30 @@ pub enum Commands {
         /// Optional UTF-8 content substring.
         #[arg(long)]
         content: Option<String>,
+        /// Case-sensitive name and content matching.
+        #[arg(long)]
+        match_case: bool,
+        /// Treat every `;`-separated `--name` part as a regular expression.
+        #[arg(long)]
+        regex: bool,
+        /// Content matches must be whole words (ASCII word bytes).
+        #[arg(long)]
+        whole_words: bool,
+        /// Entry-kind restriction. Omitted → all entries.
+        #[arg(long, value_enum)]
+        target: Option<CliFindTarget>,
+        /// Minimum entry size in bytes.
+        #[arg(long)]
+        min_size: Option<u64>,
+        /// Maximum entry size in bytes.
+        #[arg(long)]
+        max_size: Option<u64>,
+        /// Only entries modified within the last N days.
+        #[arg(long)]
+        modified_within_days: Option<u32>,
+        /// Walk depth cap: `0` = root entries only. Omitted = unlimited.
+        #[arg(long)]
+        max_depth: Option<u32>,
         /// Window offset into find hits.
         #[arg(long, default_value_t = 0)]
         offset: u64,
@@ -781,8 +843,26 @@ pub enum Commands {
         action: SoakAction,
     },
     /// Open one real [`helm_core::Workspace`] rooted at `--root` (both
-    /// panes) and drive it with newline-delimited `exec`/`query` directives
-    /// read from stdin — see [`run_workspace`] for the directive grammar.
+    /// panes) and drive it with newline-delimited directives read from stdin.
+    #[command(
+        long_about = "Open one real workspace rooted at --root and drive it with newline-delimited directives from stdin.
+
+Stdin grammar:
+  exec <command-id>
+  exec <command-id> <JSON argument object>
+  exec-nowait <command-id> [<JSON argument object>]
+  navigate <JSON-encoded VPathRepr string>
+  wait
+  flush-session
+  query window <left|right>
+  query pane-chrome <left|right>
+  query selection|cursor|path|listing-status <left|right>
+  query locations
+  query connections
+  query hotlist|find|view|quick-view|tab-history|session
+
+Pane directives require the literal side `left` or `right`."
+    )]
     Workspace {
         /// OS path both panes' initial tab open at.
         ///
@@ -840,6 +920,9 @@ pub enum Commands {
         /// Session TOML path (default: `data_dir()/session.toml`).
         #[arg(long, value_name = "PATH")]
         session_store: Option<PathBuf>,
+        /// Hotlist TOML path (default: `data_dir()/hotlist.toml`).
+        #[arg(long, value_name = "PATH")]
+        hotlist_store: Option<PathBuf>,
         /// Skip auto-reconnect of saved connections on workspace open.
         #[arg(long, default_value_t = false)]
         no_auto_reconnect: bool,
@@ -1232,9 +1315,9 @@ pub enum SettingsAction {
     /// Set one settings field.
     Set {
         /// Field name — one of `ui.theme`, `ui.first_run_seen`,
-        /// `keymap.preset`, `tools.editor`, `viewer.default_mode`,
-        /// `panel.show_hidden`, `panel.sort_key`, `panel.sort_direction`,
-        /// `safety.confirm_permanent_delete`.
+        /// `ui.pane_split_percent`, `keymap.preset`, `tools.editor`,
+        /// `viewer.default_mode`, `panel.show_hidden`, `panel.sort_key`,
+        /// `panel.sort_direction`, `safety.confirm_permanent_delete`.
         field: String,
         /// New value: for the enumerated fields (`ui.theme`,
         /// `keymap.preset`, `viewer.default_mode`, `panel.sort_key`,
@@ -1242,9 +1325,10 @@ pub enum SettingsAction {
         /// checked by core's typed refusal (`system | dark | light |
         /// night-helm`, `helm-default | vanilla-tc`, `auto | text | hex`,
         /// `name | ext | size | mtime`, `asc | desc` respectively);
-        /// `tools.editor` is freeform; the booleans (`ui.first_run_seen`,
-        /// `panel.show_hidden`, `safety.confirm_permanent_delete`) are
-        /// exactly `true`/`false`.
+        /// `tools.editor` is freeform; `ui.pane_split_percent` is an integer
+        /// from 25 through 75; the booleans (`ui.first_run_seen`,
+        /// `panel.show_hidden`, `safety.confirm_permanent_delete`) are exactly
+        /// `true`/`false`.
         value: String,
     },
 }
@@ -1383,10 +1467,34 @@ fn run_main_inner() -> Result<(), CliError> {
             root,
             name,
             content,
+            match_case,
+            regex,
+            whole_words,
+            target,
+            min_size,
+            max_size,
+            modified_within_days,
+            max_depth,
             offset,
             len,
         } => {
-            let out = run_find(&root, &name, content, offset, len)?;
+            let out = run_find(
+                &root,
+                &name,
+                content,
+                FindFilterFlags {
+                    match_case,
+                    regex,
+                    whole_words,
+                    target,
+                    min_size,
+                    max_size,
+                    modified_within_days,
+                    max_depth,
+                },
+                offset,
+                len,
+            )?;
             print!("{out}");
             Ok(())
         }
@@ -1439,6 +1547,7 @@ fn run_main_inner() -> Result<(), CliError> {
             connections_store,
             settings_store,
             session_store,
+            hotlist_store,
             no_auto_reconnect,
             fake_credentials,
         } => {
@@ -1458,6 +1567,7 @@ fn run_main_inner() -> Result<(), CliError> {
                 connections_store,
                 settings_store,
                 session_store,
+                hotlist_store,
                 no_auto_reconnect,
                 fake_credentials,
             };
@@ -2116,9 +2226,9 @@ impl DriveProbe for FixtureDriveProbe {
 /// Load a JSON drives fixture into a [`DriveCache`].
 ///
 /// Expected shape: a JSON array of objects with `root` (string path),
-/// `label` (string), and `kind` (`system` | `local` | `network`). Used by
-/// `helm-cli workspace --drives-fixture` so product-loop / CI never needs a
-/// real NAS mount.
+/// `label` (string), `kind` (`system` | `local` | `network`), and optional
+/// unsigned `total_bytes` / `available_bytes`. Used by `helm-cli workspace
+/// --drives-fixture` so product-loop / CI never needs a real NAS mount.
 fn load_drives_fixture(path: &Path) -> Result<DriveCache, CliError> {
     let text = std::fs::read_to_string(path).map_err(|e| {
         CliError::Msg(format!(
@@ -2176,10 +2286,20 @@ fn load_drives_fixture(path: &Path) -> Result<DriveCache, CliError> {
                 )));
             }
         };
+        let total_bytes = fixture_optional_u64(obj, "total_bytes", path, i)?;
+        let available_bytes = fixture_optional_u64(obj, "available_bytes", path, i)?;
+        if total_bytes.is_some() != available_bytes.is_some() {
+            return Err(CliError::Msg(format!(
+                "drives fixture {}: entry {i} `total_bytes` and `available_bytes` must both be present or both be omitted",
+                path.display()
+            )));
+        }
         entries.push(DriveEntry {
             root: PathBuf::from(root),
             label: label.to_owned(),
             kind,
+            total_bytes,
+            available_bytes,
         });
     }
     Ok(DriveCache::new(Box::new(FixtureDriveProbe {
@@ -2188,6 +2308,23 @@ fn load_drives_fixture(path: &Path) -> Result<DriveCache, CliError> {
             errors: Vec::new(),
         },
     })))
+}
+
+fn fixture_optional_u64(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    path: &Path,
+    entry_index: usize,
+) -> Result<Option<u64>, CliError> {
+    let Some(value) = obj.get(field) else {
+        return Ok(None);
+    };
+    value.as_u64().map(Some).ok_or_else(|| {
+        CliError::Msg(format!(
+            "drives fixture {}: entry {entry_index} `{field}` must be an unsigned 64-bit integer",
+            path.display()
+        ))
+    })
 }
 
 /// Every currently open tab's window, addressed by [`TabId`] via
@@ -2396,11 +2533,14 @@ pub fn run_sort_local(
 
 /// Recursive find under `root`: open a [`Workspace`], dispatch `find.start`,
 /// wait for the session to complete, then print a bounded hit window
-/// (full VPath per line, same row shape as listings).
+/// (full VPath per line, same row shape as listings) followed by a
+/// hits/scanned summary. Optional power-search flags are only put on the
+/// wire when given, so omitted flags keep the `find.start` serde defaults.
 pub fn run_find(
     root: &Path,
     name: &str,
     content: Option<String>,
+    filters: FindFilterFlags,
     offset: u64,
     len: u32,
 ) -> Result<String, CliError> {
@@ -2408,6 +2548,30 @@ pub fn run_find(
     let mut args = serde_json::json!({ "name": name });
     if let Some(content) = content {
         args["content"] = serde_json::Value::String(content);
+    }
+    if filters.match_case {
+        args["match_case"] = serde_json::Value::Bool(true);
+    }
+    if filters.regex {
+        args["regex"] = serde_json::Value::Bool(true);
+    }
+    if filters.whole_words {
+        args["whole_words"] = serde_json::Value::Bool(true);
+    }
+    if let Some(target) = filters.target {
+        args["target"] = serde_json::Value::String(cli_find_target_wire(target).into());
+    }
+    if let Some(min_size) = filters.min_size {
+        args["size_min"] = serde_json::Value::Number(min_size.into());
+    }
+    if let Some(max_size) = filters.max_size {
+        args["size_max"] = serde_json::Value::Number(max_size.into());
+    }
+    if let Some(days) = filters.modified_within_days {
+        args["modified_within_days"] = serde_json::Value::Number(days.into());
+    }
+    if let Some(depth) = filters.max_depth {
+        args["max_depth"] = serde_json::Value::Number(depth.into());
     }
     handle_command(
         &mut ws,
@@ -2427,7 +2591,12 @@ pub fn run_find(
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     match result {
-        QueryResult::Find(find) => Ok(format_window(&find.window)),
+        QueryResult::Find(find) => Ok(format!(
+            "{}total: {}\nscanned: {}\n",
+            format_window(&find.window),
+            find.window.total,
+            find.scanned
+        )),
         other => unreachable!("Query::Find always answers with QueryResult::Find, got {other:?}"),
     }
 }
@@ -2973,11 +3142,13 @@ enum Directive {
     /// Like [`Self::Exec`], but does **not** wait for listings — used to
     /// probe Slow / mid-hang `query window` before first-batch timeout.
     ExecNoWait { id: String, args: serde_json::Value },
+    /// `navigate <JSON-encoded VPathRepr string>`: dispatch typed navigation
+    /// through the same frontend command surface, then wait for its listing.
+    Navigate { path: VPathRepr },
     /// `wait`: block until every open tab's listing is `complete` (or timeout).
     Wait,
-    /// `query window <pane>`: print the pane's active tab's window, one
-    /// `name\tsize` line per entry (size is `Row.size` — `0` for dirs until
-    /// `select.toggle_size` lands a recursive total).
+    /// `query window <pane>`: print the pane's active tab's window rows and
+    /// a deterministic JSON summary from the same result.
     QueryWindow { pane: PaneSide },
     /// `query selection <pane>`: print `selection: <name> <name> …` (sorted)
     /// or `selection: (none)`.
@@ -2990,9 +3161,18 @@ enum Directive {
     /// `listing_error:` from the pane's active window (listing deadlines).
     QueryListingStatus { pane: PaneSide },
     /// `query locations`: print each Location via [`Query::Locations`]
-    /// (ids/labels/kinds/roots). Does **not** go through `locations.list`'s
-    /// command handler, which discards the `Vec`.
+    /// (ids/labels/kinds/roots/availability/raw capacity). Does **not** go through
+    /// `locations.list`'s command handler, which discards the `Vec`.
     QueryLocations,
+    /// `query pane-chrome <pane>`: resolve the pane's opaque active tab and
+    /// print its bounded core-owned chrome (never rows or total).
+    QueryPaneChrome { pane: PaneSide },
+    /// `query connections`: print saved connection status and shared Location
+    /// identity via [`Query::Connections`].
+    QueryConnections,
+    /// `query hotlist`: print one exact JSON name/path record per persisted
+    /// entry, in stored order, via [`Query::Hotlist`].
+    QueryHotlist,
     /// `query find`: print active find-session hits (full VPath per line), or
     /// fail when no session is attached.
     QueryFind,
@@ -3065,6 +3245,19 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                 Ok(Directive::Exec { id, args })
             }
         }
+        "navigate" => {
+            if rest.is_empty() {
+                return Err(CliError::Msg(
+                    "navigate requires a JSON-encoded VPathRepr string".into(),
+                ));
+            }
+            let path = serde_json::from_str::<VPathRepr>(rest).map_err(|error| {
+                CliError::Msg(format!(
+                    "invalid JSON VPathRepr for `navigate`: {error} (got `{rest}`)"
+                ))
+            })?;
+            Ok(Directive::Navigate { path })
+        }
         "wait" => {
             if !rest.is_empty() {
                 return Err(CliError::Msg(format!(
@@ -3077,13 +3270,18 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             let mut it = rest.splitn(2, char::is_whitespace);
             let sub = it.next().unwrap_or("");
             match sub {
-                "locations" => {
+                "locations" | "connections" | "hotlist" => {
                     if !it.next().unwrap_or("").trim().is_empty() {
-                        return Err(CliError::Msg(
-                            "query locations takes no pane (got trailing tokens)".into(),
-                        ));
+                        return Err(CliError::Msg(format!(
+                            "query {sub} takes no pane (got trailing tokens)"
+                        )));
                     }
-                    Ok(Directive::QueryLocations)
+                    Ok(match sub {
+                        "locations" => Directive::QueryLocations,
+                        "connections" => Directive::QueryConnections,
+                        "hotlist" => Directive::QueryHotlist,
+                        _ => unreachable!("matched a no-pane query"),
+                    })
                 }
                 "find" => {
                     if !it.next().unwrap_or("").trim().is_empty() {
@@ -3125,10 +3323,12 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     }
                     Ok(Directive::QuerySession)
                 }
-                "window" | "selection" | "cursor" | "path" | "listing-status" => {
+                "window" | "pane-chrome" | "selection" | "cursor" | "path"
+                | "listing-status" => {
                     let pane = parse_pane(it.next().unwrap_or("").trim())?;
                     Ok(match sub {
                         "window" => Directive::QueryWindow { pane },
+                        "pane-chrome" => Directive::QueryPaneChrome { pane },
                         "selection" => Directive::QuerySelection { pane },
                         "cursor" => Directive::QueryCursor { pane },
                         "path" => Directive::QueryPath { pane },
@@ -3137,12 +3337,12 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `window`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
+                    "unknown query `{other}` (expected `window`, `pane-chrome`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `connections`, `hotlist`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
         other => Err(CliError::Msg(format!(
-            "unknown directive `{other}` (expected `exec`, `exec-nowait`, `wait`, `flush-session`, or `query`): {line:?}"
+            "unknown directive `{other}` (expected `exec`, `exec-nowait`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
         ))),
     }
 }
@@ -3427,13 +3627,83 @@ fn format_location_kind(kind: helm_core::LocationKind) -> &'static str {
     }
 }
 
-fn format_api_location_kind(kind: helm_api::LocationKind) -> &'static str {
-    match kind {
-        helm_api::LocationKind::System => "system",
-        helm_api::LocationKind::Local => "local",
-        helm_api::LocationKind::Network => "network",
-        helm_api::LocationKind::Remote => "remote",
+fn json_record(prefix: &str, value: &impl serde::Serialize) -> Result<String, CliError> {
+    let payload = serde_json::to_string(value)
+        .map_err(|error| CliError::Msg(format!("could not serialize {prefix} record: {error}")))?;
+    Ok(format!("{prefix}: {payload}\n"))
+}
+
+fn format_pane_chrome(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    pane: PaneSide,
+) -> Result<String, CliError> {
+    let tab = active_tab_id(ws, ctx, pane)?;
+    let result = handle_query(
+        Some(ws),
+        &ctx.registry,
+        &ctx.keymap,
+        Query::PaneChrome { tab },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let chrome = match result {
+        QueryResult::PaneChrome(chrome) => chrome,
+        other => unreachable!(
+            "Query::PaneChrome always answers with QueryResult::PaneChrome, got {other:?}"
+        ),
+    };
+    let pane = match pane {
+        PaneSide::Left => "left",
+        PaneSide::Right => "right",
+    };
+    let mut record = serde_json::json!({
+            "pane": pane,
+            "path": chrome.path,
+            "provider_kind": chrome.provider_kind,
+            "provider_label": chrome.provider_label,
+            "sort_key": chrome.sort_key,
+            "sort_direction": chrome.sort_direction,
+            "filter": chrome.filter,
+            "breadcrumbs": chrome.breadcrumbs,
+    });
+    if let Some(capacity) = chrome.capacity {
+        record["capacity"] = serde_json::json!(capacity);
     }
+    json_record("pane-chrome", &record)
+}
+
+fn format_connections(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String, CliError> {
+    let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Connections)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let infos = match result {
+        QueryResult::Connections(infos) => infos,
+        other => unreachable!(
+            "Query::Connections always answers with QueryResult::Connections, got {other:?}"
+        ),
+    };
+    let mut out = String::new();
+    for info in &infos {
+        out.push_str(&json_record("connection", info)?);
+    }
+    Ok(out)
+}
+
+/// Persisted directory shortcuts through [`Query::Hotlist`]. JSON records
+/// keep names and paths exact even when either contains spaces or punctuation.
+fn format_hotlist(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String, CliError> {
+    let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Hotlist)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let entries = match result {
+        QueryResult::Hotlist(entries) => entries,
+        other => {
+            unreachable!("Query::Hotlist always answers with QueryResult::Hotlist, got {other:?}")
+        }
+    };
+    let mut out = String::new();
+    for entry in &entries {
+        out.push_str(&json_record("hotlist", entry)?);
+    }
+    Ok(out)
 }
 
 /// Locations registry through [`Query::Locations`] — same wire as desktop.
@@ -3448,13 +3718,7 @@ fn format_locations(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String,
     };
     let mut out = String::new();
     for loc in &infos {
-        out.push_str(&format!(
-            "location: id={} kind={} label={} root={}\n",
-            loc.id,
-            format_api_location_kind(loc.kind),
-            loc.label,
-            loc.root.as_str()
-        ));
+        out.push_str(&json_record("location", loc)?);
     }
     Ok(out)
 }
@@ -3485,10 +3749,17 @@ fn print_location(loc: &helm_core::Location) {
 /// - `exec-nowait <command-id>` — same dispatch, but skips the listing wait
 ///   (and queue settle). Used with `query listing-status` / `query window`
 ///   to prove mid-hang queries stay non-blocking under `--hang-list`.
+/// - `navigate <JSON-encoded VPathRepr string>` — dispatch typed
+///   [`Command::Navigate`] and wait for its listing to complete.
 /// - `wait` — block until every open tab's listing is `complete`.
 /// - `query window <pane>` — one `name\tsize` line per entry (`Row.size`;
-///   directories stay `0` until `select.toggle_size` lands a recursive total).
+///   directories stay `0` until `select.toggle_size` lands a recursive total),
+///   followed by `window: <json>` containing exact `total`, `offset`,
+///   `row_count`, and `complete` facts from that same fresh [`WindowResult`].
 ///   One-shot `ls` still prints names only.
+/// - `query pane-chrome <pane>` — one `pane-chrome: <json>` record containing
+///   side/provider/path/sort/filter and the typed breadcrumb array for the
+///   internally resolved active opaque tab. Chrome has no listing rows/total.
 /// - `query selection <pane>` — `selection: <name> <name> …` sorted, or
 ///   `selection: (none)`.
 /// - `query cursor <pane>` — `cursor: <name>`, or `cursor: (none)` when
@@ -3496,9 +3767,13 @@ fn print_location(loc: &helm_core::Location) {
 /// - `query path <pane>` — `path: <vpath>` for the pane's active tab.
 /// - `query listing-status <pane>` — `enumeration_phase:` / `listing_error:`
 ///   from the pane's active window (Slow / Failed / ListingTimeout, …).
-/// - `query locations` — one `location: id=… kind=… label=… root=…` line per
-///   Location via [`Query::Locations`] (not the discarding `locations.list`
-///   command handler).
+/// - `query locations` — one `location: <json>` [`helm_api::LocationInfo`]
+///   DTO per Location via [`Query::Locations`] (not the discarding
+///   `locations.list` handler).
+/// - `query connections` — one `connection: <json>` non-secret
+///   [`helm_api::ConnectionInfo`] DTO per saved connection, including separate
+///   credential presence / connected / availability facts and the shared
+///   mounted-Location id.
 /// - `query find` — one full VPath per line from the active find session via
 ///   [`Query::Find`]; errors when no session is active.
 ///   After `exec find.start`, the session waits for find completion before
@@ -3512,6 +3787,8 @@ fn print_location(loc: &helm_core::Location) {
 /// - `query tab-history` — active tab back/forward stacks via
 ///   [`Query::TabHistory`] (`back: <path>` / `forward: <path>` per entry, or
 ///   `(none)` when empty)
+/// - `query hotlist` — one exact `hotlist: {"name":...,"path":...}` JSON
+///   record per entry from [`Query::Hotlist`], in persisted order
 ///
 /// Optional `drives_fixture` injects a JSON drive probe (see
 /// [`load_drives_fixture`]) so locations list/open can be proven without a
@@ -3596,6 +3873,9 @@ pub fn run_workspace(
         }
         None => open_workspace_from_session(root, drives, session_store, Some(&settings_store))?,
     };
+    let hotlist_store = hotlist_store_from_flag(connections.hotlist_store.clone())?;
+    ws.attach_hotlist_store(hotlist_store)
+        .map_err(hotlist_cli_error)?;
     apply_workspace_connections(&mut ws, sftp, connections)?;
     if let Some(reason) = ws.session_load_error() {
         eprintln!("session restore: {reason}");
@@ -3661,6 +3941,11 @@ pub fn run_workspace(
                 handle_command(&mut ws, &ctx.registry, Command::Execute { id, args })
                     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
             }
+            Directive::Navigate { path } => {
+                handle_command(&mut ws, &ctx.registry, Command::Navigate { path })
+                    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+                wait_workspace_ready(&mut ws, &ctx)?;
+            }
             Directive::Wait => {
                 wait_workspace_ready(&mut ws, &ctx)?;
             }
@@ -3671,6 +3956,21 @@ pub fn run_workspace(
             Directive::QueryWindow { pane } => {
                 let window = window_for_pane(&mut ws, &ctx, pane)?;
                 print!("{}", format_window_with_sizes(&window));
+                print!(
+                    "{}",
+                    json_record(
+                        "window",
+                        &serde_json::json!({
+                            "total": window.total,
+                            "offset": 0,
+                            "row_count": window.rows.len(),
+                            "complete": window.complete,
+                        }),
+                    )?
+                );
+            }
+            Directive::QueryPaneChrome { pane } => {
+                print!("{}", format_pane_chrome(&mut ws, &ctx, pane)?);
             }
             Directive::QuerySelection { pane } => {
                 let window = window_for_pane(&mut ws, &ctx, pane)?;
@@ -3708,6 +4008,12 @@ pub fn run_workspace(
             }
             Directive::QueryLocations => {
                 print!("{}", format_locations(&mut ws, &ctx)?);
+            }
+            Directive::QueryConnections => {
+                print!("{}", format_connections(&mut ws, &ctx)?);
+            }
+            Directive::QueryHotlist => {
+                print!("{}", format_hotlist(&mut ws, &ctx)?);
             }
             Directive::QueryFind => {
                 let result = handle_query(
@@ -3874,6 +4180,19 @@ fn session_store_from_flag(store: Option<PathBuf>) -> Result<helm_core::SessionS
     }
 }
 
+fn hotlist_store_from_flag(store: Option<PathBuf>) -> Result<HotlistStore, CliError> {
+    match store {
+        Some(path) => Ok(HotlistStore::at(path)),
+        None => HotlistStore::open_default()
+            .map_err(helm_core::CoreError::from)
+            .map_err(hotlist_cli_error),
+    }
+}
+
+fn hotlist_cli_error(error: helm_core::CoreError) -> CliError {
+    CliError::Msg(describe_api_error(&ApiError::from(error)))
+}
+
 /// Format one saved connection for `connections list` stdout from the wire
 /// [`ConnectionInfo`] shape. Status flags (`connected`, `credential_present`)
 /// are intentionally omitted — the CLI list line predates them and scripts
@@ -3991,11 +4310,16 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         }
     };
     Ok(format!(
-        "settings: ui.theme={} ui.first_run_seen={} keymap.preset={} tools.editor={:?} \
+        "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
+         ui.fn_bar_hidden={} ui.density={} \
+         keymap.preset={} tools.editor={:?} \
          viewer.default_mode={} panel.show_hidden={} panel.sort_key={} \
          panel.sort_direction={} safety.confirm_permanent_delete={}\n",
         theme_choice_str(snapshot.ui.theme),
         snapshot.ui.first_run_seen,
+        snapshot.ui.pane_split_percent,
+        snapshot.ui.fn_bar_hidden,
+        density_choice_str(snapshot.ui.density),
         keymap_preset_str(snapshot.keymap.preset),
         snapshot.tools.editor,
         viewer_default_mode_str(snapshot.viewer.default_mode),
@@ -4008,9 +4332,10 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
 
 /// Valid `settings set` field names, in the order `run_settings_show` prints
 /// them — shared by the unknown-field refusal so the two never drift apart.
-const SETTINGS_FIELD_NAMES: &str = "ui.theme, ui.first_run_seen, keymap.preset, tools.editor, \
-     viewer.default_mode, panel.show_hidden, panel.sort_key, panel.sort_direction, \
-     safety.confirm_permanent_delete";
+const SETTINGS_FIELD_NAMES: &str =
+    "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.density, \
+     keymap.preset, tools.editor, viewer.default_mode, panel.show_hidden, panel.sort_key, \
+     panel.sort_direction, safety.confirm_permanent_delete";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
 /// on refusal. Shared by every boolean settings field
@@ -4047,6 +4372,8 @@ pub fn run_settings_set(
 ) -> Result<String, CliError> {
     let mut theme = None;
     let mut first_run_seen = None;
+    let mut pane_split_percent = None;
+    let mut fn_bar_hidden = None;
     let mut preset = None;
     let mut editor = None;
     let mut default_mode = None;
@@ -4054,10 +4381,20 @@ pub fn run_settings_set(
     let mut sort_key = None;
     let mut sort_direction = None;
     let mut confirm_permanent_delete = None;
+    let mut density = None;
 
     match field {
         "ui.theme" => theme = Some(value.to_owned()),
+        "ui.density" => density = Some(value.to_owned()),
         "ui.first_run_seen" => first_run_seen = Some(parse_settings_bool(field, value)?),
+        "ui.pane_split_percent" => {
+            pane_split_percent = Some(value.parse::<i64>().map_err(|_| {
+                CliError::Msg(format!(
+                    "invalid value `{value}` for {field}: expected an integer"
+                ))
+            })?)
+        }
+        "ui.fn_bar_hidden" => fn_bar_hidden = Some(parse_settings_bool(field, value)?),
         "keymap.preset" => preset = Some(value.to_owned()),
         "tools.editor" => editor = Some(value.to_owned()),
         "viewer.default_mode" => default_mode = Some(value.to_owned()),
@@ -4081,6 +4418,8 @@ pub fn run_settings_set(
         Command::UpdateSettings {
             theme,
             first_run_seen,
+            pane_split_percent,
+            fn_bar_hidden,
             preset,
             editor,
             default_mode,
@@ -4088,6 +4427,7 @@ pub fn run_settings_set(
             sort_key,
             sort_direction,
             confirm_permanent_delete,
+            density,
         },
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
@@ -4135,6 +4475,14 @@ fn theme_choice_str(theme: helm_api::ThemeChoice) -> &'static str {
         helm_api::ThemeChoice::Dark => "dark",
         helm_api::ThemeChoice::Light => "light",
         helm_api::ThemeChoice::NightHelm => "night-helm",
+    }
+}
+
+fn density_choice_str(density: helm_api::DensityChoice) -> &'static str {
+    match density {
+        helm_api::DensityChoice::Compact => "compact",
+        helm_api::DensityChoice::Default => "default",
+        helm_api::DensityChoice::Comfortable => "comfortable",
     }
 }
 
@@ -4550,8 +4898,8 @@ pub fn run_keymap_preset(
     run_settings_set("keymap.preset", preset, settings_store)
 }
 
-/// Enumerate mounted drives/mount roots via `helm-platform`, one root per
-/// line.
+/// Enumerate mounted drives/mount roots via `helm-platform`, one root and its
+/// available/total capacity per line.
 ///
 /// Predates `helm-api` entirely — there is no wire-level drives/mounts
 /// concept (`Query` has no such variant), and `MountTable` (the `helm-vfs`
@@ -4569,6 +4917,36 @@ fn parse_drive_kind_arg(raw: &str) -> Result<VolumeKind, String> {
         other => Err(format!(
             "unknown kind `{other}` (expected system|local|network)"
         )),
+    }
+}
+
+fn format_binary_bytes(bytes: u64, show_fraction_for_exact_value: bool) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+
+    let mut unit_index = 0usize;
+    let mut divisor = 1u64;
+    while unit_index + 1 < UNITS.len() && bytes >= divisor.saturating_mul(1024) {
+        unit_index += 1;
+        divisor = divisor.saturating_mul(1024);
+    }
+
+    if unit_index == 0 {
+        return format!("{bytes} B");
+    }
+    if !show_fraction_for_exact_value && bytes.is_multiple_of(divisor) {
+        return format!("{} {}", bytes / divisor, UNITS[unit_index]);
+    }
+    format!("{:.1} {}", bytes as f64 / divisor as f64, UNITS[unit_index])
+}
+
+fn drive_space_text(entry: &DriveEntry) -> String {
+    match (entry.available_bytes, entry.total_bytes) {
+        (Some(available), Some(total)) => format!(
+            "{} free of {}",
+            format_binary_bytes(available, true),
+            format_binary_bytes(total, false)
+        ),
+        _ => "space unknown".to_owned(),
     }
 }
 
@@ -4601,6 +4979,8 @@ pub fn run_drives(
         }
         matched += 1;
         out.push_str(&entry.root.display().to_string());
+        out.push('\t');
+        out.push_str(&drive_space_text(entry));
         out.push('\n');
     }
     for err in &snapshot.errors {
@@ -6600,6 +6980,7 @@ mod tests {
                 connections_store: None,
                 settings_store: None,
                 session_store: None,
+                hotlist_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -6629,6 +7010,7 @@ mod tests {
                 connections_store: Some(custom.clone()),
                 settings_store: None,
                 session_store: None,
+                hotlist_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -6660,6 +7042,7 @@ mod tests {
                 connections_store: None,
                 settings_store: None,
                 session_store: None,
+                hotlist_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -6689,6 +7072,7 @@ mod tests {
                 connections_store: None,
                 settings_store: Some(custom.clone()),
                 session_store: None,
+                hotlist_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -6767,6 +7151,7 @@ mod tests {
                 connections_store: Some(store_dir.path().join("connections.toml")),
                 settings_store: Some(settings_path.clone()),
                 session_store: None,
+                hotlist_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -6789,6 +7174,8 @@ mod tests {
             Command::UpdateSettings {
                 theme: Some("dark".to_owned()),
                 first_run_seen: Some(true),
+                pane_split_percent: None,
+                fn_bar_hidden: None,
                 preset: None,
                 editor: None,
                 default_mode: None,
@@ -6796,6 +7183,7 @@ mod tests {
                 sort_key: None,
                 sort_direction: None,
                 confirm_permanent_delete: None,
+                density: None,
             },
         )
         .expect("settings update must succeed");
@@ -6976,6 +7364,7 @@ mod tests {
                 connections_store: None,
                 settings_store: None,
                 session_store: Some(session_path),
+                hotlist_store: Some(store_dir.path().join("hotlist.toml")),
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -7175,6 +7564,11 @@ mod tests {
             out.contains("ui.first_run_seen=false"),
             "show must print the default flag, got: {out}"
         );
+        let default_split = helm_core::Settings::default().ui.pane_split_percent;
+        assert!(
+            out.contains(&format!("ui.pane_split_percent={default_split}")),
+            "show must print the configured pane split default, got: {out}"
+        );
         // phase-7 task 1.4: every task-1.3 field must show too, at its
         // schema default (`crates/helm-core/src/settings.rs` defaults),
         // computed here rather than quoted from the brief.
@@ -7231,6 +7625,33 @@ mod tests {
         );
     }
 
+    /// `settings set ui.pane_split_percent` crosses the CLI transport and
+    /// persists the numeric value rather than merely advertising the field.
+    #[test]
+    fn settings_set_pane_split_percent_then_show_round_trip() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+        let fixture_percent = helm_core::Settings::default().ui.pane_split_percent + 13;
+
+        run_settings_set(
+            "ui.pane_split_percent",
+            &fixture_percent.to_string(),
+            Some(settings_path.clone()),
+        )
+        .expect("set ui.pane_split_percent");
+
+        let body = std::fs::read_to_string(&settings_path).expect("settings file written");
+        assert!(
+            body.contains(&format!("pane_split_percent = {fixture_percent}")),
+            "settings.toml must carry the updated pane split, got: {body}"
+        );
+        let shown = run_settings_show(Some(settings_path)).expect("show after set");
+        assert!(
+            shown.contains(&format!("ui.pane_split_percent={fixture_percent}")),
+            "show after set must read the pane split back, got: {shown}"
+        );
+    }
+
     /// `settings set ui.first_run_seen` accepts exactly `true`/`false` and
     /// persists the boolean.
     #[test]
@@ -7284,6 +7705,7 @@ mod tests {
         for needle in [
             "ui.theme",
             "ui.first_run_seen",
+            "ui.fn_bar_hidden",
             "keymap.preset",
             "tools.editor",
             "viewer.default_mode",
@@ -7897,7 +8319,7 @@ mod tests {
     /// Status flags are intentionally omitted from the printed line.
     #[test]
     fn format_connection_info_matches_legacy_list_line() {
-        use helm_api::{ConnectionInfo, ConnectionKind};
+        use helm_api::{ConnectionInfo, ConnectionKind, LocationAvailability};
         let info = ConnectionInfo {
             nickname: "lab".into(),
             kind: ConnectionKind::Sftp,
@@ -7906,7 +8328,9 @@ mod tests {
             username: "alice".into(),
             remote_root: Some("/data".into()),
             auto_reconnect: true,
+            location_id: "loc:sftp:alice@sftp.example:2222/data".into(),
             connected: true,
+            availability: LocationAvailability::Available,
             credential_present: true,
         };
         let out = format_connection_info(&info);
@@ -7924,7 +8348,7 @@ mod tests {
     /// Default remote_root when absent is `/` — same as print_saved_connection.
     #[test]
     fn format_connection_info_defaults_remote_root_to_slash() {
-        use helm_api::{ConnectionInfo, ConnectionKind};
+        use helm_api::{ConnectionInfo, ConnectionKind, LocationAvailability};
         let info = ConnectionInfo {
             nickname: "n".into(),
             kind: ConnectionKind::Sftp,
@@ -7933,7 +8357,9 @@ mod tests {
             username: "u".into(),
             remote_root: None,
             auto_reconnect: false,
+            location_id: "loc:sftp:u@h:22/".into(),
             connected: false,
+            availability: LocationAvailability::Unknown,
             credential_present: false,
         };
         let out = format_connection_info(&info);

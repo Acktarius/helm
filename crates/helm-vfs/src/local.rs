@@ -235,6 +235,10 @@ fn resolve_fs_path(real: PathBuf) -> io::Result<PathBuf> {
 }
 
 impl VfsProvider for LocalProvider {
+    fn kind(&self) -> crate::ProviderKind {
+        crate::ProviderKind::Local
+    }
+
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             list: true,

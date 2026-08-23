@@ -1,0 +1,23 @@
+{
+  "change": "add-drive-space-usage",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build production CLI and TUI entry points",
+      "cmd": "cargo build -p helm-cli -p helm-tui",
+      "timeoutMs": 180000
+    },
+    {
+      "name": "CLI exposes fixture capacity and preserves filtering",
+      "cmd": "bash openspec/changes/add-drive-space-usage/scripts/e2e-drive-space.sh target/debug/helm-cli",
+      "expect": "DRIVE_SPACE_CLI_OK",
+      "timeoutMs": 30000
+    },
+    {
+      "name": "TUI Alt+F1 renders queried capacity",
+      "cmd": "python3 openspec/changes/add-drive-space-usage/scripts/e2e-tui-drive-space.py target/debug/helm-tui",
+      "expect": "DRIVE_SPACE_TUI_OK",
+      "timeoutMs": 30000
+    }
+  ]
+}

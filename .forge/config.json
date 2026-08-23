@@ -9,5 +9,14 @@
   },
   "git": {
     "checkpoint": "per-group"
+  },
+  "e2e": {
+    "harness": {
+      "description": "Committed PTY harness for real helm-tui shell",
+      "recordedAt": "2026-08-13T08:47:11.017Z",
+      "start": "bash openspec/changes/archive/2026-08-13-v2-c-tui-shell-foundation/scripts/e2e-tui-shell.sh --probe target/debug/helm-tui",
+      "probe": "bash openspec/changes/archive/2026-08-13-v2-c-tui-shell-foundation/scripts/e2e-tui-shell.sh --probe target/debug/helm-tui",
+      "dir": "openspec/changes/archive/2026-08-13-v2-c-tui-shell-foundation/scripts"
+    }
   }
 }

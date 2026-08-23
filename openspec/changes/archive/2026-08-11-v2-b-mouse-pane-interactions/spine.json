@@ -1,0 +1,33 @@
+{
+  "change": "v2-b-mouse-pane-interactions",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "modifier selection",
+      "library": "crates/helm-core/src/workspace/selection.rs",
+      "runtimeOwner": "helm-desktop FilePanel row click through execute; helm-cli exec",
+      "writes": "active tab cursor and EntryId selection set",
+      "reads": "active listing view and enumeration epoch",
+      "uiConsumer": "apps/helm-desktop/frontend/src/panel/FilePanel.tsx",
+      "evidence": "apps/helm-desktop/frontend/e2e/mouse-pane-interactions.spec.ts"
+    },
+    {
+      "capability": "opaque tab activation",
+      "library": "crates/helm-core/src/workspace/lifecycle.rs",
+      "runtimeOwner": "helm-desktop tab label through execute; helm-cli exec",
+      "writes": "workspace active side and owning pane active tab",
+      "reads": "workspace pane/tab ids",
+      "uiConsumer": "apps/helm-desktop/frontend/src/main.tsx tabstrip",
+      "evidence": "apps/helm-desktop/frontend/e2e/mouse-pane-interactions.spec.ts"
+    },
+    {
+      "capability": "persisted accessible pane split",
+      "library": "crates/helm-core/src/settings.rs",
+      "runtimeOwner": "helm-desktop separator UpdateSettings and boot Query::Settings",
+      "writes": "settings.toml ui.pane_split_percent",
+      "reads": "pointer/keyboard split value and persisted settings",
+      "uiConsumer": "apps/helm-desktop frontend pane grid/separator",
+      "evidence": "apps/helm-desktop/frontend/e2e/mouse-pane-interactions.spec.ts restart scenario"
+    }
+  ]
+}

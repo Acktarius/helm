@@ -215,8 +215,16 @@ expression: rendered
     "id": "cursor.to",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "description": "`cursor.to`'s argument: a position in the active tab's ACTIVE view (post sort and filter), not a stable `EntryId` — this is what a frontend actually has after rendering a `WindowResult` (a mouse click on row N), so that's what it sends back. An out-of-range `index` is rejected with [`crate::CoreError::CursorIndexOutOfRange`] rather than silently clamped — see that variant's doc comment.",
+      "description": "Arguments for placing the cursor at a rendered active-view index.\n\n`generation` is optional so existing index-only callers keep working. A caller that rendered a [`WindowResult`] can echo its generation to make core refuse the command if that index may now name another row.",
       "properties": {
+        "generation": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "index": {
           "format": "uint64",
           "minimum": 0.0,
@@ -597,7 +605,35 @@ expression: rendered
     "id": "find.start",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "description": "Start a recursive find (`find.start`).\n\n`name` is the quick-filter name pattern (empty + `content` = scan all regular files). `root` defaults to the active pane path when omitted.\n\nDeserializes from JSON `null` as well as `{}` so the Alt+F7 keymap chord (no fixed args) can dispatch without a dialog — same reason as [`ViewOpenArgs`] / [`MultiRenameArgs`].",
+      "definitions": {
+        "FindTargetArg": {
+          "description": "Entry-kind restriction for `find.start` (wire string).",
+          "oneOf": [
+            {
+              "description": "Files and directories.",
+              "enum": [
+                "all"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Non-directories only.",
+              "enum": [
+                "files"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Directories only.",
+              "enum": [
+                "dirs"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Start a recursive find (`find.start`).\n\n`name` is the name pattern: substring or `*`/`?` glob (empty + `content` = scan all regular files), `;`-separated OR'ed alternatives, or — with `regex: true` — regular expressions. `root` defaults to the active pane path when omitted.\n\nDeserializes from JSON `null` as well as `{}` so the Alt+F7 keymap chord (no fixed args) can dispatch without a dialog — same reason as [`ViewOpenArgs`] / [`MultiRenameArgs`].",
       "properties": {
         "content": {
           "default": null,
@@ -607,10 +643,40 @@ expression: rendered
             "null"
           ]
         },
+        "match_case": {
+          "default": false,
+          "description": "Case-sensitive name and content matching (default false).",
+          "type": "boolean"
+        },
+        "max_depth": {
+          "default": null,
+          "description": "Walk depth cap: `0` = root entries only, `1` = one level down, omitted = unlimited.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "modified_within_days": {
+          "default": null,
+          "description": "Only entries modified within the last N days (converted to an absolute `modified_after` at start).",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "name": {
           "default": "",
-          "description": "Name pattern (substring or `*`/`?` glob), same as panel quick filter.",
+          "description": "Name pattern (substring or `*`/`?` glob), same as panel quick filter. `;` separates OR'ed alternatives (e.g. `\"*.rs; README*\"`).",
           "type": "string"
+        },
+        "regex": {
+          "default": false,
+          "description": "Treat every `;`-separated `name` part as a regular expression (substring-style, matched against the display name).",
+          "type": "boolean"
         },
         "root": {
           "default": null,
@@ -619,6 +685,43 @@ expression: rendered
             "string",
             "null"
           ]
+        },
+        "size_max": {
+          "default": null,
+          "description": "Maximum entry size in bytes.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "size_min": {
+          "default": null,
+          "description": "Minimum entry size in bytes.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindTargetArg"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Entry-kind restriction. Omitted → all entries."
+        },
+        "whole_words": {
+          "default": false,
+          "description": "Content matches must be whole words (ASCII word bytes).",
+          "type": "boolean"
         }
       },
       "title": "FindStartArgs",
@@ -627,6 +730,16 @@ expression: rendered
     "bindings": [
       "Alt+F7"
     ]
+  },
+  {
+    "id": "find.stop",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": []
   },
   {
     "id": "hotlist.add",
@@ -953,9 +1066,7 @@ expression: rendered
       "title": "PatternArgs",
       "type": "object"
     },
-    "bindings": [
-      "Ctrl+F"
-    ]
+    "bindings": []
   },
   {
     "id": "nav.refresh",
@@ -1077,6 +1188,16 @@ expression: rendered
     ]
   },
   {
+    "id": "queue.panel_open",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": []
+  },
+  {
     "id": "queue.resume_recovered",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -1164,6 +1285,30 @@ expression: rendered
     ]
   },
   {
+    "id": "select.range_to",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "`select.range_to`'s pointer-modifier arguments. `additive` defaults to false so a frontend may send only the target index for ordinary Shift replace behavior.",
+      "properties": {
+        "additive": {
+          "default": false,
+          "type": "boolean"
+        },
+        "index": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "index"
+      ],
+      "title": "SelectRangeToArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
     "id": "select.toggle",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -1174,6 +1319,26 @@ expression: rendered
     "bindings": [
       "Insert"
     ]
+  },
+  {
+    "id": "select.toggle_at",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "`select.toggle_at`'s argument: a position in the active tab's current sorted-and-filtered view. Invalid positions are refused without changing cursor or selection state.",
+      "properties": {
+        "index": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "index"
+      ],
+      "title": "SelectToggleAtArgs",
+      "type": "object"
+    },
+    "bindings": []
   },
   {
     "id": "select.toggle_size",
@@ -1198,6 +1363,27 @@ expression: rendered
     "bindings": [
       "F9"
     ]
+  },
+  {
+    "id": "tab.activate",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "`tab.activate`'s required opaque tab identity.\n\nThe owning pane is intentionally not transported: core locates the id across both columns and activates that pane atomically with the tab.",
+      "properties": {
+        "tab": {
+          "description": "The tab to activate.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "title": "TabActivateArgs",
+      "type": "object"
+    },
+    "bindings": []
   },
   {
     "id": "tab.close",
@@ -1268,6 +1454,30 @@ expression: rendered
     },
     "bindings": [
       "Ctrl+Shift+Tab"
+    ]
+  },
+  {
+    "id": "ui.help_open",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "F1"
+    ]
+  },
+  {
+    "id": "ui.quick_filter_open",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Ctrl+F"
     ]
   },
   {

@@ -33,10 +33,10 @@ pub use mount::{MountTable, MountedProvider};
 pub use name::VfsName;
 pub use provider::{
     unsupported, Capabilities, DeleteMode, DirEntry, FastCopyMechanism, FastCopyOptions,
-    FastCopyProgress, FastCopyReport, FileType, ListOptions, ListingStream, Metadata, ReadHandle,
-    ReadSource, RenameOptions, StagingTag, TargetKind, TryRecvResult, VfsProvider, WatchEvent,
-    WatchEventKind, WatchGuard, WatchSender, WatchStream, WriteHandle, WriteOptions, WriteSink,
-    WATCH_CHANNEL_CAPACITY,
+    FastCopyProgress, FastCopyReport, FileType, ListOptions, ListingStream, Metadata, ProviderKind,
+    ReadHandle, ReadSource, RenameOptions, StagingTag, TargetKind, TryRecvResult, VfsProvider,
+    WatchEvent, WatchEventKind, WatchGuard, WatchSender, WatchStream, WriteHandle, WriteOptions,
+    WriteSink, WATCH_CHANNEL_CAPACITY,
 };
 pub use sftp::SftpProvider;
 pub use sftp_conn::{SftpConnectOptions, SftpConnection, SftpReconnectPolicy};

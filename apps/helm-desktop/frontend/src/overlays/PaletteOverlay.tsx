@@ -9,11 +9,9 @@ import type { CommandInfo } from "../generated/api";
 import { closeShellDialog } from "./dialog";
 import {
   clampPaletteIndex,
-  executePaletteCommand,
   formatPaletteBindings,
   loadPaletteCommands,
 } from "./palette";
-import { shouldExecuteFromPalette } from "./routing";
 
 export interface PaletteOverlayProps {
   /** After a successful confirm — parent closes + may refetch / route overlays. */
@@ -48,25 +46,17 @@ export function PaletteOverlay(props: PaletteOverlayProps) {
     closeShellDialog(dialogRef);
   }
 
-  async function confirmAt(index: number) {
+  function confirmAt(index: number) {
     const items = list();
     if (items.length === 0) return;
     const command = items[clampPaletteIndex(index, items.length)];
     if (!command) return;
-    try {
-      // hotlist.go needs a name — open the picker via shell routing, never Execute bare.
-      if (shouldExecuteFromPalette(command.id)) {
-        await executePaletteCommand(command.id);
-      }
-      confirmedId = command.id;
-      requestClose();
-    } catch (err) {
-      console.error("palette execute failed", err);
-    }
+    confirmedId = command.id;
+    requestClose();
   }
 
   function confirm() {
-    void confirmAt(highlight());
+    confirmAt(highlight());
   }
 
   /** Native Esc already closes the dialog (cancel→close); do not preventDefault. */
@@ -138,14 +128,18 @@ export function PaletteOverlay(props: PaletteOverlayProps) {
                         classList={{ "shell-overlay__row--active": index() === highlight() }}
                         role="option"
                         aria-selected={index() === highlight()}
+                        data-command-category={command.category}
                         onClick={() => {
                           setSelected(index());
-                          void confirmAt(index());
+                          confirmAt(index());
                         }}
                       >
                         <span class="shell-overlay__row-main">
                           <span class="shell-overlay__row-title">{command.title}</span>
                           <span class="shell-overlay__row-id">{command.id}</span>
+                          <span class="shell-overlay__row-id shell-overlay__row-category">
+                            {command.category}
+                          </span>
                         </span>
                         <span class="shell-overlay__row-meta">
                           {formatPaletteBindings(command.bindings)}

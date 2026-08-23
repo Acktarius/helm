@@ -8,6 +8,12 @@
 # MC-style numpad alternates where they match TC muscle memory (ARCHITECTURE
 # §7.2): many terminals lack a distinct numeric keypad.
 
+# Terminal-only UI entry point. The base map deliberately leaves F2 free;
+# the TUI job-panel presentation is delivered by the later TUI v1 panel work.
+[[binding]]
+chord = "F2"
+command = "queue.panel_open"
+
 [[binding]]
 chord = "+"
 command = "select.pattern"

@@ -1,0 +1,53 @@
+<!-- forge-brief-specs-hash:6ae3dbe8e8a77603 -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Helm — Persist Hotlist</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.55 system-ui, sans-serif; background: #11151b; color: #e7edf5; }
+    body { margin: 0 auto; max-width: 900px; padding: 48px 24px 72px; }
+    h1, h2 { line-height: 1.2; } h1 { font-size: 2rem; margin-bottom: .4rem; }
+    h2 { margin-top: 2rem; color: #b9d4ff; } p, li { max-width: 75ch; }
+    .lead { color: #bdc9d8; font-size: 1.1rem; }
+    .flow { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 22px 0; }
+    .card { border: 1px solid #334257; border-radius: 10px; padding: 15px; background: #18202a; }
+    code { color: #9ed0ff; } .good { color: #9ee6b0; } .muted { color: #98a7b9; }
+    @media (max-width: 650px) { .flow { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <h1>Persist the directory hotlist</h1>
+  <p class="lead">Today, favorites live only in memory. This change makes them survive a full app restart while keeping them separate from temporary pane and tab state.</p>
+
+  <div class="flow" aria-label="Persistence flow">
+    <section class="card"><strong>1. Add</strong><br>The normal <code>hotlist.add</code> command takes the active folder.</section>
+    <section class="card"><strong>2. Save</strong><br>Core writes a typed, versioned <code>hotlist.toml</code> atomically.</section>
+    <section class="card"><strong>3. Restart</strong><br>A new process loads the same entries for query, display, and navigation.</section>
+  </div>
+
+  <h2>What users will notice</h2>
+  <ul>
+    <li>Entries added from the desktop hotlist remain after closing and reopening Helm.</li>
+    <li>Selecting a restored entry navigates normally.</li>
+    <li>A broken or unwritable hotlist file produces an actionable message instead of silent data loss.</li>
+  </ul>
+
+  <h2>Storage choice</h2>
+  <p>Favorites go in their own <code>hotlist.toml</code>. They do not belong in <code>session.toml</code>, because clearing transient pane state must not erase long-lived shortcuts, and they do not belong in <code>settings.toml</code>, because an ordered user collection is not a preference.</p>
+
+  <h2>Safety and compatibility</h2>
+  <ul>
+    <li>Missing file means an empty first-run hotlist.</li>
+    <li>Writes use a temporary sibling and rename, so a crash cannot leave half a TOML document.</li>
+    <li>A failed write leaves both the old file and the live list unchanged.</li>
+    <li>Existing hotlist entry/query API shapes do not change; only typed error kinds are added.</li>
+    <li>No new dependency is added.</li>
+  </ul>
+
+  <h2>Proof before completion</h2>
+  <p class="good">The headless test uses two separate CLI processes with different session files and one shared hotlist file. The GUI test adds through the real WebKit desktop, stops the native process, restarts it, verifies the exact entry, and navigates through it.</p>
+  <p class="muted">Out of scope: delete/rename/custom labels, synchronization, frecency, and a new TUI picker.</p>
+</body>
+</html>

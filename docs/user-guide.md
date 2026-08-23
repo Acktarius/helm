@@ -29,16 +29,56 @@ the desktop app.
 
 ## Navigation
 
-Helm is dual-pane. **Tab** switches the active pane. **Enter** opens a file or
-enters a directory (or archive). **Backspace** / **Ctrl+PgUp** go to the parent;
-**Ctrl+\\** jumps to the pane root. **Ctrl+PgDn** enters the directory or archive
-under the cursor.
+Helm is dual-pane. **Tab** switches the active pane. **Enter** enters the
+directory or archive under the cursor; on a regular file, `nav.enter` is
+currently a no-op. **Backspace** / **Ctrl+PgUp** go to the parent; **Ctrl+\\**
+jumps to the pane root. **Ctrl+PgDn** uses the same directory/archive behavior.
 
 **Ctrl+T** / **Ctrl+W** open and close tabs. **Ctrl+U** swaps panes.
 **Ctrl+Left** / **Ctrl+Right** open the directory under the cursor in the other
 pane. **Alt+F1** / **Alt+F2** open the locations / drive menu for the left /
 right pane. **Ctrl+R** refreshes. **Ctrl+D** is the directory hotlist;
-**Alt+Down** is per-pane history. **Ctrl+H** toggles hidden files.
+use **Add current** to save the active directory or choose a saved entry to
+return to it. Hotlist entries survive app restarts. **Alt+Down** is per-pane
+history. **Ctrl+H** toggles hidden files.
+
+On desktop, a plain row click places the cursor without changing selection;
+clicking in the inactive pane activates that pane first. **Ctrl+click** toggles
+that row, **Shift+click** replaces the selection with the inclusive range from
+the cursor anchor, and **Ctrl+Shift+click** adds that range. A double-click
+places the cursor, then enters a directory or archive; on a regular file,
+`nav.enter` is currently a no-op, so double-click does not open it. Tab labels
+are native controls: click a background label to activate its opaque tab, or use
+its separately named close button to close it without activating it first.
+
+Right-click a file row to open its command menu; Helm first makes that exact row
+the cursor, so actions such as View and Rename target what you clicked. With a
+file list focused, **Shift+F10** opens the same menu for the current cursor.
+Labels and shortcut hints come from the live command registry, so a binding
+changed in Settings appears the next time the menu opens. Use Arrow keys,
+**Home**, **End**, **Enter** / **Space**, and **Escape**; keyboard dismissal
+returns focus to the originating file list.
+
+### Pane layout (desktop)
+
+The visible separator between the panes can be dragged, but clamps the left pane
+to **25–75%** so neither pane collapses. With the separator focused, **Left** and
+**Right** resize it, **Home** and **End** choose the bounds, and **Enter** resets
+to 50%. Helm saves the final value when a pointer or keyboard resize completes
+and restores it on restart before drawing the pane grid. If saving fails, the
+live layout remains usable and the status area shows the actionable settings
+error rather than claiming success.
+
+These mouse, tab-control, and splitter interactions describe the desktop; the
+TUI reuses Helm's core selection, navigation, tab, and keymap behavior but does
+not provide pointer chrome or a graphical splitter.
+
+Each desktop pane also has Name, Size, and Modified sort buttons, typed
+provider/breadcrumb controls, a Location strip, and a live quick-filter field.
+Press **Ctrl+F** to focus the active pane's field, type to filter the displayed
+window, and press **Escape** to clear it and return focus to the file rows. The
+shown match/lifecycle count is exact for the currently displayed bounded
+window, including a filtered empty result.
 
 ## File operations
 
@@ -57,6 +97,16 @@ toggles (and on a directory, starts a size calculation); **Num+/−/\*** and
 | **Shift+F4** | Create a new empty file (create-only; does not open an editor) |
 | **F4** | Open in your external editor (`VISUAL` / `EDITOR` / Settings → Tools) |
 | **Alt+F5** | Pack selection into a zip/tar/tar.gz in the other pane |
+
+On desktop, drag a rendered file or directory row to the opposite pane's current
+directory. Normal and Ctrl-modified drops copy; Shift-modified drops move, and
+Ctrl wins when both are held. An existing selection wins over the dragged row.
+When the selection is empty, the dragged row is used. F5/F6 remain the
+keyboard-equivalent paths.
+
+The whole opposite pane is the target: dropping on a child row does not target
+that child directory; same-pane, external, stale-tab, and stale-listing drops do
+no work. OS drag-out and drag-in are not supported by this in-app slice.
 
 Jobs run in a background **queue**: watch the progress strip, open the job panel
 for pause/resume/cancel, and resolve conflicts when Helm asks (overwrite / skip /
@@ -92,11 +142,20 @@ candidates on the LAN). It does not auto-mount SMB inside the app for MVP — mo
 in the OS first, then open the location from **Alt+F1/F2**. See also discovery
 via `helm-cli discover` in [running-helm.md](running-helm.md).
 
+Location reachability and action are separate: “availability unknown” is not
+the same as offline. A mounted Location opens; a saved disconnected connection
+offers Connect.
+
 ## Settings and keymap
 
 **Ctrl+P** opens the command palette (fuzzy search over every command and its
 live chords). From the palette, open **Settings** for theme, keymap rebinding,
 editor/viewer defaults, panel defaults, and delete confirmation.
+
+**F1 opens Keyboard Help**, a searchable reference projected from the active
+command registry and keymap. It includes every command, all alternate bindings and
+unbound commands. A binding changed in Settings appears when you close and
+reopen Help; there is no separate shortcut list that can drift.
 
 The **live keymap reference** is generated from whatever map is in effect:
 

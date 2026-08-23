@@ -136,15 +136,35 @@ fn default_page_rows() -> u32 {
     1
 }
 
-/// `cursor.to`'s argument: a position in the active tab's ACTIVE view
-/// (post sort and filter), not a stable `EntryId` — this is what a
-/// frontend actually has after rendering a `WindowResult` (a mouse click
-/// on row N), so that's what it sends back. An out-of-range `index` is
-/// rejected with [`crate::CoreError::CursorIndexOutOfRange`] rather than
-/// silently clamped — see that variant's doc comment.
+/// `cursor.to`'s public plain-data argument contract.
+pub use helm_api::CursorToArgs;
+
+/// `select.range_to`'s pointer-modifier arguments. `additive` defaults to
+/// false so a frontend may send only the target index for ordinary Shift
+/// replace behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct CursorToArgs {
+pub struct SelectRangeToArgs {
     pub index: u64,
+    #[serde(default)]
+    pub additive: bool,
+}
+
+/// `select.toggle_at`'s argument: a position in the active tab's current
+/// sorted-and-filtered view. Invalid positions are refused without changing
+/// cursor or selection state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SelectToggleAtArgs {
+    pub index: u64,
+}
+
+/// `tab.activate`'s required opaque tab identity.
+///
+/// The owning pane is intentionally not transported: core locates the id
+/// across both columns and activates that pane atomically with the tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TabActivateArgs {
+    /// The tab to activate.
+    pub tab: u64,
 }
 
 /// `tab.close`'s optional argument: which tab to close, named by the opaque
@@ -417,11 +437,62 @@ mod tests {
 
     #[test]
     fn cursor_to_args_round_trips_through_json() {
-        let args = CursorToArgs { index: 42 };
+        let args = CursorToArgs {
+            index: 42,
+            generation: Some(7),
+        };
         let value = serde_json::to_value(args).expect("CursorToArgs should serialize");
         let round_tripped: CursorToArgs =
             serde_json::from_value(value).expect("CursorToArgs should deserialize");
         assert_eq!(round_tripped, args);
+
+        let omitted: CursorToArgs = serde_json::from_value(serde_json::json!({ "index": 42 }))
+            .expect("generation may be omitted");
+        assert_eq!(omitted.generation, None);
+    }
+
+    #[test]
+    fn select_range_to_args_default_to_replace_and_expose_typed_schema() {
+        let fixture_index = "target-row".len() as u64;
+        let omitted: SelectRangeToArgs = serde_json::from_value(serde_json::json!({
+            "index": fixture_index
+        }))
+        .expect("additive may be omitted");
+        assert_eq!(omitted.index, fixture_index);
+        assert!(
+            !omitted.additive,
+            "omitted additive must mean ordinary replace"
+        );
+
+        let additive: SelectRangeToArgs = serde_json::from_value(serde_json::json!({
+            "index": fixture_index,
+            "additive": true
+        }))
+        .expect("explicit additive args");
+        assert!(additive.additive);
+
+        let schema = schemars::schema_for!(SelectRangeToArgs);
+        let schema = serde_json::to_value(schema).expect("schema serializes");
+        assert_eq!(schema["required"], serde_json::json!(["index"]));
+        assert_eq!(schema["properties"]["index"]["type"], "integer");
+        assert_eq!(schema["properties"]["additive"]["type"], "boolean");
+    }
+
+    #[test]
+    fn select_toggle_at_args_round_trip_and_require_index_in_schema() {
+        let fixture_index = "row".len() as u64;
+        let args = SelectToggleAtArgs {
+            index: fixture_index,
+        };
+        let value = serde_json::to_value(args).expect("SelectToggleAtArgs should serialize");
+        let round_tripped: SelectToggleAtArgs =
+            serde_json::from_value(value).expect("SelectToggleAtArgs should deserialize");
+        assert_eq!(round_tripped, args);
+
+        let schema = schemars::schema_for!(SelectToggleAtArgs);
+        let schema = serde_json::to_value(schema).expect("schema serializes");
+        assert_eq!(schema["required"], serde_json::json!(["index"]));
+        assert_eq!(schema["properties"]["index"]["type"], "integer");
     }
 
     /// A keymap chord dispatches with `args: null`, and `Ctrl+W` is bound in
@@ -675,8 +746,10 @@ pub struct ConnectionsConnectArgs {
 
 /// Start a recursive find (`find.start`).
 ///
-/// `name` is the quick-filter name pattern (empty + `content` = scan all
-/// regular files). `root` defaults to the active pane path when omitted.
+/// `name` is the name pattern: substring or `*`/`?` glob (empty + `content`
+/// = scan all regular files), `;`-separated OR'ed alternatives, or — with
+/// `regex: true` — regular expressions. `root` defaults to the active pane
+/// path when omitted.
 ///
 /// Deserializes from JSON `null` as well as `{}` so the Alt+F7 keymap chord
 /// (no fixed args) can dispatch without a dialog — same reason as
@@ -684,6 +757,7 @@ pub struct ConnectionsConnectArgs {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct FindStartArgs {
     /// Name pattern (substring or `*`/`?` glob), same as panel quick filter.
+    /// `;` separates OR'ed alternatives (e.g. `"*.rs; README*"`).
     #[serde(default)]
     pub name: String,
     /// Optional UTF-8 content substring. Empty / omitted disables content search.
@@ -692,6 +766,33 @@ pub struct FindStartArgs {
     /// Optional walk root as a display path. Omitted → active pane path.
     #[serde(default)]
     pub root: Option<String>,
+    /// Case-sensitive name and content matching (default false).
+    #[serde(default)]
+    pub match_case: bool,
+    /// Treat every `;`-separated `name` part as a regular expression
+    /// (substring-style, matched against the display name).
+    #[serde(default)]
+    pub regex: bool,
+    /// Content matches must be whole words (ASCII word bytes).
+    #[serde(default)]
+    pub whole_words: bool,
+    /// Entry-kind restriction. Omitted → all entries.
+    #[serde(default)]
+    pub target: Option<FindTargetArg>,
+    /// Minimum entry size in bytes.
+    #[serde(default)]
+    pub size_min: Option<u64>,
+    /// Maximum entry size in bytes.
+    #[serde(default)]
+    pub size_max: Option<u64>,
+    /// Only entries modified within the last N days (converted to an
+    /// absolute `modified_after` at start).
+    #[serde(default)]
+    pub modified_within_days: Option<u32>,
+    /// Walk depth cap: `0` = root entries only, `1` = one level down,
+    /// omitted = unlimited.
+    #[serde(default)]
+    pub max_depth: Option<u32>,
 }
 
 impl<'de> Deserialize<'de> for FindStartArgs {
@@ -706,6 +807,22 @@ impl<'de> Deserialize<'de> for FindStartArgs {
             content: Option<String>,
             #[serde(default)]
             root: Option<String>,
+            #[serde(default)]
+            match_case: bool,
+            #[serde(default)]
+            regex: bool,
+            #[serde(default)]
+            whole_words: bool,
+            #[serde(default)]
+            target: Option<FindTargetArg>,
+            #[serde(default)]
+            size_min: Option<u64>,
+            #[serde(default)]
+            size_max: Option<u64>,
+            #[serde(default)]
+            modified_within_days: Option<u32>,
+            #[serde(default)]
+            max_depth: Option<u32>,
         }
         let raw = Option::<Raw>::deserialize(deserializer)?;
         Ok(match raw {
@@ -714,9 +831,29 @@ impl<'de> Deserialize<'de> for FindStartArgs {
                 name: r.name,
                 content: r.content,
                 root: r.root,
+                match_case: r.match_case,
+                regex: r.regex,
+                whole_words: r.whole_words,
+                target: r.target,
+                size_min: r.size_min,
+                size_max: r.size_max,
+                modified_within_days: r.modified_within_days,
+                max_depth: r.max_depth,
             },
         })
     }
+}
+
+/// Entry-kind restriction for `find.start` (wire string).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum FindTargetArg {
+    /// Files and directories.
+    All,
+    /// Non-directories only.
+    Files,
+    /// Directories only.
+    Dirs,
 }
 
 /// Jump from a find hit into the active pane (`find.jump`).
@@ -973,5 +1110,24 @@ impl<'de> Deserialize<'de> for MultiRenameArgs {
                 case: r.case,
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tab_activate_tests {
+    use super::*;
+
+    #[test]
+    fn tab_activate_args_requires_and_round_trips_the_opaque_tab_id() {
+        let args = TabActivateArgs { tab: 41 };
+        let value = serde_json::to_value(args).expect("TabActivateArgs should serialize");
+        assert_eq!(value, serde_json::json!({ "tab": 41 }));
+        let round_tripped: TabActivateArgs =
+            serde_json::from_value(value).expect("TabActivateArgs should deserialize");
+        assert_eq!(round_tripped, args);
+        assert!(
+            serde_json::from_value::<TabActivateArgs>(serde_json::json!({})).is_err(),
+            "tab.activate must require an opaque tab id"
+        );
     }
 }

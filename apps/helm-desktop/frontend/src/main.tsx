@@ -8,9 +8,25 @@
  */
 import { render } from "solid-js/web";
 import { createStore } from "solid-js/store";
-import { createResource, createSignal, ErrorBoundary, For, onMount, Show } from "solid-js";
+import { createEffect, createResource, createSignal, ErrorBoundary, For, onMount, Show } from "solid-js";
 
-import { dispatch, execute, query, queueStatus, CoreError } from "./api";
+import { hydratePaneCapacity, query, queueStatus, CoreError } from "./api";
+import { coreCommands, dispatch, execute } from "./coreCommandGateway";
+import { PHOSPHOR_VIEWBOX, phosphorPaths } from "./icons/phosphor";
+import { ContextMenu } from "./context-menu/ContextMenu";
+import {
+  activateContextMenuCommand,
+  openContextMenuAfterCursorPlacement,
+  type ContextMenuIntent,
+} from "./context-menu/contextMenuOrchestration";
+import { projectContextMenu } from "./context-menu/contextMenuModel";
+import {
+  CONTEXT_MENU_AUTORUN_FILE_A,
+  CONTEXT_MENU_AUTORUN_FILE_B,
+  contextMenuAutorunRequested,
+  reportContextMenuResult,
+  type ContextMenuAutorunObservation,
+} from "./context-menu/contextMenuAutorun";
 import { autorunRequested, runAcceptance } from "./acceptance";
 import { onJobUpdated, onListingInvalidated } from "./events";
 import {
@@ -37,16 +53,25 @@ import { ChordResolver, type ExecutedPane } from "./keys/resolver";
 import { HistoryOverlay } from "./overlays/HistoryOverlay";
 import { HotlistOverlay } from "./overlays/HotlistOverlay";
 import { LocationsOverlay } from "./overlays/LocationsOverlay";
-import { loadHotlist, requiresHotlistPicker } from "./overlays/hotlist";
-import { executePaletteCommand } from "./overlays/palette";
+import { loadHotlist } from "./overlays/hotlist";
+import { executePaletteCommand, loadPaletteCommands } from "./overlays/palette";
 import { PaletteOverlay } from "./overlays/PaletteOverlay";
+import { HelpOverlay } from "./overlays/HelpOverlay";
+import {
+  createHelpFocusRestorer,
+  createHelpOverlayLifecycle,
+} from "./overlays/helpFocus";
+import { FunctionKeyBar } from "./fnbar/FunctionKeyBar";
+import { fnBarHiddenFromSettings } from "./fnbar/fnBar";
 import {
   loadConfigDiagnostics,
   statusbarConfigProblems,
   type ConfigProblem,
 } from "./overlays/diagnostics";
-import { shellOverlayForCommand } from "./overlays/routing";
+import { routeExecutedShellOverlay } from "./overlays/routing";
+import { createShellCommandActivator } from "./shellCommandRoute";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
+import { loadSettingsSnapshot, updateSettings } from "./overlays/setting-controls";
 import { FindOverlay } from "./overlays/FindOverlay";
 import { MultiRenameOverlay } from "./overlays/MultiRenameOverlay";
 import { ViewerOverlay } from "./overlays/ViewerOverlay";
@@ -73,13 +98,30 @@ import {
 } from "./connections-autorun";
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { FilePanel } from "./panel/FilePanel";
-import { paneTestId } from "./panel/paneTestIds";
-import { pageRows } from "./panel/viewports";
+import { runPaneCapacityHydration } from "./panel/paneCapacity";
+import { emptyDragState, type DragSource, type DropRequest } from "./panel/dragDrop";
+import {
+  createDragDropOrchestrator,
+  type DragFeedback,
+} from "./panel/dragDropOrchestrator";
+import { PaneSplitter } from "./panel/PaneSplitter";
+import { paneRowsTestId, paneTestId } from "./panel/paneTestIds";
+import {
+  completePaneSplit as completePaneSplitPersistence,
+  createPaneSplitPersistence,
+  paneSplitFromSettings,
+  persistPaneSplitSetting,
+} from "./panel/paneSplitPersistence";
+import { activateTabCommand, closeTabCommand } from "./panel/tabActions";
+import { pointerCommandPlan, type PointerModifiers } from "./panel/pointerRoute";
+import { isPageCommand, pageRows, scrollPageViewport } from "./panel/viewports";
+import { discardCursorPreview, previewCursorStep } from "./panel/cursorPreview";
+import { focusQuickFilter } from "./panel/quickFilterFocus";
 import { ConflictCard } from "./queue/ConflictCard";
 import { JobPanel } from "./queue/JobPanel";
 import { ProgressStrip } from "./queue/ProgressStrip";
 import { createQueueStore } from "./queue/store";
-import { applyTheme } from "./theme";
+import { applyDensity, applyTheme } from "./theme";
 import {
   activePanePath,
   pickLocationDifferingFrom,
@@ -149,45 +191,25 @@ import "./styles/base.css";
 
 /**
  * Warning-triangle icon shared by the two shell-level failure states
- * (workspace load failure, the ErrorBoundary fallback) — inline SVG
- * following `FilePanel`'s `EntryIcon` idiom (no icon library, no emoji).
+ * (workspace load failure, the ErrorBoundary fallback) — the vendored
+ * Phosphor glyph (ADR-0072), recolored by role tokens via `currentColor`.
  */
 function WarningIcon() {
   return (
-    <svg
-      class="empty-state__icon"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.1"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M8 1.8 14.8 13.4a1 1 0 0 1-.86 1.5H2.06a1 1 0 0 1-.86-1.5L8 1.8Z" />
-      <path d="M8 6.2v3.4" />
-      <path d="M8 12h.01" />
+    <svg class="empty-state__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+      <path d={phosphorPaths.warning} />
     </svg>
   );
 }
 
 /**
- * "No tab" icon for a pane whose active tab cannot be resolved — a single
- * empty tab outline, same inline-SVG idiom as the rest of the shell's icons.
+ * "No tab" icon for a pane whose active tab cannot be resolved — an empty
+ * browser-frame glyph from the same vendored Phosphor set.
  */
 function NoTabIcon() {
   return (
-    <svg
-      class="empty-state__icon"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.1"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M1.5 5.5h4l1 1.5h8v6.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1Z" />
+    <svg class="empty-state__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+      <path d={phosphorPaths.noTab} />
     </svg>
   );
 }
@@ -233,6 +255,7 @@ async function loadAndApplyTheme(): Promise<SettingsSnapshot | null> {
     const result: QueryResult = await query("Settings");
     if ("Settings" in result) {
       applyTheme(result.Settings.ui.theme);
+      applyDensity(result.Settings.ui.density ?? "default");
       return result.Settings;
     }
     // The bridge answered a different query than the one asked (see
@@ -262,25 +285,85 @@ function Pane(props: {
   pane: PaneSnapshot;
   active: boolean;
   revisionOf: (tab: number) => number;
+  capacityRevision: number;
+  capacityPending: boolean;
+  /** Drive-menu button in the pane chrome — opens this pane's locations dropdown. */
+  onDriveMenu: () => void;
   /** Ctrl+Q: replace listing with quick-view in the inactive pane. */
   showQuickView: boolean;
   quickViewRevision: number;
+  /** Refresh Workspace after addressed activation so the gateway can confirm it. */
+  refreshWorkspace: () => Promise<WorkspaceSnapshot>;
+  /** Tab label — activates the named tab by opaque id. */
+  onActivateTab: (tab: number) => void;
   /** Tabstrip ✕ — closes the named tab (by opaque id), active or not. */
   onCloseTab: (tab: number) => void;
-  /** Row single click: place the cursor (switching panes first if needed). */
-  onRowClick: (side: PaneSide, index: number) => void;
+  /** Row single click: route its index and native selection modifiers. */
+  onRowClick: (side: PaneSide, index: number, modifiers: PointerModifiers) => void;
   /** Row double-click: cursor there, then enter. */
   onRowActivate: (side: PaneSide, index: number) => void;
+  /** Row/listbox menu intent: shell owns cursor placement and popup state. */
+  onContextMenu: (intent: ContextMenuIntent) => void;
+  dragFeedback: DragFeedback | null;
+  onDragStart: (source: DragSource) => void;
+  onDragEnd: () => void;
+  onDragOver: (request: DropRequest) => DragFeedback | null;
+  onDragLeave: (pane: PaneSide) => void;
+  onDrop: (request: DropRequest) => void;
 }) {
   const activeTab = () => props.pane.tabs.find((tab) => tab.tab === props.pane.active_tab);
+  const isDragTarget = () => props.dragFeedback?.pane === props.pane.side;
+
+  const dragRequest = (event: DragEvent): DropRequest | null => {
+    const tab = activeTab();
+    if (tab == null) return null;
+    return {
+      pane: props.pane.side,
+      tab: tab.tab,
+      types: Array.from(event.dataTransfer?.types ?? []),
+      ctrlKey: event.ctrlKey,
+      shiftKey: event.shiftKey,
+    };
+  };
+
+  const acceptDrag = (event: DragEvent) => {
+    const request = dragRequest(event);
+    if (request == null) return null;
+    const feedback = props.onDragOver(request);
+    if (feedback == null || event.dataTransfer == null) return null;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = feedback.effect;
+    return request;
+  };
 
   return (
     <section
       class="pane"
       data-active={String(props.active)}
       data-side={props.pane.side}
+      data-drag-target={String(isDragTarget())}
+      data-drag-effect={isDragTarget() ? props.dragFeedback?.effect : undefined}
       data-testid={paneTestId(props.pane.side)}
+      onDragEnter={acceptDrag}
+      onDragOver={acceptDrag}
+      onDragLeave={(event) => {
+        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+        props.onDragLeave(props.pane.side);
+      }}
+      onDrop={(event) => {
+        const request = acceptDrag(event);
+        if (request != null) props.onDrop(request);
+      }}
     >
+      <Show when={isDragTarget()}>
+        <span
+          class="pane__drop-feedback"
+          data-testid={`pane-${props.pane.side}-drop-feedback`}
+          aria-hidden="true"
+        >
+          {props.dragFeedback?.effect === "move" ? "Move" : "Copy"}
+        </span>
+      </Show>
       {/* The strip renders even for a single tab: a pane that grows a second
           tab should not change shape under the user. */}
       <nav class="tabstrip" aria-label={`${props.pane.side} pane tabs`}>
@@ -290,28 +373,32 @@ function Pane(props: {
               class="tabstrip__tab"
               classList={{ "tabstrip__tab--active": tab.tab === props.pane.active_tab }}
               title={tab.path}
-              data-tab-id={tab.tab}
             >
-              <span class="tabstrip__label">{tabLabel(tab.path)}</span>
+              <button
+                type="button"
+                class="tabstrip__label"
+                data-tab-id={tab.tab}
+                aria-label={tab.path}
+                aria-current={tab.tab === props.pane.active_tab ? "page" : undefined}
+                onClick={() => props.onActivateTab(tab.tab)}
+              >
+                {tabLabel(tab.path)}
+              </button>
               {/* Core refuses to close a column's last tab; not rendering the
                   ✕ at all says the same thing without an error round trip. */}
               <Show when={props.pane.tabs.length > 1}>
                 <button
                   type="button"
                   class="tabstrip__close"
-                  aria-label={`Close tab ${tabLabel(tab.path)}`}
+                  aria-label={`Close tab ${tab.path}`}
                   title="Close tab"
-                  onClick={() => props.onCloseTab(tab.tab)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    props.onCloseTab(tab.tab);
+                  }}
                 >
-                  <svg
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.5"
-                    stroke-linecap="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
+                  <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                    <path d={phosphorPaths.close} />
                   </svg>
                 </button>
               </Show>
@@ -319,9 +406,6 @@ function Pane(props: {
           )}
         </For>
       </nav>
-      <header class="pane__path" title={activeTab()?.path ?? ""}>
-        {activeTab()?.path ?? "—"}
-      </header>
       <Show
         when={activeTab()}
         fallback={
@@ -339,10 +423,21 @@ function Pane(props: {
               <FilePanel
                 tab={tab().tab}
                 total={tab().total}
+                chromeIdentity={`${tab().path} ${tab().listing_kind ?? ""} ${tab().sort_key} ${tab().sort_direction}`}
                 revision={props.revisionOf(tab().tab)}
+                capacityRevision={props.capacityRevision}
+                capacityPending={props.capacityPending}
                 side={props.pane.side}
-                onRowClick={(index) => props.onRowClick(props.pane.side, index)}
+                onDriveMenu={props.onDriveMenu}
+                commandGateway={coreCommands}
+                refreshWorkspace={props.refreshWorkspace}
+                onRowClick={(index, modifiers) =>
+                  props.onRowClick(props.pane.side, index, modifiers)
+                }
                 onRowActivate={(index) => props.onRowActivate(props.pane.side, index)}
+                onContextMenu={props.onContextMenu}
+                onDragStart={props.onDragStart}
+                onDragEnd={props.onDragEnd}
               />
             }
           >
@@ -359,17 +454,69 @@ interface AppProps {
    *  intro has not been dismissed yet — decided before mount (`shouldShowIntro`)
    *  so the dialog either exists or doesn't from the very first frame. */
   initialShowIntro: boolean;
+  /** Persisted pane geometry from that same pre-render settings snapshot. */
+  initialPaneSplitPercent: number;
+  /** Whether that snapshot says the function-key bar starts hidden. */
+  initialFnBarHidden: boolean;
 }
 
 function App(props: AppProps) {
   const [workspace, { refetch }] = createResource(loadWorkspace);
+  const refreshWorkspaceForChrome = async (): Promise<WorkspaceSnapshot> => {
+    const refreshed = await refetch();
+    if (refreshed == null) throw new Error("Workspace refresh returned no snapshot");
+    return refreshed;
+  };
+  const [liveSplitPercent, setLiveSplitPercent] = createSignal(props.initialPaneSplitPercent);
+  const [paneSplitError, setPaneSplitError] = createSignal<string | null>(null);
+  const paneSplitPersistence = createPaneSplitPersistence({
+    write: (percent) => persistPaneSplitSetting(updateSettings, percent),
+    onSuccess: () => setPaneSplitError(null),
+    onFailure: (error) =>
+      setPaneSplitError(error instanceof Error ? error.message : String(error)),
+  });
+  const completePaneSplit = (percent: number) =>
+    completePaneSplitPersistence(
+      paneSplitPersistence,
+      () => setPaneSplitError(null),
+      percent,
+    );
+  // Function-key bar: visibility is read once before first render and kept live
+  // when the Settings toggle writes it; its buttons are a projection of the
+  // command registry, loaded once and refreshed after in-app keymap editing.
+  const [fnBarHidden, setFnBarHidden] = createSignal(props.initialFnBarHidden);
+  const [fnBarCommands, { refetch: refetchCommands }] = createResource(() =>
+    loadPaletteCommands(""),
+  );
+  const [contextMenuIntent, setContextMenuIntent] = createSignal<ContextMenuIntent | null>(null);
+  const refreshFnBarHidden = async () => {
+    try {
+      setFnBarHidden(fnBarHiddenFromSettings(await loadSettingsSnapshot()));
+    } catch {
+      // A settings read failure leaves the last-known visibility in place —
+      // the statusbar config-diagnostics line already reports the store fault.
+    }
+  };
   const [pending, setPending] = createSignal<readonly string[]>([]);
   const [message, setMessage] = createSignal<string | null>(null);
+  const [dragState, setDragState] = createSignal(emptyDragState());
+  const [dragFeedback, setDragFeedback] = createSignal<DragFeedback | null>(null);
+  const dragDrop = createDragDropOrchestrator({
+    state: dragState,
+    setState: setDragState,
+    transfer: (intent) => coreCommands.transfer(intent),
+    refreshWorkspace: refreshWorkspaceForChrome,
+    publishFeedback: setDragFeedback,
+    onExecuted: handleExecutedCommand,
+    onError: setMessage,
+  });
+  const dragOver = (request: DropRequest) => dragDrop.over(request);
+  const dropOnPane = (request: DropRequest) => void dragDrop.drop(request);
   // Shell queue attach status — surface prepare/attach failures in the statusbar.
   const [queueError, setQueueError] = createSignal<string | null>(null);
   const [writesAvailable, setWritesAvailable] = createSignal(true);
   // Config-load failures (task 6.3). The queue's reason keeps its own line
-  // just above; these are the other three stores, which until now failed
+  // just above; these are the other four stores, which otherwise fail
   // completely silently — see `overlays/diagnostics.ts` for why the statusbar
   // and not only the Config UI.
   const [configProblems, setConfigProblems] = createSignal<ConfigProblem[]>([]);
@@ -385,9 +532,12 @@ function App(props: AppProps) {
   // exclusive with each other and with the name prompt / intro for chord
   // feeding (`shouldSuppressChords`).
   const [paletteOpen, setPaletteOpen] = createSignal(false);
+  const [helpOpen, setHelpOpen] = createSignal(false);
   const [hotlistOpen, setHotlistOpen] = createSignal(false);
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [locationsOpen, setLocationsOpen] = createSignal(false);
+  const [paneCapacityPending, setPaneCapacityPending] = createSignal(true);
+  const [paneCapacityRevision, setPaneCapacityRevision] = createSignal(0);
   // Config UI overlay (group 3 — empty shell; sections' contents are
   // groups 4-7's own tasks). Same mutual-exclusion / chord-suppression
   // membership as the other discoverability overlays.
@@ -432,6 +582,15 @@ function App(props: AppProps) {
     // The active pane's visible row count is the page PgUp/PgDn move by;
     // the panel owning that pane measures it (`panel/viewports.ts`).
     pageRows: () => pageRows(resolveActiveSide()),
+    // Optimistic cursor preview (ADR-0079): relative steps shift the
+    // highlight before the round trip so held keys glide. Resolution just
+    // named the command; nothing has been dispatched yet, and a failed
+    // dispatch is reconciled away by the next authoritative window.
+    onWillExecute: (id) => {
+      const side = resolveActiveSide();
+      if (id === "cursor.up") void previewCursorStep(side, -1);
+      else if (id === "cursor.down") void previewCursorStep(side, 1);
+    },
   });
   // Raised by core's typed `ConfirmationRequired` refusal of a permanent
   // delete, and the only thing that re-issues one confirmed. `onDeleted`
@@ -1585,8 +1744,7 @@ function App(props: AppProps) {
     setNamePromptId(null);
     try {
       await execute(commandId, args);
-      setMessage(null);
-      void refetch();
+      handleExecutedCommand(commandId);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
     }
@@ -1847,20 +2005,43 @@ function App(props: AppProps) {
     await reportConnectionsResult(observed);
   }
 
-  /** Open palette / history / hotlist / locations / settings / viewer for UI entry-point ids. */
+  /**
+   * Pane-chrome drive-menu button: the same `panel.drive_menu` execute +
+   * shell routing path the Alt+F1/F2 chord takes, targeted at the clicked pane.
+   */
+  async function driveMenuFor(pane: ExecutedPane): Promise<void> {
+    await execute("panel.drive_menu", { pane });
+    handleExecutedCommand("panel.drive_menu", pane);
+  }
+
+  /** Open routed shell chrome after a UI entry-point command succeeds. */
+  const helpFocus = createHelpFocusRestorer({
+    findPaneRows: (side) =>
+      document.querySelector<HTMLElement>(`[data-testid="${paneRowsTestId(side)}"]`),
+    fallback: (side) => focusPaneRows(side),
+  });
+  const helpLifecycle = createHelpOverlayLifecycle({
+    getOpen: helpOpen,
+    setOpen: setHelpOpen,
+    capture: () => helpFocus.capture(resolveActiveSide()),
+    restore: () => helpFocus.restore(resolveActiveSide()),
+  });
+
   function openShellOverlayFor(id: string, pane?: ExecutedPane) {
-    const target = shellOverlayForCommand(id);
-    if (target === "palette") setPaletteOpen(true);
-    else if (target === "history") setHistoryOpen(true);
-    else if (target === "hotlist") setHotlistOpen(true);
-    else if (target === "locations") {
-      setLocationsPane(resolveLocationsPane(pane));
-      setLocationsOpen(true);
-    } else if (target === "settings") setSettingsOpen(true);
-    else if (target === "viewer") setViewerOpen(true);
-    else if (target === "find") setFindOpen(true);
-    else if (target === "multi-rename") setMultiRenameOpen(true);
-    else if (target === "connections") setConnectionsOpen(true);
+    routeExecutedShellOverlay(id, (target) => {
+      if (target === "palette") setPaletteOpen(true);
+      else if (target === "history") setHistoryOpen(true);
+      else if (target === "hotlist") setHotlistOpen(true);
+      else if (target === "locations") {
+        setLocationsPane(resolveLocationsPane(pane));
+        setLocationsOpen(true);
+      } else if (target === "settings") setSettingsOpen(true);
+      else if (target === "help") helpLifecycle.open();
+      else if (target === "viewer") setViewerOpen(true);
+      else if (target === "find") setFindOpen(true);
+      else if (target === "multi-rename") setMultiRenameOpen(true);
+      else if (target === "connections") setConnectionsOpen(true);
+    });
   }
 
   /** Active pane side for focus restore after modal dismiss. */
@@ -1885,15 +2066,21 @@ function App(props: AppProps) {
 
   /**
    * Find panel dismiss. Esc/Cancel → find.cancel; Close/jump/feed/re-Alt+F7
-   * → hide without cancel so resume() can show a live session.
+   * → hide without cancel so resume() can show a live session. Jump and feed
+   * move pane-visible state (navigation, find-results mode) while the dialog
+   * was open, so the workspace snapshot must catch up — otherwise the pane
+   * keeps rendering the pre-jump/pre-feed projection.
    */
-  function closeFindOverlay(cancelled: boolean) {
+  function closeFindOverlay(cancelled: boolean, refreshPanes = false) {
     void dismissFind({
       execute,
       clearOpen: () => setFindOpen(false),
       focusPane: () => focusPaneRows(resolveActiveSide()),
       cancel: cancelled,
     });
+    if (refreshPanes) {
+      void refetch();
+    }
   }
 
   /** Multi-rename dismiss — clear signal and restore pane focus. */
@@ -1911,12 +2098,32 @@ function App(props: AppProps) {
     });
   }
 
+  function closeHelpOverlay() {
+    helpLifecycle.close();
+  }
+
   /**
    * Shared post-execute shell effects for chord resolve and palette confirm:
    * refresh classification, theme re-apply, and overlay routing.
    */
-  function handleExecutedCommand(id: string, pane?: ExecutedPane) {
+  function handleExecutedCommand(
+    id: string,
+    pane?: ExecutedPane,
+    options: { refresh?: boolean } = {},
+  ) {
     setMessage(null);
+    // Total-Commander paging: after core moved the cursor by a page, step
+    // the active pane's VIEWPORT by the same amount so the highlighted row
+    // keeps its screen line (the cursor-reveal pass then finds it inside
+    // its safe region and leaves the view alone). The panel owning the
+    // scroller applies the geometry (`panel/viewports.ts`).
+    if (isPageCommand(id)) {
+      const side = resolveActiveSide();
+      const rows = pageRows(side);
+      if (rows != null) {
+        scrollPageViewport(side, rows, id === "cursor.page_down" ? 1 : -1);
+      }
+    }
     // Any executed command may have moved the cursor or the selection, and so
     // what a permanent delete would resolve to. The chord path witnesses this
     // in `keyboardRoute.ts` (where it is under test); this call covers the
@@ -1924,6 +2131,10 @@ function App(props: AppProps) {
     // pickers, the autoruns. Counting a chord execution on both paths is
     // harmless: the gate compares marks for *change*, never for magnitude.
     confirmDeleteGate.noteExecution();
+    if (id === "ui.quick_filter_open") {
+      focusQuickFilter(resolveActiveSide());
+      return;
+    }
     // Ctrl+Q: flip local enablement / bump revision while enabled (inactive
     // pane swap). Not an overlay — routing returns null for view.quick_toggle.
     // Core listing/cursor/selection are unchanged — a full Workspace refetch
@@ -1936,20 +2147,22 @@ function App(props: AppProps) {
     // Cursor / selection only change marks inside an unchanged directory —
     // re-query the active tab window instead of remounting both panes via
     // a full Workspace reload (that was the Up/Down flicker).
-    if (isCursorOrSelectionOnly(id)) {
-      // `workspace()` throws while the resource sits in a terminal error
-      // state (Solid's Suspense-oriented contract) — checked first so an
-      // uncaught throw here would not surface as an unhandled rejection.
-      if (workspace.error == null) {
-        const ws = workspace();
-        if (ws) {
-          const active = ws.active_side === "left" ? ws.left : ws.right;
-          setStale(active.active_tab, (n) => n + 1);
+    if (options.refresh !== false) {
+      if (isCursorOrSelectionOnly(id)) {
+        // `workspace()` throws while the resource sits in a terminal error
+        // state (Solid's Suspense-oriented contract) — checked first so an
+        // uncaught throw here would not surface as an unhandled rejection.
+        if (workspace.error == null) {
+          const ws = workspace();
+          if (ws) {
+            const active = ws.active_side === "left" ? ws.left : ws.right;
+            setStale(active.active_tab, (n) => n + 1);
+          }
         }
+      } else {
+        // Path, tabs, file ops, pane switch: snapshot must catch up.
+        void refetch();
       }
-    } else {
-      // Path, tabs, file ops, pane switch: snapshot must catch up.
-      void refetch();
     }
     // theme_cycle wrote the next theme to the settings store (core owns
     // the cycle order) — the shell only knows to re-read and re-apply.
@@ -1971,6 +2184,28 @@ function App(props: AppProps) {
   }
 
   /**
+   * A function-key-bar button was clicked. Same path the palette confirm uses:
+   * execute the command through the gateway (unless it is a picker-only id, of
+   * which the fixed roster has none), then run the post-execute shell routing so
+   * overlay-opening commands (`view.open`, `find.start`, `palette.open`,
+   * `ui.settings_open`) behave identically to invoking them from the palette.
+   */
+  const routeShellActivation = createShellCommandActivator({
+    execute,
+    activeTab: activeTabId,
+    confirmDelete: confirmDeleteGate,
+    onExecuted: handleExecutedCommand,
+    onNeedsName: setNamePromptId,
+    onNeedsHotlist: () => openShellOverlayFor("hotlist.go"),
+    onFailed: setMessage,
+  });
+
+  async function activateShellCommand(id: string) {
+    setMessage(null);
+    await routeShellActivation(id);
+  }
+
+  /**
    * The tab a file command would resolve in — core's active tab as the shell
    * last saw it, or `null` when the snapshot cannot say (still loading, or in
    * a terminal error state). Only ever a *refinement* of the delete prompt's
@@ -1984,6 +2219,18 @@ function App(props: AppProps) {
     return ws.active_side === "left" ? ws.left.active_tab : ws.right.active_tab;
   }
 
+  /** Activate the named opaque tab and refetch its owning pane's state. */
+  async function activateTab(tab: number) {
+    setMessage(null);
+    const command = activateTabCommand(tab);
+    try {
+      await execute(command.id, command.args);
+      handleExecutedCommand(command.id);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   /**
    * Tabstrip ✕: close the named tab (opaque id, any column, active or not)
    * and refresh through the same post-execute path a chord would take.
@@ -1992,32 +2239,44 @@ function App(props: AppProps) {
    */
   async function closeTab(tab: number) {
     setMessage(null);
+    const command = closeTabCommand(tab);
     try {
-      await execute("tab.close", { tab });
-      handleExecutedCommand("tab.close");
+      await execute(command.id, command.args);
+      handleExecutedCommand(command.id);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
     }
   }
 
   /**
-   * Mouse parity with the keyboard. A click is `cursor.to` — but `cursor.to`
-   * acts on core's ACTIVE pane, so a click into the inactive pane switches
-   * panes first (TC focuses what you click). The refresh path differs on
-   * purpose: a switch needs the full snapshot (both panes' chrome changes),
-   * while a same-pane cursor move takes the cheap revision bump — and asking
-   * for the cheap one after a switch would bump the pre-switch tab, since
-   * the workspace snapshot is still stale at that moment.
+   * Execute the pure pointer plan in order. An inactive-pane switch must land
+   * in the Workspace snapshot before the index command's light refresh, or
+   * that refresh would target the tab which was active before the click.
    */
-  async function placeCursorFromMouse(side: PaneSide, index: number): Promise<boolean> {
+  async function routePointerFromMouse(
+    side: PaneSide,
+    index: number,
+    modifiers: PointerModifiers,
+  ): Promise<boolean> {
     setMessage(null);
-    const switching = side !== resolveActiveSide();
+    const plan = pointerCommandPlan({
+      activePane: resolveActiveSide(),
+      targetPane: side,
+      index,
+      ...modifiers,
+    });
     try {
-      if (switching) {
-        await execute("panel.switch");
+      for (const step of plan) {
+        await execute(step.id, step.args);
+        if (step.refresh === "workspace") {
+          // Preserve the other shared shell effects, but own this refetch so
+          // it can be awaited before the active-pane index command runs.
+          handleExecutedCommand(step.id, undefined, { refresh: false });
+          await refetch();
+        } else {
+          handleExecutedCommand(step.id);
+        }
       }
-      await execute("cursor.to", { index });
-      handleExecutedCommand(switching ? "panel.switch" : "cursor.to");
       return true;
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
@@ -2025,9 +2284,121 @@ function App(props: AppProps) {
     }
   }
 
-  /** Double-click: cursor onto the row, then `nav.enter` (a no-op on files). */
+  function contextMenuIdentityIsCurrent(
+    identity: Pick<ContextMenuIntent, "side" | "tab">,
+  ): boolean {
+    if (workspace.error != null) return false;
+    const snapshot = workspace();
+    if (snapshot == null || snapshot.active_side !== identity.side) return false;
+    const pane = identity.side === "left" ? snapshot.left : snapshot.right;
+    return pane.active_tab === identity.tab;
+  }
+
+  async function openContextMenu(intent: ContextMenuIntent) {
+    return openContextMenuAfterCursorPlacement(intent, {
+      placeCursor: (side, index) =>
+        routePointerFromMouse(side, index, { ctrl: false, shift: false }),
+      isCurrent: contextMenuIdentityIsCurrent,
+      publishOpen: setContextMenuIntent,
+    });
+  }
+
+  createEffect(() => {
+    const intent = contextMenuIntent();
+    if (intent != null && !contextMenuIdentityIsCurrent(intent)) {
+      setContextMenuIntent(null);
+    }
+  });
+
+  async function activateOpenContextMenu(id: string): Promise<boolean> {
+    const intent = contextMenuIntent();
+    if (intent == null) return false;
+    return activateContextMenuCommand(intent, id, {
+      close: () => setContextMenuIntent(null),
+      isCurrent: contextMenuIdentityIsCurrent,
+      route: activateShellCommand,
+    });
+  }
+
+  async function runContextMenuAutorun(): Promise<void> {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = performance.now() + 60_000;
+    const observed: ContextMenuAutorunObservation = {
+      initialCursorPath: null,
+      targetPath: null,
+      cursorBeforeAction: null,
+      viewPathAfterAction: null,
+    };
+    const freshCursorPath = async (): Promise<string | null> => {
+      const result = await query("CursorPath");
+      if (!("CursorPath" in result)) {
+        throw new Error(`expected CursorPath, got ${Object.keys(result)[0]}`);
+      }
+      return result.CursorPath;
+    };
+
+    try {
+      let ws: WorkspaceSnapshot | null = null;
+      while (ws == null && performance.now() < deadline) {
+        if (workspace.error == null) ws = workspace() ?? null;
+        if (ws == null) await sleep(50);
+      }
+      if (ws == null) throw new Error("workspace never became ready");
+      const pane = ws.active_side === "left" ? ws.left : ws.right;
+      observed.initialCursorPath = await freshCursorPath();
+
+      let targetIndex: number | null = null;
+      while (targetIndex == null && performance.now() < deadline) {
+        const listed = await query({ ListWindow: { tab: pane.active_tab, offset: 0, len: 500 } });
+        if ("Window" in listed && listed.Window.complete) {
+          const candidates = new Set([
+            CONTEXT_MENU_AUTORUN_FILE_A,
+            CONTEXT_MENU_AUTORUN_FILE_B,
+          ]);
+          const index = listed.Window.rows.findIndex((row) => {
+            if (!candidates.has(row.name) || row.is_dir) return false;
+            return observed.initialCursorPath == null || !observed.initialCursorPath.endsWith(row.name);
+          });
+          if (index >= 0) {
+            targetIndex = index;
+            const rootPath = pane.tabs.find((tab) => tab.tab === pane.active_tab)?.path ?? "";
+            const separator = rootPath.includes("\\") ? "\\" : "/";
+            observed.targetPath = `${rootPath.replace(/[\\/]$/, "")}${separator}${listed.Window.rows[index]!.name}`;
+          }
+        }
+        if (targetIndex == null) await sleep(50);
+      }
+      const origin = document.querySelector<HTMLElement>(
+        `[data-testid="pane-${ws.active_side}-rows"]`,
+      ) ?? undefined;
+      if (targetIndex == null || origin == null || observed.targetPath == null) {
+        throw new Error("non-cursor fixture row never became available");
+      }
+
+      const opened = await openContextMenu({
+        side: ws.active_side,
+        tab: pane.active_tab,
+        index: targetIndex,
+        anchor: { x: 0, y: 0 },
+        origin,
+      });
+      if (!opened) throw new Error("context menu did not publish after cursor placement");
+      observed.cursorBeforeAction = await freshCursorPath();
+      if (!(await activateOpenContextMenu("view.open"))) {
+        throw new Error("context action was refused");
+      }
+      const view = await query({ View: { offset: 0, len: 1 } });
+      if (!("View" in view)) throw new Error(`expected View, got ${Object.keys(view)[0]}`);
+      observed.viewPathAfterAction = view.View.path;
+    } catch (err) {
+      console.error("context-menu autorun failed", err);
+    }
+    await reportContextMenuResult(observed);
+  }
+
+  /** Double-click: plain cursor placement, then `nav.enter` (a no-op on files). */
   async function activateRowFromMouse(side: PaneSide, index: number) {
-    if (!(await placeCursorFromMouse(side, index))) {
+    if (!(await routePointerFromMouse(side, index, { ctrl: false, shift: false }))) {
       return;
     }
     try {
@@ -2049,6 +2420,7 @@ function App(props: AppProps) {
         introOpen: introOpen(),
         namePromptOpen: namePromptId() != null,
         paletteOpen: paletteOpen(),
+        helpOpen: helpOpen(),
         hotlistOpen: hotlistOpen(),
         historyOpen: historyOpen(),
         locationsOpen: locationsOpen(),
@@ -2057,6 +2429,7 @@ function App(props: AppProps) {
         findOpen: findOpen(),
         multiRenameOpen: multiRenameOpen(),
         connectionsOpen: connectionsOpen(),
+        contextMenuOpen: contextMenuIntent() != null,
       }),
       activeTab: activeTabId,
       gate: confirmDeleteGate,
@@ -2071,7 +2444,13 @@ function App(props: AppProps) {
         setMessage(null);
         openShellOverlayFor("hotlist.go");
       },
-      onFailed: setMessage,
+      // A failed dispatch never lands the landing a previewed cursor step
+      // promised — drop the preview so the highlight falls back to core's
+      // authoritative cursor instead of waiting for it (ADR-0079).
+      onFailed: (message) => {
+        discardCursorPreview(resolveActiveSide());
+        setMessage(message);
+      },
       onUnbound: () => setMessage(null),
     });
   }
@@ -2083,6 +2462,15 @@ function App(props: AppProps) {
     window.addEventListener("blur", () => {
       resolver.reset();
       setPending([]);
+    });
+
+    void runPaneCapacityHydration({
+      hydrate: hydratePaneCapacity,
+      settle: () => {
+        setPaneCapacityPending(false);
+        setPaneCapacityRevision((revision) => revision + 1);
+      },
+      reportFailure: (error) => console.error("could not hydrate pane capacity", error),
     });
 
     void queueStatus()
@@ -2103,7 +2491,7 @@ function App(props: AppProps) {
     void loadConfigDiagnostics()
       .then((diagnostics) => setConfigProblems(statusbarConfigProblems(diagnostics)))
       .catch((err: unknown) => {
-        // Reported on its own line, not dressed up as one of the four store
+        // Reported on its own line, not dressed up as one of the five store
         // failures: this is the bridge call itself failing, and claiming
         // `settings.toml` was malformed would send the user to the wrong file.
         setDiagnosticsError(err instanceof Error ? err.message : String(err));
@@ -2185,6 +2573,11 @@ function App(props: AppProps) {
     void connectionsAutorunRequested().then((wanted) => {
       if (!wanted) return;
       void runConnectionsAutorun();
+    });
+
+    void contextMenuAutorunRequested().then((wanted) => {
+      if (!wanted) return;
+      void runContextMenuAutorun();
     });
 
     // An acceptance run drives this same window: same assets, same code path,
@@ -2273,25 +2666,73 @@ function App(props: AppProps) {
         fallback={
           <Show when={workspace()} fallback={<div class="pane__body">opening…</div>}>
             {(ws) => (
-              <div class="panes">
-                <For each={[ws().left, ws().right]}>
-                  {(pane) => (
-                    <Pane
-                      pane={pane}
-                      active={pane.side === ws().active_side}
-                      revisionOf={(tab) => revisions[tab] ?? 0}
-                      showQuickView={paneShowsQuickView(
-                        quickView().enabled,
-                        pane.side,
-                        ws().active_side,
-                      )}
-                      quickViewRevision={quickView().revision}
-                      onCloseTab={(tab) => void closeTab(tab)}
-                      onRowClick={(side, index) => void placeCursorFromMouse(side, index)}
-                      onRowActivate={(side, index) => void activateRowFromMouse(side, index)}
-                    />
+              <div
+                class="panes"
+                style={{
+                  "grid-template-columns": `minmax(0, calc(${liveSplitPercent()}% - var(--pane-separator-width) / 2)) var(--pane-separator-width) minmax(0, calc(${100 - liveSplitPercent()}% - var(--pane-separator-width) / 2))`,
+                }}
+              >
+                <Pane
+                  pane={ws().left}
+                  active={ws().left.side === ws().active_side}
+                  revisionOf={(tab) => revisions[tab] ?? 0}
+                  capacityRevision={paneCapacityRevision()}
+                  capacityPending={paneCapacityPending()}
+                  onDriveMenu={() => void driveMenuFor("left")}
+                  refreshWorkspace={refreshWorkspaceForChrome}
+                  showQuickView={paneShowsQuickView(
+                    quickView().enabled,
+                    ws().left.side,
+                    ws().active_side,
                   )}
-                </For>
+                  quickViewRevision={quickView().revision}
+                  onActivateTab={(tab) => void activateTab(tab)}
+                  onCloseTab={(tab) => void closeTab(tab)}
+                  onRowClick={(side, index, modifiers) =>
+                    void routePointerFromMouse(side, index, modifiers)
+                  }
+                  onRowActivate={(side, index) => void activateRowFromMouse(side, index)}
+                  onContextMenu={(intent) => void openContextMenu(intent)}
+                  dragFeedback={dragFeedback()}
+                  onDragStart={(source) => dragDrop.start(source)}
+                  onDragEnd={() => dragDrop.end()}
+                  onDragOver={dragOver}
+                  onDragLeave={(pane) => dragDrop.leave(pane)}
+                  onDrop={dropOnPane}
+                />
+                <PaneSplitter
+                  value={liveSplitPercent()}
+                  onPreview={setLiveSplitPercent}
+                  onComplete={completePaneSplit}
+                />
+                <Pane
+                  pane={ws().right}
+                  active={ws().right.side === ws().active_side}
+                  revisionOf={(tab) => revisions[tab] ?? 0}
+                  capacityRevision={paneCapacityRevision()}
+                  capacityPending={paneCapacityPending()}
+                  onDriveMenu={() => void driveMenuFor("right")}
+                  refreshWorkspace={refreshWorkspaceForChrome}
+                  showQuickView={paneShowsQuickView(
+                    quickView().enabled,
+                    ws().right.side,
+                    ws().active_side,
+                  )}
+                  quickViewRevision={quickView().revision}
+                  onActivateTab={(tab) => void activateTab(tab)}
+                  onCloseTab={(tab) => void closeTab(tab)}
+                  onRowClick={(side, index, modifiers) =>
+                    void routePointerFromMouse(side, index, modifiers)
+                  }
+                  onRowActivate={(side, index) => void activateRowFromMouse(side, index)}
+                  onContextMenu={(intent) => void openContextMenu(intent)}
+                  dragFeedback={dragFeedback()}
+                  onDragStart={(source) => dragDrop.start(source)}
+                  onDragEnd={() => dragDrop.end()}
+                  onDragOver={dragOver}
+                  onDragLeave={(pane) => dragDrop.leave(pane)}
+                  onDrop={dropOnPane}
+                />
               </div>
             )}
           </Show>
@@ -2347,20 +2788,14 @@ function App(props: AppProps) {
       <Show when={paletteOpen()}>
         <PaletteOverlay
           onConfirm={(id) => {
-            // Dialog already closed via `.close()`; clear the open signal, then
-            // run the same post-execute routing chords use (including overlay
-            // re-open for palette.open / history / hotlist.go).
             setPaletteOpen(false);
-            if (requiresHotlistPicker(id)) {
-              // Overlay skipped Execute — open the picker (needsHotlist path).
-              setMessage(null);
-              openShellOverlayFor(id);
-              return;
-            }
-            handleExecutedCommand(id);
+            void activateShellCommand(id);
           }}
           onCancel={() => setPaletteOpen(false)}
         />
+      </Show>
+      <Show when={helpOpen()}>
+        <HelpOverlay onDismissed={() => closeHelpOverlay()} />
       </Show>
       <Show when={hotlistOpen()}>
         <HotlistOverlay
@@ -2385,16 +2820,23 @@ function App(props: AppProps) {
       <Show when={locationsOpen()}>
         <LocationsOverlay
           pane={locationsPane()}
-          onConfirm={() => {
+          onLoaded={() => setPaneCapacityRevision((revision) => revision + 1)}
+          onConfirm={(commandId) => {
             setLocationsOpen(false);
-            setMessage(null);
-            void refetch();
+            handleExecutedCommand(commandId);
           }}
           onCancel={() => setLocationsOpen(false)}
         />
       </Show>
       <Show when={settingsOpen()}>
-        <SettingsOverlay onDismissed={() => setSettingsOpen(false)} />
+        <SettingsOverlay
+          onCommandRegistryChange={() => void refetchCommands()}
+          onDismissed={() => {
+            setSettingsOpen(false);
+            // The General section may have toggled fn_bar_hidden — reflect it live.
+            void refreshFnBarHidden();
+          }}
+        />
       </Show>
       <Show when={viewerOpen()}>
         <ViewerOverlay onClose={() => closeViewerOverlay()} />
@@ -2408,7 +2850,9 @@ function App(props: AppProps) {
             return activePanePath(ws, resolveActiveSide()) ?? undefined;
           })()}
           resumeOnMount
-          onClose={(cancelled) => closeFindOverlay(cancelled)}
+          onClose={(cancelled, refreshPanes) =>
+            closeFindOverlay(cancelled, refreshPanes)
+          }
         />
       </Show>
       <Show when={multiRenameOpen()}>
@@ -2420,6 +2864,9 @@ function App(props: AppProps) {
       <Show when={connectionsOpen()}>
         <ConnectionsOverlay
           resumeOnMount
+          onMutation={(id) =>
+            handleExecutedCommand(id, undefined, { refresh: false })
+          }
           onClose={() => closeConnectionsOverlay()}
         />
       </Show>
@@ -2440,8 +2887,37 @@ function App(props: AppProps) {
           else queue.openPanel();
         }}
       />
+      <Show when={!fnBarHidden()}>
+        <FunctionKeyBar
+          commands={fnBarCommands() ?? []}
+          onActivate={(id) => void activateShellCommand(id)}
+        />
+      </Show>
+      <Show when={contextMenuIntent()}>
+        {(intent) => (
+          <ContextMenu
+            anchor={intent().anchor}
+            origin={intent().origin}
+            entries={projectContextMenu(fnBarCommands() ?? [])}
+            onActivate={(id) => {
+              // The former close-only wiring was
+              // onActivate={() => setContextMenuIntent(null)}; keep close first,
+              // then route the selected id through the shared command entry.
+              void activateOpenContextMenu(id);
+            }}
+            onDismiss={() => setContextMenuIntent(null)}
+          />
+        )}
+      </Show>
       <footer class="statusbar">
         <span>Helm</span>
+        <Show when={paneSplitError()}>
+          {(text) => (
+            <span class="statusbar__error" data-pane-split-status="error">
+              Pane layout: {text()}
+            </span>
+          )}
+        </Show>
         <Show when={!writesAvailable() && !queueError()}>
           <span class="statusbar__error" data-queue-status="unavailable">
             File operations unavailable — no operation engine attached
@@ -2454,9 +2930,9 @@ function App(props: AppProps) {
             </span>
           )}
         </Show>
-        {/* Task 6.3. Same treatment the queue reason already got, for the
-            three stores that had none: a malformed settings or keymap file is
-            explained here at startup rather than only inside a settings
+        {/* Same treatment the queue reason already got, for the other four
+            stores: a malformed settings, keymap, or hotlist file is explained
+            here at startup rather than only inside a settings
             screen the user had no reason to open. Nothing renders when every
             store loaded cleanly, and the text is the shell's own reason —
             naming the file and the problem — never a composed one. */}
@@ -2515,7 +2991,11 @@ void loadAndApplyTheme().then((settings) => {
           </div>
         )}
       >
-        <App initialShowIntro={settings != null && shouldShowIntro(settings)} />
+        <App
+          initialShowIntro={settings != null && shouldShowIntro(settings)}
+          initialPaneSplitPercent={paneSplitFromSettings(settings)}
+          initialFnBarHidden={fnBarHiddenFromSettings(settings)}
+        />
       </ErrorBoundary>
     ),
     root,

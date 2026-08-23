@@ -1,0 +1,12 @@
+{
+  "change": "v2-b-mouse-pane-interactions",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "real-webview mouse and pane interaction loop",
+      "cmd": "cd apps/helm-desktop/frontend && npm run test:e2e -- e2e/mouse-pane-interactions.spec.ts",
+      "expect": "[1-9][0-9]* passed",
+      "timeoutMs": 240000
+    }
+  ]
+}

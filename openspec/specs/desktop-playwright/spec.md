@@ -61,3 +61,128 @@ to `HELM_UI_AUTORUN` and MUST NOT replace it.
 - **WHEN** the same CI configuration is inspected
 - **THEN** the existing `HELM_UI_AUTORUN` acceptance step is still present
 
+### Requirement: Playwright covers real pointer and splitter interactions
+The Linux real-webview suite SHALL drive row modifier clicks, background-tab activation, tab close propagation, pointer splitter drag, and keyboard splitter resize against a running desktop process. Tests SHALL assert core or persisted state for domain claims and DOM geometry/accessibility for presentation claims.
+
+#### Scenario: Modifier clicks reach core state
+- **WHEN** Playwright Ctrl-clicks and Shift-clicks fixture rows
+- **THEN** a fresh core query reports the expected cursor and selected rows
+
+#### Scenario: Tab close remains independent
+- **WHEN** Playwright closes a background tab
+- **THEN** the tab disappears while the prior active tab and pane remain active
+
+#### Scenario: Splitter supports pointer and keyboard
+- **WHEN** Playwright drags the separator and then resizes it with the keyboard
+- **THEN** pane geometry and the separator's accessible current value change within bounds
+
+### Requirement: Real WebKit proves live pane chrome
+A dedicated real-webview fixture/spec SHALL prove fixture-derived sort toggles/row order, nested navigation/breadcrumb return, Ctrl+F live filtering with exact-window `N matches`, Escape clear/row-focus return, and local Location opening. It SHALL assert the exact pane-labelled native sort group/buttons (`aria-pressed`, direction names/indicators, no `aria-sort`), breadcrumb nav/current location, pane-labelled search, one polite region per pane with unchanged-announcement suppression, failure alert contract where observable, and actual WebKit focus. The spec SHALL use only production UI/plugin calls sequentially, fail closed on placeholders, and MUST NOT access core or bridge directly.
+
+#### Scenario: Fixture drives domain and accessibility effects
+- **WHEN** the dedicated spec drives both panes' controls
+- **THEN** DOM observations prove fixture row ordering, path, exact-window count, cleared filter/focus, opened root, and required real-WebKit attributes
+
+#### Scenario: Lifecycle edge states stay out of real-WebKit fixture
+- **WHEN** Streaming/Slow/Failed precedence needs deterministic coverage
+- **THEN** pure state tests provide it without a deterministic slow/failure provider in WebKit
+
+### Requirement: Product-loop build selects the instrumented release binary
+The change `e2e.json` SHALL run actual CLI-binary integration coverage, build frontend assets, build desktop release with `--features e2e-testing`, then run the dedicated spec against that exact build.
+
+#### Scenario: Stub or stale binary cannot satisfy the loop
+- **WHEN** Forge executes the product loop
+- **THEN** CLI tests, asset build, and feature-gated release build succeed before the dedicated real-WebKit spec
+
+### Requirement: Real WebKit proves the function-key bar
+The real-webview Playwright suite SHALL cover the function-key bar through the
+product: that it renders buttons with live key-caps sourced from the registry,
+that clicking a file-command button fires the mapped core command (observed via
+its effect, not a mock), that the right-end menu button opens the routed
+overlays, and that hiding the bar persists across a restart. Buttons SHALL be
+located by stable test-ids.
+
+#### Scenario: Bar renders live key-caps
+- **WHEN** the desktop boots with the default keymap
+- **THEN** the fn-bar shows buttons whose key-caps match the live bindings (e.g. `F5`, `Alt+F7`, `Ctrl+P`)
+
+#### Scenario: Clicking a button fires the core command
+- **WHEN** the test focuses a pane and clicks the F3 (`view.open`) button
+- **THEN** the viewer surface opens, proving the core command was dispatched
+
+#### Scenario: Menu button opens a routed overlay
+- **WHEN** the test activates the menu button and chooses Settings
+- **THEN** the Settings overlay opens through the same routing the palette uses
+
+#### Scenario: Hidden state persists across restart
+- **WHEN** the test hides the fn-bar and restarts the desktop
+- **THEN** the bar is absent on the next launch, reflecting the persisted `ui.fn_bar_hidden`
+
+### Requirement: Real WebKit proves the file context menu
+The real-webview Playwright suite SHALL right-click a non-cursor fixture row and prove
+that the resulting menu is live-registry projected, accessible, viewport-contained, and
+targets that row through observable product effects. It SHALL also cover Shift+F10,
+keyboard traversal, Escape focus restoration, a routed overlay action, and a
+prompt-backed file action without direct core or bridge access.
+
+#### Scenario: Right-click View targets the chosen row
+- **WHEN** Playwright right-clicks a non-cursor file row and activates View
+- **THEN** the viewer opens for that row and the menu is closed
+
+#### Scenario: Prompt-backed action changes the fixture
+- **WHEN** Playwright reopens the menu, chooses a prompt-backed file action, and confirms it
+- **THEN** the file listing shows the resulting domain change
+
+#### Scenario: Keyboard path restores list focus
+- **WHEN** Playwright opens the menu with Shift+F10, traverses actions, and presses Escape
+- **THEN** the popup closes and actual WebKit focus returns to the originating file list
+
+### Requirement: Real WebKit proves in-app cross-pane drag and drop
+The Linux real-webview suite SHALL drive in-app drag events against the packaged Tauri WebKit process and assert durable filesystem or fresh-listing effects. It SHALL distinguish copy from move, prove chosen-set behavior, prove invalid drops submit no work, and verify that destination feedback clears. A DOM-only event or class assertion MUST NOT satisfy the file-operation claims.
+
+#### Scenario: Default drop copies and preserves the source
+- **WHEN** the suite drags an unselected fixture file to the opposite pane without Shift
+- **THEN** the destination contains the same bytes, the source remains, and the destination feedback clears
+
+#### Scenario: Shift-drop moves the source
+- **WHEN** the suite Shift-drops a distinct fixture file onto the opposite pane
+- **THEN** the destination contains the same bytes, the source no longer exists, and the queue reaches a terminal successful state
+
+#### Scenario: A selected set moves together
+- **WHEN** the suite selects multiple fixture entries and drags within that chosen-set state
+- **THEN** the destination observes every selected entry through the existing copy/move job path
+
+#### Scenario: Invalid drop has no domain effect
+- **WHEN** the suite attempts a same-pane or stale-tab drop
+- **THEN** fresh listings and fixture storage show that no source or destination entry changed
+
+### Requirement: Real WebKit proves live-keymap Help
+The Linux real-webview suite SHALL open Keyboard Help in the exact packaged release process and prove it is a complete, searchable projection of the active command registry. The suite MUST use production chords and visible controls, MUST NOT call application internals, and SHALL prove a binding changed through the real Config UI appears after Help is reopened.
+
+#### Scenario: F1 exposes complete live bindings
+- **WHEN** the suite focuses a pane, presses F1, and compares Help with the command palette or registry surface
+- **THEN** every command is represented, `F5` search finds Copy, alternate chords and `Unbound` are honest, and the search field is focused
+
+#### Scenario: Real rebind updates Help
+- **WHEN** the suite rebinds a suitable command through the Config UI and reopens Help
+- **THEN** searching the new chord shows that command and the old chord is no longer presented for it
+
+#### Scenario: Escape restores the exact pane
+- **WHEN** Help is dismissed with Escape after opening from a pane list
+- **THEN** the dialog is absent and that originating list owns focus
+
+### Requirement: V2-b daily workflow is accepted through pointer and keyboard paths
+The packaged-WebKit suite SHALL run two isolated chained workflows covering navigate → filter → select → copy → rename → view → find. In the pointer workflow, every navigation and action choice MUST use a visible pointer surface; text entry MAY use normal field input but no shortcut or action key. In the keyboard workflow, no pointer action is permitted. Each workflow SHALL assert durable filesystem bytes and visible viewer and find outcomes rather than only control visibility.
+
+#### Scenario: Pointer-driven workflow completes
+- **WHEN** the suite uses rows, filters, context actions, function-key controls, prompts, viewer controls, and find controls without shortcut or action keys
+- **THEN** the selected fixture is copied to the navigated destination, renamed as intended, viewed with matching content, and found through visible results
+
+#### Scenario: Keyboard-only workflow completes
+- **WHEN** the suite performs the same workflow using only focus, chords, navigation keys, and typed field input
+- **THEN** the isolated fixture reaches the same durable and visible outcomes without a pointer action
+
+#### Scenario: Discoverability surfaces cover every command
+- **WHEN** the final V2-b suite compares registered commands with palette and Help entries and exercises fn-bar and context surfaces
+- **THEN** every registered command is discoverable through at least palette and Help while common file actions remain reachable through their additional mouse surfaces
+

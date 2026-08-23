@@ -7,7 +7,8 @@
  * and not yet resolved. That is not a keymap, it is a cursor into one, and
  * core tells it on every feed whether to keep going.
  */
-import { execute, query } from "../api";
+import { query } from "../api";
+import { execute } from "../coreCommandGateway";
 import type { ChordResolution, QueryResult } from "../generated/api";
 import { requiresHotlistPicker } from "../overlays/hotlist";
 import { isPageCommand } from "../panel/viewports";
@@ -29,6 +30,14 @@ export interface ChordResolverOptions {
    * that core default.
    */
   pageRows?: () => number | undefined;
+  /**
+   * Invoked synchronously the moment resolution names a command, BEFORE its
+   * dispatch is awaited. This is the only point where the UI can react with
+   * zero latency — everything after is an IPC round trip. Used by the shell
+   * to preview relative cursor steps (ADR-0079); must stay cheap and
+   * side-effect-light, and receives no guarantee the dispatch will succeed.
+   */
+  onWillExecute?: (id: string) => void;
 }
 
 /** What happened to a key press, for a caller that wants to show something. */
@@ -60,12 +69,48 @@ export type FeedOutcome =
  * is state, and making it explicit is what stops it being smuggled into a
  * module-level variable that two panes would then share.
  */
+/**
+ * Bare movement chords whose auto-repeat may be dropped when the app cannot
+ * keep up. Each press costs a resolve + execute round trip; OS auto-repeat
+ * (~25-33/s) can outrun that, and without a cap a held key builds a backlog
+ * of queued commands that keeps the cursor moving for seconds after the key
+ * is released. Dropping an excess movement repeat is lossless — the next
+ * press moves from wherever the cursor really is. State-changing repeats
+ * (`Space`, `Insert`) are never dropped: each one toggles something.
+ */
+const DROPPABLE_MOVEMENT_CHORDS = new Set(["Up", "Down", "PgUp", "PgDn", "Home", "End"]);
+
+/** Unresolved presses allowed per movement chord before repeats are shed. */
+const MOVEMENT_BACKLOG_LIMIT = 2;
+
+/**
+ * A movement press older than this when it reaches the resolver was stuck
+ * in the toolkit's input queue behind a saturated main thread (VMs with
+ * software rendering hit this under key auto-repeat). It describes where
+ * the user's finger was, not where it is — after the key is released, a
+ * multi-second avalanche of these would keep the cursor racing and the
+ * view scrolling. The in-flight cap above cannot shed them (they have not
+ * reached JS yet while queued), so age does.
+ */
+const STALE_MOVEMENT_MS = 300;
+
+/** Age of a movement press, zero when the event clock is not comparable. */
+function movementPressAge(event: KeyEventLike, now: number): number {
+  const stamp = typeof event.timeStamp === "number" ? event.timeStamp : 0;
+  // Guard against a foreign epoch: a stamp in the future (or absent) reads
+  // as fresh rather than shedding every keystroke.
+  return stamp > 0 && stamp <= now ? now - stamp : 0;
+}
+
 export class ChordResolver {
   #sequence: string[] = [];
   #pageRows: (() => number | undefined) | undefined;
+  #onWillExecute: ((id: string) => void) | undefined;
+  #movementBacklog = new Map<string, number>();
 
   constructor(options: ChordResolverOptions = {}) {
     this.#pageRows = options.pageRows;
+    this.#onWillExecute = options.onWillExecute;
   }
 
   /** Chords fed so far and not yet resolved — for a "pending" indicator. */
@@ -92,6 +137,29 @@ export class ChordResolver {
       return { kind: "ignored" };
     }
 
+    // Shed excess auto-repeat: a bare movement chord with two presses still
+    // unresolved gains nothing from a third in the queue. Never shed inside
+    // a pending multi-chord sequence — there the key completes a prefix.
+    const droppable = this.#sequence.length === 0 && DROPPABLE_MOVEMENT_CHORDS.has(chord);
+    if (droppable && (this.#movementBacklog.get(chord) ?? 0) >= MOVEMENT_BACKLOG_LIMIT) {
+      return { kind: "ignored" };
+    }
+    if (droppable && movementPressAge(event, performance.now()) > STALE_MOVEMENT_MS) {
+      return { kind: "ignored" };
+    }
+    if (droppable) {
+      this.#movementBacklog.set(chord, (this.#movementBacklog.get(chord) ?? 0) + 1);
+    }
+    try {
+      return await this.#resolveAndExecute(chord);
+    } finally {
+      if (droppable) {
+        this.#movementBacklog.set(chord, (this.#movementBacklog.get(chord) ?? 1) - 1);
+      }
+    }
+  }
+
+  async #resolveAndExecute(chord: string): Promise<FeedOutcome> {
     const candidate = [...this.#sequence, chord];
     let resolution: ChordResolution;
     try {
@@ -127,6 +195,7 @@ export class ChordResolver {
     }
     try {
       const record = this.#withPageRows(id, isRecord(args) ? args : undefined);
+      this.#onWillExecute?.(id);
       await execute(id, record);
       const pane = paneFromArgs(record);
       return pane === undefined

@@ -9,7 +9,9 @@ use helm_core::{
 };
 use helm_vfs::{MountTable, VPath};
 
+use crate::connections_file::resolve_connections_store;
 use crate::error::ShellError;
+use crate::hotlist_file::resolve_hotlist_store;
 use crate::queue_dir::prepare_queue_dir;
 use crate::settings_file::resolve_settings_store;
 
@@ -33,6 +35,13 @@ pub struct ShellState {
     /// (corrupt TOML), which soft-fails elsewhere (`Query::Settings`,
     /// [`Self::keymap_error`]), not here.
     settings_error: Option<String>,
+    connections_error: Option<String>,
+    /// Typed reason the durable hotlist store could not be resolved or
+    /// loaded. Non-fatal: panes remain available and the broken store stays
+    /// detached so a later add cannot claim persistence.
+    hotlist_error: Option<helm_core::CoreError>,
+    known_hosts_path: Option<PathBuf>,
+    fake_credentials: Option<Arc<helm_platform::credentials::FakeCredentialStore>>,
 }
 
 struct Inner {
@@ -47,6 +56,14 @@ impl ShellState {
     /// Resolves and prepares the durable queue directory, then opens and attaches
     /// one operation engine. Failure there does **not** abort startup.
     pub fn open(root: &Path) -> Result<Self, ShellError> {
+        Self::open_with_connections_resolution(root, resolve_connections_store())
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn open_with_connections_resolution(
+        root: &Path,
+        resolved_connections: Result<helm_core::ConnectionStore, String>,
+    ) -> Result<Self, ShellError> {
         let canonical = std::fs::canonicalize(root)
             .map_err(|err| ShellError::Startup(format!("{}: {err}", root.display())))?;
         let vpath = VPath::from_os_path(&canonical)
@@ -77,6 +94,35 @@ impl ShellState {
             settings_store.clone(),
         )
         .map_err(|err| ShellError::Startup(err.to_string()))?;
+
+        let connections_error = match resolved_connections {
+            Ok(store) => {
+                workspace.set_connection_store(store);
+                None
+            }
+            Err(reason) => Some(reason),
+        };
+
+        let hotlist_error = match resolve_hotlist_store() {
+            Ok(store) => workspace.attach_hotlist_store(store).err(),
+            Err(error) => Some(error.into()),
+        };
+
+        let known_hosts_path = std::env::var_os("HELM_SFTP_KNOWN_HOSTS")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+
+        let fake_credentials_enabled = matches!(
+            std::env::var("HELM_FAKE_CREDENTIALS").ok().as_deref(),
+            Some("1" | "true")
+        );
+        let fake_credentials = fake_credentials_enabled
+            .then(|| Arc::new(helm_platform::credentials::FakeCredentialStore::new()));
+        if let Some(store) = fake_credentials.as_ref() {
+            workspace.set_credential_store(
+                Arc::clone(store) as Arc<dyn helm_platform::credentials::CredentialStore>
+            );
+        }
 
         let (queue_dir, queue_error) = match prepare_queue_dir() {
             Ok(dir) => match attach_queue_engine(&mut workspace, &dir) {
@@ -126,6 +172,10 @@ impl ShellState {
             queue_error,
             keymap_error,
             settings_error,
+            connections_error,
+            hotlist_error,
+            known_hosts_path,
+            fake_credentials,
         })
     }
 
@@ -153,6 +203,28 @@ impl ShellState {
     /// file to fix.
     pub fn keymap_error(&self) -> Option<&str> {
         self.keymap_error.as_deref()
+    }
+
+    pub fn connections_error(&self) -> Option<&str> {
+        self.connections_error.as_deref()
+    }
+
+    /// Typed startup failure from resolving or loading the durable hotlist.
+    /// `None` means the store is attached, including when its file is absent
+    /// and therefore represents an empty hotlist.
+    pub fn hotlist_error(&self) -> Option<&helm_core::CoreError> {
+        self.hotlist_error.as_ref()
+    }
+
+    pub fn known_hosts_path(&self) -> Option<&Path> {
+        self.known_hosts_path.as_deref()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn fake_credentials(
+        &self,
+    ) -> Option<&helm_platform::credentials::FakeCredentialStore> {
+        self.fake_credentials.as_deref()
     }
 
     pub fn writes_available(&self) -> bool {

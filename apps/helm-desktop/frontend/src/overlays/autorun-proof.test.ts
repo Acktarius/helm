@@ -40,9 +40,27 @@ describe("pickLocationDifferingFrom", () => {
   // Discriminating fixture: losers share the current path; only one root
   // differs — a bug that returned the first entry would pick the loser.
   const fixture: LocationInfo[] = [
-    { id: "stay", label: "Stay", kind: "Local", root: "/tmp/e2e/src" },
-    { id: "sys-root", label: "Root", kind: "System", root: "/" },
-    { id: "also-stay", label: "Also", kind: "Local", root: "/tmp/e2e/src" },
+    {
+      id: "stay",
+      label: "Stay",
+      kind: "Local",
+      root: "/tmp/e2e/src",
+      availability: "Available",
+    },
+    {
+      id: "sys-root",
+      label: "Root",
+      kind: "System",
+      root: "/",
+      availability: "Available",
+    },
+    {
+      id: "also-stay",
+      label: "Also",
+      kind: "Local",
+      root: "/tmp/e2e/src",
+      availability: "Available",
+    },
   ];
 
   it("returns the first location whose root differs from the current path", () => {
@@ -57,8 +75,20 @@ describe("pickLocationDifferingFrom", () => {
     expect(
       pickLocationDifferingFrom(
         [
-          { id: "a", label: "A", kind: "Local", root: "/same" },
-          { id: "b", label: "B", kind: "Local", root: "/same" },
+          {
+            id: "a",
+            label: "A",
+            kind: "Local",
+            root: "/same",
+            availability: "Available",
+          },
+          {
+            id: "b",
+            label: "B",
+            kind: "Local",
+            root: "/same",
+            availability: "Available",
+          },
         ],
         "/same",
       ),

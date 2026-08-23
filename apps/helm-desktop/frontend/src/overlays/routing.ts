@@ -16,6 +16,7 @@ export type ShellOverlayTarget =
   | "hotlist"
   | "locations"
   | "settings"
+  | "help"
   | "viewer"
   | "find"
   | "multi-rename"
@@ -28,11 +29,22 @@ export function shellOverlayForCommand(id: string): ShellOverlayTarget | null {
   if (requiresHotlistPicker(id)) return "hotlist";
   if (id === "panel.drive_menu") return "locations";
   if (id === "ui.settings_open") return "settings";
+  if (id === "ui.help_open") return "help";
   if (id === "view.open") return "viewer";
   if (id === "find.start") return "find";
   if (id === "file.multi_rename.preview") return "multi-rename";
   if (id === "connections.manager_open") return "connections";
   return null;
+}
+
+/** Apply the shared post-execute route; entry surfaces never open overlays directly. */
+export function routeExecutedShellOverlay(
+  id: string,
+  open: (target: ShellOverlayTarget) => void,
+): ShellOverlayTarget | null {
+  const target = shellOverlayForCommand(id);
+  if (target !== null) open(target);
+  return target;
 }
 
 /**

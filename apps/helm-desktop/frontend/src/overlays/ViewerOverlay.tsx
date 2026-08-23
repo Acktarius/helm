@@ -19,7 +19,8 @@ import {
   type Accessor,
 } from "solid-js";
 
-import { dispatch, query } from "../api";
+import { query } from "../api";
+import { dispatch } from "../coreCommandGateway";
 import type { ViewHexRow, ViewImageInfo, ViewTextLine } from "../generated/api";
 import { closeShellDialog } from "./dialog";
 import {

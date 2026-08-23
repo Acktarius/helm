@@ -49,6 +49,8 @@ import {
 export interface SettingsOverlayProps {
   /** Dialog closed (Esc or the Close button) — parent clears its open signal. */
   onDismissed: () => void;
+  /** A keymap edit changed live command labels or bindings. */
+  onCommandRegistryChange: () => void;
 }
 
 export function SettingsOverlay(props: SettingsOverlayProps) {
@@ -178,7 +180,7 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
               <AppearanceSection />
             </Match>
             <Match when={activeSection() === "keymap"}>
-              <KeymapSection />
+              <KeymapSection onRegistryChange={props.onCommandRegistryChange} />
             </Match>
             <Match when={activeSection() === "tools"}>
               <ToolsSection />

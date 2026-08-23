@@ -199,20 +199,60 @@ test.describe("desktop multi-rename preview / apply / undo", () => {
     expect(new Set(expectedRenamed).size).toBe(expectedRenamed.length);
 
     await test.step("1: open multi-rename over selected .txt files", async () => {
-      let selected = 0;
-      for (let i = 0; i < 20 && selected < txtNames.length; i++) {
-        await page.keyboard.press("ArrowDown");
-        const cursorName = (
+      // `select.toggle` (Insert) toggles the cursor row AND advances — TC
+      // semantics (`Workspace::toggle_selection`). So: land the cursor on the
+      // first row, then one Insert per file selects them all in listing
+      // order. Every step waits for core's landing before the next key —
+      // the rendered cursor previews ahead of core between dispatch and
+      // confirmation (ADR-0079), so reading it immediately after a press
+      // races.
+      const cursorName = async () =>
+        (
           (await page
             .locator('[data-testid="pane-left-rows"] .row--cursor .row__name')
             .textContent()) ?? ""
         ).trim();
-        if (txtNames.includes(cursorName)) {
-          await page.keyboard.press("Insert");
-          selected += 1;
+      const rowSelected = async (name: string) =>
+        JSON.parse(
+          await page.evaluate(
+            `JSON.stringify(Array.from(document.querySelectorAll('[data-testid="pane-left-rows"] .row'))` +
+              `.some((el) => ((el.querySelector(".row__name") || {}).textContent || "").trim() === ${JSON.stringify(name)}` +
+              ` && el.getAttribute("aria-selected") === "true"))`,
+          ),
+        ) as boolean;
+
+      const listingOrder = [...txtNames].sort();
+      // Home (`cursor.first`), not a first ArrowDown: the previous test in
+      // this serial file leaves the cursor wherever it last worked, and Down
+      // from there lands anywhere. Home is deterministic from any state.
+      await page.keyboard.press("Home");
+      await expect
+        .poll(cursorName, {
+          message: "Home never landed the core cursor on the first row",
+          timeout: 15_000,
+        })
+        .toBe(listingOrder[0]);
+      for (const [index, name] of listingOrder.entries()) {
+        await expect
+          .poll(cursorName, {
+            message: `cursor never landed on ${name} before its Insert`,
+            timeout: 15_000,
+          })
+          .toBe(name);
+        // Idempotent: an earlier test in this serial file may have left the
+        // row selected, and Insert would then toggle it OFF.
+        if (await rowSelected(name)) {
+          if (index < listingOrder.length - 1) await page.keyboard.press("ArrowDown");
+          continue;
         }
+        await page.keyboard.press("Insert");
+        await expect
+          .poll(() => rowSelected(name), {
+            message: `Insert never selected ${name}`,
+            timeout: 15_000,
+          })
+          .toBe(true);
       }
-      expect(selected).toBe(txtNames.length);
       // Palette open — WebKitGTK swallows Ctrl+M (see first test / file header).
       await page.keyboard.press("Control+P");
       const palette = page.locator('dialog[aria-label="Command palette"]');
@@ -261,27 +301,45 @@ test.describe("desktop multi-rename preview / apply / undo", () => {
         page.locator('[data-testid="multi-rename-overlay"]'),
       ).toBeHidden({ timeout: 10_000 });
 
+      // Poll the full name column instead of `.filter({hasText}).first()`:
+      // tauri-playwright 0.4.1's `first()` drops the filter (asserting on an
+      // arbitrary row), and its `toHaveCount` cannot count a `first()` chain.
+      const listedNames = async (): Promise<string[]> =>
+        JSON.parse(
+          await page.evaluate(
+            `JSON.stringify(Array.from(document.querySelectorAll('[data-testid="pane-left-rows"] .row__name'))` +
+              `.map((el) => (el.textContent || "").trim()))`,
+          ),
+        );
       for (const name of expectedRenamed) {
-        await expect(
-          page
-            .locator('[data-testid="pane-left-rows"] .row__name')
-            .filter({ hasText: name })
-            .first(),
-          `renamed entry ${name} missing from listing after apply`,
-        ).toBeVisible({ timeout: 30_000 });
+        await expect
+          .poll(async () => (await listedNames()).includes(name), {
+            message: `renamed entry ${name} missing from listing after apply`,
+            timeout: 30_000,
+          })
+          .toBe(true);
       }
       for (const name of txtNames) {
-        await expect(
-          page
-            .locator('[data-testid="pane-left-rows"] .row__name')
-            .filter({ hasText: name })
-            .first(),
-          `original ${name} still listed after apply`,
-        ).toHaveCount(0);
+        await expect
+          .poll(async () => (await listedNames()).includes(name), {
+            message: `original ${name} still listed after apply`,
+            timeout: 30_000,
+          })
+          .toBe(false);
       }
     });
 
     await test.step("4: reopen, undo, listing restores originals", async () => {
+      // The apply dropped both the selection (the renamed ids are new) and
+      // the cursor (rescan rebinds on basename, and every basename changed),
+      // and `file.multi_rename.preview` refuses without either. Land a
+      // cursor first — the undo slot, not the preview rows, is the target.
+      await page.keyboard.press("Home");
+      await expect(
+        page.locator('[data-testid="pane-left-rows"] .row--cursor'),
+        "Home never restored a cursor after apply",
+      ).toBeVisible({ timeout: 15_000 });
+
       await page.keyboard.press("Control+P");
       const palette = page.locator('dialog[aria-label="Command palette"]');
       await expect(palette).toBeVisible({ timeout: 15_000 });
@@ -306,14 +364,22 @@ test.describe("desktop multi-rename preview / apply / undo", () => {
         page.locator('[data-testid="multi-rename-overlay"]'),
       ).toBeHidden({ timeout: 10_000 });
 
+      // Same shim constraint as step 3: assert on the polled name column.
       for (const name of txtNames) {
-        await expect(
-          page
-            .locator('[data-testid="pane-left-rows"] .row__name')
-            .filter({ hasText: name })
-            .first(),
-          `original ${name} missing after undo`,
-        ).toBeVisible({ timeout: 30_000 });
+        await expect
+          .poll(
+            async () =>
+              (
+                JSON.parse(
+                  await page.evaluate(
+                    `JSON.stringify(Array.from(document.querySelectorAll('[data-testid="pane-left-rows"] .row__name'))` +
+                      `.map((el) => (el.textContent || "").trim()))`,
+                  ),
+                ) as string[]
+              ).includes(name),
+            { message: `original ${name} missing after undo`, timeout: 30_000 },
+          )
+          .toBe(true);
       }
     });
   });

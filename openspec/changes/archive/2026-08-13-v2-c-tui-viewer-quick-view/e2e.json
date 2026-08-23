@@ -1,0 +1,17 @@
+{
+  "change": "v2-c-tui-viewer-quick-view",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-release-tui",
+      "cmd": "cargo build --release -p helm-tui",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "tui-viewer-quick-view-closed-product-loop",
+      "cmd": "bash openspec/changes/v2-c-tui-viewer-quick-view/scripts/e2e-tui-viewer.sh",
+      "expect": "TUI_VIEWER_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

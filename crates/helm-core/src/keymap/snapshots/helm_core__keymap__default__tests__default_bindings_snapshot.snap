@@ -30,7 +30,6 @@ nav.open_in_other_pane -> Ctrl+Left {"pane":"left"}
 nav.open_in_other_pane -> Ctrl+Right {"pane":"right"}
 nav.parent -> Backspace
 nav.parent -> Ctrl+PgUp
-nav.quick_filter -> Ctrl+F
 nav.refresh -> Ctrl+R
 nav.root -> Ctrl+\
 palette.open -> Ctrl+P
@@ -51,6 +50,8 @@ tab.close_others -> Ctrl+Shift+W
 tab.new -> Ctrl+T
 tab.next -> Ctrl+Tab
 tab.prev -> Ctrl+Shift+Tab
+ui.help_open -> F1
+ui.quick_filter_open -> Ctrl+F
 view.open -> F3
 view.quick_toggle -> Ctrl+Q
 view.sort -> Ctrl+F3 {"key":"Name"}

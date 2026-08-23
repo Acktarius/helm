@@ -1,14 +1,27 @@
-//! Active [`FindSession`] on [`Workspace`]: start / cancel / jump /
-//! feed-to-listbox (Phase 6 find-files).
+//! Active [`FindSession`] on [`Workspace`]: start / stop / cancel / jump /
+//! feed-to-listbox (Phase 6 find-files + power-search filters).
+//!
+//! # Feed-to-listbox = find-results pane mode
+//!
+//! `find.feed_to_listbox` puts the ACTIVE tab into find-results mode: a view
+//! overlay ([`super::tab::FindViewState`]) that renders this workspace's find
+//! hits flat, in place of the tab's directory listing. The listing session
+//! stays alive underneath — the overlay carries only an index-based cursor
+//! (find windows have no [`crate::listing::EntryId`]s, so the listing
+//! cursor/selection machinery is bypassed; selection stays empty in v1). Any
+//! navigation (`nav.enter`/`parent`/breadcrumb/…) exits the overlay via
+//! [`super::tab::Tab::apply_navigation`], and a `ListWindow` query that finds
+//! the session gone clears a stale overlay and falls back to the directory.
 
 use helm_api::WindowResult;
 use helm_vfs::VPath;
 
+use crate::command::{FindStartArgs, FindTargetArg};
 use crate::error::{CoreError, Result};
-use crate::find::{FindQuery, FindSession};
+use crate::find::{FindFilters, FindHit, FindQuery, FindSession, FindTarget};
 
 use super::history::HistoryMode;
-use super::Workspace;
+use super::{TabId, Workspace};
 
 /// Parent of `path`, or `None` at mount root.
 fn parent_of(path: &VPath) -> Option<VPath> {
@@ -19,6 +32,16 @@ fn parent_of(path: &VPath) -> Option<VPath> {
     Some(VPath::from_segments(
         segments[..segments.len() - 1].to_vec(),
     ))
+}
+
+/// Current unix time in seconds. The workspace [`crate::Clock`] is
+/// `Instant`-based (no wall time), so `modified_within_days` converts
+/// through [`std::time::SystemTime`] here — 0 on a pre-epoch clock.
+fn unix_now_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 impl Workspace {
@@ -34,6 +57,107 @@ impl Workspace {
             .map(|s| s.query_window(offset, len))
     }
 
+    /// Entries scanned by the active find walk so far (`None` without a
+    /// session) — progress feedback for the `Query::Find` handler.
+    pub fn find_scanned(&self) -> Option<u64> {
+        self.find_session.as_ref().map(FindSession::scanned)
+    }
+
+    /// Directory the active find walk is currently listing (`None` without a
+    /// session, or once the walk has settled) — live progress feedback for
+    /// the `Query::Find` handler.
+    pub fn find_current_dir(&self) -> Option<String> {
+        self.find_session
+            .as_ref()
+            .and_then(FindSession::current_dir)
+    }
+
+    /// The active tab's find-view cursor paired with the live find session
+    /// when it is in find-results mode — the pair every find-mode command
+    /// consults. `None` when the tab is in plain directory mode OR the
+    /// session is gone (a stale overlay the next `ListWindow` clears; cursor
+    /// commands then behave as ordinary listing ones, matching that
+    /// fallback).
+    pub(super) fn active_find_view(&self) -> Option<(usize, &FindSession)> {
+        let view = self.column(self.active_side()).active().find_view()?;
+        let session = self.find_session.as_ref()?;
+        Some((view.cursor, session))
+    }
+
+    /// True when the active tab is in find-results mode, regardless of
+    /// session liveness — sort/filter/selection commands gate on this so a
+    /// fed tab's view commands never touch the listing underneath.
+    pub(super) fn active_tab_in_find_mode(&self) -> bool {
+        self.column(self.active_side())
+            .active()
+            .find_view()
+            .is_some()
+    }
+
+    /// The find hit under the active tab's find-results cursor: outer `Some`
+    /// when the active tab is in find-results mode with a live session,
+    /// inner `None` when there is no hit at the cursor (empty results).
+    pub(super) fn active_find_cursor_hit(&self) -> Option<Option<FindHit>> {
+        let (cursor, session) = self.active_find_view()?;
+        Some(session.hit_at(cursor))
+    }
+
+    /// Land the active tab's find-results cursor on `index` (callers clamp
+    /// against the hit count), keeping the workspace find cursor in sync so
+    /// a later `find.jump` without an index targets the hit the user sees.
+    pub(super) fn land_find_cursor(&mut self, index: usize) {
+        self.active_tab_mut().set_find_view_cursor(index);
+        self.find_cursor = index;
+        // Quick view resolves through `cursor_path`, which is find-mode
+        // aware — a moved find cursor previews its hit.
+        self.sync_quick_view();
+    }
+
+    /// `Query::ListWindow`, find-results aware.
+    ///
+    /// A tab in find-results mode with a live session is served the find
+    /// session's window (rows carry full paths), with `cursor_index` set
+    /// from the tab's find cursor — clamped to the last hit, `None` when
+    /// there are no hits. A stale overlay (session cancelled since the feed)
+    /// is cleared here and the tab falls back to its directory listing,
+    /// which stayed alive underneath.
+    pub(crate) fn query_list_window(
+        &mut self,
+        tab: TabId,
+        offset: u64,
+        len: u32,
+    ) -> Result<WindowResult> {
+        // Apply a settled cursor landing (navigation's parent/enter
+        // placement, or a session-restore rebind) before answering: this is
+        // the query the panels poll, so it is the earliest moment the
+        // landing can become visible — deferring to the next command would
+        // show no cursor until the user touched a key.
+        if let Some(found) = self.find_tab_mut(tab) {
+            found.try_rebind_pending();
+        }
+        let find_cursor = self
+            .find_tab(tab)
+            .ok_or(CoreError::UnknownTab(tab.get()))?
+            .find_view()
+            .map(|view| view.cursor);
+        if let Some(cursor) = find_cursor {
+            if let Some(session) = self.find_session.as_ref() {
+                let mut window = session.query_window(offset, len);
+                window.cursor_index = if window.total == 0 {
+                    None
+                } else {
+                    Some(cursor.min(window.total as usize - 1) as u64)
+                };
+                return Ok(window);
+            }
+            if let Some(found) = self.find_tab_mut(tab) {
+                found.exit_find_view();
+            }
+        }
+        let found = self.find_tab(tab).ok_or(CoreError::UnknownTab(tab.get()))?;
+        Ok(found.query_window(offset, len))
+    }
+
     /// Results-cursor index used when `find.jump` omits `index`.
     pub fn find_cursor(&self) -> usize {
         self.find_cursor
@@ -44,22 +168,54 @@ impl Workspace {
         self.find_cursor = index;
     }
 
-    /// `find.start`: cancel any prior session, then start a new walk.
+    /// `find.start`: start a new walk, replacing any prior session.
     ///
     /// `root` omitted → active pane path. Uses the workspace mounted VFS.
-    pub fn start_find(
-        &mut self,
-        name: impl Into<String>,
-        content: Option<String>,
-        root: Option<VPath>,
-    ) -> Result<()> {
+    /// An invalid regex name pattern fails BEFORE the prior session is
+    /// touched, so a rejected start never destroys running results.
+    pub fn start_find(&mut self, args: FindStartArgs) -> Result<()> {
+        let root = match args.root {
+            Some(raw) => Some(VPath::parse(&raw)?),
+            None => None,
+        };
+        let root = root.unwrap_or_else(|| self.column(self.active_side()).active().path().clone());
+        let filters = FindFilters {
+            case_sensitive: args.match_case,
+            regex: args.regex,
+            whole_words: args.whole_words,
+            target: match args.target {
+                None | Some(FindTargetArg::All) => FindTarget::All,
+                Some(FindTargetArg::Files) => FindTarget::Files,
+                Some(FindTargetArg::Dirs) => FindTarget::Dirs,
+            },
+            size_min: args.size_min,
+            size_max: args.size_max,
+            modified_after: args
+                .modified_within_days
+                .map(|days| unix_now_seconds().saturating_sub(i64::from(days) * 86_400)),
+            modified_before: None,
+            max_depth: args.max_depth,
+        };
+        let query = FindQuery::new(root, args.name, args.content).with_filters(filters);
+        // Validates the name regex (typed error, nothing spawned) before the
+        // prior session is cancelled.
+        let session = FindSession::start(self.vfs_provider(), query)?;
         if let Some(prev) = self.find_session.take() {
             prev.cancel();
         }
-        let root = root.unwrap_or_else(|| self.column(self.active_side()).active().path().clone());
-        let session = FindSession::start(self.vfs_provider(), FindQuery::new(root, name, content))?;
         self.find_session = Some(session);
         self.find_cursor = 0;
+        Ok(())
+    }
+
+    /// `find.stop`: signal the worker to finish (same stop semantics as
+    /// cancel — phase settles Complete) but KEEP the session so its hits
+    /// stay queryable, unlike [`Self::cancel_find`] which drops it.
+    pub fn stop_find(&mut self) -> Result<()> {
+        let Some(session) = self.find_session.as_ref() else {
+            return Err(CoreError::NoFindSession);
+        };
+        session.cancel();
         Ok(())
     }
 
@@ -126,65 +282,23 @@ impl Workspace {
         Ok(())
     }
 
-    /// `find.feed_to_listbox`: select hits whose parent equals the active
-    /// pane's current path. Other hits remain listed for jump only.
+    /// `find.feed_to_listbox`: put the ACTIVE tab into find-results mode —
+    /// a view overlay showing the workspace find session's hits flat (see
+    /// module docs). Requires a live find session; the tab's directory
+    /// listing stays alive underneath and any navigation exits the overlay.
     pub fn feed_find_to_listbox(&mut self) -> Result<()> {
-        let pane_path = self.column(self.active_side()).active().path().clone();
-        let names = {
-            let session = self.find_session.as_ref().ok_or(CoreError::NoFindSession)?;
-            let total = session.query_window(0, 0).total as usize;
-            let mut names: Vec<String> = Vec::new();
-            for i in 0..total {
-                let Some(hit) = session.hit_at(i) else {
-                    continue;
-                };
-                let parent =
-                    parent_of(&hit.path).unwrap_or_else(|| VPath::from_segments(Vec::new()));
-                if parent.segments() == pane_path.segments() {
-                    names.push(hit.display_name);
-                }
-            }
-            names
-        };
-
-        let side = self.active_side;
-        // Ensure listing is complete enough to resolve names (same budget as jump).
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !self.column(side).active().session().is_complete()
-            && std::time::Instant::now() < deadline
-        {
-            std::thread::yield_now();
-        }
-
-        // `select_basenames` resolves every name and records the enumeration
-        // they came from in ONE lock hold, for the reason `jump_find` gives
-        // above: ids resolved from the CURRENT enumeration must not be filed
-        // under a STALE cached epoch, or `Tab::rows_within_epoch` refuses a
-        // selection the user can see ticked.
-        //
-        // **Behaviour note:** this is additive as before, EXCEPT when a
-        // `Rescan` has landed since this tab last reconciled — then the
-        // pre-existing selection belonged to a superseded enumeration and is
-        // dropped rather than merged (merging would mix two id spaces). The
-        // user sees the fed hits alone instead of the fed hits plus whatever
-        // was ticked before the rescan. `active_tab_mut` would have cleared
-        // that selection anyway; this only makes the point at which it goes
-        // deterministic.
-        //
-        // `active_tab_mut` first for its `select.toggle_size` cancellation,
-        // which only it can reach. `side` is `self.active_side` above, which
-        // is the tab it operates on.
-        let tab = self.active_tab_mut();
-        tab.select_basenames(&names);
+        let _session = self.find_session.as_ref().ok_or(CoreError::NoFindSession)?;
+        self.active_tab_mut().enter_find_view();
+        self.find_cursor = 0;
         Ok(())
     }
 }
 
 // `entry_id_named` used to live here: a basename→id scan that took the table
 // lock once per candidate row and told the caller nothing about which
-// enumeration the id came from. Both call sites now use
-// `Tab::set_cursor_to_basename` / `Tab::select_basenames`, which resolve and
-// record the epoch in one lock hold (ADR-0011).
+// enumeration the id came from. Its call sites now use
+// `Tab::set_cursor_to_basename`, which resolves and records the epoch in one
+// lock hold (ADR-0011).
 
 #[cfg(test)]
 mod tests {
@@ -337,22 +451,37 @@ mod tests {
         ws
     }
 
-    fn selected_names(ws: &Workspace) -> Vec<String> {
-        let tab = ws.column(ws.active_side()).active();
-        let mut names: Vec<String> = tab
-            .selection()
-            .iter()
-            .filter_map(|id| tab.session().entry(*id).map(|r| r.name))
-            .collect();
-        names.sort();
-        names
-    }
-
     fn cursor_name(ws: &Workspace) -> Option<String> {
         let tab = ws.column(ws.active_side()).active();
         tab.cursor()
             .and_then(|id| tab.session().entry(id))
             .map(|r| r.name)
+    }
+
+    /// Start a find, wait for it, and feed it to the active tab.
+    fn start_and_feed(
+        ws: &mut Workspace,
+        registry: &crate::command::Registry<Workspace>,
+        name: &str,
+        root: &str,
+    ) {
+        registry
+            .dispatch(ws, "find.start", json!({ "name": name, "root": root }))
+            .expect("find.start");
+        wait_find(ws.find_session().expect("session"));
+        registry
+            .dispatch(ws, "find.feed_to_listbox", json!(null))
+            .expect("feed");
+    }
+
+    /// The fed (active) tab's window.
+    fn fed_window(ws: &mut Workspace) -> WindowResult {
+        let tab = ws.column(ws.active_side()).active().id();
+        ws.query_list_window(tab, 0, 100).expect("window")
+    }
+
+    fn fed_window_names(ws: &mut Workspace) -> Vec<String> {
+        fed_window(ws).rows.iter().map(|r| r.name.clone()).collect()
     }
 
     #[test]
@@ -394,7 +523,7 @@ mod tests {
     }
 
     #[test]
-    fn feed_to_listbox_selects_same_directory_hits_only() {
+    fn feed_to_listbox_puts_the_active_tab_into_find_results_mode() {
         let vfs = FakeVfs::builder()
             .dir("/")
             .dir("/here")
@@ -419,47 +548,49 @@ mod tests {
             .dispatch(&mut ws, "find.feed_to_listbox", json!(null))
             .expect("feed");
 
+        // The fed pane serves the find hits flat — full paths, cursor on the
+        // first hit — while the tab's real directory is untouched.
+        let left_tab = ws.column(PaneSide::Left).active().id();
+        let window = ws.query_list_window(left_tab, 0, 100).expect("window");
+        let names: Vec<&str> = window.rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
-            selected_names(&ws),
-            vec!["a.txt".to_owned(), "b.txt".to_owned()],
-            "only same-directory hits must be selected"
+            names,
+            vec!["/elsewhere/c.txt", "/here/a.txt", "/here/b.txt"],
+            "the fed pane must show EVERY hit flat, not same-directory ones"
+        );
+        assert_eq!(window.cursor_index, Some(0));
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &vp("/here"),
+            "the tab's real path is unchanged by the overlay"
+        );
+
+        // The other pane still serves its directory listing.
+        let right_tab = ws.column(PaneSide::Right).active().id();
+        let right = ws
+            .query_list_window(right_tab, 0, 100)
+            .expect("right window");
+        let right_names: Vec<&str> = right.rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            right_names,
+            vec!["elsewhere", "here"],
+            "the unfed pane must keep its directory listing (dirs first, name asc)"
         );
     }
 
-    /// Review finding (false refusal): `find.feed_to_listbox` resolves its
-    /// ids from the CURRENT enumeration, but used to insert them via
-    /// `column_mut(side).active_mut()`, which never runs
-    /// `sync_enumeration_epoch`. After a `Rescan` that left the tab's cached
-    /// epoch behind, the tab then held current ids under a stale epoch — and
-    /// the F60 read guard refused a selection the user could see ticked.
-    ///
-    /// The discriminating assertion is `chosen_paths`, not `selected_names`:
-    /// the selection *displays* correctly either way (it resolves against
-    /// the live table), so only asking a file command to act on it can tell
-    /// the two states apart.
-    ///
-    /// It also covers the selection-model spec's "drop rather than merge"
-    /// clause, which `Tab::adopt_epoch_of`'s `selection.clear()` is the sole
-    /// enforcement of. A selection seeded BEFORE the rescan is what makes
-    /// that line load-bearing: merging would file the seeded id — which now
-    /// names a different entry — alongside the fed ones under a single
-    /// current epoch, leaving nothing for any reader to refuse. That is F60
-    /// re-entered through the write side, so the fixture is built so the
-    /// seeded id aliases a file that is NOT among the hits, and
-    /// `chosen_paths` would surface it.
+    /// The fed overlay must not notice a `Rescan` of the listing underneath:
+    /// the find window keeps serving hits, and `chosen_paths` still resolves
+    /// the cursor hit's full path — no `EntryId` machinery is involved in
+    /// find-results mode, so the enumeration-epoch reconciliation that
+    /// directory selections depend on simply does not apply here.
     #[test]
-    fn feed_to_listbox_after_a_rescan_produces_a_selection_file_commands_can_act_on() {
+    fn feed_to_listbox_is_unaffected_by_a_rescan_of_the_underlying_listing() {
         let vfs = Arc::new(
             FakeVfs::builder()
                 .dir("/")
                 .dir("/here")
                 .file("/here/a.txt", 1)
                 .file("/here/b.txt", 1)
-                // Two non-matching files after the hits in enumeration order,
-                // so the seeded id's slot survives the rescan's shift and
-                // lands on an entry the `*.txt` feed never selects.
-                .file("/here/y.dat", 1)
-                .file("/here/z.dat", 1)
                 .build(),
         );
         let script = vfs.watch_script(&vp("/here"));
@@ -473,25 +604,19 @@ mod tests {
         wait_listing(ws.column(PaneSide::Right).active().session());
         let registry = build_registry().expect("registry");
 
-        // A selection made BEFORE the rescan — the state the "drop rather
-        // than merge" clause exists for.
-        let seeded = {
-            let tab = ws.column(PaneSide::Left).active();
-            let total = tab.session().query_window(0, u32::MAX).total;
-            let id = (0..total)
-                .filter_map(|i| tab.session().id_at(i))
-                .find(|id| tab.session().entry(*id).map(|row| row.name).as_deref() == Some("z.dat"))
-                .expect("z.dat must be listed");
-            ws.column_mut(PaneSide::Left)
-                .active_mut()
-                .selection_mut()
-                .insert(id);
-            id
-        };
+        registry
+            .dispatch(
+                &mut ws,
+                "find.start",
+                json!({ "name": "*.txt", "root": "/here" }),
+            )
+            .expect("find.start");
+        wait_find(ws.find_session().expect("session"));
+        registry
+            .dispatch(&mut ws, "find.feed_to_listbox", json!(null))
+            .expect("feed");
 
-        // Land a rescan the tab has not reconciled against, so its cached
-        // epoch is behind when the feed runs. `sub` sorts first, shifting
-        // every later id down one slot.
+        // Land a rescan on the listing underneath the overlay.
         vfs.mkdir(&vp("/here/sub")).expect("mkdir must succeed");
         script.emit(helm_vfs::WatchEvent {
             path: vp("/here"),
@@ -509,48 +634,19 @@ mod tests {
             std::thread::yield_now();
         }
 
-        // The seeded id now names a DIFFERENT file, and one the `*.txt` feed
-        // will not select — so a merge instead of a drop is visible in
-        // `chosen_paths` below rather than hidden by an overlap.
+        let left_tab = ws.column(PaneSide::Left).active().id();
+        let window = ws.query_list_window(left_tab, 0, 100).expect("window");
+        let names: Vec<&str> = window.rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
-            ws.column(PaneSide::Left)
-                .active()
-                .session()
-                .entry(seeded)
-                .map(|row| row.name)
-                .as_deref(),
-            Some("y.dat"),
-            "fixture must discriminate: the pre-rescan selection's id must now \
-             name a non-hit file"
-        );
-
-        registry
-            .dispatch(
-                &mut ws,
-                "find.start",
-                json!({ "name": "*.txt", "root": "/here" }),
-            )
-            .expect("find.start");
-        wait_find(ws.find_session().expect("session"));
-        registry
-            .dispatch(&mut ws, "find.feed_to_listbox", json!(null))
-            .expect("feed");
-
-        assert_eq!(
-            selected_names(&ws),
-            vec!["a.txt".to_owned(), "b.txt".to_owned()],
-            "the feed must select both same-directory hits, and ONLY those — \
-             the pre-rescan selection belonged to a superseded enumeration \
-             and must be dropped, not merged"
+            names,
+            vec!["/here/a.txt", "/here/b.txt"],
+            "the fed window must keep serving find hits across the rescan"
         );
         assert_eq!(
             ws.chosen_paths()
-                .expect("a selection the user can see must be actionable"),
-            vec![vp("/here/a.txt"), vp("/here/b.txt")],
-            "the fed selection must resolve for a file command — refusing it \
-             would tell the user nothing is chosen for a set that is visibly \
-             ticked, and merging the superseded id would hand a destructive \
-             command `y.dat`, which nobody selected"
+                .expect("the cursor hit must be actionable"),
+            vec![vp("/here/a.txt")],
+            "chosen_paths in find mode is the cursor hit's full path"
         );
     }
 
@@ -669,6 +765,11 @@ mod tests {
             .dispatch(&mut ws, "find.jump", json!({}))
             .expect_err("no session");
         assert!(matches!(err, CoreError::NoFindSession));
+
+        let err = registry
+            .dispatch(&mut ws, "find.feed_to_listbox", json!(null))
+            .expect_err("feed without a session");
+        assert!(matches!(err, CoreError::NoFindSession));
     }
 
     /// Esc / `find.cancel` must drop the session so a fresh `Query::Find`
@@ -702,6 +803,135 @@ mod tests {
     }
 
     #[test]
+    fn invalid_regex_start_fails_and_keeps_the_prior_session() {
+        let vfs = FakeVfs::builder().dir("/").file("/hit.txt", 1).build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(&mut ws, "find.start", json!({ "name": "hit.txt" }))
+            .expect("find.start");
+        wait_find(ws.find_session().expect("session"));
+
+        let err = registry
+            .dispatch(&mut ws, "find.start", json!({ "name": "[", "regex": true }))
+            .expect_err("invalid regex must fail find.start");
+        assert!(
+            matches!(err, CoreError::InvalidNameRegex { .. }),
+            "expected InvalidNameRegex, got {err:?}"
+        );
+
+        let window = ws
+            .query_find_window(0, 10)
+            .expect("the rejected start must not have dropped the prior session");
+        assert_eq!(
+            window
+                .rows
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["/hit.txt"],
+            "prior session hits must remain queryable"
+        );
+    }
+
+    /// `find.stop` freezes the walk but keeps the session (Close-without-
+    /// cancel semantics); `find.cancel` still drops it (Esc semantics).
+    #[test]
+    fn stop_keeps_hits_queryable_while_cancel_drops_the_session() {
+        let vfs = FakeVfs::builder().dir("/").file("/hit.txt", 1).build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(&mut ws, "find.start", json!({ "name": "hit.txt" }))
+            .expect("find.start");
+        wait_find(ws.find_session().expect("session"));
+
+        registry
+            .dispatch(&mut ws, "find.stop", json!(null))
+            .expect("find.stop");
+        let window = ws
+            .query_find_window(0, 10)
+            .expect("stop must keep the session queryable");
+        assert_eq!(window.total, 1);
+        assert!(window.complete, "stopped walk must settle as complete");
+
+        registry
+            .dispatch(&mut ws, "find.cancel", json!(null))
+            .expect("find.cancel");
+        assert!(
+            ws.find_session().is_none(),
+            "cancel must still drop the session"
+        );
+    }
+
+    #[test]
+    fn stop_without_session_is_a_typed_error() {
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry");
+
+        let err = registry
+            .dispatch(&mut ws, "find.stop", json!(null))
+            .expect_err("no session");
+        assert!(matches!(err, CoreError::NoFindSession));
+    }
+
+    #[test]
+    fn power_search_args_reach_the_walk_via_dispatch() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/sub")
+            .file("/Top.txt", 1)
+            .file("/top.log", 1)
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(
+                &mut ws,
+                "find.start",
+                json!({ "name": "top", "match_case": true, "target": "files" }),
+            )
+            .expect("find.start");
+        wait_find(ws.find_session().expect("session"));
+
+        let window = ws.query_find_window(0, 100).expect("window");
+        let paths: Vec<String> = window.rows.into_iter().map(|r| r.name).collect();
+        assert_eq!(
+            paths,
+            vec!["/top.log".to_owned()],
+            "match_case + target=files must leave only the lowercase file"
+        );
+    }
+
+    #[test]
+    fn modified_within_days_excludes_entries_without_mtime() {
+        // FakeVfs reports no mtimes; any date filter (here derived from
+        // `modified_within_days`) must exclude every entry.
+        let vfs = FakeVfs::builder().dir("/").file("/hit.txt", 1).build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(
+                &mut ws,
+                "find.start",
+                json!({ "name": "hit.txt", "modified_within_days": 1 }),
+            )
+            .expect("find.start");
+        wait_find(ws.find_session().expect("session"));
+
+        let window = ws.query_find_window(0, 10).expect("window");
+        assert_eq!(
+            window.total, 0,
+            "entries with no mtime must be excluded once a date filter is set"
+        );
+    }
+
+    #[test]
     fn find_start_defaults_root_to_active_pane_path() {
         let vfs = FakeVfs::builder()
             .dir("/")
@@ -725,5 +955,319 @@ mod tests {
             .map(|r| r.name)
             .collect();
         assert_eq!(paths, vec!["/scope/in.txt".to_owned()]);
+    }
+
+    #[test]
+    fn cursor_commands_move_within_find_hits_and_clamp() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file("/a.txt", 1)
+            .file("/b.txt", 1)
+            .file("/c.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry");
+        start_and_feed(&mut ws, &registry, "*.txt", "/");
+
+        assert_eq!(fed_window(&mut ws).cursor_index, Some(0));
+
+        registry
+            .dispatch(&mut ws, "cursor.down", json!(null))
+            .expect("down");
+        registry
+            .dispatch(&mut ws, "cursor.down", json!(null))
+            .expect("down");
+        assert_eq!(fed_window(&mut ws).cursor_index, Some(2));
+        assert_eq!(
+            ws.chosen_paths()
+                .expect("the cursor hit must be actionable"),
+            vec![vp("/c.txt")],
+            "chosen_paths in find mode is the cursor hit's full path"
+        );
+
+        // Down at the last hit clamps; it does not wrap.
+        registry
+            .dispatch(&mut ws, "cursor.down", json!(null))
+            .expect("down at the last hit");
+        assert_eq!(fed_window(&mut ws).cursor_index, Some(2));
+
+        registry
+            .dispatch(&mut ws, "cursor.up", json!(null))
+            .expect("up");
+        assert_eq!(fed_window(&mut ws).cursor_index, Some(1));
+
+        registry
+            .dispatch(&mut ws, "cursor.first", json!(null))
+            .expect("first");
+        assert_eq!(fed_window(&mut ws).cursor_index, Some(0));
+        registry
+            .dispatch(&mut ws, "cursor.last", json!(null))
+            .expect("last");
+        assert_eq!(fed_window(&mut ws).cursor_index, Some(2));
+        registry
+            .dispatch(&mut ws, "cursor.page_up", json!({ "rows": 10 }))
+            .expect("page up clamps at the first hit");
+        assert_eq!(fed_window(&mut ws).cursor_index, Some(0));
+        registry
+            .dispatch(&mut ws, "cursor.page_down", json!({ "rows": 10 }))
+            .expect("page down clamps at the last hit");
+        assert_eq!(fed_window(&mut ws).cursor_index, Some(2));
+
+        assert_eq!(
+            ws.find_cursor(),
+            2,
+            "the workspace find cursor must track the visible one (find.jump default)"
+        );
+    }
+
+    /// Click-to-set is index-based (`cursor.to`), so it works in
+    /// find-results mode — with the same reject-not-clamp rule.
+    #[test]
+    fn cursor_to_lands_the_find_cursor_and_rejects_out_of_range() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file("/a.txt", 1)
+            .file("/b.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry");
+        start_and_feed(&mut ws, &registry, "*.txt", "/");
+
+        registry
+            .dispatch(&mut ws, "cursor.to", json!({ "index": 1 }))
+            .expect("cursor.to within range");
+        assert_eq!(fed_window(&mut ws).cursor_index, Some(1));
+
+        let err = registry
+            .dispatch(&mut ws, "cursor.to", json!({ "index": 5 }))
+            .expect_err("index 5 is out of range for a 2-hit view");
+        assert!(matches!(
+            err,
+            CoreError::CursorIndexOutOfRange { index: 5, total: 2 }
+        ));
+        assert_eq!(
+            fed_window(&mut ws).cursor_index,
+            Some(1),
+            "a rejected cursor.to must leave the find cursor where it was"
+        );
+    }
+
+    #[test]
+    fn enter_on_a_directory_hit_navigates_into_it_and_exits_find_mode() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/work")
+            .dir("/target")
+            .file("/target/x.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/work", "/");
+        let registry = build_registry().expect("registry");
+        start_and_feed(&mut ws, &registry, "target", "/");
+
+        registry
+            .dispatch(&mut ws, "nav.enter", json!(null))
+            .expect("enter");
+
+        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/target"));
+        assert!(
+            ws.column(PaneSide::Left).active().find_view().is_none(),
+            "navigation must exit find-results mode"
+        );
+        wait_listing(ws.column(PaneSide::Left).active().session());
+        assert_eq!(
+            fed_window(&mut ws)
+                .rows
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["x.txt"],
+            "the pane must show the entered directory afterwards"
+        );
+    }
+
+    #[test]
+    fn enter_on_a_file_hit_lands_like_find_jump() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/work")
+            .dir("/nest")
+            .file("/nest/target.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/work", "/");
+        let registry = build_registry().expect("registry");
+        start_and_feed(&mut ws, &registry, "target.txt", "/");
+
+        registry
+            .dispatch(&mut ws, "nav.enter", json!(null))
+            .expect("enter");
+
+        wait_listing(ws.column(PaneSide::Left).active().session());
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &vp("/nest"),
+            "a file hit must land in its parent directory"
+        );
+        assert!(
+            ws.column(PaneSide::Left).active().find_view().is_none(),
+            "the jump landing exits find-results mode"
+        );
+        assert_eq!(
+            cursor_name(&ws).as_deref(),
+            Some("target.txt"),
+            "the cursor must land on the hit file"
+        );
+    }
+
+    #[test]
+    fn nav_parent_exits_find_mode_back_to_a_real_directory() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/a")
+            .dir("/a/b")
+            .file("/a/b/hit.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a/b", "/");
+        let registry = build_registry().expect("registry");
+        start_and_feed(&mut ws, &registry, "hit.txt", "/a");
+
+        registry
+            .dispatch(&mut ws, "nav.parent", json!(null))
+            .expect("nav.parent");
+
+        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a"));
+        assert!(
+            ws.column(PaneSide::Left).active().find_view().is_none(),
+            "nav.parent must exit find-results mode"
+        );
+        wait_listing(ws.column(PaneSide::Left).active().session());
+        assert_eq!(
+            fed_window(&mut ws)
+                .rows
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["b"],
+            "the pane must show the parent directory's real listing"
+        );
+    }
+
+    #[test]
+    fn list_window_after_find_cancel_falls_back_to_the_directory_listing() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/here")
+            .file("/here/a.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/here", "/");
+        let registry = build_registry().expect("registry");
+        start_and_feed(&mut ws, &registry, "*.txt", "/here");
+        assert_eq!(fed_window_names(&mut ws), vec!["/here/a.txt".to_owned()]);
+
+        registry
+            .dispatch(&mut ws, "find.cancel", json!(null))
+            .expect("find.cancel");
+
+        let window = fed_window(&mut ws);
+        assert_eq!(
+            window
+                .rows
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a.txt"],
+            "with the session gone the pane must fall back to its directory"
+        );
+        assert!(
+            ws.column(PaneSide::Left).active().find_view().is_none(),
+            "the fallback must clear the stale overlay"
+        );
+    }
+
+    #[test]
+    fn sort_filter_and_selection_commands_do_not_touch_the_listing_underneath() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/here")
+            .file("/here/bbb.txt", 3)
+            .file("/here/aaa.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/here", "/");
+        let registry = build_registry().expect("registry");
+        start_and_feed(&mut ws, &registry, "*.txt", "/here");
+
+        // These would reorder / narrow / tick the listing if they leaked
+        // through the overlay.
+        registry
+            .dispatch(
+                &mut ws,
+                "view.sort",
+                json!({ "key": "Size", "direction": "Desc" }),
+            )
+            .expect("view.sort");
+        registry
+            .dispatch(&mut ws, "nav.quick_filter", json!({ "pattern": "zzz" }))
+            .expect("nav.quick_filter");
+        registry
+            .dispatch(&mut ws, "select.all", json!(null))
+            .expect("select.all");
+
+        assert_eq!(
+            fed_window_names(&mut ws),
+            vec!["/here/aaa.txt".to_owned(), "/here/bbb.txt".to_owned()],
+            "the fed window must be unaffected by listing view commands"
+        );
+
+        // Drop the session: the fallback listing must be exactly what the
+        // tab had before the feed — name-ascending, unfiltered, unselected.
+        registry
+            .dispatch(&mut ws, "find.cancel", json!(null))
+            .expect("find.cancel");
+        assert_eq!(
+            fed_window_names(&mut ws),
+            vec!["aaa.txt".to_owned(), "bbb.txt".to_owned()],
+            "the underlying listing must keep its own sort state"
+        );
+        assert!(
+            ws.column(PaneSide::Left).active().selection().is_empty(),
+            "selection commands in find mode must not tick the listing underneath"
+        );
+    }
+
+    /// Session capture is runtime-state only for the overlay: a fed tab is
+    /// persisted as its underlying DIRECTORY (real path, the listing's own
+    /// cursor), never as find results.
+    #[test]
+    fn session_capture_persists_a_fed_tab_as_its_underlying_directory() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/here")
+            .file("/here/a.txt", 1)
+            .file("/here/b.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/here", "/");
+        let registry = build_registry().expect("registry");
+
+        // Place the underlying listing cursor BEFORE feeding.
+        registry
+            .dispatch(&mut ws, "cursor.down", json!(null))
+            .expect("down");
+        registry
+            .dispatch(&mut ws, "cursor.down", json!(null))
+            .expect("down");
+        assert_eq!(cursor_name(&ws).as_deref(), Some("b.txt"));
+
+        start_and_feed(&mut ws, &registry, "*.txt", "/here");
+
+        let snapshot = ws.session_snapshot();
+        let tab = &snapshot.left.tabs[snapshot.left.active_tab];
+        assert_eq!(
+            tab.path, "/here",
+            "a fed tab must persist as its real directory"
+        );
+        assert_eq!(
+            tab.cursor_name.as_deref(),
+            Some("b.txt"),
+            "the persisted cursor is the underlying listing's, not a find hit"
+        );
     }
 }

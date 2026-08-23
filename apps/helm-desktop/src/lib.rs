@@ -17,9 +17,11 @@
 //! | Module | Role |
 //! | ------ | ---- |
 //! | [`state`] | the one `Workspace`, queue attach, and the lock around it |
+//! | [`capacity`] | startup drive-cache hydration outside the workspace lock |
 //! | [`queue_dir`] | durable queue path policy (`HELM_QUEUE_DIR` / platform default) |
 //! | [`settings_file`] | settings file path policy (`HELM_SETTINGS_FILE` / platform default) |
 //! | [`connections_file`] | connections file path policy (`HELM_CONNECTIONS_FILE` / platform default) |
+//! | [`hotlist_file`] | hotlist file path policy (`HELM_HOTLIST_FILE` / platform default) |
 //! | [`keymap_file`] | keymap override file path policy (`HELM_KEYMAP_FILE` / platform default) |
 //! | [`session_file`] | session file path policy (`HELM_SESSION_FILE` / platform default) |
 //! | [`bridge`] | the only place the renderer meets `helm-api` — forwards, never decides |
@@ -30,11 +32,13 @@
 
 mod acceptance;
 mod bridge;
+mod capacity;
 mod connections_autorun;
 mod connections_file;
 mod e2e_bridge;
 mod error;
 mod events;
+pub mod hotlist_file;
 pub mod keymap_file;
 pub mod queue_dir;
 mod queue_loop;
@@ -91,6 +95,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
         acceptance::AutorunMode::QuickView => acceptance::seed_quickview_fixture(&root),
         acceptance::AutorunMode::Find => acceptance::seed_find_fixture(&root),
         acceptance::AutorunMode::MultiRename => acceptance::seed_multi_rename_fixture(&root),
+        acceptance::AutorunMode::ContextMenu => acceptance::seed_context_menu_fixture(&root),
         _ => {}
     }
     let state = ShellState::open(&root)?;
@@ -163,6 +168,9 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
                     // `report_*_result` command.
                     acceptance::spawn_watchdog();
                 }
+                acceptance::AutorunMode::ContextMenu => {
+                    acceptance::spawn_watchdog();
+                }
                 acceptance::AutorunMode::Off => {}
             }
             Ok(())
@@ -172,6 +180,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             bridge::run_query,
             bridge::queue_status,
             bridge::config_diagnostics,
+            capacity::hydrate_pane_capacity,
             acceptance::autorun_requested,
             acceptance::report_acceptance,
             acceptance::intro_autorun_requested,
@@ -192,6 +201,8 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             acceptance::report_find_result,
             acceptance::multi_rename_autorun_requested,
             acceptance::report_multi_rename_result,
+            acceptance::context_menu_autorun_requested,
+            acceptance::report_context_menu_result,
             connections_autorun::connections_autorun_requested,
             connections_autorun::connections_autorun_fixture,
             connections_autorun::report_connections_result

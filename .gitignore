@@ -63,3 +63,6 @@ openspec/target/
 # worktree, not part of the tree, and staging it records a meaningless
 # submodule pointer (this happened once and reached master).
 .claude/worktrees/
+
+# Instrumented e2e build (kept out of target/ so cargo run does not overwrite it)
+/target-e2e/

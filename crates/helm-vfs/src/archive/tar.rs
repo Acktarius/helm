@@ -183,6 +183,10 @@ enum TarEdit<'a> {
 }
 
 impl VfsProvider for TarArchiveProvider {
+    fn kind(&self) -> crate::ProviderKind {
+        crate::ProviderKind::Archive
+    }
+
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             list: true,

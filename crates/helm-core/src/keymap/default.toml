@@ -4,7 +4,7 @@
 #
 # Two chords deviate from TC on purpose, per §7.2 (rationale lives there,
 # not here — this file is data, not narrative):
-#   - Ctrl+F  -> nav.quick_filter (TC: FTP connect)
+#   - Ctrl+F  -> ui.quick_filter_open (TC: FTP connect)
 #   - Ctrl+P  -> palette.open     (TC: copy path to command line)
 #
 # Everything else below is TC's own binding, including the three §7.1
@@ -24,6 +24,11 @@
 #     could create tabs nothing could ever switch back to.
 #
 # File operations (F3-F8, Ctrl+M, Alt+Enter, …) plus Alt+F7 find files.
+
+# --- Help --------------------------------------------------------------
+[[binding]]
+chord = "F1"
+command = "ui.help_open"
 
 # --- Panel -------------------------------------------------------------
 [[binding]]
@@ -88,7 +93,7 @@ args = { pane = "left" }
 # Deviation (§7.2): TC's Ctrl+F is FTP connect.
 [[binding]]
 chord = "Ctrl+F"
-command = "nav.quick_filter"
+command = "ui.quick_filter_open"
 
 # Group 5 follow-up: TC's per-column sort chords, one command
 # (view.sort) disambiguated by SortArgs.key — direction is omitted, so

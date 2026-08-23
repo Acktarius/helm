@@ -2,8 +2,9 @@
 //! over the shipped Total Commander default map.
 //!
 //! See `terminal.toml`'s header and `docs/ARCHITECTURE.md` §7.2's terminal
-//! variant paragraph for rationale. `helm-tui` loads the layered map via
-//! [`default_keymap_with_terminal`]; nothing else calls this yet.
+//! variant paragraph for rationale. `helm-tui` loads this variant through
+//! the composed terminal-and-user keymap path; [`default_keymap_with_terminal`]
+//! exposes the same base-plus-terminal shape directly.
 
 use super::default::default_keymap;
 use super::loader::load;
@@ -57,6 +58,7 @@ mod tests {
 
     mod terminal_variant {
         use super::*;
+        use crate::keymap::{compose, load_keymap};
 
         #[test]
         fn terminal_variant_loads() {
@@ -91,7 +93,50 @@ mod tests {
             );
         }
 
-        /// F5–F8, Tab, Enter, and Backspace stay on their default commands.
+        /// The base map deliberately leaves F2 free. The terminal layer owns
+        /// that one binding, and the user layer still has final say over it.
+        #[test]
+        fn terminal_variant_adds_user_overridable_f2_queue_binding() {
+            let base = default_keymap().expect("load base");
+            let variant = terminal_keymap().expect("load terminal variant");
+
+            assert_eq!(
+                resolve_one(&base, "F2"),
+                Resolution::Unbound,
+                "the base map must not acquire the terminal-only F2 binding"
+            );
+
+            let terminal = compose(&base, None, Some(&variant), &Keymap::default());
+            assert_eq!(
+                command_id(&resolve_one(&terminal, "F2")),
+                "queue.panel_open",
+                "the terminal layer must bind F2 to the queue panel"
+            );
+
+            let replacement = command_id(&resolve_one(&base, "F3")).to_string();
+            assert_ne!(replacement, "queue.panel_open", "fixture sanity");
+            let replacement_source =
+                format!("[[binding]]\nchord = \"F2\"\ncommand = \"{replacement}\"\n");
+            let user_replacement = load_keymap(&replacement_source, &phase2a_commands())
+                .expect("load discriminating user replacement");
+            let replaced = compose(&base, None, Some(&variant), &user_replacement);
+            assert_eq!(
+                command_id(&resolve_one(&replaced, "F2")),
+                replacement,
+                "a user binding applied after the terminal layer must replace F2"
+            );
+
+            let user_mask = load_keymap("[[unbind]]\nchord = \"F2\"\n", &phase2a_commands())
+                .expect("load user mask");
+            let masked = compose(&base, None, Some(&variant), &user_mask);
+            assert_eq!(
+                resolve_one(&masked, "F2"),
+                Resolution::Unbound,
+                "a user mask applied after the terminal layer must unbind F2"
+            );
+        }
+
+        /// F3–F8, Tab, Enter, and Backspace stay on their default commands.
         #[test]
         fn terminal_variant_preserves_core_tc_chords() {
             let keymap = default_keymap_with_terminal().expect("load");
@@ -100,6 +145,8 @@ mod tests {
                 ("Tab", "panel.switch"),
                 ("Enter", "nav.enter"),
                 ("Backspace", "nav.parent"),
+                ("F3", "view.open"),
+                ("F4", "file.edit"),
                 ("F5", "file.copy"),
                 ("F6", "file.move"),
                 ("F7", "file.mkdir"),

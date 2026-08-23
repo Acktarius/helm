@@ -1,0 +1,48 @@
+<!-- forge-brief-specs-hash:471b2607db11195e -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Live pane chrome — operator brief</title>
+<style>body{font:16px/1.55 system-ui,sans-serif;color:#17202a;background:#fff;margin:0}main{max-width:48rem;margin:auto;padding:2rem}h1,h2{line-height:1.2}code{background:#eef2f5;padding:.1rem .3rem;border-radius:.2rem}.note{border-left:.25rem solid #5577aa;padding-left:1rem}li{margin:.35rem 0}</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script><script>mermaid.initialize({startOnLoad:true});</script></head>
+<body><main>
+<h1>Live pane chrome</h1>
+<h2>TL;DR</h2>
+<p>Both desktop panes will show and operate their real sort, path, provider, locations, filter, match count, and listing status. The display stays a projection of bounded Rust snapshots: SolidJS forwards intent but does not invent path, provider, sorting, filtering, or availability semantics.</p>
+<h2>What you’ll get</h2><ul>
+<li>Clickable Name, Size, and Modified headers with visible core-owned direction.</li>
+<li>Provider-labelled, clickable breadcrumbs built from typed core targets.</li>
+<li>A locations/connection strip that distinguishes known availability from connected state and never calls an unprobed target “offline.”</li>
+<li>Ctrl+F focuses a live per-pane quick filter; its count comes from the same bounded window as the rows, and Escape clears it and returns row focus.</li>
+<li>Clear streaming, slow, empty, and failed listing presentation.</li>
+<li>Keyboard and assistive-technology labels, visible focus, and pane-responsive columns.</li>
+</ul>
+<h2>How it works</h2>
+<p>A small tab-addressed chrome query supplies typed path, breadcrumb, provider, sort, and committed-filter state. The existing bounded listing window remains the sole source of rows, lifecycle, and match count. One desktop command gateway serializes every core command; multi-step pane actions hold it across activation, confirmation, mutation, and refresh so another pane action cannot redirect the mutation.</p>
+<pre class="mermaid">flowchart LR
+ UI[Pane controls] --> G[Exclusive command gateway]
+ G --> C[Rust commands]
+ C --> Q[Pane chrome query]
+ C --> W[Bounded list window]
+ Q --> UI
+ W --> UI
+ L[Typed locations and connections] --> UI
+</pre>
+<h2>What changes for you</h2><ul>
+<li>Ctrl+F now opens the editor through <code>ui.quick_filter_open</code>; the headless pattern command remains available without a default chord.</li>
+<li>The CLI workspace script gains <code>query pane-chrome &lt;left|right&gt;</code> and <code>query connections</code>.</li>
+<li>Disconnected saved SFTP entries remain connectable and report unknown reachability, while connected or mounted entries report available.</li>
+</ul>
+<h2>Risks and open questions</h2><ul>
+<li>The mandatory command gateway touches existing desktop dispatch paths; structural guards and adversarial cross-pane tests prevent bypasses.</li>
+<li>Live filtering may receive rapid edits; superseded edits are cancelled before mutation and stale responses cannot win.</li>
+<li>Network reachability remains unknown unless core has a deterministic cached fact. No probes, timers, or status subsystem are added.</li>
+<li>There are no open product decisions.</li>
+</ul>
+<h2>Out of scope</h2><p>Function bar, command discovery/help, context menus, drag and drop, unfiltered denominators, path-byte redesign, network probing, and deterministic slow-provider WebKit infrastructure.</p>
+<h2>Work overview</h2><ul>
+<li><strong>Typed core/API state (4 tasks):</strong> provider layers, pane chrome, honest availability, consumers and snapshots.</li>
+<li><strong>Commands and product seam (3 tasks):</strong> quick-filter entry, actual CLI grammar, exclusive desktop gateway.</li>
+<li><strong>Desktop components (4 tasks):</strong> accessible headers, breadcrumbs/locations, filter/status, production wiring.</li>
+<li><strong>Acceptance and finish (4 tasks):</strong> responsive styling, real CLI/WebKit loops, verification/review, archive/ADR judgment.</li>
+</ul>
+</main></body></html>

@@ -1,0 +1,30 @@
+{
+  "change": "natural-pane-scrolling",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "run natural cursor contracts and typecheck",
+      "cmd": "cd apps/helm-desktop/frontend && npx vitest run src/panel/cursorReveal.test.ts src/panel/window.test.ts src/panel/FilePanel.reviewRemediation.source.test.ts src/panel/filePanelChromeWiringAudit.test.ts --maxWorkers=1 && npm run typecheck",
+      "expect": "Test Files.*passed",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "build natural cursor frontend assets",
+      "cmd": "cd apps/helm-desktop/frontend && npm run build",
+      "expect": "built in",
+      "timeoutMs": 240000
+    },
+    {
+      "name": "build exact e2e-featured release desktop",
+      "cmd": "cargo build -p helm-desktop --release --features e2e-testing",
+      "expect": "Finished `release` profile",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "run real-WebKit natural cursor navigation loop",
+      "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npm run test:e2e -- e2e/cursor-scroll-margin.spec.ts",
+      "expect": "[1-9][0-9]* passed",
+      "timeoutMs": 300000
+    }
+  ]
+}

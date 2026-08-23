@@ -17,10 +17,12 @@ use helm_core::{
     build_registry, default_keymap_with_user_overrides, EventSubscription, Keymap, KeymapSources,
     Registry, SettingsStore, UserKeymapStore, Workspace,
 };
+use helm_platform::drives::DriveCache;
 use helm_vfs::{MountTable, VPath};
 
 use crate::connections_file::resolve_connections_store;
 use crate::error::ShellError;
+use crate::hotlist_file::resolve_hotlist_store;
 use crate::keymap_file::resolve_keymap_store;
 use crate::queue_dir::prepare_queue_dir;
 use crate::session_file::resolve_session_store;
@@ -42,6 +44,11 @@ pub struct ShellState {
     /// Non-fatal: the navigation shell still opens. Write commands stay
     /// unavailable until an engine is attached.
     queue_error: Option<String>,
+    /// Actionable reason the hotlist store could not be resolved or loaded.
+    ///
+    /// Non-fatal: directory browsing still opens. The store stays detached,
+    /// so hotlist mutations fail closed instead of reporting a false success.
+    hotlist_error: Option<String>,
     /// Actionable reason the settings store failed — either the path could
     /// not be resolved, or the path resolved but `settings.toml` failed to
     /// *parse*, including a parse failure discovered while composing the
@@ -148,6 +155,14 @@ impl ShellState {
     /// refusal no matter what the user asks for, and the Config UI's keymap
     /// editor cannot function (phase-7-ii-config-ui task 1.1).
     pub fn open(root: &Path) -> Result<Self, ShellError> {
+        Self::open_with_drives(root, DriveCache::native())
+    }
+
+    /// Open the shell with a specific shared drive cache.
+    ///
+    /// Kept crate-visible only for the deterministic desktop hydration test;
+    /// production always enters through [`Self::open`] with the native cache.
+    pub(crate) fn open_with_drives(root: &Path, drives: DriveCache) -> Result<Self, ShellError> {
         let canonical = std::fs::canonicalize(root)
             .map_err(|err| ShellError::Startup(format!("{}: {err}", root.display())))?;
         let vpath = VPath::from_os_path(&canonical)
@@ -173,19 +188,21 @@ impl ShellState {
         let (mut workspace, session_error, session_load_error) = match resolve_session_store() {
             Ok(store) => {
                 if store.path().is_file() {
-                    let ws = Workspace::open_from_session(
+                    let ws = Workspace::open_from_session_with_drives(
                         MountTable::platform_local(),
                         store,
                         vpath.clone(),
+                        drives.clone(),
                     )
                     .map_err(|err| ShellError::Startup(err.to_string()))?;
                     let load_err = ws.session_load_error().map(str::to_owned);
                     (ws, None, load_err)
                 } else {
-                    let mut ws = Workspace::new_with_settings(
+                    let mut ws = Workspace::new_with_drives_and_settings(
                         MountTable::platform_local(),
                         vpath.clone(),
                         vpath.clone(),
+                        drives.clone(),
                         settings_store.clone(),
                     )
                     .map_err(|err| ShellError::Startup(err.to_string()))?;
@@ -194,16 +211,33 @@ impl ShellState {
                 }
             }
             Err(reason) => {
-                let ws = Workspace::new_with_settings(
+                let ws = Workspace::new_with_drives_and_settings(
                     MountTable::platform_local(),
                     vpath.clone(),
                     vpath.clone(),
+                    drives,
                     settings_store.clone(),
                 )
                 .map_err(|err| ShellError::Startup(err.to_string()))?;
                 (ws, Some(reason), None)
             }
         };
+
+        // One attach point after all workspace-construction branches have
+        // converged. This covers restored sessions, fresh sessions, and the
+        // session-resolution fallback equally; a malformed hotlist never
+        // prevents the browser from opening and never leaves a store that
+        // could accept a mutation after its initial load failed.
+        let hotlist_error = match resolve_hotlist_store() {
+            Ok(store) => workspace
+                .attach_hotlist_store(store)
+                .err()
+                .map(|error| error.to_string()),
+            Err(reason) => Some(reason),
+        };
+        if let Some(reason) = &hotlist_error {
+            eprintln!("helm-desktop: hotlist: {reason}");
+        }
 
         let (queue_dir, queue_error) = match prepare_queue_dir() {
             Ok(dir) => match attach_queue_engine(&mut workspace, &dir) {
@@ -349,6 +383,7 @@ impl ShellState {
             }),
             queue_dir,
             queue_error,
+            hotlist_error,
             settings_error,
             session_error,
             session_load_error,
@@ -366,6 +401,11 @@ impl ShellState {
     /// Actionable queue-location failure from open, if any.
     pub fn queue_error(&self) -> Option<&str> {
         self.queue_error.as_deref()
+    }
+
+    /// Non-fatal hotlist resolution/load failure from startup, if any.
+    pub fn hotlist_error(&self) -> Option<&str> {
+        self.hotlist_error.as_deref()
     }
 
     /// Actionable reason a configured keymap.toml overrides layer was
@@ -404,6 +444,14 @@ impl ShellState {
     /// True only when an operation engine is attached to the workspace.
     pub fn writes_available(&self) -> bool {
         self.with_workspace(|ws, _, _| ws.engine().is_some())
+    }
+
+    /// Clone the workspace's shared drive cache under a short lock.
+    ///
+    /// Native probing happens only after this method returns, so the desktop
+    /// stays available while a slow mount is being inspected.
+    pub(crate) fn drive_cache(&self) -> DriveCache {
+        lock(&self.inner).workspace.drives().clone()
     }
 
     /// Run `f` against the workspace mutably — the command path.
@@ -695,6 +743,8 @@ mod tests {
             helm_api::Command::UpdateSettings {
                 theme: Some("dark".to_owned()),
                 first_run_seen: None,
+                pane_split_percent: None,
+                fn_bar_hidden: None,
                 preset: None,
                 editor: None,
                 default_mode: None,
@@ -702,6 +752,7 @@ mod tests {
                 sort_key: None,
                 sort_direction: None,
                 confirm_permanent_delete: None,
+                density: None,
             },
         )
         .expect("settings update must succeed");
@@ -725,6 +776,122 @@ mod tests {
             Some(value) => std::env::set_var(SETTINGS_FILE_ENV, value),
             None => std::env::remove_var(SETTINGS_FILE_ENV),
         }
+    }
+
+    /// persist-hotlist task 2.2: the desktop resolves and attaches its
+    /// durable hotlist before the renderer can issue a query. A seeded file
+    /// must therefore be visible through the same bridge query the overlay
+    /// uses, in stored order and without another command first.
+    #[test]
+    fn startup_attaches_the_seeded_hotlist_to_the_desktop_workspace() {
+        let _guard = helm_testkit::env::env_lock();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).expect("root");
+        let hotlist_file = dir.path().join("seeded-hotlist.toml");
+        std::fs::write(
+            &hotlist_file,
+            "version = 1\n\n[[entry]]\nname = \"Projects\"\npath = \"/projects\"\n\n\
+             [[entry]]\nname = \"Archive\"\npath = \"/archive\"\n",
+        )
+        .expect("seed hotlist.toml");
+        let _hotlist_override = helm_testkit::env::scoped_var(
+            crate::hotlist_file::HOTLIST_FILE_ENV,
+            Some(hotlist_file.as_os_str()),
+        );
+        let _pinned = crate::test_support::fill_unset_stores_in(dir.path());
+
+        let state = ShellState::open(&root).expect("seeded hotlist must not block startup");
+
+        let snapshot = crate::bridge::ask(&state, Query::Hotlist).expect("hotlist query");
+        match snapshot {
+            QueryResult::Hotlist(entries) => assert_eq!(
+                entries
+                    .into_iter()
+                    .map(|entry| (entry.name, entry.path.as_str().to_owned()))
+                    .collect::<Vec<_>>(),
+                vec![
+                    ("Projects".to_owned(), "/projects".to_owned()),
+                    ("Archive".to_owned(), "/archive".to_owned()),
+                ]
+            ),
+            other => panic!("expected a hotlist snapshot, got {other:?}"),
+        }
+        assert_eq!(state.hotlist_error(), None);
+    }
+
+    /// A malformed hotlist is a config problem, not a reason to lose the
+    /// file browser. The shell must keep the workspace usable, leave hotlist
+    /// mutation unavailable, and forward core's exact reason to the UI.
+    #[test]
+    fn malformed_hotlist_keeps_browsing_available_and_reports_the_exact_reason() {
+        let _guard = helm_testkit::env::env_lock();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).expect("root");
+        std::fs::write(root.join("visible.txt"), b"visible").expect("seed listing");
+        let hotlist_file = dir.path().join("broken-hotlist.toml");
+        std::fs::write(&hotlist_file, "version = [").expect("seed malformed hotlist");
+        let expected = helm_core::HotlistStore::at(&hotlist_file)
+            .load()
+            .expect_err("fixture must be malformed")
+            .to_string();
+        let _hotlist_override = helm_testkit::env::scoped_var(
+            crate::hotlist_file::HOTLIST_FILE_ENV,
+            Some(hotlist_file.as_os_str()),
+        );
+        let _pinned = crate::test_support::fill_unset_stores_in(dir.path());
+
+        let state = ShellState::open(&root).expect("bad hotlist must not block browsing");
+
+        let workspace = crate::bridge::ask(&state, Query::Workspace).expect("workspace query");
+        let tab = match workspace {
+            QueryResult::Workspace(workspace) => workspace.left.active_tab,
+            other => panic!("expected a workspace snapshot, got {other:?}"),
+        };
+        let mut settled = None;
+        for _ in 0..10_000 {
+            let result = crate::bridge::ask(
+                &state,
+                Query::ListWindow {
+                    tab,
+                    offset: 0,
+                    len: 10,
+                },
+            )
+            .expect("listing remains queryable");
+            let QueryResult::Window(window) = result else {
+                panic!("expected a list window, got {result:?}");
+            };
+            if window.complete {
+                settled = Some(window);
+                break;
+            }
+            std::thread::yield_now();
+        }
+        let window = settled.expect("listing must settle after bounded work");
+        assert!(
+            window.rows.iter().any(|row| row.name == "visible.txt"),
+            "the malformed hotlist must not replace the requested directory with an empty shell"
+        );
+        assert_eq!(state.hotlist_error(), Some(expected.as_str()));
+        let diagnostics = crate::bridge::ConfigDiagnostics::from_shell(&state);
+        assert_eq!(
+            diagnostics.hotlist_error.as_deref(),
+            Some(expected.as_str())
+        );
+
+        let hotlist = crate::bridge::ask(&state, Query::Hotlist).expect("hotlist query");
+        assert_eq!(hotlist, QueryResult::Hotlist(Vec::new()));
+        let add_error = crate::bridge::dispatch(
+            &state,
+            helm_api::Command::Execute {
+                id: "hotlist.add".to_owned(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect_err("failed attach must leave hotlist mutation unavailable");
+        assert_eq!(add_error.kind, helm_api::ApiErrorKind::HotlistIo);
     }
 
     /// Open a shell with every store path pinned inside `dir`, so the test
@@ -1471,6 +1638,7 @@ mod tests {
             "a settings.toml parse failure is not a keymap failure"
         );
         assert_eq!(diagnostics.session_error, None);
+        assert_eq!(diagnostics.hotlist_error, None);
         // queue_error is environment-dependent (platform queue dir), so it is
         // deliberately not asserted here.
     }
@@ -1492,6 +1660,7 @@ mod tests {
         assert_eq!(diagnostics.settings_error, None);
         assert_eq!(diagnostics.session_error, None);
         assert_eq!(diagnostics.keymap_error, None);
+        assert_eq!(diagnostics.hotlist_error, None);
         // queue_error is environment-dependent (platform queue dir), so it is
         // deliberately not asserted here, matching the malformed-settings
         // test above.

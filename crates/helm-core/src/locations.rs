@@ -41,6 +41,10 @@ pub struct Location {
     /// Root path for the MountTable: absolute OS path for local providers, or
     /// an opaque absolute virtual path for connected remotes.
     pub root: PathBuf,
+    /// Raw total capacity reported by the platform, when available.
+    pub total_bytes: Option<u64>,
+    /// Raw caller-available capacity reported by the platform, when available.
+    pub available_bytes: Option<u64>,
 }
 
 impl Location {
@@ -51,6 +55,8 @@ impl Location {
             label: entry.label.clone(),
             kind: location_kind(entry.kind),
             root: entry.root.clone(),
+            total_bytes: entry.total_bytes,
+            available_bytes: entry.available_bytes,
         }
     }
 
@@ -65,6 +71,8 @@ impl Location {
             label: format!("{username}@{host}:{port}"),
             kind: LocationKind::Remote,
             root: sftp_mount_root(username, host, port, &remote_root),
+            total_bytes: None,
+            available_bytes: None,
         }
     }
 }
@@ -266,7 +274,30 @@ mod tests {
             root: PathBuf::from(root),
             label: label.to_owned(),
             kind,
+            total_bytes: None,
+            available_bytes: None,
         }
+    }
+
+    #[test]
+    fn capacity_maps_from_drives_and_is_absent_for_sftp() {
+        let total_bytes = 8 * 1024 * 1024;
+        let available_bytes = total_bytes / 4;
+        let drive = DriveEntry {
+            root: PathBuf::from("/mnt/data"),
+            label: "data".to_owned(),
+            kind: VolumeKind::Local,
+            total_bytes: Some(total_bytes),
+            available_bytes: Some(available_bytes),
+        };
+
+        let local = Location::from_drive_entry(&drive);
+        assert_eq!(local.total_bytes, drive.total_bytes);
+        assert_eq!(local.available_bytes, drive.available_bytes);
+
+        let remote = Location::sftp("helm", "127.0.0.1", 2222, "/");
+        assert_eq!(remote.total_bytes, None);
+        assert_eq!(remote.available_bytes, None);
     }
 
     #[test]

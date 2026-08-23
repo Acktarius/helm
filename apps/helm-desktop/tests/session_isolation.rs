@@ -1,7 +1,7 @@
 //! The suite never reads or writes the developer's real session store (F62).
 //!
 //! `ShellState::open` falls back to the platform data directory for its
-//! session, settings, keymap and queue paths. Integration tests that opened a
+//! session, settings, keymap, hotlist and queue paths. Integration tests that opened a
 //! shell without overriding those attached the developer's real
 //! `session.toml`: `Workspace::open_from_session` restored *their* tabs
 //! instead of the fixture root, and the shell's `Drop` flushed the fixture's
@@ -234,7 +234,7 @@ fn only_the_isolation_helper_opens_a_shell() {
         offenders.is_empty(),
         "these files name an `{needle}` associated function. Integration tests must \
          construct shells only through `support::open_isolated*`, which isolates the \
-         session, settings, keymap and queue stores — an unisolated open attaches the \
+         session, settings, keymap, hotlist and queue stores — an unisolated open attaches the \
          developer's real ~/.local/share/helm/session.toml and flushes tempdir paths back \
          into it (F62). Aliasing the type or qualifying the call does not change that. \
          Found: {offenders:?}"

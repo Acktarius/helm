@@ -1,0 +1,15 @@
+{
+  "change": "v2-b-command-context-menu",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "desktop file-row command context menu",
+      "library": "apps/helm-desktop/frontend/src/context-menu model and component",
+      "runtimeOwner": "FilePanel row/listbox entry points routed by main.tsx through CoreCommandGateway",
+      "writes": "core cursor/selection/file state and existing shell overlay state",
+      "reads": "Query::Commands plus the core-owned active pane, tab, cursor, and listing window",
+      "uiConsumer": "desktop file rows, context popup, prompts, viewer, and refreshed panels",
+      "evidence": "frontend unit and desktop acceptance tests plus e2e/command-context-menu.spec.ts through forge e2e run"
+    }
+  ]
+}

@@ -19,7 +19,7 @@ TBD - created by archiving change phase-2a-core-ui-state. Update Purpose after a
 - **THEN** that entry’s volume kind is network
 
 ### Requirement: Enumeration results are cached and explicitly refreshable
-Drive enumeration SHALL be cached rather than recomputed per call, and SHALL expose an explicit refresh. This replaces the current behavior where the Windows path probes `A:` through `Z:` with a filesystem existence check on **every** call, which is a performance defect on the drive-menu path.
+Drive enumeration SHALL be cached rather than recomputed per call, and SHALL expose an explicit refresh. Shared handles to one cache MUST publish one common snapshot. A potentially blocking native probe MUST NOT hold the snapshot lock used by cache-only readers, and concurrent first reads MUST share one underlying probe. This replaces the previous behavior where the Windows path probed `A:` through `Z:` with a filesystem existence check on **every** call, and prevents background startup hydration from blocking pane-chrome reads.
 
 #### Scenario: Repeated reads do not re-probe
 - **WHEN** drive enumeration is read repeatedly without an explicit refresh
@@ -28,6 +28,14 @@ Drive enumeration SHALL be cached rather than recomputed per call, and SHALL exp
 #### Scenario: Refresh observes a change
 - **WHEN** the drive set changes and an explicit refresh is requested
 - **THEN** the newly available mount root appears in the enumeration
+
+#### Scenario: Cache-only read stays immediate during a probe
+- **WHEN** one shared cache handle is blocked inside its first native probe and another handle performs a cache-only read
+- **THEN** the cache-only read returns the current empty snapshot state without waiting for the native probe
+
+#### Scenario: Concurrent first reads share work
+- **WHEN** two shared cache handles request an uncached ordinary read concurrently
+- **THEN** both receive the published snapshot from exactly one underlying native probe
 
 ### Requirement: Enumeration failures degrade rather than panic
 A failure to enumerate a single drive or mount MUST NOT panic and MUST NOT discard the entries that did enumerate successfully.
@@ -62,3 +70,39 @@ remain after filtering (implies network filter when used alone).
 - **WHEN** `--require-network` is set and no network volumes are present
 - **THEN** exit status is non-zero and stderr explains that no network mounts
   were found
+
+### Requirement: Drive entries expose optional native capacity
+
+Each successfully enumerated OS drive or mount SHALL carry optional raw `total_bytes` and `available_bytes`. Unix probes MUST obtain current-caller availability from `statvfs`; Windows probes MUST use the native disk-free-space API. Both values MUST be present together or absent together, and capacity probing MUST follow the existing drive-cache read/refresh lifecycle rather than polling independently.
+
+#### Scenario: Native probe reports known capacity
+- **WHEN** a capacity query succeeds for an enumerated drive
+- **THEN** its entry contains total bytes and bytes available to the current caller
+
+#### Scenario: Repeated reads reuse capacity
+- **WHEN** the same drive cache is read repeatedly without refresh
+- **THEN** neither enumeration nor capacity is queried again
+
+#### Scenario: Refresh replaces capacity
+- **WHEN** an explicit drive refresh observes changed available bytes
+- **THEN** the refreshed entry contains the new value
+
+### Requirement: Capacity failures preserve usable drives
+
+A capacity-query failure MUST NOT remove an otherwise successfully enumerated and listable drive. The entry SHALL remain with both capacity fields absent, and the snapshot SHALL contain a typed per-drive capacity error. A sibling failure MUST NOT clear capacity values from successful entries.
+
+#### Scenario: One space query fails
+- **WHEN** two drives enumerate and one capacity query fails
+- **THEN** both drives remain, the successful drive has capacity, and the failed drive has unknown capacity plus one typed error
+
+### Requirement: CLI presents drive capacity
+
+`helm-cli drives` SHALL print each matching root with a stable human-readable capacity suffix. Known capacity SHALL state available space and total space; unknown capacity SHALL be explicit. Existing kind and require-network filtering MUST still select the same entries.
+
+#### Scenario: Known fixture capacity is visible
+- **WHEN** `helm-cli drives` runs against a fixture entry with known total and available bytes
+- **THEN** stdout includes that root and an `available free of total` capacity description
+
+#### Scenario: Missing fixture capacity is honest
+- **WHEN** a fixture entry omits capacity fields
+- **THEN** stdout includes that root and says its space is unknown

@@ -9,8 +9,8 @@
 //! - [`history`] — [`History`]: per-tab back/forward stacks (Task 5.5).
 //! - [`events`] — [`EventBus`]/[`TaggedEvent`]: fan-in of every tab's
 //!   session events, tagged with pane + tab (Task 5.8).
-//! - [`hotlist`] — [`Hotlist`]: in-memory named directory shortcuts (Task
-//!   5.9).
+//! - [`hotlist`] — [`Hotlist`]: ordered named directory shortcuts, loaded
+//!   from and immediately written to an attached [`crate::HotlistStore`].
 //! - [`navigation`] — `impl Workspace`: enter/parent/root/refresh/swap/
 //!   open-in-other-pane, quick filter, sort, and directory history
 //!   (Tasks 5.3, 5.4, 5.5).
@@ -47,13 +47,14 @@
 //! - [`session_persist`] — open/restore from [`crate::SessionStore`],
 //!   capture, dirty tracking, debounce flush, and Drop flush.
 //!
-//! `nav.history_list`, `palette.open`, and `panel.drive_menu` are wired as
-//! successful no-ops in [`commands`] so frontends can open overlays after
-//! `Ok` without mutating pane/tab/hotlist/history/locations state.
+//! `nav.history_list`, `palette.open`, `panel.drive_menu`, `ui.settings_open`,
+//! and `ui.help_open` are wired as successful no-ops in [`commands`] so
+//! frontends can open overlays after `Ok` without mutating workspace state.
 //! Drive selection's product path remains `locations.list` +
 //! `locations.open` (frontend-rendered from the list, or later
 //! `Query::Locations`).
 
+mod chrome;
 mod connections;
 mod cursor;
 mod edit;
@@ -199,6 +200,10 @@ pub struct Workspace {
     right: PaneColumn,
     active_side: PaneSide,
     hotlist: Hotlist,
+    /// Durable hotlist store. `None` keeps read/query/go available for
+    /// focused workspaces, but `hotlist.add` refuses rather than claiming an
+    /// in-memory-only favorite was saved.
+    hotlist_store: Option<crate::HotlistStore>,
     bus: EventBus,
     /// The operation queue, once a frontend has attached one.
     ///
@@ -477,6 +482,7 @@ impl Workspace {
             right: PaneColumn::new(PaneSide::Right, right_tab),
             active_side: PaneSide::Left,
             hotlist: Hotlist::new(),
+            hotlist_store: None,
             mounts,
             bus,
             engine: None,

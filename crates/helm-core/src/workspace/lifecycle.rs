@@ -1,5 +1,5 @@
-//! `impl Workspace`: tab lifecycle (Task 5.6) — new tab, close tab, switch
-//! the active tab within a column.
+//! `impl Workspace`: tab lifecycle (Task 5.6) — new tab, close tab, and
+//! switch within a column or activate an opaque tab id across columns.
 
 use crate::command::PaneSide;
 use crate::error::Result;
@@ -71,6 +71,30 @@ impl Workspace {
         let side = self.active_side();
         let index = self.column(side).active_index();
         self.close_tab(side, index)
+    }
+
+    /// `tab.activate`: activate the tab carrying `id` and make its owning
+    /// pane active. The id is located across both columns before anything is
+    /// mutated, so an unknown id leaves the workspace unchanged.
+    pub fn activate_tab_by_id(&mut self, id: TabId) -> Result<()> {
+        let target = [PaneSide::Left, PaneSide::Right]
+            .into_iter()
+            .find_map(|side| {
+                self.column(side)
+                    .tabs()
+                    .iter()
+                    .position(|tab| tab.id() == id)
+                    .map(|index| (side, index))
+            })
+            .ok_or(crate::error::CoreError::UnknownTab(id.get()))?;
+
+        let (side, index) = target;
+        if self.column(side).active_index() != index {
+            self.column_mut(side).set_active(index)?;
+            self.mark_session_dirty();
+        }
+        self.set_active_side(side);
+        Ok(())
     }
 
     /// `tab.close` with an explicit target: the tab carrying `id`, in
@@ -533,5 +557,121 @@ mod tests {
         ws.next_tab(PaneSide::Left).expect("next on the left");
 
         assert_eq!(ws.column(PaneSide::Right).active_index(), 0);
+    }
+
+    #[test]
+    fn tab_activate_by_id_handles_same_and_inactive_panes_idempotently_and_atomically() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/first.txt", 1)
+            .file("/a/second.txt", 2)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+
+        // Give the original left tab state that differs from a fresh tab.
+        ws.cursor_to(1).expect("place left cursor");
+        ws.toggle_selection().expect("select left cursor");
+        ws.new_tab(PaneSide::Left).expect("new left tab");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        ws.cursor_to(0).expect("place other left cursor");
+
+        // Give both right tabs distinguishable cursor/selection state too.
+        ws.new_tab(PaneSide::Right).expect("new right tab");
+        wait_complete(ws.column(PaneSide::Right).active().session());
+        ws.set_active_side(PaneSide::Right);
+        ws.cursor_to(1).expect("place right foreground cursor");
+        ws.toggle_selection()
+            .expect("select right foreground cursor");
+        ws.set_active_tab(PaneSide::Right, 0)
+            .expect("right background");
+        ws.cursor_to(0).expect("place right background cursor");
+        ws.set_active_side(PaneSide::Left);
+
+        let tab_state = |ws: &Workspace| {
+            [PaneSide::Left, PaneSide::Right].map(|side| {
+                ws.column(side)
+                    .tabs()
+                    .iter()
+                    .map(|tab| {
+                        (
+                            tab.id(),
+                            tab.path().clone(),
+                            tab.cursor(),
+                            tab.selection().clone(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        // Same-pane background activation changes only that column's index.
+        let left_target = ws.column(PaneSide::Left).tab(0).expect("left tab 0").id();
+        let right_index_before = ws.column(PaneSide::Right).active_index();
+        let state_before = tab_state(&ws);
+        ws.activate_tab_by_id(left_target)
+            .expect("same-pane activation must succeed");
+        assert_eq!(ws.active_side(), PaneSide::Left);
+        assert_eq!(ws.column(PaneSide::Left).active().id(), left_target);
+        assert_eq!(
+            ws.column(PaneSide::Right).active_index(),
+            right_index_before
+        );
+        assert_eq!(tab_state(&ws), state_before);
+
+        // An inactive-pane target activates both the named tab and its owner.
+        let right_target = ws.column(PaneSide::Right).tab(1).expect("right tab 1").id();
+        let left_index_before = ws.column(PaneSide::Left).active_index();
+        let state_before = tab_state(&ws);
+        ws.activate_tab_by_id(right_target)
+            .expect("inactive-pane activation must succeed");
+        assert_eq!(ws.active_side(), PaneSide::Right);
+        assert_eq!(ws.column(PaneSide::Right).active().id(), right_target);
+        assert_eq!(ws.column(PaneSide::Left).active_index(), left_index_before);
+        assert_eq!(tab_state(&ws), state_before);
+
+        // Activating the already-active id is a true observable no-op.
+        let active_indices_before = [
+            ws.column(PaneSide::Left).active_index(),
+            ws.column(PaneSide::Right).active_index(),
+        ];
+        let state_before = tab_state(&ws);
+        ws.activate_tab_by_id(right_target)
+            .expect("idempotent activation must succeed");
+        assert_eq!(ws.active_side(), PaneSide::Right);
+        assert_eq!(
+            [
+                ws.column(PaneSide::Left).active_index(),
+                ws.column(PaneSide::Right).active_index(),
+            ],
+            active_indices_before
+        );
+        assert_eq!(tab_state(&ws), state_before);
+
+        // Derive an unused id from the fixture; rejection must mutate nothing.
+        let unknown_raw = [PaneSide::Left, PaneSide::Right]
+            .into_iter()
+            .flat_map(|side| ws.column(side).tabs().iter().map(|tab| tab.id().get()))
+            .max()
+            .expect("workspace has tabs")
+            + 1;
+        let active_side_before = ws.active_side();
+        let active_indices_before = [
+            ws.column(PaneSide::Left).active_index(),
+            ws.column(PaneSide::Right).active_index(),
+        ];
+        let state_before = tab_state(&ws);
+        let err = ws
+            .activate_tab_by_id(TabId::new(unknown_raw))
+            .expect_err("unknown id must fail");
+        assert!(matches!(err, crate::CoreError::UnknownTab(id) if id == unknown_raw));
+        assert_eq!(ws.active_side(), active_side_before);
+        assert_eq!(
+            [
+                ws.column(PaneSide::Left).active_index(),
+                ws.column(PaneSide::Right).active_index(),
+            ],
+            active_indices_before
+        );
+        assert_eq!(tab_state(&ws), state_before);
     }
 }

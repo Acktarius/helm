@@ -298,6 +298,16 @@ pub enum Command {
         theme: Option<String>,
         #[serde(default)]
         first_run_seen: Option<bool>,
+        /// Left pane's requested share of the dual-pane layout. This is a
+        /// signed integer rather than `u8` so every out-of-range JSON integer
+        /// reaches core and earns a typed range refusal. Persisted snapshots
+        /// remain validated `u8` values in 25..=75.
+        #[serde(default)]
+        pane_split_percent: Option<i64>,
+        /// `[ui] fn_bar_hidden` — hide the bottom function-key bar. A boolean
+        /// has no invalid values to refuse.
+        #[serde(default)]
+        fn_bar_hidden: Option<bool>,
         /// `[keymap] preset` — `helm-default | vanilla-tc`. `String`, not
         /// [`KeymapPreset`], for the same reason as `theme`: an out-of-set
         /// value must survive deserialization and earn
@@ -327,6 +337,10 @@ pub enum Command {
         /// `[safety] confirm_permanent_delete`.
         #[serde(default)]
         confirm_permanent_delete: Option<bool>,
+        /// `[ui] density` — `compact | default | comfortable`. `String`, not
+        /// [`DensityChoice`] — see `preset`'s doc comment.
+        #[serde(default)]
+        density: Option<String>,
     },
 
     // ---------------------------------------------------------- session ---
@@ -396,6 +410,10 @@ pub enum Query {
     ///
     /// `len` is required — there is no unbounded list query.
     ListWindow { tab: TabId, offset: u64, len: u32 },
+    /// Bounded core-owned chrome for any open opaque tab. Contains typed path,
+    /// breadcrumbs, provider identity, sort, and committed filter, but never
+    /// listing rows or totals. Requires a live workspace.
+    PaneChrome { tab: TabId },
     /// The workspace's pane/tab structure: each pane's open tabs with their
     /// path, sort, filter, and counts. Bounded by tab count, never by
     /// directory size (ADR-0002) — see [`WorkspaceSnapshot`].
@@ -536,8 +554,8 @@ pub enum Query {
     /// data, not an error. Requires a live workspace
     /// ([`ApiErrorKind::NoWorkspace`] otherwise).
     MultiRenamePreview,
-    /// Saved remote connections plus per-connection connected / credential
-    /// presence flags — see [`ConnectionInfo`]. Non-secret fields only;
+    /// Saved remote connections plus shared location identity, availability,
+    /// connected, and credential-presence facts — see [`ConnectionInfo`]. Non-secret fields only;
     /// passwords and keychain secrets MUST NOT appear in the payload.
     ///
     /// No store (or an empty store) answers with an empty list — absence is
@@ -555,6 +573,8 @@ pub enum QueryResult {
     Window(WindowResult),
     /// Answers [`Query::Workspace`].
     Workspace(WorkspaceSnapshot),
+    /// Answers [`Query::PaneChrome`].
+    PaneChrome(PaneChromeSnapshot),
     /// Answers [`Query::Commands`].
     Commands(Vec<CommandInfo>),
     /// Answers [`Query::Hotlist`].
@@ -619,6 +639,17 @@ pub enum QueryResult {
     Connections(Vec<ConnectionInfo>),
 }
 
+/// Known current reachability of a Location or saved connection.
+///
+/// This is deliberately separate from mounted/connected action state. `Unknown`
+/// means no cached reachability fact; it must not be presented as offline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum LocationAvailability {
+    Available,
+    Unavailable,
+    Unknown,
+}
+
 /// Connection kind on the wire (MVP: SFTP only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -630,7 +661,8 @@ pub enum ConnectionKind {
 /// One saved remote connection — answers part of [`Query::Connections`].
 ///
 /// Non-secret fields only (nickname, kind, host, port, username, remote root,
-/// auto-reconnect) plus status flags. Secrets MUST NEVER appear here.
+/// auto-reconnect, shared location identity) plus separate availability,
+/// connected, and credential-presence facts. Secrets MUST NEVER appear here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ConnectionInfo {
     pub nickname: String,
@@ -640,8 +672,12 @@ pub struct ConnectionInfo {
     pub username: String,
     pub remote_root: Option<String>,
     pub auto_reconnect: bool,
+    /// Deterministic id shared with this connection's mounted [`LocationInfo`].
+    pub location_id: String,
     /// True when a remote [`LocationInfo`] matching this connection is mounted.
     pub connected: bool,
+    /// Cached reachability only; separate from `connected` and action selection.
+    pub availability: LocationAvailability,
     /// True when the keychain reports a credential for this account (no secret).
     pub credential_present: bool,
 }
@@ -695,6 +731,14 @@ pub struct FindResult {
     /// Find-results cursor index used when `find.jump` omits an explicit
     /// index (workspace `find_cursor`).
     pub find_cursor: u64,
+    /// Entries visited by the walk so far — progress feedback only; says
+    /// nothing about hit count (`window.total`).
+    pub scanned: u64,
+    /// Directory the walk is currently listing (display string) — live
+    /// progress feedback. `None` once the walk has settled (complete, failed,
+    /// or cancelled): a settled walk is no longer "in" any directory.
+    #[serde(default)]
+    pub current_dir: Option<String>,
 }
 
 /// Wire answer for [`Query::View`] / [`Query::QuickView`].
@@ -977,6 +1021,34 @@ pub struct WindowResult {
     pub listing_error: Option<ApiError>,
 }
 
+/// What a tab's pane is currently showing — part of [`TabSnapshot`] and
+/// [`PaneChromeSnapshot`].
+///
+/// A tab always keeps its real directory session underneath;
+/// [`ListingKind::FindResults`] is a view overlay (`find.feed_to_listbox`)
+/// showing the workspace find session's hits in place of that listing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ListingKind {
+    /// The tab's own directory listing.
+    #[default]
+    Directory,
+    /// The workspace find session's hits, fed to this pane.
+    FindResults,
+}
+
+/// Find-query summary for a pane in [`ListingKind::FindResults`] mode —
+/// what a frontend needs to render a "find results" badge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindResultsInfo {
+    /// Walk root as a display string.
+    pub root: String,
+    /// Name pattern as typed.
+    pub pattern: String,
+    /// Hit count so far (same value as the fed window's `total`).
+    pub total: u64,
+}
+
 /// One tab's summary within [`PaneSnapshot`] — answers part of
 /// [`Query::Workspace`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -992,6 +1064,9 @@ pub struct TabSnapshot {
     /// The tab's active-view entry count (post filter) — the same count
     /// `WindowResult.total` reports for this tab.
     pub total: u64,
+    /// Whether the pane shows its directory listing or fed find results.
+    #[serde(default)]
+    pub listing_kind: ListingKind,
 }
 
 /// One pane column's tab strip — answers part of [`Query::Workspace`].
@@ -1057,6 +1132,71 @@ pub struct HotlistEntry {
     pub path: VPathRepr,
 }
 
+/// Versioned provider identity exposed across the frontend API boundary.
+///
+/// Unlike the evolving VFS-layer enum, this transport enum is exhaustive. A
+/// future wire variant is therefore an explicit schema-version change rather
+/// than something old clients silently accept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ProviderKind {
+    Unknown,
+    System,
+    Local,
+    Network,
+    Sftp,
+    Archive,
+    Virtual,
+}
+
+/// One cumulative, core-built breadcrumb in [`PaneChromeSnapshot`].
+///
+/// `label` is presentation text. `target` is the typed logical path a caller
+/// echoes into navigation; frontends must not reconstruct it by parsing labels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BreadcrumbItem {
+    pub label: String,
+    pub target: VPathRepr,
+}
+
+/// Complete raw capacity for the mounted location serving a pane path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PaneCapacity {
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+}
+
+/// Bounded core-owned chrome for one opaque tab.
+///
+/// This projection is bounded by logical path depth. Listing rows, totals, and
+/// lifecycle deliberately remain in the exact [`WindowResult`] being rendered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PaneChromeSnapshot {
+    /// Full logical path, not a provider-relative listing-session path. In
+    /// [`ListingKind::FindResults`] mode this stays the tab's real directory
+    /// (the listing underneath the overlay).
+    pub path: VPathRepr,
+    /// Root plus one cumulative typed target per logical path segment. In
+    /// find-results mode these still target the real directory — a
+    /// breadcrumb navigation exits the overlay back to it.
+    pub breadcrumbs: Vec<BreadcrumbItem>,
+    pub provider_kind: ProviderKind,
+    pub provider_label: String,
+    /// Capacity from the same cached typed Location match as provider identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<PaneCapacity>,
+    pub sort_key: SortKey,
+    pub sort_direction: SortDirection,
+    /// Committed core filter; frontend edit drafts do not appear here.
+    pub filter: Option<String>,
+    /// Whether the pane shows its directory listing or fed find results.
+    #[serde(default)]
+    pub listing_kind: ListingKind,
+    /// Find-query summary for the badge, present exactly when
+    /// [`Self::listing_kind`] is [`ListingKind::FindResults`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub find_results: Option<FindResultsInfo>,
+}
+
 /// Coarse classification of a browsable location root — wire mirror of
 /// `helm_core::LocationKind` (kept distinct so the wire crate does not
 /// depend on core; see [`SortKey`]'s doc comment).
@@ -1074,14 +1214,22 @@ pub enum LocationKind {
 
 /// One browsable location root — answers part of [`Query::Locations`].
 ///
-/// Bounded fields only (id, label, kind, root path); never a directory
-/// listing (ADR-0002).
+/// Bounded fields only (id, label, kind, root path, cached availability, and
+/// optional raw capacity); never a directory listing (ADR-0002).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LocationInfo {
     pub id: String,
     pub label: String,
     pub kind: LocationKind,
     pub root: VPathRepr,
+    /// Cached reachability only; never an instruction to open or connect.
+    pub availability: LocationAvailability,
+    /// Raw total capacity reported by the platform, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    /// Raw caller-available capacity reported by the platform, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_bytes: Option<u64>,
 }
 
 /// Bounded back/forward directory history for the active tab of the active
@@ -1370,6 +1518,49 @@ pub struct UiSettingsSnapshot {
     pub theme: ThemeChoice,
     /// Set once the first-run keymap intro has been dismissed.
     pub first_run_seen: bool,
+    /// Left pane's share of the dual-pane layout (25..=75).
+    ///
+    /// Defaulting this additive field keeps older serialized snapshots valid
+    /// input while every newly produced snapshot still carries the value.
+    #[serde(default = "default_pane_split_percent")]
+    pub pane_split_percent: u8,
+    /// Hide the bottom function-key bar; default `false` (bar visible).
+    ///
+    /// Defaulting this additive field keeps older serialized snapshots valid
+    /// input while every newly produced snapshot still carries the value.
+    #[serde(default)]
+    pub fn_bar_hidden: bool,
+    /// Row-density selection; default `default` (the shipped 22px grid).
+    ///
+    /// Defaulting this additive field keeps older serialized snapshots valid
+    /// input while every newly produced snapshot still carries the value.
+    #[serde(default)]
+    pub density: DensityChoice,
+}
+
+fn default_pane_split_percent() -> u8 {
+    50
+}
+
+/// Row-density selection carried by [`UiSettingsSnapshot`].
+///
+/// Wire-level mirror of `helm_core::DensityChoice` — see [`SortKey`]'s doc
+/// comment for why this is a distinct type rather than a shared one.
+/// Serialized with the settings file's own spelling (`compact`, `default`,
+/// `comfortable`).
+///
+/// [`Command::UpdateSettings`] deliberately carries the density as a plain
+/// `String` instead — see that variant's doc comment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum DensityChoice {
+    /// 18px rows — the most listing per screen.
+    Compact,
+    /// The shipped 22px row grid.
+    #[default]
+    Default,
+    /// 26px rows — touchpads, presentations, tired eyes.
+    Comfortable,
 }
 
 /// Keymap preset selection carried by [`KeymapSettingsSnapshot`].
@@ -1510,6 +1701,18 @@ pub struct SessionSnapshot {
     pub right: SessionPaneSnapshot,
 }
 
+/// Arguments for placing the cursor at a rendered active-view index.
+///
+/// `generation` is optional so existing index-only callers keep working. A
+/// caller that rendered a [`WindowResult`] can echo its generation to make
+/// core refuse the command if that index may now name another row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CursorToArgs {
+    pub index: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+}
+
 /// Machine-readable classification of an [`ApiError`].
 ///
 /// Maps 1:1 onto `helm_core::CoreError`'s variants (see that crate's
@@ -1563,12 +1766,25 @@ pub enum ApiErrorKind {
     TabIndexOutOfRange,
     /// `hotlist.go` named an entry that was never added.
     UnknownHotlistEntry,
+    /// Hotlist TOML could not be parsed or failed schema validation.
+    HotlistSyntax,
+    /// The hotlist file declares a schema version this build does not support.
+    HotlistUnsupportedVersion,
+    /// Reading or writing the hotlist failed, or no store is attached.
+    HotlistIo,
     /// `locations.open` named an id not in the current locations registry.
     UnknownLocation,
     /// `locations.connect` had no password and no keychain entry.
     CredentialMissing,
     /// `cursor.to` named a row index outside the active view.
     CursorIndexOutOfRange,
+    /// `cursor.to` carried a listing generation that is no longer active.
+    CursorGenerationMismatch {
+        /// Generation rendered by the caller.
+        expected: u64,
+        /// Generation active when core checked the command.
+        actual: u64,
+    },
     /// A workspace-scoped query (`Query::ListWindow`/`Workspace`/`Hotlist`/
     /// `Locations`/`TabHistory`) was dispatched with no live workspace —
     /// `Query::Commands`/`ResolveChord` need none, but the rest do.
@@ -1691,6 +1907,7 @@ pub struct PublicApiSurface {
     pub query: Query,
     pub query_result_window: QueryResult,
     pub query_result_workspace: QueryResult,
+    pub query_result_pane_chrome: QueryResult,
     pub query_result_commands: QueryResult,
     pub query_result_hotlist: QueryResult,
     pub query_result_locations: QueryResult,
@@ -1714,7 +1931,9 @@ pub struct PublicApiSurface {
     pub window_result: WindowResult,
     pub row: Row,
     pub path: VPathRepr,
+    pub provider_kind: ProviderKind,
     pub error: ApiError,
+    pub cursor_to_args: CursorToArgs,
 }
 
 #[cfg(test)]
@@ -2102,7 +2321,7 @@ mod tests {
     }
 
     /// `QueryResult::Locations` carries a bounded list of [`LocationInfo`]
-    /// (id/label/kind/root) — never directory listings.
+    /// (id/label/kind/root/raw capacity) — never directory listings.
     #[test]
     fn location_info_round_trips_with_bounded_list() {
         let entries = vec![
@@ -2111,18 +2330,34 @@ mod tests {
                 label: "/".into(),
                 kind: LocationKind::System,
                 root: VPathRepr::from("/"),
+                availability: LocationAvailability::Available,
+                total_bytes: Some(8 * 1024 * 1024),
+                available_bytes: Some(2 * 1024 * 1024),
             },
             LocationInfo {
                 id: "loc:/mnt/nas".into(),
                 label: "nas".into(),
                 kind: LocationKind::Network,
                 root: VPathRepr::from("/mnt/nas"),
+                availability: LocationAvailability::Unknown,
+                total_bytes: None,
+                available_bytes: None,
             },
         ];
         let result = QueryResult::Locations(entries.clone());
         let value = serde_json::to_value(&result).expect("QueryResult::Locations serializes");
         assert_eq!(value.pointer("/Locations/0/kind"), Some(&json!("System")));
         assert_eq!(value.pointer("/Locations/1/root"), Some(&json!("/mnt/nas")));
+        assert_eq!(
+            value.pointer("/Locations/0/total_bytes"),
+            Some(&json!(8 * 1024 * 1024))
+        );
+        assert_eq!(
+            value.pointer("/Locations/0/available_bytes"),
+            Some(&json!(2 * 1024 * 1024))
+        );
+        assert!(value.pointer("/Locations/1/total_bytes").is_none());
+        assert!(value.pointer("/Locations/1/available_bytes").is_none());
         assert!(
             value.pointer("/Locations/0/rows").is_none(),
             "locations must not carry listing rows"
@@ -2190,6 +2425,7 @@ mod tests {
                     sort_direction: SortDirection::Asc,
                     filter: None,
                     total: 3,
+                    listing_kind: ListingKind::Directory,
                 }],
                 active_tab: TabId::new(1),
             },
@@ -2202,6 +2438,7 @@ mod tests {
                     sort_direction: SortDirection::Desc,
                     filter: Some("*.rs".into()),
                     total: 1,
+                    listing_kind: ListingKind::FindResults,
                 }],
                 active_tab: TabId::new(2),
             },
@@ -2288,6 +2525,26 @@ mod tests {
         assert_eq!(round_tripped, error);
     }
 
+    #[test]
+    fn hotlist_error_kinds_round_trip_without_collapsing() {
+        for kind in [
+            ApiErrorKind::HotlistSyntax,
+            ApiErrorKind::HotlistUnsupportedVersion,
+            ApiErrorKind::HotlistIo,
+        ] {
+            let error = ApiError {
+                kind,
+                target: Some("/tmp/hotlist.toml".into()),
+                reason: "hotlist failure".into(),
+                action: Some("fix the hotlist file".into()),
+            };
+            let value = serde_json::to_value(&error).expect("ApiError should serialize");
+            let round_tripped: ApiError =
+                serde_json::from_value(value).expect("ApiError should deserialize");
+            assert_eq!(round_tripped, error);
+        }
+    }
+
     /// Task 7.7 / risk R8 / ADR-0004: every public wire type must be plain
     /// serializable data — no handles, pointers, shared memory, or
     /// callbacks. Proven structurally: a fully populated instance of every
@@ -2301,6 +2558,10 @@ mod tests {
             command: Command::Execute {
                 id: "select.pattern".into(),
                 args: json!({"pattern": "*.rs"}),
+            },
+            cursor_to_args: CursorToArgs {
+                index: 17,
+                generation: Some(23),
             },
             query: Query::ListWindow {
                 tab: TabId::new(7),
@@ -2335,6 +2596,7 @@ mod tests {
                         sort_direction: SortDirection::Asc,
                         filter: Some("*.rs".into()),
                         total: 3,
+                        listing_kind: ListingKind::Directory,
                     }],
                     active_tab: TabId::new(1),
                 },
@@ -2347,9 +2609,32 @@ mod tests {
                         sort_direction: SortDirection::Desc,
                         filter: None,
                         total: 0,
+                        listing_kind: ListingKind::FindResults,
                     }],
                     active_tab: TabId::new(2),
                 },
+            }),
+            query_result_pane_chrome: QueryResult::PaneChrome(PaneChromeSnapshot {
+                path: VPathRepr::from("/docs"),
+                breadcrumbs: vec![BreadcrumbItem {
+                    label: "/".into(),
+                    target: VPathRepr::from("/"),
+                }],
+                provider_kind: ProviderKind::Virtual,
+                provider_label: "Virtual".into(),
+                capacity: Some(PaneCapacity {
+                    total_bytes: 8 * 1024 * 1024,
+                    available_bytes: 3 * 1024 * 1024,
+                }),
+                sort_key: SortKey::Size,
+                sort_direction: SortDirection::Desc,
+                filter: Some("*.rs".into()),
+                listing_kind: ListingKind::FindResults,
+                find_results: Some(FindResultsInfo {
+                    root: "/docs".into(),
+                    pattern: "*.rs".into(),
+                    total: 3,
+                }),
             }),
             query_result_commands: QueryResult::Commands(vec![CommandInfo {
                 id: "hotlist.go".into(),
@@ -2371,6 +2656,9 @@ mod tests {
                 label: "/".into(),
                 kind: LocationKind::System,
                 root: VPathRepr::from("/"),
+                availability: LocationAvailability::Available,
+                total_bytes: Some(8 * 1024 * 1024),
+                available_bytes: Some(2 * 1024 * 1024),
             }]),
             query_result_tab_history: QueryResult::TabHistory(TabHistory {
                 back: vec![VPathRepr::from("/a"), VPathRepr::from("/b")],
@@ -2427,6 +2715,9 @@ mod tests {
                 ui: UiSettingsSnapshot {
                     theme: ThemeChoice::NightHelm,
                     first_run_seen: true,
+                    pane_split_percent: 25 + 25,
+                    fn_bar_hidden: true,
+                    density: DensityChoice::Default,
                 },
                 keymap: KeymapSettingsSnapshot {
                     preset: KeymapPreset::VanillaTc,
@@ -2509,6 +2800,8 @@ mod tests {
                     listing_error: None,
                 },
                 find_cursor: 0,
+                scanned: 5,
+                current_dir: Some("/home/me/projects".into()),
             }),
             query_result_multi_rename_preview: QueryResult::MultiRenamePreview(
                 MultiRenamePreviewResult {
@@ -2529,7 +2822,9 @@ mod tests {
                 username: "alice".into(),
                 remote_root: Some("/media".into()),
                 auto_reconnect: true,
+                location_id: "loc:sftp:alice@nas.local:22/media".into(),
                 connected: false,
+                availability: LocationAvailability::Unknown,
                 credential_present: true,
             }]),
             job_submission: JobSubmission::Copy {
@@ -2570,6 +2865,7 @@ mod tests {
                 selected: false,
             },
             path: VPathRepr::from("/docs"),
+            provider_kind: ProviderKind::Virtual,
             error: ApiError {
                 kind: ApiErrorKind::UnknownTab,
                 target: Some("7".into()),
@@ -2939,6 +3235,8 @@ mod tests {
             Command::UpdateSettings {
                 theme: None,
                 first_run_seen: None,
+                pane_split_percent: None,
+                fn_bar_hidden: None,
                 preset: None,
                 editor: None,
                 default_mode: None,
@@ -2946,12 +3244,15 @@ mod tests {
                 sort_key: None,
                 sort_direction: None,
                 confirm_permanent_delete: None,
+                density: None,
             }
         );
 
         let partial = Command::UpdateSettings {
             theme: None,
             first_run_seen: Some(true),
+            pane_split_percent: None,
+            fn_bar_hidden: None,
             preset: None,
             editor: None,
             default_mode: None,
@@ -2959,6 +3260,7 @@ mod tests {
             sort_key: None,
             sort_direction: None,
             confirm_permanent_delete: None,
+            density: None,
         };
         let value = serde_json::to_value(&partial).expect("serialize");
         assert_eq!(
@@ -3010,6 +3312,8 @@ mod tests {
         let full = Command::UpdateSettings {
             theme: None,
             first_run_seen: None,
+            pane_split_percent: None,
+            fn_bar_hidden: Some(true),
             preset: Some("vanilla-tc".into()),
             editor: Some("nvim".into()),
             default_mode: Some("hex".into()),
@@ -3017,6 +3321,7 @@ mod tests {
             sort_key: Some("size".into()),
             sort_direction: Some("desc".into()),
             confirm_permanent_delete: Some(false),
+            density: None,
         };
         let value = serde_json::to_value(&full).expect("serialize");
         assert_eq!(
@@ -3047,6 +3352,10 @@ mod tests {
             value.pointer("/UpdateSettings/confirm_permanent_delete"),
             Some(&json!(false))
         );
+        assert_eq!(
+            value.pointer("/UpdateSettings/fn_bar_hidden"),
+            Some(&json!(true))
+        );
         let round_tripped: Command = serde_json::from_value(value).expect("deserialize");
         assert_eq!(round_tripped, full);
     }
@@ -3067,6 +3376,80 @@ mod tests {
     }
 
     #[test]
+    fn pane_split_update_transport_preserves_valid_and_out_of_range_integers() {
+        for fixture_percent in [63_i64, -1, 256] {
+            let value = json!({
+                "UpdateSettings": { "pane_split_percent": fixture_percent }
+            });
+            let command: Command = serde_json::from_value(value)
+                .expect("signed and wide integers must reach domain validation");
+            let Command::UpdateSettings {
+                pane_split_percent, ..
+            } = &command
+            else {
+                unreachable!("just deserialized as UpdateSettings");
+            };
+            assert_eq!(
+                *pane_split_percent,
+                Some(fixture_percent),
+                "transport changed fixture {fixture_percent}"
+            );
+            assert_eq!(
+                serde_json::to_value(command)
+                    .expect("serialize update")
+                    .pointer("/UpdateSettings/pane_split_percent")
+                    .and_then(serde_json::Value::as_i64),
+                Some(fixture_percent)
+            );
+        }
+    }
+
+    #[test]
+    fn pane_split_crosses_update_and_settings_snapshot_as_typed_data() {
+        let fixture_percent = 25_u8 + 13;
+        let command = Command::UpdateSettings {
+            theme: None,
+            first_run_seen: None,
+            pane_split_percent: Some(i64::from(fixture_percent)),
+            fn_bar_hidden: None,
+            preset: None,
+            editor: None,
+            default_mode: None,
+            show_hidden: None,
+            sort_key: None,
+            sort_direction: None,
+            confirm_permanent_delete: None,
+            density: None,
+        };
+        let value = serde_json::to_value(&command).expect("serialize update");
+        assert_eq!(
+            value.pointer("/UpdateSettings/pane_split_percent"),
+            Some(&json!(fixture_percent))
+        );
+        assert_eq!(
+            serde_json::from_value::<Command>(value).expect("deserialize update"),
+            command
+        );
+
+        let ui = UiSettingsSnapshot {
+            theme: ThemeChoice::System,
+            first_run_seen: false,
+            pane_split_percent: fixture_percent,
+            fn_bar_hidden: false,
+            density: DensityChoice::Default,
+        };
+        let value = serde_json::to_value(&ui).expect("serialize snapshot");
+        assert_eq!(
+            value.get("pane_split_percent"),
+            Some(&json!(fixture_percent))
+        );
+        assert_eq!(
+            serde_json::from_value::<UiSettingsSnapshot>(value).expect("deserialize snapshot"),
+            ui
+        );
+    }
+
+    #[test]
     fn query_settings_serializes_as_unit_variant() {
         assert_eq!(
             serde_json::to_value(Query::Settings).expect("serialize"),
@@ -3083,6 +3466,9 @@ mod tests {
             ui: UiSettingsSnapshot {
                 theme: ThemeChoice::NightHelm,
                 first_run_seen: true,
+                pane_split_percent: 25 + 25,
+                fn_bar_hidden: true,
+                density: DensityChoice::Default,
             },
             keymap: KeymapSettingsSnapshot {
                 preset: KeymapPreset::HelmDefault,
@@ -3128,6 +3514,9 @@ mod tests {
             ui: UiSettingsSnapshot {
                 theme: ThemeChoice::Dark,
                 first_run_seen: false,
+                pane_split_percent: 25 + 25,
+                fn_bar_hidden: true,
+                density: DensityChoice::Default,
             },
             keymap: KeymapSettingsSnapshot {
                 preset: KeymapPreset::VanillaTc,

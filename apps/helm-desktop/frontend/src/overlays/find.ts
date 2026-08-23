@@ -4,6 +4,13 @@
  * footer state. No DOM; overlay chrome is FindOverlay.tsx (task 4.2).
  * Jump / feed / dismiss helpers live here so close wiring stays
  * unit-testable without rendering Solid (same split as viewer.ts).
+ *
+ * The form covers the full power-search surface (`find.start` args): name
+ * patterns, content, root, match-case / regex / whole-words flags, entry
+ * target, size bounds with K/M/G suffixes, modified-within window, and a
+ * max walk depth. {@link buildFindStartArgs} marshals only non-default
+ * fields onto the wire and refuses malformed size/depth input before any
+ * dispatch leaves the shell.
  */
 import type {
   Command,
@@ -30,16 +37,45 @@ export type FindDispatchFn = (command: Command) => Promise<QueryResult | null>;
 /** Shell `execute(id)` — used by the dismiss-with-cancel path (`find.cancel`). */
 export type FindExecuteFn = (id: string) => Promise<unknown>;
 
+/** Entry kinds the walk may hit — the `find.start` `target` arg. */
+export type FindTarget = "all" | "files" | "dirs";
+
+/** `find.start` `modified_within_days` choices; `""` means "any time". */
+export type FindModifiedChoice = "" | "1" | "7" | "30" | "365";
+
+/**
+ * Form fields. Size bounds and max depth stay raw strings until
+ * {@link buildFindStartArgs} parses them, so what the user typed is what
+ * stays on screen (and what an inline error can quote) — the same
+ * draft-vs-stored split the settings text control documents.
+ */
 export interface FindFormState {
   name: string;
   content: string;
   root: string;
+  matchCase: boolean;
+  regex: boolean;
+  wholeWords: boolean;
+  target: FindTarget;
+  /** Raw size lower bound — plain bytes or a `K`/`M`/`G` suffix ("500K"). */
+  sizeMin: string;
+  /** Raw size upper bound — same grammar as {@link FindFormState.sizeMin}. */
+  sizeMax: string;
+  modified: FindModifiedChoice;
+  /** Raw max walk depth; empty means unlimited. */
+  maxDepth: string;
 }
 
 export interface FindSnapshot {
   form: FindFormState;
+  /** Whether the Advanced (size / modified / depth) section is expanded. */
+  advancedOpen: boolean;
   rows: Row[];
   total: number;
+  /** Entries the walk has visited so far — progress, not hits. */
+  scanned: number;
+  /** Directory the walk is currently listing; null once the walk settles. */
+  currentDir: string | null;
   phase: EnumerationPhase | null;
   complete: boolean;
   findCursor: number | null;
@@ -56,9 +92,12 @@ export interface FindController {
   snapshot: () => FindSnapshot;
   setForm: (partial: Partial<FindFormState>) => void;
   prefillRoot: (root: string) => void;
+  setAdvancedOpen: (open: boolean) => void;
   setOpen: (open: boolean) => void;
   /** Dispatch `find.start` from the form, fetch the first window, then poll. */
   start: () => Promise<void>;
+  /** Dispatch `find.stop` — halt the walk, keep results queryable. */
+  stop: () => Promise<void>;
   /** Re-query / resume polling for a live session without re-dispatching start. */
   resume: () => Promise<void>;
   page: (offset: number) => Promise<void>;
@@ -73,17 +112,126 @@ export interface FindController {
 
 /** Empty form with an optional root prefill (Alt+F7 active-pane path). */
 export function defaultFindForm(root = ""): FindFormState {
-  return { name: "", content: "", root };
+  return {
+    name: "",
+    content: "",
+    root,
+    matchCase: false,
+    regex: false,
+    wholeWords: false,
+    target: "all",
+    sizeMin: "",
+    sizeMax: "",
+    modified: "",
+    maxDepth: "",
+  };
 }
 
 /**
- * Honest progress footer copy — Failed never collapses to "0 hits".
- * Pure so vitest can pin the wording without a DOM.
+ * Parse one size-bound input into bytes.
+ *
+ * Returns `null` for an empty/blank field (no bound), the byte count for a
+ * valid bound, and `undefined` for malformed input — three outcomes, so
+ * "absent" and "invalid" never collapse into each other. Grammar: an
+ * integer, optional whitespace, and an optional case-insensitive `K`/`M`/`G`
+ * suffix (a trailing `B` — "10MB" — is tolerated); binary multiples, so
+ * `500K` is 512000 bytes.
+ */
+export function parseSizeInput(raw: string): number | null | undefined {
+  const text = raw.trim();
+  if (text === "") return null;
+  const match = /^(\d+)\s*([KMGT]?)B?$/i.exec(text);
+  if (!match) return undefined;
+  const suffix = (match[2] ?? "").toUpperCase();
+  const multiplier =
+    suffix === "K"
+      ? 1024
+      : suffix === "M"
+        ? 1024 ** 2
+        : suffix === "G"
+          ? 1024 ** 3
+          : suffix === "T"
+            ? 1024 ** 4
+            : 1;
+  return Number(match[1]) * multiplier;
+}
+
+/**
+ * Marshal the form into `find.start` args, omitting every default so the
+ * wire only carries what the user actually narrowed (no `match_case:false`).
+ *
+ * Malformed size/depth input short-circuits to an error string the caller
+ * surfaces inline — no dispatch leaves the shell with half-parsed criteria.
+ */
+export function buildFindStartArgs(
+  form: FindFormState,
+): { args: Record<string, unknown> } | { error: string } {
+  const args: Record<string, unknown> = { name: form.name };
+  if (form.content !== "") {
+    args.content = form.content;
+  }
+  if (form.root !== "") {
+    args.root = form.root;
+  }
+  if (form.matchCase) {
+    args.match_case = true;
+  }
+  if (form.regex) {
+    args.regex = true;
+  }
+  if (form.wholeWords) {
+    args.whole_words = true;
+  }
+  if (form.target !== "all") {
+    args.target = form.target;
+  }
+  const sizeMin = parseSizeInput(form.sizeMin);
+  if (sizeMin === undefined) {
+    return { error: `Invalid minimum size: ${form.sizeMin}` };
+  }
+  if (sizeMin !== null) {
+    args.size_min = sizeMin;
+  }
+  const sizeMax = parseSizeInput(form.sizeMax);
+  if (sizeMax === undefined) {
+    return { error: `Invalid maximum size: ${form.sizeMax}` };
+  }
+  if (sizeMax !== null) {
+    args.size_max = sizeMax;
+  }
+  if (form.modified !== "") {
+    args.modified_within_days = Number(form.modified);
+  }
+  const depthText = form.maxDepth.trim();
+  if (depthText !== "") {
+    const depth = Number(depthText);
+    if (!Number.isInteger(depth) || depth < 0) {
+      return { error: `Invalid max depth: ${form.maxDepth}` };
+    }
+    args.max_depth = depth;
+  }
+  return { args };
+}
+
+/**
+ * Honest progress footer copy — Failed never collapses to "0 hits", and a
+ * session that has reported progress always names the scanned count
+ * alongside the hit count. While the walk is still running it also names the
+ * directory currently being listed (`current_dir` from `Query::Find`; null
+ * once settled). Pure so vitest can pin the wording without a DOM.
  */
 export function findFooterLabel(
   snap: Pick<
     FindSnapshot,
-    "failed" | "error" | "complete" | "phase" | "total" | "loading" | "polling"
+    | "failed"
+    | "error"
+    | "complete"
+    | "phase"
+    | "total"
+    | "scanned"
+    | "currentDir"
+    | "loading"
+    | "polling"
   >,
 ): string {
   if (snap.failed) {
@@ -98,26 +246,102 @@ export function findFooterLabel(
     return "Starting…";
   }
   const hits = `${snap.total} hit${snap.total === 1 ? "" : "s"}`;
+  const scanned = ` · ${snap.scanned} scanned`;
+  const dir =
+    !snap.complete && snap.currentDir != null && snap.currentDir !== ""
+      ? ` · ${snap.currentDir}`
+      : "";
   if (snap.complete) {
-    return `Complete · ${hits}`;
+    return `Complete · ${hits}${scanned}`;
   }
   if (snap.phase === "Slow") {
-    return `Slow · ${hits}`;
+    return `Slow · ${hits}${scanned}${dir}`;
   }
   if (snap.phase === "Streaming" || snap.polling) {
-    return `Searching… · ${hits}`;
+    return `Searching… ${hits}${scanned}${dir}`;
   }
   if (snap.phase != null) {
-    return `${snap.phase} · ${hits}`;
+    return `${snap.phase} · ${hits}${scanned}${dir}`;
   }
   return hits;
 }
 
-function emptySnapshot(form: FindFormState = defaultFindForm()): FindSnapshot {
+/** Split a hit's full path into leaf name and parent path. */
+function splitHitPath(path: string): { name: string; parent: string } {
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  if (cut < 0) return { name: path, parent: "" };
+  return { name: path.slice(cut + 1), parent: path.slice(0, cut) };
+}
+
+/**
+ * A hit's parent path shown relative to the search root — `/tmp/root/sub`
+ * under root `/tmp/root` renders as `sub`, a hit directly under the root as
+ * `.` (the root itself). Falls back to the absolute parent when the hit is
+ * not under the root (e.g. the root field was edited after the search) or no
+ * root was given. Root match tolerates a trailing separator either way.
+ */
+export function relativeHitParent(path: string, root: string): string {
+  const { parent } = splitHitPath(path);
+  if (root === "") return parent;
+  const rootNorm = root.replace(/[/\\]+$/, "") || root;
+  if (parent === rootNorm) return ".";
+  // A root of "/" (or "\\") is its own separator prefix.
+  const prefixes =
+    rootNorm === "/" || rootNorm === "\\"
+      ? [rootNorm]
+      : [`${rootNorm}/`, `${rootNorm}\\`];
+  for (const prefix of prefixes) {
+    if (parent.startsWith(prefix)) return parent.slice(prefix.length);
+  }
+  return parent;
+}
+
+/**
+ * Locate the literal run a plain substring name pattern matches in a hit's
+ * leaf name, for `<mark>` highlighting. Returns null when there is nothing
+ * honest to highlight: glob (`*`/`?`) or regex patterns have no single
+ * literal run, and a pattern that does not occur in the name must not light
+ * up an arbitrary span. Multi-patterns (`a; b`) highlight the first part
+ * that occurs. Case-insensitive unless Match case is on.
+ */
+export function splitNameMatch(
+  name: string,
+  form: Pick<FindFormState, "name" | "matchCase" | "regex">,
+): { pre: string; match: string; post: string } | null {
+  if (form.regex) return null;
+  const parts = form.name
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part !== "");
+  if (parts.some((part) => part.includes("*") || part.includes("?"))) {
+    return null;
+  }
+  const haystack = form.matchCase ? name : name.toLowerCase();
+  for (const part of parts) {
+    const needle = form.matchCase ? part : part.toLowerCase();
+    const index = haystack.indexOf(needle);
+    if (index >= 0) {
+      return {
+        pre: name.slice(0, index),
+        match: name.slice(index, index + part.length),
+        post: name.slice(index + part.length),
+      };
+    }
+  }
+  return null;
+}
+
+function emptySnapshot(
+  form: FindFormState = defaultFindForm(),
+  advancedOpen = false,
+): FindSnapshot {
   return {
     form: { ...form },
+    advancedOpen,
     rows: [],
     total: 0,
+    scanned: 0,
+    currentDir: null,
     phase: null,
     complete: false,
     findCursor: null,
@@ -139,6 +363,7 @@ function applyFindResult(
   find: FindResult,
   offset: number,
   form: FindFormState,
+  advancedOpen: boolean,
   open: boolean,
 ): FindSnapshot {
   const { window } = find;
@@ -147,8 +372,11 @@ function applyFindResult(
     failed && window.listing_error != null ? window.listing_error.reason : null;
   return {
     form: { ...form },
+    advancedOpen,
     rows: window.rows,
     total: window.total,
+    scanned: find.scanned,
+    currentDir: find.current_dir ?? null,
     phase: window.enumeration_phase,
     complete: window.complete,
     findCursor: find.find_cursor,
@@ -159,17 +387,6 @@ function applyFindResult(
     open,
     polling: false,
   };
-}
-
-function startArgs(form: FindFormState): Record<string, string> {
-  const args: Record<string, string> = { name: form.name };
-  if (form.content !== "") {
-    args.content = form.content;
-  }
-  if (form.root !== "") {
-    args.root = form.root;
-  }
-  return args;
 }
 
 /**
@@ -237,7 +454,13 @@ export function createFindController(deps: {
       if (!("Find" in result)) {
         throw new Error(`expected a Find result, got ${Object.keys(result)[0]}`);
       }
-      const next = applyFindResult(result.Find, offset, state.form, state.open);
+      const next = applyFindResult(
+        result.Find,
+        offset,
+        state.form,
+        state.advancedOpen,
+        state.open,
+      );
       state = next;
       if (state.complete || !state.open) {
         stopPolling();
@@ -250,7 +473,7 @@ export function createFindController(deps: {
       if (gen !== fetchGeneration) return;
       stopPolling();
       state = {
-        ...emptySnapshot(state.form),
+        ...emptySnapshot(state.form, state.advancedOpen),
         open: state.open,
         offset,
         loading: false,
@@ -263,6 +486,12 @@ export function createFindController(deps: {
 
   async function start(): Promise<void> {
     stopPolling();
+    const built = buildFindStartArgs(state.form);
+    if ("error" in built) {
+      // Malformed size/depth input: refuse before anything is dispatched.
+      state = { ...state, loading: false, error: built.error, failed: false };
+      return;
+    }
     state = {
       ...state,
       open: true,
@@ -273,13 +502,38 @@ export function createFindController(deps: {
       phase: null,
       rows: [],
       total: 0,
+      scanned: 0,
+      currentDir: null,
       findCursor: null,
       offset: 0,
     };
-    await deps.dispatch({
-      Execute: { id: "find.start", args: startArgs(state.form) },
-    });
+    try {
+      await deps.dispatch({
+        Execute: { id: "find.start", args: built.args },
+      });
+    } catch (err) {
+      // Core rejects bad criteria here (e.g. an invalid regex comes back as
+      // InvalidArguments) — surface it through the same error path as a
+      // failed query instead of letting the rejection escape.
+      state = {
+        ...state,
+        loading: false,
+        error: errorMessage(err),
+        failed: false,
+      };
+      return;
+    }
     await fetchWindow(0);
+  }
+
+  async function stop(): Promise<void> {
+    // Polling continues: the walk halts but results stay queryable, and the
+    // next poll picks up the final scanned/hit counts and complete flag.
+    // NoArgs commands must omit `args` — `{}` is a map and fails the
+    // command-registry's unit-struct validation (same as find.cancel/feed).
+    await deps.dispatch({
+      Execute: { id: "find.stop" },
+    });
   }
 
   async function resume(): Promise<void> {
@@ -294,7 +548,7 @@ export function createFindController(deps: {
   async function cancel(): Promise<void> {
     stopPolling();
     await deps.dispatch({
-      Execute: { id: "find.cancel", args: {} },
+      Execute: { id: "find.cancel" },
     });
   }
 
@@ -308,7 +562,7 @@ export function createFindController(deps: {
   async function feedToListbox(): Promise<void> {
     stopPolling();
     await deps.dispatch({
-      Execute: { id: "find.feed_to_listbox", args: {} },
+      Execute: { id: "find.feed_to_listbox" },
     });
   }
 
@@ -331,8 +585,12 @@ export function createFindController(deps: {
     prefillRoot: (root) => {
       state = { ...state, form: { ...state.form, root } };
     },
+    setAdvancedOpen: (open) => {
+      state = { ...state, advancedOpen: open };
+    },
     setOpen,
     start,
+    stop,
     resume,
     page,
     stopPolling,

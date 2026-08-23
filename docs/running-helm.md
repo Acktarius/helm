@@ -11,11 +11,17 @@
 > `F8` / `Delete` trash via the OS recycle bin; `Shift+Delete` deletes permanently.
 > `F4` opens the configured external editor (`file.edit`; `VISUAL` then `EDITOR`).
 > `Shift+F4` creates an empty file only (`file.create`; no editor launch).
+> Desktop rows support plain, modifier, and double-click navigation/selection;
+> native tab label activation is separate from close, and the accessible pane
+> splitter resizes within 25–75% and persists its completed value.
 > **Alt+F5** packs the selection (or cursor entry) into a new `.zip` / `.tar` /
 > `.tar.gz` / `.tgz` in the other pane (`file.pack`). Archives enter like directories
 > (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` with `--features unrar`).
-> **`helm-tui`** is a working ratatui skeleton: dual-pane browse, terminal keymap variant,
-> F5–F8 file ops, name prompt, and conflict banner — same core paths as desktop.
+> **`helm-tui`** now has its V2-c shell foundation plus the shared viewer and connection
+> tools: responsive dual/active-pane browse, four semantic themes, live Ctrl+F filtering,
+> F5–F8 file ops, an always-visible queue strip, an F2 full-screen job panel, F3 full-screen
+> viewing, Ctrl+Q quick view, a Ctrl+P command palette, and a saved-connections manager — all
+> through the same core paths as desktop.
 >
 > **`helm-cli` remains the complete headless client** for scripting and the product loop
 > without a display. The desktop is no longer navigator-only.
@@ -40,9 +46,11 @@ cd ../../..
 cargo run --release -p helm-desktop -- /some/directory
 ```
 
-You should get dual-pane browse of real dirs, F5–F8 / Delete (trash) / Shift+Delete
-(permanent) / Shift+F4 (new empty file), plus the progress strip, job panel, and conflict UI.
-Queue storage defaults to the platform data dir; override with `HELM_QUEUE_DIR` (see
+You should get dual-pane browse of real dirs, mouse and modifier selection, clickable tab
+labels with separate close controls, and a visible keyboard- and pointer-operable splitter,
+plus F5–F8 / Delete (trash) / Shift+Delete (permanent) / Shift+F4 (new empty file), the
+progress strip, job panel, and conflict UI. Queue and hotlist storage default to the platform
+data dir; override them with `HELM_QUEUE_DIR` and `HELM_HOTLIST_FILE` (see
 `apps/helm-desktop/.env.example`).
 
 If the window says the frontend was not built, re-run the `npm` steps above. More detail:
@@ -91,7 +99,7 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli sort [PATH] --key <name\|ext\|size\|mtime> [--desc]` | Re-sort and print |
 | `helm-cli filter <PATH> <PATTERN>` | Filter and print |
 | `helm-cli watch [PATH] [--take N]` | Print live `ListingUpdated` events as the directory changes |
-| `helm-cli drives` | Enumerate mount roots (`--kind`, `--require-network`, optional `--drives-fixture`) |
+| `helm-cli drives` | Enumerate mount roots with available/total capacity (`--kind`, `--require-network`, optional `--drives-fixture`) |
 | `helm-cli discover` | Browse LAN DNS-SD for SMB/SFTP (`--discovery-fixture`, optional `--drives-fixture`, `--timeout-ms`) |
 | `helm-cli connections` | Saved remotes: `list` / `save` / `delete` / `connect` (`--store`, passwords stay in keychain) |
 | `helm-cli settings [set <FIELD> <VALUE>]` | Show settings (bare) or set one field against `settings.toml` (`--store`, default `data_dir()/settings.toml`); no desktop shell required (P2) — see § Settings fields for every field and value |
@@ -321,15 +329,17 @@ whole megabytes, so `N` lands at the same point of the same item on every machin
 `helm-cli settings set <FIELD> <VALUE>` against `settings.toml` (`--store`, default
 `data_dir()/settings.toml`). Every field is optional and defaults as shown; a missing file or a
 missing field is not an error (ADR-0047). The enumerated fields are validated by core and refuse
-with a typed error naming the field on an out-of-set value; `tools.editor` is freeform; the rest
-are `true`/`false`.
+with a typed error naming the field on an out-of-set value. `tools.editor` is freeform,
+`ui.pane_split_percent` is a bounded integer, and the explicitly boolean fields use
+`true`/`false`.
 
 | Field | Values | Default | Consumer |
 | --- | --- | --- | --- |
 | `ui.theme` | `system` \| `dark` \| `light` \| `night-helm` | `system` | Desktop theme |
 | `ui.first_run_seen` | `true` \| `false` | `false` | First-run keymap intro |
+| `ui.pane_split_percent` | integer, inclusive `25`–`75` | `50` | Desktop pane geometry; persisted when a splitter interaction completes |
 | `keymap.preset` | `helm-default` \| `vanilla-tc` | `helm-default` | Keymap composition's preset layer |
-| `tools.editor` | any non-empty program path | unset | `resolve_editor_program()`, consulted before `VISUAL`/`EDITOR` (`file.edit`'s single call site) — **not** consulted by `helm-cli edit` (see the note in §2) |
+| `tools.editor` | freeform string; empty means use the environment | empty string (`""`) | `resolve_editor_program()`, which falls back to `VISUAL` then `EDITOR` when empty (`file.edit`'s single call site) — **not** consulted by `helm-cli edit` (see the note in §2) |
 | `viewer.default_mode` | `auto` \| `text` \| `hex` | `auto` | `view.open`'s mode, only when the command's own call omits one (an explicit mode always wins) — **not** consulted by `helm-cli view` (see the note in §2) |
 | `panel.show_hidden` | `true` \| `false` | `false` | Initial hidden-entry visibility for a newly **created** tab (`Ctrl+H` / `panel.toggle_hidden` toggles it live; a restored tab keeps its saved visibility instead) |
 | `panel.sort_key` | `name` \| `ext` \| `size` \| `mtime` | `name` | Initial sort key for a newly created tab |
@@ -337,14 +347,20 @@ are `true`/`false`.
 | `safety.confirm_permanent_delete` | `true` \| `false` | `true` | Whether `file.delete_permanent` (`Shift+Delete`) requires confirmation before it proceeds (§2's "`delete` requires `--yes`" note; §4's `file.delete_permanent` row) |
 
 ```bash
+helm-cli settings --store /tmp/demo-settings.toml set ui.pane_split_percent 63
 helm-cli settings --store /tmp/demo-settings.toml set panel.show_hidden true
 helm-cli settings --store /tmp/demo-settings.toml set panel.sort_key size
 helm-cli settings --store /tmp/demo-settings.toml set tools.editor /usr/bin/vim
 helm-cli settings --store /tmp/demo-settings.toml
-#   settings: ui.theme=system ui.first_run_seen=false keymap.preset=helm-default
+#   settings: ui.theme=system ui.first_run_seen=false ui.pane_split_percent=63 keymap.preset=helm-default
 #   tools.editor="/usr/bin/vim" viewer.default_mode=auto panel.show_hidden=true
 #   panel.sort_key=size panel.sort_direction=asc safety.confirm_permanent_delete=true
 ```
+
+The desktop reads `ui.pane_split_percent` through the typed settings query before rendering the
+pane grid. It writes one final value after a pointer drag completes or after each completed
+keyboard resize; a rejected write leaves the current geometry usable and reports the settings
+error instead of presenting the value as saved.
 
 `panel.show_hidden`/`sort_key`/`sort_direction` apply **when a tab is created** — the two panes a
 `helm-cli workspace` session opens at startup, and any `tab.new` afterward — not retroactively to a
@@ -429,11 +445,17 @@ one-shot command cannot express.
 | --- | --- |
 | `exec <command-id>` | Run a registry command with no arguments |
 | `exec <command-id> <json>` | Run a command with a JSON argument object |
-| `query window <pane>` | Print the pane's active tab window, one entry name per line |
+| `exec-nowait <command-id> [<json>]` | Run without waiting for listing completion (diagnostic scripts) |
+| `navigate <JSON-encoded VPathRepr string>` | Dispatch typed `Command::Navigate`; pass a parsed breadcrumb `target` back with JSON string encoding |
+| `wait` | Wait for all open-tab listings to complete |
+| `query window <pane>` | Print legacy `name\tsize` rows plus one `window: <json>` summary with exact `total`, `offset`, `row_count`, and `complete` fields from the same fresh result |
+| `query pane-chrome <left|right>` | Print one `pane-chrome: <json>` object with side/path/provider/sort/filter and a typed breadcrumb array (no rows or total) |
 | `query selection <pane>` | Print `selection: <name> <name> …` sorted, or `selection: (none)` |
 | `query cursor <pane>` | Print `cursor: <name>`, or `cursor: (none)` |
 | `query path <pane>` | Print `path: <vpath>` for the pane's active tab |
-| `query locations` | Print each Location as `location: id=… kind=… label=… root=…` (via `Workspace::list_locations`) |
+| `query locations` | Print one `location: <json>` `LocationInfo` DTO per Location |
+| `query connections` | Print one non-secret `connection: <json>` `ConnectionInfo` DTO per saved connection |
+| `query hotlist` | Print one exact `hotlist: <json>` name/path record per saved entry, in stored order |
 | `query find` | Print the active find-session hit window (full VPath per line); errors if no session |
 | `query view` | Print the active viewer window (text / hex / image meta); uses `view.goto` offset (default 0), length 50; errors if no session |
 | `query quick-view` | Print the quick-view preview window (same shapes as `query view`); errors if quick view is off or has no file preview |
@@ -441,7 +463,11 @@ one-shot command cannot express.
 | `query session` | Print the workspace session snapshot (active side, per-pane tabs/paths/cursor/selection/history) |
 | `flush-session` | Write the attached session store immediately (`Command::SessionFlush`) |
 
-`<pane>` is `left` or `right`.
+`<pane>` is `left` or `right`. For the five structured prefixes, parse the
+entire text after the fixed prefix as JSON; do not split it on whitespace.
+Free-form strings (including breadcrumb labels/targets) therefore use normal
+JSON escaping. Connection records expose only `credential_present`, never
+credential data.
 
 Optional `--session-store <PATH>` injects the session TOML path (default:
 `data_dir()/session.toml`). On open, a missing file keeps both panes on
@@ -451,9 +477,36 @@ defaults and print a reason on stderr — the workspace still boots. Orderly
 end-of-session (and `flush-session`) write the live snapshot; exit is non-zero
 if that flush fails.
 
-Optional `--drives-fixture <FILE>` injects a JSON array of `{root,label,kind}` drive
-entries (`kind` is `system` | `local` | `network`) so `locations.list` / `locations.open`
-can be driven in CI without a real NAS. Omitted → native OS mount enumeration.
+Optional `--hotlist-store <PATH>` injects the durable hotlist TOML path
+(default: `data_dir()/hotlist.toml`). A missing file starts empty. `hotlist.add`
+writes immediately; malformed, unsupported, unreadable, or unwritable stores
+make the workspace command exit non-zero with an actionable error. The hotlist
+is independent of session restore, so the same favorites are available across
+different pane sessions.
+
+Hotlist schema v1 is an ordered list of name/path pairs. `version` may be
+omitted for legacy v1 files; new writes include it. Names must be unique and
+paths must be absolute Helm VPaths:
+
+```toml
+version = 1
+
+[[entry]]
+name = "Projects"
+path = "/home/me/Projects"
+```
+
+See the checked [hotlist.toml.example](../crates/helm-core/hotlist.toml.example)
+for a complete editable example. Unknown fields, duplicate names, invalid
+paths, malformed TOML, and unsupported versions are rejected with an
+actionable error.
+
+Optional `--drives-fixture <FILE>` injects a JSON array of
+`{root,label,kind,total_bytes?,available_bytes?}` drive entries (`kind` is `system` |
+`local` | `network`) so `locations.list` / `locations.open` can be driven in CI
+without a real NAS. Capacity fields are unsigned byte counts and must be supplied as
+a pair. Omit both to keep that entry's space unknown. Omitted → native OS mount
+enumeration.
 
 Optional `--sftp-host` / `--sftp-port` / `--sftp-user` / `--sftp-password` /
 `--sftp-remote-root` / `--sftp-accept-new-host-key` / `--sftp-store-password`
@@ -484,6 +537,11 @@ overlay from `Query::Locations`, and navigates with `locations.open`. Headless
 `exec panel.drive_menu` succeeds with no UI; product path for navigation remains
 `query locations` + `locations.open`.
 
+Location availability is cached reachability, separate from what the control
+can do. `Unknown` means Helm has no current reachability fact; it does not mean
+offline. Mounted Locations open directly, while a saved disconnected connection
+offers Connect instead.
+
 Operator verify without a workspace session:
 
 ```bash
@@ -491,8 +549,17 @@ helm-cli drives --kind network
 helm-cli drives --kind network --require-network   # non-zero if none
 ```
 
-Optional `--drives-fixture <FILE>` on `drives` (same JSON as workspace) keeps CI
-fixture-backed.
+Each row is a mount root, a tab, and its caller-available space plus total space in
+binary units. If either value is unavailable, the row says `space unknown` instead
+of showing a guessed zero:
+
+```text
+/fixture-system	12.0 GiB free of 256 GiB
+/fixture-network	space unknown
+```
+
+Optional `--drives-fixture <FILE>` on `drives` uses the same JSON as workspace and
+keeps CI fixture-backed. Old fixtures without capacity fields remain valid.
 
 ### Assisted NAS mount (Phase 5 Tier 3 — ADR-0038)
 
@@ -587,7 +654,25 @@ Command ids `connections.list` / `connections.save` / `connections.delete` /
 connection manager overlay opens from the palette via `connections.manager_open`
 (no default chord) — list with connected/credential badges, save/edit/delete,
 connect with keychain or first-time password, structural TOFU accept / host-key
-mismatch refusal. TUI chrome remains deferred.
+mismatch refusal. **TUI chrome (V2-c):** press `Ctrl+P`, type **Open Connection
+Manager**, and press Enter. The palette queries the live command registry, so a
+keymap override of `palette.open` replaces the shipped `Ctrl+P` binding.
+
+The TUI manager shows connected and credential status for each saved entry. Its list
+keys are Up/Down to select, `n` new, `e` edit, `c` connect, `x` disconnect, `o` open,
+`d` delete, `r` refresh, and Esc close. In the new/edit form, Tab and Shift+Tab move
+between fields, typing and Backspace edit the focused value, Space toggles auto-reconnect,
+Enter saves, and Esc cancels. The manager needs a terminal of at least 30 columns by 6
+rows; below that it keeps the mode open and asks for a resize.
+
+Connecting with a stored credential does not ask for a password. A first-time connect
+asks for the password, stores it only after a successful connection, and never writes it
+to `connections.toml`. A first-seen host key shows its host and port; `y` accepts that
+specific key and retries. A changed key is a mismatch with no accept action. After a
+successful connect Helm closes the manager and opens the remote root in the active pane.
+Disconnect keeps the saved entry; confirmed delete removes it. Passwords stay in the OS
+keychain, while nicknames, endpoints, roots, and auto-reconnect settings stay in the TOML
+store described below.
 
 **Store path:** default `data_dir()/connections.toml`. Override with
 `--store` on `helm-cli connections …`, or `--connections-store` on
@@ -645,7 +730,8 @@ Product loop:
 
 Status: **shipped** (TOML store + commands + CLI + auto-reconnect + fixture e2e).
 **Desktop connection manager (Phase 7-iii):** see the chrome note at the top of
-this section; TUI chrome remains deferred.
+this section. **TUI connection manager (V2-c):** shipped through the same commands,
+with its release-binary PTY loop documented in §7.
 
 ### Find files (Phase 6 slice 6a — CLI/core)
 
@@ -713,8 +799,10 @@ Default keymap: **`F3` → `view.open`** (distinct from `Ctrl+F3` →
 `view.goto` are palette-ready. `view.open` with omitted path opens the
 active-pane cursor file; omitted mode → auto. **Desktop viewer chrome
 (Phase 7-iii):** `F3` opens a modal viewer (text/hex/image, windowed reads,
-mode switch + goto); `Ctrl+Q` toggles quick-view in the inactive pane. TUI
-chrome remains deferred (CLI/core quick-view: § Quick view).
+mode switch + goto); `Ctrl+Q` toggles quick-view in the inactive pane. **TUI viewer
+chrome (V2-c):** `F3` now opens the same bounded text/hex/image-metadata session.
+Up/Down and PgUp/PgDn scroll, Left/Right clips horizontally, Home resets, `t`/`h`/`i`/`a`
+switch mode, `g` accepts an unsigned offset, and Esc or F3 closes the session.
 
 **CLI one-shot** (opens a workspace, runs `view.open`, prints a bounded
 window; `--offset` / `--len` as on `ls`):
@@ -746,8 +834,7 @@ Product loop: `openspec/changes/archive/2026-08-02-phase-6-viewer/scripts/e2e-vi
 the CLI e2e asserts a bounded first window on a moderately large real file.
 
 Status: **shipped** (ViewerSession + commands + F3 + `helm-cli view` +
-fixture e2e). **Desktop viewer chrome (Phase 7-iii):** see § above; TUI remains
-deferred.
+fixture e2e). Desktop and TUI viewer chrome both use the shared bounded session.
 
 ### Quick view (Phase 6 slice 6c — CLI/core)
 
@@ -762,7 +849,10 @@ Default keymap: **`Ctrl+Q` → `view.quick_toggle`**. While enabled, cursor
 moves on the active pane **live-sync** the preview to the new path
 (directories keep quick view on but clear the file preview). Command id
 `view.quick_toggle` is palette-ready. **Desktop quick-view (Phase 7-iii):**
-`Ctrl+Q` swaps the inactive pane to the preview; TUI chrome remains deferred.
+`Ctrl+Q` swaps the inactive pane to the preview. **TUI quick view (V2-c):** at 80 columns
+or wider it replaces the inactive pane; below 80 it replaces the full visible list until
+toggled off. Up/Down keep selecting files through core while the preview follows;
+PgUp/PgDn, Left/Right, and Home move only the preview.
 
 **Workspace session:**
 
@@ -784,7 +874,7 @@ Product loop (until archive):
 (`forge e2e run`).
 
 Status: **shipped** (quick-view overlay + Ctrl+Q + `query quick-view` +
-fixture e2e). Desktop chrome noted above; TUI remains deferred.
+fixture e2e) in core, CLI proof, desktop, and TUI.
 
 ### External editor (Phase 6 slice 6d — CLI/core)
 
@@ -1027,6 +1117,50 @@ printf 'exec no.such.command\n' | ./target/release/helm-cli workspace --root /tm
 no-ops**: they succeed with no path/hotlist/history/locations mutation so a
 frontend can open chrome. Headless `helm-cli` prints success and moves on; the
 desktop opens the matching overlay (locations for Alt+F1/F2).
+
+### Desktop file context menu
+
+The packaged desktop exposes the command-registry file menu from a row
+right-click or **Shift+F10** on a focused list. A right-click routes cursor
+placement through the normal shell path before publishing the menu. Activating
+an item then uses the same command-id route as the palette and function-key bar,
+including the existing viewer overlay, rename prompt, refresh, and error paths.
+The popup is portaled outside the virtual scroller, clamped to the viewport,
+and its labels and shortcut hints refresh after an in-app keymap edit.
+
+The dedicated packaged-WebKit check is:
+
+```bash
+cd apps/helm-desktop/frontend
+HELM_DESKTOP_BIN=../../../target/release/helm-desktop \
+  npm run test:e2e -- e2e/command-context-menu.spec.ts
+```
+
+Build that exact binary first with
+`cargo build -p helm-desktop --release --features e2e-testing` from the repo
+root. The test uses an isolated fixture and production DOM events; it does not
+call the bridge or core directly.
+
+### Desktop Keyboard Help and V2-b workflows
+
+**F1 opens Keyboard Help** after `ui.help_open` resolves and executes through
+the normal command gateway. The dialog makes a fresh query of the active command
+registry and keymap on each open, then searches titles, stable ids, categories,
+and chords locally. It shows all alternate bindings and unbound commands. Change
+a chord in Settings, close that dialog, and reopen Help to see the new mapping.
+
+The final packaged-WebKit acceptance uses an isolated, runtime-random fixture.
+Its pointer-driven and keyboard-only paths each complete navigate → filter →
+select → copy → rename → view → find and check the resulting bytes, listings,
+viewer text, and find result. Run both against the exact release binary:
+
+```bash
+cargo build -p helm-desktop --release --features e2e-testing
+cd apps/helm-desktop/frontend
+HELM_DESKTOP_BIN=../../../target/release/helm-desktop \
+  npm run test:e2e -- e2e/v2-b-workflows.spec.ts e2e/live-keymap-help.spec.ts
+```
+
 ### Entering an archive
 
 `nav.enter` / `Ctrl+PgDn` also opens allowlisted archives (`.zip`, `.tar`, `.tar.gz`,
@@ -1115,7 +1249,7 @@ printf 'exec file.copy\n' | ./target/release/helm-cli workspace --root /tmp/helm
 
 ## 4. Every command available today
 
-68 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
+77 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
 Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 
 | Command | Binding(s) | Notes |
@@ -1124,6 +1258,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `panel.swap` | `Ctrl+U` | Swap the two panes |
 | `panel.toggle_hidden` | `Ctrl+H` | Toggle hidden-entry visibility on the active pane; composes with (not replaces) quick-filter — Phase 7, TC-authentic addition to the snapshot-guarded default map |
 | `panel.drive_menu` | `Alt+F1` `Alt+F2` | UI entry-point no-op; desktop opens locations overlay (`Query::Locations`); pick → `locations.open` with bound pane |
+| `ui.help_open` | `F1` | UI entry-point no-op; frontends open Keyboard Help after successful execution |
 | `locations.list` | — | Refresh/list OS Locations (optional `{"refresh":true}`); CLI surfaces results via `query locations` |
 | `locations.open` | — | `{"id":"loc:…","pane":"left"\|"right"}` — navigate pane to that Location root |
 | `nav.enter` | `Enter` `Ctrl+PgDn` | Enter the directory under the cursor, or mount+enter an allowlisted archive (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` only with `--features unrar`) after magic sniff |
@@ -1131,7 +1266,8 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `nav.root` | `Ctrl+\` | Mount root |
 | `nav.refresh` | `Ctrl+R` | Re-read the directory |
 | `nav.open_in_other_pane` | `Ctrl+Left` `Ctrl+Right` | Takes `{"pane":"left"\|"right"}` |
-| `nav.quick_filter` | `Ctrl+F` | Takes `{"pattern":"…"}` |
+| `ui.quick_filter_open` | `Ctrl+F` | Desktop focuses the active pane's live filter input without changing its committed filter |
+| `nav.quick_filter` | — | Headless/programmatic filter command; takes `{"pattern":"…"}` |
 | `nav.history_back` / `_forward` | `Alt+Left` / `Alt+Right` | Per-tab history |
 | `nav.history_list` | `Alt+Down` | UI entry-point no-op; desktop opens the tab-history overlay (`Query::TabHistory` / `query tab-history`) |
 | `view.sort` | `Ctrl+F3`–`Ctrl+F6` | `{"key":"Name\|Ext\|Size\|Mtime","direction":"Asc\|Desc"}` |
@@ -1159,8 +1295,9 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.multi_rename.undo` | — | Reverse the last successful apply (one queued job) |
 | `file.trash` | `F8` / `Delete` | Move chosen paths to the OS trash (recoverable) |
 | `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so; refuses an unconfirmed call with a typed error naming the target(s) while `[safety] confirm_permanent_delete` is on (the default) — see the settings row above and ADR-0058 |
-| `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | In-memory only; not persisted yet. Desktop: `Ctrl+D` opens the hotlist picker (add current / go by name) |
+| `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | Stored immediately in `data_dir()/hotlist.toml`. Desktop: `Ctrl+D` opens the hotlist picker (add current / go by name); entries survive restart |
 | `palette.open` | `Ctrl+P` | UI entry-point no-op; desktop opens the command palette (`Query::Commands`, fuzzy filter, execute on confirm) |
+| `queue.panel_open` | — (terminal variant: `F2`) | UI entry-point no-op in core; `helm-tui` executes it and opens the full-screen bounded job panel |
 | `find.start` | `Alt+F7` | `{"name":"…","content":"…"?,"root":"…"?}` — recursive find; results via `query find` |
 | `find.cancel` | — | Cancel the active find session |
 | `find.jump` | — | `{"index":N}?` — open hit parent in active pane and place cursor |
@@ -1263,24 +1400,49 @@ Corrupt/unsupported session files soft-fail to defaults and stay bootable. Shutd
 loop: `openspec/changes/archive/2026-08-04-phase-2b-ii-session-restore/scripts/e2e-session-restore.sh`
 (`SESSION_RESTORE_OK`).
 
+**Directory hotlist:** the desktop loads `data_dir()/hotlist.toml`, or the full
+path in `HELM_HOTLIST_FILE`. `Ctrl+D` opens the picker; **Add current** saves
+immediately, and saved entries remain available after restarting the app. A
+bad hotlist file does not block browsing; its exact load error appears with
+the other configuration diagnostics.
+
 ### What works
 
-- Two panes, each with its own tab strip (per-tab ✕ closes that tab; `Ctrl+Shift+W` closes the
-  others in the active pane), over real directories
+- Two panes, each with its own tab strip over real directories. Each native tab-label control
+  activates its opaque tab directly; its separately named ✕ closes without first activating it
+  (`Ctrl+Shift+W` closes the others in the active pane)
 - A virtualized file list: a 100k-entry directory costs the frontend the same as a 10-entry one
+- Each pane has live Name/Size/Modified sort buttons, typed provider/breadcrumb
+  chrome, an honest Location strip, and a live quick-filter input. `Ctrl+F`
+  focuses that input; `Escape` commits an empty filter, refreshes, and returns
+  focus to the pane's row scroller. Lifecycle and match counts come from the
+  exact displayed bounded `WindowResult`; pane chrome carries no total
 - Directories first, in their own colour; cursor and selection rendered from core
 - The §7.1 navigation and selection keys — every chord is resolved by `helm-core`, not by the
   frontend. **Parent directory:** `Backspace` or `Ctrl+PgUp` (there is no clickable `..` row yet)
 - The list scrolls to keep the cursor visible when you move with the keys
 - The mouse works like TC: click places the cursor (clicking the inactive pane switches to it
-  first), double-click enters a directory. Entering a directory lands the cursor on its first
-  row; going back to the parent lands it on the directory you came from
+  first), Ctrl-click toggles a row, Shift-click selects the inclusive cursor-to-row range,
+  Ctrl+Shift-click adds that range, and double-click enters a directory. Entering a directory
+  lands the cursor on its first row; going back to the parent lands it on the directory you came
+  from. The frontend forwards indices and modifier intent; core remains the owner of cursor and
+  selection state
+- A visible, accessible pane separator supports pointer dragging and focused
+  Left/Right/Home/End/Enter resizing, clamps the split to 25–75%, and persists a final value on
+  completion. It restores the typed setting before the pane grid renders; a write failure stays
+  visible in the status area without collapsing or disabling the live panes
 - Live refresh: change a directory underneath and the panel updates without being asked
 - **File operations and the queue UI:** `F5`/`F6`/`Shift+F6`/`F7`/`Shift+F4`/`F8`/`Delete`/`Shift+Delete`
   submit through the attached engine; `F8`/`Delete` trash, `Shift+Delete` deletes permanently,
   `Shift+F4` creates an empty file (`file.create`, Fail on collide). Progress strip, expandable
   job panel (pause / resume / cancel / ResumeRecovered), and a focused conflict card for parked
   jobs
+- **In-app drag and drop:** drag a rendered file or directory row to the opposite pane's current
+  directory. Normal and Ctrl-modified drops copy; Shift-modified drops move, and Ctrl wins when
+  both are held. An existing selection wins over the dragged row. When the selection is empty,
+  the dragged row is used. F5/F6 remain the keyboard-equivalent paths; dropping on a child row
+  does not target that child directory. The same-pane, external, stale-tab, and stale-listing
+  drops do no work. OS drag-out and drag-in are not supported by this slice
 - **A confirmation prompt for `Shift+Delete`**, naming the target in full; dismissing deletes
   nothing
 - **The Config UI** (§2): theme, keymap editing, tools/viewer and panel/safety settings — all
@@ -1322,7 +1484,8 @@ HELM_UI_AUTORUN=overlays ./target/release/helm-desktop /some/directory
 # restore panes away from the fixture root — same pattern as Playwright e2e.
 STORE=$(mktemp -d)
 export HELM_SESSION_FILE=$STORE/session.toml HELM_SETTINGS_FILE=$STORE/settings.toml \
-       HELM_QUEUE_DIR=$STORE/queue HELM_CONNECTIONS_FILE=$STORE/connections.toml
+       HELM_HOTLIST_FILE=$STORE/hotlist.toml HELM_QUEUE_DIR=$STORE/queue \
+       HELM_CONNECTIONS_FILE=$STORE/connections.toml
 HELM_UI_AUTORUN=viewer ./target/release/helm-desktop /some/directory
 HELM_UI_AUTORUN=quick-view ./target/release/helm-desktop /some/directory
 HELM_UI_AUTORUN=find ./target/release/helm-desktop /tmp/helm-find-fixture
@@ -1397,7 +1560,8 @@ undecidable on the wire, and that core's event stream cannot be subscribed to wi
 `Workspace` exclusively. Finding those against a renderer cost days; finding them after a shipped
 contract would have cost a rework.
 
-The TUI (`apps/helm-tui`) ships as a Phase 3½ skeleton — see [§7](#7-the-terminal-shell-helm-tui).
+The TUI (`apps/helm-tui`) now includes its V2-c shell foundation — see
+[§7](#7-the-terminal-shell-helm-tui).
 
 ---
 
@@ -1412,26 +1576,105 @@ cargo run --release -p helm-tui -- /some/directory   # defaults to the working d
 **Queue directory:** platform data dir `…/queue` by default, or set `HELM_QUEUE_DIR` (see
 `apps/helm-desktop/.env.example` — same env var and semantics as desktop).
 
+**Directory hotlist:** `data_dir()/hotlist.toml` by default, or set
+`HELM_HOTLIST_FILE` to a full file path. The TUI loads the shared hotlist for
+core commands, but does not yet provide a hotlist picker.
+
 ### What works
 
-- Two panes over real directories; windowed rows, cursor, selection
-- Terminal keymap variant layered on the TC map (`helm-core` `terminal.toml` — F5–F8, Tab,
-  Enter, Backspace unchanged; `Num +`/`Num −` also bound to `+`/`-`)
+- Two panes over real directories with bounded rows, cursor, and selection. At 80 columns and
+  wider both panes render; below 80 only the active pane renders; below 24×6 a safe resize message
+  replaces the shell.
+- Four semantic terminal themes: System, Dark, Light, and Night Helm. Theme colors supplement
+  textual state markers; they are never the only state signal.
+- `Ctrl+F` opens a live filter for the exact active tab. Typing immediately applies the core
+  filter and updates its bounded rows/count; Enter keeps it, while Esc clears it.
+- Terminal keymap variant layered on the TC map (`helm-core` `terminal.toml` — F2 resolves to
+  the `queue.panel_open` entry point; F3–F8, Tab, Enter, and Backspace stay unchanged;
+  `Num +`/`Num −` are also bound to `+`/`-`)
 - `Tab` switches panes; `F5`/`F6`/`F7`/`F8` submit copy/move/mkdir/trash through the attached
   engine (`ConflictPolicy::Ask`)
 - `F7` and `Shift+F6` open an inline **name prompt** on the status line (Enter confirms, Esc
   cancels)
 - Parked conflicts show a **conflict banner** (`o`/`s`/`r`/`f` or `1`–`4` to resolve, Esc to
   dismiss without resolving)
+- The queue strip is always visible and distinguishes unavailable, waiting, failed, active, and
+  idle states without pretending unknown progress is zero percent.
+- `F2` opens the full-screen Jobs panel after core resolves and executes `queue.panel_open`.
+  Arrow/Page/Home/End keys navigate by stable job id; `p` pauses, resumes, or resumes recovered
+  work as valid; `c` asks before cancellation; parked conflicts retain `o/s/r/f` and `1`–`4`.
+  Failed-job details are fetched only when opened, in bounded 20-row pages.
+- `F3` opens the cursor file in a full-screen bounded viewer. Up/Down and PgUp/PgDn scroll;
+  Left/Right clip; Home resets; `t`, `h`, `i`, and `a` select text, hex, image metadata, or
+  auto mode; `g` goes to an unsigned offset; Esc or F3 closes.
+- `Ctrl+Q` toggles cursor-following quick view. At 80 columns or wider it replaces the inactive
+  pane. Below 80 it replaces the full list. Up/Down still select files; PgUp/PgDn,
+  Left/Right, and Home move only the preview. Toggle-off restores the pane state underneath.
+- `Alt+F7` opens the full-screen search workspace with editable Name, Content, and Root fields;
+  Root starts at the active pane. Tab/Shift+Tab move between fields and Results, and Enter starts
+  or restarts the bounded core search. In Results, Up/Down, PgUp/PgDn, Home, and End move the hit
+  highlight; Enter jumps through core and `f` feeds compatible same-directory hits into the
+  active list. `Alt+F7` hides a live search without cancelling it and resumes it later; Esc
+  cancels the core session and returns to the panes.
+- `Ctrl+P` opens the full-screen command palette. Type to filter the live command catalog;
+  Up/Down, PgUp/PgDn, Home, and End move the selection; Enter runs it through the same route
+  as its key binding; Esc closes. Choose **Open Connection Manager** for saved SFTP remotes.
+- In the connection manager, Up/Down selects a row; `n`/`e` opens the secret-free form;
+  `c` connects, `x` disconnects, `o` opens an already connected root, `d` asks before delete,
+  and `r` refreshes. Forms use Tab/Shift+Tab, Space for auto-reconnect, Enter to save, and Esc
+  to cancel. Connection screens need at least 30×6.
 - `q` or `Ctrl+C` quits
+
+The release-shaped PTY acceptance loop is dependency-free beyond Python 3 and the repo toolchain:
+
+```bash
+cargo build --release -p helm-tui
+bash openspec/changes/v2-c-tui-shell-foundation/scripts/e2e-tui-shell.sh
+```
+
+It drives real terminal bytes through Ctrl+F, resize, navigation, F5, Esc, F2, and a parked
+Overwrite decision. It checks the filtered active pane, responsive shape, Jobs presentation,
+exact copied bytes, and the durable terminal job record before printing `TUI_SHELL_OK`.
+
+The viewer loop uses the same dependency-free PTY approach:
+
+```bash
+bash openspec/changes/archive/2026-08-13-v2-c-tui-viewer-quick-view/scripts/e2e-tui-viewer.sh
+```
+
+It drives F3 open, bounded page movement, hex mode, F3 close, Ctrl+Q cursor-follow, narrow and
+wide resize, toggle-off, and clean exit against the release binary. It checks distinct text
+and binary payloads plus restored panes before printing `TUI_VIEWER_OK`.
+
+The search loop uses the same streaming-safe PTY screen model and isolated local stores:
+
+```bash
+bash openspec/changes/v2-c-tui-search/scripts/e2e-tui-search.sh
+```
+
+It drives the real release binary through form editing, bounded fixture hits, paging,
+hide/resume, jump, rerun/feed, narrow/wide resize, Esc cleanup, and clean exit. It prints
+`TUI_SEARCH_OK` only after the fixture-specific pane and selection effects pass.
+
+The saved-connections loop starts an embedded SFTP server and gives the TUI isolated
+connection, known-hosts, credential, settings, keymap, queue, and home paths:
+
+```bash
+cargo build --release -p helm-tui
+bash openspec/changes/v2-c-tui-connection-manager/scripts/e2e-tui-connections.sh
+```
+
+It drives the release binary through Ctrl+P, create, password entry, typed first-seen-key
+acceptance, automatic remote-pane open, viewer proof, disconnect, changed-key refusal, and
+delete. It also checks that the TOML store contains no password and prints
+`TUI_CONNECTIONS_OK` only after every checkpoint passes.
 
 ### What does not
 
-- Command palette, hotlist, history UI, internal viewer / quick-view chrome —
-  deferred to post-MVP TUI v1 (viewer engine + `helm-cli view` / F3,
-  Ctrl+Q / `view.quick_toggle`, and F4 / `file.edit` are shipped at
-  CLI/core; see § Internal viewer, § Quick view, and § External editor)
-- No progress strip or job panel yet (conflicts surface via the banner only)
+- Hotlist and history UI remain outside this V2-c slice. F4 / `file.edit` is already shipped
+  at CLI/core; see § External editor.
+- Static-binary packaging and final plain-SSH acceptance remain V2-c work. The committed PTY
+  loops prove the local product paths, not that final SSH gate.
 
 Browse-only when the queue journal cannot open: navigation stays up, status reports writes
 unavailable (same policy as desktop).

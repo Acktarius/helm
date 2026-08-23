@@ -135,6 +135,36 @@ fn workspace_find_start_and_query_find_surfaces_hits() {
 }
 
 #[test]
+fn workspace_feed_to_listbox_shows_find_hits_in_the_fed_pane() {
+    let dir = fixture_tree();
+    let output = run_workspace(
+        dir.path(),
+        "exec find.start {\"name\":\"target.txt\"}\n\
+         exec find.feed_to_listbox\n\
+         query window left\n\
+         query path left\n",
+    );
+    assert!(
+        output.status.success(),
+        "expected success, stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("nest/target.txt") || stdout.contains("nest\\target.txt"),
+        "the fed pane's window must list the find hit rows, got:\n{stdout}"
+    );
+    let path_line = stdout
+        .lines()
+        .find(|l| l.starts_with("path:"))
+        .expect("query path must print a path line");
+    assert!(
+        !path_line.contains("nest"),
+        "the fed tab's path must stay its real directory, got: {path_line}"
+    );
+}
+
+#[test]
 fn workspace_find_jump_navigates_pane_to_hit_parent() {
     let dir = fixture_tree();
     let output = run_workspace(
@@ -212,4 +242,155 @@ fn find_failed_root_list_exits_nonzero_with_error() {
         let _ = (dir, locked);
         // Permission bits are Unix-specific; coverage lives on Linux CI.
     }
+}
+
+#[test]
+fn find_regex_name_filter_reports_only_pattern_hits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(dir.path().join("report-2024.txt"), b"a").expect("report");
+    fs::write(dir.path().join("notes.txt"), b"a").expect("notes");
+
+    let output = run(&[
+        "find".as_ref(),
+        "--root".as_ref(),
+        dir.path().as_os_str(),
+        "--name".as_ref(),
+        r"^report-\d+\.txt$".as_ref(),
+        "--regex".as_ref(),
+    ]);
+    assert!(
+        output.status.success(),
+        "expected success, stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("report-2024.txt"),
+        "regex hit must appear, got:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("notes.txt"),
+        "non-matching file must not appear, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("total: 1"),
+        "summary must report exactly one hit, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn find_size_range_reports_only_files_within_bounds() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(dir.path().join("small.bin"), vec![0u8; 10]).expect("small");
+    fs::write(dir.path().join("big.bin"), vec![0u8; 5000]).expect("big");
+
+    let output = run(&[
+        "find".as_ref(),
+        "--root".as_ref(),
+        dir.path().as_os_str(),
+        "--name".as_ref(),
+        "".as_ref(),
+        "--min-size".as_ref(),
+        "1000".as_ref(),
+        "--max-size".as_ref(),
+        "10000".as_ref(),
+    ]);
+    assert!(
+        output.status.success(),
+        "expected success, stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("big.bin"),
+        "in-range file must appear, got:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("small.bin"),
+        "out-of-range file must not appear, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn find_max_depth_zero_excludes_nested_entries() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(dir.path().join("top.txt"), b"a").expect("top");
+    fs::create_dir_all(dir.path().join("nest")).expect("nest");
+    fs::write(dir.path().join("nest/deep.txt"), b"a").expect("deep");
+
+    let output = run(&[
+        "find".as_ref(),
+        "--root".as_ref(),
+        dir.path().as_os_str(),
+        "--name".as_ref(),
+        ".txt".as_ref(),
+        "--max-depth".as_ref(),
+        "0".as_ref(),
+    ]);
+    assert!(
+        output.status.success(),
+        "expected success, stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("top.txt"),
+        "depth-0 hit must appear, got:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("deep.txt"),
+        "nested hit beyond the depth cap must not appear, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn find_match_case_distinguishes_letter_case() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(dir.path().join("Target.txt"), b"a").expect("Target");
+    fs::write(dir.path().join("target.txt"), b"a").expect("target");
+
+    let insensitive = run(&[
+        "find".as_ref(),
+        "--root".as_ref(),
+        dir.path().as_os_str(),
+        "--name".as_ref(),
+        "target".as_ref(),
+    ]);
+    assert!(
+        insensitive.status.success(),
+        "expected success, stderr:\n{}",
+        String::from_utf8_lossy(&insensitive.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&insensitive.stdout);
+    assert!(
+        stdout.contains("Target.txt") && stdout.contains("total: 2"),
+        "default matching must be case-insensitive, got:\n{stdout}"
+    );
+
+    let sensitive = run(&[
+        "find".as_ref(),
+        "--root".as_ref(),
+        dir.path().as_os_str(),
+        "--name".as_ref(),
+        "target".as_ref(),
+        "--match-case".as_ref(),
+    ]);
+    assert!(
+        sensitive.status.success(),
+        "expected success, stderr:\n{}",
+        String::from_utf8_lossy(&sensitive.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&sensitive.stdout);
+    assert!(
+        stdout.contains("target.txt"),
+        "exact-case hit must appear, got:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("Target.txt"),
+        "mismatched-case file must not appear with --match-case, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("total: 1"),
+        "summary must report exactly one hit, got:\n{stdout}"
+    );
 }

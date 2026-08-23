@@ -166,10 +166,19 @@ test.describe("desktop quick-view toggle / cursor sync / restore", () => {
       const cursorNameLoc = page.locator(
         `[data-testid="pane-${activeSide}-rows"] .row--cursor .row__name`,
       );
-      await expect(
-        cursorNameLoc,
-        "cursor.down did not move off the pre-toggle row (sync / listing refresh)",
-      ).not.toHaveText(firstCursorName, { timeout: 15_000 });
+      // expect.poll, not `.not.toHaveText`: tauri-playwright 0.4.1 matchers
+      // poll only toward the positive condition, so the negated form
+      // evaluates once — before the palette pick's round trip lands — and
+      // fails a sync that actually works.
+      await expect
+        .poll(
+          async () => ((await cursorNameLoc.textContent()) ?? "").trim(),
+          {
+            message: "cursor.down did not move off the pre-toggle row (sync / listing refresh)",
+            timeout: 15_000,
+          },
+        )
+        .not.toBe(firstCursorName);
 
       const secondCursorName = ((await cursorNameLoc.textContent()) ?? "").trim();
       expect(secondCursorName, "cursor name empty after cursor.down").not.toBe("");

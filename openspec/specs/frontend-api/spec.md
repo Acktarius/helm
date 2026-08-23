@@ -86,7 +86,7 @@ The `helm-api` schema snapshot SHALL be updated in this same change to the v1 sh
 - **THEN** it passes, and any later unreviewed shape change fails it
 
 ### Requirement: Errors are representable on the wire
-`helm-api` SHALL define a serde- and schema-derived `ApiError` conveying what failed, which path or target it concerned, why it failed, and what the user can do next. Core error types MUST be convertible into it, so no failure reaches a frontend as an opaque string.
+`helm-api` SHALL define a serde- and schema-derived `ApiError` conveying what failed, which path or target it concerned, why it failed, and what the user can do next. Core error types MUST be convertible into it, so no failure reaches a frontend as an opaque string. Hotlist store syntax, unsupported-version, and I/O/no-store failures SHALL have distinct error kinds so a shell can explain whether the file must be fixed, upgraded, or made writable.
 
 #### Scenario: Core error converts to a wire error
 - **WHEN** a command fails with a typed core error
@@ -95,6 +95,10 @@ The `helm-api` schema snapshot SHALL be updated in this same change to the v1 sh
 #### Scenario: Error survives serialization
 - **WHEN** an `ApiError` is serialized and deserialized
 - **THEN** the round-tripped value is equal to the original
+
+#### Scenario: Hotlist store failures stay distinct
+- **WHEN** hotlist loading or saving fails because of syntax, unsupported version, or I/O/no attached store
+- **THEN** the consumer receives the matching dedicated error kind with an actionable recovery hint
 
 ### Requirement: Chord resolution reachable over the wire
 The API SHALL expose `Query::ResolveChord { sequence }`, resolving a chord sequence (one or more chord strings, fed in order) against the active keymap and answering with a `ChordResolution` modeling the same three outcomes the core resolver distinguishes: `Command { id, args }`, `Pending` (a proper prefix of a longer binding — more input could still complete it), and `Unbound` (no binding, complete or pending, matches). `Pending` MUST NOT be collapsed into `Unbound`: a frontend driving multi-key prefix chords needs to tell "no such binding" apart from "a real binding could still complete with one more key," and collapsing the two would make multi-key chords unusable over the wire even though the keymap layer itself supports them. Before this requirement, the keymap capability's "a frontend forwards keys; it MUST NOT map them to behavior itself" rule had no query to satisfy it with over a real transport.
@@ -236,7 +240,7 @@ The frontend API SHALL expose whether a tab’s enumeration is streaming, slow (
 ### Requirement: Typed settings query and update command
 
 The frontend API SHALL expose `Query::Settings` returning the current
-settings snapshot (`ui.theme`, `ui.first_run_seen`) and a typed
+settings snapshot (`ui.theme`, `ui.first_run_seen`, `ui.pane_split_percent`) and a typed
 `Command::UpdateSettings` whose fields are all optional — a field present in
 the command is written, a field absent is left untouched. The transport
 SHALL remain neutral (no Tauri- or CLI-specific shapes), and both variants
@@ -252,6 +256,16 @@ new snapshot-guarded variant.
   `UpdateSettings` arrives with only `first_run_seen = true`
 - **THEN** a subsequent `Query::Settings` returns `theme = "system"`,
   `first_run_seen = true`
+
+#### Scenario: Pane split crosses the transport as typed data
+
+- **WHEN** `UpdateSettings` carries `pane_split_percent = 63` and a consumer re-queries Settings
+- **THEN** the snapshot reports `63` as plain serializable data
+
+#### Scenario: Invalid pane split is rejected
+
+- **WHEN** `UpdateSettings` carries a pane split outside 25–75
+- **THEN** the command fails with a typed error naming `ui.pane_split_percent` and writes no field
 
 #### Scenario: Invalid theme value rejected
 
@@ -314,17 +328,17 @@ directory listings. Additions MUST be snapshot-guarded and transport-neutral.
 
 ### Requirement: Locations are queryable
 
-The API SHALL expose a workspace-scoped `Query::Locations` that returns the
-current Locations registry as a bounded list of wire `LocationInfo` values
-(id, label, kind, root path). The query MUST fail with a typed `NoWorkspace`
-error when no workspace is open. Results MUST NOT include full directory
-listings. Additions MUST be snapshot-guarded and transport-neutral.
+The API SHALL expose a workspace-scoped `Query::Locations` that returns the current Locations registry as a bounded list of wire `LocationInfo` values (id, label, kind, root path, optional total bytes, and optional available bytes). Capacity values MUST remain raw integers, MUST be present together or absent together, and MUST NOT be replaced with formatted text or percentages at the API boundary. The query MUST fail with a typed `NoWorkspace` error when no workspace is open. Results MUST NOT include full directory listings. Additions MUST be snapshot-guarded and transport-neutral.
 
 #### Scenario: Live workspace returns locations
 
-- **WHEN** a consumer queries Locations with a live workspace that has at
-  least one system or local location
-- **THEN** the result includes that location's id, label, kind, and root
+- **WHEN** a consumer queries Locations with a live workspace that has at least one system or local location with known capacity
+- **THEN** the result includes that location's id, label, kind, root, total bytes, and available bytes
+
+#### Scenario: Unknown capacity stays absent
+
+- **WHEN** a Location has no capacity data
+- **THEN** its wire value has neither total bytes nor available bytes
 
 #### Scenario: No workspace rejects locations query
 
@@ -334,8 +348,7 @@ listings. Additions MUST be snapshot-guarded and transport-neutral.
 #### Scenario: Snapshot guard covers the addition
 
 - **WHEN** the schema snapshot tests run after this change
-- **THEN** `Query::Locations` and `LocationInfo` appear in the guarded
-  snapshot
+- **THEN** `LocationInfo` contains optional `total_bytes` and `available_bytes`
 
 ### Requirement: Viewer state is readable over the wire API
 The API SHALL expose the active viewer session through a query returning session
@@ -421,4 +434,74 @@ SHALL collapse into the generic VFS error kind.
 #### Scenario: Changed host key is a refusal
 - **WHEN** a connect dispatch fails because the host key differs from known hosts
 - **THEN** the error kind identifies the mismatch distinctly so no frontend can render it as an acceptable prompt
+
+### Requirement: Pane chrome crosses the wire as bounded typed data
+The API SHALL expose `Query::PaneChrome { tab }` and matching `QueryResult::PaneChrome(PaneChromeSnapshot)` with typed breadcrumbs, API provider identity, sort/direction, optional committed filter, and optional atomic capacity for the mounted location serving the pane path, but no listing total or rows. When capacity is present it SHALL contain both raw total bytes and raw available bytes; partial capacity SHALL NOT be representable. Core SHALL obtain the pair from the same longest cached typed-Location match used to refine provider identity and SHALL NOT refresh locations or probe storage while answering PaneChrome. Unknown tabs and absent workspaces SHALL return typed errors. Exhaustive consumers in helm-cli, helm-tui, the desktop bridge, and generated TypeScript SHALL be updated.
+
+#### Scenario: Valid pane chrome includes mounted capacity
+- **WHEN** a transport queries a valid tab nested beneath two matching cached typed locations with known capacity
+- **THEN** serialization and dispatch return the longest matching location's complete raw capacity pair in the bounded snapshot without frontend fields, a listing total, rows, or a location refresh
+
+#### Scenario: Capacity is unavailable
+- **WHEN** the longest matching location has unknown capacity or no typed location matches the pane path
+- **THEN** PaneChrome omits the capacity object while preserving the pane's usable provider, path, sort, and filter state
+
+#### Scenario: Unknown tab fails closed
+- **WHEN** pane chrome names an unknown opaque tab
+- **THEN** the API returns the typed unknown-tab error and no other tab's state
+
+### Requirement: Provider identity has a stable wire mirror
+`helm_api::ProviderKind` SHALL be the deliberately exhaustive, schema-versioned transport enum `Unknown`, `System`, `Local`, `Network`, `Sftp`, `Archive`, and `Virtual`, with existing serde spellings snapshot-guarded. Core SHALL explicitly convert every `helm_vfs::ProviderKind` and own stable fallback labels; System/Network SHALL arise only by longest typed Location refinement after VFS Local. API Unknown means an existing unclassified provider, not acceptance of arbitrary future JSON variants.
+
+#### Scenario: Every provider conversion and spelling is stable
+- **WHEN** tests cover all VFS/API variants, Local refinements, and fallback labels
+- **THEN** Fake maps to Virtual, unknown maps to Unknown, and schema snapshots preserve every wire spelling
+
+### Requirement: Availability and connection identity are wire-visible
+`LocationInfo` and `ConnectionInfo` SHALL carry typed availability, and `ConnectionInfo` SHALL retain `connected` and carry computed `location_id`, without probe metadata.
+
+#### Scenario: Shared identity and separate axes survive serialization
+- **WHEN** matching Location and connection records cross the API
+- **THEN** equal `location_id`, typed availability, and deterministic `connected` state survive the snapshot-guarded round-trip
+
+### Requirement: The function-key-bar visibility flag crosses the settings boundary
+The settings snapshot and update command SHALL carry the `fn_bar_hidden`
+boolean across the wire: `UiSettingsSnapshot` SHALL expose it and the
+`UpdateSettings` field bag SHALL accept it, in Rust and generated TypeScript. The field SHALL be snapshot-guarded like the
+other settings fields, and its addition SHALL be a transport-neutral, additive
+extension that requires no new query or command shape. Because a boolean has no
+invalid values, the update path SHALL accept it without a refusal case.
+
+#### Scenario: Snapshot exposes the flag
+- **WHEN** the frontend queries settings
+- **THEN** `UiSettingsSnapshot` includes `fn_bar_hidden` with its current boolean value
+
+#### Scenario: Update command carries the flag
+- **WHEN** the frontend sends `UpdateSettings` with `fn_bar_hidden` set
+- **THEN** the command applies the new value and the next settings query reflects it
+
+#### Scenario: Snapshot guard covers the addition
+- **WHEN** the API schema snapshot is regenerated
+- **THEN** it includes the `fn_bar_hidden` field and the snapshot guard passes with the updated fixture
+
+### Requirement: Index cursor placement can refuse a changed listing
+`cursor.to` SHALL accept an optional expected listing generation alongside its view index. When the generation is present and differs from the active tab's current listing generation, core MUST return a typed error carrying the expected and actual generations and MUST leave cursor state unchanged. The check MUST occur before the index is resolved so an in-range index cannot silently name a reordered row. When generation is absent, existing index-only callers SHALL retain their current behavior.
+
+The field and error SHALL remain plain serializable data, and the committed public schema snapshot SHALL record both additions.
+
+#### Scenario: Same index names a different generation
+- **WHEN** a caller sends an in-range `cursor.to` index with a generation older than the active listing
+- **THEN** core returns the typed generation-mismatch error and does not move the cursor
+
+#### Scenario: Matching generation places the cursor
+- **WHEN** a caller sends an in-range index with the active listing generation
+- **THEN** core places the cursor on that row
+
+#### Scenario: Index-only callers remain compatible
+- **WHEN** an existing caller sends `cursor.to` with only its index
+- **THEN** the command retains its existing valid-index and out-of-range behavior
+
+#### Scenario: Schema records the precondition and error
+- **WHEN** the public API schema snapshot is generated
+- **THEN** it contains the optional generation field and typed mismatch error and matches the committed snapshot
 

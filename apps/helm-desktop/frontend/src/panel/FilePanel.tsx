@@ -16,59 +16,59 @@
  *   hazard ADR-0011 records for `EntryId`s.
  * - **sort or filter.** Both are commands; the panel only renders the result.
  */
-import { createEffect, createSignal, Index, on, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, onMount, Show } from "solid-js";
 
 import { query } from "../api";
+import {
+  deriveKeyboardContextMenuIntent,
+  type ContextMenuIntent,
+} from "../context-menu/contextMenuOrchestration";
+import type { CoreCommandGateway } from "../coreCommandGateway";
 import { recordRoundtrip, registerPanel } from "../instrument";
-import type { PaneSide, QueryResult, Row, WindowResult } from "../generated/api";
-import { panelState } from "./panelState";
-import { paneRowsTestId } from "./paneTestIds";
-import { registerPageRows } from "./viewports";
+import type { PaneSide, Row, WorkspaceSnapshot } from "../generated/api";
+import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
+import { HELM_DRAG_MIME, type DragSource } from "./dragDrop";
+import { createStatusController, filterMatchStatus } from "./quickFilter";
+import { registerQuickFilter } from "./quickFilterFocus";
+import { panelEmptyCopy, panelState, panelStatus } from "./panelState";
+import { paneBreadcrumbTestId, paneDriveMenuTestId, paneRowsTestId, paneSortTestId } from "./paneTestIds";
+import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
+import { paneCapacityPresentation } from "./paneCapacity";
+import { providerGlyph, providerPresentation } from "./paneLocations";
+import { paneSortHeaders } from "./sortHeaders";
+import { createTabBoundPanelProjection } from "./tabBoundPanelProjection";
+import type { PointerModifiers } from "./pointerRoute";
+import { registerPageRows, registerPageScroller } from "./viewports";
+import {
+  previewDisplayIndex,
+  reconcilePreview,
+  registerPreviewStepper,
+  stepPreview,
+  type CursorPreview,
+} from "./cursorPreview";
+import { activeRowOptionId, virtualOptionMetadata } from "./virtualListAccessibility";
+import { decideCursorReveal, type CursorRevealIdentity } from "./cursorReveal";
 import {
   needsRefetch,
   pageRowCount,
   placeRows,
+  scrollTopAfterPage,
   scrollTopToRevealCursor,
   windowFor,
-  type WindowRequest,
 } from "./window";
-
-/** Row height in CSS pixels — must match the `--row-height` token. */
-const ROW_HEIGHT = 22;
+import { formatModified, formatSize } from "./format";
 
 /**
- * Format a byte count for the size column.
- *
- * Directories always render as "—", never as a number. See FINDING-1 in this
- * change's `findings.md`: `Row.size` documents a directory as `0` until
- * `select.toggle_size` computes a recursive size, but `LocalProvider` passes
- * the provider's raw metadata through, which on ext4 is the 4096-byte inode
- * size. The wire carries no flag distinguishing the two, so a frontend cannot
- * tell a *computed* directory size from an inode size — and "4.0 KB" beside
- * every folder reads as content size to a user deciding what to copy.
- *
- * Showing nothing is the only honest option until the contract can say which
- * it is. This is deliberately not worked around by guessing (e.g. treating
- * 4096 as "probably an inode"), because that would be the frontend inventing
- * a semantic the API declined to provide.
+ * The `--row-height` token in CSS pixels — the one definition of row
+ * geometry (`tokens.css` re-picks it per `data-density`). Read from the
+ * root's computed style rather than duplicated as a literal; the panel
+ * re-reads it when the density attribute changes. The fallback only matters
+ * in unit tests whose DOM has no stylesheet.
  */
-function formatSize(row: Row): string {
-  if (row.is_dir) {
-    return "—";
-  }
-  return formatBytes(row.size);
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let value = bytes / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+function readRowHeightToken(): number {
+  const raw = getComputedStyle(document.documentElement).getPropertyValue("--row-height");
+  const parsed = Number.parseFloat(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 22;
 }
 
 function roleClass(row: Row): string {
@@ -82,56 +82,34 @@ function roleClass(row: Row): string {
  * `roleClass` decides (a symlinked directory gets the arrow, not the
  * folder). Colour comes from the same role tokens as the name, via
  * `currentColor`, so a selected row recolours its icon with its text.
+ * Glyphs are the vendored Phosphor set (ADR-0072).
  */
 function EntryIcon(props: { row: Row }) {
   return (
-    <svg
-      class="row__icon"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.3"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    >
-      {props.row.is_symlink ? (
-        <>
-          <path d="M9.5 3.5 12.5 6.5 9.5 9.5" />
-          <path d="M12.5 6.5H8a4 4 0 0 0-4 4v2" />
-        </>
-      ) : props.row.is_dir ? (
-        <path d="M2 5.2v6.2a1.1 1.1 0 0 0 1.1 1.1h9.8a1.1 1.1 0 0 0 1.1-1.1V6a1.1 1.1 0 0 0-1.1-1.1H8L6.6 3.5H3.1A1.1 1.1 0 0 0 2 4.6Z" />
-      ) : (
-        <>
-          <path d="M4.2 1.8h4.4l3.2 3.2v8.2a1 1 0 0 1-1 1H5.2a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1Z" />
-          <path d="M8.6 1.8V5h3.2" />
-        </>
-      )}
+    <svg class="row__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+      <path
+        d={
+          props.row.is_symlink
+            ? phosphorPaths.symlink
+            : props.row.is_dir
+              ? phosphorPaths.dir
+              : phosphorPaths.file
+        }
+      />
     </svg>
   );
 }
 
 /**
  * The empty-state icon for a directory whose enumeration is complete with
- * zero entries — an open folder, following {@link EntryIcon}'s inline-SVG
- * idiom (no icon library, no emoji). Reuses the directory glyph's own path
- * so "this folder is empty" reads as the same folder shape a user already
- * recognizes from the row list.
+ * zero entries — an open folder, so "this folder is empty" reads as the
+ * same folder shape a user already recognizes from the row list, held open
+ * to show there is nothing inside.
  */
 function EmptyDirectoryIcon() {
   return (
-    <svg
-      class="empty-state__icon"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M2 5.2v6.2a1.1 1.1 0 0 0 1.1 1.1h9.8a1.1 1.1 0 0 0 1.1-1.1V6a1.1 1.1 0 0 0-1.1-1.1H8L6.6 3.5H3.1A1.1 1.1 0 0 0 2 4.6Z" />
+    <svg class="empty-state__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+      <path d={phosphorPaths.dirOpen} />
     </svg>
   );
 }
@@ -141,134 +119,513 @@ export interface FilePanelProps {
   tab: number;
   /** Entry count for this tab, so the scroller can be sized before any fetch. */
   total: number;
-  /** Bumped by the owner to force a re-read after an invalidation event. */
+  /**
+   * What the tab's core chrome currently describes — path, listing kind,
+   * sort — as one comparable string from the Workspace snapshot. When it
+   * changes without the tab changing (navigation, chord-driven sort, find
+   * feed), the pane's chrome must be re-read; nothing else refreshes it.
+   */
+  chromeIdentity: string;
+  /** Bumped by the owner to force a bounded window re-read after listing invalidation. */
   revision?: number;
+  /** Bumped after startup hydration or Locations refreshes cached pane capacity. */
+  capacityRevision?: number;
+  /** The one startup drive-capacity hydration request has not settled yet. */
+  capacityPending?: boolean;
   /** Owning pane side — drives the stable `data-testid` on the row scroller. */
   side: PaneSide;
-  /** Single click on a row: place the cursor there (`cursor.to`). */
-  onRowClick: (index: number) => void;
+  /** Drive-menu button: open this pane's locations dropdown (shell routes it). */
+  onDriveMenu: () => void;
+  /** Workspace-wide exclusive product-command gateway. */
+  commandGateway: CoreCommandGateway;
+  /** Refresh and publish Workspace so addressed activation can be confirmed. */
+  refreshWorkspace: () => Promise<WorkspaceSnapshot>;
+  /** Single click on a row: forward its position and native selection modifiers. */
+  onRowClick: (index: number, modifiers: PointerModifiers) => void;
   /** Double-click on a row: cursor there, then `nav.enter`. */
   onRowActivate: (index: number) => void;
+  /** Right-click or Shift+F10: report a shell-owned menu-open intent. */
+  onContextMenu: (intent: ContextMenuIntent) => void;
+  /** Native row drag began with identity from one coherent rendered window. */
+  onDragStart: (source: DragSource) => void;
+  /** Native drag ended or was cancelled. */
+  onDragEnd: () => void;
 }
 
 export function FilePanel(props: FilePanelProps) {
-  const [window_, setWindow] = createSignal<WindowResult | null>(null);
-  const [held, setHeld] = createSignal<WindowRequest | null>(null);
+  const projectionState = createTabBoundPanelProjection(() => props.tab);
+  const owningTab = () => props.tab;
+  const window_ = projectionState.window;
+  const chrome = projectionState.chrome;
+  const held = projectionState.held;
   const [failure, setFailure] = createSignal<string | null>(null);
+  const draft = projectionState.draft;
+  const [statusMessage, setStatusMessage] = createSignal("");
+  const [announcementCount, setAnnouncementCount] = createSignal(0);
+  const capacityRevision = () => props.capacityRevision ?? 0;
+  const [settledCapacityRevision, setSettledCapacityRevision] = createSignal(capacityRevision());
 
   let scroller: HTMLDivElement | undefined;
-  // Sequences in-flight window requests. Every cursor move force-fetches, so
-  // under key repeat several requests overlap; without this guard a slow
-  // older response lands after a newer one and overwrites it — the cursor
-  // visibly jumps backward, then forward again ("moves weird"). Only the
-  // newest request's response may touch state.
-  let fetchSeq = 0;
-
+  let filterInput: HTMLInputElement | undefined;
+  const status = createStatusController(setStatusMessage);
   // The acceptance run needs a scroller to drive and a row count to check.
   // Registration is a no-op unless the run turned instrumentation on.
   const publish = () => registerPanel(() => scroller, () => rows().length);
+
+  // Row geometry follows the `--row-height` token (re-picked per
+  // `data-density`); the signal keeps the spacer/translate arithmetic and
+  // the window fetches in step when density changes at runtime.
+  const [rowHeight, setRowHeight] = createSignal(readRowHeightToken());
 
   function currentViewport() {
     return {
       heightPx: scroller?.clientHeight ?? 0,
       scrollTopPx: scroller?.scrollTop ?? 0,
-      rowHeightPx: ROW_HEIGHT,
+      rowHeightPx: rowHeight(),
     };
   }
 
+  const sortOrchestrator = createFilePanelSortOrchestrator({
+    queryCore: query,
+    commandGateway: props.commandGateway,
+    pane: () => props.side,
+    tab: () => props.tab,
+    refreshWorkspace: props.refreshWorkspace,
+    chrome,
+    window: window_,
+    publish: (projection, request, chromeFresh) => {
+      projectionState.publish(projection.tab, projection.chrome, projection.window, request, chromeFresh);
+      setFailure(null);
+    },
+    publishChrome: (tab, nextChrome) => projectionState.publishChrome(tab, nextChrome),
+    fail: setFailure,
+    recordRoundtrip,
+  });
+
+  // Single-flight with a trailing rerun. Under key auto-repeat every press
+  // used to START a new bounded fetch, and the orchestrator's latest-wins
+  // guard then discarded every response that landed while a newer request
+  // existed — so while presses kept coming NOTHING published, the held rows
+  // froze, and the pane went blank as the view glided away. One fetch in
+  // flight plus one queued rerun (re-reading the viewport when it runs)
+  // publishes every round trip instead.
+  let windowFetchActive = false;
+  let windowFetchQueued = false;
   async function fetchWindow(force = false) {
     const viewport = currentViewport();
-    if (!force && !needsRefetch(viewport, props.total, held())) {
+    if (!force && !needsRefetch(viewport, listingTotal(), held())) return;
+    if (windowFetchActive) {
+      windowFetchQueued = true;
       return;
     }
-    const request = windowFor(viewport, props.total);
-    const seq = ++fetchSeq;
+    windowFetchActive = true;
     try {
-      const started = performance.now();
-      const result: QueryResult = await query({
-        ListWindow: { tab: props.tab, offset: request.offset, len: request.len },
-      });
-      recordRoundtrip(performance.now() - started);
-      if (seq !== fetchSeq) {
-        // A newer request is in flight or has landed; applying this older
-        // response would resurrect a stale window (and a stale cursor).
-        return;
-      }
-      if (!("Window" in result)) {
-        throw new Error(`expected a Window result, got ${Object.keys(result)[0]}`);
-      }
-      setHeld(request);
-      setWindow(result.Window);
-      setFailure(null);
-    } catch (err) {
-      if (seq !== fetchSeq) {
-        return;
-      }
-      // Surfaced in the panel rather than swallowed: a listing that silently
-      // stops updating is indistinguishable from an empty directory.
-      setFailure(err instanceof Error ? err.message : String(err));
+      do {
+        windowFetchQueued = false;
+        // Shadowed on purpose: the trailing rerun must see where the view
+        // is NOW, not where it was when the fetch was first requested.
+        const viewport = currentViewport();
+        await sortOrchestrator.fetchWindow(windowFor(viewport, listingTotal()));
+      } while (windowFetchQueued);
+    } finally {
+      windowFetchActive = false;
     }
   }
 
-  // Re-read when the tab changes, when the owner signals an invalidation, or
-  // when the entry count moves under us (a still-streaming enumeration).
-  createEffect(
-    on(
-      () => [props.tab, props.revision, props.total],
-      () => void fetchWindow(true),
-    ),
-  );
+  // A tab load owns the initial chrome/window pair. Listing invalidations and
+  // streaming totals use only the bounded window hot path.
+  //
+  // `tabIdentity` is a memo, not `() => props.tab` directly: props re-read
+  // through each new Workspace snapshot object, so a bare accessor re-fires
+  // this effect on EVERY workspace refetch — one full initial projection
+  // per pane per refetch, and each of those resets the quick-filter draft
+  // (in a churning directory that wiped what the user was typing). The
+  // memo's equality check confines the effect to real tab changes.
+  const tabIdentity = createMemo(() => props.tab);
+  createEffect(on(tabIdentity, () =>
+    void sortOrchestrator.initial(windowFor(currentViewport(), props.total))));
+  // Navigation, chord-driven sorts, and find feeds change the tab's chrome
+  // WITHOUT changing the tab id — before the memo above, the effect-refire
+  // storm refreshed chrome by accident; this is that dependency made
+  // explicit. Memoized the same way, so a workspace refetch that changed
+  // nothing fetches nothing. Deferred: mount belongs to `initial`.
+  const chromeIdentity = createMemo(() => props.chromeIdentity);
+  createEffect(on(chromeIdentity, () =>
+    void sortOrchestrator.fetch(windowFor(currentViewport(), listingTotal())), { defer: true }));
+  createEffect(on(() => [props.revision, props.total], () => void fetchWindow(true), { defer: true }));
+  createEffect(on(capacityRevision, async (revision) => {
+    try {
+      await sortOrchestrator.refreshChrome();
+    } finally {
+      if (capacityRevision() === revision) setSettledCapacityRevision(revision);
+    }
+  }, { defer: true }));
 
-  // Keep the core-reported cursor on screen. Adjust scrollTop only when the
-  // cursor leaves the viewport; then fetch if the held window no longer covers.
-  createEffect(
-    on(
-      () => window_()?.cursor_index,
-      (cursorIndex) => {
-        if (cursorIndex == null || scroller == null) {
-          return;
-        }
-        const viewport = currentViewport();
-        const next = scrollTopToRevealCursor(cursorIndex, viewport, props.total);
-        if (next !== viewport.scrollTopPx) {
-          scroller.scrollTop = next;
-          void fetchWindow();
-        }
-      },
-    ),
-  );
+  // Reveal only a new core cursor/listing identity. Repeated bounded windows
+  // preserve manual scroll; a real null cursor invalidates the comparison;
+  // and transient tab gaps wait for their next atomic chrome/window pair.
+  let lastCursorProjection: CursorRevealIdentity | undefined;
+  createEffect(() => {
+    if (scroller == null) return;
+    const decision = decideCursorReveal(lastCursorProjection, owningTab(), chrome(), window_());
+    lastCursorProjection = decision.next;
+    const cursorIndex = decision.revealCursorIndex;
+    if (cursorIndex == null) return;
+
+    const viewport = currentViewport();
+    const next = scrollTopToRevealCursor(cursorIndex, viewport, listingTotal());
+    if (next !== viewport.scrollTopPx) {
+      scroller.scrollTop = next;
+      void fetchWindow();
+    }
+  });
 
   const rows = () => window_()?.rows ?? [];
+  // Workspace total is only a bootstrap size. The first bounded response
+  // replaces it for every rendered and requested listing decision.
+  const listingTotal = () => window_()?.total ?? props.total;
+  // Optimistic cursor preview (ADR-0079): while relative cursor steps are in
+  // flight, this holds the chain of promised landings so held keys glide one
+  // row per press instead of repainting in round-trip bursts. Render sugar
+  // only — every action still resolves through core's authoritative
+  // cursor_index; landed windows consume the chain's confirmations in
+  // dispatch order (`reconcilePreview`).
+  const [preview, setPreview] = createSignal<CursorPreview | null>(null);
+  const displayedCursorIndex = () =>
+    previewDisplayIndex(preview()) ?? window_()?.cursor_index ?? null;
+  const placed = () => placeRows(rows(), held()?.offset ?? 0, displayedCursorIndex());
+  const state = () => panelState(failure(), window_());
+  createEffect(() => {
+    const changed = status.publish(panelStatus(state(), filterMatchStatus(chrome()?.filter ?? null, window_())));
+    if (changed) {
+      setAnnouncementCount(status.workCount());
+    }
+  });
   onMount(() => {
     publish();
     // The chord resolver asks for this pane's page size on every
     // PgUp/PgDn — see `panel/viewports.ts` for why a registry and not a
     // signal.
     onCleanup(registerPageRows(props.side, () => pageRowCount(currentViewport())));
-  });
-  const placed = () => placeRows(rows(), held()?.offset ?? 0, window_()?.cursor_index);
+    onCleanup(
+      registerPreviewStepper(props.side, {
+        step: (delta) => {
+          if (scroller == null) return;
+          const next = stepPreview(preview(), window_()?.cursor_index, listingTotal(), delta);
+          if (next === preview()) return;
+          setPreview(next);
+          const shown = previewDisplayIndex(next);
+          if (shown == null) return;
+          // Glide with the previewed row under the same minimum-movement
+          // margins as an authoritative reveal; the overscan check keeps the
+          // held window covering where we are heading.
+          const viewport = currentViewport();
+          const target = scrollTopToRevealCursor(shown, viewport, listingTotal());
+          if (target !== viewport.scrollTopPx) {
+            scroller.scrollTop = target;
+          }
+          void fetchWindow();
+        },
+        discard: () => setPreview(null),
+      }),
+    );
+    // Reconciliation: landed windows consume the chain's promised landings
+    // in dispatch order — a promised index confirms progress and keeps the
+    // rest, the chain's anchor confirms nothing, and any index the chain
+    // never promised (click, sort, filter, navigation — another mover)
+    // replaces the preview with authoritative truth.
+    createEffect(() => {
+      const authoritative = window_()?.cursor_index;
+      const chain = preview();
+      if (authoritative != null && chain != null) {
+        setPreview(reconcilePreview(chain, authoritative));
+      }
+    });
 
-  // The three-way (really five-way, once "loading" and "streaming" split
-  // apart) rendering decision lives in `panelState`, a pure function tested
-  // without a DOM — this component does nothing but switch on its result.
-  const state = () => panelState(failure(), window_());
+    onCleanup(
+      registerPageScroller(props.side, (rows, direction) => {
+        if (scroller == null) return;
+        scroller.scrollTop = scrollTopAfterPage(
+          scroller.scrollTop,
+          scroller.clientHeight,
+          rowHeight(),
+          listingTotal(),
+          rows,
+          direction,
+        );
+      }),
+    );
+    onCleanup(registerQuickFilter(props.side, () => filterInput));
+    // A density change re-picks the `--row-height` token; re-read it, restore
+    // the cursor's one-row safe margin at the new geometry, and re-fetch the
+    // window the new row count implies.
+    const densityObserver = new MutationObserver(() => {
+      const next = readRowHeightToken();
+      if (next === rowHeight()) return;
+      setRowHeight(next);
+      const cursorIndex = window_()?.cursor_index;
+      if (cursorIndex != null && scroller != null) {
+        scroller.scrollTop = scrollTopToRevealCursor(cursorIndex, currentViewport(), listingTotal());
+      }
+      void fetchWindow(true);
+    });
+    densityObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-density"],
+    });
+    onCleanup(() => densityObserver.disconnect());
+  });
+
   const failureMessage = () => {
     const s = state();
     return s.kind === "failed" ? s.message : null;
   };
-  // "loading" (including pre-first-response, when `window_()` is still
-  // null) and "streaming" (a landed, incomplete window with rows already on
-  // screen) both mean "more may still arrive" — the same wait from a user's
-  // seat, just with or without rows visible underneath.
-  const stillReading = () => {
-    const kind = state().kind;
-    return kind === "loading" || kind === "streaming";
+  const listingBusy = () => ["loading", "streaming", "slow"].includes(state().kind);
+  const emptyCopy = () => panelEmptyCopy(chrome()?.filter ?? null);
+  const paneLabel = () => `${props.side === "left" ? "Left" : "Right"} pane`;
+  const capacityPending = () => props.capacityPending || capacityRevision() !== settledCapacityRevision();
+  const capacity = () => paneCapacityPresentation(chrome()?.capacity, capacityPending());
+  const headers = () => {
+    const snapshot = chrome();
+    return snapshot == null ? [] : paneSortHeaders(snapshot);
   };
+
+  async function sortByHeader(key: "Name" | "Size" | "Mtime") {
+    const request = held() ?? windowFor(currentViewport(), listingTotal());
+    await sortOrchestrator.activate(key, request);
+  }
+
+  // One debounced commit per typing burst. Every keystroke used to enqueue
+  // its own SetFilter through the serialized addressed pipeline (activate +
+  // workspace refresh per attempt, ~2 round trips each); under normal typing
+  // each attempt was superseded by the next before it could dispatch, so the
+  // committed filter lagged the input by seconds. The draft is the display —
+  // the listing only needs the pattern once the burst pauses. All callers of
+  // one burst resolve with the final commit's outcome.
+  const FILTER_DEBOUNCE_MS = 150;
+  let filterTimer: ReturnType<typeof setTimeout> | undefined;
+  let filterPattern = "";
+  let filterWaiters: Array<(outcome: Awaited<ReturnType<typeof sortOrchestrator.filter>>) => void> = [];
+  function applyFilter(pattern: string) {
+    filterPattern = pattern;
+    if (filterTimer !== undefined) clearTimeout(filterTimer);
+    const settled = new Promise<Awaited<ReturnType<typeof sortOrchestrator.filter>>>((resolve) =>
+      filterWaiters.push(resolve),
+    );
+    filterTimer = setTimeout(() => {
+      filterTimer = undefined;
+      const waiters = filterWaiters;
+      filterWaiters = [];
+      const request = held() ?? windowFor(currentViewport(), listingTotal());
+      void sortOrchestrator.filter(filterPattern, request).then((outcome) => {
+        for (const resolve of waiters) resolve(outcome);
+      });
+    }, FILTER_DEBOUNCE_MS);
+    return settled;
+  }
+
+  async function clearFilter(event: KeyboardEvent) {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    projectionState.editDraft("");
+    const outcome = await applyFilter("");
+    if (outcome === "published") scroller?.focus();
+  }
+
+  async function navigateBreadcrumb(target: string) {
+    const request = held() ?? windowFor(currentViewport(), listingTotal());
+    await sortOrchestrator.navigate(target, request);
+  }
+
+  function openKeyboardContextMenu(event: KeyboardEvent) {
+    if (event.key !== "F10" || !event.shiftKey || scroller == null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const activeId = activeRowOptionId(props.side, placed());
+    const intent = deriveKeyboardContextMenuIntent({
+      side: props.side,
+      tab: props.tab,
+      windowOffset: held()?.offset ?? 0,
+      renderedRowCount: rows().length,
+      cursorIndex: window_()?.cursor_index,
+      origin: scroller,
+      rowForIndex: () => activeId == null ? null : document.getElementById(activeId),
+    });
+    if (intent != null) props.onContextMenu(intent);
+  }
+
+  let rightPointerMenuIndex: number | null = null;
+
+  function publishRowContextMenu(event: MouseEvent, index: number) {
+    if (scroller == null) return;
+    props.onContextMenu({
+      side: props.side,
+      tab: props.tab,
+      index,
+      anchor: { x: event.clientX, y: event.clientY },
+      origin: scroller,
+    });
+  }
+
+  function openRightPointerContextMenu(event: MouseEvent, index: number) {
+    if (event.button !== 2) return;
+    rightPointerMenuIndex = index;
+    publishRowContextMenu(event, index);
+  }
+
+  function openNativeContextMenu(event: MouseEvent, index: number) {
+    event.preventDefault();
+    if (rightPointerMenuIndex === index) {
+      rightPointerMenuIndex = null;
+      return;
+    }
+    publishRowContextMenu(event, index);
+  }
 
   return (
     <div class="panel">
+      <Show when={chrome()}>
+        {(snapshot) => {
+          const provider = () => providerPresentation(snapshot().provider_kind, snapshot().provider_label);
+          return <div class="panel__chrome">
+            <button
+              type="button"
+              class="panel__drive-menu"
+              data-testid={paneDriveMenuTestId(props.side)}
+              aria-label={`${paneLabel()} locations`}
+              title="Open a drive or location"
+              onClick={() => props.onDriveMenu()}
+            >
+              <svg class="panel__drive-menu-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                <path d={phosphorPaths.driveMenu} />
+              </svg>
+            </button>
+            <div class="panel__provider" data-testid={`pane-${props.side}-provider`}>
+              <svg class="panel__provider-icon" data-icon={provider().icon} viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                <For each={providerGlyph(snapshot().provider_kind).paths}>{(path) => <path d={path} />}</For>
+              </svg>
+              <span>{provider().label}</span>
+            </div>
+            {/* Fed find results are not a folder: the accent chip makes the
+                state unmistakable at a glance, and the query summary names
+                what produced it. Breadcrumbs stay — they still show the real
+                directory underneath and remain the way out. */}
+            <Show when={snapshot().listing_kind === "find_results" ? (snapshot().find_results ?? null) : null}>
+              {(info) => (
+                <span
+                  class="panel__find-badge"
+                  data-testid={`pane-${props.side}-find-badge`}
+                  title={`${info().pattern} in ${info().root} · ${info().total} hits`}
+                >
+                  <span class="panel__find-badge-label">Find results</span>
+                  <span class="panel__find-badge-query">
+                    {info().pattern} in {info().root} · {info().total} hits
+                  </span>
+                </span>
+              )}
+            </Show>
+            <nav class="panel__breadcrumbs" aria-label={`${paneLabel()} location`} data-testid={`pane-${props.side}-breadcrumbs`}>
+              <For each={snapshot().breadcrumbs}>{(crumb, index) =>
+                <>
+                  {/* No separator right after the root crumb: "/home" reads as
+                      one path segment, "/ /home" does not. */}
+                  <Show when={index() > 1}>
+                    <span class="panel__breadcrumb-separator" aria-hidden="true">/</span>
+                  </Show>
+                  <button type="button" data-testid={paneBreadcrumbTestId(props.side, index())} data-target={crumb.target}
+                    aria-current={index() === snapshot().breadcrumbs.length - 1 ? "location" : undefined}
+                    onClick={() => void navigateBreadcrumb(crumb.target)}>{crumb.label}</button>
+                </>
+              }</For>
+            </nav>
+          </div>;
+        }}
+      </Show>
+      <section
+        class="panel__capacity"
+        data-testid={`pane-${props.side}-capacity`}
+        data-capacity-state={capacity().state}
+        data-total-bytes={capacity().totalBytes ?? undefined}
+        data-available-bytes={capacity().availableBytes ?? undefined}
+      >
+        <Show when={capacity().usedRatio != null}>
+          <div
+            class="panel__capacity-track"
+            data-testid={`pane-${props.side}-capacity-track`}
+            role="meter"
+            aria-label={`${paneLabel()} used space`}
+            aria-valuemin={0}
+            aria-valuemax={capacity().totalBytes!}
+            aria-valuenow={capacity().usedBytes!}
+            aria-valuetext={capacity().meterText!}
+          >
+            <span
+              class="panel__capacity-fill"
+              data-testid={`pane-${props.side}-capacity-fill`}
+              style={{ width: `${capacity().usedRatio! * 100}%` }}
+            />
+          </div>
+        </Show>
+        <Show
+          when={capacity().state === "known"}
+          fallback={<span class="panel__capacity-unavailable">{capacity().wideCopy}</span>}
+        >
+          <span class="panel__capacity-copy">
+            <span class="panel__capacity-used">
+              {capacity().usedCopy}<span class="panel__capacity-separator" aria-hidden="true"> · </span>
+            </span>
+            <span class="panel__capacity-free">{capacity().freeCopy}</span>
+          </span>
+        </Show>
+      </section>
+      <div class="panel__filter">
+        <label for={`pane-${props.side}-quick-filter`}>{paneLabel()} quick filter</label>
+        <input
+          id={`pane-${props.side}-quick-filter`}
+          ref={filterInput}
+          type="search"
+          data-testid={`pane-${props.side}-quick-filter`}
+          value={draft()}
+          aria-label={`${paneLabel()} quick filter`}
+          onInput={(event) => {
+            projectionState.editDraft(event.currentTarget.value);
+            void applyFilter(event.currentTarget.value);
+          }}
+          onKeyDown={(event) => void clearFilter(event)}
+        />
+      </div>
+      <p
+        class="panel__status"
+        classList={{
+          "panel__status--streaming": state().kind === "streaming",
+          "panel__status--slow": state().kind === "slow",
+        }}
+        data-testid={`pane-${props.side}-status`}
+        data-announcement-count={announcementCount()}
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+      >{statusMessage()}</p>
+      <div class="panel__sort" role="group" aria-label={`${paneLabel()} sort controls`}>
+        <For each={headers()}>
+          {(header) => (
+            <button
+              type="button"
+              class="panel__sort-button"
+              data-testid={paneSortTestId(props.side, header.key)}
+              aria-label={header.accessibleName}
+              aria-pressed={header.pressed}
+              onClick={() => void sortByHeader(header.key)}
+            >
+              <span>{header.visibleLabel}</span>
+              <span class="panel__sort-direction" aria-hidden="true">{header.visibleIndicator}</span>
+            </button>
+          )}
+        </For>
+      </div>
       <Show when={failureMessage()}>
-        {(message) => <p class="panel__error">{message()}</p>}
+        {(message) => <p class="panel__error" role="alert" data-testid={`pane-${props.side}-listing-error`}>{message()}</p>}
       </Show>
       {/* The scroller stays mounted in every state — `fetchWindow` reads its
           `clientHeight` to size the first request, so it must exist before
@@ -276,8 +633,14 @@ export function FilePanel(props: FilePanelProps) {
       <div
         class="panel__scroller"
         data-testid={paneRowsTestId(props.side)}
+        role="listbox"
+        aria-label={`${paneLabel()} files`}
+        aria-busy={listingBusy()}
+        aria-multiselectable="true"
+        aria-activedescendant={activeRowOptionId(props.side, placed())}
         ref={scroller}
         onScroll={() => void fetchWindow()}
+        onKeyDown={openKeyboardContextMenu}
         tabindex="0"
       >
         <Show
@@ -285,10 +648,10 @@ export function FilePanel(props: FilePanelProps) {
           fallback={
             /* Full-height spacer: the scrollbar reflects the whole directory
                while only a window of rows exists in the DOM. */
-            <div class="panel__spacer" style={{ height: `${props.total * ROW_HEIGHT}px` }}>
+            <div class="panel__spacer" style={{ height: `${listingTotal() * rowHeight()}px` }}>
               <div
                 class="panel__rows"
-                style={{ transform: `translateY(${(held()?.offset ?? 0) * ROW_HEIGHT}px)` }}
+                style={{ transform: `translateY(${(held()?.offset ?? 0) * rowHeight()}px)` }}
               >
                 {/* `<Index>`, not `<For>`: row identity is positional here,
                     so the DOM nodes survive a re-fetch and only their
@@ -298,19 +661,62 @@ export function FilePanel(props: FilePanelProps) {
                 <Index each={placed()}>
                   {(entry) => (
                     <div
-                      class={`row ${roleClass(entry().row)}`}
+                      class="row"
+                      draggable="true"
+                      role="option"
+                      id={virtualOptionMetadata(props.side, entry(), listingTotal()).id}
+                      aria-selected={entry().row.selected}
+                      aria-posinset={virtualOptionMetadata(props.side, entry(), listingTotal()).posInSet}
+                      aria-setsize={virtualOptionMetadata(props.side, entry(), listingTotal()).setSize}
+                      /* One diffed effect owns every dynamic class. A reactive
+                         `class` alongside `classList` clobbers: when a reused
+                         row's role changes (dir → file on entering a
+                         directory), re-setting className wipes the classes
+                         whose classList inputs did not change — the cursor
+                         paint vanished exactly there. */
                       classList={{
+                        [roleClass(entry().row)]: true,
                         "row--selected": entry().row.selected,
                         "row--cursor": entry().isCursor,
                         "row--hidden": entry().row.is_hidden,
                       }}
-                      style={{ height: `${ROW_HEIGHT}px` }}
-                      onClick={() => props.onRowClick(entry().index)}
+                      style={{ height: `${rowHeight()}px` }}
+                      onDragStart={(event) => {
+                        const generation = window_()?.generation;
+                        if (generation == null || event.dataTransfer == null) {
+                          event.preventDefault();
+                          return;
+                        }
+                        event.dataTransfer.effectAllowed = "copyMove";
+                        event.dataTransfer.setData(HELM_DRAG_MIME, "1");
+                        props.onDragStart({
+                          pane: props.side,
+                          tab: props.tab,
+                          index: entry().index,
+                          generation,
+                        });
+                      }}
+                      onDragEnd={() => props.onDragEnd()}
+                      onMouseDown={(event) => openRightPointerContextMenu(event, entry().index)}
+                      onMouseUp={(event) => {
+                        if (event.button === 2) rightPointerMenuIndex = null;
+                      }}
+                      onClick={(event) => {
+                        if (event.button !== 0) return;
+                        props.onRowClick(entry().index, {
+                          ctrl: event.ctrlKey,
+                          shift: event.shiftKey,
+                        });
+                      }}
                       onDblClick={() => props.onRowActivate(entry().index)}
+                      onContextMenu={(event) => openNativeContextMenu(event, entry().index)}
                     >
-                      <EntryIcon row={entry().row} />
-                      <span class="row__name">{entry().row.name}</span>
+                      <span class="row__name-cell">
+                        <EntryIcon row={entry().row} />
+                        <span class="row__name">{entry().row.name}</span>
+                      </span>
                       <span class="row__size">{formatSize(entry().row)}</span>
+                      <span class="row__modified">{formatModified(entry().row.mtime)}</span>
                     </div>
                   )}
                 </Index>
@@ -326,16 +732,11 @@ export function FilePanel(props: FilePanelProps) {
               instead of only reasoning about it in a comment. */}
           <div class="empty-state">
             <EmptyDirectoryIcon />
-            <p class="empty-state__title">This folder is empty</p>
-            <p class="empty-state__hint">Nothing here yet — new files will appear automatically.</p>
+            <p class="empty-state__title">{emptyCopy().title}</p>
+            <p class="empty-state__hint">{emptyCopy().hint}</p>
           </div>
         </Show>
       </div>
-      <Show when={stillReading()}>
-        {/* Still enumerating: said out loud, because a partial listing that
-            looks final is how a user concludes a file is missing. */}
-        <p class="panel__streaming">still reading…</p>
-      </Show>
     </div>
   );
 }

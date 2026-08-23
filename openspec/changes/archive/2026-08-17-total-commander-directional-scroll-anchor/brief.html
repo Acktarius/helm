@@ -1,0 +1,42 @@
+<!-- forge-brief-specs-hash:22a896840cef00a0 -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Directional cursor scroll anchor</title>
+  <style>
+    body { margin: 0; background: #f7f7f5; color: #202124; font: 16px/1.55 system-ui, sans-serif; }
+    main { max-width: 48rem; margin: 0 auto; padding: 3rem 1.5rem 5rem; }
+    h1 { font-size: 2rem; line-height: 1.15; margin: 0 0 1.5rem; }
+    h2 { font-size: 1.2rem; margin: 2rem 0 .5rem; }
+    p, ul { margin: .5rem 0 1rem; }
+    code { background: #e9e9e6; padding: .1rem .3rem; border-radius: 4px; }
+  </style>
+</head>
+<body><main>
+  <h1>Directional cursor scroll anchor</h1>
+  <h2>TL;DR</h2>
+  <p>Holding Up will keep the active row four rows below the top of the pane. Holding Down will keep it four rows above the bottom. Reversing direction will switch to the other edge immediately instead of letting the row drift through the pane.</p>
+  <h2>What you'll get</h2>
+  <ul>
+    <li>A stable cursor position for every landed repeated Arrow-key move.</li>
+    <li>Immediate top/bottom re-anchoring when direction reverses.</li>
+    <li>The existing safe behavior at the first and last rows and in short panes.</li>
+    <li>Manual wheel or trackpad scrolling still stays where the user put it until the cursor moves.</li>
+  </ul>
+  <h2>How it works</h2>
+  <p>The panel compares consecutive core-owned cursor projections only when they belong to the same listing. A lower index means Up and targets the top four-row boundary; a higher index means Down and targets the bottom boundary. Initial loads and real listing changes keep minimum-movement reveal.</p>
+  <h2>What changes for you</h2>
+  <p>The visible active row no longer crosses the pane while a direction is held. Its distance from the relevant edge stays fixed, matching the expected Total Commander navigation rhythm.</p>
+  <h2>Risks and open questions</h2>
+  <p>A same-listing mouse cursor move also has a direction and can use the same anchor. Core remains the only cursor owner, and unchanged manual scroll remains untouched.</p>
+  <h2>Out of scope</h2>
+  <p>No key binding, selection styling, animation, API, or core cursor behavior changes.</p>
+  <h2>Work overview</h2>
+  <ul>
+    <li>Directional scroll model — 2 focused test-first tasks.</li>
+    <li>Runtime wiring and real-WebKit product proof — 2 tasks.</li>
+  </ul>
+</main></body>
+</html>

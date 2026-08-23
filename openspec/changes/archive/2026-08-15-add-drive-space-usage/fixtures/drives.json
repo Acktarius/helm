@@ -1,0 +1,14 @@
+[
+  {
+    "root": "/fixture-system",
+    "label": "Fixture system",
+    "kind": "system",
+    "total_bytes": 274877906944,
+    "available_bytes": 12884901888
+  },
+  {
+    "root": "/fixture-network",
+    "label": "Fixture network",
+    "kind": "network"
+  }
+]

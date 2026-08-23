@@ -140,6 +140,10 @@ fn normalize_remote_root(root: &str) -> String {
 }
 
 impl VfsProvider for SftpProvider {
+    fn kind(&self) -> crate::ProviderKind {
+        crate::ProviderKind::Sftp
+    }
+
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             list: true,

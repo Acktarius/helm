@@ -115,6 +115,30 @@ pub enum CoreError {
     /// `hotlist.add` (or added under a different label).
     #[error("no hotlist entry named `{0}`")]
     UnknownHotlistEntry(String),
+    /// The hotlist TOML document is malformed or violates its schema.
+    #[error("hotlist file `{path}` could not be parsed: {reason}")]
+    HotlistSyntax {
+        /// File that failed parsing or validation.
+        path: String,
+        /// Parser or validation detail.
+        reason: String,
+    },
+    /// The hotlist file declares a schema version this build cannot read.
+    #[error("hotlist file declares unsupported version {found} (this build supports version {supported})")]
+    HotlistUnsupportedVersion {
+        /// Version found in the file.
+        found: u64,
+        /// Version supported by this build.
+        supported: u32,
+    },
+    /// Reading, writing, resolving, or attaching the hotlist store failed.
+    #[error("hotlist store I/O error at `{path}`: {reason}")]
+    HotlistIo {
+        /// Path or logical store target that failed.
+        path: String,
+        /// I/O or missing-store detail.
+        reason: String,
+    },
     /// `locations.open` named an id that is not in the current locations
     /// registry (drive cache mapping). The pane path is left unchanged.
     #[error("no location is registered under id `{0}`")]
@@ -135,6 +159,16 @@ pub enum CoreError {
         index: u64,
         /// How many rows the active view actually has right now.
         total: u64,
+    },
+    /// `cursor.to` carried the generation of a previously rendered listing,
+    /// but the active tab has changed since then. Refused before resolving
+    /// the numeric index so it cannot silently name another entry.
+    #[error("cursor listing generation mismatch: expected {expected}, actual {actual}")]
+    CursorGenerationMismatch {
+        /// Generation rendered by the caller.
+        expected: u64,
+        /// Generation active when core checked the command.
+        actual: u64,
     },
     /// `crate::dispatch::handle_query` was given a workspace-scoped query
     /// (`Query::ListWindow`/`Query::Workspace`/`Query::Hotlist`/
@@ -193,6 +227,16 @@ pub enum CoreError {
         index: u64,
         /// How many hits the active find session currently has.
         total: u64,
+    },
+    /// `find.start` with `regex: true` carried a name pattern part that
+    /// failed to compile as a regular expression. Refused up front so no
+    /// walk worker starts for a search that could never match.
+    #[error("invalid find name regex `{pattern}`: {reason}")]
+    InvalidNameRegex {
+        /// The offending pattern part (split on `;`).
+        pattern: String,
+        /// Human-readable compile error from the regex engine.
+        reason: String,
     },
     /// `view.close` / `view.set_mode` / `view.goto` / viewer queries with no
     /// active [`crate::ViewerSession`] on the workspace.
@@ -401,6 +445,16 @@ impl From<crate::SettingsError> for CoreError {
                 value,
                 expected,
             },
+            crate::SettingsError::InvalidRange {
+                key,
+                value,
+                min,
+                max,
+            } => CoreError::SettingsInvalidChoice {
+                key,
+                value: value.to_string(),
+                expected: format!("{min}..={max}"),
+            },
             crate::SettingsError::Io { path, reason } => {
                 CoreError::SettingsIo(format!("`{path}`: {reason}"))
             }
@@ -427,6 +481,22 @@ impl From<crate::SessionError> for CoreError {
             crate::SessionError::Io { path, reason } => {
                 CoreError::SessionIo(format!("`{path}`: {reason}"))
             }
+        }
+    }
+}
+
+/// Preserve each durable-hotlist failure as its own core error so the API
+/// boundary never has to parse [`crate::HotlistError`]'s display text.
+impl From<crate::HotlistError> for CoreError {
+    fn from(err: crate::HotlistError) -> Self {
+        match err {
+            crate::HotlistError::Syntax { path, reason } => {
+                CoreError::HotlistSyntax { path, reason }
+            }
+            crate::HotlistError::UnsupportedVersion { found, supported } => {
+                CoreError::HotlistUnsupportedVersion { found, supported }
+            }
+            crate::HotlistError::Io { path, reason } => CoreError::HotlistIo { path, reason },
         }
     }
 }
@@ -511,10 +581,33 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some(index.to_string()),
             Some("re-query Query::Workspace for valid tab indices"),
         ),
+        CoreError::CursorGenerationMismatch { expected, actual } => (
+            Kind::CursorGenerationMismatch {
+                expected: *expected,
+                actual: *actual,
+            },
+            None,
+            Some("re-query the active listing and retry with its generation"),
+        ),
         CoreError::UnknownHotlistEntry(name) => (
             Kind::UnknownHotlistEntry,
             Some(name.clone()),
             Some("add the entry with hotlist.add first"),
+        ),
+        CoreError::HotlistSyntax { path, .. } => (
+            Kind::HotlistSyntax,
+            Some(path.clone()),
+            Some("fix the hotlist TOML and restart Helm"),
+        ),
+        CoreError::HotlistUnsupportedVersion { found, .. } => (
+            Kind::HotlistUnsupportedVersion,
+            Some(found.to_string()),
+            Some("upgrade Helm, or restore a supported hotlist file version"),
+        ),
+        CoreError::HotlistIo { path, .. } => (
+            Kind::HotlistIo,
+            Some(path.clone()),
+            Some("check the hotlist file path and permissions, and ensure a store is attached"),
         ),
         CoreError::UnknownLocation(id) => (
             Kind::UnknownLocation,
@@ -581,6 +674,15 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::FindHitOutOfRange,
             Some(index.to_string()),
             Some("choose an index within the current find results"),
+        ),
+        // Phase-1 power-search: no dedicated `ApiErrorKind` exists yet and
+        // helm-api is frozen in this phase, so an invalid find name regex
+        // classifies as a bad-argument refusal (which it is — the command
+        // args carried it). A dedicated kind is a helm-api follow-up.
+        CoreError::InvalidNameRegex { pattern, .. } => (
+            Kind::InvalidArguments,
+            Some(pattern.clone()),
+            Some("fix the name regex and retry find.start"),
         ),
         CoreError::NoViewerSession => (
             Kind::NoViewerSession,
@@ -919,8 +1021,24 @@ mod tests {
                 count: 1,
             },
             CoreError::UnknownHotlistEntry("x".into()),
+            CoreError::HotlistSyntax {
+                path: "/tmp/hotlist.toml".into(),
+                reason: "bad".into(),
+            },
+            CoreError::HotlistUnsupportedVersion {
+                found: 99,
+                supported: 1,
+            },
+            CoreError::HotlistIo {
+                path: "/tmp/hotlist.toml".into(),
+                reason: "denied".into(),
+            },
             CoreError::UnknownLocation("x".into()),
             CoreError::CursorIndexOutOfRange { index: 1, total: 1 },
+            CoreError::CursorGenerationMismatch {
+                expected: 1,
+                actual: 2,
+            },
             CoreError::NoWorkspace,
             CoreError::ListingTimeout,
             CoreError::SettingsSyntax("bad".into()),

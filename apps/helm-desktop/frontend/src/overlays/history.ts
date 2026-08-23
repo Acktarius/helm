@@ -1,7 +1,8 @@
 /**
  * Pure helpers for the directory history overlay.
  */
-import { dispatch, query } from "../api";
+import { query } from "../api";
+import { dispatch } from "../coreCommandGateway";
 import type { QueryResult, TabHistory } from "../generated/api";
 
 export type HistorySection = "back" | "forward";

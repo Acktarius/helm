@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { SettingsSnapshot, ThemeChoice } from "../generated/api";
+import type { DensityChoice, SettingsSnapshot, ThemeChoice } from "../generated/api";
 
 const queryMock = vi.fn();
 const dispatchMock = vi.fn();
 vi.mock("../api", () => ({
   query: (...args: unknown[]) => queryMock(...args),
+}));
+vi.mock("../coreCommandGateway", () => ({
   dispatch: (...args: unknown[]) => dispatchMock(...args),
 }));
 
@@ -15,14 +17,19 @@ const {
   THEME_OPTIONS,
   themeOptionIndex,
   ThemeListController,
+  loadDensity,
+  selectDensity,
+  DENSITY_OPTIONS,
+  densityOptionIndex,
+  DensityListController,
 } = await import("./appearance");
-const { EXPLICIT_THEMES } = await import("../theme");
+const { EXPLICIT_THEMES, EXPLICIT_DENSITIES } = await import("../theme");
 
 /** Shape-complete `SettingsSnapshot` fixture (same idiom as
  *  `intro/registry.test.ts`'s `settings()`) — only `ui.theme` varies per test. */
-function settingsFixture(theme: ThemeChoice): SettingsSnapshot {
+function settingsFixture(theme: ThemeChoice, density?: DensityChoice): SettingsSnapshot {
   return {
-    ui: { first_run_seen: true, theme },
+    ui: { first_run_seen: true, theme, ...(density === undefined ? {} : { density }) },
     keymap: { preset: "helm-default" },
     tools: { editor: "" },
     viewer: { default_mode: "auto" },
@@ -293,5 +300,119 @@ describe("ThemeListController", () => {
     expect(recorder.highlightIndex()).toBe(themeOptionIndex("light"));
     expect(recorder.appliedTheme()).toBe("light");
     expect(root.getAttribute("data-theme")).toBe("light");
+  });
+});
+
+// --------------------------------------------------------------- density ---
+// The density picker is the theme picker's twin (ADR-0072); these tests
+// mirror the theme suites above one for one where behavior is picker-owned,
+// and stay lean where DensityListController is a thin adapter over the
+// already-tested SettingChoiceController.
+
+describe("DENSITY_OPTIONS", () => {
+  it("is default plus every explicit density theme.ts recognizes, derived rather than retyped", () => {
+    expect(DENSITY_OPTIONS[0]?.id).toBe("default");
+    expect(DENSITY_OPTIONS.slice(1).map((option) => option.id)).toEqual([...EXPLICIT_DENSITIES]);
+  });
+
+  it("has no duplicate ids and no blank label", () => {
+    const ids = DENSITY_OPTIONS.map((option) => option.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const option of DENSITY_OPTIONS) {
+      expect(option.label.trim().length).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe("loadDensity", () => {
+  it("returns the density Query::Settings actually holds, not a hardcoded default", async () => {
+    queryMock.mockResolvedValueOnce({ Settings: settingsFixture("system", "compact") });
+
+    await expect(loadDensity()).resolves.toBe("compact");
+    expect(queryMock).toHaveBeenCalledWith("Settings");
+  });
+
+  it("defaults to \"default\" when the wire snapshot omits the additive field", async () => {
+    queryMock.mockResolvedValueOnce({ Settings: settingsFixture("system") });
+
+    await expect(loadDensity()).resolves.toBe("default");
+  });
+
+  it("rejects when the bridge answers a different query", async () => {
+    queryMock.mockResolvedValueOnce({ Workspace: {} });
+
+    await expect(loadDensity()).rejects.toThrow("expected a Settings result");
+  });
+});
+
+describe("selectDensity", () => {
+  it("dispatches UpdateSettings with the picked density", async () => {
+    queryMock.mockResolvedValueOnce({ Settings: settingsFixture("system", "compact") });
+
+    await selectDensity("compact");
+
+    expect(dispatchMock).toHaveBeenCalledWith({ UpdateSettings: { density: "compact" } });
+  });
+
+  it("re-queries after writing and returns what the store actually holds — not the clicked value", async () => {
+    queryMock.mockResolvedValueOnce({ Settings: settingsFixture("system", "comfortable") });
+
+    const persisted = await selectDensity("compact");
+
+    expect(persisted).toBe("comfortable");
+    expect(persisted).not.toBe("compact");
+  });
+
+  it("genuinely sets data-density on the root element to the re-queried value", async () => {
+    queryMock.mockResolvedValueOnce({ Settings: settingsFixture("system", "compact") });
+
+    await selectDensity("comfortable");
+
+    expect(root.getAttribute("data-density")).toBe("compact");
+  });
+
+  it("clears data-density when the persisted density is default, mirroring densityAttribute's null mapping", async () => {
+    queryMock.mockResolvedValueOnce({ Settings: settingsFixture("system", "default") });
+
+    await selectDensity("compact");
+
+    expect(root.getAttribute("data-density")).toBeNull();
+  });
+});
+
+describe("densityOptionIndex", () => {
+  it("finds the option matching the given density, not a stand-in constant", () => {
+    expect(densityOptionIndex("comfortable")).toBe(
+      DENSITY_OPTIONS.findIndex((option) => option.id === "comfortable"),
+    );
+    expect(densityOptionIndex("comfortable")).toBeGreaterThan(0);
+  });
+
+  it("falls back to 0 for null (density not loaded yet)", () => {
+    expect(densityOptionIndex(null)).toBe(0);
+  });
+});
+
+describe("DensityListController", () => {
+  it("moves the highlight synchronously and applies the selected density through the store round trip", async () => {
+    queryMock.mockResolvedValue({ Settings: settingsFixture("system", "compact") });
+    const highlights: number[] = [];
+    let applied: DensityChoice | null = null;
+    const controller = new DensityListController({
+      onHighlightChange: (index) => highlights.push(index),
+      onDensityApplied: (density) => {
+        applied = density;
+      },
+      onError: () => {},
+    });
+    controller.initialize("default");
+
+    controller.move(1);
+    expect(controller.highlightIndex()).toBe(1);
+
+    await controller.confirmHighlighted();
+    expect(applied).toBe("compact");
+    expect(root.getAttribute("data-density")).toBe("compact");
+    expect(highlights.length).toBeGreaterThan(0);
   });
 });

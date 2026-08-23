@@ -18,7 +18,7 @@
  *
  * They are on the statusbar too (`main.tsx`), which is where a user actually
  * notices them — see `./diagnostics.ts`'s header for that argument. This
- * section is the place someone who *is* looking can see all four stores at
+ * section is the place someone who *is* looking can see all five stores at
  * once, including the queue, whose statusbar line is fed by `QueueStatus`.
  * Nothing is rendered at all when every store loaded cleanly: an empty
  * "Errors:" box is noise, and the spec requires a healthy start to report
@@ -30,6 +30,7 @@ import type { SortDirection, SortKey } from "../generated/api";
 import { configProblems, loadConfigDiagnostics, type ConfigProblem } from "./diagnostics";
 import {
   createConfirmDeleteController,
+  createFnBarHiddenController,
   createShowHiddenController,
   createSortDirectionController,
   createSortKeyController,
@@ -41,6 +42,7 @@ import {
 export function GeneralSection() {
   const [showHidden, setShowHidden] = createSignal(false);
   const [confirmDelete, setConfirmDelete] = createSignal(true);
+  const [fnBarHidden, setFnBarHidden] = createSignal(false);
   const [sortKeyHighlight, setSortKeyHighlight] = createSignal(0);
   const [sortKeyStored, setSortKeyStored] = createSignal<SortKey | null>(null);
   const [sortDirectionHighlight, setSortDirectionHighlight] = createSignal(0);
@@ -54,6 +56,7 @@ export function GeneralSection() {
     onValueChange: setConfirmDelete,
     onError: setError,
   });
+  const fnBar = createFnBarHiddenController({ onValueChange: setFnBarHidden, onError: setError });
   const sortKey = createSortKeyController({
     onHighlightChange: setSortKeyHighlight,
     onApplied: setSortKeyStored,
@@ -70,6 +73,7 @@ export function GeneralSection() {
       .then((settings) => {
         hidden.initialize(settings.showHidden);
         confirm.initialize(settings.confirmPermanentDelete);
+        fnBar.initialize(settings.fnBarHidden);
         sortKey.initialize(settings.sortKey);
         setSortKeyStored(settings.sortKey);
         sortDirection.initialize(settings.sortDirection);
@@ -130,6 +134,16 @@ export function GeneralSection() {
             onChange={(event) => void confirm.set(event.currentTarget.checked)}
           />
           Ask before a permanent (non-trash) delete
+        </label>
+
+        <label class="settings-overlay__toggle">
+          <input
+            type="checkbox"
+            checked={fnBarHidden()}
+            data-testid="general-fn-bar-hidden"
+            onChange={(event) => void fnBar.set(event.currentTarget.checked)}
+          />
+          Hide the bottom function-key bar
         </label>
 
         <p class="settings-overlay__label" id="general-sort-key-label">

@@ -12,12 +12,13 @@
 //! `nav.refresh`, `nav.open_in_other_pane`, `nav.quick_filter`, `view.sort`,
 //! `cursor.up`, `cursor.down`, `cursor.first`, `cursor.last`,
 //! `cursor.page_up`, `cursor.page_down`, `cursor.to`, `tab.new`,
-//! `tab.close`, `tab.close_others`, `tab.next`, `tab.prev`, `nav.history_back`,
+//! `tab.activate`, `tab.close`, `tab.close_others`, `tab.next`, `tab.prev`,
+//! `nav.history_back`,
 //! `nav.history_forward`, `nav.history_list`, `hotlist.add`, `hotlist.go`,
 //! `select.toggle`, `select.toggle_size`, `select.pattern`,
 //! `select.pattern_deselect`, `select.invert`, `select.all`,
-//! `palette.open`, `panel.drive_menu` — 33 ids (including UI entry-point
-//! no-ops). `panel.toggle_hidden` is a 34th, added below alongside the
+//! `palette.open`, `panel.drive_menu`, `queue.panel_open` — 35 ids (including UI entry-point
+//! no-ops). `panel.toggle_hidden` is a 36th, added below alongside the
 //! others.
 //!
 //! Phase 3A-ii added the file operations, wired by [`attach_file_handlers`]
@@ -46,6 +47,7 @@
 //! Phase 7-ii (`phase-7-ii-config-ui`) task 3.3 adds `ui.settings_open` —
 //! the Config UI overlay's entry point, same UI entry-point no-op shape as
 //! `palette.open` / `nav.history_list` / `panel.drive_menu` below.
+//! `ui.help_open` follows the same contract for Keyboard Help.
 //!
 //! # UI entry-point no-ops (wired, no workspace mutation)
 //! - `nav.history_list` — surfaces a history menu; core returns `Ok(())`
@@ -61,9 +63,13 @@
 //!   `phase-7-ii-config-ui`): reachable from the palette only, per that
 //!   change's design decision — see `command::catalog`'s doc comment on
 //!   this id for the reasoning.
+//! - `ui.help_open` — opens Keyboard Help after successful execution; F1
+//!   resolves through the live keymap rather than frontend policy.
+//! - `queue.panel_open` — confirms the frontend-owned job panel entry point;
+//!   queue submission and control remain separate commands.
 //!
 //! # `file.copy_path` (ADR-0051 shape, but NOT a no-op — task 4.1)
-//! Unlike the three above, `file.copy_path`'s handler can fail: it owns the
+//! Unlike the entries above, `file.copy_path`'s handler can fail: it owns the
 //! yes/no decision of whether the active pane has a cursor entry
 //! ([`CoreError::NothingChosen`] when not, the same refusal `file.rename`
 //! already uses via [`Workspace::cursor_path`]) but never mutates workspace
@@ -77,7 +83,8 @@
 //!
 //! 33 + 8 file + 1 queue-control + 5 locations + 4 connections + 4 find +
 //! 5 view + 1 file.edit + 1 shell.open_terminal + 1 ui.theme_cycle +
-//! 1 file.copy_path + 1 ui.settings_open + 1 connections.manager_open
+//! 1 file.copy_path + 1 ui.settings_open + 1 ui.help_open +
+//! 1 queue.panel_open + 1 connections.manager_open
 //! wired accounts for the catalog.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
@@ -104,8 +111,8 @@ use crate::command::{
     ConnectionsSaveArgs, CursorToArgs, DeletePermanentArgs, FileEditArgs, FindJumpArgs,
     FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs,
-    PageArgs, PaneArgs, PatternArgs, Registry, SortArgs, TabCloseArgs, ViewGotoArgs, ViewModeArg,
-    ViewOpenArgs, ViewSetModeArgs,
+    PageArgs, PaneArgs, PatternArgs, Registry, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
+    TabActivateArgs, TabCloseArgs, ViewGotoArgs, ViewModeArg, ViewOpenArgs, ViewSetModeArgs,
 };
 use crate::connections::{ConnectionKind, SavedConnection};
 use crate::error::{CoreError, Result};
@@ -308,12 +315,16 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     )?;
     registry.attach_handler::<CursorToArgs, _>(
         CommandId::new("cursor.to"),
-        |ws, args: CursorToArgs| ws.cursor_to(args.index),
+        |ws, args: CursorToArgs| ws.cursor_to_with_generation(args.index, args.generation),
     )?;
 
     registry.attach_handler::<NoArgs, _>(CommandId::new("tab.new"), |ws, NoArgs| {
         ws.new_tab(ws.active_side())
     })?;
+    registry.attach_handler::<TabActivateArgs, _>(
+        CommandId::new("tab.activate"),
+        |ws, args: TabActivateArgs| ws.activate_tab_by_id(helm_api::TabId::new(args.tab)),
+    )?;
     registry.attach_handler::<TabCloseArgs, _>(
         CommandId::new("tab.close"),
         |ws, args: TabCloseArgs| match args.tab {
@@ -354,6 +365,14 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NoArgs, _>(CommandId::new("select.toggle"), |ws, NoArgs| {
         ws.toggle_selection()
     })?;
+    registry.attach_handler::<SelectToggleAtArgs, _>(
+        CommandId::new("select.toggle_at"),
+        |ws, args: SelectToggleAtArgs| ws.toggle_selection_at(args.index),
+    )?;
+    registry.attach_handler::<SelectRangeToArgs, _>(
+        CommandId::new("select.range_to"),
+        |ws, args: SelectRangeToArgs| ws.select_range_to(args.index, args.additive),
+    )?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("select.toggle_size"), |ws, NoArgs| {
         ws.toggle_selection_and_size()
     })?;
@@ -454,17 +473,13 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
 
     registry.attach_handler::<FindStartArgs, _>(
         CommandId::new("find.start"),
-        |ws, args: FindStartArgs| {
-            let root = match args.root {
-                Some(raw) => Some(VPath::parse(&raw)?),
-                None => None,
-            };
-            ws.start_find(args.name, args.content, root)
-        },
+        |ws, args: FindStartArgs| ws.start_find(args),
     )?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("find.cancel"), |ws, NoArgs| {
         ws.cancel_find()
     })?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("find.stop"), |ws, NoArgs| ws.stop_find())?;
     registry.attach_handler::<FindJumpArgs, _>(
         CommandId::new("find.jump"),
         |ws, args: FindJumpArgs| ws.jump_find(args.index),
@@ -519,6 +534,11 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NoArgs, _>(CommandId::new("ui.theme_cycle"), |ws, NoArgs| {
         ws.cycle_theme()
     })?;
+    // UI entry-point: frontend focuses the active pane's quick-filter editor after Ok.
+    registry.attach_handler::<NoArgs, _>(
+        CommandId::new("ui.quick_filter_open"),
+        |_ws, NoArgs| Ok(()),
+    )?;
     // UI entry-point: frontend opens the command palette after Ok.
     registry.attach_handler::<NoArgs, _>(CommandId::new("palette.open"), |_ws, NoArgs| Ok(()))?;
     // UI entry-point: frontend opens the locations overlay after Ok.
@@ -531,6 +551,12 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     // (ADR-0051, phase-7-ii-config-ui task 3.3).
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("ui.settings_open"), |_ws, NoArgs| Ok(()))?;
+    // UI entry-point: frontend opens keyboard Help after Ok.
+    registry.attach_handler::<NoArgs, _>(CommandId::new("ui.help_open"), |_ws, NoArgs| Ok(()))?;
+    // UI entry-point: frontend opens its local job panel after Ok. Queue
+    // submission and control remain separate commands.
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("queue.panel_open"), |_ws, NoArgs| Ok(()))?;
     // UI entry-point: frontend opens the connection manager after Ok
     // (phase-7-iii-deferred-chrome task 6.3).
     registry.attach_handler::<NoArgs, _>(
@@ -571,6 +597,14 @@ impl Workspace {
     /// only when the selection produced nothing), so the two-enumeration mix
     /// that batching exists to prevent cannot re-enter through the fallback.
     pub(crate) fn chosen_paths(&self) -> Result<Vec<VPath>> {
+        // Find-results mode: selection is empty by design (v1), so the
+        // chosen set is exactly the hit under the find cursor — its full
+        // path, no basename join against the tab's directory.
+        if let Some(hit) = self.active_find_cursor_hit() {
+            return hit
+                .map(|hit| vec![hit.path])
+                .ok_or(CoreError::NothingChosen);
+        }
         let tab = self.column(self.active_side()).active();
         let selection: Vec<crate::listing::EntryId> = tab.selection().iter().copied().collect();
         let mut rows = tab
@@ -612,6 +646,10 @@ impl Workspace {
     /// `None`. That shared computation is the reason a read and a command
     /// cannot disagree about which entry the cursor is on.
     pub(crate) fn cursor_path(&self) -> Result<VPath> {
+        // Find-results mode: the hit under the find cursor, full path.
+        if let Some(hit) = self.active_find_cursor_hit() {
+            return hit.map(|hit| hit.path).ok_or(CoreError::NothingChosen);
+        }
         let tab = self.column(self.active_side()).active();
         let row = tab
             .cursor_row_within_epoch()
@@ -725,6 +763,8 @@ impl Workspace {
         &self,
         theme: Option<String>,
         first_run_seen: Option<bool>,
+        pane_split_percent: Option<i64>,
+        fn_bar_hidden: Option<bool>,
         preset: Option<String>,
         editor: Option<String>,
         default_mode: Option<String>,
@@ -732,14 +772,25 @@ impl Workspace {
         sort_key: Option<String>,
         sort_direction: Option<String>,
         confirm_permanent_delete: Option<bool>,
+        density: Option<String>,
     ) -> Result<()> {
         let store = crate::dispatch::settings_store(self)?;
         let mut settings = store.load().map_err(CoreError::from)?;
+        let pane_split_percent = pane_split_percent
+            .map(crate::settings::validate_pane_split_percent)
+            .transpose()
+            .map_err(CoreError::from)?;
         if let Some(theme) = theme {
             settings.ui.theme = crate::ThemeChoice::parse(&theme).map_err(CoreError::from)?;
         }
         if let Some(first_run_seen) = first_run_seen {
             settings.ui.first_run_seen = first_run_seen;
+        }
+        if let Some(pane_split_percent) = pane_split_percent {
+            settings.ui.pane_split_percent = pane_split_percent;
+        }
+        if let Some(fn_bar_hidden) = fn_bar_hidden {
+            settings.ui.fn_bar_hidden = fn_bar_hidden;
         }
         if let Some(preset) = preset {
             settings.keymap.preset =
@@ -766,6 +817,10 @@ impl Workspace {
         if let Some(confirm_permanent_delete) = confirm_permanent_delete {
             settings.safety.confirm_permanent_delete = confirm_permanent_delete;
         }
+        if let Some(density) = density {
+            settings.ui.density =
+                crate::settings::DensityChoice::parse(&density).map_err(CoreError::from)?;
+        }
         store.save(&settings).map_err(CoreError::from)
     }
 
@@ -782,6 +837,9 @@ impl Workspace {
             .theme;
         self.update_settings(
             Some(current.next().as_str().to_owned()),
+            None,
+            None,
+            None,
             None,
             None,
             None,
@@ -828,6 +886,13 @@ mod tests {
         wait_complete(ws.column(PaneSide::Left).active().session());
         wait_complete(ws.column(PaneSide::Right).active().session());
         ws
+    }
+
+    fn attach_temp_hotlist_store(ws: &mut Workspace) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("temp hotlist dir");
+        ws.attach_hotlist_store(crate::HotlistStore::at(dir.path().join("hotlist.toml")))
+            .expect("attach empty hotlist store");
+        dir
     }
 
     /// The left column's active tab's cursor, resolved to the entry name it
@@ -1181,6 +1246,7 @@ mod tests {
         let registry = build_registry().expect("registry must build");
         let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
         let mut ws = workspace(vfs, "/a/b", "/a");
+        let _hotlist_dir = attach_temp_hotlist_store(&mut ws);
 
         registry
             .dispatch(&mut ws, "hotlist.add", serde_json::Value::Null)
@@ -1194,6 +1260,32 @@ mod tests {
             .dispatch(&mut ws, "hotlist.go", json!({"name": "b"}))
             .expect("hotlist.go dispatch must succeed");
         assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a/b"));
+    }
+
+    #[test]
+    fn dispatching_ui_quick_filter_open_preserves_committed_listing_state() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/keep.txt", 1)
+            .file("/a/skip.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        ws.quick_filter("keep").expect("commit filter");
+
+        let before = ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .query_window(0, 10);
+        registry
+            .dispatch(&mut ws, "ui.quick_filter_open", serde_json::Value::Null)
+            .expect("UI entry dispatch must succeed");
+        let tab = ws.column(PaneSide::Left).active();
+        let after = tab.session().query_window(0, 10);
+
+        assert_eq!(tab.session().filter().as_deref(), Some("keep"));
+        assert_eq!(after, before, "UI entry must preserve generation and rows");
     }
 
     #[test]
@@ -1385,6 +1477,7 @@ mod tests {
         let registry = build_registry().expect("registry must build");
         let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
         let mut ws = workspace(vfs, "/a/b", "/a");
+        let _hotlist_dir = attach_temp_hotlist_store(&mut ws);
 
         // Discriminating fixture: hotlist entry for /a/b, then navigate to
         // /a and open a second tab. A buggy handler that re-runs
@@ -1443,6 +1536,7 @@ mod tests {
         let registry = build_registry().expect("registry must build");
         let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
         let mut ws = workspace(vfs, "/a/b", "/a");
+        let _hotlist_dir = attach_temp_hotlist_store(&mut ws);
 
         // Discriminating fixture: same shape as palette.open's own test —
         // a seeded hotlist entry, a move that would make a re-add differ,
@@ -1499,6 +1593,7 @@ mod tests {
         let registry = build_registry().expect("registry must build");
         let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
         let mut ws = workspace(vfs, "/a/b", "/a");
+        let _hotlist_dir = attach_temp_hotlist_store(&mut ws);
 
         registry
             .dispatch(&mut ws, "hotlist.add", serde_json::Value::Null)
@@ -1541,6 +1636,74 @@ mod tests {
             ws.hotlist().entries(),
             expected_hotlist.as_slice(),
             "connections.manager_open must not mutate the hotlist"
+        );
+    }
+
+    #[test]
+    fn dispatching_queue_panel_open_succeeds_and_rejects_args_without_mutation() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
+        let mut ws = workspace(vfs, "/a/b", "/a");
+        let _hotlist_dir = attach_temp_hotlist_store(&mut ws);
+
+        registry
+            .dispatch(&mut ws, "hotlist.add", serde_json::Value::Null)
+            .expect("seed hotlist at /a/b");
+        registry
+            .dispatch(&mut ws, "nav.parent", serde_json::Value::Null)
+            .expect("move to /a so another hotlist entry would differ");
+        registry
+            .dispatch(&mut ws, "tab.new", serde_json::Value::Null)
+            .expect("seed second tab");
+
+        let engine = Arc::new(helm_ops::Engine::new(
+            ws.vfs_provider(),
+            ws.job_event_sink(),
+        ));
+        ws.attach_engine(Arc::clone(&engine));
+
+        let expected_path = ws.column(PaneSide::Left).active().path().clone();
+        let expected_tab_count = ws.column(PaneSide::Left).tabs().len();
+        let expected_hotlist: Vec<_> = ws.hotlist().entries().to_vec();
+        let expected_job_count = engine.jobs().len();
+        assert_eq!(
+            expected_hotlist.len(),
+            1,
+            "fixture must seed one hotlist entry"
+        );
+        assert!(expected_tab_count >= 2, "fixture must seed a second tab");
+
+        registry
+            .dispatch(&mut ws, "queue.panel_open", serde_json::Value::Null)
+            .expect("queue.panel_open must succeed as a UI entry-point no-op");
+
+        let err = registry
+            .dispatch(&mut ws, "queue.panel_open", json!({"job": 1}))
+            .expect_err("queue.panel_open must reject a non-null payload");
+        assert!(
+            matches!(&err, CoreError::InvalidArguments { id, .. } if id == "queue.panel_open"),
+            "non-null payload must fail typed validation, got {err:?}"
+        );
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &expected_path,
+            "queue.panel_open must not change the active path"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left).tabs().len(),
+            expected_tab_count,
+            "queue.panel_open must not change tab count"
+        );
+        assert_eq!(
+            ws.hotlist().entries(),
+            expected_hotlist.as_slice(),
+            "queue.panel_open must not mutate the hotlist"
+        );
+        assert_eq!(
+            engine.jobs().len(),
+            expected_job_count,
+            "queue.panel_open must not submit or control a job"
         );
     }
 
@@ -1648,6 +1811,137 @@ mod tests {
             Some("bbb.txt".to_owned()),
             "the cursor must have advanced to the next row"
         );
+    }
+
+    #[test]
+    fn dispatching_select_range_to_through_registry_applies_replace_and_additive_outcomes() {
+        let registry = build_registry().expect("registry must build");
+        let names = [
+            "alpha.txt",
+            "bravo.txt",
+            "charlie.txt",
+            "delta.txt",
+            "echo.txt",
+        ];
+        let mut ws = workspace(
+            FakeVfs::builder()
+                .dir("/a")
+                .file("/a/alpha.txt", 1)
+                .file("/a/bravo.txt", 1)
+                .file("/a/charlie.txt", 1)
+                .file("/a/delta.txt", 1)
+                .file("/a/echo.txt", 1)
+                .build(),
+            "/a",
+            "/a",
+        );
+        let window = ws.active_tab().session().query_window(0, u32::MAX);
+        let index_of = |name: &str| {
+            window
+                .rows
+                .iter()
+                .position(|row| row.name == name)
+                .unwrap_or_else(|| panic!("fixture row {name:?} must be visible"))
+                as u64
+        };
+        registry
+            .dispatch(&mut ws, "cursor.to", json!({"index": index_of(names[1])}))
+            .expect("seed replace anchor");
+
+        registry
+            .dispatch(
+                &mut ws,
+                "select.range_to",
+                json!({"index": index_of(names[3])}),
+            )
+            .expect("omitted additive must dispatch replace range");
+
+        let selected_names = |ws: &Workspace| -> std::collections::BTreeSet<String> {
+            let tab = ws.active_tab();
+            tab.selection()
+                .iter()
+                .filter_map(|&id| tab.session().entry(id).map(|row| row.name))
+                .collect()
+        };
+        assert_eq!(
+            selected_names(&ws),
+            names[1..=3].iter().map(|name| (*name).to_owned()).collect(),
+            "registry handler must perform the domain range mutation"
+        );
+
+        registry
+            .dispatch(&mut ws, "cursor.to", json!({"index": index_of(names[0])}))
+            .expect("move additive anchor");
+        registry
+            .dispatch(
+                &mut ws,
+                "select.range_to",
+                json!({"index": index_of(names[0]), "additive": true}),
+            )
+            .expect("explicit additive range");
+        assert_eq!(
+            selected_names(&ws),
+            names[..=3].iter().map(|name| (*name).to_owned()).collect(),
+            "additive handler must preserve the replaced range and add its target"
+        );
+        assert_eq!(cursor_row_name(&ws), Some(names[0].to_owned()));
+    }
+
+    #[test]
+    fn dispatching_select_toggle_at_through_registry_mutates_outcome_and_refuses_invalid_index() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/alpha.txt", 1)
+            .file("/a/bravo.txt", 1)
+            .file("/a/charlie.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        registry
+            .dispatch(&mut ws, "cursor.to", json!({"index": 0}))
+            .expect("seed cursor");
+        registry
+            .dispatch(&mut ws, "select.toggle", serde_json::Value::Null)
+            .expect("seed selection");
+        let window = ws.active_tab().session().query_window(0, u32::MAX);
+        let target = window
+            .rows
+            .iter()
+            .position(|row| row.name == "charlie.txt")
+            .expect("fixture target is visible") as u64;
+
+        registry
+            .dispatch(&mut ws, "select.toggle_at", json!({"index": target}))
+            .expect("select.toggle_at dispatch must succeed");
+
+        let tab = ws.active_tab();
+        let selected_names: std::collections::BTreeSet<_> = tab
+            .selection()
+            .iter()
+            .filter_map(|&id| tab.session().entry(id).map(|row| row.name))
+            .collect();
+        assert_eq!(
+            selected_names,
+            ["alpha.txt", "charlie.txt"].map(str::to_owned).into(),
+            "the handler must preserve the existing member and toggle the target"
+        );
+        assert_eq!(cursor_row_name(&ws), Some("charlie.txt".to_owned()));
+
+        let before_cursor = ws.active_tab().cursor();
+        let before_selection = ws.active_tab().selection().clone();
+        let invalid = window.total;
+        let error = registry
+            .dispatch(&mut ws, "select.toggle_at", json!({"index": invalid}))
+            .expect_err("the first index outside the fixture view must be refused");
+        assert_eq!(
+            error,
+            CoreError::CursorIndexOutOfRange {
+                index: invalid,
+                total: window.total,
+            }
+        );
+        assert_eq!(ws.active_tab().cursor(), before_cursor);
+        assert_eq!(ws.active_tab().selection(), &before_selection);
     }
 
     /// `select.pattern` through the registry must select matching entries
@@ -2076,5 +2370,45 @@ mod tests {
             }
         }
         panic!("`{name}` must be in the view");
+    }
+
+    #[test]
+    fn dispatching_tab_activate_selects_opaque_id_owner_and_rejects_unknown_ids() {
+        let registry = build_registry().expect("registry must build");
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        ws.new_tab(PaneSide::Right).expect("seed right tab");
+        let target = ws.column(PaneSide::Right).tab(0).expect("right tab 0").id();
+        ws.set_active_side(PaneSide::Left);
+
+        registry
+            .dispatch(&mut ws, "tab.activate", json!({ "tab": target.get() }))
+            .expect("tab.activate dispatch must succeed");
+        assert_eq!(ws.active_side(), PaneSide::Right);
+        assert_eq!(ws.column(PaneSide::Right).active().id(), target);
+
+        let unknown_raw = [PaneSide::Left, PaneSide::Right]
+            .into_iter()
+            .flat_map(|side| ws.column(side).tabs().iter().map(|tab| tab.id().get()))
+            .max()
+            .expect("workspace has tabs")
+            + 1;
+        let side_before = ws.active_side();
+        let indices_before = [
+            ws.column(PaneSide::Left).active_index(),
+            ws.column(PaneSide::Right).active_index(),
+        ];
+        let err = registry
+            .dispatch(&mut ws, "tab.activate", json!({ "tab": unknown_raw }))
+            .expect_err("unknown id must fail through the shipping registry");
+        assert!(matches!(err, CoreError::UnknownTab(id) if id == unknown_raw));
+        assert_eq!(ws.active_side(), side_before);
+        assert_eq!(
+            [
+                ws.column(PaneSide::Left).active_index(),
+                ws.column(PaneSide::Right).active_index(),
+            ],
+            indices_before
+        );
     }
 }

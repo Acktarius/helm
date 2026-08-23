@@ -126,7 +126,9 @@ Without this, `nav.enter` — which enters the directory under the cursor — ca
 - **THEN** no error is raised and no cursor is reported
 
 ### Requirement: Tabs are activatable
-The workspace SHALL provide commands that activate the next and previous tab within the active column, wrapping at the ends. Opening and closing tabs without being able to switch between them leaves the tab strip unusable.
+The workspace SHALL provide commands that activate the next and previous tab within the active column, wrapping at the ends, and a command that activates a specific opaque tab id in whichever column owns it. Direct activation SHALL make the owning column the active side in the same command. Opening and closing tabs without being able to switch between them leaves the tab strip unusable.
+
+An unknown explicit id MUST return a typed error without changing either column or active side. Activating the already-active tab SHALL succeed without disturbing tab state.
 
 #### Scenario: Next tab advances and wraps
 - **WHEN** the next-tab command runs with the last tab active
@@ -135,6 +137,14 @@ The workspace SHALL provide commands that activate the next and previous tab wit
 #### Scenario: Switching tabs does not disturb the other column
 - **WHEN** the active column's tab is switched
 - **THEN** the other column's active tab is unchanged
+
+#### Scenario: Activate a background tab by id
+- **WHEN** direct activation names a background tab in the inactive column
+- **THEN** that tab and its owning column become active, while every tab's path, cursor, and selection remain unchanged
+
+#### Scenario: Unknown tab activation is non-destructive
+- **WHEN** direct activation names an id no column owns
+- **THEN** a typed unknown-tab error is returned and active side and tabs remain unchanged
 
 ### Requirement: Workspace event bus republishes tagged events
 Because `ListingSession` exposes a single-subscriber event channel, the workspace SHALL own one event bus, pump each tab's session events, and republish them tagged with the originating pane and tab. The bus SHALL also carry the operation engine's job events, so that a consumer has **one** stream to follow and one place to resume from.
@@ -181,11 +191,23 @@ This is what makes the `Rescan` reset above reachable: a re-enumeration that cle
 - **THEN** the tab opens successfully and behaves as an unwatched listing
 
 ### Requirement: Directory hotlist
-The workspace SHALL maintain an in-memory hotlist of named directory shortcuts with commands to add the active tab's path and to navigate the active tab to a hotlist entry. Persistence of the hotlist across restarts is out of scope for this capability.
+The workspace SHALL maintain an ordered hotlist of named directory shortcuts loaded from an attached `HotlistStore`, with commands to persist the active tab's path immediately and to navigate the active tab to a hotlist entry. `Query::Hotlist` SHALL expose the loaded ordered entries. Adding an existing name SHALL replace its path without moving it. `hotlist.add` MUST report success only after the durable update succeeds; without an attached store, or when persistence fails, it MUST return a typed error and leave the live list unchanged.
 
 #### Scenario: Navigate to a hotlist entry
-- **WHEN** a hotlist entry pointing at `/a/b` is activated on a tab at `/x`
+- **WHEN** a persisted hotlist entry pointing at `/a/b` is activated on a tab at `/x`
 - **THEN** the active tab navigates to `/a/b`
+
+#### Scenario: Added entry survives workspace reconstruction
+- **WHEN** one workspace adds its active path, is destroyed, and another workspace attaches the same hotlist store
+- **THEN** a fresh hotlist query returns that entry and `hotlist.go` can navigate through it
+
+#### Scenario: Failed persistence is not false success
+- **WHEN** the attached store cannot save an added active path
+- **THEN** `hotlist.add` returns a typed error and both the queried live list and previous durable list remain unchanged
+
+#### Scenario: No store refuses mutation
+- **WHEN** `hotlist.add` is dispatched without an attached hotlist store
+- **THEN** it returns a typed no-store error and does not create an in-memory-only favorite
 
 ### Requirement: The workspace holds the operation engine
 The workspace SHALL own a handle to the operation engine, so that a registered command can read the state it needs — the active pane, the other pane's directory, the current selection — and submit a job from it.
@@ -384,4 +406,26 @@ restored, so restoring a session never silently rewrites the view the user left.
 - **WHEN** no default sort is configured and a new tab is opened
 - **THEN** the tab opens at the same default ordering it used before this
   change
+
+### Requirement: Pane chrome is queryable by opaque tab
+Workspace SHALL produce a bounded `PaneChromeSnapshot` for any opaque tab id containing logical path, cumulative typed breadcrumb targets, API provider kind/label, committed core sort, and committed filter. It MUST NOT contain listing rows, total, or unfiltered counts; displayed total belongs to the exact `WindowResult` whose rows/lifecycle are shown.
+
+#### Scenario: Chrome describes an arbitrary background tab without mutation
+- **WHEN** a core caller queries pane chrome for a valid opaque background tab
+- **THEN** it receives that tab's path, provider, sort, and filter without activating it or reading a listing total
+
+#### Scenario: Breadcrumb targets are cumulative and typed
+- **WHEN** a tab is nested below its logical root
+- **THEN** each displayed crumb carries a cumulative `VPathRepr` target produced by core, including a root target
+
+#### Scenario: Local provider identity is refined by Location
+- **WHEN** a VFS Local path falls under multiple typed Location roots
+- **THEN** the longest matching Location alone refines its API kind to System, Local, or Network and supplies its label
+
+### Requirement: Quick-filter opening is a UI entry point
+Workspace SHALL accept `ui.quick_filter_open` as a successful no-op that does not mutate a tab's committed filter or listing generation.
+
+#### Scenario: Opening the editor does not clear filtering
+- **WHEN** `ui.quick_filter_open` is dispatched while a filter is committed
+- **THEN** dispatch succeeds and the committed filter and listing generation remain unchanged
 

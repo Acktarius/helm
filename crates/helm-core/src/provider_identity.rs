@@ -1,0 +1,85 @@
+//! Provider identity conversion and typed local-location refinement.
+
+use helm_api::{PaneCapacity, ProviderKind as ApiProviderKind};
+use helm_vfs::{ProviderKind as VfsProviderKind, VPath};
+
+use crate::{Location, LocationKind};
+
+/// Provider identity ready for the versioned frontend boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderIdentity {
+    /// Exhaustive API-layer provider kind.
+    pub kind: ApiProviderKind,
+    /// Stable core-owned fallback label, or the matching typed Location label.
+    pub label: String,
+    /// Complete capacity from that same typed Location match, when known.
+    pub capacity: Option<PaneCapacity>,
+}
+
+/// Convert storage-layer identity and, for local storage only, refine it using
+/// the longest matching typed Location root.
+///
+/// Non-local providers never become System or Network, even if their logical
+/// paths happen to overlap a Location root. Malformed/non-VFS Location roots
+/// are ignored rather than causing provider identity lookup to fail.
+pub fn provider_identity(
+    base: VfsProviderKind,
+    path: &VPath,
+    locations: &[Location],
+) -> ProviderIdentity {
+    match base {
+        VfsProviderKind::Unknown => fallback(ApiProviderKind::Unknown, "Unknown"),
+        VfsProviderKind::Local => local_identity(path, locations),
+        VfsProviderKind::Sftp => fallback(ApiProviderKind::Sftp, "SFTP"),
+        VfsProviderKind::Archive => fallback(ApiProviderKind::Archive, "Archive"),
+        VfsProviderKind::Virtual => fallback(ApiProviderKind::Virtual, "Virtual"),
+        _ => fallback(ApiProviderKind::Unknown, "Unknown"),
+    }
+}
+
+fn local_identity(path: &VPath, locations: &[Location]) -> ProviderIdentity {
+    let matching = locations
+        .iter()
+        .filter(|location| location.kind != LocationKind::Remote)
+        .filter_map(|location| {
+            let root = VPath::from_os_path(&location.root).ok()?;
+            is_segment_prefix(root.segments(), path.segments())
+                .then_some((root.segments().len(), location))
+        })
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, location)| location);
+
+    let Some(location) = matching else {
+        return fallback(ApiProviderKind::Local, "Local");
+    };
+
+    let kind = match location.kind {
+        LocationKind::System => ApiProviderKind::System,
+        LocationKind::Local => ApiProviderKind::Local,
+        LocationKind::Network => ApiProviderKind::Network,
+        LocationKind::Remote => return fallback(ApiProviderKind::Local, "Local"),
+    };
+    ProviderIdentity {
+        kind,
+        label: location.label.clone(),
+        capacity: match (location.total_bytes, location.available_bytes) {
+            (Some(total_bytes), Some(available_bytes)) => Some(PaneCapacity {
+                total_bytes,
+                available_bytes,
+            }),
+            _ => None,
+        },
+    }
+}
+
+fn fallback(kind: ApiProviderKind, label: &str) -> ProviderIdentity {
+    ProviderIdentity {
+        kind,
+        label: label.to_owned(),
+        capacity: None,
+    }
+}
+
+fn is_segment_prefix(prefix: &[helm_vfs::VfsName], path: &[helm_vfs::VfsName]) -> bool {
+    prefix.len() <= path.len() && prefix.iter().zip(path).all(|(left, right)| left == right)
+}

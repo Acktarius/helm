@@ -1,17 +1,20 @@
 //! Helm core (session, listing engine, commands).
 
+mod availability;
 mod clock;
 mod command;
 mod connections;
 mod dispatch;
 mod error;
 mod find;
+mod hotlist_store;
 mod keymap;
 mod listing;
 mod listing_deadline;
 mod locations;
 mod multi_rename;
 mod name_filter;
+mod provider_identity;
 mod selection;
 mod session;
 mod session_store;
@@ -19,21 +22,31 @@ mod settings;
 mod viewer;
 mod workspace;
 
+#[cfg(test)]
+mod generation_coherence_tests;
+
+pub use availability::{connection_availability, location_availability};
 pub use clock::{Clock, SystemClock};
 pub use command::{
     phase2a_commands, CaseArg, Category, CommandId, CommandMeta, ConnectionsConnectArgs,
     ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FileEditArgs, FindJumpArgs,
-    FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
-    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs,
-    PageArgs, PaneArgs, PaneSide, PatternArgs, Registry, SortArgs, ViewGotoArgs, ViewModeArg,
-    ViewOpenArgs, ViewSetModeArgs,
+    FindStartArgs, FindTargetArg, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs,
+    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
+    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PaneSide, PatternArgs, Registry,
+    SortArgs, ViewGotoArgs, ViewModeArg, ViewOpenArgs, ViewSetModeArgs,
 };
 pub use connections::{
     default_path as connections_default_path, ConnectionKind, ConnectionStore, SavedConnection,
 };
 pub use dispatch::{handle_command, handle_query, to_api_event};
 pub use error::{CoreError, Result};
-pub use find::{FindHit, FindOptions, FindQuery, FindSession};
+pub use find::{
+    FindFilters, FindHit, FindOptions, FindQuery, FindSession, FindSummary, FindTarget,
+};
+pub use hotlist_store::{
+    default_path as hotlist_default_path, HotlistError, HotlistStore,
+    SCHEMA_VERSION as HOTLIST_SCHEMA_VERSION,
+};
 pub use keymap::{
     compose as compose_keymap, default_keymap, default_keymap_with_terminal,
     default_keymap_with_terminal_and_user_overrides, default_keymap_with_user_overrides,
@@ -55,6 +68,7 @@ pub use locations::{
 pub use multi_rename::{
     preview as multi_rename_preview, CaseTransform, MultiRenameRules, PreviewRow, PreviewStatus,
 };
+pub use provider_identity::{provider_identity, ProviderIdentity};
 pub use session::{DirectorySizeHandle, ListingSession, ListingUpdated};
 // F77 diagnosis (group 1): dev/test-only session-level size accessor — see
 // `ListingSession::diag_sizes`'s doc comment.

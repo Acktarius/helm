@@ -16,3 +16,18 @@ export function paneTestId(side: PaneSide): string {
 export function paneRowsTestId(side: PaneSide): string {
   return `pane-${side}-rows`;
 }
+
+/** Sort control: `pane-left-sort-name`, etc. */
+export function paneSortTestId(side: PaneSide, key: string): string {
+  return `pane-${side}-sort-${key.toLowerCase()}`;
+}
+
+/** Breadcrumb target button, indexed in core order. */
+export function paneBreadcrumbTestId(side: PaneSide, index: number): string {
+  return `pane-${side}-breadcrumb-${index}`;
+}
+
+/** Drive-menu button opening the pane's locations dropdown. */
+export function paneDriveMenuTestId(side: PaneSide): string {
+  return `pane-${side}-drive-menu`;
+}

@@ -117,13 +117,16 @@ impl Workspace {
     /// change exists to remove. Either way the documented contract holds, since
     /// no stale cursor survives and nothing panics.
     fn land_cursor_at(&mut self, target: u64) {
-        {
-            let tab = self.active_tab_mut();
-            let (id, epoch) = tab.session().resolve_id_at(target);
-            tab.adopt_epoch_of(epoch);
-            if let Some(id) = id {
-                tab.set_cursor(Some(id));
-            }
+        let (id, epoch) = self.active_tab().session().resolve_id_at(target);
+        self.land_resolved_cursor(id, epoch);
+    }
+
+    /// File one already-resolved id under the enumeration observed with it.
+    fn land_resolved_cursor(&mut self, id: Option<crate::EntryId>, epoch: u64) {
+        let tab = self.active_tab_mut();
+        tab.adopt_epoch_of(epoch);
+        if let Some(id) = id {
+            tab.set_cursor(Some(id));
         }
         self.sync_quick_view();
         self.mark_session_dirty();
@@ -133,7 +136,24 @@ impl Workspace {
     /// (`up`/`down`/`page_up`/`page_down`): `delta` is signed, positive
     /// toward higher indices ("down"). See module docs for the absent-
     /// cursor-lands-at-zero and stop-at-the-ends rules.
+    ///
+    /// In find-results mode the tab's find cursor moves instead: index-
+    /// based, clamped to the hit count, and never absent — the
+    /// absent-cursor rule does not apply there.
     fn move_cursor_relative(&mut self, delta: i64) -> Result<()> {
+        if let Some((cursor, session)) = self.active_find_view() {
+            let total = session.query_window(0, 0).total;
+            if total == 0 {
+                return Ok(());
+            }
+            let target = if delta >= 0 {
+                (cursor as u64).saturating_add(delta as u64).min(total - 1)
+            } else {
+                (cursor as u64).saturating_sub(delta.unsigned_abs())
+            };
+            self.land_find_cursor(target as usize);
+            return Ok(());
+        }
         let total = self.active_tab().session().query_window(0, 0).total;
         if total == 0 {
             return Ok(());
@@ -175,6 +195,13 @@ impl Workspace {
     /// `cursor.first`: move the cursor to the view's first row. A no-op on
     /// an empty view.
     pub fn cursor_first(&mut self) -> Result<()> {
+        if let Some((_, session)) = self.active_find_view() {
+            if session.query_window(0, 0).total == 0 {
+                return Ok(());
+            }
+            self.land_find_cursor(0);
+            return Ok(());
+        }
         let total = self.active_tab().session().query_window(0, 0).total;
         if total == 0 {
             return Ok(());
@@ -186,6 +213,14 @@ impl Workspace {
     /// `cursor.last`: move the cursor to the view's last row. A no-op on an
     /// empty view.
     pub fn cursor_last(&mut self) -> Result<()> {
+        if let Some((_, session)) = self.active_find_view() {
+            let total = session.query_window(0, 0).total;
+            if total == 0 {
+                return Ok(());
+            }
+            self.land_find_cursor(total as usize - 1);
+            return Ok(());
+        }
         let total = self.active_tab().session().query_window(0, 0).total;
         if total == 0 {
             return Ok(());
@@ -201,11 +236,47 @@ impl Workspace {
     /// [`CoreError::CursorIndexOutOfRange`] if `index >= total` (including
     /// every index on an empty view — see module docs). Never clamped.
     pub fn cursor_to(&mut self, index: u64) -> Result<()> {
-        let total = self.active_tab().session().query_window(0, 0).total;
-        if index >= total {
+        self.cursor_to_with_generation(index, None)
+    }
+
+    /// Place the cursor at a rendered index when the optional listing
+    /// generation still matches the active tab.
+    ///
+    /// The generation check happens before the index is resolved or any tab
+    /// state is mutated. Omitting it keeps [`Self::cursor_to`] semantics.
+    ///
+    /// In find-results mode this is the click-to-set path and stays
+    /// index-based: find windows have no [`crate::EntryId`]s, but the hit
+    /// table IS index-addressable, so a rendered-row click lands the find
+    /// cursor directly (same reject-not-clamp rule, generation checked
+    /// against the find session).
+    pub fn cursor_to_with_generation(
+        &mut self,
+        index: u64,
+        expected_generation: Option<u64>,
+    ) -> Result<()> {
+        if let Some((_, session)) = self.active_find_view() {
+            let actual = session.generation();
+            if let Some(expected) = expected_generation {
+                if expected != actual {
+                    return Err(CoreError::CursorGenerationMismatch { expected, actual });
+                }
+            }
+            let total = session.query_window(0, 0).total;
+            if index >= total {
+                return Err(CoreError::CursorIndexOutOfRange { index, total });
+            }
+            self.land_find_cursor(index as usize);
+            return Ok(());
+        }
+        let (id, total, epoch) = self
+            .active_tab()
+            .session()
+            .resolve_id_at_with_generation(index, expected_generation)?;
+        if id.is_none() {
             return Err(CoreError::CursorIndexOutOfRange { index, total });
         }
-        self.land_cursor_at(index);
+        self.land_resolved_cursor(id, epoch);
         Ok(())
     }
 }

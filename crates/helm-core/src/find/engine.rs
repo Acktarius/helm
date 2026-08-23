@@ -11,12 +11,52 @@ use helm_vfs::{DirEntry, FileType, ListOptions, VPath, VfsProvider};
 use crate::clock::{Clock, SystemClock};
 use crate::error::{CoreError, Result};
 use crate::listing_deadline::{EnumerationPhase, ListingDeadlinePolicy};
-use crate::name_filter::NameMatcher;
+use crate::name_filter::FindNameMatcher;
 
-use super::content::content_contains;
+use super::content::{content_contains, ContentMatchOptions};
 
 fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Which entry kinds a find returns (power-search filter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FindTarget {
+    /// Files and directories (today's behavior).
+    #[default]
+    All,
+    /// Non-directories only (regular files, symlinks).
+    Files,
+    /// Directories only.
+    Dirs,
+}
+
+/// Power-search filters on a find walk. `Default` reproduces the original
+/// behavior: case-insensitive plain name match, no type/size/date/depth
+/// restriction.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FindFilters {
+    /// Case-sensitive name and content matching (default: insensitive).
+    pub case_sensitive: bool,
+    /// Treat every `;`-separated name pattern part as a regular expression.
+    pub regex: bool,
+    /// Content matches must be whole words (ASCII word bytes).
+    pub whole_words: bool,
+    /// Entry-kind restriction.
+    pub target: FindTarget,
+    /// Minimum entry size in bytes. Setting a size filter restricts results
+    /// to files (directory sizes are filesystem implementation details).
+    pub size_min: Option<u64>,
+    /// Maximum entry size in bytes.
+    pub size_max: Option<u64>,
+    /// Only entries modified at or after this unix-second timestamp. Entries
+    /// with no mtime are excluded whenever a date filter is set.
+    pub modified_after: Option<i64>,
+    /// Only entries modified at or before this unix-second timestamp.
+    pub modified_before: Option<i64>,
+    /// Walk depth cap: root's own entries are depth 0 — `Some(0)` matches
+    /// root entries only, `Some(1)` one level down, `None` unlimited.
+    pub max_depth: Option<u32>,
 }
 
 /// Name (+ optional content) find parameters.
@@ -25,22 +65,31 @@ pub struct FindQuery {
     /// Directory to start the recursive walk from.
     pub root: VPath,
     /// Quick-filter name pattern. Empty means every entry name matches
-    /// (combined with a content pattern: all regular files are content-scanned).
+    /// (combined with a content pattern: all regular files are
+    /// content-scanned). `;` separates OR'ed alternatives.
     pub name_pattern: String,
     /// Optional UTF-8 substring to search inside candidate files. `None` or
     /// empty disables content search.
     pub content_pattern: Option<String>,
+    /// Power-search filters (default = original behavior).
+    pub filters: FindFilters,
 }
 
 impl FindQuery {
     /// Build a query. Empty `content` is treated as no content filter.
     pub fn new(root: VPath, name_pattern: impl Into<String>, content: Option<String>) -> Self {
-        let content_pattern = content.filter(|s| !s.is_empty());
         Self {
             root,
             name_pattern: name_pattern.into(),
-            content_pattern,
+            content_pattern: content.filter(|s| !s.is_empty()),
+            filters: FindFilters::default(),
         }
+    }
+
+    /// Attach power-search filters.
+    pub fn with_filters(mut self, filters: FindFilters) -> Self {
+        self.filters = filters;
+        self
     }
 }
 
@@ -105,6 +154,11 @@ struct Shared {
     cancel: AtomicBool,
     complete: AtomicBool,
     phase: AtomicU8,
+    /// Entries visited by the walk (hits or not) — progress feedback.
+    scanned: AtomicU64,
+    /// Directory the walk is currently listing (display string) — progress
+    /// feedback. `None` once the walk settles (complete, failed, cancelled).
+    current_dir: Mutex<Option<String>>,
     first_error: Mutex<Option<CoreError>>,
 }
 
@@ -134,6 +188,7 @@ impl Shared {
     }
 
     fn finish_ok(&self) {
+        *lock_or_recover(&self.current_dir) = None;
         if self.phase() == EnumerationPhase::Failed {
             self.complete.store(true, Ordering::SeqCst);
             return;
@@ -147,6 +202,7 @@ impl Shared {
         self.record_error(err);
         self.set_phase(EnumerationPhase::Failed);
         self.complete.store(true, Ordering::SeqCst);
+        *lock_or_recover(&self.current_dir) = None;
         self.bump();
     }
 
@@ -155,9 +211,20 @@ impl Shared {
     }
 }
 
+/// Display summary of a find's query, captured at start — shown by pane
+/// chrome when a tab is fed the results (`find.feed_to_listbox`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindSummary {
+    /// Walk root as a display string.
+    pub root: String,
+    /// Name pattern as typed (`;`-separated alternatives, or a regex).
+    pub pattern: String,
+}
+
 /// Streaming find results with listing-shaped window queries.
 pub struct FindSession {
     shared: Arc<Shared>,
+    summary: FindSummary,
 }
 
 impl std::fmt::Debug for FindSession {
@@ -195,26 +262,40 @@ impl FindSession {
         clock: Arc<dyn Clock>,
         policy: ListingDeadlinePolicy,
     ) -> Result<Self> {
+        // Compile the name matcher BEFORE spawning: an invalid regex pattern
+        // fails `start` instead of running a walk that can never match.
+        let name_matcher = FindNameMatcher::new(
+            &query.name_pattern,
+            query.filters.case_sensitive,
+            query.filters.regex,
+        )?;
         let shared = Arc::new(Shared {
             hits: Mutex::new(Vec::new()),
             generation: AtomicU64::new(0),
             cancel: AtomicBool::new(false),
             complete: AtomicBool::new(false),
             phase: AtomicU8::new(EnumerationPhase::Streaming as u8),
+            scanned: AtomicU64::new(0),
+            current_dir: Mutex::new(None),
             first_error: Mutex::new(None),
         });
+        let summary = FindSummary {
+            root: query.root.display(),
+            pattern: query.name_pattern.clone(),
+        };
         let worker_shared = Arc::clone(&shared);
         thread::spawn(move || {
             find_worker(
                 worker_shared,
                 provider,
                 query,
+                name_matcher,
                 options,
                 clock.as_ref(),
                 policy,
             );
         });
-        Ok(Self { shared })
+        Ok(Self { shared, summary })
     }
 
     /// Bounded window over current hits. Never blocks on provider I/O.
@@ -269,6 +350,23 @@ impl FindSession {
         self.shared.phase()
     }
 
+    /// Entries visited by the walk so far (hits or not) — progress feedback.
+    pub fn scanned(&self) -> u64 {
+        self.shared.scanned.load(Ordering::SeqCst)
+    }
+
+    /// Directory the walk is currently listing (display string), or `None`
+    /// once the walk has settled — a settled walk is no longer "in" any
+    /// directory, so `None` is the steady state for complete/failed/cancelled.
+    pub fn current_dir(&self) -> Option<String> {
+        lock_or_recover(&self.shared.current_dir).clone()
+    }
+
+    /// Display summary of the query this session is walking.
+    pub fn summary(&self) -> &FindSummary {
+        &self.summary
+    }
+
     /// Signal the worker to stop appending hits and finish.
     pub fn cancel(&self) {
         self.shared.cancel.store(true, Ordering::SeqCst);
@@ -285,20 +383,27 @@ fn find_worker(
     shared: Arc<Shared>,
     provider: Arc<dyn VfsProvider + Send + Sync>,
     query: FindQuery,
+    mut name_matcher: FindNameMatcher,
     options: FindOptions,
     clock: &dyn Clock,
     policy: ListingDeadlinePolicy,
 ) {
     let started = clock.now();
-    let mut name_matcher = NameMatcher::new(&query.name_pattern);
+    let filters = query.filters.clone();
     let content_needle = query.content_pattern.clone();
     let content_search = content_needle.is_some();
+    let content_options = ContentMatchOptions {
+        case_sensitive: filters.case_sensitive,
+        whole_words: filters.whole_words,
+    };
     let root = query.root.clone();
 
-    let mut queue: VecDeque<VPath> = VecDeque::new();
-    queue.push_back(query.root);
+    // (directory, depth): the root is depth 0, so its own entries are the
+    // depth-0 candidates a `max_depth: Some(0)` walk still matches.
+    let mut queue: VecDeque<(VPath, u32)> = VecDeque::new();
+    queue.push_back((query.root, 0));
 
-    while let Some(dir) = queue.pop_front() {
+    while let Some((dir, depth)) = queue.pop_front() {
         if shared.cancelled() {
             shared.finish_ok();
             return;
@@ -306,6 +411,7 @@ fn find_worker(
         if apply_deadlines(&shared, clock, policy, started) {
             return;
         }
+        *lock_or_recover(&shared.current_dir) = Some(dir.display());
 
         let stream = match provider.list(&dir, ListOptions::default()) {
             Ok(stream) => stream,
@@ -338,20 +444,21 @@ fn find_worker(
                     continue;
                 }
             };
+            shared.scanned.fetch_add(1, Ordering::SeqCst);
 
             let mut child = dir.clone();
             child.push(entry.name.clone());
 
             // Only real directories are descended — never symlink-to-dir
-            // (match helm-ops plan walk policy).
-            if matches!(entry.metadata.file_type, FileType::Dir) {
-                queue.push_back(child.clone());
+            // (match helm-ops plan walk policy). Depth-capped walks stop
+            // enqueuing once the cap's level is being listed.
+            if matches!(entry.metadata.file_type, FileType::Dir)
+                && filters.max_depth.is_none_or(|cap| depth < cap)
+            {
+                queue.push_back((child.clone(), depth + 1));
             }
 
-            let display = entry.name.display();
-            let casefolded = display.to_lowercase();
-            let name_ok = name_matcher.matches(&casefolded);
-            if !name_ok {
+            if !entry_passes_filters(&mut name_matcher, &entry, &filters) {
                 continue;
             }
 
@@ -363,9 +470,13 @@ fn find_worker(
                 let needle = content_needle.as_deref().unwrap_or("");
                 match provider.read(&child) {
                     Ok(mut handle) => {
-                        match content_contains(&mut handle, needle, options.chunk_size, || {
-                            shared.cancelled()
-                        }) {
+                        match content_contains(
+                            &mut handle,
+                            needle,
+                            options.chunk_size,
+                            content_options,
+                            || shared.cancelled(),
+                        ) {
                             Ok(true) => shared.push_hit(FindHit::from_entry(child, &entry)),
                             Ok(false) => {}
                             Err(err) => shared.record_error(err),
@@ -389,6 +500,58 @@ fn find_worker(
         return;
     }
     shared.finish_ok();
+}
+
+/// Name / target / size / mtime gates, in that order; content is applied by
+/// the caller afterwards (it needs provider I/O).
+fn entry_passes_filters(
+    name_matcher: &mut FindNameMatcher,
+    entry: &DirEntry,
+    filters: &FindFilters,
+) -> bool {
+    let display = entry.name.display();
+    if !name_matcher.matches(&display) {
+        return false;
+    }
+    let is_dir = entry.metadata.is_dir();
+    match filters.target {
+        FindTarget::All => {}
+        FindTarget::Files if is_dir => return false,
+        FindTarget::Dirs if !is_dir => return false,
+        _ => {}
+    }
+    // Size filters apply to files only — a directory's st_size is a
+    // filesystem implementation detail (4096 on most ext4 dirs) and matching
+    // it would pollute results (TC semantics: size criteria select files).
+    let size_filter_set = filters.size_min.is_some() || filters.size_max.is_some();
+    if size_filter_set {
+        if is_dir {
+            return false;
+        }
+        if filters
+            .size_min
+            .is_some_and(|min| entry.metadata.size < min)
+            || filters
+                .size_max
+                .is_some_and(|max| entry.metadata.size > max)
+        {
+            return false;
+        }
+    }
+    // Any date filter set → entries with no mtime are excluded.
+    if filters.modified_after.is_some() || filters.modified_before.is_some() {
+        match entry.metadata.mtime {
+            Some(mtime) => {
+                if filters.modified_after.is_some_and(|after| mtime < after)
+                    || filters.modified_before.is_some_and(|before| mtime > before)
+                {
+                    return false;
+                }
+            }
+            None => return false,
+        }
+    }
+    true
 }
 
 fn apply_deadlines(

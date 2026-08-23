@@ -273,6 +273,7 @@ impl Workspace {
             right,
             active_side: snapshot.active_side,
             hotlist: super::hotlist::Hotlist::new(),
+            hotlist_store: None,
             mounts,
             bus,
             engine: None,

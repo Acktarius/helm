@@ -315,6 +315,7 @@ therefore mechanically enforced rather than aspirational.
 | Key | Command |
 |---|---|
 | `Tab` | Switch active pane |
+| `F1` | Keyboard Help |
 | `F3` | View file (internal viewer) |
 | `F4` | Edit file |
 | `Shift+F4` | Create new file and edit |
@@ -356,7 +357,7 @@ Per P3, deviations only where the TC binding no longer makes sense, each with ra
 
 Everything is rebindable: keymaps are data files mapping chords → command IDs, with the TC-compatible map as the shipped default. A "vanilla TC" overlay that restores even the deviated bindings is a supported preset.
 
-**Terminal keymap variant.** Terminals cannot deliver every desktop chord (`Alt+F1` is often taken by the DE or terminal emulator, `Num +`/`Num −` may not exist, some emulators swallow `Ctrl+PgUp`). Because bindings are data resolved in core, `helm-tui` ships a keymap *variant* — same command IDs, terminal-safe alternates layered over the TC map (e.g. `Alt+F1` → also `Ctrl+D d`, `Num +` → also `+`) — following Midnight Commander conventions where they already match TC muscle memory. F3–F8, Tab, Enter, and Backspace, the heart of the contract, work in every terminal.
+**Terminal keymap variant.** Terminals cannot deliver every desktop chord (`Alt+F1` is often taken by the DE or terminal emulator, `Num +`/`Num −` may not exist, some emulators swallow `Ctrl+PgUp`). Because bindings are data resolved in core, `helm-tui` ships a keymap *variant* — same command IDs, terminal-safe alternates layered over the TC map (e.g. `Alt+F1` → also `Ctrl+D d`, `Num +` → also `+`) — following Midnight Commander conventions where they already match TC muscle memory. The variant reserves `F2` for the data-driven `queue.panel_open` entry point while the base map leaves `F2` unbound; the TUI now projects it as the full-screen job panel. F3–F8, Tab, Enter, and Backspace, the heart of the contract, work in every terminal.
 
 ### 7.3 The command palette
 

@@ -7,7 +7,7 @@
 //! `std::process::Command` (no `assert_cmd` dependency in this workspace)
 //! and the crate-wide `expect`/`unwrap` allow (this file compiles as its own
 //! integration-test binary, never linked into the shipped `helm-cli` binary).
-#![allow(clippy::expect_used, clippy::unwrap_used)]
+#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use std::fs;
 use std::io::Write;
@@ -76,12 +76,111 @@ fn window_lines(root: &Path, script: &str) -> Vec<String> {
     );
     String::from_utf8_lossy(&output.stdout)
         .lines()
+        .filter(|line| line.contains('\t'))
         .map(|line| {
             line.split_once('\t')
                 .map(|(name, _)| name.to_owned())
                 .unwrap_or_else(|| line.to_owned())
         })
         .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct ParsedSessionTab {
+    path: String,
+    cursor: Option<String>,
+    selected: Vec<String>,
+    history_back: Vec<String>,
+    history_forward: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct ParsedSessionPane {
+    active_tab: usize,
+    tabs: Vec<ParsedSessionTab>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct ParsedSession {
+    active_side: String,
+    left: ParsedSessionPane,
+    right: ParsedSessionPane,
+}
+
+/// Parse the domain fields printed by `query session`, grouping consecutive
+/// snapshots by their `active_side` header rather than asserting output text.
+fn parsed_sessions(stdout: &str) -> Vec<ParsedSession> {
+    let mut sessions = Vec::<ParsedSession>::new();
+    for line in stdout.lines() {
+        let body = line
+            .strip_prefix("session: ")
+            .unwrap_or_else(|| panic!("unexpected session output line: {line:?}"));
+        if let Some(side) = body.strip_prefix("active_side=") {
+            sessions.push(ParsedSession {
+                active_side: side.to_owned(),
+                ..ParsedSession::default()
+            });
+            continue;
+        }
+        let current = sessions
+            .last_mut()
+            .expect("pane data must follow an active-side header");
+        let (side, rest) = body
+            .split_once(' ')
+            .unwrap_or_else(|| panic!("malformed pane line: {line:?}"));
+        let pane = match side {
+            "left" => &mut current.left,
+            "right" => &mut current.right,
+            other => panic!("unexpected pane {other:?}"),
+        };
+        if let Some(index) = rest.strip_prefix("active_tab=") {
+            pane.active_tab = index.parse().expect("active tab must be an index");
+            continue;
+        }
+
+        let rest = rest
+            .strip_prefix("tab[")
+            .unwrap_or_else(|| panic!("malformed tab line: {line:?}"));
+        let (index, field) = rest
+            .split_once("] ")
+            .unwrap_or_else(|| panic!("malformed tab index: {line:?}"));
+        let index: usize = index.parse().expect("tab index must be numeric");
+        if let Some(fields) = field.strip_prefix("path=") {
+            let (path, fields) = fields
+                .split_once(" cursor=")
+                .expect("tab line must contain cursor");
+            let (cursor, selected) = fields
+                .split_once(" selected=")
+                .expect("tab line must contain selection");
+            assert_eq!(index, pane.tabs.len(), "tab lines must be ordered");
+            pane.tabs.push(ParsedSessionTab {
+                path: path.to_owned(),
+                cursor: (cursor != "(none)").then(|| cursor.to_owned()),
+                selected: if selected == "(none)" {
+                    Vec::new()
+                } else {
+                    selected.split(',').map(str::to_owned).collect()
+                },
+                ..ParsedSessionTab::default()
+            });
+            continue;
+        }
+        let tab = pane
+            .tabs
+            .get_mut(index)
+            .unwrap_or_else(|| panic!("history precedes tab state at index {index}"));
+        let (history, value) = field
+            .split_once('=')
+            .unwrap_or_else(|| panic!("malformed history line: {line:?}"));
+        if value != "(none)" {
+            match history {
+                "history_back" => tab.history_back.push(value.to_owned()),
+                "history_forward" => tab.history_forward.push(value.to_owned()),
+                other => panic!("unexpected tab field {other:?}"),
+            }
+        }
+    }
+    sessions
 }
 
 /// helm-cli-ls-workspace-session spec, "Navigate and list through the CLI"
@@ -231,4 +330,95 @@ fn cursor_query_before_any_movement_reports_none() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(stdout.trim_end(), "cursor: (none)");
+}
+
+/// The shipping CLI accepts the opaque startup id allocated to the right
+/// pane, then a fresh `query session` proves both owner activation and exact
+/// preservation of every tab field. Workspace construction allocates from
+/// zero, left then right (`Workspace::new_with_clock_drives_and_settings`),
+/// so the right startup tab's opaque id is 1 for each fresh CLI process.
+#[test]
+fn tab_activate_by_opaque_startup_id_preserves_sibling_and_tab_state() {
+    let dir = sample_dir();
+    let startup_right_tab_id = 1_u64;
+    let script = format!(
+        concat!(
+            "exec cursor.to {{\"index\":1}}\n",
+            "exec select.toggle_at {{\"index\":1}}\n",
+            "exec tab.new\n",
+            "exec panel.switch\n",
+            "exec cursor.first\n",
+            "exec nav.enter\n",
+            "exec tab.new\n",
+            "exec panel.switch\n",
+            "query session\n",
+            "exec tab.activate {{\"tab\":{}}}\n",
+            "query session\n",
+        ),
+        startup_right_tab_id
+    );
+    let output = run_workspace_script(dir.path(), &script);
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("session output must be UTF-8");
+    let snapshots = parsed_sessions(&stdout);
+    assert_eq!(snapshots.len(), 2, "expected pre/post session queries");
+    let before = &snapshots[0];
+    let after = &snapshots[1];
+
+    assert_eq!(before.active_side, "left");
+    assert!(
+        before.left.tabs.len() > 1 && before.right.tabs.len() > 1,
+        "fixture must create multiple tabs in both panes"
+    );
+    let background_target_index = 0;
+    assert_ne!(
+        before.right.active_tab, background_target_index,
+        "startup right tab must be in the background before activation"
+    );
+    assert!(
+        before.left.tabs.iter().any(|tab| !tab.selected.is_empty()),
+        "sibling fixture must carry selection state"
+    );
+    assert!(
+        before
+            .right
+            .tabs
+            .iter()
+            .any(|tab| !tab.history_back.is_empty()),
+        "target pane fixture must carry navigation history"
+    );
+
+    assert_eq!(after.active_side, "right");
+    assert_eq!(after.right.active_tab, background_target_index);
+    assert_eq!(
+        after.left, before.left,
+        "activation must preserve sibling tab order, paths, active index, cursor, selection, and history"
+    );
+    assert_eq!(
+        after.right.tabs, before.right.tabs,
+        "activation must preserve every target-pane tab's path, cursor, selection, and history"
+    );
+}
+
+/// P2 quick-filter entry: the actual CLI dispatches the UI entry without
+/// changing the committed filter, while the explicit headless command still
+/// changes the listed rows.
+#[test]
+fn quick_filter_ui_entry_is_a_no_op_but_functional_command_changes_rows() {
+    let dir = sample_dir();
+    let rows = window_lines(
+        dir.path(),
+        "exec nav.quick_filter {\"pattern\":\"beta\"}\n\
+         query window left\n\
+         exec ui.quick_filter_open\n\
+         query window left\n\
+         exec nav.quick_filter {\"pattern\":\"alpha\"}\n\
+         query window left\n",
+    );
+
+    assert_eq!(rows, ["beta.txt", "beta.txt", "alpha.txt"]);
 }

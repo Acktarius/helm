@@ -18,7 +18,7 @@
 //!
 //! # Bindings
 //! Default bindings follow `docs/ARCHITECTURE.md` §7: the Total Commander
-//! table (§7.1) and the two documented deviations (§7.2) — `nav.quick_filter`
+//! table (§7.1) and the two documented deviations (§7.2) — `ui.quick_filter_open`
 //! (`Ctrl+F`, was FTP connect) and `palette.open` (`Ctrl+P`, was copy path).
 //! Chord *parsing* is group 4's job; see [`super::meta::CommandMeta`]'s
 //! `default_binding` field doc.
@@ -51,7 +51,8 @@ use super::args::{
     DeletePermanentArgs, FileEditArgs, FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs,
     LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
     LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
-    SortArgs, TabCloseArgs, ViewGotoArgs, ViewOpenArgs, ViewSetModeArgs,
+    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, ViewGotoArgs,
+    ViewOpenArgs, ViewSetModeArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -130,8 +131,14 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         ),
         CommandMeta::new::<PatternArgs>(
             CommandId::new("nav.quick_filter"),
-            "Quick Filter",
+            "Apply Quick Filter",
             Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("ui.quick_filter_open"),
+            "Open Quick Filter",
+            Category::Ui,
             Some("Ctrl+F"),
         ),
         // `Ctrl+F3`-`Ctrl+F6` (audit fix, group 5 follow-up): TC's genuine
@@ -209,6 +216,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             "New Tab",
             Category::Tabs,
             Some("Ctrl+T"),
+        ),
+        CommandMeta::new::<TabActivateArgs>(
+            CommandId::new("tab.activate"),
+            "Activate Tab",
+            Category::Tabs,
+            None,
         ),
         CommandMeta::new::<TabCloseArgs>(
             CommandId::new("tab.close"),
@@ -288,6 +301,20 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             "Toggle Selection and Advance",
             Category::Selection,
             Some("Insert"),
+        ),
+        // Pointer modifier command: a rendered row supplies its current view
+        // index, so no keyboard chord is assigned.
+        CommandMeta::new::<SelectToggleAtArgs>(
+            CommandId::new("select.toggle_at"),
+            "Toggle Selection at Row",
+            Category::Selection,
+            None,
+        ),
+        CommandMeta::new::<SelectRangeToArgs>(
+            CommandId::new("select.range_to"),
+            "Select Range to Row",
+            Category::Selection,
+            None,
         ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("select.toggle_size"),
@@ -428,6 +455,14 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             None,
         ),
+        // Frontend-owned job panel entry point. Core resolves the command;
+        // the caller opens its local presentation after successful dispatch.
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("queue.panel_open"),
+            "Open Job Panel",
+            Category::Ui,
+            None,
+        ),
         // Queue control reachable through the registry (job panel / palette).
         // Unbound by default: the job panel supplies the job-specific
         // control. `Category::File` keeps it behind the same "goes through
@@ -510,6 +545,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Navigation,
             None,
         ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("find.stop"),
+            "Stop Find Files",
+            Category::Navigation,
+            None,
+        ),
         CommandMeta::new::<FindJumpArgs>(
             CommandId::new("find.jump"),
             "Jump to Find Hit",
@@ -576,6 +617,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Ui,
             None,
         ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("ui.help_open"),
+            "Keyboard Help",
+            Category::Ui,
+            Some("F1"),
+        ),
         // Phase 7-iii task 6.3: connection manager overlay entry point
         // (ADR-0051 shape — successful no-op; shell opens the overlay after
         // execute). No default binding — V2 D12 / palette-reachable only.
@@ -613,6 +660,39 @@ mod tests {
         assert_eq!(registry.enumerate().len(), phase2a_commands().len());
     }
 
+    #[test]
+    fn select_range_to_is_discoverable_with_typed_args_and_no_default_chord() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|meta| meta.id.as_str() == "select.range_to")
+            .expect("select.range_to must be catalogued");
+        assert_eq!(meta.title, "Select Range to Row");
+        assert_eq!(meta.category, Category::Selection);
+        assert_eq!(meta.default_binding, None);
+        let schema = serde_json::to_value(&meta.args_schema).expect("schema serializes");
+        assert_eq!(schema["required"], serde_json::json!(["index"]));
+        assert_eq!(schema["properties"]["index"]["type"], "integer");
+        assert_eq!(schema["properties"]["additive"]["type"], "boolean");
+    }
+
+    #[test]
+    fn select_toggle_at_is_discoverable_with_index_args_and_no_default_chord() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|meta| meta.id.as_str() == "select.toggle_at")
+            .expect("select.toggle_at must be catalogued");
+        assert_eq!(meta.title, "Toggle Selection at Row");
+        assert_eq!(meta.category, Category::Selection);
+        assert_eq!(meta.default_binding, None);
+        let schema = serde_json::to_value(&meta.args_schema).expect("schema serializes");
+        assert_eq!(schema["required"], serde_json::json!(["index"]));
+        assert_eq!(schema["properties"]["index"]["type"], "integer");
+    }
+
     /// command-registry spec, "Phase-2A command coverage" scenario: exact
     /// ids named there, plus every selection command this phase registers.
     #[test]
@@ -636,6 +716,7 @@ mod tests {
             "panel.toggle_hidden",
             "nav.open_in_other_pane",
             "nav.quick_filter",
+            "ui.quick_filter_open",
             "select.toggle",
             "select.toggle_size",
             "select.pattern",
@@ -993,6 +1074,22 @@ mod tests {
         assert_eq!(meta.default_binding, None);
     }
 
+    #[test]
+    fn queue_panel_open_is_enumerable_with_no_args_and_ui_category() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|meta| meta.id.as_str() == "queue.panel_open")
+            .expect("queue.panel_open must be registered");
+        assert_eq!(meta.title, "Open Job Panel");
+        assert_eq!(meta.category, Category::Ui);
+        assert_eq!(meta.default_binding, None);
+        let no_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>();
+        assert_eq!(meta.args_schema, no_args_schema);
+    }
+
     /// Phase 5: `locations.list` / `locations.open` / `locations.connect` /
     /// `locations.disconnect` / `locations.discover` are discoverable with
     /// their argument schemas.
@@ -1137,6 +1234,7 @@ mod tests {
         for id in [
             "find.start",
             "find.cancel",
+            "find.stop",
             "find.jump",
             "find.feed_to_listbox",
         ] {
@@ -1145,6 +1243,12 @@ mod tests {
                 "missing `{id}`"
             );
         }
+
+        let stop = enumerated
+            .iter()
+            .find(|m| m.id.as_str() == "find.stop")
+            .expect("find.stop");
+        assert_eq!(stop.default_binding, None, "find.stop has no keybinding");
 
         let start = enumerated
             .iter()
@@ -1270,6 +1374,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn quick_filter_entry_and_functional_command_have_distinct_contracts() {
+        let registry = build_registry();
+        let commands = registry.enumerate();
+        let entry = commands
+            .iter()
+            .find(|m| m.id.as_str() == "ui.quick_filter_open")
+            .expect("UI entry must be registered");
+        let functional = commands
+            .iter()
+            .find(|m| m.id.as_str() == "nav.quick_filter")
+            .expect("functional filter must remain registered");
+
+        let no_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>();
+        let pattern_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<PatternArgs>();
+        assert_eq!(entry.category, Category::Ui);
+        assert_eq!(entry.args_schema, no_args_schema);
+        assert_eq!(entry.default_binding, Some("Ctrl+F"));
+        assert_eq!(functional.args_schema, pattern_schema);
+        assert_eq!(functional.default_binding, None);
+    }
+
     /// Phase 7 task 4.1: `ui.theme_cycle` catalog entry — NoArgs, `Ui`
     /// category, and deliberately NO default binding (whether it gets one is
     /// deferred to the config-UI change). Dispatch behavior is asserted in
@@ -1380,5 +1508,21 @@ mod tests {
                 .any(|m| m.id.as_str() == "panel.toggle_hidden"),
             "fuzzy must find panel.toggle_hidden for a subsequence of its title"
         );
+    }
+
+    #[test]
+    fn tab_activate_is_discoverable_with_required_id_and_no_default_binding() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|meta| meta.id.as_str() == "tab.activate")
+            .expect("tab.activate must be registered");
+        assert_eq!(meta.title, "Activate Tab");
+        assert_eq!(meta.category, Category::Tabs);
+        assert_eq!(meta.default_binding, None);
+        let args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<TabActivateArgs>();
+        assert_eq!(meta.args_schema, args_schema);
     }
 }

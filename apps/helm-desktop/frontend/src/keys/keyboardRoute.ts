@@ -29,7 +29,10 @@ import type { KeyEventLike } from "./chord";
 import type { ExecutedPane, FeedOutcome } from "./resolver";
 
 /** A key event this can both read and claim. */
-export type RoutableKeyEvent = KeyEventLike & { preventDefault: () => void };
+export type RoutableKeyEvent = KeyEventLike & {
+  preventDefault: () => void;
+  target?: unknown;
+};
 
 /** The part of `ConfirmDeleteGate` the route touches. */
 export interface ChordConfirmGate {
@@ -65,6 +68,10 @@ export async function routeKeyDown(
   event: RoutableKeyEvent,
   deps: KeyboardRouteDeps,
 ): Promise<void> {
+  if (isEditableTarget(event.target)) {
+    return;
+  }
+
   // While any modal chrome owns focus, do not feed chords (Esc/Enter belong to
   // the dialog — cancel must never dispatch a workspace command). This has to
   // come before `feed` below: feeding the resolver mutates its pending-chord
@@ -80,6 +87,19 @@ export async function routeKeyDown(
     return;
   }
 
+  // Claim the browser default NOW, inside the synchronous dispatch of the
+  // keydown. `preventDefault()` after the `await` below is a no-op — the
+  // event has finished dispatching — so a real ArrowDown on the focused
+  // pane scroller both moved the cursor one row AND natively scrolled the
+  // scroller (~3 rows in WebKitGTK), which read as the view scrolling the
+  // wrong way. Synthetic (untrusted) test events never trigger native
+  // defaults, which is why no automated run ever saw it. Only keys the
+  // default keymap owns for pane navigation are claimed, so unbound keys
+  // still reach the browser (Ctrl+C, accessibility shortcuts).
+  if (claimsNativeDefault(event)) {
+    event.preventDefault();
+  }
+
   // Taken *before* the dispatch, not when a refusal comes back — see this
   // module's header, decision 1.
   const mark = deps.gate.mark(deps.activeTab());
@@ -88,9 +108,9 @@ export async function routeKeyDown(
   if (outcome.kind === "ignored") {
     return;
   }
-  // Only once core has claimed the key: a chord that resolved to nothing must
-  // still reach the browser, or a user loses Ctrl+C and every accessibility
-  // shortcut to a window that swallows everything.
+  // Post-resolution this cannot cancel native defaults any more (see the
+  // eager claim above) — it remains for callers that pass long-lived
+  // event-like objects and to document that core claimed the key.
   if (outcome.kind !== "unbound") {
     event.preventDefault();
   }
@@ -124,4 +144,45 @@ export async function routeKeyDown(
     default:
       break;
   }
+}
+
+
+/**
+ * Bare keys whose browser default scrolls or re-focuses the pane and which
+ * the default keymap binds to pane navigation (`Up`/`Down` cursor steps,
+ * `PgUp`/`PgDn` pages, `Home`/`End` jumps, `Space` select, `Tab` pane
+ * switch, `Backspace` parent). Their defaults must die during dispatch;
+ * everything else waits for core's resolution as before.
+ */
+const NATIVE_DEFAULT_NAV_KEYS = new Set([
+  "ArrowUp",
+  "ArrowDown",
+  "PageUp",
+  "PageDown",
+  "Home",
+  "End",
+  " ",
+  "Tab",
+  "Backspace",
+]);
+
+/** Must this key's browser default be cancelled before core resolves it? */
+export function claimsNativeDefault(event: KeyEventLike): boolean {
+  if (event.ctrlKey || event.altKey || event.metaKey === true || event.shiftKey) {
+    return false;
+  }
+  return NATIVE_DEFAULT_NAV_KEYS.has(event.key);
+}
+
+function isEditableTarget(target: unknown): boolean {
+  if (typeof target !== "object" || target === null) return false;
+  const element = target as {
+    tagName?: unknown;
+    isContentEditable?: unknown;
+    closest?: (selector: string) => unknown;
+  };
+  const tag = typeof element.tagName === "string" ? element.tagName.toUpperCase() : "";
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (element.isContentEditable === true) return true;
+  return typeof element.closest === "function" && element.closest("[contenteditable]") !== null;
 }

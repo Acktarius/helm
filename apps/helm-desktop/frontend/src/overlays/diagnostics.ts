@@ -1,7 +1,7 @@
 /**
  * Config-load diagnostics, made visible (task 6.3).
  *
- * Task 1.2 put all four reasons — queue, settings, session, keymap — on the
+ * The shell reports queue, settings, session, keymap, and hotlist failures on the
  * shell's own bridge surface (`bridge.rs`'s `ConfigDiagnostics`). Nothing
  * read it, so a malformed `settings.toml` or `keymap.toml` still opened a
  * window full of working defaults with no explanation anywhere.
@@ -17,8 +17,8 @@
  * So these follow the precedent the shell already set for the *one* config
  * failure that was reachable — the queue error, which `main.tsx` reads at
  * mount and renders in the statusbar as `Queue: <reason>`. The same treatment
- * for the other three (`Settings:`, `Session:`, `Keymap:`) puts the reason in
- * front of the user at startup, and the General section then lists all four
+ * for the other four (`Settings:`, `Session:`, `Keymap:`, `Hotlist:`) puts the reason in
+ * front of the user at startup, and the General section then lists all five
  * in one place for someone who *is* looking.
  *
  * `statusbarConfigProblems` exists for exactly one reason: `queue_error` is
@@ -34,8 +34,8 @@
  */
 import { configDiagnostics, type ConfigDiagnostics } from "../api";
 
-/** The four configuration stores, in the order they are reported. */
-export const CONFIG_STORE_IDS = ["queue", "settings", "session", "keymap"] as const;
+/** The shell-owned stores, in the order they are reported. */
+export const CONFIG_STORE_IDS = ["queue", "settings", "session", "keymap", "hotlist"] as const;
 
 export type ConfigStoreId = (typeof CONFIG_STORE_IDS)[number];
 
@@ -55,6 +55,7 @@ const LABELS: Record<ConfigStoreId, string> = {
   settings: "Settings",
   session: "Session",
   keymap: "Keymap",
+  hotlist: "Hotlist",
 };
 
 /** Reader per store — the other half of the same exhaustive record, so the
@@ -64,6 +65,7 @@ const READERS: Record<ConfigStoreId, (d: ConfigDiagnostics) => string | null> = 
   settings: (d) => d.settingsError,
   session: (d) => d.sessionError,
   keymap: (d) => d.keymapError,
+  hotlist: (d) => d.hotlistError,
 };
 
 /**

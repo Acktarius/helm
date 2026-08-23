@@ -1,7 +1,8 @@
 /**
  * Pure helpers for the hotlist picker overlay.
  */
-import { execute, query } from "../api";
+import { query } from "../api";
+import { execute } from "../coreCommandGateway";
 import type { HotlistEntry, QueryResult } from "../generated/api";
 
 /**

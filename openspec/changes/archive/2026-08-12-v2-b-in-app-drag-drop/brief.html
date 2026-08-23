@@ -1,0 +1,69 @@
+<!-- forge-brief-specs-hash:d3632d515561222f -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Helm V2-b — In-app drag and drop</title>
+  <style>
+    :root { color-scheme: dark; font-family: Inter, ui-sans-serif, system-ui, sans-serif; background: #10141a; color: #edf2f7; }
+    body { margin: 0; }
+    main { max-width: 72ch; margin: 0 auto; padding: 48px 24px 72px; }
+    h1 { font-size: 2rem; letter-spacing: -0.025em; margin: 0 0 12px; }
+    h2 { font-size: 1.15rem; margin: 32px 0 10px; }
+    p, li { line-height: 1.58; color: #c7d0dc; }
+    strong, code { color: #f7fafc; }
+    code { background: #1b2330; border-radius: 5px; padding: 2px 5px; }
+    .flow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 20px 0; }
+    .node { border: 1px solid #39475a; border-radius: 8px; padding: 10px 12px; background: #171e28; }
+    .arrow { color: #7dd3fc; }
+    .decision { border: 1px solid #315a70; border-radius: 10px; padding: 14px 16px; background: #122532; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>V2-b in-app drag and drop</h1>
+  <p>Dragging files or folders from one pane to the other will start Helm's existing
+  queued Copy or Move operation. The drag UI does not calculate paths, own selection,
+  or bypass the command gateway.</p>
+
+  <h2>What the user gets</h2>
+  <ul>
+    <li>Drag from either pane and drop anywhere on the opposite pane.</li>
+    <li>Copy by default or with Ctrl; move with Shift.</li>
+    <li>A clear destination highlight and Copy/Move label that never shifts rows.</li>
+    <li>The same selected-set, queue progress, conflict, and error behavior as F5/F6.</li>
+  </ul>
+
+  <h2>How a drop flows</h2>
+  <div class="flow" aria-label="Drag and drop command flow">
+    <span class="node">Drag rendered row</span><span class="arrow">→</span>
+    <span class="node">Capture pane + tab + index + generation</span><span class="arrow">→</span>
+    <span class="node">Confirm both tabs</span><span class="arrow">→</span>
+    <span class="node">Place core cursor</span><span class="arrow">→</span>
+    <span class="node">Existing Copy/Move job</span>
+  </div>
+
+  <div class="decision"><strong>Main decision:</strong> the browser transfer contains
+  only an internal marker. One serialized gateway unit confirms current identities, and
+  core requires the rendered listing generation before resolving the row index. An
+  external, reordered, or stale drag cannot redirect a file operation.</div>
+
+  <h2>Meaning of the target</h2>
+  <p>The destination is the other pane's current directory, even when the pointer is
+  over a directory row. That matches F5/F6 and avoids a second destination-bearing API.
+  If a selection exists, it remains the chosen set; otherwise the dragged row is used.</p>
+
+  <h2>Proof before archive</h2>
+  <p>Pure tests cover drag decisions and cleanup. Gateway tests prove ordering,
+  identity checks, refusal, and recovery. A packaged Tauri/WebKit test asserts actual
+  copied and moved bytes, selected-set behavior, invalid-drop no-ops, and cleared visual
+  feedback. Forge also runs frontend, core, CLI, desktop, type, build, and release gates.</p>
+
+  <h2>Not in this change</h2>
+  <p>Dragging to the operating system is not guaranteed in V2. The only public API
+  change is a backward-compatible optional generation precondition on
+  <code>cursor.to</code> plus its typed refusal. No operation kind or dependency is added.</p>
+</main>
+</body>
+</html>
