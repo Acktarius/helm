@@ -253,7 +253,24 @@ export function createFilePreviewController(deps: {
   let chain: Promise<void> = Promise.resolve();
   let fetchActive = false;
   let queuedViewport: Viewport | null = null;
+  // The exact request that last errored. Retrying it automatically is the
+  // re-review blocker: an error commit notifies listeners synchronously, the
+  // component's effect re-enters ensureWindow, and with the window state
+  // reset the SAME request looked needed again — an unbounded fetch loop
+  // whenever the failure persisted (e.g. a mount dropping mid-scroll). A
+  // retry now requires either a genuinely different window (the viewport
+  // moved) or a fresh attach (cursor move / mode switch), so a persistent
+  // failure costs one query per real user action.
+  let erroredRequest: WindowRequest | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function isErroredRequest(request: WindowRequest): boolean {
+    return (
+      erroredRequest != null &&
+      erroredRequest.offset === request.offset &&
+      erroredRequest.len === request.len
+    );
+  }
 
   function commit(next: FilePreviewSnapshot): void {
     state = next;
@@ -272,15 +289,22 @@ export function createFilePreviewController(deps: {
       if (!("View" in result)) {
         throw new Error(`expected a View result, got ${Object.keys(result)[0]}`);
       }
+      erroredRequest = null;
       commit(applyView(result.View, request, state));
     } catch (err) {
       if (gen !== generation) return;
       if (missingSessionKind(err)) {
+        erroredRequest = null;
         commit({ ...emptySnapshot(state.wrap), missing: true });
         return;
       }
+      // Keep the held window and rows: the banner overlays what was on
+      // screen, and — critically — the preserved geometry is what lets the
+      // synchronous repaint→ensureWindow re-entry conclude "already covered"
+      // instead of refetching the reset state forever.
+      erroredRequest = request;
       const { message, kind } = errorText(err);
-      commit({ ...emptySnapshot(state.wrap), error: message, errorKind: kind });
+      commit({ ...state, error: message, errorKind: kind });
     }
   }
 
@@ -301,10 +325,11 @@ export function createFilePreviewController(deps: {
           if (gen !== generation) return;
           const viewport = queuedViewport;
           queuedViewport = null;
-          request =
+          const next =
             viewport != null && needsRefetch(viewport, state.totalRows, state.held)
               ? windowFor(viewport, state.totalRows)
               : null;
+          request = next != null && isErroredRequest(next) ? null : next;
         }
       } finally {
         fetchActive = false;
@@ -320,6 +345,7 @@ export function createFilePreviewController(deps: {
   async function attach(): Promise<void> {
     const gen = ++generation;
     queuedViewport = null;
+    erroredRequest = null;
     commit({ ...state, loading: true, error: null, errorKind: null, missing: false });
     await enqueue(FIRST_WINDOW, gen);
     if (gen === generation && state.loading) {
@@ -339,14 +365,17 @@ export function createFilePreviewController(deps: {
     // `missing` waits for a session (the pane retries via attach); images
     // have no windows. An ERROR deliberately does not bar scrolling —
     // review F8: a transient failure must be recoverable by the next
-    // scroll, not only by a cursor move.
+    // scroll — but only a DIFFERENT window than the one that errored may
+    // retry, or a persistent failure loops through repaint→ensureWindow.
     if (state.missing || state.imageInfo != null) return;
     if (fetchActive) {
       queuedViewport = viewport;
       return;
     }
     if (!needsRefetch(viewport, state.totalRows, state.held)) return;
-    void enqueue(windowFor(viewport, state.totalRows), generation);
+    const request = windowFor(viewport, state.totalRows);
+    if (isErroredRequest(request)) return;
+    void enqueue(request, generation);
   }
 
   return {

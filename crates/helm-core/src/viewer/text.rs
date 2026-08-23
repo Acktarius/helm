@@ -79,7 +79,14 @@ pub(super) fn query_window(
         });
     }
 
-    ensure_line_index(session, offset.saturating_add(u64::from(len)))?;
+    // One entry BEYOND the window: when a query ends exactly at the last
+    // real line, that extra entry is the phantom at content end, which is
+    // what proves completeness — without it a fresh session answering
+    // `len == line count` reported `exhausted: false` (re-review R2).
+    ensure_line_index(
+        session,
+        offset.saturating_add(u64::from(len)).saturating_add(1),
+    )?;
 
     let index_len = session.line_index().len();
     if offset as usize >= index_len {

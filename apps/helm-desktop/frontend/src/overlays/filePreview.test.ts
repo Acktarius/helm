@@ -333,6 +333,74 @@ describe("review remediation coverage", () => {
     expect(controller.snapshot().textRows?.[0]?.segments[0]?.text).toBe("recovered");
   });
 
+  it("a persistent failure never loops: one query per real viewport move (re-review F8)", async () => {
+    // Mirrors the real component: every commit notification synchronously
+    // re-enters ensureWindow with the current viewport, exactly like the
+    // repaint effect does. Before the fix, the error commit reset the held
+    // window, so this re-entry saw needsRefetch === true and the enqueue
+    // loop refetched the same failing window forever (one query per
+    // microtask turn, bounded only by unmount).
+    let calls = 0;
+    const controller = createFilePreviewController({
+      source: "view",
+      query: () => {
+        calls += 1;
+        if (calls === 1) {
+          return Promise.resolve({
+            View: textView({
+              lines: [{ line_index: 0, byte_offset: 0, text: "loaded" }],
+              indexed_lines: 10_000,
+              file_size: 100_000,
+            }),
+          });
+        }
+        return Promise.reject(new Error("mount dropped"));
+      },
+    });
+    let viewport = { heightPx: 220, scrollTopPx: 0, rowHeightPx: 22 };
+    await controller.attach();
+    expect(controller.snapshot().textRows).not.toBeNull();
+    // Subscribe once content is up — the scroller (and thus the repaint
+    // effect's ensureWindow) only exists after the first window renders.
+    controller.subscribe(() => controller.ensureWindow(viewport));
+
+    // Scroll into failing territory and give the loop plenty of turns.
+    viewport = { heightPx: 220, scrollTopPx: 50_000, rowHeightPx: 22 };
+    controller.ensureWindow(viewport);
+    for (let round = 0; round < 40; round++) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    expect(calls, "a persistent failure must cost one query, not a loop").toBe(2);
+    // The error overlays the still-held window instead of blanking it.
+    const snap = controller.snapshot();
+    expect(snap.error).toBe("mount dropped");
+    expect(snap.textRows?.[0]?.segments[0]?.text).toBe("loaded");
+    expect(snap.held).not.toBeNull();
+
+    // A REAL further scroll (a different window) retries exactly once more…
+    viewport = { heightPx: 220, scrollTopPx: 80_000, rowHeightPx: 22 };
+    controller.ensureWindow(viewport);
+    for (let round = 0; round < 10; round++) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    expect(calls).toBe(3);
+
+    // …and a fresh attach (cursor move) clears the guard and queries again
+    // (its own reload plus the viewport re-entry — a couple of queries, each
+    // failing once), then goes quiescent instead of looping.
+    await controller.attach();
+    for (let round = 0; round < 10; round++) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    const settled = calls;
+    expect(settled).toBeGreaterThanOrEqual(4);
+    expect(settled).toBeLessThanOrEqual(6);
+    for (let round = 0; round < 40; round++) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    expect(calls, "must be quiescent once the attach settles").toBe(settled);
+  });
+
   it("never runs two fetches concurrently, even across attach and scroll (F5)", async () => {
     let inFlight = 0;
     let maxInFlight = 0;

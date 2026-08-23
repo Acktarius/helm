@@ -132,6 +132,27 @@ mod tests {
         assert!(exact.exhausted);
     }
 
+    /// Re-review R2: the exact-boundary case must hold on a FRESH session
+    /// too — the earlier test only passed on index state left by the
+    /// preceding wider query. The index looks one entry past the window, so
+    /// `len == N` discovers the phantom (and with it, completeness) itself.
+    #[test]
+    fn fresh_session_exact_len_query_is_exhausted() {
+        let body: String = (0..99).map(|i| format!("l{i}\n")).collect();
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/n99.txt", body.as_bytes())
+            .build();
+        let mut session =
+            ViewerSession::open(Arc::new(vfs), vp("/n99.txt"), opts(ViewerMode::Text))
+                .expect("open");
+
+        let exact = session.query_text_window(0, 99).expect("exact window");
+        assert_eq!(exact.lines.len(), 99);
+        assert_eq!(exact.indexed_lines, 99);
+        assert!(exact.exhausted, "nothing remains past line 98");
+    }
+
     /// Review F7 (task 1.1's promised byte-position coverage): a window at a
     /// non-zero offset over multi-byte lines reports each line's absolute
     /// byte offset, consistent with the bytes preceding it.
