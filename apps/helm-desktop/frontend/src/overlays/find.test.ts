@@ -1079,3 +1079,81 @@ describe("FilePanel find-results badge source shape", () => {
     expect(styles).toContain(".find-overlay__hit-match");
   });
 });
+
+describe("subscription — polls must reach the renderer", () => {
+  it("notifies a subscriber for every state change, including poll landings", async () => {
+    vi.useFakeTimers();
+    try {
+      const results: QueryResult[] = [
+        { Find: findFixture({ total: 0, scanned: 100, complete: false }) },
+        { Find: findFixture({ total: 2, scanned: 500, complete: false }) },
+        { Find: findFixture({ total: 3, scanned: 900, complete: true }) },
+      ];
+      let call = 0;
+      const controller = createFindController({
+        query: () => Promise.resolve(results[Math.min(call++, results.length - 1)]!),
+        dispatch: () => Promise.resolve(null),
+      });
+      let notified = 0;
+      const unsubscribe = controller.subscribe(() => {
+        notified += 1;
+      });
+
+      controller.setOpen(true);
+      await controller.start();
+      const afterStart = notified;
+      expect(afterStart).toBeGreaterThan(0);
+      expect(controller.snapshot().scanned).toBe(100);
+
+      // Two poll ticks land two fresh windows; each must notify, or the
+      // overlay freezes at the first window for the whole search.
+      await vi.advanceTimersByTimeAsync(FIND_POLL_MS);
+      expect(controller.snapshot().scanned).toBe(500);
+      expect(notified).toBeGreaterThan(afterStart);
+
+      const beforeComplete = notified;
+      await vi.advanceTimersByTimeAsync(FIND_POLL_MS);
+      expect(controller.snapshot().scanned).toBe(900);
+      expect(controller.snapshot().complete).toBe(true);
+      expect(controller.snapshot().polling).toBe(false);
+      expect(notified).toBeGreaterThan(beforeComplete);
+
+      unsubscribe();
+      const afterUnsubscribe = notified;
+      controller.setForm({ name: "x" });
+      expect(notified).toBe(afterUnsubscribe);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("fresh panel resume without a session", () => {
+  it("treats core's NoFindSession refusal as a blank slate, not an error", async () => {
+    // The wrapped shape the real bridge throws: an Error carrying `.api`.
+    const wrapped = Object.assign(
+      new Error("no find session is active — start a find with find.start first"),
+      {
+        api: {
+          kind: "NoFindSession",
+          reason: "no find session is active",
+          target: null,
+          action: "start a find with find.start first",
+        },
+      },
+    );
+    const controller = createFindController({
+      query: () => Promise.reject(wrapped),
+      dispatch: () => Promise.resolve(null),
+    });
+    controller.setForm({ root: "/somewhere" });
+    await controller.resume();
+    const snap = controller.snapshot();
+    expect(snap.error).toBeNull();
+    expect(snap.failed).toBe(false);
+    expect(snap.loading).toBe(false);
+    expect(snap.polling).toBe(false);
+    expect(snap.open).toBe(true);
+    expect(snap.form.root).toBe("/somewhere");
+  });
+});

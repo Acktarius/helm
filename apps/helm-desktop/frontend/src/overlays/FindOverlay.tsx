@@ -139,17 +139,31 @@ export function FindOverlay(props: FindOverlayProps) {
   });
 
   onMount(() => {
+    // Repaint on every controller state change — the background poll loop
+    // included. Without this the footer froze at the first window and the
+    // Start/Stop label went stale the moment the walk outlived one paint.
+    onCleanup(controller.subscribe(() => setTick((n) => n + 1)));
     dialogRef?.showModal();
     const root = props.activePanePath ?? "";
     if (root !== "" && controller.snapshot().form.root === "") {
       controller.prefillRoot(root);
       setTick((n) => n + 1);
     }
+    // Spec: focus lands in the name field when the panel opens. The mount
+    // resume sets busy, which DISABLES the inputs — a focus() queued during
+    // that window silently no-ops and the dialog opens focusing nothing. So
+    // focus is retried after the resume settles, but only when nothing in
+    // the dialog took focus meanwhile.
+    const focusNameIfIdle = () => {
+      const active = document.activeElement;
+      if (active == null || active === document.body || active === dialogRef) {
+        nameInputRef?.focus();
+      }
+    };
     if (props.resumeOnMount) {
-      void run(() => controller.resume());
+      void run(() => controller.resume()).then(() => queueMicrotask(focusNameIfIdle));
     }
-    // Spec: focus lands in the name field when the panel opens.
-    queueMicrotask(() => nameInputRef?.focus());
+    queueMicrotask(focusNameIfIdle);
   });
 
   onCleanup(() => {
@@ -677,6 +691,16 @@ export function FindOverlay(props: FindOverlayProps) {
         {/* One line, always: the label stays put and the in-progress
             directory truncates (leading ellipsis keeps the visible end — the
             directory actually being listed). `title` carries the full text. */}
+        <Show when={searching()}>
+          <div
+            class="progress-strip__track find-overlay__progress"
+            data-testid="find-progress"
+            role="progressbar"
+            aria-label="Search in progress"
+          >
+            <div class="progress-strip__bar progress-strip__bar--indeterminate" />
+          </div>
+        </Show>
         <p
           class="shell-overlay__hint find-overlay__footer"
           data-testid="find-footer"

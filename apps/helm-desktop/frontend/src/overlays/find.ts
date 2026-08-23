@@ -90,6 +90,15 @@ export interface FindSnapshot {
 
 export interface FindController {
   snapshot: () => FindSnapshot;
+  /**
+   * Be told after every state change — including each background poll
+   * application. The overlay renders from `snapshot()` behind a manual
+   * tick; without this the 250 ms poll loop updated state invisibly, so a
+   * long search froze at its first window (no scanned progress, and the
+   * Start/Stop button kept saying Stop after completion until any click
+   * happened to repaint). Returns the unsubscribe.
+   */
+  subscribe: (listener: () => void) => () => void;
   setForm: (partial: Partial<FindFormState>) => void;
   prefillRoot: (root: string) => void;
   setAdvancedOpen: (open: boolean) => void;
@@ -245,6 +254,18 @@ export function findFooterLabel(
   if (snap.loading && snap.phase == null) {
     return "Starting…";
   }
+  // Nothing has run yet (fresh panel, no session): an honest idle label,
+  // not a "0 hits" that reads like a finished search's result.
+  if (
+    snap.phase == null
+    && !snap.complete
+    && !snap.polling
+    && !snap.loading
+    && snap.total === 0
+    && snap.scanned === 0
+  ) {
+    return "Ready";
+  }
   const hits = `${snap.total} hit${snap.total === 1 ? "" : "s"}`;
   const scanned = ` · ${snap.scanned} scanned`;
   const dir =
@@ -356,7 +377,22 @@ function emptySnapshot(
 
 function errorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
+  if (typeof err === "object" && err !== null && "reason" in err) {
+    return String((err as { reason: unknown }).reason);
+  }
   return String(err);
+}
+
+/**
+ * Core's typed "no find session is active" refusal (fresh panel, no walk).
+ * The bridge wraps rejections into CoreError with the ApiError under `.api`,
+ * so both the raw and the wrapped shapes are recognized.
+ */
+function isNoFindSession(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  if ((err as { kind?: unknown }).kind === "NoFindSession") return true;
+  const api = (err as { api?: { kind?: unknown } | null }).api;
+  return api != null && api.kind === "NoFindSession";
 }
 
 function applyFindResult(
@@ -407,6 +443,13 @@ export function createFindController(deps: {
   let state = emptySnapshot();
   let timer: ReturnType<typeof setInterval> | null = null;
   let fetchGeneration = 0;
+  const listeners = new Set<() => void>();
+
+  /** Every state replacement goes through here so subscribers see it. */
+  function commit(next: FindSnapshot): void {
+    state = next;
+    for (const listener of listeners) listener();
+  }
 
   function stopPolling(): void {
     if (timer != null) {
@@ -414,7 +457,7 @@ export function createFindController(deps: {
       timer = null;
     }
     if (state.polling) {
-      state = { ...state, polling: false };
+      commit({ ...state, polling: false });
     }
   }
 
@@ -423,7 +466,7 @@ export function createFindController(deps: {
     if (!state.open || state.complete) {
       return;
     }
-    state = { ...state, polling: true };
+    commit({ ...state, polling: true });
     timer = schedule(() => {
       void fetchWindow(state.offset, { fromPoll: true });
     }, pollMs);
@@ -435,15 +478,15 @@ export function createFindController(deps: {
   ): Promise<void> {
     const gen = ++fetchGeneration;
     if (!opts.fromPoll) {
-      state = {
+      commit({
         ...state,
         loading: true,
         error: null,
         failed: false,
         offset,
-      };
+      });
     } else {
-      state = { ...state, offset };
+      commit({ ...state, offset });
     }
 
     try {
@@ -461,18 +504,28 @@ export function createFindController(deps: {
         state.advancedOpen,
         state.open,
       );
-      state = next;
+      commit(next);
       if (state.complete || !state.open) {
         stopPolling();
       } else if (timer == null) {
         beginPolling();
       } else {
-        state = { ...state, polling: true };
+        commit({ ...state, polling: true });
       }
     } catch (err) {
       if (gen !== fetchGeneration) return;
       stopPolling();
-      state = {
+      // A fresh panel has no session yet — the chord opens the form without
+      // dispatching find.start, so the resume probe's NoFindSession refusal
+      // is the expected blank slate, not an error to show.
+      if (isNoFindSession(err)) {
+        commit({
+          ...emptySnapshot(state.form, state.advancedOpen),
+          open: state.open,
+        });
+        return;
+      }
+      commit({
         ...emptySnapshot(state.form, state.advancedOpen),
         open: state.open,
         offset,
@@ -480,7 +533,7 @@ export function createFindController(deps: {
         error: errorMessage(err),
         failed: false,
         polling: false,
-      };
+      });
     }
   }
 
@@ -489,10 +542,10 @@ export function createFindController(deps: {
     const built = buildFindStartArgs(state.form);
     if ("error" in built) {
       // Malformed size/depth input: refuse before anything is dispatched.
-      state = { ...state, loading: false, error: built.error, failed: false };
+      commit({ ...state, loading: false, error: built.error, failed: false });
       return;
     }
-    state = {
+    commit({
       ...state,
       open: true,
       loading: true,
@@ -506,7 +559,7 @@ export function createFindController(deps: {
       currentDir: null,
       findCursor: null,
       offset: 0,
-    };
+    });
     try {
       await deps.dispatch({
         Execute: { id: "find.start", args: built.args },
@@ -515,12 +568,12 @@ export function createFindController(deps: {
       // Core rejects bad criteria here (e.g. an invalid regex comes back as
       // InvalidArguments) — surface it through the same error path as a
       // failed query instead of letting the rejection escape.
-      state = {
+      commit({
         ...state,
         loading: false,
         error: errorMessage(err),
         failed: false,
-      };
+      });
       return;
     }
     await fetchWindow(0);
@@ -537,7 +590,7 @@ export function createFindController(deps: {
   }
 
   async function resume(): Promise<void> {
-    state = { ...state, open: true };
+    commit({ ...state, open: true });
     await fetchWindow(state.offset);
   }
 
@@ -567,7 +620,7 @@ export function createFindController(deps: {
   }
 
   function setOpen(open: boolean): void {
-    state = { ...state, open };
+    commit({ ...state, open });
     if (!open) {
       stopPolling();
     }
@@ -579,14 +632,20 @@ export function createFindController(deps: {
       form: { ...state.form },
       rows: [...state.rows],
     }),
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
     setForm: (partial) => {
-      state = { ...state, form: { ...state.form, ...partial } };
+      commit({ ...state, form: { ...state.form, ...partial } });
     },
     prefillRoot: (root) => {
-      state = { ...state, form: { ...state.form, root } };
+      commit({ ...state, form: { ...state.form, root } });
     },
     setAdvancedOpen: (open) => {
-      state = { ...state, advancedOpen: open };
+      commit({ ...state, advancedOpen: open });
     },
     setOpen,
     start,

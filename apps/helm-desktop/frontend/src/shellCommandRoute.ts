@@ -6,6 +6,7 @@ import {
 } from "./keys/confirmDelete";
 import { requiresNamePrompt } from "./keys/namePrompt";
 import { requiresHotlistPicker } from "./overlays/hotlist";
+import { opensFindPanelWithoutExecute } from "./overlays/routing";
 
 interface ShellConfirmDeleteGate {
   mark: (tab: number | null) => ChosenSetMark;
@@ -48,6 +49,12 @@ export async function routeShellCommand(
   if (requiresNamePrompt(id)) {
     dependencies.onNeedsName(id);
     return { kind: "needsName" };
+  }
+  // Shell chrome invokes find.start with no args — open the panel, never
+  // start a match-all walk (overlays/routing.ts, opensFindPanelWithoutExecute).
+  if (opensFindPanelWithoutExecute(id)) {
+    dependencies.onExecuted(id);
+    return { kind: "executed" };
   }
 
   const mark = dependencies.confirmDelete.mark(dependencies.activeTab());

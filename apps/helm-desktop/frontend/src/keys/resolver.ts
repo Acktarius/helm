@@ -11,6 +11,7 @@ import { query } from "../api";
 import { execute } from "../coreCommandGateway";
 import type { ChordResolution, QueryResult } from "../generated/api";
 import { requiresHotlistPicker } from "../overlays/hotlist";
+import { opensFindPanelWithoutExecute } from "../overlays/routing";
 import { isPageCommand } from "../panel/viewports";
 import { chordFromEvent, type KeyEventLike } from "./chord";
 import { confirmableDeleteCommand, confirmationRequiredTarget } from "./confirmDelete";
@@ -192,6 +193,11 @@ export class ChordResolver {
     // Chord bindings for mkdir/rename omit the name; the shell prompts first.
     if (requiresNamePrompt(id)) {
       return { kind: "needsName", id };
+    }
+    // Alt+F7 opens the find panel; only the panel's form dispatches
+    // find.start (see overlays/routing.ts, opensFindPanelWithoutExecute).
+    if (opensFindPanelWithoutExecute(id, isRecord(args) ? args : undefined)) {
+      return { kind: "executed", id };
     }
     try {
       const record = this.#withPageRows(id, isRecord(args) ? args : undefined);
