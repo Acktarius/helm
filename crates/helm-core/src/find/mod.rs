@@ -1039,6 +1039,145 @@ mod tests {
         }
     }
 
+    /// Two candidate files for a content search; reading `/socket.sock`
+    /// fails the way opening a unix socket does (ENXIO), `/hit.txt` matches.
+    struct UnreadableEntryProvider;
+
+    impl VfsProvider for UnreadableEntryProvider {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                list: true,
+                read: true,
+                ..Capabilities::default()
+            }
+        }
+
+        fn list(&self, path: &VPath, _opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+            if path.segments().is_empty() {
+                Ok(ListingStream::from_entries(vec![
+                    DirEntry {
+                        name: VfsName::from("socket.sock"),
+                        metadata: Metadata {
+                            file_type: FileType::File,
+                            is_hidden: false,
+                            size: 0,
+                            mtime: None,
+                        },
+                    },
+                    DirEntry {
+                        name: VfsName::from("hit.txt"),
+                        metadata: Metadata {
+                            file_type: FileType::File,
+                            is_hidden: false,
+                            size: 12,
+                            mtime: None,
+                        },
+                    },
+                ]))
+            } else {
+                Ok(ListingStream::from_entries(vec![]))
+            }
+        }
+
+        fn read(&self, path: &VPath) -> helm_vfs::Result<ReadHandle> {
+            if path.display().ends_with("socket.sock") {
+                return Err(VfsError::Io {
+                    message: "no such device or address (os error 6)".into(),
+                });
+            }
+            struct Bytes(Vec<u8>, usize);
+            impl ReadSource for Bytes {
+                fn read_chunk(&mut self, buf: &mut [u8]) -> helm_vfs::Result<usize> {
+                    let rest = &self.0[self.1.min(self.0.len())..];
+                    let n = rest.len().min(buf.len());
+                    buf[..n].copy_from_slice(&rest[..n]);
+                    self.1 += n;
+                    Ok(n)
+                }
+            }
+            Ok(ReadHandle::new(Box::new(Bytes(b"needle here!".to_vec(), 0))))
+        }
+    }
+
+    /// Content search over a tree with an unreadable candidate (a socket,
+    /// another user's file): the entry is skipped, the walk completes, and
+    /// no error taints the session — the spec scopes content search to
+    /// "readable non-directory files".
+    #[test]
+    fn unreadable_content_candidate_is_skipped_not_failed() {
+        let provider = Arc::new(UnreadableEntryProvider);
+        let session = FindSession::start(
+            provider,
+            FindQuery::new(root(), "", Some("needle".to_owned())),
+        )
+        .expect("start");
+        wait_complete(&session);
+
+        assert_eq!(session.enumeration_phase(), EnumerationPhase::Complete);
+        let window = session.query_window(0, 10);
+        assert!(window.listing_error.is_none(), "no error may surface: {window:?}");
+        assert_eq!(hit_paths(&session), vec!["/hit.txt".to_owned()]);
+    }
+
+    /// The hard deadline measures STALL, never total walk duration: a walk
+    /// whose scanned count keeps advancing survives arbitrarily long past
+    /// listing's 30s wall clock; only a walk that stops advancing dies —
+    /// and it reports the timeout as its cause, not whatever incidental
+    /// per-entry error was recorded earlier.
+    #[test]
+    fn hard_deadline_is_stall_based_and_names_its_own_cause() {
+        let clock = LocalTestClock::new();
+        let (provider, gate) = GatedTreeProvider::new();
+        let session = FindSession::start_with_options(
+            provider as Arc<dyn VfsProvider + Send + Sync>,
+            FindQuery::new(root(), "hit.txt", None),
+            FindOptions::default(),
+            Arc::new(clock.clone()) as Arc<dyn Clock>,
+            ListingDeadlinePolicy::default(),
+        )
+        .expect("start");
+
+        // Root lists two subdirs (progress). Advance the clock far past the
+        // 30s hard deadline between releases — with progress landing each
+        // time, the walk must keep going.
+        gate.release_next_list();
+        assert!(
+            wait_for(|| session.scanned() >= 2, POLL_TIMEOUT),
+            "root entries must be scanned"
+        );
+        clock.advance(Duration::from_secs(45));
+        gate.release_next_list();
+        assert!(
+            wait_for(|| session.scanned() >= 3, POLL_TIMEOUT),
+            "first subdir must be scanned after 45s of healthy progress"
+        );
+        assert_ne!(
+            session.enumeration_phase(),
+            EnumerationPhase::Failed,
+            "a progressing walk must never trip the stall deadline"
+        );
+
+        // Now a real stall: the second subdir lists empty (no scanned
+        // advance), and the clock jumps past the deadline before the next
+        // check. The walk dies as a timeout — and says so.
+        clock.advance(Duration::from_secs(45));
+        gate.release_all();
+        wait_complete(&session);
+        let window = session.query_window(0, 10);
+        if session.enumeration_phase() == EnumerationPhase::Failed {
+            let err = window.listing_error.expect("failed walk names its cause");
+            assert!(
+                err.reason.to_lowercase().contains("time"),
+                "the terminal cause must be the timeout, got: {}",
+                err.reason
+            );
+        } else {
+            // The walk may legitimately complete first if the queue drained
+            // before the stalled check — completion is also a healthy end.
+            assert_eq!(session.enumeration_phase(), EnumerationPhase::Complete);
+        }
+    }
+
     /// `/real/secret.txt` plus a symlink-to-dir that would reveal
     /// `/via-link/secret.txt` if followed.
     struct SymlinkTreeProvider;

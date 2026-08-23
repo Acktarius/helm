@@ -199,7 +199,11 @@ impl Shared {
     }
 
     fn finish_failed(&self, err: CoreError) {
-        self.record_error(err);
+        // Overwrite, never record_error: the slot may hold an incidental
+        // per-entry error from earlier in the walk (an unreadable socket,
+        // a permission-denied subtree), and reporting THAT as the reason
+        // the walk died sends the user chasing the wrong problem.
+        *lock_or_recover(&self.first_error) = Some(err);
         self.set_phase(EnumerationPhase::Failed);
         self.complete.store(true, Ordering::SeqCst);
         *lock_or_recover(&self.current_dir) = None;
@@ -389,6 +393,11 @@ fn find_worker(
     policy: ListingDeadlinePolicy,
 ) {
     let started = clock.now();
+    // (scanned count at last observed progress, when it was observed) — the
+    // hard deadline measures STALL, not total walk time. A content search
+    // over a large tree legitimately runs for minutes with live progress,
+    // a Stop button, and cancel; only a walk that stops advancing is dead.
+    let mut last_progress = (0u64, started);
     let filters = query.filters.clone();
     let content_needle = query.content_pattern.clone();
     let content_search = content_needle.is_some();
@@ -408,7 +417,7 @@ fn find_worker(
             shared.finish_ok();
             return;
         }
-        if apply_deadlines(&shared, clock, policy, started) {
+        if apply_deadlines(&shared, clock, policy, started, &mut last_progress) {
             return;
         }
         *lock_or_recover(&shared.current_dir) = Some(dir.display());
@@ -468,6 +477,13 @@ fn find_worker(
                     continue;
                 }
                 let needle = content_needle.as_deref().unwrap_or("");
+                // Open/read failures are SKIPS, not errors: the spec scopes
+                // content search to "readable non-directory files", and real
+                // trees contain unreadable candidates as a matter of course —
+                // /tmp holds unix sockets (open => ENXIO "no such device or
+                // address"), other users' files deny permission. One such
+                // entry must not taint the session's error slot, let alone
+                // the whole walk.
                 match provider.read(&child) {
                     Ok(mut handle) => {
                         match content_contains(
@@ -478,11 +494,10 @@ fn find_worker(
                             || shared.cancelled(),
                         ) {
                             Ok(true) => shared.push_hit(FindHit::from_entry(child, &entry)),
-                            Ok(false) => {}
-                            Err(err) => shared.record_error(err),
+                            Ok(false) | Err(_) => {}
                         }
                     }
-                    Err(err) => shared.record_error(CoreError::from(err)),
+                    Err(_) => {}
                 }
             } else {
                 shared.push_hit(FindHit::from_entry(child, &entry));
@@ -559,11 +574,13 @@ fn apply_deadlines(
     clock: &dyn Clock,
     policy: ListingDeadlinePolicy,
     started: std::time::Instant,
+    last_progress: &mut (u64, std::time::Instant),
 ) -> bool {
     if shared.phase() == EnumerationPhase::Failed || shared.complete.load(Ordering::SeqCst) {
         return true;
     }
-    let elapsed = clock.now().saturating_duration_since(started);
+    let now = clock.now();
+    let elapsed = now.saturating_duration_since(started);
     let hit_count = lock_or_recover(&shared.hits).len();
 
     // Slow is UI feedback only — recursive walks often exceed listing's
@@ -578,10 +595,16 @@ fn apply_deadlines(
     // ~200ms → Fail). That policy is for a single-directory readdir; a
     // recursive find routinely spends longer walking before the first hit,
     // and aborting mid-walk looks like a successful empty result to callers
-    // that only check `complete`. Hung individual list/read ops are not
-    // modeled as a wall-clock "zero hits" deadline here — cancel + hard
-    // deadline remain the walk-level abort knobs.
-    if elapsed >= policy.hard_deadline {
+    // that only check `complete`. And the hard deadline measures STALL —
+    // time since the walk last advanced `scanned` — never total duration:
+    // a long content search with live progress is healthy, and killing it
+    // at listing's 30s wall-clock made every big find "Fail" mid-flight.
+    // Cancel and Stop remain the user's abort knobs.
+    let scanned = shared.scanned.load(Ordering::SeqCst);
+    if scanned != last_progress.0 {
+        *last_progress = (scanned, now);
+    }
+    if now.saturating_duration_since(last_progress.1) >= policy.hard_deadline {
         shared.finish_failed(CoreError::ListingTimeout);
         return true;
     }
