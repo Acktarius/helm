@@ -115,7 +115,7 @@ import {
 import { activateTabCommand, closeTabCommand } from "./panel/tabActions";
 import { pointerCommandPlan, type PointerModifiers } from "./panel/pointerRoute";
 import { isPageCommand, pageRows, scrollPageViewport } from "./panel/viewports";
-import { previewCursorStep } from "./panel/cursorPreview";
+import { discardCursorPreview, previewCursorStep } from "./panel/cursorPreview";
 import { focusQuickFilter } from "./panel/quickFilterFocus";
 import { ConflictCard } from "./queue/ConflictCard";
 import { JobPanel } from "./queue/JobPanel";
@@ -423,6 +423,7 @@ function Pane(props: {
               <FilePanel
                 tab={tab().tab}
                 total={tab().total}
+                chromeIdentity={`${tab().path} ${tab().listing_kind ?? ""} ${tab().sort_key} ${tab().sort_direction}`}
                 revision={props.revisionOf(tab().tab)}
                 capacityRevision={props.capacityRevision}
                 capacityPending={props.capacityPending}
@@ -2443,7 +2444,13 @@ function App(props: AppProps) {
         setMessage(null);
         openShellOverlayFor("hotlist.go");
       },
-      onFailed: setMessage,
+      // A failed dispatch never lands the landing a previewed cursor step
+      // promised — drop the preview so the highlight falls back to core's
+      // authoritative cursor instead of waiting for it (ADR-0079).
+      onFailed: (message) => {
+        discardCursorPreview(resolveActiveSide());
+        setMessage(message);
+      },
       onUnbound: () => setMessage(null),
     });
   }

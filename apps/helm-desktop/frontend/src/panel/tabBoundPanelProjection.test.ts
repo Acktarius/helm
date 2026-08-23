@@ -83,9 +83,17 @@ describe("tab-bound FilePanel projection", () => {
     expect(fixture.state.draft()).toBe("x");
     expect(fixture.state.chrome()).toBeNull();
 
+    // The typed-but-uncommitted draft survives a fresh publish whose
+    // committed filter differs — commits are debounced and lag typing, and
+    // overwriting here ate keystrokes. A commit matching the draft cleans
+    // it; after that, fresh publishes own the value again.
     fixture.state.publish(2, chrome("/tab-b", "committed-b"), windowResult("b.txt"), { offset: 0, len: 20 }, true);
-    expect(fixture.state.draft()).toBe("committed-b");
+    expect(fixture.state.draft()).toBe("x");
     expect(fixture.state.chrome()?.path).toBe("/tab-b");
+    fixture.state.publish(2, chrome("/tab-b", "x"), windowResult("b.txt"), { offset: 0, len: 20 }, true);
+    expect(fixture.state.draft()).toBe("x");
+    fixture.state.publish(2, chrome("/tab-b", "external"), windowResult("b.txt"), { offset: 0, len: 20 }, true);
+    expect(fixture.state.draft()).toBe("external");
     fixture.dispose();
 
     const filePanel = readFileSync(new URL("./FilePanel.tsx", import.meta.url), "utf8");

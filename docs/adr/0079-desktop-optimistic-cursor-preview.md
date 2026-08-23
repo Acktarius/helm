@@ -30,12 +30,21 @@ relative steps (`cursor.up` / `cursor.down`):
 - The preview is **render sugar, never truth**:
   - every action (`Enter`, delete, selection, …) still resolves through
     core's authoritative cursor;
-  - the first authoritative window that lands reconciles the preview —
-    equal confirms it, anything else replaces it;
+  - reconciliation is **ordered, not first-answer-wins**: the preview
+    remembers the sequence of authoritative landings its dispatched steps
+    promise, and each landed window consumes confirmations in dispatch
+    order. A promised index confirms progress and keeps the rest of the
+    chain; the chain's anchor (a window from before the burst) confirms
+    nothing; any index the chain never promised means another mover
+    (click, sort, filter, navigation) landed the cursor — the preview is
+    dropped and truth takes over. (The original first-answer-wins rule
+    snapped the highlight back a row after every press of a burst,
+    because under auto-repeat every landed window is one step behind.)
   - a listing identity change (tab, path, sort, filter, find) reconciles it
-    through the same path — every such change lands an authoritative window;
+    through the same path — every such change lands an authoritative window
+    whose cursor the chain never promised;
   - it clamps to the listing bounds exactly like core clamps the cursor,
-    so a confirmed step collapses the preview to nothing.
+    so a step parked at an edge adds nothing to the chain.
 - The previewed row is revealed under the same minimum-movement,
   one-context-row margins as an authoritative reveal
   (`scrollTopToRevealCursor`), so held keys glide with the identical edge
@@ -43,7 +52,9 @@ relative steps (`cursor.up` / `cursor.down`):
 - The chord resolver exposes a synchronous `onWillExecute(id)` hook
   (invoked after chord resolution names a command, before its dispatch is
   awaited) as the only zero-latency seam; it receives no guarantee the
-  dispatch succeeds, and a failed dispatch is simply reconciled away.
+  dispatch succeeds. A failed dispatch never lands its promised window, so
+  the shell discards the pane's preview on a failed key outcome
+  (`discardCursorPreview`) rather than leaving the chain waiting.
 
 This partially reverses the earlier doctrine that the panel tracks no
 cursor at all. What remains inviolate is the *truth* half of that doctrine:

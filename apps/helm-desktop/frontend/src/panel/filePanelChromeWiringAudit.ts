@@ -145,10 +145,30 @@ export function auditFilePanelChromeWiring(panelSource: string, orchestratorSour
     issues.push("live row scroll must delegate to local fetchWindow");
   }
   const effects = directEffects(panel, livePanel);
-  const tabEffects = effects.filter((effect) => effect.includes("props.tab"));
+  // The tab-load effect must key on the MEMOIZED tab identity: a bare
+  // `() => props.tab` re-fires on every workspace refetch (props re-read
+  // through the new snapshot object), turning each refetch into a full
+  // initial projection per pane that also resets the quick-filter draft.
+  const panelText = compact(livePanel.getText(panel));
+  if (!panelText.includes("consttabIdentity=createMemo(()=>props.tab);")) {
+    issues.push("tab identity must be memoized so refetches cannot re-fire the tab-load effect");
+  }
+  const tabEffects = effects.filter((effect) => effect.includes("on(tabIdentity,"));
   const tabEffect = tabEffects.length === 1 ? tabEffects[0] : undefined;
   if (tabEffect == null || !tabEffect.includes("sortOrchestrator.initial(windowFor(currentViewport(),props.total))")
     || /sortOrchestrator\.(fetch|fetchWindow)\(/.test(tabEffect)) issues.push("tab effect must use initial only");
+  // Navigation/chord-sort/find-feed change chrome without a tab change —
+  // the pane must re-read chrome exactly then. Memoized and deferred.
+  if (!panelText.includes("constchromeIdentity=createMemo(()=>props.chromeIdentity);")) {
+    issues.push("chrome identity must be memoized from props.chromeIdentity");
+  }
+  const chromeEffects = effects.filter((effect) => effect.includes("on(chromeIdentity,"));
+  const chromeEffect = chromeEffects.length === 1 ? chromeEffects[0] : undefined;
+  if (chromeEffect == null
+    || !chromeEffect.includes("sortOrchestrator.fetch(windowFor(currentViewport(),listingTotal()))")
+    || !chromeEffect.includes("{defer:true}")) {
+    issues.push("chrome identity effect must run a deferred chrome-changing fetch");
+  }
   const revisionEffects = effects.filter((effect) => effect.includes("props.revision"));
   const revisionEffect = revisionEffects.length === 1 ? revisionEffects[0] : undefined;
   if (revisionEffect !== "createEffect(on(()=>[props.revision,props.total],()=>voidfetchWindow(true),{defer:true}));") {

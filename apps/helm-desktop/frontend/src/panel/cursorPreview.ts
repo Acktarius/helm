@@ -17,44 +17,95 @@ import type { PaneSide } from "../generated/api";
  * The compromise (ADR-0079): the preview is **render sugar, never truth**.
  * It only offsets which row is *displayed* as highlighted between dispatch
  * and confirmation. Every action (`Enter`, delete, selection) still resolves
- * through core's authoritative cursor, and the first authoritative window
- * that lands reconciles the preview away. A listing identity change
- * (tab/sort/filter/find) discards it immediately.
+ * through core's authoritative cursor.
+ *
+ * # Reconciliation is ordered, not first-answer-wins
+ *
+ * Under auto-repeat every landed window still carries the PREVIOUS press's
+ * cursor — in-flight answers are always one step behind the display. An
+ * earlier version cleared the preview on the first authoritative window
+ * regardless, which snapped the highlight (and the scroll under it) back a
+ * row after every press of a burst. So the preview remembers the exact
+ * sequence of authoritative landings its dispatched steps promise, and each
+ * window **consumes** confirmations in dispatch order: a promised index
+ * confirms progress and keeps the rest of the chain; the chain's anchor
+ * (a window from before the burst) changes nothing; any index the chain
+ * never promised means another mover (click, sort, filter, navigation)
+ * landed the cursor — authoritative truth wins and the preview is dropped.
  */
+export interface CursorPreview {
+  /** Last confirmed authoritative index — the chain's current anchor. */
+  start: number;
+  /** Authoritative landings the dispatched steps promise, oldest first. */
+  expected: number[];
+}
 
-/** Pure transition: apply one relative step to the optimistic display index. */
+/** The index to display while this preview is alive. */
+export function previewDisplayIndex(preview: CursorPreview | null): number | null {
+  if (preview == null) return null;
+  return preview.expected[preview.expected.length - 1] ?? null;
+}
+
+/** Pure transition: apply one relative step to the optimistic chain. */
 export function stepPreview(
-  current: number | null,
+  preview: CursorPreview | null,
   authoritative: number | null | undefined,
   total: number,
   delta: 1 | -1,
-): number | null {
-  if (authoritative == null || total <= 0) {
-    return current;
+): CursorPreview | null {
+  if (total <= 0) {
+    return preview;
   }
-  const base = current ?? authoritative;
+  const base = preview == null ? authoritative : previewDisplayIndex(preview);
+  if (base == null) {
+    return preview;
+  }
   const clamped = Math.min(Math.max(0, base + delta), total - 1);
-  // Landing back on the authoritative index means there is nothing left to
-  // preview — showing `null` keeps "is this displayed value confirmed?"
-  // answerable by `!= null` alone.
-  return clamped === authoritative ? null : clamped;
+  // Parked at a listing edge: the dispatched command lands where we already
+  // are, which the existing chain (or the authoritative index) covers.
+  if (clamped === base) {
+    return preview;
+  }
+  return preview == null
+    ? { start: authoritative!, expected: [clamped] }
+    : { start: preview.start, expected: [...preview.expected, clamped] };
 }
 
-/** Pure transition: the authoritative answer always wins. */
-export function reconcilePreview(): null {
+/** Pure transition: consume one authoritative landing, oldest-first. */
+export function reconcilePreview(
+  preview: CursorPreview,
+  authoritative: number,
+): CursorPreview | null {
+  const at = preview.expected.indexOf(authoritative);
+  if (at >= 0) {
+    const rest = preview.expected.slice(at + 1);
+    // The landing becomes the new anchor so the same window re-read (the
+    // reconcile effect re-runs after this write) is recognized as stale.
+    return rest.length === 0 ? null : { start: authoritative, expected: rest };
+  }
+  if (authoritative === preview.start) {
+    // A window issued before the pending steps — confirms nothing yet.
+    return preview;
+  }
+  // Another mover landed the cursor somewhere the chain never promised.
   return null;
 }
 
-const steppers = new Map<PaneSide, (delta: 1 | -1) => void>();
+interface PreviewHooks {
+  step: (delta: 1 | -1) => void;
+  discard: () => void;
+}
 
-/** Register `side`'s preview stepper; returns the unregister. */
+const panels = new Map<PaneSide, PreviewHooks>();
+
+/** Register `side`'s preview hooks; returns the unregister. */
 export function registerPreviewStepper(
   side: PaneSide,
-  step: (delta: 1 | -1) => void,
+  hooks: PreviewHooks,
 ): () => void {
-  steppers.set(side, step);
+  panels.set(side, hooks);
   return () => {
-    steppers.delete(side);
+    panels.delete(side);
   };
 }
 
@@ -63,10 +114,19 @@ export function registerPreviewStepper(
  * core; `false` when the panel has not registered a stepper.
  */
 export function previewCursorStep(side: PaneSide, delta: 1 | -1): boolean {
-  const step = steppers.get(side);
-  if (step == null) {
+  const hooks = panels.get(side);
+  if (hooks == null) {
     return false;
   }
-  step(delta);
+  hooks.step(delta);
   return true;
+}
+
+/**
+ * Drop `side`'s pending preview so the display falls back to core's
+ * authoritative cursor. The shell calls this when a dispatch fails — the
+ * promised landing will never arrive, so the chain must not wait for it.
+ */
+export function discardCursorPreview(side: PaneSide): void {
+  panels.get(side)?.discard();
 }

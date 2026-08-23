@@ -16,7 +16,7 @@
  *   hazard ADR-0011 records for `EntryId`s.
  * - **sort or filter.** Both are commands; the panel only renders the result.
  */
-import { createEffect, createSignal, For, Index, on, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, onMount, Show } from "solid-js";
 
 import { query } from "../api";
 import {
@@ -39,7 +39,13 @@ import { paneSortHeaders } from "./sortHeaders";
 import { createTabBoundPanelProjection } from "./tabBoundPanelProjection";
 import type { PointerModifiers } from "./pointerRoute";
 import { registerPageRows, registerPageScroller } from "./viewports";
-import { registerPreviewStepper, reconcilePreview, stepPreview } from "./cursorPreview";
+import {
+  previewDisplayIndex,
+  reconcilePreview,
+  registerPreviewStepper,
+  stepPreview,
+  type CursorPreview,
+} from "./cursorPreview";
 import { activeRowOptionId, virtualOptionMetadata } from "./virtualListAccessibility";
 import { decideCursorReveal, type CursorRevealIdentity } from "./cursorReveal";
 import {
@@ -113,6 +119,13 @@ export interface FilePanelProps {
   tab: number;
   /** Entry count for this tab, so the scroller can be sized before any fetch. */
   total: number;
+  /**
+   * What the tab's core chrome currently describes — path, listing kind,
+   * sort — as one comparable string from the Workspace snapshot. When it
+   * changes without the tab changing (navigation, chord-driven sort, find
+   * feed), the pane's chrome must be re-read; nothing else refreshes it.
+   */
+  chromeIdentity: string;
   /** Bumped by the owner to force a bounded window re-read after listing invalidation. */
   revision?: number;
   /** Bumped after startup hydration or Locations refreshes cached pane capacity. */
@@ -189,16 +202,56 @@ export function FilePanel(props: FilePanelProps) {
     recordRoundtrip,
   });
 
+  // Single-flight with a trailing rerun. Under key auto-repeat every press
+  // used to START a new bounded fetch, and the orchestrator's latest-wins
+  // guard then discarded every response that landed while a newer request
+  // existed — so while presses kept coming NOTHING published, the held rows
+  // froze, and the pane went blank as the view glided away. One fetch in
+  // flight plus one queued rerun (re-reading the viewport when it runs)
+  // publishes every round trip instead.
+  let windowFetchActive = false;
+  let windowFetchQueued = false;
   async function fetchWindow(force = false) {
     const viewport = currentViewport();
     if (!force && !needsRefetch(viewport, listingTotal(), held())) return;
-    await sortOrchestrator.fetchWindow(windowFor(viewport, listingTotal()));
+    if (windowFetchActive) {
+      windowFetchQueued = true;
+      return;
+    }
+    windowFetchActive = true;
+    try {
+      do {
+        windowFetchQueued = false;
+        // Shadowed on purpose: the trailing rerun must see where the view
+        // is NOW, not where it was when the fetch was first requested.
+        const viewport = currentViewport();
+        await sortOrchestrator.fetchWindow(windowFor(viewport, listingTotal()));
+      } while (windowFetchQueued);
+    } finally {
+      windowFetchActive = false;
+    }
   }
 
   // A tab load owns the initial chrome/window pair. Listing invalidations and
   // streaming totals use only the bounded window hot path.
-  createEffect(on(() => props.tab, () =>
+  //
+  // `tabIdentity` is a memo, not `() => props.tab` directly: props re-read
+  // through each new Workspace snapshot object, so a bare accessor re-fires
+  // this effect on EVERY workspace refetch — one full initial projection
+  // per pane per refetch, and each of those resets the quick-filter draft
+  // (in a churning directory that wiped what the user was typing). The
+  // memo's equality check confines the effect to real tab changes.
+  const tabIdentity = createMemo(() => props.tab);
+  createEffect(on(tabIdentity, () =>
     void sortOrchestrator.initial(windowFor(currentViewport(), props.total))));
+  // Navigation, chord-driven sorts, and find feeds change the tab's chrome
+  // WITHOUT changing the tab id — before the memo above, the effect-refire
+  // storm refreshed chrome by accident; this is that dependency made
+  // explicit. Memoized the same way, so a workspace refetch that changed
+  // nothing fetches nothing. Deferred: mount belongs to `initial`.
+  const chromeIdentity = createMemo(() => props.chromeIdentity);
+  createEffect(on(chromeIdentity, () =>
+    void sortOrchestrator.fetch(windowFor(currentViewport(), listingTotal())), { defer: true }));
   createEffect(on(() => [props.revision, props.total], () => void fetchWindow(true), { defer: true }));
   createEffect(on(capacityRevision, async (revision) => {
     try {
@@ -231,13 +284,15 @@ export function FilePanel(props: FilePanelProps) {
   // Workspace total is only a bootstrap size. The first bounded response
   // replaces it for every rendered and requested listing decision.
   const listingTotal = () => window_()?.total ?? props.total;
-  // Optimistic cursor preview (ADR-0079): while a relative cursor step is in
-  // flight, this holds the index to DISPLAY so held keys glide one row per
-  // press instead of repainting in round-trip bursts. Render sugar only —
-  // every action still resolves through core's authoritative cursor_index,
-  // and any landed window reconciles it away.
-  const [previewIndex, setPreviewIndex] = createSignal<number | null>(null);
-  const displayedCursorIndex = () => previewIndex() ?? window_()?.cursor_index ?? null;
+  // Optimistic cursor preview (ADR-0079): while relative cursor steps are in
+  // flight, this holds the chain of promised landings so held keys glide one
+  // row per press instead of repainting in round-trip bursts. Render sugar
+  // only — every action still resolves through core's authoritative
+  // cursor_index; landed windows consume the chain's confirmations in
+  // dispatch order (`reconcilePreview`).
+  const [preview, setPreview] = createSignal<CursorPreview | null>(null);
+  const displayedCursorIndex = () =>
+    previewDisplayIndex(preview()) ?? window_()?.cursor_index ?? null;
   const placed = () => placeRows(rows(), held()?.offset ?? 0, displayedCursorIndex());
   const state = () => panelState(failure(), window_());
   createEffect(() => {
@@ -253,30 +308,37 @@ export function FilePanel(props: FilePanelProps) {
     // signal.
     onCleanup(registerPageRows(props.side, () => pageRowCount(currentViewport())));
     onCleanup(
-      registerPreviewStepper(props.side, (delta) => {
-        if (scroller == null) return;
-        const next = stepPreview(previewIndex(), window_()?.cursor_index, listingTotal(), delta);
-        if (next === previewIndex()) return;
-        setPreviewIndex(next);
-        if (next == null) return;
-        // Glide with the previewed row under the same minimum-movement
-        // margins as an authoritative reveal; the overscan check keeps the
-        // held window covering where we are heading.
-        const viewport = currentViewport();
-        const target = scrollTopToRevealCursor(next, viewport, listingTotal());
-        if (target !== viewport.scrollTopPx) {
-          scroller.scrollTop = target;
-        }
-        void fetchWindow();
+      registerPreviewStepper(props.side, {
+        step: (delta) => {
+          if (scroller == null) return;
+          const next = stepPreview(preview(), window_()?.cursor_index, listingTotal(), delta);
+          if (next === preview()) return;
+          setPreview(next);
+          const shown = previewDisplayIndex(next);
+          if (shown == null) return;
+          // Glide with the previewed row under the same minimum-movement
+          // margins as an authoritative reveal; the overscan check keeps the
+          // held window covering where we are heading.
+          const viewport = currentViewport();
+          const target = scrollTopToRevealCursor(shown, viewport, listingTotal());
+          if (target !== viewport.scrollTopPx) {
+            scroller.scrollTop = target;
+          }
+          void fetchWindow();
+        },
+        discard: () => setPreview(null),
       }),
     );
-    // Reconciliation: the first authoritative answer after any previewed
-    // step wins — equal confirms it, different (churn moved rows, another
-    // source moved the cursor) replaces it. A listing identity change
-    // discards without waiting.
+    // Reconciliation: landed windows consume the chain's promised landings
+    // in dispatch order — a promised index confirms progress and keeps the
+    // rest, the chain's anchor confirms nothing, and any index the chain
+    // never promised (click, sort, filter, navigation — another mover)
+    // replaces the preview with authoritative truth.
     createEffect(() => {
-      if (window_()?.cursor_index != null && previewIndex() != null) {
-        setPreviewIndex(reconcilePreview());
+      const authoritative = window_()?.cursor_index;
+      const chain = preview();
+      if (authoritative != null && chain != null) {
+        setPreview(reconcilePreview(chain, authoritative));
       }
     });
 
@@ -333,9 +395,33 @@ export function FilePanel(props: FilePanelProps) {
     await sortOrchestrator.activate(key, request);
   }
 
-  async function applyFilter(pattern: string) {
-    const request = held() ?? windowFor(currentViewport(), listingTotal());
-    return sortOrchestrator.filter(pattern, request);
+  // One debounced commit per typing burst. Every keystroke used to enqueue
+  // its own SetFilter through the serialized addressed pipeline (activate +
+  // workspace refresh per attempt, ~2 round trips each); under normal typing
+  // each attempt was superseded by the next before it could dispatch, so the
+  // committed filter lagged the input by seconds. The draft is the display —
+  // the listing only needs the pattern once the burst pauses. All callers of
+  // one burst resolve with the final commit's outcome.
+  const FILTER_DEBOUNCE_MS = 150;
+  let filterTimer: ReturnType<typeof setTimeout> | undefined;
+  let filterPattern = "";
+  let filterWaiters: Array<(outcome: Awaited<ReturnType<typeof sortOrchestrator.filter>>) => void> = [];
+  function applyFilter(pattern: string) {
+    filterPattern = pattern;
+    if (filterTimer !== undefined) clearTimeout(filterTimer);
+    const settled = new Promise<Awaited<ReturnType<typeof sortOrchestrator.filter>>>((resolve) =>
+      filterWaiters.push(resolve),
+    );
+    filterTimer = setTimeout(() => {
+      filterTimer = undefined;
+      const waiters = filterWaiters;
+      filterWaiters = [];
+      const request = held() ?? windowFor(currentViewport(), listingTotal());
+      void sortOrchestrator.filter(filterPattern, request).then((outcome) => {
+        for (const resolve of waiters) resolve(outcome);
+      });
+    }, FILTER_DEBOUNCE_MS);
+    return settled;
   }
 
   async function clearFilter(event: KeyboardEvent) {
@@ -575,14 +661,21 @@ export function FilePanel(props: FilePanelProps) {
                 <Index each={placed()}>
                   {(entry) => (
                     <div
-                      class={`row ${roleClass(entry().row)}`}
+                      class="row"
                       draggable="true"
                       role="option"
                       id={virtualOptionMetadata(props.side, entry(), listingTotal()).id}
                       aria-selected={entry().row.selected}
                       aria-posinset={virtualOptionMetadata(props.side, entry(), listingTotal()).posInSet}
                       aria-setsize={virtualOptionMetadata(props.side, entry(), listingTotal()).setSize}
+                      /* One diffed effect owns every dynamic class. A reactive
+                         `class` alongside `classList` clobbers: when a reused
+                         row's role changes (dir → file on entering a
+                         directory), re-setting className wipes the classes
+                         whose classList inputs did not change — the cursor
+                         paint vanished exactly there. */
                       classList={{
+                        [roleClass(entry().row)]: true,
                         "row--selected": entry().row.selected,
                         "row--cursor": entry().isCursor,
                         "row--hidden": entry().row.is_hidden,

@@ -162,7 +162,8 @@ describe("capacity-only pane chrome refresh orchestration", () => {
     expect(value.state.chrome()?.capacity?.available_bytes).toBe(25);
     expect(value.state.window()).toBe(rows);
     expect(value.state.held()).toBe(newRequest);
-    expect(value.state.draft()).toBe("full-filter");
+    // Dirty draft survives the fresh publish (typing is protected).
+    expect(value.state.draft()).toBe("draft-in-progress");
     expect(value.failures).toEqual([]);
     value.dispose();
   });
@@ -208,7 +209,8 @@ describe("capacity-only pane chrome refresh orchestration", () => {
     expect(value.state.chrome()?.capacity?.available_bytes).toBe(30);
     expect(value.state.window()).toBe(rows);
     expect(value.state.held()).toBe(newRequest);
-    expect(value.state.draft()).toBe("recovered-filter");
+    // Dirty draft survives the fresh publish (typing is protected).
+    expect(value.state.draft()).toBe("draft-in-progress");
     expect(value.failures).toEqual(["full projection failed"]);
     value.dispose();
   });
@@ -296,7 +298,8 @@ describe("capacity-only pane chrome refresh orchestration", () => {
     expect(value.state.chrome()?.capacity?.available_bytes).toBe(35);
     expect(value.state.window()?.rows[0]?.name).toBe("recovered-row");
     expect(value.state.held()).toEqual(newRequest);
-    expect(value.state.draft()).toBe("recovered-filter");
+    // Dirty draft survives the fresh publish (typing is protected).
+    expect(value.state.draft()).toBe("draft-in-progress");
     expect(value.failures).toEqual(["newer full projection failed"]);
     value.dispose();
   });
@@ -338,7 +341,8 @@ describe("capacity-only pane chrome refresh orchestration", () => {
     expect(value.state.chrome()?.capacity?.available_bytes).toBe(25);
     expect(value.state.window()?.rows[0]?.name).toBe("full-row");
     expect(value.state.held()).toEqual(newRequest);
-    expect(value.state.draft()).toBe("full-filter");
+    // Dirty draft survives the fresh publish (typing is protected).
+    expect(value.state.draft()).toBe("draft-in-progress");
     expect(value.failures).toEqual([]);
     value.dispose();
   });
