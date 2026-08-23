@@ -1157,3 +1157,44 @@ describe("fresh panel resume without a session", () => {
     expect(snap.form.root).toBe("/somewhere");
   });
 });
+
+describe("poll landings never flash a not-searching frame", () => {
+  it("keeps polling-or-loading true in every notified state while the walk runs", async () => {
+    vi.useFakeTimers();
+    try {
+      const results: QueryResult[] = [
+        { Find: findFixture({ total: 0, scanned: 100, complete: false }) },
+        { Find: findFixture({ total: 1, scanned: 500, complete: false }) },
+        { Find: findFixture({ total: 1, scanned: 800, complete: false }) },
+        { Find: findFixture({ total: 2, scanned: 900, complete: true }) },
+      ];
+      let call = 0;
+      const controller = createFindController({
+        query: () => Promise.resolve(results[Math.min(call++, results.length - 1)]!),
+        dispatch: () => Promise.resolve(null),
+      });
+      // The overlay's progress bar unmounts the moment a notified state has
+      // neither polling nor loading while the walk is incomplete — a single
+      // such frame restarts the animation from zero on every poll.
+      const flashes: number[] = [];
+      controller.subscribe(() => {
+        const s = controller.snapshot();
+        if (s.open && !s.complete && !s.failed && !s.polling && !s.loading && s.phase != null) {
+          flashes.push(s.scanned);
+        }
+      });
+
+      controller.setOpen(true);
+      await controller.start();
+      await vi.advanceTimersByTimeAsync(FIND_POLL_MS);
+      await vi.advanceTimersByTimeAsync(FIND_POLL_MS);
+      await vi.advanceTimersByTimeAsync(FIND_POLL_MS);
+
+      expect(controller.snapshot().complete).toBe(true);
+      expect(controller.snapshot().polling).toBe(false);
+      expect(flashes).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

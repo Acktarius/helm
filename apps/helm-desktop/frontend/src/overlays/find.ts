@@ -462,11 +462,24 @@ export function createFindController(deps: {
   }
 
   function beginPolling(): void {
-    stopPolling();
+    // Tear down only the timer here — routing through stopPolling() would
+    // commit a transient polling:false. Subscribers now repaint on every
+    // commit, and that one-frame dip unmounted the overlay's progress bar,
+    // restarting its animation from the left edge on every poll landing
+    // (the bar crept a fifth of the way and snapped back, 4x a second).
+    if (timer != null) {
+      unschedule(timer);
+      timer = null;
+    }
     if (!state.open || state.complete) {
+      if (state.polling) {
+        commit({ ...state, polling: false });
+      }
       return;
     }
-    commit({ ...state, polling: true });
+    if (!state.polling) {
+      commit({ ...state, polling: true });
+    }
     timer = schedule(() => {
       void fetchWindow(state.offset, { fromPoll: true });
     }, pollMs);
@@ -504,13 +517,15 @@ export function createFindController(deps: {
         state.advancedOpen,
         state.open,
       );
-      commit(next);
-      if (state.complete || !state.open) {
+      // Decide continuation BEFORE committing: applyFindResult's snapshot
+      // carries polling:false, and landing it as-is then correcting in a
+      // second commit made every poll flash a not-searching frame.
+      const willPoll = !next.complete && next.open;
+      commit({ ...next, polling: willPoll });
+      if (!willPoll) {
         stopPolling();
       } else if (timer == null) {
         beginPolling();
-      } else {
-        commit({ ...state, polling: true });
       }
     } catch (err) {
       if (gen !== fetchGeneration) return;
