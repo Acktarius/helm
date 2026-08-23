@@ -52,8 +52,13 @@ test.describe("function-key bar in the real WebKit product", () => {
     // Clicking a file-command button fires the mapped core command. Put the
     // cursor on a real file first (view.open resolves against the cursor), then
     // F3 must open the viewer — the observed core effect, not a style change.
+    // `.filter({ hasText })`, not the `locator(sel, { hasText })` options form:
+    // tauri-playwright 0.4.1 ignores the options argument, which resolved this
+    // click to the FIRST row — the nested directory, so view.open refused with
+    // "is a directory" and the viewer never opened.
     await page
-      .locator('[data-testid="pane-left-rows"] .row', { hasText: "amber-small.txt" })
+      .locator('[data-testid="pane-left-rows"] .row')
+      .filter({ hasText: "amber-small.txt" })
       .click();
     await bar.getByTestId("fnbar-view-open").click();
     await expect(page.locator('[data-testid="viewer-overlay"]')).toBeVisible({
@@ -78,11 +83,11 @@ test.describe("function-key bar in the real WebKit product", () => {
     });
   });
 
-  test("hiding the bar persists across a restart", async ({ tauriPage }) => {
+  test("hiding the bar persists and restarts the desktop", async ({ tauriPage }) => {
     test.setTimeout(180_000);
     if (!desktop || !fixture) throw new Error("the serial setup did not complete");
 
-    let page = await tauriPage.waitForWindow(
+    const page = await tauriPage.waitForWindow(
       (window) => window.label === "main" || window.visible,
       { timeout: WINDOW_TIMEOUT_MS },
     );
@@ -115,13 +120,22 @@ test.describe("function-key bar in the real WebKit product", () => {
       )
       .toBe(true);
 
-    // Restart with the same isolated store — the bar stays hidden from frame one.
+    // Restart with the same isolated store — at the END of this test, not
+    // mid-test: this test's tauriPage client is bound to the old socket and
+    // cannot reconnect (the shim has no reconnect), while the NEXT test's
+    // fixture opens a fresh connection to the restarted app. Same shape as
+    // mouse-pane-interactions' splitter-restart pair.
     const keptFixture = desktop.fixture;
     await stopDesktop(desktop.process);
     desktop = undefined;
     desktop = await startDesktopWithFixture(keptFixture);
+  });
 
-    page = await tauriPage.waitForWindow(
+  test("the bar stays hidden from frame one after the restart", async ({ tauriPage }) => {
+    test.setTimeout(180_000);
+    if (!desktop) throw new Error("the serial restart did not complete");
+
+    const page = await tauriPage.waitForWindow(
       (window) => window.label === "main" || window.visible,
       { timeout: WINDOW_TIMEOUT_MS },
     );
