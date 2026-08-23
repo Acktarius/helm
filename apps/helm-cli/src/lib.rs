@@ -2905,10 +2905,17 @@ fn format_api_text_window(window: &ViewTextWindow) -> String {
         out.push_str(&format!("L{:04}: {}\n", line.line_index + 1, line.text));
     }
     // Extent meta stays a separate trailing line so L-line greps are
-    // untouched: indexed prefix size (exact line count once exhausted).
+    // untouched: indexed prefix size (exact line count once exhausted) and
+    // the window's first byte position — the number a position percentage
+    // is built from.
+    let first_byte = window
+        .lines
+        .first()
+        .map(|line| line.byte_offset.to_string())
+        .unwrap_or_else(|| "-".to_owned());
     out.push_str(&format!(
-        "indexed_lines={} exhausted={}\n",
-        window.indexed_lines, window.exhausted
+        "indexed_lines={} exhausted={} first_byte={}\n",
+        window.indexed_lines, window.exhausted, first_byte
     ));
     out
 }
@@ -8274,7 +8281,7 @@ mod tests {
         let out = format_view_result(&view).expect("text view formats");
         assert_eq!(
             out,
-            "L0001: alpha\nL0002: beta\nindexed_lines=2 exhausted=true\n"
+            "L0001: alpha\nL0002: beta\nindexed_lines=2 exhausted=true first_byte=0\n"
         );
     }
 

@@ -29,7 +29,9 @@ describe("file-preview fetch discipline (source audit)", () => {
     expect(bareWrites).toEqual([]);
   });
 
-  it("scroll fetches are single-flight with one queued trailing viewport", () => {
+  it("all fetch work is serialized through one chain with a trailing viewport", () => {
+    expect(compact(controller)).toContain("letchain:Promise<void>=Promise.resolve();");
+    expect(compact(controller)).toContain("construn=chain.then(");
     expect(compact(controller)).toContain("if(fetchActive){queuedViewport=viewport;return;}");
     expect(compact(controller)).toContain(
       "constviewport=queuedViewport;queuedViewport=null;",

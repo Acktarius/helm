@@ -65,8 +65,10 @@ export function FilePreview(props: FilePreviewProps) {
   };
 
   onMount(() => {
+    // Subscription only — the controller is OWNED by the parent surface
+    // (it created it and may outlive this component behind a <Show>), so
+    // disposal is the parent's cleanup, never this renderer's.
     onCleanup(props.controller.subscribe(() => setTick((n) => n + 1)));
-    onCleanup(() => props.controller.dispose());
   });
 
   function currentViewport() {

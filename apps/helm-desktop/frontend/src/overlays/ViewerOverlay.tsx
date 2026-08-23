@@ -45,6 +45,10 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
 
   const [tick, setTick] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
+  // The REQUESTED mode drives button highlighting: snapshot.mode is the
+  // RESOLVED mode and is never "auto", so comparing it against the Auto
+  // button left Auto permanently unlit (review nit 7).
+  const [requestedMode, setRequestedMode] = createSignal<ViewerModeArg>("auto");
   let dialogRef: HTMLDialogElement | undefined;
 
   const snap = () => {
@@ -54,6 +58,7 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
 
   onMount(() => {
     onCleanup(controller.subscribe(() => setTick((n) => n + 1)));
+    onCleanup(() => controller.dispose());
     dialogRef?.showModal();
     void controller.attach().then(() => {
       // Keyboard scrolling needs the scroller focused from the start.
@@ -80,6 +85,7 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
 
   async function onMode(mode: ViewerModeArg) {
     setBusy(true);
+    setRequestedMode(mode);
     try {
       await dispatch({ Execute: { id: "view.set_mode", args: { mode } } });
       await controller.attach();
@@ -115,7 +121,7 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
                 type="button"
                 class="shell-overlay__btn"
                 classList={{
-                  "shell-overlay__btn--primary": snap().mode === option.id,
+                  "shell-overlay__btn--primary": requestedMode() === option.id,
                 }}
                 data-testid={`viewer-mode-${option.id}`}
                 disabled={busy()}

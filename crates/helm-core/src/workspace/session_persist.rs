@@ -567,15 +567,30 @@ mod tests {
         let mut ws =
             Workspace::open_from_session(mounts(vfs), store, vp("/a")).expect("restore must open");
         wait_workspace(&ws);
-        ws.apply_pending_session_rebinds();
 
         assert!(
             ws.quick_view_enabled(),
             "restored workspace must report quick view enabled"
         );
-        let window = ws
-            .query_quick_view_text_window(0, 10)
-            .expect("restored quick-view session must answer a window");
+        // The production re-arm path is the Query::QuickView heal in
+        // dispatch (review F2): the restore-time attempt runs before
+        // listings stream and legitimately finds no cursor to bind. Drive
+        // the real query, not a hand-called rebind.
+        let registry = crate::workspace::commands::build_registry().expect("registry");
+        let keymap = crate::keymap::default_keymap().expect("keymap");
+        let result = crate::dispatch::handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            helm_api::Query::QuickView { offset: 0, len: 10 },
+        )
+        .expect("restored quick-view query must heal and answer");
+        let helm_api::QueryResult::View(view) = result else {
+            panic!("expected a View result");
+        };
+        let helm_api::ViewPayload::Text(window) = view.payload else {
+            panic!("expected a text window");
+        };
         assert_eq!(window.lines[0].text, "hello quick view");
     }
 

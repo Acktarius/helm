@@ -10,7 +10,7 @@
  * held-arrow burst produces one clean reload per pause and a stale file's
  * window can never paint over a newer target (generation guard).
  */
-import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, on, onCleanup, onMount, Show } from "solid-js";
 
 import { query } from "../api";
 import { FilePreview, previewMetaLabel } from "./FilePreview";
@@ -41,12 +41,24 @@ export function QuickView(props: QuickViewProps) {
     // subscription, cleaned on unmount (FilePreview subscribes separately
     // for the body).
     onCleanup(controller.subscribe(() => setTick((n) => n + 1)));
+    onCleanup(() => controller.dispose());
     void controller.attach();
   });
-  createEffect(() => {
-    const rev = props.revision ?? 0;
+  // Deferred: the mount already attached; without defer a remount carrying
+  // a non-zero revision (pane swap) double-loaded (review nit 6).
+  createEffect(on(() => props.revision ?? 0, (rev) => {
     if (rev === 0) return;
     controller.attachDebounced();
+  }, { defer: true }));
+  // Restore heals lazily (review F2): a restored session is enabled before
+  // its listing lands, so the first attach finds no armed preview. While
+  // the surface reports missing, retry on a slow tick — core's QuickView
+  // query re-arms the session the moment the pending cursor rebind can
+  // land, and the retry stops the instant content (or an error) arrives.
+  createEffect(() => {
+    if (!snap().missing) return;
+    const timer = setTimeout(() => controller.attachDebounced(), 600);
+    onCleanup(() => clearTimeout(timer));
   });
 
   return (

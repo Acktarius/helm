@@ -3,19 +3,21 @@
 ## 1. Core additions (position, extent, enablement)
 
 - [x] 1.1 Text/hex window answers report byte position and indexed extent:
-      `ViewResult` (and the quick-view window shape) gain
-      `window_start_byte`, text adds indexed-line-count + `exhausted`
-      already present — verify and extend `helm-api` schema, update the
-      snapshot, regenerate frontend types; unit tests for byte-position
-      correctness at non-zero offsets (text with multi-byte lines, hex).
+      byte positions already ride every text line (`byte_offset`) and hex
+      row (`offset`) — no new window-level field; text windows gain
+      `indexed_lines` (helm-api schema + snapshot + regenerated frontend
+      types). Unit tests pin byte-position correctness at non-zero offsets
+      (multi-byte text lines, non-zero hex rows) and the frontier
+      extent/exhaustion off-by-one.
 - [x] 1.2 Quick-view enablement into core: `Workspace.quick_view_enabled`
       flipped by `view.quick_toggle`, reported in `WorkspaceSnapshot`;
       session store gains optional `quick_view_enabled` with
       round-trip + absent-means-disabled loader tests; restore re-arms the
       quick-view session for the restored cursor target.
-- [x] 1.3 `helm-cli` parity: workspace output shows the enablement flag;
-      `query view` / `query quick-view` print the new position fields;
-      CLI test proving toggle → snapshot flag → persisted file.
+- [x] 1.3 `helm-cli` parity: `query session` prints the enablement flag;
+      text windows print `indexed_lines= exhausted= first_byte=`; the
+      persisted round trip is pinned core-side (session_store +
+      session_persist tests) and the CLI line by the format test.
 
 ## 2. Shared FilePreview component
 

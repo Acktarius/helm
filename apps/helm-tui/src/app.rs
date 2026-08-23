@@ -9357,7 +9357,10 @@ auto_reconnect = true
         // preview), which toggle-off legitimately flips. Panes must match
         // exactly; the flag must read disabled.
         let after_off = app.workspace_snapshot().expect("panes after toggle off");
-        assert!(!after_off.quick_view_enabled, "toggle off must disable quick view");
+        assert!(
+            !after_off.quick_view_enabled,
+            "toggle off must disable quick view"
+        );
         assert_eq!(
             (after_off.active_side, after_off.left, after_off.right),
             (

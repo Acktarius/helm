@@ -83,11 +83,17 @@ cursor ~8–30 times/second; one preview per pause is what the eye can use,
 and the debounce keeps the serialized gateway free for the cursor commands
 themselves.
 
-**D6 — Byte position for percentage.** `ViewResult` (and the quick-view
-window result) gains `window_start_byte: u64 | null` (null for image mode).
-Percentage = `window_start_byte / file_size`. Additive, schema-snapshotted,
-mirrored in CLI output. Alternative — estimating from line numbers — rejected
-as dishonest for variable-length lines.
+**D6 — Byte position for percentage.** The wire already carries what the
+percentage needs: every text line reports `byte_offset` and every hex row
+reports `offset`, so the consumer derives position as
+`first row's byte offset / file_size` — no new window-level field.
+(An earlier draft specified a `window_start_byte` field; implementation
+found it redundant.) What WAS missing is the extent: `ViewTextWindow`
+gains `indexed_lines` (additive, schema-snapshotted, in CLI output) so a
+scroll surface can size itself over the indexed prefix. An empty window
+derives no position and shows none — honest, since there is nothing on
+screen to locate. Alternative — estimating position from line numbers —
+rejected as dishonest for variable-length lines.
 
 **D7 — Syntax spans render as theme tokens.** Core spans (keyword / comment /
 string) map to three CSS custom properties defined per theme with contrast

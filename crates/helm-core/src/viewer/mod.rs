@@ -105,6 +105,71 @@ mod tests {
         );
     }
 
+    /// Review F3 regression: a newline-terminated N-line file queried with
+    /// len in {N, N+1} must not count the phantom start after the final
+    /// newline — the old code reported indexed_lines = N+1 with
+    /// exhausted = false, giving the frontend's first window (len 100 on a
+    /// 99-line file) a phantom blank row and an unfinished scroller.
+    #[test]
+    fn frontier_window_reports_exact_extent_and_exhaustion() {
+        let body: String = (0..99).map(|i| format!("l{i}\n")).collect();
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/n99.txt", body.as_bytes())
+            .build();
+        let mut session =
+            ViewerSession::open(Arc::new(vfs), vp("/n99.txt"), opts(ViewerMode::Text))
+                .expect("open");
+
+        let window = session.query_text_window(0, 100).expect("frontier window");
+        assert_eq!(window.lines.len(), 99);
+        assert_eq!(window.indexed_lines, 99, "no phantom line in the extent");
+        assert!(window.exhausted, "reaching the content end IS exhaustion");
+
+        // len == N exactly: the phantom is held but must not be counted.
+        let exact = session.query_text_window(0, 99).expect("exact window");
+        assert_eq!(exact.indexed_lines, 99);
+        assert!(exact.exhausted);
+    }
+
+    /// Review F7 (task 1.1's promised byte-position coverage): a window at a
+    /// non-zero offset over multi-byte lines reports each line's absolute
+    /// byte offset, consistent with the bytes preceding it.
+    #[test]
+    fn text_window_byte_offsets_are_absolute_with_multibyte_lines() {
+        // "é" is 2 bytes in UTF-8; each line is "éé\n" = 5 bytes.
+        let body: String = (0..10).map(|_| "éé\n").collect();
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/mb.txt", body.as_bytes())
+            .build();
+        let mut session = ViewerSession::open(Arc::new(vfs), vp("/mb.txt"), opts(ViewerMode::Text))
+            .expect("open");
+        let window = session.query_text_window(4, 3).expect("offset window");
+        assert_eq!(window.lines[0].line_index, 4);
+        assert_eq!(window.lines[0].byte_offset, 20, "4 lines x 5 bytes before");
+        assert_eq!(window.lines[1].byte_offset, 25);
+        assert_eq!(window.lines[2].byte_offset, 30);
+    }
+
+    /// Review F7: hex rows queried at a NON-ZERO row offset carry the exact
+    /// byte offset of their region (internal-viewer delta scenario).
+    #[test]
+    fn hex_window_at_nonzero_offset_reports_byte_positions() {
+        let bytes: Vec<u8> = (0..=200u8).collect();
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/data.bin", bytes.as_slice())
+            .build();
+        let mut session =
+            ViewerSession::open(Arc::new(vfs), vp("/data.bin"), opts(ViewerMode::Hex))
+                .expect("open");
+        let window = session.query_hex_window(5, 3).expect("hex window");
+        assert_eq!(window.rows[0].offset, 5 * 16);
+        assert_eq!(window.rows[1].offset, 6 * 16);
+        assert!(window.rows[0].hex.starts_with("50 51 52"));
+    }
+
     #[test]
     fn directory_open_is_refused_with_typed_error() {
         let vfs = FakeVfs::builder().dir("/").dir("/docs").build();

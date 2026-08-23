@@ -796,6 +796,7 @@ pub struct ViewTextWindow {
     /// Lines the session has indexed so far — a scroll surface sizes itself
     /// over this prefix and grows as reads extend it; once `exhausted` is
     /// true this is the file's exact line count.
+    #[serde(default)]
     pub indexed_lines: u64,
 }
 

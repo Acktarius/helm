@@ -154,6 +154,9 @@ describe("the file-preview controller", () => {
       },
     });
     const attached = controller.attach();
+    // The serialized chain issues the fetch a microtask later.
+    await Promise.resolve();
+    await Promise.resolve();
     resolvers[0]!({
       View: textView({
         lines: [{ line_index: 0, byte_offset: 0, text: "l0" }],
@@ -167,6 +170,8 @@ describe("the file-preview controller", () => {
     // fetch runs, and one trailing rerun lands at the LAST viewport.
     const viewport = (top: number) => ({ heightPx: 220, scrollTopPx: top, rowHeightPx: 22 });
     controller.ensureWindow(viewport(50_000));
+    await Promise.resolve();
+    await Promise.resolve();
     expect(requests.length).toBe(2);
     controller.ensureWindow(viewport(60_000));
     controller.ensureWindow(viewport(80_000));
@@ -180,6 +185,7 @@ describe("the file-preview controller", () => {
         file_size: 100_000,
       }),
     });
+    await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
     expect(requests.length).toBe(3);
@@ -196,23 +202,20 @@ describe("the file-preview controller", () => {
     });
   });
 
-  it("drops a stale window landed after a newer attach (generation guard)", async () => {
+  it("a superseded fetch's landing never paints; the newer attach wins", async () => {
     const resolvers: Array<(r: QueryResult) => void> = [];
     const controller = createFilePreviewController({
       source: "quick-view",
       query: () => new Promise((resolve) => resolvers.push(resolve)),
     });
     const first = controller.attach();
+    // Let A's fetch actually go out, then supersede it with B.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(resolvers.length).toBe(1);
     const second = controller.attach();
-    // Old file A lands LAST — after newer file B — and must not paint.
-    resolvers[1]!({
-      View: textView({
-        path: "/b.txt",
-        lines: [{ line_index: 0, byte_offset: 0, text: "B" }],
-        indexed_lines: 1,
-      }),
-    });
-    await second;
+    // A lands AFTER being superseded — the generation guard drops it, and
+    // the serialized chain only then issues B's fetch.
     resolvers[0]!({
       View: textView({
         path: "/a.txt",
@@ -221,6 +224,18 @@ describe("the file-preview controller", () => {
       }),
     });
     await first;
+    expect(controller.snapshot().path, "stale A must not paint").not.toBe("/a.txt");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(resolvers.length).toBe(2);
+    resolvers[1]!({
+      View: textView({
+        path: "/b.txt",
+        lines: [{ line_index: 0, byte_offset: 0, text: "B" }],
+        indexed_lines: 1,
+      }),
+    });
+    await second;
     expect(controller.snapshot().path).toBe("/b.txt");
     expect(controller.snapshot().textRows?.[0]?.segments[0]?.text).toBe("B");
   });
@@ -250,5 +265,122 @@ describe("the file-preview controller", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("review remediation coverage", () => {
+  it("maps an over-cap image to a too-large-capable snapshot (image honesty)", async () => {
+    const controller = createFilePreviewController({
+      source: "view",
+      query: () =>
+        Promise.resolve({
+          View: {
+            path: "/big.png",
+            mode: "image",
+            encoding: null,
+            file_size: 9_000_000,
+            payload: {
+              Image: { format: "png", width: 8000, height: 6000, preview: null },
+            },
+          },
+        }),
+    });
+    await controller.attach();
+    const snap = controller.snapshot();
+    expect(snap.imageInfo?.preview ?? null).toBeNull();
+    expect(snap.imageInfo?.width).toBe(8000);
+    expect(snap.totalRows).toBe(0);
+  });
+
+  it("surfaces a typed non-missing error honestly (kind + reason)", async () => {
+    const controller = createFilePreviewController({
+      source: "view",
+      query: () =>
+        Promise.reject(
+          Object.assign(new Error("read denied — check permissions"), {
+            api: { kind: "Vfs", reason: "read denied", target: "/f", action: "check permissions" },
+          }),
+        ),
+    });
+    await controller.attach();
+    const snap = controller.snapshot();
+    expect(snap.error).toBe("read denied");
+    expect(snap.errorKind).toBe("Vfs");
+    expect(snap.missing).toBe(false);
+  });
+
+  it("an error is recoverable by scrolling (F8): the next ensureWindow refetches", async () => {
+    let calls = 0;
+    const controller = createFilePreviewController({
+      source: "view",
+      query: () => {
+        calls += 1;
+        if (calls === 1) return Promise.reject(new Error("transient"));
+        return Promise.resolve({
+          View: textView({
+            lines: [{ line_index: 0, byte_offset: 0, text: "recovered" }],
+            indexed_lines: 50,
+          }),
+        });
+      },
+    });
+    await controller.attach();
+    expect(controller.snapshot().error).toBe("transient");
+    controller.ensureWindow({ heightPx: 200, scrollTopPx: 0, rowHeightPx: 20 });
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(controller.snapshot().error).toBeNull();
+    expect(controller.snapshot().textRows?.[0]?.segments[0]?.text).toBe("recovered");
+  });
+
+  it("never runs two fetches concurrently, even across attach and scroll (F5)", async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const resolvers: Array<(r: QueryResult) => void> = [];
+    const controller = createFilePreviewController({
+      source: "view",
+      query: () => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        return new Promise((resolve) =>
+          resolvers.push((r) => {
+            inFlight -= 1;
+            resolve(r);
+          }),
+        );
+      },
+    });
+    const landing = (line: number) => ({
+      View: textView({
+        lines: [{ line_index: line, byte_offset: line * 10, text: `l${line}` }],
+        indexed_lines: 10_000,
+        file_size: 100_000,
+      }),
+    });
+
+    const first = controller.attach();
+    await Promise.resolve();
+    await Promise.resolve();
+    resolvers[0]!(landing(0));
+    await first;
+
+    // Deep scroll starts a fetch; while it is in flight, a new attach
+    // supersedes it, and a further scroll arrives. The old race let the
+    // attach fetch overlap the pump fetch.
+    controller.ensureWindow({ heightPx: 220, scrollTopPx: 50_000, rowHeightPx: 22 });
+    const second = controller.attach();
+    controller.ensureWindow({ heightPx: 220, scrollTopPx: 80_000, rowHeightPx: 22 });
+    // Drain whatever lands, in order: after each macrotask flush, resolve
+    // the newest issued fetch until the chain runs dry.
+    let resolved = 1;
+    for (let round = 0; round < 20; round++) {
+      await new Promise((r) => setTimeout(r, 0));
+      if (resolved < resolvers.length) {
+        resolvers[resolved]!(landing(resolved));
+        resolved += 1;
+      }
+    }
+    await second;
+    expect(maxInFlight, "the chain must keep fetches strictly serial").toBe(1);
   });
 });

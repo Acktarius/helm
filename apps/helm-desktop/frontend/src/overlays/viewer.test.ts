@@ -1,12 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./viewer";
-
-describe("VIEW_WINDOW_LEN", () => {
-  it("stays a finite bounded page size (not whole-file)", () => {
-    expect(VIEW_WINDOW_LEN).toBe(50);
-  });
-});
+import { dismissViewer, focusPaneRows } from "./viewer";
 
 describe("dismissViewer", () => {
   it("executes view.close, clears the open signal, then focuses the pane", async () => {

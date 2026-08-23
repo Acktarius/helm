@@ -754,6 +754,16 @@ fn handle_query_core(
             if !workspace.quick_view_enabled() {
                 return Err(CoreError::QuickViewDisabled);
             }
+            // A restored session may be enabled with no armed preview: the
+            // restore-time re-arm runs before listings stream, so the
+            // pending cursor rebind had nothing to bind against (review F2 —
+            // dead on any real-sized directory). Heal here, at the consumer:
+            // once the listing has landed, the rebind succeeds and the
+            // session arms; until then the query still answers
+            // NoViewerSession and the caller retries.
+            if workspace.quick_view_session().is_none() {
+                workspace.apply_pending_session_rebinds();
+            }
             Ok(QueryResult::View(view_query_result(
                 workspace,
                 ViewQueryTarget::QuickView,

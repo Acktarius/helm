@@ -457,10 +457,10 @@ one-shot command cannot express.
 | `query connections` | Print one non-secret `connection: <json>` `ConnectionInfo` DTO per saved connection |
 | `query hotlist` | Print one exact `hotlist: <json>` name/path record per saved entry, in stored order |
 | `query find` | Print the active find-session hit window (full VPath per line); errors if no session |
-| `query view` | Print the active viewer window (text / hex / image meta); uses `view.goto` offset (default 0), length 50; errors if no session |
+| `query view` | Print the active viewer window (text / hex / image meta); uses `view.goto` offset (default 0), length 50; text windows end with a `indexed_lines=… exhausted=… first_byte=…` meta line; errors if no session |
 | `query quick-view` | Print the quick-view preview window (same shapes as `query view`); errors if quick view is off or has no file preview |
 | `query tab-history` | Print the active tab's back/forward stacks (`back: <path>` / `forward: <path>` per entry, or empty) |
-| `query session` | Print the workspace session snapshot (active side, per-pane tabs/paths/cursor/selection/history) |
+| `query session` | Print the workspace session snapshot (active side, a `session: quick_view=` enablement line, per-pane tabs/paths/cursor/selection/history) |
 | `flush-session` | Write the attached session store immediately (`Command::SessionFlush`) |
 
 `<pane>` is `left` or `right`. For the five structured prefixes, parse the

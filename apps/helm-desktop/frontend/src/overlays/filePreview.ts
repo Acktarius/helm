@@ -245,6 +245,12 @@ export function createFilePreviewController(deps: {
   let state = emptySnapshot(false);
   const listeners = new Set<() => void>();
   let generation = 0;
+  // All fetch work is serialized through one promise chain — `fetchActive`
+  // is a hint for the coalescing check, but the CHAIN is what guarantees
+  // "at most one fetch outstanding" (review F5: a shared boolean had no
+  // owner, so an attach finishing while a pump was mid-flight let a second
+  // pump start and a stale window repaint over a newer one).
+  let chain: Promise<void> = Promise.resolve();
   let fetchActive = false;
   let queuedViewport: Viewport | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -278,39 +284,44 @@ export function createFilePreviewController(deps: {
     }
   }
 
-  /** Single-flight worker: one fetch in flight, one queued trailing rerun. */
-  async function pump(initial: WindowRequest, gen: number): Promise<void> {
-    if (fetchActive) return;
-    fetchActive = true;
-    try {
-      let request: WindowRequest | null = initial;
-      while (request != null) {
-        await fetchOnce(request, gen);
-        if (gen !== generation) return;
-        const viewport = queuedViewport;
-        queuedViewport = null;
-        request =
-          viewport != null && needsRefetch(viewport, state.totalRows, state.held)
-            ? windowFor(viewport, state.totalRows)
-            : null;
+  /**
+   * Serialized worker: every job runs on the chain, so no two fetches can
+   * ever be outstanding together. Within a job, one queued trailing rerun
+   * serves the latest viewport; a superseded generation exits immediately
+   * (its landings already drop on the gen guard in fetchOnce).
+   */
+  function enqueue(first: WindowRequest, gen: number): Promise<void> {
+    const run = chain.then(async () => {
+      if (gen !== generation) return;
+      fetchActive = true;
+      try {
+        let request: WindowRequest | null = first;
+        while (request != null && gen === generation) {
+          await fetchOnce(request, gen);
+          if (gen !== generation) return;
+          const viewport = queuedViewport;
+          queuedViewport = null;
+          request =
+            viewport != null && needsRefetch(viewport, state.totalRows, state.held)
+              ? windowFor(viewport, state.totalRows)
+              : null;
+        }
+      } finally {
+        fetchActive = false;
       }
-    } finally {
-      fetchActive = false;
-    }
+    });
+    chain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   async function attach(): Promise<void> {
     const gen = ++generation;
     queuedViewport = null;
     commit({ ...state, loading: true, error: null, errorKind: null, missing: false });
-    // Not through pump(): a fresh generation supersedes any running pump
-    // (its landings drop on the gen guard) rather than queueing behind it.
-    fetchActive = true;
-    try {
-      await fetchOnce(FIRST_WINDOW, gen);
-    } finally {
-      fetchActive = false;
-    }
+    await enqueue(FIRST_WINDOW, gen);
     if (gen === generation && state.loading) {
       commit({ ...state, loading: false });
     }
@@ -325,13 +336,17 @@ export function createFilePreviewController(deps: {
   }
 
   function ensureWindow(viewport: Viewport): void {
-    if (state.missing || state.error != null || state.imageInfo != null) return;
+    // `missing` waits for a session (the pane retries via attach); images
+    // have no windows. An ERROR deliberately does not bar scrolling —
+    // review F8: a transient failure must be recoverable by the next
+    // scroll, not only by a cursor move.
+    if (state.missing || state.imageInfo != null) return;
     if (fetchActive) {
       queuedViewport = viewport;
       return;
     }
     if (!needsRefetch(viewport, state.totalRows, state.held)) return;
-    void pump(windowFor(viewport, state.totalRows), generation);
+    void enqueue(windowFor(viewport, state.totalRows), generation);
   }
 
   return {
