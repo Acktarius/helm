@@ -8886,6 +8886,7 @@ auto_reconnect = true
                 }],
                 spans: Vec::new(),
                 exhausted: true,
+                indexed_lines: 0,
             }),
             ResolvedViewerMode::Text,
         );
@@ -9351,9 +9352,19 @@ auto_reconnect = true
                 id: "view.quick_toggle".to_string()
             }
         );
+        // `panes_before` was captured while quick view was ENABLED; the
+        // snapshot now carries core-owned enablement (first-class-file-
+        // preview), which toggle-off legitimately flips. Panes must match
+        // exactly; the flag must read disabled.
+        let after_off = app.workspace_snapshot().expect("panes after toggle off");
+        assert!(!after_off.quick_view_enabled, "toggle off must disable quick view");
         assert_eq!(
-            app.workspace_snapshot().expect("panes after toggle off"),
-            panes_before,
+            (after_off.active_side, after_off.left, after_off.right),
+            (
+                panes_before.active_side,
+                panes_before.left.clone(),
+                panes_before.right.clone()
+            ),
             "toggle off restores the exact pane state"
         );
         let restored = buffer_text(&render_buffer(&mut app, 100, 12));

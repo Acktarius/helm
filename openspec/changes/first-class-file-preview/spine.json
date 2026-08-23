@@ -1,0 +1,33 @@
+{
+  "change": "first-class-file-preview",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "internal-viewer — windows report indexed extent (indexed_lines)",
+      "library": "crates/helm-core/src/viewer/text.rs (indexed_real_lines, query_window)",
+      "runtimeOwner": "Query::View / Query::QuickView via helm-core dispatch",
+      "writes": "ViewTextWindow.indexed_lines on the wire (helm-api schema)",
+      "reads": "ViewerSession sparse line index",
+      "uiConsumer": "FilePreview scroller spacer (totalRows) in both desktop surfaces; helm-cli text output meta line",
+      "evidence": "apps/helm-desktop/frontend/e2e/file-preview.spec.ts (deep scroll walks the growing indexed prefix to the tail); crates/helm-core/src/viewer/mod.rs text_window_reports_indexed_extent"
+    },
+    {
+      "capability": "quick-view — core-owned enablement, persisted and restored",
+      "library": "crates/helm-core/src/workspace/quick_view.rs + session_store.rs + workspace/session_persist.rs",
+      "runtimeOwner": "view.quick_toggle command; Workspace restore (apply_pending_session_rebinds re-arm)",
+      "writes": "Workspace.quick_view_enabled; session.toml quick_view_enabled (optional); WorkspaceSnapshot/SessionSnapshot fields",
+      "reads": "session store on boot; workspace snapshot per refetch",
+      "uiConsumer": "main.tsx quickViewEnabled() pane swap; helm-cli 'session: quick_view=' line",
+      "evidence": "apps/helm-desktop/frontend/e2e/file-preview.spec.ts (restart restores quick-view enablement); crates/helm-core/src/workspace/session_persist.rs quick_view_enablement_is_restored_and_rearmed; crates/helm-core/src/session_store.rs quick_view_enablement_round_trips_and_absent_means_disabled"
+    },
+    {
+      "capability": "desktop-viewer — shared virtualized preview on both surfaces",
+      "library": "apps/helm-desktop/frontend/src/overlays/filePreview.ts + FilePreview.tsx",
+      "runtimeOwner": "ViewerOverlay (F3) and QuickViewPane (Ctrl+Q) mounts",
+      "writes": "N/A (render-only surface)",
+      "reads": "Query::View / Query::QuickView bounded windows incl. spans and byte offsets",
+      "uiConsumer": "F3 modal and inactive-pane quick-view",
+      "evidence": "apps/helm-desktop/frontend/e2e/file-preview.spec.ts (scrollbar deep-read, syntax spans, wrap, position %, wheel-deep quick-view, cursor burst without stale frames); real-input XTEST run 2026-08-23 (held Down 25/s + wheel: preview settled on the cursor file, zero path regressions — scratchpad debug-qvreal.log); src/overlays/filePreview.test.ts + filePreview.source.test.ts"
+    }
+  ]
+}

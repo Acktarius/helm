@@ -150,7 +150,7 @@ test.describe("V2-b complete discoverability workflows in packaged WebKit", () =
     await (await row(page, "right", fixture.renamedName)).click();
     await page.getByTestId("fnbar-view-open").click();
     await expect(page.getByTestId("viewer-path")).toContainText(fixture.renamedName);
-    await expect(page.getByTestId("viewer-text-list")).toContainText(fixture.payloadText);
+    await expect(page.getByTestId("viewer-scroller")).toContainText(fixture.payloadText);
     await page.getByTestId("viewer-close").click();
 
     await page.getByTestId("fnbar-find-start").click();
@@ -241,7 +241,7 @@ test.describe("V2-b complete discoverability workflows in packaged WebKit", () =
 
     await page.keyboard.press("F3");
     await expect(page.getByTestId("viewer-path")).toContainText(fixture.renamedName);
-    await expect(page.getByTestId("viewer-text-list")).toContainText(fixture.payloadText);
+    await expect(page.getByTestId("viewer-scroller")).toContainText(fixture.payloadText);
     // The Tauri bridge emits untrusted Tab events, so WebKit does not perform
     // native dialog focus traversal. Focus the visible Close control as the
     // harness seam; F3 remains the only user action under test.

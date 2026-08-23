@@ -119,10 +119,12 @@ test.describe("desktop viewer open / mode / close", () => {
         `viewer path never named the cursor file "${cursorName}"`,
       ).toContainText(cursorName, { timeout: 15_000 });
 
-      // Fresh Query::View must land text lines — dialog-open alone is not enough.
+      // Fresh Query::View must land text lines — dialog-open alone is not
+      // enough. The shared FilePreview renders viewer-line-<n> rows inside
+      // the virtualized viewer-scroller (first-class-file-preview).
       await expect(
-        page.locator('[data-testid="viewer-text-list"]'),
-        "viewer opened but never rendered a text window (Query::View / loadWindow)",
+        page.locator('[data-testid="viewer-line-0"]'),
+        "viewer opened but never rendered a text window (Query::View / attach)",
       ).toBeVisible({ timeout: 15_000 });
       await expect(
         page.locator('[data-testid="viewer-mode"]'),
@@ -134,16 +136,16 @@ test.describe("desktop viewer open / mode / close", () => {
       await page.click('[data-testid="viewer-mode-hex"]');
 
       await expect(
-        page.locator('[data-testid="viewer-hex-list"]'),
-        "hex mode control did not render hex rows (view.set_mode / re-query)",
+        page.locator('[data-testid="viewer-hex-0"]'),
+        "hex mode control did not render hex rows (view.set_mode / re-attach)",
       ).toBeVisible({ timeout: 15_000 });
       await expect(
         page.locator('[data-testid="viewer-mode"]'),
         "viewer-mode meta did not switch to hex after the mode control",
       ).toHaveText(/hex/i, { timeout: 15_000 });
       await expect(
-        page.locator('[data-testid="viewer-text-list"]'),
-        "text list still visible after switching to hex",
+        page.locator('[data-testid="viewer-line-0"]'),
+        "text rows still visible after switching to hex",
       ).toHaveCount(0, { timeout: 10_000 });
     });
 

@@ -51,16 +51,16 @@
 
 ## 4. Product proof
 
-- [ ] 4.1 E2e (real webview): F3 deep-scroll a multi-thousand-line fixture
+- [x] 4.1 E2e (real webview): F3 deep-scroll a multi-thousand-line fixture
       by scrollbar and keys with bounded fetches and honest %; syntax spans
       present on a source fixture; wrap toggle changes layout; image
       too-large honesty unchanged.
-- [ ] 4.2 E2e: quick-view — enable, wheel-scroll the preview deep, cursor
+- [x] 4.2 E2e: quick-view — enable, wheel-scroll the preview deep, cursor
       burst across files settles on the final file with no stale frame,
       chords stay live, toggle off restores the listing; restart restores
       enablement (session persistence).
-- [ ] 4.3 Real-input XTEST pass over the packaged app: held-arrow cursor
+- [x] 4.3 Real-input XTEST pass over the packaged app: held-arrow cursor
       burst with quick-view enabled (no stale frames, active pane stays
       responsive), wheel-scroll of the preview.
-- [ ] 4.4 Spine + integrity: record runtime evidence rows, `forge
+- [x] 4.4 Spine + integrity: record runtime evidence rows, `forge
       integrity-check`, full workspace test suites green.

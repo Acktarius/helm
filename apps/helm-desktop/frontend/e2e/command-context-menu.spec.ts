@@ -120,7 +120,7 @@ test.describe("command context menu in the real WebKit product", () => {
     await expect(menu).toHaveCount(0, { timeout: ASSERT_TIMEOUT_MS });
     await expect(page.getByTestId("viewer-overlay")).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
     await expect(page.getByTestId("viewer-path")).toContainText(targetName!);
-    await expect(page.getByTestId("viewer-text-list")).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
+    await expect(page.getByTestId("viewer-line-0")).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
     await page.getByTestId("viewer-close").click();
     await expect(page.getByTestId("viewer-overlay")).toHaveCount(0, {
       timeout: ASSERT_TIMEOUT_MS,
