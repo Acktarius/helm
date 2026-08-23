@@ -8,18 +8,18 @@
       already present — verify and extend `helm-api` schema, update the
       snapshot, regenerate frontend types; unit tests for byte-position
       correctness at non-zero offsets (text with multi-byte lines, hex).
-- [ ] 1.2 Quick-view enablement into core: `Workspace.quick_view_enabled`
+- [x] 1.2 Quick-view enablement into core: `Workspace.quick_view_enabled`
       flipped by `view.quick_toggle`, reported in `WorkspaceSnapshot`;
       session store gains optional `quick_view_enabled` with
       round-trip + absent-means-disabled loader tests; restore re-arms the
       quick-view session for the restored cursor target.
-- [ ] 1.3 `helm-cli` parity: workspace output shows the enablement flag;
+- [x] 1.3 `helm-cli` parity: workspace output shows the enablement flag;
       `query view` / `query quick-view` print the new position fields;
       CLI test proving toggle → snapshot flag → persisted file.
 
 ## 2. Shared FilePreview component
 
-- [ ] 2.1 `overlays/filePreview.ts` pure controller: source adapter
+- [x] 2.1 `overlays/filePreview.ts` pure controller: source adapter
       (view | quick-view), virtualized window fetching reusing
       `panel/window.ts` arithmetic, single-flight + trailing rerun,
       generation guard keyed on (session, mode, path), `subscribe()`

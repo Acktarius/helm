@@ -1091,6 +1091,11 @@ pub struct PaneSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WorkspaceSnapshot {
     pub active_side: PaneSide,
+    /// Whether Ctrl+Q quick-view is enabled — core-owned workspace state,
+    /// so frontends derive quick-view rendering from the snapshot rather
+    /// than a local flag.
+    #[serde(default)]
+    pub quick_view_enabled: bool,
     pub left: PaneSnapshot,
     pub right: PaneSnapshot,
 }
@@ -1701,6 +1706,9 @@ pub struct SessionPaneSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionSnapshot {
     pub active_side: PaneSide,
+    /// Persisted quick-view enablement (absent in older stores = disabled).
+    #[serde(default)]
+    pub quick_view_enabled: bool,
     pub left: SessionPaneSnapshot,
     pub right: SessionPaneSnapshot,
 }
@@ -2420,6 +2428,7 @@ mod tests {
     fn workspace_snapshot_round_trips() {
         let snapshot = WorkspaceSnapshot {
             active_side: PaneSide::Left,
+            quick_view_enabled: false,
             left: PaneSnapshot {
                 side: PaneSide::Left,
                 tabs: vec![TabSnapshot {
@@ -2591,6 +2600,7 @@ mod tests {
             }),
             query_result_workspace: QueryResult::Workspace(WorkspaceSnapshot {
                 active_side: PaneSide::Left,
+                quick_view_enabled: false,
                 left: PaneSnapshot {
                     side: PaneSide::Left,
                     tabs: vec![TabSnapshot {
@@ -2743,6 +2753,7 @@ mod tests {
             }),
             query_result_session: QueryResult::Session(SessionSnapshot {
                 active_side: PaneSide::Right,
+                quick_view_enabled: false,
                 left: SessionPaneSnapshot {
                     active_tab: 0,
                     tabs: vec![SessionTabSnapshot {
@@ -3578,6 +3589,7 @@ mod tests {
     fn session_query_result_round_trips_v1_fields() {
         let result = QueryResult::Session(SessionSnapshot {
             active_side: PaneSide::Right,
+            quick_view_enabled: false,
             left: SessionPaneSnapshot {
                 active_tab: 1,
                 tabs: vec![

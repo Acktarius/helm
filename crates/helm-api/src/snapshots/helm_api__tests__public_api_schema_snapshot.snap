@@ -1,6 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
-assertion_line: 3634
+assertion_line: 3646
 expression: rendered
 ---
 {
@@ -3060,6 +3060,11 @@ expression: rendered
         "left": {
           "$ref": "#/definitions/SessionPaneSnapshot"
         },
+        "quick_view_enabled": {
+          "description": "Persisted quick-view enablement (absent in older stores = disabled).",
+          "default": false,
+          "type": "boolean"
+        },
         "right": {
           "$ref": "#/definitions/SessionPaneSnapshot"
         }
@@ -3709,6 +3714,11 @@ expression: rendered
         },
         "left": {
           "$ref": "#/definitions/PaneSnapshot"
+        },
+        "quick_view_enabled": {
+          "description": "Whether Ctrl+Q quick-view is enabled — core-owned workspace state, so frontends derive quick-view rendering from the snapshot rather than a local flag.",
+          "default": false,
+          "type": "boolean"
         },
         "right": {
           "$ref": "#/definitions/PaneSnapshot"

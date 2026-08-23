@@ -1006,6 +1006,7 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
 fn to_api_session_snapshot(session: &crate::Session) -> helm_api::SessionSnapshot {
     helm_api::SessionSnapshot {
         active_side: session.active_side,
+        quick_view_enabled: session.quick_view_enabled,
         left: to_api_session_pane(&session.left),
         right: to_api_session_pane(&session.right),
     }
@@ -1167,6 +1168,7 @@ fn workspace_snapshot(workspace: &Workspace) -> WorkspaceSnapshot {
         .map(|session| session.query_window(0, 0).total);
     WorkspaceSnapshot {
         active_side: workspace.active_side(),
+        quick_view_enabled: workspace.quick_view_enabled(),
         left: pane_snapshot(workspace.column(PaneSide::Left), find_total),
         right: pane_snapshot(workspace.column(PaneSide::Right), find_total),
     }
@@ -2215,6 +2217,47 @@ mod dispatch_tests {
             window.cursor_index, None,
             "a cursor whose entry is filtered out of the active view must report absent"
         );
+    }
+
+    /// first-class-file-preview 1.2: quick-view enablement is workspace
+    /// state on the wire — the snapshot reports the flipped flag so no
+    /// frontend needs a local one.
+    #[test]
+    fn workspace_snapshot_reports_quick_view_enablement() {
+        let vfs = FakeVfs::builder()
+            .dir("/left")
+            .file_with_content("/left/note.txt", b"hi\n".as_slice())
+            .dir("/right")
+            .build();
+        let mut ws = workspace(vfs, "/left", "/right");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        let before = match handle_query(Some(&mut ws), &registry, &keymap, Query::Workspace)
+            .expect("workspace query")
+        {
+            QueryResult::Workspace(snapshot) => snapshot,
+            other => panic!("expected Workspace, got {other:?}"),
+        };
+        assert!(!before.quick_view_enabled);
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "view.quick_toggle".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect("toggle quick view");
+
+        let after = match handle_query(Some(&mut ws), &registry, &keymap, Query::Workspace)
+            .expect("workspace query")
+        {
+            QueryResult::Workspace(snapshot) => snapshot,
+            other => panic!("expected Workspace, got {other:?}"),
+        };
+        assert!(after.quick_view_enabled);
     }
 
     #[test]
@@ -5011,6 +5054,7 @@ mod dispatch_tests {
             .build();
         let fixture = crate::Session {
             active_side: PaneSide::Left,
+            quick_view_enabled: false,
             left: crate::PaneSession {
                 active_tab: 0,
                 tabs: vec![crate::TabSession {

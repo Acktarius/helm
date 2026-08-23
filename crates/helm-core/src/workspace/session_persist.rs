@@ -294,7 +294,7 @@ impl Workspace {
             find_cursor: 0,
             viewer_session: None,
             viewer_offset: 0,
-            quick_view_enabled: false,
+            quick_view_enabled: snapshot.quick_view_enabled,
             quick_view_session: None,
             editor_launcher: super::edit::default_editor_launcher(),
             terminal_launcher: super::terminal::default_terminal_launcher(),
@@ -352,6 +352,12 @@ impl Workspace {
                 }
             }
         }
+        // A restored quick-view arms its preview session here: the restored
+        // cursor is only a pending basename until the rebind above lands,
+        // and arming earlier would preview the wrong (or no) file.
+        if self.quick_view_enabled && self.quick_view_session.is_none() {
+            self.sync_quick_view();
+        }
     }
 
     /// Mark the session dirty and schedule a debounced write when a store is
@@ -369,6 +375,7 @@ impl Workspace {
     fn capture_session(&self) -> Session {
         Session {
             active_side: self.active_side,
+            quick_view_enabled: self.quick_view_enabled,
             left: capture_pane(self.column(PaneSide::Left)),
             right: capture_pane(self.column(PaneSide::Right)),
         }
@@ -422,6 +429,7 @@ fn session_at_path(path: &VPath) -> Session {
     };
     Session {
         active_side: PaneSide::Left,
+        quick_view_enabled: false,
         left: pane.clone(),
         right: pane,
     }
@@ -524,6 +532,53 @@ mod tests {
         }
     }
 
+    /// first-class-file-preview 1.2: quick-view enablement survives a
+    /// restart. The restored workspace reports it enabled AND re-arms the
+    /// preview session for the restored cursor target, so the inactive pane
+    /// can render without waiting for the first cursor move.
+    #[test]
+    fn quick_view_enablement_is_restored_and_rearmed() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/a")
+            .file_with_content("/a/readme.txt", "hello quick view\n")
+            .build();
+        let fixture = Session {
+            active_side: PaneSide::Left,
+            quick_view_enabled: true,
+            left: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    path: "/a".to_owned(),
+                    cursor_name: Some("readme.txt".to_owned()),
+                    ..TabSession::default()
+                }],
+            },
+            right: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    path: "/a".to_owned(),
+                    ..TabSession::default()
+                }],
+            },
+        };
+        let (_dir, store) = store_with_session(&fixture);
+
+        let mut ws =
+            Workspace::open_from_session(mounts(vfs), store, vp("/a")).expect("restore must open");
+        wait_workspace(&ws);
+        ws.apply_pending_session_rebinds();
+
+        assert!(
+            ws.quick_view_enabled(),
+            "restored workspace must report quick view enabled"
+        );
+        let window = ws
+            .query_quick_view_text_window(0, 10)
+            .expect("restored quick-view session must answer a window");
+        assert_eq!(window.lines[0].text, "hello quick view");
+    }
+
     /// Fixture paths used by restore-structure assertions — expected values
     /// come from this builder only.
     fn restore_structure_fixture() -> (FakeVfs, Session) {
@@ -536,6 +591,7 @@ mod tests {
             .build();
         let session = Session {
             active_side: PaneSide::Right,
+            quick_view_enabled: false,
             left: PaneSession {
                 active_tab: 1,
                 tabs: vec![
@@ -599,6 +655,7 @@ mod tests {
             .build();
         let fixture = Session {
             active_side: PaneSide::Left,
+            quick_view_enabled: false,
             left: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
@@ -696,6 +753,7 @@ mod tests {
             .build();
         let fixture = Session {
             active_side: PaneSide::Left,
+            quick_view_enabled: false,
             left: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
@@ -846,6 +904,7 @@ mod tests {
             .build();
         let fixture = Session {
             active_side: PaneSide::Left,
+            quick_view_enabled: false,
             left: PaneSession {
                 active_tab: 0,
                 tabs: vec![
@@ -896,6 +955,7 @@ mod tests {
             .build();
         let fixture = Session {
             active_side: PaneSide::Left,
+            quick_view_enabled: false,
             left: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
@@ -1019,6 +1079,7 @@ mod tests {
             .build();
         let fixture = Session {
             active_side: PaneSide::Left,
+            quick_view_enabled: false,
             left: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
@@ -1168,6 +1229,7 @@ mod tests {
             .build();
         let fixture = Session {
             active_side: PaneSide::Left,
+            quick_view_enabled: false,
             left: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
@@ -1401,6 +1463,7 @@ mod tests {
         store
             .save(&Session {
                 active_side: PaneSide::Left,
+                quick_view_enabled: false,
                 left: PaneSession {
                     active_tab: 0,
                     tabs: vec![TabSession {

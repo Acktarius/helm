@@ -1294,6 +1294,7 @@ mod tests {
         store
             .save(&Session {
                 active_side: helm_core::PaneSide::Right,
+                quick_view_enabled: false,
                 left: PaneSession {
                     active_tab: 0,
                     tabs: vec![TabSession {

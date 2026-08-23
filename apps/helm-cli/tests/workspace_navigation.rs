@@ -122,6 +122,11 @@ fn parsed_sessions(stdout: &str) -> Vec<ParsedSession> {
             });
             continue;
         }
+        // Workspace-level session facts (not pane lines) — currently the
+        // quick-view enablement flag. Ignored by this navigation parser.
+        if body.starts_with("quick_view=") {
+            continue;
+        }
         let current = sessions
             .last_mut()
             .expect("pane data must follow an active-side header");
