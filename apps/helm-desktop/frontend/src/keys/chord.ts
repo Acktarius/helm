@@ -70,6 +70,8 @@ export interface KeyEventLike {
   altKey: boolean;
   shiftKey: boolean;
   metaKey?: boolean;
+  /** DOM event timestamp — lets the resolver shed stale queued repeats. */
+  timeStamp?: number;
 }
 
 /**

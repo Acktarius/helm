@@ -459,3 +459,114 @@ describe("executed outcome pane carry", () => {
     expect(outcome).not.toHaveProperty("pane");
   });
 });
+
+describe("shedding auto-repeat movement backlog", () => {
+  it("ignores a third unresolved press of the same movement chord", async () => {
+    const resolver = new ChordResolver();
+    // Two presses in flight — their resolution queries never return.
+    const parked: Array<(value: unknown) => void> = [];
+    queryMock.mockImplementation(() => new Promise((r) => parked.push(r)));
+
+    const first = resolver.feed(press("ArrowDown"));
+    const second = resolver.feed(press("ArrowDown"));
+    expect(queryMock).toHaveBeenCalledTimes(2);
+
+    // Auto-repeat outruns the round trips: the surplus press is shed
+    // without even a resolution query, and reports itself ignored.
+    await expect(resolver.feed(press("ArrowDown"))).resolves.toEqual({ kind: "ignored" });
+    expect(queryMock).toHaveBeenCalledTimes(2);
+
+    for (const r of parked) {
+      r({ ChordResolution: { Command: { id: "cursor.down", args: {} } } });
+    }
+    await expect(first).resolves.toMatchObject({ kind: "executed", id: "cursor.down" });
+    await expect(second).resolves.toMatchObject({ kind: "executed", id: "cursor.down" });
+
+    // Backlog drained — the next press feeds normally again.
+    resolves({ Command: { id: "cursor.down", args: {} } });
+    await expect(resolver.feed(press("ArrowDown"))).resolves.toMatchObject({
+      kind: "executed",
+      id: "cursor.down",
+    });
+  });
+
+  it("tracks each movement chord separately", async () => {
+    const resolver = new ChordResolver();
+    const parked: Array<(value: unknown) => void> = [];
+    queryMock.mockImplementation(() => new Promise((r) => parked.push(r)));
+
+    void resolver.feed(press("ArrowDown"));
+    void resolver.feed(press("ArrowDown"));
+    // Down is saturated, Up is not.
+    await expect(resolver.feed(press("ArrowDown"))).resolves.toEqual({ kind: "ignored" });
+    void resolver.feed(press("ArrowUp"));
+    expect(queryMock).toHaveBeenCalledTimes(3);
+    for (const r of parked) {
+      r({ ChordResolution: "Unbound" });
+    }
+  });
+
+  it("never sheds a state-changing repeat", async () => {
+    const resolver = new ChordResolver();
+    const parked: Array<(value: unknown) => void> = [];
+    queryMock.mockImplementation(() => new Promise((r) => parked.push(r)));
+
+    void resolver.feed(press("Insert"));
+    void resolver.feed(press("Insert"));
+    void resolver.feed(press("Insert"));
+    // Every Insert toggles a selection — all three must reach core.
+    expect(queryMock).toHaveBeenCalledTimes(3);
+    for (const r of parked) {
+      r({ ChordResolution: "Unbound" });
+    }
+  });
+
+  it("never sheds a movement key completing a pending prefix sequence", async () => {
+    const resolver = new ChordResolver();
+    // Open a prefix so the sequence is non-empty.
+    resolves("Pending");
+    await resolver.feed(press("k", { ctrlKey: true }));
+
+    const parked: Array<(value: unknown) => void> = [];
+    queryMock.mockImplementation(() => new Promise((r) => parked.push(r)));
+    // Inside a sequence the movement key is a completion, not a repeat.
+    void resolver.feed(press("ArrowDown"));
+    expect(queryMock).toHaveBeenCalledTimes(2);
+    for (const r of parked) {
+      r({ ChordResolution: "Unbound" });
+    }
+  });
+});
+
+describe("shedding stale queued movement presses", () => {
+  it("drops a movement press that sat in the input queue too long", async () => {
+    const resolver = new ChordResolver();
+    const stale = { ...press("ArrowDown"), timeStamp: performance.now() - 500 };
+    await expect(resolver.feed(stale)).resolves.toEqual({ kind: "ignored" });
+    expect(queryMock).not.toHaveBeenCalled();
+  });
+
+  it("feeds a fresh movement press normally", async () => {
+    const resolver = new ChordResolver();
+    resolves({ Command: { id: "cursor.down", args: {} } });
+    const fresh = { ...press("ArrowDown"), timeStamp: performance.now() };
+    await expect(resolver.feed(fresh)).resolves.toMatchObject({ kind: "executed" });
+  });
+
+  it("treats a foreign-epoch or missing timestamp as fresh", async () => {
+    const resolver = new ChordResolver();
+    resolves({ Command: { id: "cursor.down", args: {} } });
+    // A stamp far in the future (different clock origin) must not shed.
+    const foreign = { ...press("ArrowDown"), timeStamp: performance.now() + 1e12 };
+    await expect(resolver.feed(foreign)).resolves.toMatchObject({ kind: "executed" });
+    resolves({ Command: { id: "cursor.down", args: {} } });
+    await expect(resolver.feed(press("ArrowDown"))).resolves.toMatchObject({ kind: "executed" });
+  });
+
+  it("never sheds a stale state-changing press", async () => {
+    const resolver = new ChordResolver();
+    resolves("Unbound");
+    const stale = { ...press("Insert"), timeStamp: performance.now() - 5_000 };
+    await expect(resolver.feed(stale)).resolves.toMatchObject({ kind: "unbound" });
+  });
+});

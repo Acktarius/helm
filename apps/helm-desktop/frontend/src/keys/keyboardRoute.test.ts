@@ -357,3 +357,75 @@ describe("native editable target routing", () => {
     expect(h.prevented).toBe(0);
   });
 });
+
+describe("claiming native defaults during dispatch", () => {
+  // The browser performs a key's default action (native scroll of the
+  // focused pane, focus traversal) as soon as the keydown finishes
+  // dispatching. preventDefault() after `await feed(...)` runs far too
+  // late, so the claim for product-owned navigation keys must land in the
+  // synchronous part of the route — BEFORE core has resolved anything.
+  const NAV_KEYS = ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " ", "Tab", "Backspace"];
+
+  // Bare presses: the shared `event()` helper defaults to Shift held (its
+  // callers press Shift+Delete), and shifted variants are deliberately
+  // NOT claimed.
+  function navEvent(h: Harness, key: string, mods: Record<string, boolean> = {}) {
+    return {
+      key,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      ...mods,
+      preventDefault: () => (h.prevented += 1),
+    };
+  }
+
+  it.each(NAV_KEYS)("claims %j before core resolution lands", (key) => {
+    let resolve!: (outcome: FeedOutcome) => void;
+    const h = harness(() => new Promise<FeedOutcome>((r) => (resolve = r)));
+    const routed = routeKeyDown(navEvent(h, key), h.deps);
+    // Synchronous section only — the feed promise is still unresolved.
+    expect(h.prevented).toBe(1);
+    resolve({ kind: "executed", id: "cursor.down" });
+    return routed;
+  });
+
+  it("claims a navigation key even when core then reports it unbound", async () => {
+    const h = harness(() => Promise.resolve({ kind: "unbound", sequence: ["Down"] }));
+    await routeKeyDown(navEvent(h, "ArrowDown"), h.deps);
+    expect(h.prevented).toBe(1);
+  });
+
+  it.each(["a", "F5", "Enter", "Delete"])("leaves %j to core's resolution", (key) => {
+    let resolve!: (outcome: FeedOutcome) => void;
+    const h = harness(() => new Promise<FeedOutcome>((r) => (resolve = r)));
+    const routed = routeKeyDown(navEvent(h, key), h.deps);
+    expect(h.prevented).toBe(0);
+    resolve({ kind: "unbound", sequence: [key] });
+    return routed;
+  });
+
+  it("does not claim modified variants — those chords resolve normally", () => {
+    let resolve!: (outcome: FeedOutcome) => void;
+    const h = harness(() => new Promise<FeedOutcome>((r) => (resolve = r)));
+    const routed = routeKeyDown(navEvent(h, "Home", { ctrlKey: true }), h.deps);
+    expect(h.prevented).toBe(0);
+    resolve({ kind: "unbound", sequence: ["Ctrl+Home"] });
+    return routed;
+  });
+
+  it("does not claim keys typed into an editable target", async () => {
+    const h = harness(() => Promise.resolve({ kind: "executed", id: "cursor.down" }));
+    await routeKeyDown({ ...navEvent(h, "ArrowDown"), target: { tagName: "INPUT" } }, h.deps);
+    expect(h.prevented).toBe(0);
+    expect(h.fed).toEqual([]);
+  });
+
+  it("does not claim keys while modal chrome suppresses chords", async () => {
+    const h = harness(() => Promise.resolve({ kind: "executed", id: "cursor.down" }));
+    h.overlays = { ...h.overlays, paletteOpen: true };
+    await routeKeyDown(navEvent(h, "ArrowDown"), h.deps);
+    expect(h.prevented).toBe(0);
+    expect(h.fed).toEqual([]);
+  });
+});
