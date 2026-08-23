@@ -1,0 +1,20 @@
+{
+  "change": "first-class-file-preview",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-desktop-e2e-binary",
+      "cmd": "bash -c 'cd apps/helm-desktop/frontend && npm run build >/dev/null && touch ../src/lib.rs && cd ../../.. && cargo build -p helm-desktop --features e2e-testing --release --target-dir target-e2e'"
+    },
+    {
+      "name": "cli-core-loop",
+      "cmd": "bash openspec/changes/first-class-file-preview/scripts/e2e-file-preview.sh",
+      "expect": "FILE_PREVIEW_E2E_OK"
+    },
+    {
+      "name": "desktop-webview-loop",
+      "cmd": "bash -c 'cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target-e2e/release/helm-desktop npx playwright test e2e/file-preview.spec.ts'",
+      "expect": "3 passed"
+    }
+  ]
+}
