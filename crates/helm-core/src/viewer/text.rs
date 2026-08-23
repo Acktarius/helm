@@ -32,6 +32,36 @@ pub struct TextWindow {
     pub spans: Vec<SyntaxSpan>,
     /// True when no further lines exist past this window.
     pub exhausted: bool,
+    /// Lines the session has indexed so far (>= the lines any window has
+    /// returned). Grows as reads extend the sparse index; once
+    /// [`Self::exhausted`] is true this is the file's exact line count. A
+    /// scroll surface sizes itself over this prefix and grows honestly.
+    pub indexed_lines: u64,
+}
+
+/// Real (renderable) lines in the index. A file ending in `\n` leaves one
+/// phantom start at EOF — the would-be line after the final newline. It is
+/// never materialized by a window read, so counting it made `exhausted`
+/// unreachable for the last real window (one extra empty page) and would
+/// oversize a scroll surface by a line. Only a COMPLETE index can carry the
+/// phantom: mid-scan, the last entry is a real line still being read.
+fn indexed_real_lines(session: &ViewerSession) -> u64 {
+    let len = session.line_index().len() as u64;
+    if len > 0 {
+        if let Some(&last) = session.line_index().last() {
+            // An entry AT the content end is always the phantom: zero bytes
+            // remain, so no real line can start there. This must not require
+            // a complete index — `ensure_line_index` stops the moment it has
+            // `need_lines` entries, so a newline-terminated N-line file
+            // queried with len N+1 holds the phantom while still marked
+            // incomplete, and counting it produced an off-by-one extent and
+            // a phantom blank row exactly at the frontend's first window.
+            if last >= session.file_size() {
+                return len - 1;
+            }
+        }
+    }
+    len
 }
 
 pub(super) fn query_window(
@@ -40,14 +70,23 @@ pub(super) fn query_window(
     len: u32,
 ) -> Result<TextWindow> {
     if len == 0 {
+        let indexed_lines = indexed_real_lines(session);
         return Ok(TextWindow {
             lines: Vec::new(),
             spans: Vec::new(),
             exhausted: false,
+            indexed_lines,
         });
     }
 
-    ensure_line_index(session, offset.saturating_add(u64::from(len)))?;
+    // One entry BEYOND the window: when a query ends exactly at the last
+    // real line, that extra entry is the phantom at content end, which is
+    // what proves completeness — without it a fresh session answering
+    // `len == line count` reported `exhausted: false` (re-review R2).
+    ensure_line_index(
+        session,
+        offset.saturating_add(u64::from(len)).saturating_add(1),
+    )?;
 
     let index_len = session.line_index().len();
     if offset as usize >= index_len {
@@ -55,6 +94,7 @@ pub(super) fn query_window(
             lines: Vec::new(),
             spans: Vec::new(),
             exhausted: session.line_index_complete(),
+            indexed_lines: indexed_real_lines(session),
         });
     }
 
@@ -122,13 +162,15 @@ pub(super) fn query_window(
         session.set_encoding(DetectedEncoding::Utf8Lossy);
     }
 
-    let exhausted = session.line_index_complete()
-        && (offset as usize).saturating_add(lines.len()) >= session.line_index().len();
+    let indexed_lines = indexed_real_lines(session);
+    let exhausted =
+        session.line_index_complete() && offset.saturating_add(lines.len() as u64) >= indexed_lines;
 
     Ok(TextWindow {
         lines,
         spans: Vec::new(),
         exhausted,
+        indexed_lines,
     })
 }
 
@@ -168,6 +210,15 @@ fn ensure_line_index(session: &mut ViewerSession, need_lines: u64) -> Result<()>
         let start = session.content_start();
         session.line_index_mut().push(start);
     }
+    if session
+        .line_index()
+        .last()
+        .is_some_and(|&start| start >= session.file_size())
+    {
+        // The last entry sits at the content end — nothing remains to scan,
+        // so the index is complete even if no read ever returned 0 bytes.
+        session.set_line_index_complete(true);
+    }
     if session.line_index_complete() || session.line_index().len() as u64 >= need_lines {
         return Ok(());
     }
@@ -184,6 +235,14 @@ fn ensure_line_index(session: &mut ViewerSession, need_lines: u64) -> Result<()>
     let mut abs = start_from;
 
     loop {
+        if session
+            .line_index()
+            .last()
+            .is_some_and(|&start| start >= session.file_size())
+        {
+            session.set_line_index_complete(true);
+            return Ok(());
+        }
         if session.line_index().len() as u64 >= need_lines {
             return Ok(());
         }
@@ -201,6 +260,15 @@ fn ensure_line_index(session: &mut ViewerSession, need_lines: u64) -> Result<()>
                     session.line_index_mut().push(next_start);
                 }
                 if session.line_index().len() as u64 >= need_lines {
+                    // The entry just pushed may be the phantom at content
+                    // end — that proves exhaustion even on this early exit.
+                    if session
+                        .line_index()
+                        .last()
+                        .is_some_and(|&start| start >= session.file_size())
+                    {
+                        session.set_line_index_complete(true);
+                    }
                     return Ok(());
                 }
             }

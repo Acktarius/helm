@@ -3059,6 +3059,11 @@ expression: rendered
         "left": {
           "$ref": "#/definitions/SessionPaneSnapshot"
         },
+        "quick_view_enabled": {
+          "description": "Persisted quick-view enablement (absent in older stores = disabled).",
+          "default": false,
+          "type": "boolean"
+        },
         "right": {
           "$ref": "#/definitions/SessionPaneSnapshot"
         }
@@ -3572,6 +3577,13 @@ expression: rendered
           "description": "True when no further lines exist past this window.",
           "type": "boolean"
         },
+        "indexed_lines": {
+          "description": "Lines the session has indexed so far — a scroll surface sizes itself over this prefix and grows as reads extend it; once `exhausted` is true this is the file's exact line count.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "lines": {
           "type": "array",
           "items": {
@@ -3701,6 +3713,11 @@ expression: rendered
         },
         "left": {
           "$ref": "#/definitions/PaneSnapshot"
+        },
+        "quick_view_enabled": {
+          "description": "Whether Ctrl+Q quick-view is enabled — core-owned workspace state, so frontends derive quick-view rendering from the snapshot rather than a local flag.",
+          "default": false,
+          "type": "boolean"
         },
         "right": {
           "$ref": "#/definitions/PaneSnapshot"

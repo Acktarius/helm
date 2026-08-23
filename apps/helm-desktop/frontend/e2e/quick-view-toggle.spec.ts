@@ -128,7 +128,7 @@ test.describe("desktop quick-view toggle / cursor sync / restore", () => {
 
       // Fresh Query::QuickView must land content — pane-swap alone is not enough.
       await expect(
-        page.locator('[data-testid="quick-view-text-list"]'),
+        page.locator('[data-testid="quick-view-line-0"]'),
         "quick-view enabled but never rendered a text window (Query::QuickView)",
       ).toBeVisible({ timeout: 15_000 });
     });

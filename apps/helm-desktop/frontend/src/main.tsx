@@ -77,10 +77,8 @@ import { MultiRenameOverlay } from "./overlays/MultiRenameOverlay";
 import { ViewerOverlay } from "./overlays/ViewerOverlay";
 import { QuickView } from "./overlays/QuickViewPane";
 import {
-  applyQuickViewShellCommand,
   paneShowsQuickView,
   QUICKVIEW_WINDOW_LEN,
-  type QuickViewShellState,
 } from "./overlays/quickview";
 import { dismissFind } from "./overlays/find";
 import { dismissMultiRename } from "./overlays/multirename";
@@ -556,13 +554,16 @@ function App(props: AppProps) {
   // Connection manager (phase-7-iii). Palette-opened via connections.manager_open;
   // no default chord (V2 D12).
   const [connectionsOpen, setConnectionsOpen] = createSignal(false);
-  // Ctrl+Q quick-view (phase-7-iii): local enable + revision for inactive-pane
-  // swap. Core owns the session; the shell only tracks chrome. NOT in
+  // Ctrl+Q quick-view (first-class-file-preview): enablement is CORE
+  // workspace state, read from the snapshot — no local flag to drift or be
+  // lost on restart. The shell keeps only a reload revision the inactive
+  // pane's preview follows (debounced in the controller). NOT in
   // shouldSuppressChords — workspace chords stay live.
-  const [quickView, setQuickView] = createSignal<QuickViewShellState>({
-    enabled: false,
-    revision: 0,
-  });
+  const quickViewEnabled = () => {
+    if (workspace.error != null) return false;
+    return workspace()?.quick_view_enabled ?? false;
+  };
+  const [quickViewRevision, setQuickViewRevision] = createSignal(0);
   // The permanent-delete confirmation core asked for (group 7); null = no
   // prompt. Written only by `confirmDeleteGate` below, never directly — the
   // gate is what keeps "one prompt, one answer" true.
@@ -2135,13 +2136,13 @@ function App(props: AppProps) {
       focusQuickFilter(resolveActiveSide());
       return;
     }
-    // Ctrl+Q: flip local enablement / bump revision while enabled (inactive
-    // pane swap). Not an overlay — routing returns null for view.quick_toggle.
-    // Core listing/cursor/selection are unchanged — a full Workspace refetch
-    // remounts FilePanel and can make the next Down re-land on the same row
-    // (Playwright quick-view cursor-sync). Shell chrome only.
+    // Ctrl+Q: core flipped Workspace.quick_view_enabled — re-read the
+    // snapshot so both panes derive the swap from core truth. A refetch no
+    // longer disturbs FilePanel (tab/chrome identities are memoized), so
+    // the old remount hazard this branch used to dodge is gone.
     if (id === "view.quick_toggle") {
-      setQuickView((s) => applyQuickViewShellCommand(s, id));
+      setQuickViewRevision(0);
+      void refetch();
       return;
     }
     // Cursor / selection only change marks inside an unchanged directory —
@@ -2169,9 +2170,11 @@ function App(props: AppProps) {
     if (id === "ui.theme_cycle") {
       void loadAndApplyTheme();
     }
-    // Remaining commands that bump quick-view revision while enabled
-    // (cursor / selection / path) — toggle handled above.
-    setQuickView((s) => applyQuickViewShellCommand(s, id));
+    // Remaining commands re-target the preview while enabled (cursor /
+    // selection / path) — toggle handled above. The controller debounces.
+    if (quickViewEnabled()) {
+      setQuickViewRevision((n) => n + 1);
+    }
     // view.close from a non-UI path (e.g. palette, once reachable): clear the
     // open signal and restore pane focus without re-dispatching.
     if (id === "view.close") {
@@ -2681,11 +2684,11 @@ function App(props: AppProps) {
                   onDriveMenu={() => void driveMenuFor("left")}
                   refreshWorkspace={refreshWorkspaceForChrome}
                   showQuickView={paneShowsQuickView(
-                    quickView().enabled,
+                    quickViewEnabled(),
                     ws().left.side,
                     ws().active_side,
                   )}
-                  quickViewRevision={quickView().revision}
+                  quickViewRevision={quickViewRevision()}
                   onActivateTab={(tab) => void activateTab(tab)}
                   onCloseTab={(tab) => void closeTab(tab)}
                   onRowClick={(side, index, modifiers) =>
@@ -2714,11 +2717,11 @@ function App(props: AppProps) {
                   onDriveMenu={() => void driveMenuFor("right")}
                   refreshWorkspace={refreshWorkspaceForChrome}
                   showQuickView={paneShowsQuickView(
-                    quickView().enabled,
+                    quickViewEnabled(),
                     ws().right.side,
                     ws().active_side,
                   )}
-                  quickViewRevision={quickView().revision}
+                  quickViewRevision={quickViewRevision()}
                   onActivateTab={(tab) => void activateTab(tab)}
                   onCloseTab={(tab) => void closeTab(tab)}
                   onRowClick={(side, index, modifiers) =>

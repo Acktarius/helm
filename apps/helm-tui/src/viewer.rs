@@ -287,6 +287,7 @@ mod tests {
                 ],
                 spans: Vec::new(),
                 exhausted: false,
+                indexed_lines: 0,
             }),
             ResolvedViewerMode::Text,
         );
@@ -330,6 +331,7 @@ mod tests {
                 ],
                 spans: Vec::new(),
                 exhausted: true,
+                indexed_lines: 0,
             }),
             ResolvedViewerMode::Text,
         );
@@ -409,6 +411,7 @@ mod tests {
                 lines: Vec::new(),
                 spans: Vec::new(),
                 exhausted: true,
+                indexed_lines: 0,
             }),
             ResolvedViewerMode::Text,
         );

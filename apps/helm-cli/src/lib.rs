@@ -2904,6 +2904,19 @@ fn format_api_text_window(window: &ViewTextWindow) -> String {
         // 1-based line numbers for greppable e2e / human output.
         out.push_str(&format!("L{:04}: {}\n", line.line_index + 1, line.text));
     }
+    // Extent meta stays a separate trailing line so L-line greps are
+    // untouched: indexed prefix size (exact line count once exhausted) and
+    // the window's first byte position — the number a position percentage
+    // is built from.
+    let first_byte = window
+        .lines
+        .first()
+        .map(|line| line.byte_offset.to_string())
+        .unwrap_or_else(|| "-".to_owned());
+    out.push_str(&format!(
+        "indexed_lines={} exhausted={} first_byte={}\n",
+        window.indexed_lines, window.exhausted, first_byte
+    ));
     out
 }
 
@@ -3574,6 +3587,10 @@ fn format_session(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String, C
             PaneSide::Left => "left",
             PaneSide::Right => "right",
         }
+    ));
+    out.push_str(&format!(
+        "session: quick_view={}\n",
+        snapshot.quick_view_enabled
     ));
     for (label, pane) in [("left", &snapshot.left), ("right", &snapshot.right)] {
         out.push_str(&format!(
@@ -8258,10 +8275,14 @@ mod tests {
                 ],
                 spans: vec![],
                 exhausted: true,
+                indexed_lines: 2,
             }),
         };
         let out = format_view_result(&view).expect("text view formats");
-        assert_eq!(out, "L0001: alpha\nL0002: beta\n");
+        assert_eq!(
+            out,
+            "L0001: alpha\nL0002: beta\nindexed_lines=2 exhausted=true first_byte=0\n"
+        );
     }
 
     /// Discriminating hex fixture: wrong row formatting would still produce

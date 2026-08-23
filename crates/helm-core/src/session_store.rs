@@ -174,6 +174,10 @@ impl Default for PaneSession {
 pub struct Session {
     /// Which pane holds keyboard focus.
     pub active_side: PaneSide,
+    /// Quick-view enablement (Ctrl+Q). Optional in the file: absent —
+    /// every file written before the field existed — means disabled, and
+    /// disabled sessions omit it so their files stay byte-identical.
+    pub quick_view_enabled: bool,
     /// Left pane tabs / active index.
     pub left: PaneSession,
     /// Right pane tabs / active index.
@@ -184,6 +188,7 @@ impl Default for Session {
     fn default() -> Self {
         Self {
             active_side: PaneSide::Left,
+            quick_view_enabled: false,
             left: PaneSession::default(),
             right: PaneSession::default(),
         }
@@ -255,6 +260,7 @@ impl SessionStore {
         let doc = RawSessionDocOut {
             version: SCHEMA_VERSION,
             active_side: active_side_str(session.active_side),
+            quick_view_enabled: session.quick_view_enabled.then_some(true),
             left: pane_out(&session.left),
             right: pane_out(&session.right),
         };
@@ -310,6 +316,8 @@ struct RawSessionDoc {
     #[serde(default)]
     active_side: Option<String>,
     #[serde(default)]
+    quick_view_enabled: Option<bool>,
+    #[serde(default)]
     left: RawPaneSession,
     #[serde(default)]
     right: RawPaneSession,
@@ -354,6 +362,9 @@ struct RawTabSession {
 struct RawSessionDocOut<'a> {
     version: u32,
     active_side: &'a str,
+    /// Omitted while disabled so pre-existing files stay byte-identical.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quick_view_enabled: Option<bool>,
     left: RawPaneSessionOut<'a>,
     right: RawPaneSessionOut<'a>,
 }
@@ -459,6 +470,7 @@ fn parse_session_toml(path: &Path, source: &str) -> Result<Session, SessionError
 
     Ok(Session {
         active_side,
+        quick_view_enabled: doc.quick_view_enabled.unwrap_or(false),
         left: parse_pane(doc.left),
         right: parse_pane(doc.right),
     })
@@ -541,6 +553,7 @@ mod tests {
     fn non_trivial_session() -> Session {
         Session {
             active_side: PaneSide::Right,
+            quick_view_enabled: false,
             left: PaneSession {
                 active_tab: 1,
                 tabs: vec![
@@ -576,6 +589,30 @@ mod tests {
                 }],
             },
         }
+    }
+
+    /// first-class-file-preview 1.2: quick-view enablement persists as an
+    /// optional field — absent (every pre-existing file) means disabled.
+    #[test]
+    fn quick_view_enablement_round_trips_and_absent_means_disabled() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SessionStore::at(dir.path().join("session.toml"));
+        let mut session = non_trivial_session();
+        session.quick_view_enabled = true;
+        store.save(&session).expect("save");
+        let loaded = store.load().expect("load");
+        assert!(loaded.quick_view_enabled);
+
+        // A file that predates the field loads with quick view disabled.
+        let raw = std::fs::read_to_string(dir.path().join("session.toml")).expect("read");
+        let stripped: String = raw
+            .lines()
+            .filter(|line| !line.contains("quick_view_enabled"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(dir.path().join("session.toml"), stripped).expect("write");
+        let older = store.load().expect("older file loads");
+        assert!(!older.quick_view_enabled);
     }
 
     #[test]

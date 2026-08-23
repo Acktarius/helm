@@ -1,34 +1,29 @@
 /**
- * F3 viewer window — modal over the active viewer session.
+ * F3 viewer window — modal over the active viewer session, rendered through
+ * the shared FilePreview surface (first-class-file-preview).
  *
- * Renders bounded text/hex windows from `createViewerController` (never
- * whole-file). Image mode shows a data-URI preview when core provides bytes,
- * otherwise an honest too-large state with format/dimensions.
- *
- * Dismiss path matches HistoryOverlay / HotlistOverlay: Esc and Close call
- * `closeShellDialog`; parent reacts to `onClose` and runs `dismissViewer`
- * (`view.close` + focus restore). Re-F3 while open also requests close —
- * workspace chords are suppressed, so F3 is handled here.
+ * The dialog keeps: mode buttons (`view.set_mode` + fresh attach), wrap
+ * toggle, meta line with position percentage, Esc / re-F3 / Close through
+ * the single close path (`view.close` runs in the parent's dismiss).
+ * Replaced: the paged list, Next-page button, and byte-offset goto — the
+ * preview scroller virtualizes over the whole file, and keyboard scrolling
+ * (arrows / PgUp / PgDn / Home / End) is the focused scroller's native
+ * behavior (workspace chords are suppressed while a modal is open, and the
+ * eager nav-key claim only runs when chords are live).
  */
-import {
-  createMemo,
-  createSignal,
-  For,
-  onMount,
-  Show,
-  type Accessor,
-} from "solid-js";
+import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
 import { query } from "../api";
 import { dispatch } from "../coreCommandGateway";
-import type { ViewHexRow, ViewImageInfo, ViewTextLine } from "../generated/api";
 import { closeShellDialog } from "./dialog";
+import { FilePreview, previewMetaLabel } from "./FilePreview";
 import {
-  createViewerController,
-  type ViewerController,
-  type ViewerModeArg,
-  type ViewerSnapshot,
-} from "./viewer";
+  createFilePreviewController,
+  type FilePreviewController,
+} from "./filePreview";
+
+/** Wire args for `view.set_mode` (command catalog, not a generated enum). */
+export type ViewerModeArg = "text" | "hex" | "image" | "auto";
 
 const MODE_OPTIONS: { id: ViewerModeArg; label: string }[] = [
   { id: "auto", label: "Auto" },
@@ -40,81 +35,43 @@ const MODE_OPTIONS: { id: ViewerModeArg; label: string }[] = [
 export interface ViewerOverlayProps {
   /** Dialog closed (Esc / Close) — parent clears its open signal. */
   onClose: () => void;
-  /** Injected controller (tests / parent). When omitted, builds via createViewerController. */
-  controller?: ViewerController;
-}
-
-function formatSize(bytes: number | null): string {
-  if (bytes == null) return "—";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-}
-
-function formatOffset(offset: number): string {
-  return offset.toString(16).padStart(8, "0");
-}
-
-function imageMime(format: ViewImageInfo["format"]): string {
-  switch (format) {
-    case "png":
-      return "image/png";
-    case "jpeg":
-      return "image/jpeg";
-    case "gif":
-      return "image/gif";
-    case "webp":
-      return "image/webp";
-  }
-}
-
-/** Build a data URI when preview bytes are present; otherwise null (too-large). */
-export function previewDataUri(info: ViewImageInfo): string | null {
-  const bytes = info.preview;
-  if (bytes == null || bytes.length === 0) return null;
-  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  let binary = "";
-  for (let i = 0; i < u8.length; i++) {
-    binary += String.fromCharCode(u8[i]!);
-  }
-  return `data:${imageMime(info.format)};base64,${btoa(binary)}`;
+  /** Injected controller (tests). When omitted, builds a view-source one. */
+  controller?: FilePreviewController;
 }
 
 export function ViewerOverlay(props: ViewerOverlayProps) {
   const controller =
-    props.controller ?? createViewerController({ query, dispatch });
+    props.controller ?? createFilePreviewController({ query, source: "view" });
 
   const [tick, setTick] = createSignal(0);
-  const [gotoDraft, setGotoDraft] = createSignal("0");
   const [busy, setBusy] = createSignal(false);
+  // The REQUESTED mode drives button highlighting: snapshot.mode is the
+  // RESOLVED mode and is never "auto", so comparing it against the Auto
+  // button left Auto permanently unlit (review nit 7).
+  const [requestedMode, setRequestedMode] = createSignal<ViewerModeArg>("auto");
   let dialogRef: HTMLDialogElement | undefined;
 
-  const snap: Accessor<ViewerSnapshot> = createMemo(() => {
+  const snap = () => {
     tick();
     return controller.snapshot();
-  });
+  };
 
   onMount(() => {
+    onCleanup(controller.subscribe(() => setTick((n) => n + 1)));
+    onCleanup(() => controller.dispose());
     dialogRef?.showModal();
-    void run(() => controller.loadWindow(0));
+    void controller.attach().then(() => {
+      // Keyboard scrolling needs the scroller focused from the start.
+      queueMicrotask(() => {
+        dialogRef
+          ?.querySelector<HTMLElement>('[data-testid="viewer-scroller"]')
+          ?.focus();
+      });
+    });
   });
-
-  async function run(op: () => Promise<void>) {
-    setBusy(true);
-    try {
-      await op();
-    } finally {
-      setTick((n) => n + 1);
-      setBusy(false);
-    }
-  }
 
   function requestClose() {
     closeShellDialog(dialogRef);
-  }
-
-  function onDialogClose() {
-    props.onClose();
   }
 
   function onKeyDown(event: KeyboardEvent) {
@@ -126,51 +83,37 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
     }
   }
 
-  function onMode(mode: ViewerModeArg) {
-    void run(() => controller.setMode(mode));
-  }
-
-  function onGotoSubmit(event: Event) {
-    event.preventDefault();
-    const raw = gotoDraft().trim();
-    const offset = Number.parseInt(raw, 10);
-    if (!Number.isFinite(offset) || offset < 0) return;
-    void run(() => controller.goto(offset));
-  }
-
-  function onScrollerScroll(event: Event) {
-    const el = event.currentTarget as HTMLElement;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight > 48) return;
-    const s = snap();
-    if (s.loading || busy()) return;
-    if (s.mode === "image") return;
-    if (s.mode === "text" && s.exhausted === true) return;
-    void run(() => controller.loadNextPage());
+  async function onMode(mode: ViewerModeArg) {
+    setBusy(true);
+    setRequestedMode(mode);
+    try {
+      await dispatch({ Execute: { id: "view.set_mode", args: { mode } } });
+      await controller.attach();
+    } catch (err) {
+      console.error("view.set_mode failed", err);
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
     <dialog
       ref={dialogRef}
-      class="shell-overlay"
+      class="shell-overlay viewer-overlay"
       data-testid="viewer-overlay"
-      aria-label="Viewer"
-      onClose={onDialogClose}
+      aria-label="File viewer"
+      onClose={() => props.onClose()}
       onKeyDown={onKeyDown}
     >
-      <header class="shell-overlay__header">
-        <h2 class="shell-overlay__title">Viewer</h2>
+      <div class="shell-overlay__body viewer-overlay__body">
         <p class="shell-overlay__hint" data-testid="viewer-meta">
           <span data-testid="viewer-path">{snap().path ?? "—"}</span>
           {" · "}
           <span data-testid="viewer-mode">{snap().mode ?? "—"}</span>
           {" · "}
-          <span data-testid="viewer-encoding">{snap().encoding ?? "—"}</span>
-          {" · "}
-          <span data-testid="viewer-size">{formatSize(snap().fileSize)}</span>
+          <span data-testid="viewer-stats">{previewMetaLabel(snap())}</span>
         </p>
-      </header>
 
-      <div class="shell-overlay__body">
         <div class="shell-overlay__actions" data-testid="viewer-mode-controls">
           <For each={MODE_OPTIONS}>
             {(option) => (
@@ -178,143 +121,30 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
                 type="button"
                 class="shell-overlay__btn"
                 classList={{
-                  "shell-overlay__btn--primary":
-                    snap().mode === option.id ||
-                    (option.id === "auto" && snap().mode == null),
+                  "shell-overlay__btn--primary": requestedMode() === option.id,
                 }}
                 data-testid={`viewer-mode-${option.id}`}
-                disabled={busy() || snap().loading}
-                onClick={() => onMode(option.id)}
+                disabled={busy()}
+                onClick={() => void onMode(option.id)}
               >
                 {option.label}
               </button>
             )}
           </For>
-          <form
-            class="shell-overlay__actions"
-            data-testid="viewer-goto-form"
-            onSubmit={onGotoSubmit}
-          >
-            <label class="shell-overlay__hint" for="viewer-goto-input">
-              Goto
-            </label>
-            <input
-              id="viewer-goto-input"
-              class="shell-overlay__filter"
-              type="number"
-              min={0}
-              step={1}
-              value={gotoDraft()}
-              data-testid="viewer-goto-input"
-              disabled={busy() || snap().loading}
-              onInput={(e) => setGotoDraft(e.currentTarget.value)}
-            />
+          <Show when={snap().mode === "text"}>
             <button
-              type="submit"
+              type="button"
               class="shell-overlay__btn"
-              data-testid="viewer-goto-submit"
-              disabled={busy() || snap().loading}
+              data-testid="viewer-wrap-toggle"
+              aria-pressed={snap().wrap}
+              onClick={() => controller.setWrap(!snap().wrap)}
             >
-              Go
+              Wrap
             </button>
-          </form>
+          </Show>
         </div>
 
-        <Show when={snap().error}>
-          {(text) => (
-            <p class="shell-overlay__error" data-testid="viewer-error" role="alert">
-              {text()}
-            </p>
-          )}
-        </Show>
-
-        <Show when={snap().loading && !snap().error}>
-          <p class="shell-overlay__loading">Loading…</p>
-        </Show>
-
-        <Show when={snap().textLines}>
-          {(lines) => (
-            <ul
-              class="shell-overlay__list"
-              role="list"
-              data-testid="viewer-text-list"
-              tabIndex={0}
-              onScroll={onScrollerScroll}
-            >
-              <For each={lines() as ViewTextLine[]}>
-                {(line) => (
-                  <li
-                    class="shell-overlay__row"
-                    data-testid={`viewer-text-line-${line.line_index}`}
-                  >
-                    <span class="shell-overlay__row-main">
-                      <span class="shell-overlay__row-id">{line.line_index}</span>
-                      <span class="shell-overlay__row-title">{line.text}</span>
-                    </span>
-                  </li>
-                )}
-              </For>
-            </ul>
-          )}
-        </Show>
-
-        <Show when={snap().hexRows}>
-          {(rows) => (
-            <ul
-              class="shell-overlay__list"
-              role="list"
-              data-testid="viewer-hex-list"
-              tabIndex={0}
-              onScroll={onScrollerScroll}
-            >
-              <For each={rows() as ViewHexRow[]}>
-                {(row) => (
-                  <li
-                    class="shell-overlay__row"
-                    data-testid={`viewer-hex-row-${row.offset}`}
-                  >
-                    <span class="shell-overlay__row-main">
-                      <span class="shell-overlay__row-id">{formatOffset(row.offset)}</span>
-                      <span class="shell-overlay__row-title">{row.hex}</span>
-                      <span class="shell-overlay__row-section">{row.ascii}</span>
-                    </span>
-                  </li>
-                )}
-              </For>
-            </ul>
-          )}
-        </Show>
-
-        <Show when={snap().imageInfo}>
-          {(infoAcc) => {
-            const info = () => infoAcc() as ViewImageInfo;
-            const uri = () => previewDataUri(info());
-            return (
-              <Show
-                when={uri()}
-                fallback={
-                  <p
-                    class="shell-overlay__hint"
-                    data-testid="viewer-image-too-large"
-                    role="status"
-                  >
-                    Image too-large for preview ({info().format}, {info().width}×
-                    {info().height}).
-                  </p>
-                }
-              >
-                {(src) => (
-                  <img
-                    class="shell-overlay__hint"
-                    data-testid="viewer-image-preview"
-                    alt={`${info().format} ${info().width}×${info().height}`}
-                    src={src()}
-                  />
-                )}
-              </Show>
-            );
-          }}
-        </Show>
+        <FilePreview controller={controller} testIdPrefix="viewer" focusable />
       </div>
 
       <div class="shell-overlay__actions">

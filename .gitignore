@@ -64,5 +64,8 @@ openspec/target/
 # submodule pointer (this happened once and reached master).
 .claude/worktrees/
 
-# Instrumented e2e build (kept out of target/ so cargo run does not overwrite it)
-/target-e2e/
+# Instrumented e2e build (kept out of target/ so cargo run does not
+# overwrite it). Unanchored: a stray build from a subdirectory cwd must
+# be ignored too — an anchored /target-e2e/ once let 1.7 GB of artifacts
+# under apps/helm-desktop/frontend/target-e2e/ into a commit.
+target-e2e/

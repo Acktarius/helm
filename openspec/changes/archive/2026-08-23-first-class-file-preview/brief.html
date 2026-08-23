@@ -1,0 +1,92 @@
+<!-- forge-brief-specs-hash:77f602a66395d90d -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>First-class file preview</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.55; color: #222; background: #fff; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.15rem; margin-top: 1.6em; }
+  li { margin: 0.25em 0; }
+  code { background: #f2f2f2; padding: 0.1em 0.3em; border-radius: 3px; }
+  .risk { color: #8a4b00; }
+</style>
+</head>
+<body>
+<h1>First-class file preview (Ctrl+Q and F3)</h1>
+
+<h2>TL;DR</h2>
+<p>Today the Ctrl+Q quick-view shows only the first 50 lines of a file — you
+cannot scroll it, and the app forgets it was on when you restart. The F3
+viewer pages with a button instead of scrolling. After this change, both
+show a real, scrollable, syntax-highlighted preview built on one shared
+engine, and quick-view remembers its state across restarts.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>Scroll anywhere in a file in both previews — the scrollbar represents
+      the whole file, even for multi-gigabyte files, and only small chunks
+      are ever read.</li>
+  <li>Syntax colors for source files (keywords, comments, strings) in both
+      light and dark themes.</li>
+  <li>Line-wrap toggle, selectable/copyable text, and a position indicator
+      ("37%") so you know where you are in the file.</li>
+  <li>Quick-view follows the cursor smoothly: holding an arrow key shows the
+      file you land on, never a flicker of files you passed through.</li>
+  <li>Mouse wheel scrolls the preview while your keyboard keeps driving the
+      file list — no focus stealing.</li>
+  <li>Quick-view on/off survives a restart, and <code>helm-cli</code> can
+      see and toggle it like any other workspace state.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>The viewing engine in core already does the hard parts (bounded reads,
+encoding detection, text/hex/image, syntax marking) — the desktop just never
+used most of it. We build one shared preview component that reads
+small windows of the file as you scroll, and mount that same component in
+the Ctrl+Q pane and the F3 window. Quick-view's on/off flag moves from the
+desktop shell into core, next to the rest of the workspace state, so it can
+be saved with your session and driven headlessly.</p>
+<pre class="mermaid">
+flowchart LR
+  Core["Core ViewerSession\n(bounded windows, syntax,\nencoding, image)"] --> FP["Shared FilePreview\n(virtual scroll, wrap,\nselection, position %)"]
+  FP --> QV["Ctrl+Q pane\n(follows cursor,\nwheel scrolls)"]
+  FP --> F3["F3 window\n(modal, keyboard\nscrolling)"]
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>F3: the "Next page" button and byte-offset box are gone — you just
+      scroll (mouse or keys). Mode buttons and Esc/F3-to-close stay.</li>
+  <li>Ctrl+Q: the preview is now scrollable and stays on after a restart if
+      you left it on.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li class="risk">For text files, the total line count isn't known until
+      the file has been read once — the scrollbar grows as you scroll deeper
+      (like a web page still loading). Hex mode is exact from the start.</li>
+  <li class="risk">The session file gains one optional field; old session
+      files keep loading unchanged.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Search inside the file, jump-to-line, next/previous match — planned as
+      the follow-up change (<code>viewer-search-and-navigation</code>).</li>
+  <li>Editing, encoding override, new preview modes, TUI quick-view.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ul>
+  <li>Core: position/extent reporting, quick-view state + persistence, CLI
+      parity (3 tasks).</li>
+  <li>Shared preview component with regression-proof fetch discipline
+      (3 tasks).</li>
+  <li>Mount it in Ctrl+Q and F3, delete duplicated code (3 tasks).</li>
+  <li>Proof: e2e on both surfaces, restart persistence, real-input checks
+      (4 tasks).</li>
+</ul>
+</body>
+</html>

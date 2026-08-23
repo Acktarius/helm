@@ -484,20 +484,16 @@ fn find_worker(
                 // address"), other users' files deny permission. One such
                 // entry must not taint the session's error slot, let alone
                 // the whole walk.
-                match provider.read(&child) {
-                    Ok(mut handle) => {
-                        match content_contains(
-                            &mut handle,
-                            needle,
-                            options.chunk_size,
-                            content_options,
-                            || shared.cancelled(),
-                        ) {
-                            Ok(true) => shared.push_hit(FindHit::from_entry(child, &entry)),
-                            Ok(false) | Err(_) => {}
-                        }
+                if let Ok(mut handle) = provider.read(&child) {
+                    if let Ok(true) = content_contains(
+                        &mut handle,
+                        needle,
+                        options.chunk_size,
+                        content_options,
+                        || shared.cancelled(),
+                    ) {
+                        shared.push_hit(FindHit::from_entry(child, &entry));
                     }
-                    Err(_) => {}
                 }
             } else {
                 shared.push_hit(FindHit::from_entry(child, &entry));

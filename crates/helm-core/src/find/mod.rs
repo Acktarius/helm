@@ -1095,7 +1095,10 @@ mod tests {
                     Ok(n)
                 }
             }
-            Ok(ReadHandle::new(Box::new(Bytes(b"needle here!".to_vec(), 0))))
+            Ok(ReadHandle::new(Box::new(Bytes(
+                b"needle here!".to_vec(),
+                0,
+            ))))
         }
     }
 
@@ -1115,7 +1118,10 @@ mod tests {
 
         assert_eq!(session.enumeration_phase(), EnumerationPhase::Complete);
         let window = session.query_window(0, 10);
-        assert!(window.listing_error.is_none(), "no error may surface: {window:?}");
+        assert!(
+            window.listing_error.is_none(),
+            "no error may surface: {window:?}"
+        );
         assert_eq!(hit_paths(&session), vec!["/hit.txt".to_owned()]);
     }
 
