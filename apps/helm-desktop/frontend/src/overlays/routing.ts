@@ -37,6 +37,20 @@ export function shellOverlayForCommand(id: string): ShellOverlayTarget | null {
   return null;
 }
 
+/**
+ * An argless `find.start` invocation (Alt+F7, palette, fn-bar) must open the
+ * panel WITHOUT dispatching to core: dispatching starts a match-all walk of
+ * the pane directory that nobody asked for (spec: the chord opens the panel;
+ * submitting the FORM dispatches `find.start` with the typed criteria). A
+ * binding that carries real args still executes as written.
+ */
+export function opensFindPanelWithoutExecute(
+  id: string,
+  args?: Record<string, unknown>,
+): boolean {
+  return id === "find.start" && (args == null || Object.keys(args).length === 0);
+}
+
 /** Apply the shared post-execute route; entry surfaces never open overlays directly. */
 export function routeExecutedShellOverlay(
   id: string,

@@ -251,8 +251,13 @@ test.describe("V2-b complete discoverability workflows in packaged WebKit", () =
 
     await page.keyboard.press("Alt+F7");
     await expect(page.getByTestId("find-name-input")).toBeFocused({ timeout: ASSERT_TIMEOUT_MS });
-    await page.keyboard.type(fixture.renamedName);
-    await page.keyboard.press("Enter");
+    // Untrusted synthetic keystrokes neither insert text nor trigger implicit
+    // form submission, so the earlier type+Enter only "worked" against the
+    // match-all session the chord used to auto-start (a spec violation, now
+    // fixed: the chord opens the panel; the FORM dispatches find.start).
+    // Same harness seam as find-form-jump: fill, then the Start control.
+    await page.getByTestId("find-name-input").fill(fixture.renamedName);
+    await page.getByTestId("find-start").click();
     await expect(page.getByTestId("find-results")).toContainText(fixture.renamedName, {
       timeout: ASSERT_TIMEOUT_MS,
     });

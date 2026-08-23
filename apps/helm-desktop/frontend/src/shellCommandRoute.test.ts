@@ -85,3 +85,27 @@ describe("shared shell command route", () => {
     expect(deps.onExecuted).not.toHaveBeenCalled();
   });
 });
+
+describe("find.start from shell chrome opens the panel without executing", () => {
+  it("reports executed and routes the overlay, dispatching nothing", async () => {
+    const executed: string[] = [];
+    const dispatched: string[] = [];
+    const outcome = await routeShellCommand("find.start", {
+      execute: async (id) => {
+        dispatched.push(id);
+      },
+      activeTab: () => 1,
+      confirmDelete: {
+        mark: (tab) => ({ tab, executions: 0, invalidations: 0 }),
+        request: () => true,
+      },
+      onExecuted: (id) => executed.push(id),
+      onNeedsName: () => {},
+      onNeedsHotlist: () => {},
+      onFailed: () => {},
+    });
+    expect(outcome).toEqual({ kind: "executed" });
+    expect(executed).toEqual(["find.start"]);
+    expect(dispatched).toEqual([]);
+  });
+});

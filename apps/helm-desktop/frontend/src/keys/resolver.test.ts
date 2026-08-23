@@ -570,3 +570,27 @@ describe("shedding stale queued movement presses", () => {
     await expect(resolver.feed(stale)).resolves.toMatchObject({ kind: "unbound" });
   });
 });
+
+describe("find.start chord opens the panel without executing", () => {
+  it("resolves the chord and reports executed, but dispatches nothing to core", async () => {
+    const resolver = new ChordResolver();
+    resolves({ Command: { id: "find.start", args: {} } });
+    await expect(resolver.feed(press("F7", { altKey: true }))).resolves.toMatchObject({
+      kind: "executed",
+      id: "find.start",
+    });
+    // The overlay's FORM dispatches find.start with the typed criteria; an
+    // argless chord execution would start a match-all walk of the pane dir.
+    expect(executeMock).not.toHaveBeenCalled();
+  });
+
+  it("still executes a binding that carries real find args", async () => {
+    const resolver = new ChordResolver();
+    resolves({ Command: { id: "find.start", args: { name: "*.log" } } });
+    await expect(resolver.feed(press("F7", { altKey: true }))).resolves.toMatchObject({
+      kind: "executed",
+      id: "find.start",
+    });
+    expect(executeMock).toHaveBeenCalledWith("find.start", { name: "*.log" });
+  });
+});

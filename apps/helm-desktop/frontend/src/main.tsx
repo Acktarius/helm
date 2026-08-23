@@ -423,7 +423,7 @@ function Pane(props: {
               <FilePanel
                 tab={tab().tab}
                 total={tab().total}
-                chromeIdentity={`${tab().path} ${tab().listing_kind ?? ""} ${tab().sort_key} ${tab().sort_direction}`}
+                chromeIdentity={`${tab().path}\u0000${tab().listing_kind ?? ""}\u0000${tab().sort_key}\u0000${tab().sort_direction}`}
                 revision={props.revisionOf(tab().tab)}
                 capacityRevision={props.capacityRevision}
                 capacityPending={props.capacityPending}
