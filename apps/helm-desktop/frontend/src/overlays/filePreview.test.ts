@@ -113,7 +113,6 @@ describe("the file-preview controller", () => {
       payload: {
         Hex: {
           rows: [{ offset: 32, hex: "..", ascii: ".." }],
-          exhausted: false,
         },
       },
     };

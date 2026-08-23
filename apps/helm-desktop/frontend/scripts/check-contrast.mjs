@@ -196,6 +196,9 @@ const PAIRS = [
   ["text-secondary", "surface-sunken", BODY_TEXT_FLOOR, "secondary text on sunken surface"],
   // Entry roles: row__name text (base.css .row--dir/.row--symlink), rows sit on surface-base.
   ["entry-dir", "surface-base", BODY_TEXT_FLOOR, "directory name on base surface"],
+  ["syntax-keyword", "surface-base", BODY_TEXT_FLOOR, "preview syntax keyword on base surface"],
+  ["syntax-comment", "surface-base", BODY_TEXT_FLOOR, "preview syntax comment on base surface"],
+  ["syntax-string", "surface-base", BODY_TEXT_FLOOR, "preview syntax string on base surface"],
   ["entry-symlink", "surface-base", BODY_TEXT_FLOOR, "symlink name on base surface"],
   // Error/status text (base.css: .statusbar__error, ConflictCard, JobPanel).
   ["danger", "surface-base", BODY_TEXT_FLOOR, "danger text on base surface"],

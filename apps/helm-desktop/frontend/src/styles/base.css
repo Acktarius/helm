@@ -124,6 +124,107 @@ body {
   font-size: var(--text-sm);
 }
 
+/* ---- shared file preview (F3 viewer + Ctrl+Q pane) ---- */
+.file-preview {
+  --preview-row-height: 20px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.file-preview__scroller {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--surface-sunken);
+  border-radius: 4px;
+  /* Selectable text is part of the surface's contract. */
+  user-select: text;
+}
+
+.file-preview__spacer {
+  position: relative;
+  min-width: 100%;
+  width: max-content;
+}
+
+.file-preview__rows {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+}
+
+.file-preview__row {
+  display: flex;
+  gap: var(--space-2);
+  min-height: var(--preview-row-height);
+  line-height: var(--preview-row-height);
+  padding-inline: var(--space-2);
+  white-space: pre;
+}
+
+.file-preview__scroller--wrap .file-preview__row {
+  white-space: pre-wrap;
+}
+
+.file-preview__scroller--wrap .file-preview__spacer {
+  width: 100%;
+}
+
+.file-preview__gutter {
+  flex: none;
+  min-width: 3.5em;
+  text-align: right;
+  color: var(--text-secondary);
+  user-select: none;
+}
+
+.file-preview__text {
+  flex: none;
+}
+
+.file-preview__scroller--wrap .file-preview__text {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.file-preview__ascii {
+  color: var(--text-secondary);
+}
+
+.file-preview__seg--keyword {
+  color: var(--syntax-keyword);
+}
+
+.file-preview__seg--comment {
+  color: var(--syntax-comment);
+}
+
+.file-preview__seg--string {
+  color: var(--syntax-string);
+}
+
+.file-preview__image {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  align-self: flex-start;
+}
+
+.file-preview__error {
+  color: var(--status-error, var(--text-primary));
+  padding: var(--space-2);
+}
+
+.file-preview__hint {
+  color: var(--text-secondary);
+  padding: var(--space-2);
+}
+
 /* ---- quick-view (inactive-pane content; not a dialog) ---- */
 
 .quick-view {

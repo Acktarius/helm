@@ -26,27 +26,27 @@
       notifications, honest states (loading / unreadable / too-large /
       directory). Unit tests: scroll-driven window math, no stale paint,
       no not-loading flash between polls, single-flight under scroll bursts.
-- [ ] 2.2 `overlays/FilePreview.tsx` presentation: scroller with
+- [x] 2.2 `overlays/FilePreview.tsx` presentation: scroller with
       whole-file spacer (indexed prefix while text is unexhausted; exact
       for hex), syntax-span rendering via theme tokens (contrast-gated in
       all themes), wrap toggle (text mode), selectable text, position
       percentage in the meta line; row height from a per-surface CSS token.
-- [ ] 2.3 Source-shape audit pinning the fetch discipline (single-flight,
+- [x] 2.3 Source-shape audit pinning the fetch discipline (single-flight,
       subscribe wiring, generation guard) the way the panel audits pin
       theirs, so the livelock/manual-tick bug classes cannot regress here.
 
 ## 3. Mount in both surfaces
 
-- [ ] 3.1 `QuickViewPane` renders FilePreview with pane chrome (name, size,
+- [x] 3.1 `QuickViewPane` renders FilePreview with pane chrome (name, size,
       mode, %); wheel scrolls the preview without focus change; preview
       scroller stays out of the pane tab order; cursor-follow debounced
       (~120 ms trailing) over the existing revision bumps; delete the
       shell-local `QuickViewShellState` in favor of the core snapshot flag.
-- [ ] 3.2 `ViewerOverlay` renders FilePreview inside the modal (replaces
+- [x] 3.2 `ViewerOverlay` renders FilePreview inside the modal (replaces
       the paged list, Next-page button, and offset goto form for text/hex;
       mode buttons and Esc/F3 close stay); viewer keyboard scrolls the
       preview (arrows / PgUp / PgDn / Home / End).
-- [ ] 3.3 Frontend unit suites updated for both components; full vitest,
+- [x] 3.3 Frontend unit suites updated for both components; full vitest,
       contrast, and row-motion gates green.
 
 ## 4. Product proof

@@ -125,7 +125,9 @@ function missingSessionKind(err: unknown): boolean {
       ? ((err as { kind?: unknown }).kind ??
         (err as { api?: { kind?: unknown } | null }).api?.kind)
       : undefined;
-  return kind === "NoViewerSession" || kind === "NoFindSession";
+  return (
+    kind === "NoViewerSession" || kind === "NoFindSession" || kind === "QuickViewDisabled"
+  );
 }
 
 function errorText(err: unknown): { message: string; kind: ApiErrorKind | null } {
