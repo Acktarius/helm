@@ -86,8 +86,8 @@ use helm_api::{
     ApiError, ApiErrorKind, ChordResolution, Command, ConflictDecision, ConflictPolicy,
     ConnectionInfo, EnumerationPhase, Event, JobId, JobInfo, JobState, JobSubmission, PaneSide,
     Query, QueryResult, SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabId, VPathRepr,
-    ViewHexWindow, ViewImageFormat, ViewImageInfo, ViewPayload, ViewResult, ViewTextWindow,
-    WindowResult,
+    ViewHexWindow, ViewImageFormat, ViewImageInfo, ViewPayload, ViewResult, ViewSearchDirection,
+    ViewSearchPhase, ViewSearchState, ViewTextWindow, WindowResult,
 };
 #[cfg(feature = "dev-fixtures")]
 use helm_core::list_window;
@@ -852,7 +852,7 @@ Stdin grammar:
   exec <command-id> <JSON argument object>
   exec-nowait <command-id> [<JSON argument object>]
   navigate <JSON-encoded VPathRepr string>
-  wait
+  wait                         # listings and viewer searches
   flush-session
   query window <left|right>
   query pane-chrome <left|right>
@@ -2889,13 +2889,26 @@ fn map_view_query_error(err: &ApiError, kind: ViewQueryKind) -> CliError {
     }
 }
 
-/// Format a wire [`ViewResult`] into the CLI's text / hex / image stdout shapes.
+/// Format a wire [`ViewResult`] into the CLI's text / hex / image stdout shapes,
+/// followed by additive, greppable search and navigation records.
 fn format_view_result(view: &ViewResult) -> Result<String, CliError> {
-    match &view.payload {
-        ViewPayload::Text(window) => Ok(format_api_text_window(window)),
-        ViewPayload::Hex(window) => Ok(format_api_hex_window(window)),
-        ViewPayload::Image(info) => Ok(format_api_image_info(info)),
+    let mut out = match &view.payload {
+        ViewPayload::Text(window) => format_api_text_window(window),
+        ViewPayload::Hex(window) => format_api_hex_window(window),
+        ViewPayload::Image(info) => format_api_image_info(info),
+    };
+    if let Some(search) = &view.search {
+        out.push_str(&format_view_search(search)?);
     }
+    if let Some(navigation) = view.navigation {
+        out.push_str(&format!(
+            "viewer_navigation: revision={} target_line_zero_based={} target_line_one_based={}\n",
+            navigation.revision,
+            navigation.target_line,
+            navigation.target_line.saturating_add(1)
+        ));
+    }
+    Ok(out)
 }
 
 fn format_api_text_window(window: &ViewTextWindow) -> String {
@@ -2917,7 +2930,91 @@ fn format_api_text_window(window: &ViewTextWindow) -> String {
         "indexed_lines={} exhausted={} first_byte={}\n",
         window.indexed_lines, window.exhausted, first_byte
     ));
+    for span in &window.match_spans {
+        out.push_str(&format!(
+            "viewer_match_span: line_zero_based={} line_one_based={} byte_start={} byte_end={} active={}\n",
+            span.line_index,
+            span.line_index.saturating_add(1),
+            span.byte_start,
+            span.byte_end,
+            span.active
+        ));
+    }
     out
+}
+
+fn format_view_search(search: &ViewSearchState) -> Result<String, CliError> {
+    let needle = serde_json::to_string(&search.criteria.needle).map_err(|error| {
+        CliError::Msg(format!("failed to format viewer search needle: {error}"))
+    })?;
+    let mut out = format!(
+        "viewer_search: generation={} phase={} bytes_scanned={} total_bytes={} direction={} match_case={} wrapped={} needle={}\n",
+        search.generation,
+        view_search_phase_name(search.phase),
+        search.bytes_scanned,
+        search.total_bytes,
+        view_search_direction_name(search.direction),
+        search.criteria.match_case,
+        search.wrapped,
+        needle
+    );
+    if let Some(found) = &search.active_match {
+        out.push_str(&format!(
+            "viewer_match: byte_start={} byte_end={} line_zero_based={} line_one_based={} byte_column={}\n",
+            found.byte_start,
+            found.byte_end,
+            found.line,
+            found.line.saturating_add(1),
+            found.byte_column
+        ));
+    }
+    if let Some(failure) = &search.failure {
+        out.push_str(&format_view_search_failure(failure)?);
+    }
+    Ok(out)
+}
+
+fn format_view_search_failure(failure: &ApiError) -> Result<String, CliError> {
+    let target = failure
+        .target
+        .as_deref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| CliError::Msg(format!("failed to format viewer failure: {error}")))?;
+    let reason = serde_json::to_string(&failure.reason)
+        .map_err(|error| CliError::Msg(format!("failed to format viewer failure: {error}")))?;
+    let action = failure
+        .action
+        .as_deref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| CliError::Msg(format!("failed to format viewer failure: {error}")))?;
+    let mut out = format!("viewer_search_failure: kind={:?}", failure.kind);
+    if let Some(target) = target {
+        out.push_str(&format!(" target={target}"));
+    }
+    out.push_str(&format!(" reason={reason}"));
+    if let Some(action) = action {
+        out.push_str(&format!(" action={action}"));
+    }
+    out.push('\n');
+    Ok(out)
+}
+
+fn view_search_phase_name(phase: ViewSearchPhase) -> &'static str {
+    match phase {
+        ViewSearchPhase::Searching => "searching",
+        ViewSearchPhase::Found => "found",
+        ViewSearchPhase::NotFound => "not-found",
+        ViewSearchPhase::Failed => "failed",
+    }
+}
+
+fn view_search_direction_name(direction: ViewSearchDirection) -> &'static str {
+    match direction {
+        ViewSearchDirection::Forward => "forward",
+        ViewSearchDirection::Backward => "backward",
+    }
 }
 
 fn format_api_hex_window(window: &ViewHexWindow) -> String {
@@ -2981,6 +3078,40 @@ fn wait_find_ready(ws: &Workspace) -> Result<(), CliError> {
         return Err(CliError::Msg(format!("find failed: {detail}")));
     }
     Ok(())
+}
+
+/// Wait until neither viewer target has a moving background search.
+///
+/// This reads the workers' published state. It does not guess from elapsed
+/// time, and a settled `failed` phase remains queryable as normal typed state.
+fn wait_viewer_searches_ready(ws: &Workspace) -> Result<(), CliError> {
+    let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
+    let spin_until = Instant::now() + WAIT_SPIN_WINDOW;
+    loop {
+        let viewer_searching = ws.viewer_session().is_some_and(|session| {
+            session
+                .search_state()
+                .is_some_and(|search| search.phase == helm_core::SearchPhase::Searching)
+        });
+        let quick_view_searching = ws.quick_view_session().is_some_and(|session| {
+            session
+                .search_state()
+                .is_some_and(|search| search.phase == helm_core::SearchPhase::Searching)
+        });
+        if !viewer_searching && !quick_view_searching {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(CliError::Msg(format!(
+                "timed out after {SESSION_COMPLETE_TIMEOUT:?} waiting for viewer search to settle"
+            )));
+        }
+        if Instant::now() < spin_until {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(WAIT_SLEEP_TICK);
+        }
+    }
 }
 
 /// Active pane side via [`Query::Workspace`] — same wire path as every other
@@ -3158,7 +3289,8 @@ enum Directive {
     /// `navigate <JSON-encoded VPathRepr string>`: dispatch typed navigation
     /// through the same frontend command surface, then wait for its listing.
     Navigate { path: VPathRepr },
-    /// `wait`: block until every open tab's listing is `complete` (or timeout).
+    /// `wait`: block until every open tab's listing and both viewer targets'
+    /// background searches are settled (or timeout).
     Wait,
     /// `query window <pane>`: print the pane's active tab's window rows and
     /// a deterministic JSON summary from the same result.
@@ -3768,7 +3900,8 @@ fn print_location(loc: &helm_core::Location) {
 ///   to prove mid-hang queries stay non-blocking under `--hang-list`.
 /// - `navigate <JSON-encoded VPathRepr string>` — dispatch typed
 ///   [`Command::Navigate`] and wait for its listing to complete.
-/// - `wait` — block until every open tab's listing is `complete`.
+/// - `wait` — block until every open tab's listing is `complete` and any F3
+///   or quick-view background search has settled.
 /// - `query window <pane>` — one `name\tsize` line per entry (`Row.size`;
 ///   directories stay `0` until `select.toggle_size` lands a recursive total),
 ///   followed by `window: <json>` containing exact `total`, `offset`,
@@ -3943,6 +4076,10 @@ pub fn run_workspace(
                 // `find.start` returns while the walk is still running — wait
                 // so `query find` / `find.jump` see completed hits.
                 wait_find_ready(&ws)?;
+                // Viewer searches publish work independently of the command
+                // gateway. Normal `exec` keeps script order deterministic;
+                // `exec-nowait` below remains the progress-observation path.
+                wait_viewer_searches_ready(&ws)?;
                 if let Some((pane, generation_before)) = size_wait {
                     wait_dir_size_ready(&mut ws, &ctx, pane, generation_before)?;
                 }
@@ -3965,6 +4102,7 @@ pub fn run_workspace(
             }
             Directive::Wait => {
                 wait_workspace_ready(&mut ws, &ctx)?;
+                wait_viewer_searches_ready(&ws)?;
             }
             Directive::FlushSession => {
                 handle_command(&mut ws, &ctx.registry, Command::SessionFlush)
@@ -4083,6 +4221,10 @@ pub fn run_workspace(
                 print!("{}", format_session(&mut ws, &ctx)?);
             }
         }
+        // Workspace scripts can be driven interactively. Flush every
+        // directive's complete output so callers can synchronize on state
+        // before sending the next directive.
+        io::stdout().flush()?;
     }
     // Flush on orderly workspace end so a clean exit does not rely solely on
     // Drop / debounce (session-store P2 headless contract). Surface I/O
@@ -8285,6 +8427,114 @@ mod tests {
         assert_eq!(
             out,
             "L0001: alpha\nL0002: beta\nindexed_lines=2 exhausted=true first_byte=0\n"
+        );
+    }
+
+    #[test]
+    fn viewer_search_cli_format_reports_wrap_progress_spans_and_typed_failure() {
+        use helm_api::{
+            ApiError, ApiErrorKind, DetectedEncoding, ResolvedViewerMode, VPathRepr, ViewMatchSpan,
+            ViewNavigationState, ViewPayload, ViewResult, ViewSearchCriteria, ViewSearchDirection,
+            ViewSearchMatch, ViewSearchPhase, ViewSearchState, ViewTextLine, ViewTextWindow,
+        };
+
+        let mut view = ViewResult {
+            path: VPathRepr::from("/tmp/search.txt"),
+            mode: ResolvedViewerMode::Text,
+            encoding: Some(DetectedEncoding::Utf8),
+            file_size: 17,
+            search: Some(ViewSearchState {
+                generation: 7,
+                criteria: ViewSearchCriteria {
+                    needle: "hit".into(),
+                    match_case: true,
+                },
+                direction: ViewSearchDirection::Backward,
+                phase: ViewSearchPhase::Found,
+                bytes_scanned: 11,
+                total_bytes: 17,
+                wrapped: true,
+                active_match: Some(ViewSearchMatch {
+                    byte_start: 8,
+                    byte_end: 11,
+                    line: 1,
+                    byte_column: 2,
+                }),
+                failure: None,
+            }),
+            navigation: Some(ViewNavigationState {
+                revision: 7,
+                target_line: 1,
+            }),
+            payload: ViewPayload::Text(ViewTextWindow {
+                lines: vec![ViewTextLine {
+                    line_index: 1,
+                    byte_offset: 6,
+                    text: "xxhit".into(),
+                }],
+                spans: vec![],
+                match_spans: vec![ViewMatchSpan {
+                    line_index: 1,
+                    byte_start: 2,
+                    byte_end: 5,
+                    active: true,
+                }],
+                exhausted: true,
+                indexed_lines: 2,
+            }),
+        };
+
+        let found = format_view_result(&view).expect("found search formats");
+        for expected in [
+            "viewer_search: generation=7 phase=found bytes_scanned=11 total_bytes=17 direction=backward match_case=true wrapped=true needle=\"hit\"",
+            "viewer_match: byte_start=8 byte_end=11 line_zero_based=1 line_one_based=2 byte_column=2",
+            "viewer_navigation: revision=7 target_line_zero_based=1 target_line_one_based=2",
+            "viewer_match_span: line_zero_based=1 line_one_based=2 byte_start=2 byte_end=5 active=true",
+        ] {
+            assert!(found.contains(expected), "missing `{expected}` in:\n{found}");
+        }
+
+        view.search = Some(ViewSearchState {
+            generation: 8,
+            criteria: ViewSearchCriteria {
+                needle: "hit".into(),
+                match_case: true,
+            },
+            direction: ViewSearchDirection::Forward,
+            phase: ViewSearchPhase::Failed,
+            bytes_scanned: 4,
+            total_bytes: 17,
+            wrapped: false,
+            active_match: None,
+            failure: Some(ApiError {
+                kind: ApiErrorKind::Ops,
+                target: Some("/tmp/search.txt".into()),
+                reason: "fixture read failed".into(),
+                action: Some("retry".into()),
+            }),
+        });
+        view.navigation = None;
+        let failed = format_view_result(&view).expect("failed search state formats");
+        assert!(
+            failed.contains(
+                "viewer_search: generation=8 phase=failed bytes_scanned=4 total_bytes=17 direction=forward match_case=true wrapped=false needle=\"hit\""
+            ),
+            "failed search must retain phase and byte progress; got:\n{failed}"
+        );
+        assert!(
+            failed.contains(
+                "viewer_search_failure: kind=Ops target=\"/tmp/search.txt\" reason=\"fixture read failed\" action=\"retry\""
+            ),
+            "asynchronous failure must retain every typed field; got:\n{failed}"
+        );
+
+        let search = view.search.as_mut().expect("search state");
+        search.phase = ViewSearchPhase::Searching;
+        search.failure = None;
+        let searching = format_view_result(&view).expect("searching state formats");
+        assert!(
+            searching.contains("phase=searching bytes_scanned=4 total_bytes=17"),
+            "exec-nowait queries need a stable in-progress record; got:\n{searching}"
         );
     }
 

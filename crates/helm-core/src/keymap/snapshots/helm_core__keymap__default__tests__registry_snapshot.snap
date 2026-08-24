@@ -1733,7 +1733,7 @@ expression: rendered
           ]
         }
       },
-      "description": "Target-only arguments for next, previous, and clear search commands.",
+      "description": "Target-only arguments for `view.search_clear`.",
       "properties": {
         "target": {
           "allOf": [
@@ -1774,7 +1774,7 @@ expression: rendered
           ]
         }
       },
-      "description": "Target-only arguments for next, previous, and clear search commands.",
+      "description": "Arguments for `view.search_next` / `view.search_previous`.",
       "properties": {
         "target": {
           "allOf": [
@@ -1783,9 +1783,14 @@ expression: rendered
             }
           ],
           "default": "view"
+        },
+        "wrap": {
+          "default": false,
+          "description": "Cross the file boundary once when no match exists in the requested direction. Omitted and bare command args preserve the unwrapped default.",
+          "type": "boolean"
         }
       },
-      "title": "ViewTargetArgs",
+      "title": "ViewSearchNavigateArgs",
       "type": "object"
     },
     "bindings": []
@@ -1815,7 +1820,7 @@ expression: rendered
           ]
         }
       },
-      "description": "Target-only arguments for next, previous, and clear search commands.",
+      "description": "Arguments for `view.search_next` / `view.search_previous`.",
       "properties": {
         "target": {
           "allOf": [
@@ -1824,9 +1829,14 @@ expression: rendered
             }
           ],
           "default": "view"
+        },
+        "wrap": {
+          "default": false,
+          "description": "Cross the file boundary once when no match exists in the requested direction. Omitted and bare command args preserve the unwrapped default.",
+          "type": "boolean"
         }
       },
-      "title": "ViewTargetArgs",
+      "title": "ViewSearchNavigateArgs",
       "type": "object"
     },
     "bindings": []

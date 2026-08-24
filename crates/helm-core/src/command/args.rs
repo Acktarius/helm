@@ -55,7 +55,9 @@ pub struct HotlistTargetArgs {
 /// `PaneSide::other()` call site in this crate working unchanged, without a
 /// second parallel type and a boundary conversion between them.
 pub use helm_api::PaneSide;
-pub use helm_api::{ViewGotoLineArgs, ViewSearchArgs, ViewTarget, ViewTargetArgs};
+pub use helm_api::{
+    ViewGotoLineArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewTarget, ViewTargetArgs,
+};
 
 /// A single pane-side argument, shared by `panel.drive_menu` and
 /// `nav.open_in_other_pane` (see [`PaneSide`]).

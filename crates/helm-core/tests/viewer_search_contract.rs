@@ -274,6 +274,72 @@ fn viewer_search_contract_dispatch_routes_and_changes_each_target_state() {
 }
 
 #[test]
+fn viewer_search_review_dispatch_wraps_next_and_previous_only_when_requested() {
+    let (mut ws, registry) = text_workspace();
+    for id in ["view.search_next", "view.search_previous"] {
+        let command = registry
+            .enumerate()
+            .into_iter()
+            .find(|command| command.id.as_str() == id)
+            .expect("navigation command metadata");
+        let schema = serde_json::to_value(&command.args_schema).expect("schema serializes");
+        assert!(
+            schema.pointer("/properties/wrap").is_some(),
+            "{id} schema must expose the typed wrap flag"
+        );
+    }
+
+    execute(
+        &mut ws,
+        &registry,
+        "view.search",
+        json!({"needle": "full-hit"}),
+    )
+    .expect("initial search starts");
+    wait_for_phase(&mut ws, &registry, false, ViewSearchPhase::Found);
+
+    execute(
+        &mut ws,
+        &registry,
+        "view.search_previous",
+        json!({"wrap": true}),
+    )
+    .expect("previous accepts wrap");
+    let previous = wait_for_phase(&mut ws, &registry, false, ViewSearchPhase::Found);
+    let previous_search = previous.search.expect("previous search state");
+    assert!(
+        previous_search.wrapped,
+        "previous crosses the start boundary"
+    );
+    assert_eq!(
+        previous_search.active_match.map(|found| found.line),
+        Some(1),
+        "wrapped previous lands on the last fixture match"
+    );
+
+    execute(
+        &mut ws,
+        &registry,
+        "view.search_next",
+        json!({"wrap": true}),
+    )
+    .expect("next accepts wrap");
+    let next = wait_for_phase(&mut ws, &registry, false, ViewSearchPhase::Found);
+    let next_search = next.search.expect("next search state");
+    assert!(next_search.wrapped, "next crosses the end boundary");
+    assert_eq!(
+        next_search.active_match.map(|found| found.line),
+        Some(0),
+        "wrapped next lands on the first fixture match"
+    );
+
+    execute(&mut ws, &registry, "view.search_next", Value::Null)
+        .expect("bare next remains valid and defaults wrap=false");
+    let unwrapped = wait_for_phase(&mut ws, &registry, false, ViewSearchPhase::Found);
+    assert!(!unwrapped.search.expect("unwrapped state").wrapped);
+}
+
+#[test]
 fn viewer_search_contract_bad_args_and_targets_fail_without_starting_search() {
     let (mut ws, registry) = text_workspace();
 

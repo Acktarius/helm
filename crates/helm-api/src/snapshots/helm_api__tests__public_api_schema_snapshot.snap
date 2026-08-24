@@ -40,6 +40,7 @@ expression: rendered
     "row",
     "view_goto_line_args",
     "view_search_args",
+    "view_search_navigate_args",
     "view_target_args",
     "window_result"
   ],
@@ -139,6 +140,9 @@ expression: rendered
     },
     "view_search_args": {
       "$ref": "#/definitions/ViewSearchArgs"
+    },
+    "view_search_navigate_args": {
+      "$ref": "#/definitions/ViewSearchNavigateArgs"
     },
     "view_target_args": {
       "$ref": "#/definitions/ViewTargetArgs"
@@ -3737,6 +3741,25 @@ expression: rendered
         }
       }
     },
+    "ViewSearchNavigateArgs": {
+      "description": "Arguments for `view.search_next` / `view.search_previous`.",
+      "type": "object",
+      "properties": {
+        "target": {
+          "default": "view",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ViewTarget"
+            }
+          ]
+        },
+        "wrap": {
+          "description": "Cross the file boundary once when no match exists in the requested direction. Omitted and bare command args preserve the unwrapped default.",
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
     "ViewSearchPhase": {
       "description": "Current phase of the bounded background search.",
       "type": "string",
@@ -3864,7 +3887,7 @@ expression: rendered
       ]
     },
     "ViewTargetArgs": {
-      "description": "Target-only arguments for next, previous, and clear search commands.",
+      "description": "Target-only arguments for `view.search_clear`.",
       "type": "object",
       "properties": {
         "target": {

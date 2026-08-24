@@ -789,7 +789,7 @@ pub struct ViewSearchArgs {
     pub anchor_line: Option<u64>,
 }
 
-/// Target-only arguments for next, previous, and clear search commands.
+/// Target-only arguments for `view.search_clear`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
 pub struct ViewTargetArgs {
     #[serde(default)]
@@ -808,6 +808,38 @@ impl<'de> Deserialize<'de> for ViewTargetArgs {
         }
         Ok(Option::<Raw>::deserialize(deserializer)?
             .map_or_else(Self::default, |raw| Self { target: raw.target }))
+    }
+}
+
+/// Arguments for `view.search_next` / `view.search_previous`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
+pub struct ViewSearchNavigateArgs {
+    #[serde(default)]
+    pub target: ViewTarget,
+    /// Cross the file boundary once when no match exists in the requested
+    /// direction. Omitted and bare command args preserve the unwrapped default.
+    #[serde(default)]
+    pub wrap: bool,
+}
+
+impl<'de> Deserialize<'de> for ViewSearchNavigateArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            #[serde(default)]
+            target: ViewTarget,
+            #[serde(default)]
+            wrap: bool,
+        }
+        Ok(
+            Option::<Raw>::deserialize(deserializer)?.map_or_else(Self::default, |raw| Self {
+                target: raw.target,
+                wrap: raw.wrap,
+            }),
+        )
     }
 }
 
@@ -2091,6 +2123,7 @@ pub struct PublicApiSurface {
     pub cursor_to_args: CursorToArgs,
     pub view_search_args: ViewSearchArgs,
     pub view_target_args: ViewTargetArgs,
+    pub view_search_navigate_args: ViewSearchNavigateArgs,
     pub view_goto_line_args: ViewGotoLineArgs,
 }
 
@@ -2730,6 +2763,10 @@ mod tests {
             },
             view_target_args: ViewTargetArgs {
                 target: ViewTarget::View,
+            },
+            view_search_navigate_args: ViewSearchNavigateArgs {
+                target: ViewTarget::QuickView,
+                wrap: true,
             },
             view_goto_line_args: ViewGotoLineArgs {
                 target: ViewTarget::QuickView,

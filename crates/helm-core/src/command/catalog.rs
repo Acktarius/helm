@@ -52,7 +52,8 @@ use super::args::{
     LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
     LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
     SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, ViewGotoArgs,
-    ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs, ViewSetModeArgs, ViewTargetArgs,
+    ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs,
+    ViewTargetArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -594,13 +595,13 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             None,
         ),
-        CommandMeta::new::<ViewTargetArgs>(
+        CommandMeta::new::<ViewSearchNavigateArgs>(
             CommandId::new("view.search_next"),
             "Next Viewer Match",
             Category::File,
             None,
         ),
-        CommandMeta::new::<ViewTargetArgs>(
+        CommandMeta::new::<ViewSearchNavigateArgs>(
             CommandId::new("view.search_previous"),
             "Previous Viewer Match",
             Category::File,

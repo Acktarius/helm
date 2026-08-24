@@ -3,8 +3,8 @@
 use helm_api::{
     ApiError, ApiErrorKind, DetectedEncoding, QueryResult, ResolvedViewerMode, VPathRepr,
     ViewGotoLineArgs, ViewMatchSpan, ViewNavigationState, ViewPayload, ViewResult, ViewSearchArgs,
-    ViewSearchCriteria, ViewSearchDirection, ViewSearchMatch, ViewSearchPhase, ViewSearchState,
-    ViewTarget, ViewTargetArgs, ViewTextLine, ViewTextWindow,
+    ViewSearchCriteria, ViewSearchDirection, ViewSearchMatch, ViewSearchNavigateArgs,
+    ViewSearchPhase, ViewSearchState, ViewTarget, ViewTargetArgs, ViewTextLine, ViewTextWindow,
 };
 use serde_json::json;
 
@@ -39,6 +39,26 @@ fn viewer_search_contract_command_args_default_and_reject_unknown_targets() {
         "needle": "token"
     }))
     .expect_err("unknown viewer targets must fail deserialization");
+}
+
+#[test]
+fn viewer_search_review_navigation_args_default_and_accept_wrap() {
+    let bare: ViewSearchNavigateArgs =
+        serde_json::from_value(json!(null)).expect("bare next/previous args use defaults");
+    assert_eq!(bare.target, ViewTarget::View);
+    assert!(!bare.wrap);
+
+    let empty: ViewSearchNavigateArgs =
+        serde_json::from_value(json!({})).expect("empty next/previous args use defaults");
+    assert_eq!(empty, bare);
+
+    let wrapped: ViewSearchNavigateArgs = serde_json::from_value(json!({
+        "target": "quick-view",
+        "wrap": true
+    }))
+    .expect("next/previous accepts explicit target and wrap");
+    assert_eq!(wrapped.target, ViewTarget::QuickView);
+    assert!(wrapped.wrap);
 }
 
 #[test]

@@ -27,7 +27,7 @@
 
 ## 3. Headless consumer
 
-- [ ] 3.1 Extend `helm-cli workspace` viewer command/query rendering and the
+- [x] 3.1 Extend `helm-cli workspace` viewer command/query rendering and the
       one-shot viewer surface where appropriate so search phase/progress,
       active match, wrap, navigation target, no-match, and typed failures are
       script-readable for both F3 and quick-view targets. Add narrow CLI tests

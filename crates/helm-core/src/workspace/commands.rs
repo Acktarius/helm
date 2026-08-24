@@ -113,7 +113,7 @@ use crate::command::{
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs,
     PageArgs, PaneArgs, PatternArgs, Registry, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
     TabActivateArgs, TabCloseArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs,
-    ViewSearchArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
+    ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 use crate::connections::{ConnectionKind, SavedConnection};
 use crate::error::{CoreError, Result};
@@ -545,23 +545,23 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             }
         },
     )?;
-    registry.attach_handler::<ViewTargetArgs, _>(
+    registry.attach_handler::<ViewSearchNavigateArgs, _>(
         CommandId::new("view.search_next"),
-        |ws, args: ViewTargetArgs| match args.target {
-            ViewTarget::View => ws.search_view_next(false),
+        |ws, args: ViewSearchNavigateArgs| match args.target {
+            ViewTarget::View => ws.search_view_next(args.wrap),
             ViewTarget::QuickView => {
                 require_quick_view_session(ws)?;
-                ws.search_quick_view_next(false)
+                ws.search_quick_view_next(args.wrap)
             }
         },
     )?;
-    registry.attach_handler::<ViewTargetArgs, _>(
+    registry.attach_handler::<ViewSearchNavigateArgs, _>(
         CommandId::new("view.search_previous"),
-        |ws, args: ViewTargetArgs| match args.target {
-            ViewTarget::View => ws.search_view_previous(false),
+        |ws, args: ViewSearchNavigateArgs| match args.target {
+            ViewTarget::View => ws.search_view_previous(args.wrap),
             ViewTarget::QuickView => {
                 require_quick_view_session(ws)?;
-                ws.search_quick_view_previous(false)
+                ws.search_quick_view_previous(args.wrap)
             }
         },
     )?;

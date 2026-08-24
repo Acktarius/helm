@@ -2,11 +2,13 @@
 //!
 //! Drives the built binary against real temp files — text / hex / image meta
 //! domain output (not exit 0 alone), plus workspace `exec view.*` / `query view`.
-#![allow(clippy::expect_used, clippy::unwrap_used)]
+#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use std::fs;
-use std::io::Write;
-use std::process::{Command, Output, Stdio};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
 
 fn helm_cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_helm-cli"))
@@ -44,6 +46,106 @@ fn run_workspace(root: &std::path::Path, script: &str) -> Output {
     child
         .wait_with_output()
         .expect("helm-cli workspace must run to completion")
+}
+
+struct InteractiveWorkspace {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout_lines: Receiver<String>,
+    _session_dir: tempfile::TempDir,
+}
+
+impl InteractiveWorkspace {
+    fn spawn(root: &std::path::Path) -> Self {
+        let session_dir = tempfile::tempdir().expect("session store dir");
+        let session_path = session_dir.path().join("session.toml");
+        let mut child = helm_cli()
+            .arg("workspace")
+            .arg("--root")
+            .arg(root)
+            .arg("--session-store")
+            .arg(&session_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("interactive workspace must spawn");
+        let stdin = child.stdin.take().expect("workspace stdin");
+        let stdout = child.stdout.take().expect("workspace stdout");
+        let (send, stdout_lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                if send
+                    .send(line.unwrap_or_else(|error| format!("stdout read failed: {error}")))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            stdin: Some(stdin),
+            stdout_lines,
+            _session_dir: session_dir,
+        }
+    }
+
+    fn send(&mut self, directive: &str) {
+        let stdin = self.stdin.as_mut().expect("workspace stdin remains open");
+        stdin
+            .write_all(format!("{directive}\n").as_bytes())
+            .expect("write directive");
+        stdin.flush().expect("flush directive");
+    }
+
+    fn wait_for_line(&mut self, expected: &str) -> String {
+        let mut seen = Vec::new();
+        loop {
+            match self.stdout_lines.recv_timeout(Duration::from_secs(10)) {
+                Ok(line) => {
+                    if line.contains(expected) {
+                        return line;
+                    }
+                    seen.push(line);
+                }
+                Err(error) => {
+                    let _ = self.child.kill();
+                    panic!(
+                        "timed out waiting for stdout containing `{expected}` ({error}); seen:\n{}",
+                        seen.join("\n")
+                    );
+                }
+            }
+        }
+    }
+
+    fn assert_no_stdout(&mut self, context: &str) {
+        match self.stdout_lines.recv_timeout(Duration::from_secs(1)) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("workspace stdout disconnected while {context}")
+            }
+            Ok(line) => panic!("workspace produced stdout while {context}: {line}"),
+        }
+    }
+
+    fn finish(mut self) -> Output {
+        drop(self.stdin.take());
+        let status = self.child.wait().expect("workspace exits");
+        let mut stderr = Vec::new();
+        self.child
+            .stderr
+            .take()
+            .expect("workspace stderr")
+            .read_to_end(&mut stderr)
+            .expect("read workspace stderr");
+        Output {
+            status,
+            stdout: Vec::new(),
+            stderr,
+        }
+    }
 }
 
 /// Minimal valid 2×3 PNG (IHDR + IEND) — mirrors helm-core viewer fixture.
@@ -320,4 +422,403 @@ fn workspace_quick_view_live_sync_then_restore_listings() {
              (left + right window queries), remainder:\n{after_toggle_off}"
         );
     }
+}
+
+#[test]
+fn viewer_search_cli_default_target_reports_matches_navigation_and_spans() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let content = "alpha NEEDLE omega\nsecond plain\nthird needle tail\n";
+    let needle = "needle";
+    let path = dir.path().join("search.txt");
+    fs::write(&path, content.as_bytes()).expect("search fixture");
+    let path_json = serde_json::to_string(
+        &fs::canonicalize(&path)
+            .expect("canonical search path")
+            .display()
+            .to_string(),
+    )
+    .expect("path JSON");
+
+    let first_byte = content
+        .to_ascii_lowercase()
+        .find(needle)
+        .expect("first fixture match");
+    let second_byte = content
+        .to_ascii_lowercase()
+        .rfind(needle)
+        .expect("second fixture match");
+    assert_ne!(first_byte, second_byte, "fixture needs distinct matches");
+    let second_line = content[..second_byte]
+        .bytes()
+        .filter(|byte| *byte == b'\n')
+        .count();
+    let second_column = second_byte
+        - content[..second_byte]
+            .rfind('\n')
+            .map_or(0, |newline| newline + 1);
+
+    let script = format!(
+        "exec view.open {{\"path\":{path_json},\"mode\":\"text\"}}\n\
+         exec view.search {{\"needle\":\"{needle}\",\"match_case\":false}}\n\
+         query view\n\
+         exec view.search_next\n\
+         query view\n\
+         exec view.search_previous\n\
+         query view\n\
+         exec view.goto_line {{\"line\":{}}}\n\
+         query view\n",
+        second_line + 1
+    );
+    let output = run_workspace(dir.path(), &script);
+    assert!(
+        output.status.success(),
+        "viewer search script must succeed, stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    assert!(
+        stdout.lines().any(|line| {
+            line.starts_with("viewer_search: generation=")
+                && line.contains(&format!(
+                    "phase=found bytes_scanned={} total_bytes={} direction=forward match_case=false wrapped=false needle=\"{needle}\"",
+                    content.len(),
+                    content.len()
+                ))
+        }),
+        "normal exec must await a settled, criteria-rich first search; got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "viewer_match: byte_start={first_byte} byte_end={} line_zero_based=0 line_one_based=1 byte_column=6",
+            first_byte + needle.len()
+        )),
+        "first match must expose its fixture-derived byte and line position; got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "viewer_match: byte_start={second_byte} byte_end={} line_zero_based={second_line} line_one_based={} byte_column={second_column}",
+            second_byte + needle.len(),
+            second_line + 1
+        )),
+        "search_next must land on the second fixture match; got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("direction=backward"),
+        "search_previous must be script-visible; got:\n{stdout}"
+    );
+    assert!(
+        stdout.lines().any(|line| {
+            line.starts_with("viewer_navigation: revision=")
+                && line.contains(&format!(
+                    "target_line_zero_based={second_line} target_line_one_based={}",
+                    second_line + 1
+                ))
+        }),
+        "one-based goto must expose its zero-based domain target; got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "viewer_match_span: line_zero_based={second_line} line_one_based={} byte_start={second_column} byte_end={} active=true",
+            second_line + 1,
+            second_column + needle.len()
+        )),
+        "the bounded text window must expose its active fixture match span; got:\n{stdout}"
+    );
+}
+
+#[test]
+fn viewer_search_cli_quick_view_reports_no_match_and_targeted_goto() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let content = "quick first\nquick second\nquick third\n";
+    fs::write(dir.path().join("solo.txt"), content.as_bytes()).expect("quick fixture");
+    let target_line = content.lines().count();
+    let script = format!(
+        "exec cursor.to {{\"index\":0}}\n\
+         exec view.quick_toggle\n\
+         exec view.search {{\"target\":\"quick-view\",\"needle\":\"quick\"}}\n\
+         exec view.search_next {{\"target\":\"quick-view\"}}\n\
+         exec view.search_previous {{\"target\":\"quick-view\"}}\n\
+         query quick-view\n\
+         exec view.search {{\"target\":\"quick-view\",\"needle\":\"absent\"}}\n\
+         query quick-view\n\
+         exec view.goto_line {{\"target\":\"quick-view\",\"line\":{target_line}}}\n\
+         query quick-view\n"
+    );
+    let output = run_workspace(dir.path(), &script);
+    assert!(
+        output.status.success(),
+        "quick-view search script must succeed, stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("direction=backward")
+            && stdout.contains("line_zero_based=0 line_one_based=1 byte_column=0"),
+        "targeted quick-view next/previous must land back on the first fixture match; got:\n{stdout}"
+    );
+    assert!(
+        stdout.lines().any(|line| {
+            line.starts_with("viewer_search: generation=")
+                && line.contains(&format!(
+                    "phase=not-found bytes_scanned={} total_bytes={} direction=forward match_case=false wrapped=false needle=\"absent\"",
+                    content.len(),
+                    content.len()
+                ))
+        }),
+        "no match must be a settled quick-view state, not a command failure; got:\n{stdout}"
+    );
+    assert!(
+        !&stdout[stdout
+            .find("needle=\"absent\"")
+            .expect("not-found search record")..]
+            .contains("viewer_match:"),
+        "not-found state must not invent an active match; got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "target_line_zero_based={} target_line_one_based={target_line}",
+            target_line - 1
+        )),
+        "quick-view goto must publish the fixture-derived target line; got:\n{stdout}"
+    );
+}
+
+#[test]
+fn viewer_search_cli_immediate_failures_are_typed_and_nonzero() {
+    let dir = fixture_dir();
+    let text = fs::canonicalize(dir.path().join("notes.txt")).expect("text path");
+    let text_json = serde_json::to_string(&text.display().to_string()).expect("text JSON");
+    let binary = fs::canonicalize(dir.path().join("bin.dat")).expect("binary path");
+    let binary_json = serde_json::to_string(&binary.display().to_string()).expect("binary JSON");
+    let cases = [
+        (
+            format!(
+                "exec view.open {{\"path\":{text_json},\"mode\":\"text\"}}\n\
+                 exec view.search {{\"needle\":\"\"}}\n"
+            ),
+            "InvalidViewerSearchNeedle",
+            "must not be empty",
+        ),
+        (
+            format!(
+                "exec view.open {{\"path\":{text_json},\"mode\":\"text\"}}\n\
+                 exec view.search {{\"needle\":\"two\\nlines\"}}\n"
+            ),
+            "InvalidViewerSearchNeedle",
+            "multiline literals are not supported",
+        ),
+        (
+            format!(
+                "exec view.open {{\"path\":{binary_json},\"mode\":\"hex\"}}\n\
+                 exec view.search {{\"needle\":\"ABC\"}}\n"
+            ),
+            "UnsupportedViewerSearchMode",
+            "not supported in hex mode",
+        ),
+        (
+            format!(
+                "exec view.open {{\"path\":{text_json},\"mode\":\"text\"}}\n\
+                 exec view.goto_line {{\"line\":99}}\n"
+            ),
+            "ViewerLineOutOfRange",
+            "out of range",
+        ),
+        (
+            "exec view.search {\"needle\":\"missing\"}\n".to_owned(),
+            "NoViewerSession",
+            "no viewer session",
+        ),
+    ];
+
+    for (script, kind, reason) in cases {
+        let output = run_workspace(dir.path(), &script);
+        assert!(
+            !output.status.success(),
+            "{kind} must remain a non-zero command failure"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(kind) && stderr.contains(reason),
+            "typed failure must name kind and reason; got:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn viewer_search_review_cli_requests_and_reports_real_wrap() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let content = "first hit\nmiddle\nlast hit\n";
+    let path = dir.path().join("wrap.txt");
+    fs::write(&path, content.as_bytes()).expect("wrap fixture");
+    let path_json = serde_json::to_string(
+        &fs::canonicalize(&path)
+            .expect("canonical wrap path")
+            .display()
+            .to_string(),
+    )
+    .expect("path JSON");
+    let first_match = content.find("hit").expect("first fixture match");
+    let last_match = content.rfind("hit").expect("last fixture match");
+    assert_ne!(first_match, last_match, "fixture needs a boundary to cross");
+    let script = format!(
+        "exec view.open {{\"path\":{path_json},\"mode\":\"text\"}}\n\
+         exec view.search {{\"needle\":\"hit\"}}\n\
+         exec view.search_previous {{\"wrap\":true}}\n\
+         query view\n\
+         exec view.search_next {{\"wrap\":true}}\n\
+         query view\n"
+    );
+    let output = run_workspace(dir.path(), &script);
+    assert!(
+        output.status.success(),
+        "wrapped navigation script must succeed, stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(&format!(
+            "wrapped=true needle=\"hit\"\nviewer_match: byte_start={last_match}"
+        )),
+        "wrapped previous must cross to the last fixture match; got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "wrapped=true needle=\"hit\"\nviewer_match: byte_start={first_match}"
+        )),
+        "wrapped next must cross back to the first fixture match; got:\n{stdout}"
+    );
+}
+
+#[test]
+fn viewer_search_review_cli_quick_view_requests_and_reports_real_wrap() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let content = "first quick\nmiddle\nlast quick\n";
+    fs::write(dir.path().join("quick-wrap.txt"), content.as_bytes()).expect("wrap fixture");
+    let first_match = content.find("quick").expect("first fixture match");
+    let last_match = content.rfind("quick").expect("last fixture match");
+    assert_ne!(first_match, last_match, "fixture needs a boundary to cross");
+    let script = "exec cursor.to {\"index\":0}\n\
+                  exec view.quick_toggle\n\
+                  exec view.search {\"target\":\"quick-view\",\"needle\":\"quick\"}\n\
+                  exec view.search_previous {\"target\":\"quick-view\",\"wrap\":true}\n\
+                  query quick-view\n\
+                  exec view.search_next {\"target\":\"quick-view\",\"wrap\":true}\n\
+                  query quick-view\n";
+    let output = run_workspace(dir.path(), script);
+    assert!(
+        output.status.success(),
+        "quick-view wrapped navigation script must succeed, stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(&format!(
+            "wrapped=true needle=\"quick\"\nviewer_match: byte_start={last_match}"
+        )),
+        "quick-view wrapped previous must cross to the last fixture match; got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "wrapped=true needle=\"quick\"\nviewer_match: byte_start={first_match}"
+        )),
+        "quick-view wrapped next must cross back to the first fixture match; got:\n{stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn viewer_search_review_cli_exec_nowait_exposes_searching_then_wait_settles() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("progress.txt");
+    let content = b"progress-ready-marker\nsecond line\n";
+    fs::write(&path, content).expect("progress fixture");
+    let canonical = fs::canonicalize(&path).expect("canonical progress path");
+    let path_json = serde_json::to_string(&canonical.display().to_string()).expect("path JSON");
+    let mut workspace = InteractiveWorkspace::spawn(dir.path());
+    workspace.send(&format!(
+        "exec view.open {{\"path\":{path_json},\"mode\":\"text\"}}"
+    ));
+    workspace.send("query view");
+    workspace.wait_for_line("progress-ready-marker");
+
+    fs::remove_file(&path).expect("replace fixture with FIFO");
+    let mkfifo = Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .expect("mkfifo must run");
+    assert!(mkfifo.success(), "mkfifo must create the search gate");
+    let writer_path = path.clone();
+    let (writer_ready_send, writer_ready_recv) = mpsc::channel();
+    let (release_send, release_recv) = mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(&writer_path)
+            .expect("FIFO writer opens after search reader");
+        writer_ready_send
+            .send(())
+            .expect("report FIFO writer ready");
+        release_recv.recv().expect("release FIFO writer");
+        drop(file);
+    });
+
+    workspace.send("exec-nowait view.search {\"needle\":\"absent\"}");
+    writer_ready_recv
+        .recv_timeout(Duration::from_secs(10))
+        .expect("search worker must open the FIFO");
+    fs::remove_file(&path).expect("unlink FIFO while worker retains its handle");
+    fs::write(&path, content).expect("restore queryable fixture path");
+    workspace.send("query view");
+    workspace.wait_for_line("phase=searching");
+
+    workspace.send("wait");
+    workspace.send("query view");
+    workspace.assert_no_stdout("wait must remain blocked on the FIFO search worker");
+
+    release_send.send(()).expect("release search worker");
+    writer.join().expect("FIFO writer exits");
+    workspace.wait_for_line("phase=not-found");
+    let output = workspace.finish();
+    assert!(
+        output.status.success(),
+        "progress workspace must exit cleanly, stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn viewer_search_review_cli_surfaces_async_read_failure_after_state_wait() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("failure.txt");
+    let content = b"failure-ready-marker\nsecond line\n";
+    fs::write(&path, content).expect("failure fixture");
+    let canonical = fs::canonicalize(&path).expect("canonical failure path");
+    let path_json = serde_json::to_string(&canonical.display().to_string()).expect("path JSON");
+    let mut workspace = InteractiveWorkspace::spawn(dir.path());
+    workspace.send(&format!(
+        "exec view.open {{\"path\":{path_json},\"mode\":\"text\"}}"
+    ));
+    workspace.send("query view");
+    workspace.wait_for_line("failure-ready-marker");
+
+    fs::remove_file(&path).expect("remove opened file before async read");
+    workspace.send("exec-nowait view.search {\"needle\":\"absent\"}");
+    workspace.send("wait");
+    workspace.send("query path left");
+    workspace.wait_for_line("path:");
+    fs::write(&path, content).expect("restore payload after worker failure settles");
+    workspace.send("query view");
+    workspace.wait_for_line("phase=failed");
+    let failure = workspace.wait_for_line("viewer_search_failure:");
+    assert!(
+        failure.contains("kind=Vfs") && failure.contains("reason="),
+        "async failure must retain API kind and reason; got: {failure}"
+    );
+    let output = workspace.finish();
+    assert!(
+        output.status.success(),
+        "failed search is queryable state, stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
