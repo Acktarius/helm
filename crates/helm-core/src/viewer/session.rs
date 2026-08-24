@@ -4,10 +4,14 @@ use std::sync::Arc;
 
 use helm_vfs::{FileType, VPath, VfsError, VfsProvider};
 
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 
 use super::hex::{self, HexWindow};
 use super::image::{self, ImageInfo};
+use super::search::{
+    validate_criteria, NavigationState, SearchAnchor, SearchController, SearchCriteria,
+    SearchDirection, SearchRequest, SearchState,
+};
 use super::syntax;
 use super::text::{self, TextWindow};
 
@@ -74,6 +78,20 @@ pub struct ViewerSession {
     image_cache: Option<Option<ImageInfo>>,
     /// File-name extension (lowered, without dot) for syntax.
     extension: String,
+    /// One cancellable worker for the current search generation.
+    search: Option<SearchController>,
+    /// Shared monotonic source for search landings and goto-line targets.
+    next_navigation_revision: u64,
+    /// Last successful explicit goto-line target.
+    navigation: Option<NavigationState>,
+}
+
+/// One coherent text query result. Match spans, search state, and navigation
+/// are all derived from the same search-controller snapshot.
+pub(crate) struct TextSnapshot {
+    pub window: TextWindow,
+    pub search: Option<SearchState>,
+    pub navigation: Option<NavigationState>,
 }
 
 impl ViewerSession {
@@ -116,6 +134,9 @@ impl ViewerSession {
             line_index_complete: false,
             image_cache: None,
             extension,
+            search: None,
+            next_navigation_revision: 0,
+            navigation: None,
         };
 
         session.mode = session.resolve_mode(opts.mode)?;
@@ -143,6 +164,7 @@ impl ViewerSession {
 
     /// Switch display mode. `Auto` re-runs detection.
     pub fn set_mode(&mut self, mode: ViewerMode) -> Result<()> {
+        self.clear_search();
         self.mode = self.resolve_mode(mode)?;
         if matches!(self.mode, ResolvedMode::Text) && self.encoding.is_none() {
             self.detect_bom_and_encoding()?;
@@ -151,12 +173,159 @@ impl ViewerSession {
     }
 
     pub fn query_text_window(&mut self, offset: u64, len: u32) -> Result<TextWindow> {
+        Ok(self.query_text_snapshot(offset, len)?.window)
+    }
+
+    pub(crate) fn query_text_snapshot(&mut self, offset: u64, len: u32) -> Result<TextSnapshot> {
         if self.encoding.is_none() {
             self.detect_bom_and_encoding()?;
         }
         let mut window = text::query_window(self, offset, len)?;
         window.spans = syntax::spans_for_window(&self.extension, &window.lines);
-        Ok(window)
+        let search = self.search_state();
+        if let Some(state) = search.as_ref() {
+            window.match_spans = text::match_spans_for_window(
+                &window.lines,
+                &state.criteria,
+                state.active_match.as_ref(),
+            );
+        }
+        let navigation = self.navigation_state_from_search(search.as_ref());
+        Ok(TextSnapshot {
+            window,
+            search,
+            navigation,
+        })
+    }
+
+    /// Start a fresh forward search from a zero-based line (or file start).
+    pub fn start_search(
+        &mut self,
+        criteria: SearchCriteria,
+        anchor_line: Option<u64>,
+    ) -> Result<()> {
+        self.ensure_text_searchable()?;
+        validate_criteria(&criteria)?;
+        self.replace_search(SearchRequest {
+            criteria,
+            direction: SearchDirection::Forward,
+            anchor: SearchAnchor::Line(anchor_line.unwrap_or(0)),
+            wrap: false,
+        })
+    }
+
+    /// Search for the next overlapping occurrence, optionally wrapping once.
+    pub fn search_next(&mut self, wrap: bool) -> Result<()> {
+        self.ensure_text_searchable()?;
+        let current = self
+            .search_state()
+            .ok_or(CoreError::NoViewerSearchCriteria)?;
+        let anchor = current
+            .active_match
+            .as_ref()
+            .map_or(SearchAnchor::Byte(0), |found| {
+                SearchAnchor::Byte(found.byte_start.saturating_add(1))
+            });
+        self.replace_search(SearchRequest {
+            criteria: current.criteria,
+            direction: SearchDirection::Forward,
+            anchor,
+            wrap,
+        })
+    }
+
+    /// Search for the previous overlapping occurrence, optionally wrapping once.
+    pub fn search_previous(&mut self, wrap: bool) -> Result<()> {
+        self.ensure_text_searchable()?;
+        let current = self
+            .search_state()
+            .ok_or(CoreError::NoViewerSearchCriteria)?;
+        let anchor = current
+            .active_match
+            .as_ref()
+            .map_or(SearchAnchor::Byte(self.file_size), |found| {
+                SearchAnchor::Byte(found.byte_start)
+            });
+        self.replace_search(SearchRequest {
+            criteria: current.criteria,
+            direction: SearchDirection::Backward,
+            anchor,
+            wrap,
+        })
+    }
+
+    /// Cancel and discard the current search generation.
+    pub fn clear_search(&mut self) {
+        if let Some(controller) = self.search.take() {
+            controller.cancel();
+        }
+    }
+
+    /// Clone the current bounded search state for a query caller.
+    pub fn search_state(&self) -> Option<SearchState> {
+        self.search.as_ref().map(|controller| {
+            let mut state = controller.snapshot();
+            if let Some(found) = state.active_match.as_mut() {
+                if found.line == 0 {
+                    found.byte_column = found.byte_column.saturating_sub(self.content_start);
+                }
+            }
+            state
+        })
+    }
+
+    /// Last visible search or goto-line target, whichever has the newer revision.
+    pub fn navigation_state(&self) -> Option<NavigationState> {
+        self.state_snapshot().1
+    }
+
+    /// Capture search and navigation from one search-controller snapshot.
+    pub(crate) fn state_snapshot(&self) -> (Option<SearchState>, Option<NavigationState>) {
+        let search = self.search_state();
+        let navigation = self.navigation_state_from_search(search.as_ref());
+        (search, navigation)
+    }
+
+    fn navigation_state_from_search(
+        &self,
+        search: Option<&SearchState>,
+    ) -> Option<NavigationState> {
+        let search = search.and_then(|state| state.navigation);
+        match (self.navigation, search) {
+            (Some(goto), Some(found)) => Some(if found.revision > goto.revision {
+                found
+            } else {
+                goto
+            }),
+            (Some(goto), None) => Some(goto),
+            (None, Some(found)) => Some(found),
+            (None, None) => None,
+        }
+    }
+
+    /// Resolve one-based `line` without clamping and publish its zero-based target.
+    pub fn goto_line(&mut self, line: u64) -> Result<NavigationState> {
+        self.ensure_text_searchable()?;
+        if line == 0 {
+            return Err(CoreError::ViewerLineOutOfRange {
+                requested: line,
+                total: text::indexed_real_lines(self),
+            });
+        }
+        text::ensure_line_index(self, line)?;
+        let total = text::indexed_real_lines(self);
+        if line > total {
+            return Err(CoreError::ViewerLineOutOfRange {
+                requested: line,
+                total,
+            });
+        }
+        let navigation = NavigationState {
+            revision: self.take_navigation_revision(),
+            target_line: line - 1,
+        };
+        self.navigation = Some(navigation);
+        Ok(navigation)
     }
 
     pub fn query_hex_window(&mut self, offset: u64, len: u32) -> Result<HexWindow> {
@@ -259,6 +428,40 @@ impl ViewerSession {
                 }
             }
         }
+    }
+
+    fn ensure_text_searchable(&self) -> Result<()> {
+        if matches!(self.mode, ResolvedMode::Text) {
+            Ok(())
+        } else {
+            Err(CoreError::UnsupportedViewerSearchMode {
+                mode: match self.mode {
+                    ResolvedMode::Text => "text",
+                    ResolvedMode::Hex => "hex",
+                    ResolvedMode::Image => "image",
+                },
+            })
+        }
+    }
+
+    fn replace_search(&mut self, request: SearchRequest) -> Result<()> {
+        let revision = self.take_navigation_revision();
+        let replacement = SearchController::spawn(
+            Arc::clone(&self.vfs),
+            self.path.clone(),
+            self.file_size,
+            self.chunk_size,
+            revision,
+            request,
+        )?;
+        self.clear_search();
+        self.search = Some(replacement);
+        Ok(())
+    }
+
+    fn take_navigation_revision(&mut self) -> u64 {
+        self.next_navigation_revision = self.next_navigation_revision.saturating_add(1);
+        self.next_navigation_revision
     }
 
     fn looks_binary(&self) -> Result<bool> {

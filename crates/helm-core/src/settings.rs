@@ -24,6 +24,8 @@
 //! editor = ""                 # empty means "use the environment"
 //! [viewer]
 //! default_mode = "auto"       # auto | text | hex
+//! wrap_f3 = false
+//! wrap_quick_view = false
 //! [panel]
 //! show_hidden = false
 //! sort_key = "name"           # name | ext | size | mtime
@@ -335,6 +337,10 @@ impl ViewerDefaultMode {
 pub struct ViewerSettings {
     /// Mode a newly opened file starts in; default `auto`.
     pub default_mode: ViewerDefaultMode,
+    /// Whether the modal F3 viewer wraps lines; default `false`.
+    pub wrap_f3: bool,
+    /// Whether quick view wraps lines; default `false`.
+    pub wrap_quick_view: bool,
 }
 
 /// TOML form of a panel sort key. `helm_api::SortKey` has no serde-facing
@@ -530,6 +536,8 @@ impl SettingsStore {
             },
             viewer: RawViewerSettingsOut {
                 default_mode: settings.viewer.default_mode.as_str(),
+                wrap_f3: settings.viewer.wrap_f3,
+                wrap_quick_view: settings.viewer.wrap_quick_view,
             },
             panel: RawPanelSettingsOut {
                 show_hidden: settings.panel.show_hidden,
@@ -620,6 +628,10 @@ struct RawToolsSettings {
 struct RawViewerSettings {
     #[serde(default)]
     default_mode: Option<String>,
+    #[serde(default)]
+    wrap_f3: Option<bool>,
+    #[serde(default)]
+    wrap_quick_view: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -673,6 +685,8 @@ struct RawToolsSettingsOut<'a> {
 #[derive(Debug, Serialize)]
 struct RawViewerSettingsOut<'a> {
     default_mode: &'a str,
+    wrap_f3: bool,
+    wrap_quick_view: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -762,7 +776,11 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         tools: ToolsSettings {
             editor: doc.tools.editor.unwrap_or_default(),
         },
-        viewer: ViewerSettings { default_mode },
+        viewer: ViewerSettings {
+            default_mode,
+            wrap_f3: doc.viewer.wrap_f3.unwrap_or(false),
+            wrap_quick_view: doc.viewer.wrap_quick_view.unwrap_or(false),
+        },
         panel: PanelSettings {
             show_hidden: doc.panel.show_hidden.unwrap_or(false),
             sort_key,
@@ -1132,6 +1150,8 @@ mod tests {
         let settings = Settings {
             viewer: ViewerSettings {
                 default_mode: ViewerDefaultMode::Hex,
+                wrap_f3: false,
+                wrap_quick_view: false,
             },
             ..Settings::default()
         };
@@ -1139,6 +1159,34 @@ mod tests {
         let loaded = store.load().expect("load");
         assert_eq!(loaded.viewer.default_mode, ViewerDefaultMode::Hex);
         assert_eq!(loaded, settings);
+    }
+
+    #[test]
+    fn viewer_wrap_settings_absent_default_false_and_round_trip_independently() {
+        let (_dir, store) = store_with("version = 1\n[viewer]\ndefault_mode = \"text\"\n");
+        let absent = store.load().expect("older viewer settings load");
+        assert!(!absent.viewer.wrap_f3);
+        assert!(!absent.viewer.wrap_quick_view);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        let settings = Settings {
+            viewer: ViewerSettings {
+                default_mode: ViewerDefaultMode::Text,
+                wrap_f3: true,
+                wrap_quick_view: false,
+            },
+            ..Settings::default()
+        };
+        store.save(&settings).expect("save viewer wrap settings");
+        let loaded = store.load().expect("fresh load");
+        assert!(loaded.viewer.wrap_f3);
+        assert!(!loaded.viewer.wrap_quick_view);
+        assert_eq!(loaded, settings);
+
+        let on_disk = std::fs::read_to_string(store.path()).expect("read settings file");
+        assert!(on_disk.contains("wrap_f3 = true"));
+        assert!(on_disk.contains("wrap_quick_view = false"));
     }
 
     #[test]

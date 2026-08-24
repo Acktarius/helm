@@ -18,11 +18,13 @@ import type { SettingsSnapshot, ViewerDefaultMode } from "../generated/api";
 import {
   SettingChoiceController,
   SettingTextController,
+  SettingToggleController,
   loadSettingsSnapshot,
   updateSettings,
   type SettingChoiceCallbacks,
   type SettingChoiceOption,
   type SettingTextCallbacks,
+  type SettingToggleCallbacks,
 } from "./setting-controls";
 
 /**
@@ -50,11 +52,18 @@ export const VIEWER_MODE_OPTIONS: readonly SettingChoiceOption<ViewerDefaultMode
 export interface ToolsSettings {
   editor: string;
   viewerMode: ViewerDefaultMode;
+  wrapF3: boolean;
+  wrapQuickView: boolean;
 }
 
 /** Project the Tools fields out of a settings snapshot. */
 export function toolsSettingsFrom(snapshot: SettingsSnapshot): ToolsSettings {
-  return { editor: snapshot.tools.editor, viewerMode: snapshot.viewer.default_mode };
+  return {
+    editor: snapshot.tools.editor,
+    viewerMode: snapshot.viewer.default_mode,
+    wrapF3: snapshot.viewer.wrap_f3,
+    wrapQuickView: snapshot.viewer.wrap_quick_view,
+  };
 }
 
 /** Read both Tools settings fresh from core — what `ToolsSection` mounts on,
@@ -76,6 +85,18 @@ export async function writeViewerMode(mode: ViewerDefaultMode): Promise<ViewerDe
   return snapshot.viewer.default_mode;
 }
 
+/** Persist F3 line wrapping and answer what the store holds afterwards. */
+export async function writeF3Wrap(value: boolean): Promise<boolean> {
+  const snapshot = await updateSettings({ wrap_f3: value });
+  return snapshot.viewer.wrap_f3;
+}
+
+/** Persist quick-view line wrapping and answer what the store holds afterwards. */
+export async function writeQuickViewWrap(value: boolean): Promise<boolean> {
+  const snapshot = await updateSettings({ wrap_quick_view: value });
+  return snapshot.viewer.wrap_quick_view;
+}
+
 /** The editor field's controller — `ToolsSection.tsx`'s runtime caller. */
 export function createEditorController(callbacks: SettingTextCallbacks): SettingTextController {
   return new SettingTextController(writeEditor, callbacks);
@@ -86,4 +107,16 @@ export function createViewerModeController(
   callbacks: SettingChoiceCallbacks<ViewerDefaultMode>,
 ): SettingChoiceController<ViewerDefaultMode> {
   return new SettingChoiceController(VIEWER_MODE_OPTIONS, writeViewerMode, callbacks);
+}
+
+/** The F3 Wrap checkbox's shared ordered-write controller. */
+export function createF3WrapController(callbacks: SettingToggleCallbacks): SettingToggleController {
+  return new SettingToggleController(writeF3Wrap, callbacks);
+}
+
+/** The Quick View Wrap checkbox's shared ordered-write controller. */
+export function createQuickViewWrapController(
+  callbacks: SettingToggleCallbacks,
+): SettingToggleController {
+  return new SettingToggleController(writeQuickViewWrap, callbacks);
 }

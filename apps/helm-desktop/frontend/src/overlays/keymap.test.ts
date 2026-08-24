@@ -50,7 +50,7 @@ function settingsFixture(preset: KeymapPreset): SettingsSnapshot {
     ui: { first_run_seen: true, theme: "system" },
     keymap: { preset },
     tools: { editor: "" },
-    viewer: { default_mode: "auto" },
+    viewer: { default_mode: "auto", wrap_f3: false, wrap_quick_view: false },
     panel: { show_hidden: false, sort_key: "Name", sort_direction: "Asc" },
     safety: { confirm_permanent_delete: true },
   };

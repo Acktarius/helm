@@ -1532,6 +1532,55 @@ expression: rendered
     "bindings": []
   },
   {
+    "id": "view.goto_line",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ViewTarget": {
+          "description": "Viewer session addressed by search and line-navigation commands.",
+          "oneOf": [
+            {
+              "description": "The full-screen F3 viewer.",
+              "enum": [
+                "view"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The Ctrl+Q quick-view pane.",
+              "enum": [
+                "quick-view"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Arguments for `view.goto_line`; `line` is one-based.",
+      "properties": {
+        "line": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "target": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ViewTarget"
+            }
+          ],
+          "default": "view"
+        }
+      },
+      "required": [
+        "line"
+      ],
+      "title": "ViewGotoLineArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
     "id": "view.open",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -1578,6 +1627,18 @@ expression: rendered
     ]
   },
   {
+    "id": "view.quick_search_open",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": [
+      "Ctrl+Shift+F"
+    ]
+  },
+  {
     "id": "view.quick_toggle",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -1588,6 +1649,199 @@ expression: rendered
     "bindings": [
       "Ctrl+Q"
     ]
+  },
+  {
+    "id": "view.search",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ViewTarget": {
+          "description": "Viewer session addressed by search and line-navigation commands.",
+          "oneOf": [
+            {
+              "description": "The full-screen F3 viewer.",
+              "enum": [
+                "view"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The Ctrl+Q quick-view pane.",
+              "enum": [
+                "quick-view"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Arguments for `view.search`.",
+      "properties": {
+        "anchor_line": {
+          "description": "Optional zero-based line from which the initial search starts.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "match_case": {
+          "default": false,
+          "type": "boolean"
+        },
+        "needle": {
+          "type": "string"
+        },
+        "target": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ViewTarget"
+            }
+          ],
+          "default": "view"
+        }
+      },
+      "required": [
+        "needle"
+      ],
+      "title": "ViewSearchArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "view.search_clear",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ViewTarget": {
+          "description": "Viewer session addressed by search and line-navigation commands.",
+          "oneOf": [
+            {
+              "description": "The full-screen F3 viewer.",
+              "enum": [
+                "view"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The Ctrl+Q quick-view pane.",
+              "enum": [
+                "quick-view"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Target-only arguments for `view.search_clear`.",
+      "properties": {
+        "target": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ViewTarget"
+            }
+          ],
+          "default": "view"
+        }
+      },
+      "title": "ViewTargetArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "view.search_next",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ViewTarget": {
+          "description": "Viewer session addressed by search and line-navigation commands.",
+          "oneOf": [
+            {
+              "description": "The full-screen F3 viewer.",
+              "enum": [
+                "view"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The Ctrl+Q quick-view pane.",
+              "enum": [
+                "quick-view"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Arguments for `view.search_next` / `view.search_previous`.",
+      "properties": {
+        "target": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ViewTarget"
+            }
+          ],
+          "default": "view"
+        },
+        "wrap": {
+          "default": false,
+          "description": "Cross the file boundary once when no match exists in the requested direction. Omitted and bare command args preserve the unwrapped default.",
+          "type": "boolean"
+        }
+      },
+      "title": "ViewSearchNavigateArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "view.search_previous",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ViewTarget": {
+          "description": "Viewer session addressed by search and line-navigation commands.",
+          "oneOf": [
+            {
+              "description": "The full-screen F3 viewer.",
+              "enum": [
+                "view"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The Ctrl+Q quick-view pane.",
+              "enum": [
+                "quick-view"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Arguments for `view.search_next` / `view.search_previous`.",
+      "properties": {
+        "target": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ViewTarget"
+            }
+          ],
+          "default": "view"
+        },
+        "wrap": {
+          "default": false,
+          "description": "Cross the file boundary once when no match exists in the requested direction. Omitted and bare command args preserve the unwrapped default.",
+          "type": "boolean"
+        }
+      },
+      "title": "ViewSearchNavigateArgs",
+      "type": "object"
+    },
+    "bindings": []
   },
   {
     "id": "view.set_mode",

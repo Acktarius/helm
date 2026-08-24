@@ -1,0 +1,42 @@
+{
+  "change": "viewer-search-and-navigation",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "internal-viewer — bounded background text search and target-line navigation",
+      "library": "crates/helm-core/src/viewer/search.rs and session.rs bounded worker/session state",
+      "runtimeOwner": "crates/helm-core/src/workspace/commands.rs handlers call Workspace::start/navigate/clear_view_search or the quick-view equivalents for view.search/view.search_next/view.search_previous/view.search_clear/view.goto_line",
+      "writes": "per-ViewerSession search progress, active match, failure, and monotonic navigation state",
+      "reads": "bounded VFS ReadHandle chunks plus the targeted ViewerSession path/mode/index",
+      "uiConsumer": "apps/helm-cli/src/lib.rs formats Query::View/QuickView; apps/helm-desktop/frontend/src/overlays/filePreview.ts executes commands and reads bounded View results",
+      "evidence": "scripts/e2e-viewer-search.sh drives the compiled helm-cli and asserts searching-to-settled progress, exact fixture-derived matches, reported wraps, distinct F3 and targeted Quick View one-based goto landings, and absence of stale Quick View state"
+    },
+    {
+      "capability": "frontend-api and command-registry — typed search/navigation contract and validated quick-view entry",
+      "library": "crates/helm-api/src/lib.rs DTOs plus crates/helm-core/src/command/catalog.rs schemas",
+      "runtimeOwner": "crates/helm-core/src/workspace/commands.rs attaches the registered handlers and crates/helm-core/src/dispatch.rs converts live ViewerSession state for Query::View/QuickView",
+      "writes": "typed ViewResult search/navigation fields and command domain effects",
+      "reads": "Workspace viewer/quick-view session state and active composed keymap",
+      "uiConsumer": "generated desktop API types, command router, FilePreview controller, CLI formatter",
+      "evidence": "e2e-viewer-search.sh asserts script-visible typed state through helm-cli; e2e/viewer-search.spec.ts asserts the same commands land rendered marks/navigation through the desktop bridge"
+    },
+    {
+      "capability": "settings-store — independent persisted F3 and quick-view Wrap choices",
+      "library": "crates/helm-core/src/settings.rs typed v1 schema and crates/helm-api/src/lib.rs settings DTOs",
+      "runtimeOwner": "crates/helm-core/src/workspace/commands.rs persists UpdateSettings and crates/helm-core/src/dispatch.rs serves Query::Settings; apps/helm-cli/src/lib.rs settings set/show and both desktop preview mounts call those production paths",
+      "writes": "viewer.wrap_f3 and viewer.wrap_quick_view in settings.toml",
+      "reads": "SettingsStore current value before and after atomic update",
+      "uiConsumer": "helm-cli settings output, desktop Tools controls, and both live preview Wrap toggles",
+      "evidence": "e2e-viewer-search.sh independently writes and freshly reads both CLI keys; e2e/viewer-search.spec.ts changes both rendered live controls and asserts stored true/false TOML values"
+    },
+    {
+      "capability": "desktop-viewer and keymap — one search/goto UI on F3 and Ctrl+Q with correct focus ownership",
+      "library": "apps/helm-desktop/frontend/src/overlays/filePreview.ts and FilePreview.tsx shared controller/renderer",
+      "runtimeOwner": "ViewerOverlay.tsx mounts the F3 controller; QuickViewPane.tsx mounts the quick-view controller; main.tsx opens quick-view search only after core resolves view.quick_search_open",
+      "writes": "search/goto DOM state, bounded match marks, scroller position, and persisted Wrap updates",
+      "reads": "Query::View/QuickView search/navigation state, Query::Settings, and core chord resolution",
+      "uiConsumer": "desktop user through F3 Ctrl+F/Ctrl+G and Ctrl+Q Ctrl+Shift+F/Ctrl+G",
+      "evidence": "e2e/viewer-search.spec.ts drives trusted F3/Ctrl+F, F3 and Quick View Ctrl+G deep landings, Quick View goto-bar Esc focus restoration, Ctrl+Q, Ctrl+Shift+F, Enter, rendered Previous/Wrap controls, retarget clicks, and Ctrl+F from the Quick View input in the packaged WebKit webview"
+    }
+  ]
+}

@@ -30,3 +30,54 @@ export function paneShowsQuickView(
 ): boolean {
   return enabled && paneSide === inactiveSide(activeSide);
 }
+
+/** Editable-target chords owned by the mounted Quick View search input. */
+export function isQuickViewEditableShortcut(
+  event: {
+    key: string;
+    ctrlKey?: boolean;
+    shiftKey?: boolean;
+    altKey?: boolean;
+    metaKey?: boolean;
+    target?: unknown;
+  },
+): boolean {
+  if (
+    !event.ctrlKey ||
+    event.shiftKey ||
+    event.altKey ||
+    event.metaKey
+  ) {
+    return false;
+  }
+  const key = event.key.toLowerCase();
+  if (key !== "f" && key !== "g") return false;
+  const target = event.target as { getAttribute?: (name: string) => string | null } | null;
+  return target?.getAttribute?.("data-testid") === "quick-view-search-input";
+}
+
+/** Ctrl+G is quick-view-local; search chords must still resolve through core. */
+export function routeQuickViewLocalShortcut(
+  event: {
+    key: string;
+    ctrlKey?: boolean;
+    shiftKey?: boolean;
+    altKey?: boolean;
+    metaKey?: boolean;
+    preventDefault: () => void;
+  },
+  openGoto: () => void,
+): boolean {
+  if (
+    event.ctrlKey &&
+    !event.shiftKey &&
+    !event.altKey &&
+    !event.metaKey &&
+    event.key.toLowerCase() === "g"
+  ) {
+    event.preventDefault();
+    openGoto();
+    return true;
+  }
+  return false;
+}

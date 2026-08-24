@@ -15,7 +15,13 @@
 import { createEffect, createSignal, For, Index, onCleanup, onMount, Show } from "solid-js";
 
 import type { ViewImageInfo } from "../generated/api";
-import type { FilePreviewController, FilePreviewSnapshot } from "./filePreview";
+import {
+  activatePreviewSearch,
+  parseGotoLine,
+  type FilePreviewController,
+  type FilePreviewSnapshot,
+  type PreviewSegment,
+} from "./filePreview";
 
 export interface FilePreviewProps {
   controller: FilePreviewController;
@@ -23,6 +29,8 @@ export interface FilePreviewProps {
   testIdPrefix: string;
   /** Modal surface joins the tab order (keyboard scrolling); pane does not. */
   focusable?: boolean;
+  /** Called after the inline bar closes so its owner can restore surface focus. */
+  onBarClosed?: () => void;
 }
 
 function readPreviewRowHeight(el: HTMLElement): number {
@@ -55,9 +63,34 @@ function imageDataUri(info: ViewImageInfo): string | null {
   return `data:${imageMime(info.format)};base64,${btoa(binary)}`;
 }
 
+function searchStatus(snapshot: FilePreviewSnapshot): string | null {
+  const search = snapshot.search;
+  if (search == null || search.phase === "failed") return null;
+  switch (search.phase) {
+    case "searching":
+      return `Searching… ${search.bytes_scanned} of ${search.total_bytes} bytes`;
+    case "found":
+      return search.wrapped ? "Found (wrapped)." : "Found.";
+    case "not-found":
+      return "No matches.";
+  }
+}
+
+function segmentClasses(segment: PreviewSegment): Record<string, boolean> {
+  return {
+    "file-preview__seg--keyword": segment.kind === "keyword",
+    "file-preview__seg--comment": segment.kind === "comment",
+    "file-preview__seg--string": segment.kind === "string",
+  };
+}
+
 export function FilePreview(props: FilePreviewProps) {
   const [tick, setTick] = createSignal(0);
+  const [gotoError, setGotoError] = createSignal<string | null>(null);
   let scroller: HTMLDivElement | undefined;
+  let searchInput: HTMLInputElement | undefined;
+  let gotoInput: HTMLInputElement | undefined;
+  let focusedBarRevision = 0;
 
   const snap = (): FilePreviewSnapshot => {
     tick();
@@ -69,6 +102,7 @@ export function FilePreview(props: FilePreviewProps) {
     // (it created it and may outlive this component behind a <Show>), so
     // disposal is the parent's cleanup, never this renderer's.
     onCleanup(props.controller.subscribe(() => setTick((n) => n + 1)));
+    void props.controller.initializeWrap();
   });
 
   function currentViewport() {
@@ -87,14 +121,175 @@ export function FilePreview(props: FilePreviewProps) {
   // the viewport (e.g. the first attach happens before geometry exists).
   createEffect(() => {
     tick();
+    const navigation = props.controller.takePendingScroll();
+    if (navigation != null && scroller != null) {
+      scroller.scrollTop = navigation.line * readPreviewRowHeight(scroller);
+    }
     if (scroller != null) props.controller.ensureWindow(currentViewport());
+  });
+
+  createEffect(() => {
+    const snapshot = snap();
+    const mode = snapshot.barMode;
+    if (snapshot.barFocusRevision === focusedBarRevision) return;
+    focusedBarRevision = snapshot.barFocusRevision;
+    if (mode === "search") queueMicrotask(() => searchInput?.focus());
+    if (mode === "goto") queueMicrotask(() => gotoInput?.focus());
   });
 
   const rowHeight = () => (scroller ? readPreviewRowHeight(scroller) : 20);
   const held = () => snap().held;
 
+  function closeBar() {
+    setGotoError(null);
+    props.controller.closeBar();
+    props.onBarClosed?.();
+  }
+
+  function submitGoto(event: SubmitEvent) {
+    event.preventDefault();
+    const parsed = parseGotoLine(snap().gotoDraft);
+    if ("error" in parsed) {
+      setGotoError(parsed.error);
+      return;
+    }
+    setGotoError(null);
+    void props.controller.gotoLine(parsed.line);
+  }
+
+  function onSearchKeyDown(event: KeyboardEvent) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeBar();
+      return;
+    }
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    void activatePreviewSearch(props.controller, event.shiftKey ? "previous" : "next");
+  }
+
+  function onGotoKeyDown(event: KeyboardEvent) {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeBar();
+  }
+
   return (
     <div class="file-preview" data-testid={`${props.testIdPrefix}-preview`}>
+      <Show when={snap().barMode === "search"}>
+        <form
+          class="file-preview__toolbar"
+          aria-label="Search text"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void props.controller.startSearch();
+          }}
+        >
+          <label class="file-preview__field">
+            <span>Search</span>
+            <input
+              ref={searchInput}
+              class="file-preview__input file-preview__input--search"
+              data-testid={`${props.testIdPrefix}-search-input`}
+              type="text"
+              value={snap().searchDraft}
+              onInput={(event) => props.controller.setSearchDraft(event.currentTarget.value)}
+              onKeyDown={onSearchKeyDown}
+              autocomplete="off"
+              spellcheck={false}
+            />
+          </label>
+          <label class="file-preview__check">
+            <input
+              type="checkbox"
+              checked={snap().matchCase}
+              onChange={(event) => props.controller.setMatchCase(event.currentTarget.checked)}
+            />
+            Match case
+          </label>
+          <label class="file-preview__check">
+            <input
+              type="checkbox"
+              checked={snap().wrap}
+              disabled={snap().wrapSaving}
+              onChange={(event) => void props.controller.setWrapPersisted(event.currentTarget.checked)}
+            />
+            Wrap
+          </label>
+          <button
+            class="file-preview__button"
+            type="button"
+            disabled={snap().search?.phase === "searching"}
+            onClick={() => void activatePreviewSearch(props.controller, "previous")}
+          >
+            Previous
+          </button>
+          <button
+            class="file-preview__button"
+            type="button"
+            disabled={snap().search?.phase === "searching"}
+            onClick={() => void activatePreviewSearch(props.controller, "next")}
+          >
+            Next
+          </button>
+          <button class="file-preview__button" type="button" aria-label="Close search" onClick={closeBar}>
+            Close
+          </button>
+        </form>
+      </Show>
+
+      <Show when={snap().barMode === "goto"}>
+        <form class="file-preview__toolbar" aria-label="Go to line" onSubmit={submitGoto}>
+          <label class="file-preview__field">
+            <span>Line</span>
+            <input
+              ref={gotoInput}
+              class="file-preview__input file-preview__input--line"
+              data-testid={`${props.testIdPrefix}-goto-input`}
+              type="number"
+              min="1"
+              step="1"
+              inputmode="numeric"
+              value={snap().gotoDraft}
+              aria-invalid={gotoError() != null}
+              aria-describedby={gotoError() != null ? `${props.testIdPrefix}-goto-error` : undefined}
+              onInput={(event) => props.controller.setGotoDraft(event.currentTarget.value)}
+              onKeyDown={onGotoKeyDown}
+            />
+          </label>
+          <button class="file-preview__button" type="submit">Go</button>
+          <button class="file-preview__button" type="button" aria-label="Close go to line" onClick={closeBar}>
+            Close
+          </button>
+        </form>
+      </Show>
+
+      <Show when={gotoError()}>
+        {(text) => <p id={`${props.testIdPrefix}-goto-error`} class="file-preview__error" role="alert">{text()}</p>}
+      </Show>
+
+      <Show when={searchStatus(snap())}>
+        {(text) => <p class="file-preview__status" role="status">{text()}</p>}
+      </Show>
+
+      <Show when={snap().searchError}>
+        {(text) => (
+          <p class="file-preview__error" role="alert" data-error-kind={snap().searchErrorKind ?? undefined}>
+            {text()}
+          </p>
+        )}
+      </Show>
+
+      <Show when={snap().wrapError}>
+        {(text) => (
+          <p class="file-preview__error" role="alert" data-error-kind={snap().wrapErrorKind ?? undefined}>
+            {text()}
+          </p>
+        )}
+      </Show>
+
       <Show when={snap().error}>
         {(text) => (
           <p
@@ -181,15 +376,20 @@ export function FilePreview(props: FilePreviewProps) {
                         <span class="file-preview__text">
                           <For each={row().segments}>
                             {(segment) => (
-                              <span
-                                classList={{
-                                  "file-preview__seg--keyword": segment.kind === "keyword",
-                                  "file-preview__seg--comment": segment.kind === "comment",
-                                  "file-preview__seg--string": segment.kind === "string",
-                                }}
+                              <Show
+                                when={segment.match}
+                                fallback={<span classList={segmentClasses(segment)}>{segment.text}</span>}
                               >
-                                {segment.text}
-                              </span>
+                                <mark
+                                  class="file-preview__match"
+                                  classList={{
+                                    ...segmentClasses(segment),
+                                    "file-preview__match--active": segment.match === "active",
+                                  }}
+                                >
+                                  {segment.text}
+                                </mark>
+                              </Show>
                             )}
                           </For>
                         </span>

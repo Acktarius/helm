@@ -33,7 +33,8 @@ pub use command::{
     FindStartArgs, FindTargetArg, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs,
     LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
     MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PaneSide, PatternArgs, Registry,
-    SortArgs, ViewGotoArgs, ViewModeArg, ViewOpenArgs, ViewSetModeArgs,
+    SortArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs,
+    ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 pub use connections::{
     default_path as connections_default_path, ConnectionKind, ConnectionStore, SavedConnection,
@@ -84,8 +85,9 @@ pub use settings::{
     ViewerDefaultMode, ViewerSettings, SCHEMA_VERSION,
 };
 pub use viewer::{
-    DetectedEncoding, HexRow, HexWindow, ImageFormat, ImageInfo, ResolvedMode, SyntaxKind,
-    SyntaxSpan, TextLine, TextWindow, ViewerMode, ViewerOpenOptions, ViewerSession,
+    DetectedEncoding, HexRow, HexWindow, ImageFormat, ImageInfo, MatchSpan, NavigationState,
+    ResolvedMode, SearchCriteria, SearchDirection, SearchMatch, SearchPhase, SearchState,
+    SyntaxKind, SyntaxSpan, TextLine, TextWindow, ViewerMode, ViewerOpenOptions, ViewerSession,
 };
 pub use workspace::{
     commands::build_registry, AutoReconnectOptions, AutoReconnectReport, DiscoverServicesResult,

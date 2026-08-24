@@ -748,6 +748,8 @@ mod tests {
                 preset: None,
                 editor: None,
                 default_mode: None,
+                wrap_f3: None,
+                wrap_quick_view: None,
                 show_hidden: None,
                 sort_key: None,
                 sort_direction: None,

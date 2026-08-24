@@ -93,6 +93,22 @@ mod tests {
         assert_eq!(command_id(&resolve_one(&keymap, "Ctrl+P")), "palette.open");
     }
 
+    #[test]
+    fn viewer_search_chords_preserve_pane_filter_ownership() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(
+            resolve_one(&keymap, "Ctrl+Shift+F"),
+            Resolution::Command {
+                id: "view.quick_search_open".into(),
+                args: serde_json::Value::Null,
+            }
+        );
+        assert_eq!(
+            command_id(&resolve_one(&keymap, "Ctrl+F")),
+            "ui.quick_filter_open"
+        );
+    }
+
     /// keymap spec, "Ctrl+H toggles hidden entries" scenario. TC-authentic
     /// addition (§7.1), not a deviation: `panel.toggle_hidden`'s catalog
     /// entry already names `Ctrl+H` as its `default_binding` (task 4.2);

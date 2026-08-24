@@ -77,9 +77,11 @@ import { MultiRenameOverlay } from "./overlays/MultiRenameOverlay";
 import { ViewerOverlay } from "./overlays/ViewerOverlay";
 import { QuickView } from "./overlays/QuickViewPane";
 import {
-  paneShowsQuickView,
+  isQuickViewEditableShortcut, paneShowsQuickView,
   QUICKVIEW_WINDOW_LEN,
+  routeQuickViewLocalShortcut,
 } from "./overlays/quickview";
+import type { FilePreviewController } from "./overlays/filePreview";
 import { dismissFind } from "./overlays/find";
 import { dismissMultiRename } from "./overlays/multirename";
 import {
@@ -290,6 +292,8 @@ function Pane(props: {
   /** Ctrl+Q: replace listing with quick-view in the inactive pane. */
   showQuickView: boolean;
   quickViewRevision: number;
+  onQuickViewControllerReady: (controller: FilePreviewController | null) => void;
+  onQuickViewBarClosed: () => void;
   /** Refresh Workspace after addressed activation so the gateway can confirm it. */
   refreshWorkspace: () => Promise<WorkspaceSnapshot>;
   /** Tab label — activates the named tab by opaque id. */
@@ -439,7 +443,11 @@ function Pane(props: {
               />
             }
           >
-            <QuickView revision={props.quickViewRevision} />
+            <QuickView
+              revision={props.quickViewRevision}
+              onControllerReady={props.onQuickViewControllerReady}
+              onBarClosed={props.onQuickViewBarClosed}
+            />
           </Show>
         )}
       </Show>
@@ -564,6 +572,7 @@ function App(props: AppProps) {
     return workspace()?.quick_view_enabled ?? false;
   };
   const [quickViewRevision, setQuickViewRevision] = createSignal(0);
+  let quickViewController: FilePreviewController | null = null;
   // The permanent-delete confirmation core asked for (group 7); null = no
   // prompt. Written only by `confirmDeleteGate` below, never directly — the
   // gate is what keeps "one prompt, one answer" true.
@@ -2136,6 +2145,10 @@ function App(props: AppProps) {
       focusQuickFilter(resolveActiveSide());
       return;
     }
+    if (id === "view.quick_search_open") {
+      quickViewController?.openSearch();
+      return;
+    }
     // Ctrl+Q: core flipped Workspace.quick_view_enabled — re-read the
     // snapshot so both panes derive the swap from core truth. A refetch no
     // longer disturbs FilePanel (tab/chrome identities are memoized), so
@@ -2437,6 +2450,12 @@ function App(props: AppProps) {
       activeTab: activeTabId,
       gate: confirmDeleteGate,
       feed: (keyEvent) => resolver.feed(keyEvent),
+      allowEditableTarget: (keyEvent) =>
+        quickViewEnabled() && isQuickViewEditableShortcut(keyEvent),
+      routeLocalShortcut: (keyEvent) =>
+        quickViewEnabled() &&
+        quickViewController != null &&
+        routeQuickViewLocalShortcut(keyEvent, () => quickViewController?.openGoto()),
       setPending,
       onExecuted: handleExecutedCommand,
       onNeedsName: (id) => {
@@ -2689,6 +2708,8 @@ function App(props: AppProps) {
                     ws().active_side,
                   )}
                   quickViewRevision={quickViewRevision()}
+                  onQuickViewControllerReady={(controller) => (quickViewController = controller)}
+                  onQuickViewBarClosed={() => focusPaneRows(resolveActiveSide())}
                   onActivateTab={(tab) => void activateTab(tab)}
                   onCloseTab={(tab) => void closeTab(tab)}
                   onRowClick={(side, index, modifiers) =>
@@ -2722,6 +2743,8 @@ function App(props: AppProps) {
                     ws().active_side,
                   )}
                   quickViewRevision={quickViewRevision()}
+                  onQuickViewControllerReady={(controller) => (quickViewController = controller)}
+                  onQuickViewBarClosed={() => focusPaneRows(resolveActiveSide())}
                   onActivateTab={(tab) => void activateTab(tab)}
                   onCloseTab={(tab) => void closeTab(tab)}
                   onRowClick={(side, index, modifiers) =>

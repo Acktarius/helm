@@ -141,4 +141,13 @@ describe("ViewerOverlay source shape", () => {
     expect(source).toContain("viewer-wrap-toggle");
     expect(source).toContain("previewMetaLabel");
   });
+
+  it("handles Ctrl+F and Ctrl+G locally while the modal suppresses global chords", () => {
+    const source = code();
+    expect(source).toContain('event.key.toLowerCase() === "f"');
+    expect(source).toContain('event.key.toLowerCase() === "g"');
+    expect(source).toContain("controller.openSearch()");
+    expect(source).toContain("controller.openGoto()");
+    expect(source).toContain("onBarClosed");
+  });
 });

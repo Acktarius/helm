@@ -33,6 +33,8 @@ import { createSignal, For, onMount, Show } from "solid-js";
 import type { ViewerDefaultMode } from "../generated/api";
 import {
   createEditorController,
+  createF3WrapController,
+  createQuickViewWrapController,
   createViewerModeController,
   loadToolsSettings,
   VIEWER_MODE_OPTIONS,
@@ -43,6 +45,8 @@ export function ToolsSection() {
   const [editorStored, setEditorStored] = createSignal("");
   const [viewerHighlight, setViewerHighlight] = createSignal(0);
   const [viewerStored, setViewerStored] = createSignal<ViewerDefaultMode | null>(null);
+  const [wrapF3, setWrapF3] = createSignal(false);
+  const [wrapQuickView, setWrapQuickView] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [loaded, setLoaded] = createSignal(false);
 
@@ -58,6 +62,16 @@ export function ToolsSection() {
     onError: setError,
   });
 
+  const f3Wrap = createF3WrapController({
+    onValueChange: setWrapF3,
+    onError: setError,
+  });
+
+  const quickViewWrap = createQuickViewWrapController({
+    onValueChange: setWrapQuickView,
+    onError: setError,
+  });
+
   onMount(() => {
     // A fresh query on mount, not a signal seeded with a default: the section
     // must show what `Query::Settings` actually holds, including a value
@@ -67,6 +81,8 @@ export function ToolsSection() {
         editor.initialize(settings.editor);
         viewer.initialize(settings.viewerMode);
         setViewerStored(settings.viewerMode);
+        f3Wrap.initialize(settings.wrapF3);
+        quickViewWrap.initialize(settings.wrapQuickView);
         setLoaded(true);
       })
       .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
@@ -159,6 +175,29 @@ export function ToolsSection() {
             )}
           </For>
         </ul>
+
+        <div class="settings-overlay__field">
+          <label class="settings-overlay__label" for="tools-wrap-f3">
+            <input
+              id="tools-wrap-f3"
+              data-testid="tools-wrap-f3"
+              type="checkbox"
+              checked={wrapF3()}
+              onChange={(event) => void f3Wrap.set(event.currentTarget.checked)}
+            />
+            F3 Wrap
+          </label>
+          <label class="settings-overlay__label" for="tools-wrap-quick-view">
+            <input
+              id="tools-wrap-quick-view"
+              data-testid="tools-wrap-quick-view"
+              type="checkbox"
+              checked={wrapQuickView()}
+              onChange={(event) => void quickViewWrap.set(event.currentTarget.checked)}
+            />
+            Quick View Wrap
+          </label>
+        </div>
       </Show>
       <Show when={error()}>
         {(text) => (

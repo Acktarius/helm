@@ -14,7 +14,7 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
 import { query } from "../api";
-import { dispatch } from "../coreCommandGateway";
+import { dispatch, execute } from "../coreCommandGateway";
 import { closeShellDialog } from "./dialog";
 import { FilePreview, previewMetaLabel } from "./FilePreview";
 import {
@@ -41,7 +41,22 @@ export interface ViewerOverlayProps {
 
 export function ViewerOverlay(props: ViewerOverlayProps) {
   const controller =
-    props.controller ?? createFilePreviewController({ query, source: "view" });
+    props.controller ??
+    createFilePreviewController({
+      query,
+      source: "view",
+      execute: (id, args) => execute(id, args as Record<string, unknown>),
+      settings: {
+        readWrap: async () => {
+          const result = await query("Settings");
+          if (!("Settings" in result)) throw new Error("expected Settings result");
+          return result.Settings.viewer.wrap_f3;
+        },
+        updateWrap: async (value) => {
+          await dispatch({ UpdateSettings: { wrap_f3: value } });
+        },
+      },
+    });
 
   const [tick, setTick] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
@@ -75,6 +90,20 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
   }
 
   function onKeyDown(event: KeyboardEvent) {
+    if (event.ctrlKey && !event.altKey && !event.metaKey) {
+      if (event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        event.stopPropagation();
+        controller.openSearch();
+        return;
+      }
+      if (!event.shiftKey && event.key.toLowerCase() === "g") {
+        event.preventDefault();
+        event.stopPropagation();
+        controller.openGoto();
+        return;
+      }
+    }
     // Re-F3 while open: chords are suppressed, so close via the same path as Esc.
     if (event.key === "F3") {
       event.preventDefault();
@@ -137,14 +166,23 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
               class="shell-overlay__btn"
               data-testid="viewer-wrap-toggle"
               aria-pressed={snap().wrap}
-              onClick={() => controller.setWrap(!snap().wrap)}
+              onClick={() => void controller.setWrapPersisted(!snap().wrap)}
             >
               Wrap
             </button>
           </Show>
         </div>
 
-        <FilePreview controller={controller} testIdPrefix="viewer" focusable />
+        <FilePreview
+          controller={controller}
+          testIdPrefix="viewer"
+          focusable
+          onBarClosed={() =>
+            dialogRef
+              ?.querySelector<HTMLElement>('[data-testid="viewer-scroller"]')
+              ?.focus()
+          }
+        />
       </div>
 
       <div class="shell-overlay__actions">

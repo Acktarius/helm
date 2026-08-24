@@ -1,6 +1,17 @@
+import { readFileSync } from "node:fs";
+
 import { describe, expect, it } from "vitest";
 
-import { inactiveSide, paneShowsQuickView } from "./quickview";
+import {
+  inactiveSide,
+  isQuickViewEditableShortcut,
+  paneShowsQuickView,
+  routeQuickViewLocalShortcut,
+} from "./quickview";
+
+const paneSource = readFileSync(new URL("./QuickViewPane.tsx", import.meta.url), "utf8");
+const mainSource = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
+const compact = (text: string) => text.replace(/\s+/g, "");
 
 describe("quick-view pane arithmetic", () => {
   it("renders in the inactive pane only while enabled", () => {
@@ -16,17 +27,105 @@ describe("quick-view pane arithmetic", () => {
   });
 });
 
+describe("viewer_search_shortcuts", () => {
+  const event = (key: string, modifiers: Partial<KeyboardEvent> = {}) => {
+    let prevented = 0;
+    return {
+      value: {
+        key,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        metaKey: false,
+        preventDefault: () => {
+          prevented += 1;
+        },
+        ...modifiers,
+      } as KeyboardEvent,
+      prevented: () => prevented,
+    };
+  };
+
+  it("opens quick-view goto locally but leaves both search chords to core ownership", () => {
+    const opened: string[] = [];
+    const goto = event("g", { ctrlKey: true });
+    expect(routeQuickViewLocalShortcut(goto.value, () => opened.push("goto"))).toBe(true);
+    expect(goto.prevented()).toBe(1);
+    expect(opened).toEqual(["goto"]);
+
+    const paneFilter = event("f", { ctrlKey: true });
+    expect(routeQuickViewLocalShortcut(paneFilter.value, () => opened.push("wrong"))).toBe(false);
+    expect(paneFilter.prevented()).toBe(0);
+    const quickSearch = event("f", { ctrlKey: true, shiftKey: true });
+    expect(routeQuickViewLocalShortcut(quickSearch.value, () => opened.push("wrong"))).toBe(false);
+    expect(opened).toEqual(["goto"]);
+  });
+
+  it("allows only Quick View's search input to hand Ctrl+G to the local route", () => {
+    const target = (testId: string) => ({
+      getAttribute: (name: string) => (name === "data-testid" ? testId : null),
+    });
+
+    expect(
+      isQuickViewEditableShortcut({
+        key: "g",
+        ctrlKey: true,
+        target: target("quick-view-search-input"),
+      }),
+    ).toBe(true);
+    expect(
+      isQuickViewEditableShortcut({
+        key: "g",
+        ctrlKey: true,
+        target: target("find-name-input"),
+      }),
+    ).toBe(false);
+    expect(
+      isQuickViewEditableShortcut({
+        key: "g",
+        ctrlKey: true,
+        target: target("settings-search-input"),
+      }),
+    ).toBe(false);
+  });
+
+  it("routes successful core quick-search execution to the mounted controller only", () => {
+    expect(compact(mainSource)).toContain(
+      'if(id==="view.quick_search_open"){quickViewController?.openSearch();return;}',
+    );
+    expect(compact(mainSource)).toContain(
+      "onQuickViewControllerReady={(controller)=>(quickViewController=controller)}",
+    );
+    expect(compact(mainSource)).toContain(
+      "allowEditableTarget:(keyEvent)=>quickViewEnabled()&&isQuickViewEditableShortcut(keyEvent)",
+    );
+    expect(compact(mainSource)).toContain(
+      'if(id==="ui.quick_filter_open"){focusQuickFilter(resolveActiveSide());return;}',
+    );
+    expect(compact(paneSource)).toContain("props.onControllerReady?.(controller)");
+    // Failures take KeyboardRoute.onFailed and never call handleExecutedCommand.
+    expect(compact(mainSource)).toContain("onFailed:(message)=>{");
+    expect(compact(mainSource)).not.toContain('if(message.includes("quick_search"))');
+  });
+
+  it("offers quick-view Ctrl+G through the guarded global keyboard route", () => {
+    expect(compact(mainSource)).toContain(
+      "routeLocalShortcut:(keyEvent)=>quickViewEnabled()&&quickViewController!=null&&routeQuickViewLocalShortcut(keyEvent,()=>quickViewController?.openGoto())",
+    );
+    expect(compact(mainSource)).not.toContain(
+      "asyncfunctiononKeyDown(event:KeyboardEvent){if(quickViewEnabled()",
+    );
+  });
+});
+
 /**
  * Review F6b: the rewrite dropped the old controller suite; the behavior
  * that suite pinned lives elsewhere now (filePreview.test.ts for windows /
  * errors), but two shell guarantees deserve their own pins:
  */
-import { readFileSync } from "node:fs";
-
 describe("quick-view shell guarantees (source pins)", () => {
-  const pane = readFileSync(new URL("./QuickViewPane.tsx", import.meta.url), "utf8");
-  const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
-  const compact = (t: string) => t.replace(/\s+/g, "");
+  const pane = paneSource;
+  const main = mainSource;
 
   it("is inactive-pane content, never a modal: no dialog, no chord suppression", () => {
     expect(pane).not.toContain("<dialog");

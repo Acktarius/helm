@@ -43,7 +43,8 @@ pub use args::{
     HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs,
     PageArgs, PaneArgs, PaneSide, PatternArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
-    TabActivateArgs, TabCloseArgs, ViewGotoArgs, ViewModeArg, ViewOpenArgs, ViewSetModeArgs,
+    TabActivateArgs, TabCloseArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs,
+    ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 pub use catalog::phase2a_commands;
 pub use meta::{Category, CommandId, CommandMeta};

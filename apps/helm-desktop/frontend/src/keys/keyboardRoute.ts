@@ -55,6 +55,10 @@ export interface KeyboardRouteDeps {
   gate: ChordConfirmGate;
   /** `ChordResolver.feed`. */
   feed: (event: KeyEventLike) => Promise<FeedOutcome>;
+  /** Narrow escape hatch for a product-owned chord from one known input. */
+  allowEditableTarget?: (event: RoutableKeyEvent) => boolean;
+  /** Shell-owned shortcut offered only after editable/modal ownership checks. */
+  routeLocalShortcut?: (event: RoutableKeyEvent) => boolean;
   setPending: (sequence: readonly string[]) => void;
   onExecuted: (id: string, pane?: ExecutedPane) => void;
   onNeedsName: (id: string) => void;
@@ -68,7 +72,9 @@ export async function routeKeyDown(
   event: RoutableKeyEvent,
   deps: KeyboardRouteDeps,
 ): Promise<void> {
-  if (isEditableTarget(event.target)) {
+  const editableTarget = isEditableTarget(event.target);
+  const allowedEditableTarget = editableTarget && deps.allowEditableTarget?.(event) === true;
+  if (editableTarget && !allowedEditableTarget) {
     return;
   }
 
@@ -86,6 +92,15 @@ export async function routeKeyDown(
   ) {
     return;
   }
+
+  if (deps.routeLocalShortcut?.(event) === true) {
+    return;
+  }
+
+  // `preventDefault()` after `await feed()` cannot beat the browser's native
+  // action. Quick View's editable-target Ctrl+G was already claimed by the
+  // local route above; Ctrl+F continues to core, so claim it synchronously.
+  if (allowedEditableTarget) event.preventDefault();
 
   // Claim the browser default NOW, inside the synchronous dispatch of the
   // keydown. `preventDefault()` after the `await` below is a no-op — the
@@ -111,7 +126,7 @@ export async function routeKeyDown(
   // Post-resolution this cannot cancel native defaults any more (see the
   // eager claim above) — it remains for callers that pass long-lived
   // event-like objects and to document that core claimed the key.
-  if (outcome.kind !== "unbound") {
+  if (outcome.kind !== "unbound" && !allowedEditableTarget) {
     event.preventDefault();
   }
 

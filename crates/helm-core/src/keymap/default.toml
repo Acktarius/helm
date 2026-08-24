@@ -2,9 +2,10 @@
 # `docs/ARCHITECTURE.md` §7.1, for every command Phase 2A registers
 # (`crates/helm-core/src/command/catalog.rs`).
 #
-# Two chords deviate from TC on purpose, per §7.2 (rationale lives there,
+# Three chords deviate from TC on purpose, per §7.2 (rationale lives there,
 # not here — this file is data, not narrative):
 #   - Ctrl+F  -> ui.quick_filter_open (TC: FTP connect)
+#   - Ctrl+Shift+F -> view.quick_search_open (keeps Ctrl+F pane filtering)
 #   - Ctrl+P  -> palette.open     (TC: copy path to command line)
 #
 # Everything else below is TC's own binding, including the three §7.1
@@ -94,6 +95,10 @@ args = { pane = "left" }
 [[binding]]
 chord = "Ctrl+F"
 command = "ui.quick_filter_open"
+
+[[binding]]
+chord = "Ctrl+Shift+F"
+command = "view.quick_search_open"
 
 # Group 5 follow-up: TC's per-column sort chords, one command
 # (view.sort) disambiguated by SortArgs.key — direction is omitted, so

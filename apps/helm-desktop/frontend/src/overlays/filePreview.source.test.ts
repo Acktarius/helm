@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
+import { createFilePreviewController } from "./filePreview";
+
 /**
  * Source-shape audit for the shared file preview (first-class-file-preview
  * task 2.3): the fetch discipline that keeps two shipped bug classes from
@@ -58,5 +60,71 @@ describe("file-preview fetch discipline (source audit)", () => {
       "transform:`translateY(${(held()?.offset??0)*rowHeight()}px)`",
     );
     expect(component).toContain("--preview-row-height");
+  });
+});
+
+describe("viewer_search_renderer", () => {
+  it("uses one compact inline search/goto toolbar with standard labeled controls", () => {
+    expect(component).toContain('class="file-preview__toolbar"');
+    expect(component).toContain('aria-label="Search text"');
+    expect(component).toContain('aria-label="Go to line"');
+    expect(component).toContain("Match case");
+    expect(component).toContain("Wrap");
+    expect(component).toContain("Previous");
+    expect(component).toContain("Next");
+    expect(component).toContain('activatePreviewSearch(props.controller, "previous")');
+    expect(component).toContain('activatePreviewSearch(props.controller, "next")');
+    expect(component).toContain('type="number"');
+  });
+
+  it("renders core match spans semantically and distinguishes the active match", () => {
+    expect(component).toContain("<mark");
+    expect(component).toContain('"file-preview__match--active"');
+    expect(component).toContain("segment.match === \"active\"");
+    expect(component).not.toContain("indexOf(");
+    expect(component).not.toContain("matchAll(");
+  });
+
+  it("announces progress and typed failures without hiding the held scroller", () => {
+    expect(component).toContain('role="status"');
+    expect(component).toContain('role="alert"');
+    expect(component).toContain("searchStatus");
+    expect(component).toContain("snap().searchError");
+    expect(component).toContain("snap().wrapErrorKind");
+    expect(component).toContain("snap().textRows != null || snap().hexRows != null");
+  });
+
+  it("has visible focus CSS and quick-view-width overflow guards", () => {
+    expect(component).toContain('data-testid={`${props.testIdPrefix}-search-input`}');
+    expect(component).toContain('data-testid={`${props.testIdPrefix}-goto-input`}');
+    const css = readFileSync(new URL("../styles/base.css", import.meta.url), "utf8");
+    expect(css).toContain(".file-preview__toolbar");
+    expect(css).toContain("min-width: 0");
+    expect(css).toContain(":focus-visible");
+  });
+});
+
+describe("viewer_search_shortcuts", () => {
+  it("publishes a fresh focus request when an already-open search is opened again", () => {
+    const controller = createFilePreviewController({
+      source: "quick-view",
+      query: async () => {
+        throw new Error("query is not part of this focus route");
+      },
+    });
+    controller.openSearch();
+    const first = controller.snapshot().barFocusRevision;
+    controller.openSearch();
+    expect(controller.snapshot().barFocusRevision).toBe(first + 1);
+  });
+
+  it("search owns Enter, Shift+Enter, and Escape with focus restoration", () => {
+    expect(component).toContain("event.key !== \"Enter\"");
+    expect(component).toContain("event.shiftKey");
+    expect(component).toContain(
+      'activatePreviewSearch(props.controller, event.shiftKey ? "previous" : "next")',
+    );
+    expect(component).toContain("event.key === \"Escape\"");
+    expect(component).toContain("props.onBarClosed?.()");
   });
 });

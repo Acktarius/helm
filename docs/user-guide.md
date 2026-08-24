@@ -126,8 +126,19 @@ in and out with the normal F5/F6 path. `.rar` needs a build with the optional
 - **Alt+F7** — find files by name (optional content search); jump to a hit or
   feed matches into the panel.
 - **F3** — internal viewer (text / hex / image metadata); does not load huge
-  files into memory all at once.
-- **Ctrl+Q** — quick view in the inactive pane; follows the cursor.
+  files into memory all at once. In text mode, **Ctrl+F** opens literal,
+  single-line search, **Enter** finds next, **Shift+Enter** finds previous,
+  and **Ctrl+G** goes to a one-based line number. Search runs in the
+  background with bounded reads and reports progress, no match, wrap, and
+  failures. Case-insensitive search folds ASCII letters only; other UTF-8
+  bytes stay exact. Use **Match case** for exact matching and **Wrap** to cross
+  a file boundary once. Hex/image search, multiline text, and regex are not
+  supported.
+- **Ctrl+Q** — quick view in the inactive pane; follows the cursor. Its text
+  search uses **Ctrl+Shift+F** and goto uses **Ctrl+G**. **Ctrl+F** still
+  focuses the active pane filter, including while the Quick View search input
+  is focused. Moving the cursor keeps the Quick View search draft but clears
+  old marks/results and does not search the replacement file automatically.
 - **Ctrl+M** — multi-rename with live preview and a single undo step.
 
 ## Connections and network locations
@@ -166,6 +177,10 @@ helm-cli keymap list --query copy
 
 Presets include Helm’s default TC-friendly map and a vanilla-TC overlay. Bindings
 are data — rebind anything you need.
+
+Settings → Tools stores **F3 Wrap** and **Quick View Wrap** separately. The
+same values are scriptable as `viewer.wrap_f3` and
+`viewer.wrap_quick_view` through `helm-cli settings set`.
 
 ## Honest limits (MVP)
 

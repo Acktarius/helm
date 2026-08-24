@@ -7,15 +7,23 @@
 
 mod hex;
 mod image;
+mod search;
 mod session;
 mod syntax;
 mod text;
 
+#[cfg(test)]
+mod search_tests;
+
 pub use hex::{HexRow, HexWindow};
 pub use image::{ImageFormat, ImageInfo};
+pub use search::{
+    NavigationState, SearchCriteria, SearchDirection, SearchMatch, SearchPhase, SearchState,
+};
+pub(crate) use session::TextSnapshot;
 pub use session::{DetectedEncoding, ResolvedMode, ViewerMode, ViewerOpenOptions, ViewerSession};
 pub use syntax::{SyntaxKind, SyntaxSpan};
-pub use text::{TextLine, TextWindow};
+pub use text::{MatchSpan, TextLine, TextWindow};
 
 #[cfg(test)]
 mod tests {

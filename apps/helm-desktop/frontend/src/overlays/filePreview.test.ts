@@ -1,11 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { Query, QueryResult, ViewResult } from "../generated/api";
+import type {
+  Query,
+  QueryResult,
+  ViewMatchSpan,
+  ViewNavigationState,
+  ViewResult,
+  ViewSearchState,
+} from "../generated/api";
 import {
+  activatePreviewSearch,
   createFilePreviewController,
   segmentWindowLines,
   HEX_ROW_BYTES,
   PREVIEW_RELOAD_DEBOUNCE_MS,
+  parseGotoLine,
 } from "./filePreview";
 
 function textView(overrides: {
@@ -15,6 +24,9 @@ function textView(overrides: {
   indexed_lines: number;
   exhausted?: boolean;
   file_size?: number;
+  match_spans?: ViewMatchSpan[];
+  navigation?: ViewNavigationState | null;
+  search?: ViewSearchState | null;
 }): ViewResult {
   return {
     path: overrides.path ?? "/f.txt",
@@ -27,8 +39,26 @@ function textView(overrides: {
         spans: overrides.spans ?? [],
         exhausted: overrides.exhausted ?? false,
         indexed_lines: overrides.indexed_lines,
+        match_spans: overrides.match_spans ?? [],
       },
     },
+    navigation: overrides.navigation ?? null,
+    search: overrides.search ?? null,
+  };
+}
+
+function searchState(overrides: Partial<ViewSearchState> = {}): ViewSearchState {
+  return {
+    active_match: null,
+    bytes_scanned: 0,
+    criteria: { needle: "target", match_case: false },
+    direction: "forward",
+    failure: null,
+    generation: 1,
+    phase: "searching",
+    total_bytes: 100,
+    wrapped: false,
+    ...overrides,
   };
 }
 
@@ -265,6 +295,597 @@ describe("the file-preview controller", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("viewer_search_controller", () => {
+  it("routes typed search commands to its surface and polls only until settlement", async () => {
+    vi.useFakeTimers();
+    try {
+      const commands: Array<{ id: string; args: unknown }> = [];
+      let queries = 0;
+      const controller = createFilePreviewController({
+        source: "view",
+        execute: async (id, args) => {
+          commands.push({ id, args });
+        },
+        query: async () => {
+          queries += 1;
+          const phase = queries === 1 ? null : queries === 2 ? "searching" : "found";
+          return {
+            View: textView({
+              lines: [{ line_index: 0, byte_offset: 0, text: "target" }],
+              indexed_lines: 1,
+              search: phase == null ? null : searchState({ phase }),
+            }),
+          };
+        },
+        pollMs: 25,
+      });
+      await controller.attach();
+      controller.setSearchDraft("target");
+      controller.setMatchCase(true);
+      await controller.startSearch();
+      expect(commands).toEqual([
+        {
+          id: "view.search",
+          args: { target: "view", needle: "target", match_case: true },
+        },
+      ]);
+      expect(controller.snapshot().search?.phase).toBe("searching");
+
+      await vi.advanceTimersByTimeAsync(25);
+      expect(controller.snapshot().search?.phase).toBe("found");
+      expect(queries).toBe(3);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(queries, "settled search must not keep polling").toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops after one rejected poll and retains the last good rows with a typed error", async () => {
+    vi.useFakeTimers();
+    try {
+      let queries = 0;
+      const controller = createFilePreviewController({
+        source: "view",
+        execute: async () => {},
+        query: async () => {
+          queries += 1;
+          if (queries >= 3) {
+            throw { kind: "Vfs", reason: "provider stayed unavailable" };
+          }
+          return {
+            View: textView({
+              lines: [{ line_index: 0, byte_offset: 0, text: queries === 1 ? "base" : "last good" }],
+              indexed_lines: 1,
+              search: queries === 2 ? searchState({ phase: "searching" }) : null,
+            }),
+          };
+        },
+        pollMs: 25,
+      });
+      await controller.attach();
+      controller.setSearchDraft("target");
+      await controller.startSearch();
+      await vi.advanceTimersByTimeAsync(25);
+
+      const failed = controller.snapshot();
+      expect(failed.search?.phase).toBe("failed");
+      expect(failed.searchError).toBe("provider stayed unavailable");
+      expect(failed.searchErrorKind).toBe("Vfs");
+      expect(failed.textRows?.[0]?.segments[0]?.text).toBe("last good");
+      await vi.advanceTimersByTimeAsync(250);
+      expect(queries, "a rejected poll must not reschedule itself").toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops a stale search query and lets only the replacement generation paint", async () => {
+    const searchResolvers: Array<(result: QueryResult) => void> = [];
+    let queries = 0;
+    const controller = createFilePreviewController({
+      source: "quick-view",
+      execute: async () => {},
+      query: async () => {
+        queries += 1;
+        if (queries === 1) {
+          return {
+            View: textView({
+              path: "/base.txt",
+              lines: [{ line_index: 0, byte_offset: 0, text: "base" }],
+              indexed_lines: 1,
+            }),
+          };
+        }
+        return new Promise((resolve) => searchResolvers.push(resolve));
+      },
+    });
+    await controller.attach();
+    controller.setSearchDraft("old");
+    const oldSearch = controller.startSearch();
+    await Promise.resolve();
+    await Promise.resolve();
+    controller.setSearchDraft("new");
+    const newSearch = controller.startSearch();
+    searchResolvers[0]!({
+      View: textView({
+        path: "/base.txt",
+        lines: [{ line_index: 0, byte_offset: 0, text: "OLD" }],
+        indexed_lines: 1,
+        search: searchState({ criteria: { needle: "old", match_case: false }, phase: "found" }),
+      }),
+    });
+    await oldSearch;
+    expect(controller.snapshot().textRows?.[0]?.segments[0]?.text).toBe("base");
+    await Promise.resolve();
+    await Promise.resolve();
+    searchResolvers[1]!({
+      View: textView({
+        path: "/base.txt",
+        lines: [{ line_index: 0, byte_offset: 0, text: "NEW" }],
+        indexed_lines: 1,
+        search: searchState({ criteria: { needle: "new", match_case: false }, phase: "found" }),
+      }),
+    });
+    await newSearch;
+    expect(controller.snapshot().textRows?.[0]?.segments[0]?.text).toBe("NEW");
+    expect(controller.snapshot().search?.criteria.needle).toBe("new");
+  });
+
+  it("accepts a reset navigation revision after a same-path quick-view session replacement", async () => {
+    vi.useFakeTimers();
+    try {
+      const offsets: number[] = [];
+      let revision = 7;
+      const controller = createFilePreviewController({
+        source: "quick-view",
+        debounceMs: 25,
+        query: async (query) => {
+          const request = typeof query === "object" && "QuickView" in query ? query.QuickView : null;
+          offsets.push(request!.offset);
+          const atTarget = request!.offset > 0;
+          return {
+            View: textView({
+              lines: [{ line_index: atTarget ? 500 : 0, byte_offset: atTarget ? 5000 : 0, text: "line" }],
+              indexed_lines: 1_000,
+              navigation: { revision, target_line: 500 },
+            }),
+          };
+        },
+      });
+      await controller.attach();
+      expect(offsets).toEqual([0, 450]);
+      expect(controller.takePendingScroll()).toEqual({ revision: 7, line: 500 });
+      expect(controller.takePendingScroll()).toBeNull();
+
+      controller.ensureWindow({ heightPx: 200, scrollTopPx: 450 * 20, rowHeightPx: 20 });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(controller.takePendingScroll(), "same revision must never scroll twice").toBeNull();
+
+      revision = 1;
+      controller.attachDebounced();
+      await vi.advanceTimersByTimeAsync(25);
+      expect(offsets).toEqual([0, 450, 0, 450]);
+      expect(controller.takePendingScroll()).toEqual({ revision: 1, line: 500 });
+      expect(controller.takePendingScroll(), "replacement revision must still scroll once").toBeNull();
+      controller.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not replay a consumed F3 navigation after a direct mode-refresh attach", async () => {
+    const offsets: number[] = [];
+    const controller = createFilePreviewController({
+      source: "view",
+      query: async (query) => {
+        const request = typeof query === "object" && "View" in query ? query.View : null;
+        offsets.push(request!.offset);
+        const atTarget = request!.offset > 0;
+        return {
+          View: textView({
+            lines: [{ line_index: atTarget ? 500 : 0, byte_offset: atTarget ? 5000 : 0, text: "line" }],
+            indexed_lines: 1_000,
+            navigation: { revision: 7, target_line: 500 },
+          }),
+        };
+      },
+    });
+    await controller.attach();
+    expect(controller.takePendingScroll()).toEqual({ revision: 7, line: 500 });
+
+    controller.ensureWindow({ heightPx: 200, scrollTopPx: 450 * 20, rowHeightPx: 20 });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controller.takePendingScroll()).toBeNull();
+
+    await controller.attach();
+    expect(offsets).toEqual([0, 450, 0]);
+    expect(controller.takePendingScroll(), "mode refresh must not replay revision 7").toBeNull();
+  });
+
+  it("drops an unconsumed scroll target when a replacement search starts", async () => {
+    let searching = false;
+    const controller = createFilePreviewController({
+      source: "view",
+      execute: async () => {
+        searching = true;
+      },
+      query: async (query) => {
+        const request = typeof query === "object" && "View" in query ? query.View : null;
+        return {
+          View: textView({
+            lines: [{ line_index: request!.offset > 0 ? 500 : 0, byte_offset: 0, text: "line" }],
+            indexed_lines: 1_000,
+            navigation: searching ? null : { revision: 7, target_line: 500 },
+            search: searching ? searchState({ phase: "found" }) : null,
+          }),
+        };
+      },
+    });
+    await controller.attach();
+    controller.setSearchDraft("replacement");
+    await controller.startSearch();
+    expect(controller.takePendingScroll(), "the old generation must not scroll after replacement").toBeNull();
+  });
+
+  it("converts UTF-8 byte spans to exact JavaScript indices and marks active separately", () => {
+    const text = "é猫 target target";
+    const prefixBytes = new TextEncoder().encode("é猫 ").length;
+    const needleBytes = new TextEncoder().encode("target").length;
+    const secondStart = new TextEncoder().encode("é猫 target ").length;
+    const rows = segmentWindowLines(
+      [{ line_index: 4, byte_offset: 20, text }],
+      [],
+      [
+        {
+          line_index: 4,
+          byte_start: prefixBytes,
+          byte_end: prefixBytes + needleBytes,
+          active: true,
+        },
+        {
+          line_index: 4,
+          byte_start: secondStart,
+          byte_end: secondStart + needleBytes,
+          active: false,
+        },
+      ],
+    );
+    expect(rows[0]!.segments).toEqual([
+      { text: "é猫 ", kind: "plain" },
+      { text: "target", kind: "plain", match: "active" },
+      { text: " ", kind: "plain" },
+      { text: "target", kind: "plain", match: "match" },
+    ]);
+    expect(rows[0]!.segments.map((segment) => segment.text).join("")).toBe(text);
+  });
+
+  it("quick-view retarget retains its draft choices, clears results, and never auto-scans", async () => {
+    const commands: string[] = [];
+    let path = "/a.txt";
+    const controller = createFilePreviewController({
+      source: "quick-view",
+      execute: async (id) => {
+        commands.push(id);
+      },
+      query: async () => ({
+        View: textView({
+          path,
+          lines: [{ line_index: 0, byte_offset: 0, text: path }],
+          indexed_lines: 1,
+          search: path === "/a.txt" ? searchState({ phase: "found" }) : null,
+        }),
+      }),
+    });
+    controller.setSearchDraft("kept draft");
+    controller.setMatchCase(true);
+    await controller.attach();
+    expect(controller.snapshot().search?.phase).toBe("found");
+    path = "/b.txt";
+    await controller.attach();
+    expect(controller.snapshot().path).toBe("/b.txt");
+    expect(controller.snapshot().searchDraft).toBe("kept draft");
+    expect(controller.snapshot().matchCase).toBe(true);
+    expect(controller.snapshot().search).toBeNull();
+    expect(commands, "retarget must not start a new scan").toEqual([]);
+  });
+
+  it("clears landed search state and baked marks as soon as a debounced retarget arrives", async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = createFilePreviewController({
+        source: "quick-view",
+        query: async () => ({
+          View: textView({
+            lines: [{ line_index: 0, byte_offset: 0, text: "target" }],
+            indexed_lines: 1,
+            match_spans: [{ line_index: 0, byte_start: 0, byte_end: 6, active: true }],
+            search: searchState({ phase: "found" }),
+          }),
+        }),
+      });
+      controller.setSearchDraft("kept draft");
+      controller.setMatchCase(true);
+      await controller.attach();
+      expect(controller.snapshot().textRows?.[0]?.segments[0]?.match).toBe("active");
+
+      controller.attachDebounced();
+      const snap = controller.snapshot();
+      expect(snap.search).toBeNull();
+      expect(snap.textRows?.[0]?.segments.every((segment) => segment.match == null)).toBe(true);
+      expect(snap.searchDraft).toBe("kept draft");
+      expect(snap.matchCase).toBe(true);
+      controller.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retains unmarked rows when a replacement attach fails", async () => {
+    let failReplacement = false;
+    const controller = createFilePreviewController({
+      source: "quick-view",
+      query: async () => {
+        if (failReplacement) {
+          throw { kind: "Vfs", reason: "replacement unavailable" };
+        }
+        return {
+          View: textView({
+            lines: [{ line_index: 0, byte_offset: 0, text: "target" }],
+            indexed_lines: 1,
+            match_spans: [{ line_index: 0, byte_start: 0, byte_end: 6, active: true }],
+            search: searchState({ phase: "found" }),
+          }),
+        };
+      },
+    });
+    controller.setSearchDraft("kept draft");
+    controller.setMatchCase(true);
+    await controller.attach();
+    failReplacement = true;
+    await controller.attach();
+
+    const snap = controller.snapshot();
+    expect(snap.error).toBe("replacement unavailable");
+    expect(snap.search).toBeNull();
+    expect(snap.textRows?.[0]?.segments.map((segment) => segment.text).join("")).toBe("target");
+    expect(snap.textRows?.[0]?.segments.every((segment) => segment.match == null)).toBe(true);
+    expect(snap.searchDraft).toBe("kept draft");
+    expect(snap.matchCase).toBe(true);
+  });
+
+  it("stops search polling as soon as a debounced quick-view retarget arrives", async () => {
+    vi.useFakeTimers();
+    try {
+      let queries = 0;
+      const controller = createFilePreviewController({
+        source: "quick-view",
+        execute: async () => {},
+        query: async () => {
+          queries += 1;
+          return {
+            View: textView({
+              lines: [{ line_index: 0, byte_offset: 0, text: "line" }],
+              indexed_lines: 1,
+              search: queries > 1 ? searchState({ phase: "searching" }) : null,
+            }),
+          };
+        },
+        debounceMs: 120,
+        pollMs: 80,
+      });
+      await controller.attach();
+      controller.setSearchDraft("target");
+      await controller.startSearch();
+      expect(queries).toBe(2);
+      controller.attachDebounced();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(queries, "retarget must cancel the old file's poll immediately").toBe(2);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(queries, "only the debounced replacement attach may query").toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("quick-view retarget to a non-file keeps its draft choices without scanning", async () => {
+    let missing = false;
+    const commands: string[] = [];
+    const controller = createFilePreviewController({
+      source: "quick-view",
+      execute: async (id) => {
+        commands.push(id);
+      },
+      query: async () => {
+        if (missing) throw { kind: "NoViewerSession", reason: "directory" };
+        return {
+          View: textView({
+            path: "/a.txt",
+            lines: [{ line_index: 0, byte_offset: 0, text: "a" }],
+            indexed_lines: 1,
+          }),
+        };
+      },
+    });
+    controller.setSearchDraft("kept draft");
+    controller.setMatchCase(true);
+    await controller.attach();
+    missing = true;
+    await controller.attach();
+    expect(controller.snapshot().missing).toBe(true);
+    expect(controller.snapshot().searchDraft).toBe("kept draft");
+    expect(controller.snapshot().matchCase).toBe(true);
+    expect(commands).toEqual([]);
+  });
+
+  it("keeps the last good rows when a typed search failure settles", async () => {
+    let failed = false;
+    const controller = createFilePreviewController({
+      source: "view",
+      execute: async () => {
+        failed = true;
+      },
+      query: async () => ({
+        View: textView({
+          lines: [{ line_index: 0, byte_offset: 0, text: "still visible" }],
+          indexed_lines: 1,
+          search: failed
+            ? searchState({
+                phase: "failed",
+                failure: { kind: "Vfs", reason: "provider went away", target: "/f", action: null },
+              })
+            : null,
+        }),
+      }),
+    });
+    await controller.attach();
+    controller.setSearchDraft("target");
+    await controller.startSearch();
+    const snap = controller.snapshot();
+    expect(snap.textRows?.[0]?.segments[0]?.text).toBe("still visible");
+    expect(snap.search?.phase).toBe("failed");
+    expect(snap.searchError).toBe("provider went away");
+    expect(snap.searchErrorKind).toBe("Vfs");
+  });
+});
+
+describe("viewer_search_renderer", () => {
+  it("starts a replacement search from either direction when draft criteria changed", async () => {
+    const commands: Array<{ id: string; args: unknown }> = [];
+    const controller = createFilePreviewController({
+      source: "view",
+      execute: async (id, args) => {
+        commands.push({ id, args });
+      },
+      query: async () => ({
+        View: textView({
+          lines: [{ line_index: 0, byte_offset: 0, text: "old" }],
+          indexed_lines: 1,
+          search: searchState({
+            phase: "found",
+            criteria: { needle: "old", match_case: false },
+          }),
+        }),
+      }),
+    });
+    controller.setSearchDraft("old");
+    await controller.attach();
+    await activatePreviewSearch(controller, "next");
+
+    controller.setSearchDraft("new");
+    await activatePreviewSearch(controller, "previous");
+    controller.setSearchDraft("old");
+    controller.setMatchCase(true);
+    await activatePreviewSearch(controller, "next");
+
+    expect(commands).toEqual([
+      { id: "view.search_next", args: { target: "view", wrap: false } },
+      { id: "view.search", args: { target: "view", needle: "new", match_case: false } },
+      { id: "view.search", args: { target: "view", needle: "old", match_case: true } },
+    ]);
+  });
+
+  it("accepts only positive one-based integer goto values", () => {
+    expect(parseGotoLine("1")).toEqual({ line: 1 });
+    expect(parseGotoLine("42")).toEqual({ line: 42 });
+    expect(parseGotoLine("0")).toEqual({ error: "Enter a positive whole line number." });
+    expect(parseGotoLine("-2")).toEqual({ error: "Enter a positive whole line number." });
+    expect(parseGotoLine("1.5")).toEqual({ error: "Enter a positive whole line number." });
+    expect(parseGotoLine("  ")).toEqual({ error: "Enter a positive whole line number." });
+  });
+
+  it("shows the requested wrap value immediately while its write is pending", async () => {
+    let stored = false;
+    let finishWrite: (() => void) | undefined;
+    const controller = createFilePreviewController({
+      source: "view",
+      query: async () => ({
+        View: textView({
+          lines: [{ line_index: 0, byte_offset: 0, text: "line" }],
+          indexed_lines: 1,
+        }),
+      }),
+      settings: {
+        readWrap: async () => stored,
+        updateWrap: (value) =>
+          new Promise<void>((resolve) => {
+            finishWrite = () => {
+              stored = value;
+              resolve();
+            };
+          }),
+      },
+    });
+    const saving = controller.setWrapPersisted(true);
+
+    expect(controller.snapshot().wrap).toBe(true);
+    expect(controller.snapshot().wrapSaving).toBe(true);
+    expect(controller.snapshot().wrapError).toBeNull();
+
+    finishWrite?.();
+    await saving;
+    expect(controller.snapshot().wrap).toBe(true);
+    expect(controller.snapshot().wrapSaving).toBe(false);
+  });
+
+  it("settles optimistic wrap to the store's normalized readback", async () => {
+    const controller = createFilePreviewController({
+      source: "view",
+      query: async () => ({
+        View: textView({
+          lines: [{ line_index: 0, byte_offset: 0, text: "line" }],
+          indexed_lines: 1,
+        }),
+      }),
+      settings: {
+        readWrap: async () => false,
+        updateWrap: async () => {},
+      },
+    });
+
+    await controller.setWrapPersisted(true);
+
+    expect(controller.snapshot().wrap, "stored normalization must win").toBe(false);
+    expect(controller.snapshot().wrapSaving).toBe(false);
+    expect(controller.snapshot().wrapError).toBeNull();
+  });
+
+  it("reverts optimistic wrap and surfaces the typed refusal", async () => {
+    let refuseWrite: (() => void) | undefined;
+    const controller = createFilePreviewController({
+      source: "view",
+      query: async () => ({
+        View: textView({
+          lines: [{ line_index: 0, byte_offset: 0, text: "line" }],
+          indexed_lines: 1,
+        }),
+      }),
+      settings: {
+        readWrap: async () => true,
+        updateWrap: () =>
+          new Promise<void>((_resolve, reject) => {
+            refuseWrite = () => reject({ kind: "SettingsIo", reason: "settings file is read-only" });
+          }),
+      },
+    });
+    controller.setWrap(true);
+    const saving = controller.setWrapPersisted(false);
+
+    expect(controller.snapshot().wrap).toBe(false);
+    expect(controller.snapshot().wrapSaving).toBe(true);
+
+    refuseWrite?.();
+    await saving;
+    expect(controller.snapshot().wrap).toBe(true);
+    expect(controller.snapshot().wrapSaving).toBe(false);
+    expect(controller.snapshot().wrapError).toBe("settings file is read-only");
+    expect(controller.snapshot().wrapErrorKind).toBe("SettingsIo");
+    expect(controller.snapshot().errorKind).toBeNull();
   });
 });
 

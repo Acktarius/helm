@@ -83,3 +83,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0077 | Desktop hydrates the drive cache off the workspace lock | Accepted | 2026-08-16 |
 | 0078 | Hotlist favorites use a separate immediate-write store | Accepted | 2026-08-16 |
 | 0079 | Desktop file panel renders an optimistic cursor preview | Accepted | 2026-08-22 |
+| 0080 | Viewer search is bounded session state | Accepted | 2026-08-24 |

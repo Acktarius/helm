@@ -317,6 +317,10 @@ therefore mechanically enforced rather than aspirational.
 | `Tab` | Switch active pane |
 | `F1` | Keyboard Help |
 | `F3` | View file (internal viewer) |
+| `Ctrl+F` | Active pane filter; inside the modal F3 text viewer, open viewer search |
+| `Ctrl+Shift+F` | Open Quick View text search after core validates the live target |
+| `Ctrl+G` | Go to a one-based line in the active text viewer surface |
+| `Ctrl+Q` | Toggle Quick View in the inactive pane |
 | `F4` | Edit file |
 | `Shift+F4` | Create new file and edit |
 | `F5` | Copy selection to other pane |

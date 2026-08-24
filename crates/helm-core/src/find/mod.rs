@@ -8,6 +8,8 @@
 mod content;
 mod engine;
 
+pub(crate) use content::find_literal;
+
 pub use engine::{
     FindFilters, FindHit, FindOptions, FindQuery, FindSession, FindSummary, FindTarget,
 };

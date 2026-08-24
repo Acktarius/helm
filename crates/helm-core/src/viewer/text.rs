@@ -1,7 +1,9 @@
 //! Windowed text reads with a sparse line-offset index (re-open + skip).
 
 use crate::error::Result;
+use crate::find::find_literal;
 
+use super::search::{SearchCriteria, SearchMatch};
 use super::session::{DetectedEncoding, ViewerSession};
 use super::syntax::SyntaxSpan;
 
@@ -24,12 +26,24 @@ pub struct TextLine {
     pub text: String,
 }
 
+/// One literal occurrence within a returned line. Byte positions are local
+/// to that line's decoded UTF-8 bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchSpan {
+    pub line_index: u64,
+    pub byte_start: u64,
+    pub byte_end: u64,
+    pub active: bool,
+}
+
 /// Bounded text window result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextWindow {
     pub lines: Vec<TextLine>,
     /// Best-effort syntax spans over the concatenated window text (optional).
     pub spans: Vec<SyntaxSpan>,
+    /// Literal spans only for lines in this window.
+    pub match_spans: Vec<MatchSpan>,
     /// True when no further lines exist past this window.
     pub exhausted: bool,
     /// Lines the session has indexed so far (>= the lines any window has
@@ -45,7 +59,7 @@ pub struct TextWindow {
 /// unreachable for the last real window (one extra empty page) and would
 /// oversize a scroll surface by a line. Only a COMPLETE index can carry the
 /// phantom: mid-scan, the last entry is a real line still being read.
-fn indexed_real_lines(session: &ViewerSession) -> u64 {
+pub(super) fn indexed_real_lines(session: &ViewerSession) -> u64 {
     let len = session.line_index().len() as u64;
     if len > 0 {
         if let Some(&last) = session.line_index().last() {
@@ -74,6 +88,7 @@ pub(super) fn query_window(
         return Ok(TextWindow {
             lines: Vec::new(),
             spans: Vec::new(),
+            match_spans: Vec::new(),
             exhausted: false,
             indexed_lines,
         });
@@ -93,6 +108,7 @@ pub(super) fn query_window(
         return Ok(TextWindow {
             lines: Vec::new(),
             spans: Vec::new(),
+            match_spans: Vec::new(),
             exhausted: session.line_index_complete(),
             indexed_lines: indexed_real_lines(session),
         });
@@ -169,6 +185,7 @@ pub(super) fn query_window(
     Ok(TextWindow {
         lines,
         spans: Vec::new(),
+        match_spans: Vec::new(),
         exhausted,
         indexed_lines,
     })
@@ -205,7 +222,7 @@ fn read_exact_bounded(
 ///
 /// Stops early once enough line starts are known — never required to drain a
 /// multi-GB newline-free file just to answer a short window at the start.
-fn ensure_line_index(session: &mut ViewerSession, need_lines: u64) -> Result<()> {
+pub(super) fn ensure_line_index(session: &mut ViewerSession, need_lines: u64) -> Result<()> {
     if session.line_index().is_empty() {
         let start = session.content_start();
         session.line_index_mut().push(start);
@@ -279,4 +296,31 @@ fn ensure_line_index(session: &mut ViewerSession, need_lines: u64) -> Result<()>
             return Ok(());
         }
     }
+}
+
+pub(super) fn match_spans_for_window(
+    lines: &[TextLine],
+    criteria: &SearchCriteria,
+    active_match: Option<&SearchMatch>,
+) -> Vec<MatchSpan> {
+    let needle = criteria.needle.as_bytes();
+    let mut spans = Vec::new();
+    for line in lines {
+        let bytes = line.text.as_bytes();
+        let mut from = 0usize;
+        while let Some(position) = find_literal(bytes, needle, criteria.match_case, from) {
+            let absolute_start = line.byte_offset.saturating_add(position as u64);
+            let absolute_end = absolute_start.saturating_add(needle.len() as u64);
+            spans.push(MatchSpan {
+                line_index: line.line_index,
+                byte_start: position as u64,
+                byte_end: position.saturating_add(needle.len()) as u64,
+                active: active_match.is_some_and(|active| {
+                    active.byte_start == absolute_start && active.byte_end == absolute_end
+                }),
+            });
+            from = position.saturating_add(1);
+        }
+    }
+    spans
 }

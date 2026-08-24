@@ -2,7 +2,10 @@
 //! (Phase 6c). Independent of the F3 [`super::view`] session.
 
 use crate::error::{CoreError, Result};
-use crate::viewer::{HexWindow, ImageInfo, TextWindow, ViewerOpenOptions, ViewerSession};
+use crate::viewer::{
+    HexWindow, ImageInfo, NavigationState, SearchCriteria, TextSnapshot, TextWindow,
+    ViewerOpenOptions, ViewerSession,
+};
 
 use super::Workspace;
 
@@ -47,6 +50,10 @@ impl Workspace {
                 return;
             }
         };
+        // Cancel an in-flight search before opening the replacement. Opening
+        // a remote target may itself block; the old worker must not keep
+        // scanning or land while that retarget is in progress.
+        self.quick_view_session = None;
         match ViewerSession::open(self.vfs_provider(), path, ViewerOpenOptions::default()) {
             Ok(session) => self.quick_view_session = Some(session),
             Err(_) => self.quick_view_session = None,
@@ -60,6 +67,18 @@ impl Workspace {
             .as_mut()
             .ok_or(CoreError::NoViewerSession)?;
         session.query_text_window(offset, len)
+    }
+
+    pub(crate) fn query_quick_view_text_snapshot(
+        &mut self,
+        offset: u64,
+        len: u32,
+    ) -> Result<TextSnapshot> {
+        let session = self
+            .quick_view_session
+            .as_mut()
+            .ok_or(CoreError::NoViewerSession)?;
+        session.query_text_snapshot(offset, len)
     }
 
     /// Bounded hex window over the quick-view session.
@@ -79,6 +98,46 @@ impl Workspace {
             .ok_or(CoreError::NoViewerSession)?;
         session.image_info()
     }
+
+    pub fn start_quick_view_search(
+        &mut self,
+        criteria: SearchCriteria,
+        anchor_line: Option<u64>,
+    ) -> Result<()> {
+        self.quick_view_session
+            .as_mut()
+            .ok_or(CoreError::NoViewerSession)?
+            .start_search(criteria, anchor_line)
+    }
+
+    pub fn search_quick_view_next(&mut self, wrap: bool) -> Result<()> {
+        self.quick_view_session
+            .as_mut()
+            .ok_or(CoreError::NoViewerSession)?
+            .search_next(wrap)
+    }
+
+    pub fn search_quick_view_previous(&mut self, wrap: bool) -> Result<()> {
+        self.quick_view_session
+            .as_mut()
+            .ok_or(CoreError::NoViewerSession)?
+            .search_previous(wrap)
+    }
+
+    pub fn clear_quick_view_search(&mut self) -> Result<()> {
+        self.quick_view_session
+            .as_mut()
+            .ok_or(CoreError::NoViewerSession)?
+            .clear_search();
+        Ok(())
+    }
+
+    pub fn goto_quick_view_line(&mut self, line: u64) -> Result<NavigationState> {
+        self.quick_view_session
+            .as_mut()
+            .ok_or(CoreError::NoViewerSession)?
+            .goto_line(line)
+    }
 }
 
 #[cfg(test)]
@@ -87,8 +146,12 @@ mod tests {
     use crate::command::PaneSide;
     use crate::viewer::ViewerMode;
     use helm_testkit::FakeVfs;
-    use helm_vfs::{MountTable, VPath};
-    use std::sync::Arc;
+    use helm_vfs::{
+        Capabilities, ListOptions, ListingStream, Metadata, MountTable, ReadHandle, ReadSource,
+        VPath, VfsProvider,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
     fn vp(s: &str) -> VPath {
@@ -424,5 +487,297 @@ mod tests {
         );
         let still = ws.query_quick_view_text_window(0, 5).expect("qv after f3");
         assert_eq!(still.lines[0].text, qv_body.trim_end());
+    }
+
+    #[test]
+    fn viewer_session_search_workspace_targets_and_quick_retarget_are_independent() {
+        let qv_body = "quick needle\n";
+        let next_body = "replacement\n";
+        let f3_body = "f3 needle\n";
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/qv.txt", qv_body)
+            .file_with_content("/next.txt", next_body)
+            .file_with_content("/f3.txt", f3_body)
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        set_cursor_named(&mut ws, "qv.txt");
+        ws.toggle_quick_view().expect("qv on");
+        ws.open_view(Some(vp("/f3.txt")), Some(ViewerMode::Text))
+            .expect("f3 open");
+
+        ws.start_view_search(
+            crate::viewer::SearchCriteria {
+                needle: "f3".to_owned(),
+                match_case: true,
+            },
+            None,
+        )
+        .expect("f3 search");
+        ws.start_quick_view_search(
+            crate::viewer::SearchCriteria {
+                needle: "quick".to_owned(),
+                match_case: true,
+            },
+            None,
+        )
+        .expect("qv search");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while (ws
+            .viewer_session()
+            .and_then(ViewerSession::search_state)
+            .is_some_and(|state| state.phase == crate::viewer::SearchPhase::Searching)
+            || ws
+                .quick_view_session()
+                .and_then(ViewerSession::search_state)
+                .is_some_and(|state| state.phase == crate::viewer::SearchPhase::Searching))
+            && Instant::now() < deadline
+        {
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            ws.viewer_session()
+                .and_then(ViewerSession::search_state)
+                .expect("f3 state")
+                .criteria
+                .needle,
+            "f3"
+        );
+        assert_eq!(
+            ws.quick_view_session()
+                .and_then(ViewerSession::search_state)
+                .expect("qv state")
+                .criteria
+                .needle,
+            "quick"
+        );
+
+        let f3_before = ws
+            .viewer_session()
+            .and_then(ViewerSession::navigation_state);
+        let quick_navigation = ws.goto_quick_view_line(1).expect("qv goto");
+        assert_eq!(quick_navigation.target_line, 0);
+        assert_eq!(
+            ws.viewer_session()
+                .and_then(ViewerSession::navigation_state),
+            f3_before
+        );
+
+        set_cursor_named(&mut ws, "next.txt");
+        ws.sync_quick_view();
+        assert_eq!(
+            ws.quick_view_session().expect("retargeted").path(),
+            &vp("/next.txt")
+        );
+        assert!(
+            ws.quick_view_session()
+                .and_then(ViewerSession::search_state)
+                .is_none(),
+            "retarget has no stale search state"
+        );
+        assert_eq!(
+            ws.viewer_session()
+                .and_then(ViewerSession::search_state)
+                .expect("f3 survives")
+                .criteria
+                .needle,
+            "f3"
+        );
+    }
+
+    #[test]
+    fn viewer_session_search_quick_retarget_cancels_inflight_a_before_b_open() {
+        let inner = Arc::new(
+            FakeVfs::builder()
+                .dir("/")
+                .file_with_content("/a.txt", "xxxxold needle\n")
+                .file_with_content("/b.txt", "replacement\n")
+                .build(),
+        );
+        let control = Arc::new(RetargetReadControl::default());
+        let provider = Arc::new(RetargetProvider {
+            inner,
+            control: Arc::clone(&control),
+            arm_a_read: AtomicBool::new(false),
+        });
+        let mut table = MountTable::new();
+        table.mount(
+            VPath::from_segments(Vec::new()),
+            Arc::clone(&provider) as Arc<dyn VfsProvider + Send + Sync>,
+        );
+        let mut ws = Workspace::new(table, vp("/"), vp("/")).expect("workspace");
+        wait_listing(ws.column(PaneSide::Left).active().session());
+        wait_listing(ws.column(PaneSide::Right).active().session());
+        set_cursor_named(&mut ws, "a.txt");
+        ws.toggle_quick_view().expect("quick view on A");
+
+        provider.arm_a_read.store(true, Ordering::SeqCst);
+        ws.start_quick_view_search(
+            crate::viewer::SearchCriteria {
+                needle: "old needle".to_owned(),
+                match_case: true,
+            },
+            None,
+        )
+        .expect("A search starts");
+        control.wait_until_first_read();
+
+        set_cursor_named(&mut ws, "b.txt");
+        ws.sync_quick_view();
+
+        assert_eq!(
+            ws.quick_view_session().expect("B session").path(),
+            &vp("/b.txt")
+        );
+        assert!(
+            ws.quick_view_session()
+                .and_then(ViewerSession::search_state)
+                .is_none(),
+            "A's state cannot land in B"
+        );
+        assert_eq!(
+            control.read_calls(),
+            1,
+            "A must be cancelled before it can request a second chunk"
+        );
+    }
+
+    struct RetargetProvider {
+        inner: Arc<FakeVfs>,
+        control: Arc<RetargetReadControl>,
+        arm_a_read: AtomicBool,
+    }
+
+    impl VfsProvider for RetargetProvider {
+        fn capabilities(&self) -> Capabilities {
+            self.inner.capabilities()
+        }
+
+        fn list(&self, path: &VPath, opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+            self.inner.list(path, opts)
+        }
+
+        fn metadata(&self, path: &VPath) -> helm_vfs::Result<Metadata> {
+            if path == &vp("/b.txt") && self.control.first_read_entered() {
+                self.control.release_and_wait_for_worker();
+            }
+            self.inner.metadata(path)
+        }
+
+        fn read(&self, path: &VPath) -> helm_vfs::Result<ReadHandle> {
+            let inner = self.inner.read(path)?;
+            if path == &vp("/a.txt") && self.arm_a_read.swap(false, Ordering::SeqCst) {
+                Ok(ReadHandle::new(Box::new(RetargetReadSource {
+                    inner,
+                    control: Arc::clone(&self.control),
+                    calls: 0,
+                })))
+            } else {
+                Ok(inner)
+            }
+        }
+    }
+
+    struct RetargetReadSource {
+        inner: ReadHandle,
+        control: Arc<RetargetReadControl>,
+        calls: usize,
+    }
+
+    impl ReadSource for RetargetReadSource {
+        fn read_chunk(&mut self, buf: &mut [u8]) -> helm_vfs::Result<usize> {
+            self.calls += 1;
+            self.control.enter_read(self.calls);
+            let cap = if self.calls == 1 { 4 } else { buf.len() };
+            self.inner.read(&mut buf[..cap])
+        }
+    }
+
+    impl Drop for RetargetReadSource {
+        fn drop(&mut self) {
+            self.control.worker_dropped();
+        }
+    }
+
+    #[derive(Default)]
+    struct RetargetReadControl {
+        state: Mutex<RetargetReadState>,
+        changed: Condvar,
+    }
+
+    #[derive(Default)]
+    struct RetargetReadState {
+        first_read_entered: bool,
+        released: bool,
+        read_calls: usize,
+        worker_dropped: bool,
+    }
+
+    impl RetargetReadControl {
+        fn enter_read(&self, call: usize) {
+            let mut state = lock_or_recover(&self.state);
+            state.read_calls = call;
+            if call == 1 {
+                state.first_read_entered = true;
+                self.changed.notify_all();
+                while !state.released {
+                    state = self
+                        .changed
+                        .wait(state)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+            } else {
+                self.changed.notify_all();
+            }
+        }
+
+        fn first_read_entered(&self) -> bool {
+            lock_or_recover(&self.state).first_read_entered
+        }
+
+        fn wait_until_first_read(&self) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut state = lock_or_recover(&self.state);
+            while !state.first_read_entered {
+                let now = Instant::now();
+                assert!(now < deadline, "A worker did not enter its blocked read");
+                let result = self
+                    .changed
+                    .wait_timeout(state, deadline.saturating_duration_since(now));
+                let (next, _) = result.unwrap_or_else(PoisonError::into_inner);
+                state = next;
+            }
+        }
+
+        fn release_and_wait_for_worker(&self) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut state = lock_or_recover(&self.state);
+            state.released = true;
+            self.changed.notify_all();
+            while state.read_calls < 2 && !state.worker_dropped {
+                let now = Instant::now();
+                assert!(now < deadline, "A worker did not resume after release");
+                let result = self
+                    .changed
+                    .wait_timeout(state, deadline.saturating_duration_since(now));
+                let (next, _) = result.unwrap_or_else(PoisonError::into_inner);
+                state = next;
+            }
+        }
+
+        fn worker_dropped(&self) {
+            let mut state = lock_or_recover(&self.state);
+            state.worker_dropped = true;
+            self.changed.notify_all();
+        }
+
+        fn read_calls(&self) -> usize {
+            lock_or_recover(&self.state).read_calls
+        }
+    }
+
+    fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
