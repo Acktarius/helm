@@ -1,0 +1,24 @@
+{
+  "change": "v2-c-release-gate",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Single static Linux binary packaging for helm-tui",
+      "library": "openspec/changes/v2-c-release-gate/scripts/package-tui-static.sh (Docker rust:alpine musl build)",
+      "runtimeOwner": "the packaging script executed by a release operator; release.yml tui-static job on tags/dispatch",
+      "writes": "dist/helm-tui-<version>-x86_64-linux-musl + .sha256",
+      "reads": "workspace sources; rust:alpine toolchain inside the container",
+      "uiConsumer": "NAS/ssh users running the scp-able binary; GitHub draft Release assets",
+      "evidence": "local script run: artifact produced, static-linkage check green (task 1.2)"
+    },
+    {
+      "capability": "Plain-SSH daily-workflow acceptance against the packaged binary",
+      "library": "openspec/changes/v2-c-release-gate/scripts/e2e-tui-ssh.sh (containerized sshd + PTY ssh driver)",
+      "runtimeOwner": "the acceptance script driving ssh -tt into the glibc-free container running the static binary",
+      "writes": "fixture copy destination inside the container (asserted byte-exact)",
+      "reads": "rendered TUI frames over the real ssh channel; fixture tree",
+      "uiConsumer": "release gate for V2-c completion (docs/V2-PLAN.md exit line)",
+      "evidence": "green acceptance run over real ssh (task 2.2); recorded summary in the change dir"
+    }
+  ]
+}

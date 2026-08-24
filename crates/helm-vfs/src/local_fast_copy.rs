@@ -252,10 +252,12 @@ fn try_ficlone(src: &File, dst: &File) -> bool {
         return false;
     }
 
-    // FICLONE: _IOW(0x94, 9, int) — clone src into dst (reflink).
-    const FICLONE: libc::c_ulong = 0x4004_9409;
+    // FICLONE: _IOW(0x94, 9, int) — clone src into dst (reflink). libc's
+    // `FICLONE` is already typed as `Ioctl` (c_ulong on gnu, c_int on musl),
+    // matching whatever `ioctl`'s second parameter expects on each target —
+    // a locally hardcoded `c_ulong` compiles on gnu but not musl.
     // SAFETY: both fds are open files we own; ioctl either clones or fails.
-    let rc = unsafe { libc::ioctl(dst.as_raw_fd(), FICLONE, src.as_raw_fd()) };
+    let rc = unsafe { libc::ioctl(dst.as_raw_fd(), libc::FICLONE, src.as_raw_fd()) };
     rc == 0
 }
 

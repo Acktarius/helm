@@ -1,6 +1,10 @@
 # Rust / Cargo
 /target/
 
+# Packaging script output (openspec/changes/v2-c-release-gate/scripts/
+# package-tui-static.sh writes the static helm-tui artifact + checksum here)
+/dist/
+
 # cargo-fuzz build / crash artefacts (corpus seeds stay tracked)
 crates/helm-vfs/fuzz/target/
 crates/helm-vfs/fuzz/artifacts/

@@ -161,8 +161,19 @@ after success. First-seen host keys require typed acceptance, while changed keys
 route. A successful connection opens its remote root in the active pane. The connection view
 falls back to a resize message below 30×6. An isolated release-binary PTY loop proves palette
 entry, save, password and TOFU prompts, remote-pane open, disconnect, mismatch refusal, delete,
-and secret-free TOML persistence against an embedded SFTP fixture. Static packaging and the final
-plain-SSH acceptance remain open, so this does not mark V2-c complete.
+and secret-free TOML persistence against an embedded SFTP fixture. **Both remaining gates closed
+2026-08-24.** Static packaging (`scripts/package-tui-static.sh`, Docker `rust:alpine`) produces a
+checksummed static `x86_64-unknown-linux-musl` binary, verified by an `ldd`/`file` message-text
+probe rather than exit code; `release.yml`'s `tui-static` job reproduces the same build and check
+on tag/dispatch triggers and attaches the artifact to the draft Release or workflow artifacts.
+The final plain-SSH acceptance (`scripts/e2e-tui-ssh.sh`) drives the packaged binary over a real
+`ssh -tt` PTY into a throwaway glibc-free Alpine sshd container through the full daily workflow —
+startup render, navigation, Ctrl+F filter, F5 copy with byte-exact ssh readback, F3 view, Alt+F7
+search, and clean exit — and passed green.
+
+**V2-c: complete.** The daily workflow passes over plain ssh against the packaged
+static binary through the same core code paths as desktop, with the terminal
+keymap variant honored.
 
 **Exit:** full daily workflow over plain ssh; every capability exercised through the
 same core code paths as desktop; terminal keymap variant honored.
