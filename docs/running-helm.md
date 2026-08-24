@@ -1709,12 +1709,30 @@ acceptance, automatic remote-pane open, viewer proof, disconnect, changed-key re
 delete. It also checks that the TOML store contains no password and prints
 `TUI_CONNECTIONS_OK` only after every checkpoint passes.
 
+Static packaging and the final plain-SSH acceptance run against the packaged binary itself,
+closing the last two V2-c gates:
+
+```bash
+bash openspec/changes/archive/2026-08-24-v2-c-release-gate/scripts/package-tui-static.sh
+bash openspec/changes/archive/2026-08-24-v2-c-release-gate/scripts/e2e-tui-ssh.sh
+```
+
+The packaging script needs Docker only (no host musl toolchain, cmake, or Go required): it
+builds `helm-tui` for `x86_64-unknown-linux-musl` inside a `rust:alpine` container, checks the
+result is really static (`ldd`/`file` probes on the message text, not exit code — static-pie
+binaries exit 0), and writes `dist/helm-tui-<version>-x86_64-linux-musl` plus a `.sha256`
+checksum. The acceptance loop needs Docker, `ssh`, and `ssh-keygen` on `PATH`: it boots a
+throwaway glibc-free Alpine sshd container (ephemeral host key, generated client keypair,
+key-only auth) with the packaged binary and a fixture tree bind-mounted in, then drives it over
+a real `ssh -tt` PTY through startup render, pane navigation, Ctrl+F filter, selection, F5 copy
+(read back byte-exact over a fresh ssh connection afterwards), F3 view, Alt+F7 search, and clean
+exit, printing `TUI_SSH_E2E_OK`. Both scripts are dependency-free beyond Docker/ssh and the repo
+toolchain — no extra Python packages.
+
 ### What does not
 
 - Hotlist and history UI remain outside this V2-c slice. F4 / `file.edit` is already shipped
   at CLI/core; see § External editor.
-- Static-binary packaging and final plain-SSH acceptance remain V2-c work. The committed PTY
-  loops prove the local product paths, not that final SSH gate.
 
 Browse-only when the queue journal cannot open: navigation stays up, status reports writes
 unavailable (same policy as desktop).

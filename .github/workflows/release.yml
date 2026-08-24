@@ -166,3 +166,107 @@ jobs:
           uploadWorkflowArtifacts: true
           # Intentionally omit tagName / releaseName / releaseDraft so a
           # workflow_dispatch run does not create a GitHub Release.
+
+  # --- Static helm-tui (Linux, x86_64-unknown-linux-musl) ---
+  # scripts/package-tui-static.sh (openspec/changes/archive/2026-08-24-v2-c-release-gate) is the
+  # canonical local repro (Docker rust:alpine); this job cross-builds on the
+  # ubuntu runner instead (musl-tools + cmake; runners already ship go and a
+  # C compiler, which aws-lc-sys needs) to avoid a Docker-in-CI dependency.
+  tui-static:
+    name: tui-static (linux-musl)
+    runs-on: ubuntu-latest
+    # Waits on `release` so the tag-run draft Release already exists before
+    # this job tries to attach assets to it.
+    needs: release
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Install musl cross-build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools cmake
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: tui-static
+
+      # Point the cc/cmake builds (aws-lc-sys) and the linker at the musl
+      # compiler explicitly — without this the target's C objects can be
+      # picked up from the default glibc toolchain.
+      - name: Build static helm-tui
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+        run: cargo build --release -p helm-tui --target x86_64-unknown-linux-musl
+
+      # Mirrors scripts/package-tui-static.sh's check_static: ldd reporting
+      # "not a dynamic executable" (classic static message) or "statically
+      # linked" (observed for static-pie binaries, exit 0) both mean static —
+      # trust the message text, not ldd's exit code — with the same file(1)
+      # fallback for hosts whose ldd words it differently.
+      - name: Verify static linkage
+        run: |
+          set -euo pipefail
+          bin="target/x86_64-unknown-linux-musl/release/helm-tui"
+          ldd_out="$(ldd "$bin" 2>&1)" || true
+          file_out="$(file "$bin" 2>&1)" || true
+          if [[ "$file_out" != *"ELF 64-bit"* || "$file_out" != *"x86-64"* ]]; then
+            echo "static-check: FAIL: $bin is not an x86-64 64-bit ELF binary" >&2
+            printf 'file: %s\n' "$file_out" >&2
+            exit 1
+          fi
+          if [[ "$ldd_out" == *"not a dynamic executable"* || "$ldd_out" == *"statically linked"* ]]; then
+            echo "static-check: PASS ($bin is statically linked)"
+          elif [[ "$file_out" == *"statically linked"* || "$file_out" == *"static-pie"* ]]; then
+            echo "static-check: PASS via file probe ($bin is statically linked)"
+          else
+            echo "static-check: FAIL: neither ldd nor file confirmed static linkage for $bin" >&2
+            printf 'ldd: %s\nfile: %s\n' "$ldd_out" "$file_out" >&2
+            exit 1
+          fi
+
+      # Tag runs name from the tag; dispatch runs fall back to the short sha,
+      # consistent with the installer jobs having no stable version on
+      # dispatch either.
+      - name: Name and checksum the artifact
+        id: artifact
+        run: |
+          set -euo pipefail
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            name="helm-tui-${GITHUB_REF_NAME}-x86_64-linux-musl"
+          else
+            name="helm-tui-dispatch-${GITHUB_SHA::7}-x86_64-linux-musl"
+          fi
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-musl/release/helm-tui "dist/$name"
+          chmod +x "dist/$name"
+          (cd dist && sha256sum "$name" > "$name.sha256")
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Attach to draft Release (tag)
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" \
+            "dist/${{ steps.artifact.outputs.name }}" \
+            "dist/${{ steps.artifact.outputs.name }}.sha256" \
+            --clobber
+
+      - name: Upload workflow artifacts (dispatch)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: |
+            dist/${{ steps.artifact.outputs.name }}
+            dist/${{ steps.artifact.outputs.name }}.sha256
+          if-no-files-found: error

@@ -1,0 +1,98 @@
+<!-- forge-brief-specs-hash:365704474d169a5f -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>v2-c-release-gate — operator brief</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+         Helvetica, Arial, sans-serif; color: #1d2733; background: #fdfdfc;
+         max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.55; }
+  h1 { font-size: 1.5rem; border-bottom: 2px solid #d9d4c8; padding-bottom: .4rem; }
+  h2 { font-size: 1.15rem; margin-top: 1.8rem; }
+  code { background: #f0ede6; padding: .1em .3em; border-radius: 3px; font-size: .92em; }
+  ul { padding-left: 1.3rem; }
+  .risk { background: #fff6e8; border-left: 3px solid #d9a441; padding: .5rem .8rem; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>if (window.mermaid) mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+<h1>Closing the V2-c release gates</h1>
+
+<h2>TL;DR</h2>
+<p>After this change, Helm's terminal app can be packaged as one
+self-contained Linux binary you can copy to any machine (a NAS, a server) and
+run over a plain ssh session — and there is an automated test that proves the
+whole daily workflow really works that way. These are the last two open items
+blocking the V2 release.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>One command that produces <code>dist/helm-tui-&lt;version&gt;-x86_64-linux-musl</code>
+      — a single file with no library dependencies — plus a checksum. The
+      only thing your machine needs is Docker.</li>
+  <li>A second command that spins up a disposable ssh server in a container,
+      copies the packaged binary in, connects to it over real ssh, and drives
+      a full day's workflow (browse, filter, select, copy, view, search,
+      quit), checking actual file contents at every step. Green means "works
+      over plain ssh", not "probably works".</li>
+  <li>The GitHub release pipeline attaches that same static binary to every
+      tagged release.</li>
+  <li>A small portability bug fix the static build uncovered: the fast-copy
+      code used a Linux constant typed for one C library flavor; it now uses
+      the portable definition. Same behavior, builds everywhere.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>The build runs inside an Alpine Linux container, whose Rust toolchain
+produces fully static binaries by default. The acceptance test then mounts
+that binary into a second, throwaway Alpine container running an ssh server
+with one-time keys — and because Alpine has no glibc at all, a wrongly-built
+(dynamic) binary cannot even start there, so the test doubles as proof of
+static packaging.</p>
+<pre class="mermaid">
+flowchart LR
+  A[package script] -->|builds in rust:alpine| B[static helm-tui binary + checksum]
+  B --> C[throwaway sshd container]
+  D[acceptance driver] -->|real ssh -tt session| C
+  D -->|asserts rendered screens + copied bytes| E[green = V2-c gate closed]
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li><code>bash openspec/changes/v2-c-release-gate/scripts/package-tui-static.sh</code>
+      — build the static binary (first run ~15 min, cached after).</li>
+  <li><code>bash openspec/changes/v2-c-release-gate/scripts/e2e-tui-ssh.sh</code>
+      — run the plain-ssh acceptance loop (a few minutes).</li>
+  <li>Tagged releases now include the TUI binary alongside desktop installers.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<p class="risk">The acceptance run surfaced a likely product bug (recorded as
+a finding, not fixed here): when a filter hides the row the cursor was on,
+pressing F3 still opens that hidden entry instead of refusing or moving to a
+visible row. The test works around it with one extra keystroke; the bug
+deserves its own follow-up.</p>
+<ul>
+  <li>The CI job is written to mirror the local script but can only be truly
+      exercised on a tag/dispatch run on GitHub.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Real-GPU frame-budget verification (no hardware available right now —
+      explicitly skipped by you).</li>
+  <li>Windows/macOS static packaging; changing the ssh/crypto libraries.</li>
+  <li>Actually publishing a release or pushing anything — that stays yours.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ul>
+  <li>Group 1 — packaging script + verified static build (2 tasks) — done.</li>
+  <li>Group 2 — plain-ssh acceptance loop, run to green (2 tasks) — done.</li>
+  <li>Group 3 — release-pipeline job + docs updates (2 tasks).</li>
+</ul>
+</body>
+</html>

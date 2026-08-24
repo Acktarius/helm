@@ -1,0 +1,16 @@
+{
+  "change": "v2-c-release-gate",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "package-static-binary",
+      "cmd": "bash openspec/changes/v2-c-release-gate/scripts/package-tui-static.sh",
+      "expect": "static-check: PASS"
+    },
+    {
+      "name": "plain-ssh-daily-workflow",
+      "cmd": "bash openspec/changes/v2-c-release-gate/scripts/e2e-tui-ssh.sh",
+      "expect": "TUI_SSH_E2E_OK"
+    }
+  ]
+}
