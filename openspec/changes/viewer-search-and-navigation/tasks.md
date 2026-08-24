@@ -48,18 +48,18 @@
 
 ## 5. Shared desktop search and navigation
 
-- [ ] 5.1 Extend `filePreview.ts` with per-surface search drafts, typed command
+- [x] 5.1 Extend `filePreview.ts` with per-surface search drafts, typed command
       routing, single-flight polling only while searching, generation guards,
       settled/no-match/failed states, navigation-revision consumption, and
       UTF-8-byte-to-JavaScript-index match segmentation. Unit tests prove no
       stale paint, no poll after settlement, one scroll per revision, exact
       multibyte highlighting, and quick-view draft retention without auto-scan.
-- [ ] 5.2 Extend `FilePreview.tsx` with the shared search/goto bar, Match case,
+- [x] 5.2 Extend `FilePreview.tsx` with the shared search/goto bar, Match case,
       status, active/all match marks, next/previous actions, one-based line
       validation, and honest loading/failure presentation while retaining the
       last good window. Persist each surface's Wrap toggle only after typed
       settings readback; add presentation and accessibility tests.
-- [ ] 5.3 Wire F3 Ctrl+F and Ctrl+G plus quick-view Ctrl+Shift+F and Ctrl+G,
+- [x] 5.3 Wire F3 Ctrl+F and Ctrl+G plus quick-view Ctrl+Shift+F and Ctrl+G,
       Enter/Shift+Enter/Esc focus behavior, and the core-resolved
       `view.quick_search_open` route. Preserve Ctrl+F pane-filter ownership
       under quick view and existing F3/quick-view close/navigation behavior;

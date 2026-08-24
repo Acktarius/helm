@@ -55,6 +55,8 @@ export interface KeyboardRouteDeps {
   gate: ChordConfirmGate;
   /** `ChordResolver.feed`. */
   feed: (event: KeyEventLike) => Promise<FeedOutcome>;
+  /** Narrow escape hatch for a product-owned chord from one known input. */
+  allowEditableTarget?: (event: RoutableKeyEvent) => boolean;
   setPending: (sequence: readonly string[]) => void;
   onExecuted: (id: string, pane?: ExecutedPane) => void;
   onNeedsName: (id: string) => void;
@@ -68,9 +70,15 @@ export async function routeKeyDown(
   event: RoutableKeyEvent,
   deps: KeyboardRouteDeps,
 ): Promise<void> {
-  if (isEditableTarget(event.target)) {
+  const editableTarget = isEditableTarget(event.target);
+  const allowedEditableTarget = editableTarget && deps.allowEditableTarget?.(event) === true;
+  if (editableTarget && !allowedEditableTarget) {
     return;
   }
+  // `preventDefault()` after `await feed()` cannot beat the browser's native
+  // action. The only editable-target chord allowed by the shell is Quick
+  // View's Ctrl+F, so claim it synchronously before core resolves it.
+  if (allowedEditableTarget) event.preventDefault();
 
   // While any modal chrome owns focus, do not feed chords (Esc/Enter belong to
   // the dialog — cancel must never dispatch a workspace command). This has to
@@ -111,7 +119,7 @@ export async function routeKeyDown(
   // Post-resolution this cannot cancel native defaults any more (see the
   // eager claim above) — it remains for callers that pass long-lived
   // event-like objects and to document that core claimed the key.
-  if (outcome.kind !== "unbound") {
+  if (outcome.kind !== "unbound" && !allowedEditableTarget) {
     event.preventDefault();
   }
 

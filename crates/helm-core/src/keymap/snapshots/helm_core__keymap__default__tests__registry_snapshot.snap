@@ -1634,7 +1634,9 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
-    "bindings": []
+    "bindings": [
+      "Ctrl+Shift+F"
+    ]
   },
   {
     "id": "view.quick_toggle",

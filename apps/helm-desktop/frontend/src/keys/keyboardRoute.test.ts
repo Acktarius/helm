@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import type { OverlayChordState } from "../overlays/suppress";
+import { isQuickViewPaneFilterShortcut } from "../overlays/quickview";
+import { focusQuickFilter, registerQuickFilter } from "../panel/quickFilterFocus";
 import type { ChosenSetMark, ConfirmDeleteRequest } from "./confirmDelete";
 import { routeKeyDown, type KeyboardRouteDeps } from "./keyboardRoute";
 import type { FeedOutcome } from "./resolver";
@@ -355,6 +357,55 @@ describe("native editable target routing", () => {
     expect(selectors).toEqual(["[contenteditable]"]);
     expect(h.fed).toEqual([]);
     expect(h.prevented).toBe(0);
+  });
+});
+
+describe("viewer_search_shortcuts", () => {
+  it("claims Ctrl+F from the Quick View search input before core resolves", async () => {
+    let resolveFeed: ((outcome: FeedOutcome) => void) | undefined;
+    const h = harness(
+      () =>
+        new Promise<FeedOutcome>((resolve) => {
+          resolveFeed = resolve;
+        }),
+    );
+    h.deps.allowEditableTarget = isQuickViewPaneFilterShortcut;
+    const focused: string[] = [];
+    const unregister = registerQuickFilter("left", () => ({
+      focus: () => focused.push("left-filter"),
+    }));
+    h.deps.onExecuted = (id) => {
+      h.executed.push({ id });
+      if (id === "ui.quick_filter_open") focusQuickFilter("left");
+    };
+
+    try {
+      const routed = routeKeyDown(
+        {
+          ...event(h, "f"),
+          ctrlKey: true,
+          shiftKey: false,
+          target: {
+            tagName: "INPUT",
+            getAttribute: (name: string) =>
+              name === "data-testid" ? "quick-view-search-input" : null,
+          },
+        },
+        h.deps,
+      );
+
+      expect(h.prevented, "native Find must be claimed before the first await").toBe(1);
+      expect(h.fed).toHaveLength(1);
+      expect(h.executed).toEqual([]);
+      expect(focused).toEqual([]);
+      resolveFeed?.({ kind: "executed", id: "ui.quick_filter_open" });
+      await routed;
+      expect(h.executed).toEqual([{ id: "ui.quick_filter_open" }]);
+      expect(focused).toEqual(["left-filter"]);
+      expect(h.prevented).toBe(1);
+    } finally {
+      unregister();
+    }
   });
 });
 

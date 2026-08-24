@@ -63,6 +63,7 @@ describe("shellOverlayForCommand", () => {
     // Ctrl+Q quick-view is a pane content swap (task 3.2), not a shell overlay.
     expect(shellOverlayForCommand("view.quick_toggle")).toBeNull();
     expect(shellOverlayForCommand("view.quick_toggle")).not.toBe("viewer");
+    expect(shellOverlayForCommand("view.quick_search_open")).toBeNull();
     // Discriminating loser: find.start opens "find"; cancel / jump / viewer
     // must not. find.cancel is a dismiss command, not an open target.
     expect(shellOverlayForCommand("nav.parent")).not.toBe("find");

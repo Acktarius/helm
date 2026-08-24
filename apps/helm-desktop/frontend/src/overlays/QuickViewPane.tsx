@@ -13,6 +13,7 @@
 import { createEffect, createSignal, on, onCleanup, onMount, Show } from "solid-js";
 
 import { query } from "../api";
+import { dispatch, execute } from "../coreCommandGateway";
 import { FilePreview, previewMetaLabel } from "./FilePreview";
 import {
   createFilePreviewController,
@@ -24,11 +25,28 @@ export interface QuickViewProps {
   controller?: FilePreviewController;
   /** Bump after cursor moves / executed commands; mount always loads once. */
   revision?: number;
+  onControllerReady?: (controller: FilePreviewController | null) => void;
+  onBarClosed?: () => void;
 }
 
 export function QuickView(props: QuickViewProps) {
   const controller =
-    props.controller ?? createFilePreviewController({ query, source: "quick-view" });
+    props.controller ??
+    createFilePreviewController({
+      query,
+      source: "quick-view",
+      execute: (id, args) => execute(id, args as Record<string, unknown>),
+      settings: {
+        readWrap: async () => {
+          const result = await query("Settings");
+          if (!("Settings" in result)) throw new Error("expected Settings result");
+          return result.Settings.viewer.wrap_quick_view;
+        },
+        updateWrap: async (value) => {
+          await dispatch({ UpdateSettings: { wrap_quick_view: value } });
+        },
+      },
+    });
 
   const [tick, setTick] = createSignal(0);
   const snap = () => {
@@ -41,7 +59,11 @@ export function QuickView(props: QuickViewProps) {
     // subscription, cleaned on unmount (FilePreview subscribes separately
     // for the body).
     onCleanup(controller.subscribe(() => setTick((n) => n + 1)));
-    onCleanup(() => controller.dispose());
+    props.onControllerReady?.(controller);
+    onCleanup(() => {
+      props.onControllerReady?.(null);
+      controller.dispose();
+    });
     void controller.attach();
   });
   // Deferred: the mount already attached; without defer a remount carrying
@@ -73,7 +95,11 @@ export function QuickView(props: QuickViewProps) {
         </p>
       </header>
       <div class="quick-view__body">
-        <FilePreview controller={controller} testIdPrefix="quick-view" />
+        <FilePreview
+          controller={controller}
+          testIdPrefix="quick-view"
+          onBarClosed={props.onBarClosed}
+        />
       </div>
     </div>
   );

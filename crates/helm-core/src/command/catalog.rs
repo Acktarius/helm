@@ -623,7 +623,7 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             CommandId::new("view.quick_search_open"),
             "Open Quick View Search",
             Category::File,
-            None,
+            Some("Ctrl+Shift+F"),
         ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("view.quick_toggle"),

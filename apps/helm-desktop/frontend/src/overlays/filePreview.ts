@@ -23,13 +23,43 @@ import type {
   ResolvedViewerMode,
   ViewHexRow,
   ViewImageInfo,
+  ViewMatchSpan,
+  ViewNavigationState,
   ViewResult,
+  ViewSearchArgs,
+  ViewSearchNavigateArgs,
+  ViewSearchState,
   ViewSyntaxSpan,
+  ViewTargetArgs,
   ViewTextLine,
+  ViewGotoLineArgs,
 } from "../generated/api";
 import { needsRefetch, windowFor, type Viewport, type WindowRequest } from "../panel/window";
 
 export type PreviewQueryFn = (q: Query) => Promise<QueryResult>;
+
+export type PreviewCommandId =
+  | "view.search"
+  | "view.search_next"
+  | "view.search_previous"
+  | "view.search_clear"
+  | "view.goto_line";
+
+export type PreviewCommandArgs =
+  | ViewSearchArgs
+  | ViewSearchNavigateArgs
+  | ViewTargetArgs
+  | ViewGotoLineArgs;
+
+export type PreviewExecuteFn = (
+  id: PreviewCommandId,
+  args: PreviewCommandArgs,
+) => Promise<unknown>;
+
+export interface PreviewSettingsOperations {
+  readWrap: () => Promise<boolean>;
+  updateWrap: (value: boolean) => Promise<void>;
+}
 
 /** Which core session this preview renders. */
 export type PreviewSourceKind = "view" | "quick-view";
@@ -43,10 +73,14 @@ const FIRST_WINDOW: WindowRequest = { offset: 0, len: 100 };
 /** Trailing debounce for cursor-follow reloads (quick-view). */
 export const PREVIEW_RELOAD_DEBOUNCE_MS = 120;
 
+/** Slow enough not to flood the gateway, quick enough for visible progress. */
+export const PREVIEW_SEARCH_POLL_MS = 80;
+
 /** One styled run within a rendered text line. */
 export interface PreviewSegment {
   text: string;
   kind: "plain" | "keyword" | "comment" | "string";
+  match?: "match" | "active";
 }
 
 export interface PreviewTextRow {
@@ -76,6 +110,18 @@ export interface FilePreviewSnapshot {
   /** Window position over the file, 0..1, from byte offsets; null unknown. */
   position: number | null;
   wrap: boolean;
+  wrapSaving: boolean;
+  wrapError: string | null;
+  wrapErrorKind: ApiErrorKind | null;
+  barMode: "closed" | "search" | "goto";
+  /** Increments for each explicit open so an already-visible bar re-focuses. */
+  barFocusRevision: number;
+  searchDraft: string;
+  matchCase: boolean;
+  gotoDraft: string;
+  search: ViewSearchState | null;
+  searchError: string | null;
+  searchErrorKind: ApiErrorKind | null;
   loading: boolean;
   /** No session to render (fresh surface, directory cursor, …). */
   missing: boolean;
@@ -92,9 +138,39 @@ export interface FilePreviewController {
   attachDebounced: () => void;
   /** The scroller moved / resized: fetch the window it needs, coalesced. */
   ensureWindow: (viewport: Viewport) => void;
+  openSearch: () => void;
+  openGoto: () => void;
+  closeBar: () => void;
+  setSearchDraft: (needle: string) => void;
+  setMatchCase: (matchCase: boolean) => void;
+  setGotoDraft: (line: string) => void;
+  startSearch: () => Promise<void>;
+  nextMatch: () => Promise<void>;
+  previousMatch: () => Promise<void>;
+  clearSearch: () => Promise<void>;
+  gotoLine: (line: number) => Promise<void>;
+  /** Returns a navigation target once, after its bounded window has landed. */
+  takePendingScroll: () => { revision: number; line: number } | null;
+  initializeWrap: () => Promise<void>;
+  setWrapPersisted: (wrap: boolean) => Promise<void>;
   setWrap: (wrap: boolean) => void;
   /** Drop timers; safe to call on unmount. */
   dispose: () => void;
+}
+
+/** Shared Enter/button rule: changed criteria restart, landed criteria navigate. */
+export function activatePreviewSearch(
+  controller: FilePreviewController,
+  direction: "next" | "previous",
+): Promise<void> {
+  const snapshot = controller.snapshot();
+  if (snapshot.search?.phase === "searching") return Promise.resolve();
+  const landedCriteria =
+    snapshot.search != null &&
+    snapshot.search.criteria.needle === snapshot.searchDraft &&
+    snapshot.search.criteria.match_case === snapshot.matchCase;
+  if (!landedCriteria) return controller.startSearch();
+  return direction === "previous" ? controller.previousMatch() : controller.nextMatch();
 }
 
 function emptySnapshot(wrap: boolean): FilePreviewSnapshot {
@@ -111,6 +187,17 @@ function emptySnapshot(wrap: boolean): FilePreviewSnapshot {
     exhausted: false,
     position: null,
     wrap,
+    wrapSaving: false,
+    wrapError: null,
+    wrapErrorKind: null,
+    barMode: "closed",
+    barFocusRevision: 0,
+    searchDraft: "",
+    matchCase: false,
+    gotoDraft: "",
+    search: null,
+    searchError: null,
+    searchErrorKind: null,
     loading: false,
     missing: false,
     error: null,
@@ -153,6 +240,7 @@ function errorText(err: unknown): { message: string; kind: ApiErrorKind | null }
 export function segmentWindowLines(
   lines: ViewTextLine[],
   spans: ViewSyntaxSpan[],
+  matchSpans: ViewMatchSpan[] = [],
 ): PreviewTextRow[] {
   // Line start offsets within the concatenated text.
   const starts: number[] = [];
@@ -166,29 +254,77 @@ export function segmentWindowLines(
   return lines.map((line, i) => {
     const lineStart = starts[i]!;
     const lineEnd = lineStart + line.text.length;
-    const segments: PreviewSegment[] = [];
-    let pos = lineStart;
-    for (const span of ordered) {
-      const start = Math.max(span.start, lineStart);
-      const end = Math.min(span.end, lineEnd);
-      if (end <= pos || start >= lineEnd) continue;
-      if (start > pos) {
-        segments.push({ text: line.text.slice(pos - lineStart, start - lineStart), kind: "plain" });
-      }
-      segments.push({
-        text: line.text.slice(start - lineStart, end - lineStart),
+    const localSyntax = ordered
+      .map((span) => ({
+        start: Math.max(span.start, lineStart) - lineStart,
+        end: Math.min(span.end, lineEnd) - lineStart,
         kind: span.kind,
+      }))
+      .filter((span) => span.end > span.start);
+    const localMatches = matchSpans
+      .filter((span) => Number(span.line_index) === Number(line.line_index))
+      .map((span) => ({
+        start: utf8ByteToJsIndex(line.text, Number(span.byte_start)),
+        end: utf8ByteToJsIndex(line.text, Number(span.byte_end)),
+        active: span.active,
+      }))
+      .filter((span) => span.end > span.start);
+    const boundaries = new Set<number>([0, line.text.length]);
+    for (const span of localSyntax) {
+      boundaries.add(span.start);
+      boundaries.add(span.end);
+    }
+    for (const span of localMatches) {
+      boundaries.add(span.start);
+      boundaries.add(span.end);
+    }
+    const points = [...boundaries].sort((a, b) => a - b);
+    const segments: PreviewSegment[] = [];
+    for (let point = 0; point < points.length - 1; point += 1) {
+      const start = points[point]!;
+      const end = points[point + 1]!;
+      if (end <= start) continue;
+      const syntax = localSyntax.find((span) => span.start <= start && span.end >= end);
+      const matching = localMatches.filter((span) => span.start <= start && span.end >= end);
+      const match = matching.some((span) => span.active)
+        ? "active"
+        : matching.length > 0
+          ? "match"
+          : undefined;
+      segments.push({
+        text: line.text.slice(start, end),
+        kind: syntax?.kind ?? "plain",
+        ...(match === undefined ? {} : { match }),
       });
-      pos = end;
     }
-    if (pos < lineEnd) {
-      segments.push({ text: line.text.slice(pos - lineStart), kind: "plain" });
-    }
-    if (segments.length === 0) {
-      segments.push({ text: "", kind: "plain" });
-    }
+    if (segments.length === 0) segments.push({ text: "", kind: "plain" });
     return { lineIndex: Number(line.line_index), segments };
   });
+}
+
+/** Map a UTF-8 byte boundary from core to a JavaScript UTF-16 string index. */
+export function utf8ByteToJsIndex(text: string, byteOffset: number): number {
+  const target = Math.max(0, byteOffset);
+  let bytes = 0;
+  let index = 0;
+  for (const character of text) {
+    const codePoint = character.codePointAt(0)!;
+    const width =
+      codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
+    if (bytes + width > target) break;
+    bytes += width;
+    index += character.length;
+  }
+  return index;
+}
+
+export function parseGotoLine(value: string): { line: number } | { error: string } {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return { error: "Enter a positive whole line number." };
+  const line = Number(trimmed);
+  return Number.isSafeInteger(line) && line > 0
+    ? { line }
+    : { error: "Enter a positive whole line number." };
 }
 
 function applyView(
@@ -197,19 +333,28 @@ function applyView(
   previous: FilePreviewSnapshot,
 ): FilePreviewSnapshot {
   const base: FilePreviewSnapshot = {
-    ...emptySnapshot(previous.wrap),
+    ...previous,
     path: view.path,
     mode: view.mode,
     encoding: view.encoding ?? null,
     fileSize: view.file_size,
     held: request,
+    loading: false,
+    missing: false,
+    error: null,
+    errorKind: null,
+    search: view.search ?? null,
+    searchError: view.search?.failure?.reason ?? null,
+    searchErrorKind: view.search?.failure?.kind ?? null,
   };
   if ("Text" in view.payload) {
     const window = view.payload.Text;
     const firstByte = window.lines[0]?.byte_offset;
     return {
       ...base,
-      textRows: segmentWindowLines(window.lines, window.spans),
+      textRows: segmentWindowLines(window.lines, window.spans, window.match_spans ?? []),
+      hexRows: null,
+      imageInfo: null,
       totalRows: Number(window.indexed_lines),
       exhausted: window.exhausted,
       position:
@@ -221,26 +366,53 @@ function applyView(
     const firstByte = window.rows[0]?.offset;
     return {
       ...base,
+      textRows: null,
       hexRows: window.rows,
+      imageInfo: null,
       totalRows: Math.ceil(view.file_size / HEX_ROW_BYTES),
       exhausted: true,
       position:
         firstByte != null && view.file_size > 0 ? Number(firstByte) / view.file_size : null,
     };
   }
-  return { ...base, imageInfo: view.payload.Image, totalRows: 0, exhausted: true };
+  return {
+    ...base,
+    textRows: null,
+    hexRows: null,
+    imageInfo: view.payload.Image,
+    totalRows: 0,
+    exhausted: true,
+  };
+}
+
+function clearSearchPresentation(state: FilePreviewSnapshot): FilePreviewSnapshot {
+  return {
+    ...state,
+    textRows:
+      state.textRows?.map((row) => ({
+        ...row,
+        segments: row.segments.map(({ match: _match, ...segment }) => segment),
+      })) ?? null,
+    search: null,
+    searchError: null,
+    searchErrorKind: null,
+  };
 }
 
 export function createFilePreviewController(deps: {
   query: PreviewQueryFn;
+  execute?: PreviewExecuteFn;
+  settings?: PreviewSettingsOperations;
   source: PreviewSourceKind;
   debounceMs?: number;
+  pollMs?: number;
   setTimeout?: typeof setTimeout;
   clearTimeout?: typeof clearTimeout;
 }): FilePreviewController {
   const schedule = deps.setTimeout ?? setTimeout;
   const unschedule = deps.clearTimeout ?? clearTimeout;
   const debounceMs = deps.debounceMs ?? PREVIEW_RELOAD_DEBOUNCE_MS;
+  const pollMs = deps.pollMs ?? PREVIEW_SEARCH_POLL_MS;
 
   let state = emptySnapshot(false);
   const listeners = new Set<() => void>();
@@ -263,6 +435,20 @@ export function createFilePreviewController(deps: {
   // failure costs one query per real user action.
   let erroredRequest: WindowRequest | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let pollTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastNavigationRevision = -1;
+  let lastNavigationPath: string | null = null;
+  let navigationRequest: WindowRequest | null = null;
+  let navigationLanding: ViewNavigationState | null = null;
+  let pendingScroll: { revision: number; line: number } | null = null;
+  let wrapWriteGeneration = 0;
+
+  function cancelPoll(): void {
+    if (pollTimer != null) {
+      unschedule(pollTimer);
+      pollTimer = null;
+    }
+  }
 
   function isErroredRequest(request: WindowRequest): boolean {
     return (
@@ -289,13 +475,50 @@ export function createFilePreviewController(deps: {
       if (!("View" in result)) {
         throw new Error(`expected a View result, got ${Object.keys(result)[0]}`);
       }
+      const navigation = result.View.navigation ?? null;
+      if (
+        navigation != null &&
+        (result.View.path !== lastNavigationPath || navigation.revision > lastNavigationRevision)
+      ) {
+        lastNavigationPath = result.View.path;
+        lastNavigationRevision = navigation.revision;
+        navigationLanding = navigation;
+        const len = Math.max(1, request.len || FIRST_WINDOW.len);
+        navigationRequest = {
+          offset: Math.max(0, Number(navigation.target_line) - Math.floor(len / 2)),
+          len,
+        };
+      }
+      if (
+        navigationLanding != null &&
+        Number(navigationLanding.target_line) >= request.offset &&
+        Number(navigationLanding.target_line) < request.offset + request.len
+      ) {
+        pendingScroll = {
+          revision: Number(navigationLanding.revision),
+          line: Number(navigationLanding.target_line),
+        };
+        navigationLanding = null;
+        navigationRequest = null;
+      }
       erroredRequest = null;
       commit(applyView(result.View, request, state));
     } catch (err) {
       if (gen !== generation) return;
       if (missingSessionKind(err)) {
         erroredRequest = null;
-        commit({ ...emptySnapshot(state.wrap), missing: true });
+        commit({
+          ...emptySnapshot(state.wrap),
+          barMode: state.barMode,
+          barFocusRevision: state.barFocusRevision,
+          searchDraft: state.searchDraft,
+          matchCase: state.matchCase,
+          gotoDraft: state.gotoDraft,
+          wrapSaving: state.wrapSaving,
+          wrapError: state.wrapError,
+          wrapErrorKind: state.wrapErrorKind,
+          missing: true,
+        });
         return;
       }
       // Keep the held window and rows: the banner overlays what was on
@@ -304,7 +527,16 @@ export function createFilePreviewController(deps: {
       // instead of refetching the reset state forever.
       erroredRequest = request;
       const { message, kind } = errorText(err);
-      commit({ ...state, error: message, errorKind: kind });
+      if (state.search?.phase === "searching") {
+        commit({
+          ...state,
+          search: { ...state.search, phase: "failed" },
+          searchError: message,
+          searchErrorKind: kind,
+        });
+      } else {
+        commit({ ...state, error: message, errorKind: kind });
+      }
     }
   }
 
@@ -323,6 +555,11 @@ export function createFilePreviewController(deps: {
         while (request != null && gen === generation) {
           await fetchOnce(request, gen);
           if (gen !== generation) return;
+          if (navigationRequest != null) {
+            request = navigationRequest;
+            navigationRequest = null;
+            continue;
+          }
           const viewport = queuedViewport;
           queuedViewport = null;
           const next =
@@ -344,9 +581,19 @@ export function createFilePreviewController(deps: {
 
   async function attach(): Promise<void> {
     const gen = ++generation;
+    cancelPoll();
     queuedViewport = null;
     erroredRequest = null;
-    commit({ ...state, loading: true, error: null, errorKind: null, missing: false });
+    navigationRequest = null;
+    navigationLanding = null;
+    pendingScroll = null;
+    commit({
+      ...clearSearchPresentation(state),
+      loading: true,
+      error: null,
+      errorKind: null,
+      missing: false,
+    });
     await enqueue(FIRST_WINDOW, gen);
     if (gen === generation && state.loading) {
       commit({ ...state, loading: false });
@@ -354,6 +601,15 @@ export function createFilePreviewController(deps: {
   }
 
   function attachDebounced(): void {
+    // The cursor already points at another quick-view target. Invalidate the
+    // old generation now; the debounce delays only the replacement fetch.
+    cancelPoll();
+    generation += 1;
+    queuedViewport = null;
+    navigationRequest = null;
+    navigationLanding = null;
+    pendingScroll = null;
+    commit(clearSearchPresentation(state));
     if (debounceTimer != null) unschedule(debounceTimer);
     debounceTimer = schedule(() => {
       debounceTimer = null;
@@ -378,6 +634,99 @@ export function createFilePreviewController(deps: {
     void enqueue(request, generation);
   }
 
+  function executeOrThrow(id: PreviewCommandId, args: PreviewCommandArgs): Promise<unknown> {
+    if (deps.execute == null) return Promise.reject(new Error("viewer command executor unavailable"));
+    return deps.execute(id, args);
+  }
+
+  function currentRequest(): WindowRequest {
+    return state.held ?? FIRST_WINDOW;
+  }
+
+  function scheduleSearchPoll(gen: number): void {
+    cancelPoll();
+    if (gen !== generation || state.search?.phase !== "searching") return;
+    pollTimer = schedule(() => {
+      pollTimer = null;
+      void enqueue(currentRequest(), gen).then(() => {
+        if (gen === generation && state.search?.phase === "searching") {
+          scheduleSearchPoll(gen);
+        }
+      });
+    }, pollMs);
+  }
+
+  async function runSearchCommand(
+    id: PreviewCommandId,
+    args: PreviewCommandArgs,
+  ): Promise<void> {
+    cancelPoll();
+    const gen = ++generation;
+    queuedViewport = null;
+    navigationRequest = null;
+    navigationLanding = null;
+    pendingScroll = null;
+    commit({ ...state, searchError: null, searchErrorKind: null });
+    try {
+      await executeOrThrow(id, args);
+      if (gen !== generation) return;
+      await enqueue(currentRequest(), gen);
+      if (gen === generation) scheduleSearchPoll(gen);
+    } catch (err) {
+      if (gen !== generation) return;
+      const { message, kind } = errorText(err);
+      commit({ ...state, searchError: message, searchErrorKind: kind });
+    }
+  }
+
+  const target = deps.source;
+
+  async function initializeWrap(): Promise<void> {
+    if (deps.settings == null) return;
+    const writeGen = ++wrapWriteGeneration;
+    try {
+      const stored = await deps.settings.readWrap();
+      if (writeGen !== wrapWriteGeneration) return;
+      commit({ ...state, wrap: stored, wrapError: null, wrapErrorKind: null });
+    } catch (err) {
+      if (writeGen !== wrapWriteGeneration) return;
+      const { message, kind } = errorText(err);
+      commit({ ...state, wrapError: message, wrapErrorKind: kind });
+    }
+  }
+
+  async function setWrapPersisted(wrap: boolean): Promise<void> {
+    if (deps.settings == null) {
+      commit({ ...state, wrap });
+      return;
+    }
+    const writeGen = ++wrapWriteGeneration;
+    const previous = state.wrap;
+    commit({ ...state, wrapSaving: true, wrapError: null, wrapErrorKind: null });
+    try {
+      await deps.settings.updateWrap(wrap);
+      const stored = await deps.settings.readWrap();
+      if (writeGen !== wrapWriteGeneration) return;
+      commit({
+        ...state,
+        wrap: stored,
+        wrapSaving: false,
+        wrapError: null,
+        wrapErrorKind: null,
+      });
+    } catch (err) {
+      if (writeGen !== wrapWriteGeneration) return;
+      const { message, kind } = errorText(err);
+      commit({
+        ...state,
+        wrap: previous,
+        wrapSaving: false,
+        wrapError: message,
+        wrapErrorKind: kind,
+      });
+    }
+  }
+
   return {
     snapshot: () => ({ ...state }),
     subscribe: (listener) => {
@@ -389,6 +738,32 @@ export function createFilePreviewController(deps: {
     attach,
     attachDebounced,
     ensureWindow,
+    openSearch: () =>
+      commit({ ...state, barMode: "search", barFocusRevision: state.barFocusRevision + 1 }),
+    openGoto: () =>
+      commit({ ...state, barMode: "goto", barFocusRevision: state.barFocusRevision + 1 }),
+    closeBar: () => commit({ ...state, barMode: "closed" }),
+    setSearchDraft: (searchDraft) => commit({ ...state, searchDraft }),
+    setMatchCase: (matchCase) => commit({ ...state, matchCase }),
+    setGotoDraft: (gotoDraft) => commit({ ...state, gotoDraft }),
+    startSearch: () =>
+      runSearchCommand("view.search", {
+        target,
+        needle: state.searchDraft,
+        match_case: state.matchCase,
+      }),
+    nextMatch: () => runSearchCommand("view.search_next", { target, wrap: state.wrap }),
+    previousMatch: () =>
+      runSearchCommand("view.search_previous", { target, wrap: state.wrap }),
+    clearSearch: () => runSearchCommand("view.search_clear", { target }),
+    gotoLine: (line) => runSearchCommand("view.goto_line", { target, line }),
+    takePendingScroll: () => {
+      const value = pendingScroll;
+      pendingScroll = null;
+      return value;
+    },
+    initializeWrap,
+    setWrapPersisted,
     setWrap: (wrap) => {
       if (wrap !== state.wrap) commit({ ...state, wrap });
     },
@@ -397,6 +772,7 @@ export function createFilePreviewController(deps: {
         unschedule(debounceTimer);
         debounceTimer = null;
       }
+      cancelPoll();
       generation += 1;
     },
   };
