@@ -75,3 +75,8 @@ both frontends with all CI gates green.
   deliberately), Playwright config-ui spec.
 - **Sequencing:** desktop work proceeds now; the TUI task runs last and
   touches only `theme.rs` to avoid colliding with the in-flight V2-c change.
+
+## Decision record
+
+This change is recorded as ADR-0072
+(`docs/adr/0072-night-helm-mk2-identity-with-phosphor-icons.md`).

@@ -2,10 +2,10 @@
 
 ### Requirement: Night Helm identity colors on truecolor terminals
 
-When the persisted theme resolves to `night-helm` and the terminal advertises
-truecolor support (`COLORTERM` of `truecolor` or `24bit`), the TUI theme layer
-SHALL render the identity's RGB values derived from the Mk II dark tokens
-(navy surfaces, brass accent, sky-blue directories). On terminals without the
+The TUI theme layer SHALL render the identity's RGB values derived from the
+Mk II dark tokens (navy surfaces, brass accent, sky-blue directories) when the
+persisted theme resolves to `night-helm` and the terminal advertises truecolor
+support (`COLORTERM` of `truecolor` or `24bit`). On terminals without the
 advertisement it SHALL keep the existing named-terminal-color mapping, so the
 TUI never emits RGB sequences a terminal did not claim to support. The theme
 SHALL continue to resolve per frame from the same settings store as the

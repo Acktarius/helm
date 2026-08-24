@@ -2,7 +2,7 @@
 
 - **Status**: Accepted
 - **Date**: 2026-08-13
-- **Related**: openspec/changes/archive/2026-08-13-v2-d-identity-exploration/, design/identity/DECISION.md, ADR-0049 (theme data attribute before first render)
+- **Related**: openspec/changes/archive/2026-08-13-v2-d-identity-exploration/, openspec/changes/archive/2026-08-24-v2-d-implement-identity/, design/identity/DECISION.md, ADR-0049 (theme data attribute before first render)
 
 ## Context
 
@@ -58,7 +58,8 @@ change.
 
 ## References
 
-- Archive: openspec/changes/archive/2026-08-13-v2-d-identity-exploration/
+- Archive (exploration): openspec/changes/archive/2026-08-13-v2-d-identity-exploration/
+- Archive (implementation): openspec/changes/archive/2026-08-24-v2-d-implement-identity/
 - Contract: design/identity/DECISION.md
 - Promoted spec: openspec/specs/visual-identity/spec.md
 - Candidates and generator: design/identity/ (`node design/identity/build.mjs`)
