@@ -67,17 +67,17 @@
 
 ## 6. Product proof and documentation
 
-- [ ] 6.1 Add a fixture-backed core/CLI product-loop script that opens both
+- [x] 6.1 Add a fixture-backed core/CLI product-loop script that opens both
       viewer targets, searches distinct repeated text, observes background
       progress/settlement, moves next/previous through a reported wrap, jumps
       to a line, proves no stale quick-view result after retarget, and
       round-trips the two Wrap settings through production commands.
-- [ ] 6.2 Add real-webview Playwright coverage for F3 Ctrl+F search, marked
+- [x] 6.2 Add real-webview Playwright coverage for F3 Ctrl+F search, marked
       match and goto landing, next/previous navigation, Ctrl+Q
       Ctrl+Shift+F search, quick-view retarget draft behavior, separate saved
       Wrap values, and the regression guard that Ctrl+F still focuses the
       active pane filter while quick view is visible.
-- [ ] 6.3 Update scoped user/architecture docs and command/settings references,
+- [x] 6.3 Update scoped user/architecture docs and command/settings references,
       trace all downstream consumers, run the planned CLI and desktop steps
       through a green `forge e2e run`, and finish the spine/integrity evidence
       with production callers and domain-side-effect assertions for every

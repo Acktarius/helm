@@ -799,13 +799,24 @@ window-local only.
 
 Default keymap: **`F3` → `view.open`** (distinct from `Ctrl+F3` →
 `view.sort`). Command ids `view.open` / `view.close` / `view.set_mode` /
-`view.goto` are palette-ready. `view.open` with omitted path opens the
+`view.goto` / `view.search` / `view.search_next` / `view.search_previous` /
+`view.search_clear` / `view.goto_line` are palette-ready. `view.open` with omitted path opens the
 active-pane cursor file; omitted mode → auto. **Desktop viewer chrome
 (Phase 7-iii):** `F3` opens a modal viewer (text/hex/image, windowed reads,
-mode switch + goto); `Ctrl+Q` toggles quick-view in the inactive pane. **TUI viewer
+mode switch + goto); **Ctrl+F** opens text search and **Ctrl+G** opens
+one-based goto-line. Search is literal and single-line. Default matching folds
+ASCII letter case only and otherwise compares UTF-8 bytes exactly; **Match
+case** makes the whole comparison exact. **Enter** moves next,
+**Shift+Enter** previous, and **Wrap** permits one reported boundary crossing.
+The background worker uses bounded reads and exposes searching byte progress,
+found/not-found, the active match, wrap, and typed failure without blocking
+the workspace command path. Hex/image search, multiline needles, and regex
+are out of scope. `Ctrl+Q` toggles quick-view in the inactive pane. **TUI viewer
 chrome (V2-c):** `F3` now opens the same bounded text/hex/image-metadata session.
 Up/Down and PgUp/PgDn scroll, Left/Right clips horizontally, Home resets, `t`/`h`/`i`/`a`
 switch mode, `g` accepts an unsigned offset, and Esc or F3 closes the session.
+The TUI has no presentation for the new text-search/goto-line controls in this
+change and is intentionally unchanged.
 
 **CLI one-shot** (opens a workspace, runs `view.open`, prints a bounded
 window; `--offset` / `--len` as on `ls`):
@@ -827,6 +838,13 @@ exec view.open {"path":"/abs/or/vpath/notes.txt","mode":"text"}
 query view
 exec view.goto {"offset":10}
 query view
+exec view.search {"needle":"error","match_case":false}
+query view                         # phase/progress + one active match
+exec view.search_next {"wrap":true}
+exec view.search_previous {"wrap":true}
+exec view.goto_line {"line":120}  # one-based; out-of-range is refused
+query view
+exec view.search_clear
 exec view.set_mode {"mode":"hex"}
 query view
 exec view.close
@@ -834,7 +852,9 @@ exec view.close
 
 Product loop: `openspec/changes/archive/2026-08-02-phase-6-viewer/scripts/e2e-viewer.sh`
 (`forge e2e run`). Large-file memory bound is proven in core FakeVfs tests;
-the CLI e2e asserts a bounded first window on a moderately large real file.
+the base CLI e2e asserts a bounded first window on a moderately large real
+file. Search, progress, wrap, goto, and stale-state rejection are driven by
+`openspec/changes/viewer-search-and-navigation/scripts/e2e-viewer-search.sh`.
 
 Status: **shipped** (ViewerSession + commands + F3 + `helm-cli view` +
 fixture e2e). Desktop and TUI viewer chrome both use the shared bounded session.
@@ -852,7 +872,14 @@ Default keymap: **`Ctrl+Q` → `view.quick_toggle`**. While enabled, cursor
 moves on the active pane **live-sync** the preview to the new path
 (directories keep quick view on but clear the file preview). Command id
 `view.quick_toggle` is palette-ready. **Desktop quick-view (Phase 7-iii):**
-`Ctrl+Q` swaps the inactive pane to the preview. **TUI quick view (V2-c):** at 80 columns
+`Ctrl+Q` swaps the inactive pane to the preview. **Ctrl+Shift+F** resolves
+through core's validated `view.quick_search_open` entry and focuses search
+only for a live text preview; **Ctrl+G** opens one-based goto-line. **Ctrl+F**
+continues to focus the active pane filter, even from the Quick View search
+input. A cursor retarget keeps the draft needle and Match case choice, clears
+old results/marks immediately, cancels stale work, and does not auto-search
+the replacement file. F3 and Quick View read and save separate Wrap defaults
+(`viewer.wrap_f3` / `viewer.wrap_quick_view`). **TUI quick view (V2-c):** at 80 columns
 or wider it replaces the inactive pane; below 80 it replaces the full visible list until
 toggled off. Up/Down keep selecting files through core while the preview follows;
 PgUp/PgDn, Left/Right, and Home move only the preview.
@@ -865,8 +892,12 @@ helm-cli keymap resolve 'Ctrl+Q'   # → view.quick_toggle
 exec cursor.to {"index":0}
 exec view.quick_toggle
 query quick-view
+exec view.search {"target":"quick-view","needle":"warning"}
+exec view.search_next {"target":"quick-view","wrap":true}
+exec view.goto_line {"target":"quick-view","line":40}
+query quick-view
 exec cursor.down
-query quick-view                   # preview tracks the new cursor file
+query quick-view                   # new file; old search state is absent
 exec view.quick_toggle             # off — listings still queryable
 query window left
 query window right
@@ -874,7 +905,8 @@ query window right
 
 Product loop (until archive):
 `openspec/changes/archive/2026-08-02-phase-6-quick-view/scripts/e2e-quick-view.sh`
-(`forge e2e run`).
+(`forge e2e run`). The viewer-search extension loop above covers targeted
+Quick View search, wrap, goto, and retarget cancellation too.
 
 Status: **shipped** (quick-view overlay + Ctrl+Q + `query quick-view` +
 fixture e2e) in core, CLI proof, desktop, and TUI.
@@ -1252,7 +1284,7 @@ printf 'exec file.copy\n' | ./target/release/helm-cli workspace --root /tmp/helm
 
 ## 4. Every command available today
 
-77 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
+84 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
 Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 
 | Command | Binding(s) | Notes |
@@ -1309,6 +1341,11 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `view.close` | — | Drop the active viewer session |
 | `view.set_mode` | — | `{"mode":"text\|hex\|image\|auto"}` — switch mode on the open session |
 | `view.goto` | — | `{"offset":N}` — scripting window offset (text line or hex row index) |
+| `view.search` | — | `{"target":"view\|quick-view"?,"needle":"…","match_case":false?,"anchor_line":N?}` — start bounded background literal text search; omitted target is F3 |
+| `view.search_next` / `.search_previous` | — | `{"target":"view\|quick-view"?,"wrap":false?}` — move relative to the active match and report a requested boundary wrap |
+| `view.search_clear` | — | `{"target":"view\|quick-view"?}` — clear that viewer target's criteria/result; omitted target is F3 |
+| `view.goto_line` | — | `{"target":"view\|quick-view"?,"line":N}` — publish a navigation target after proving the one-based text line exists |
+| `view.quick_search_open` | `Ctrl+Shift+F` | Validated desktop entry: succeeds only while Quick View has a searchable text session; Ctrl+F remains `ui.quick_filter_open` |
 | `view.quick_toggle` | `Ctrl+Q` | Toggle quick-view overlay (inactive-pane preview of active cursor); results via `query quick-view` |
 | `connections.list` / `.save` / `.delete` / `.connect` | — | Saved SFTP remotes (ADR-0040); see § Saved connections |
 

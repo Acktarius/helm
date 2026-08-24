@@ -342,9 +342,11 @@ body {
 }
 
 .quick-view__body {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
   padding: var(--space-2) var(--space-3);
 }
 
@@ -1802,6 +1804,16 @@ body {
   max-height: 60vh;
   overflow-y: auto;
   padding: var(--space-2) var(--space-4);
+}
+
+/* The viewer owns a virtualized inner scroller. Give it a real viewport
+   instead of letting the generic dialog body grow to the spacer height and
+   become the scrolling element itself. */
+.viewer-overlay__body {
+  display: flex;
+  flex-direction: column;
+  height: 60vh;
+  overflow: hidden;
 }
 
 .shell-overlay__loading {
