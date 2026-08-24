@@ -106,7 +106,7 @@ struct FullViewerState {
 
 #[derive(Debug, Clone)]
 enum QuickViewContent {
-    Preview(ViewResult),
+    Preview(Box<ViewResult>),
     NoPreview,
     Error(String),
 }
@@ -4251,7 +4251,7 @@ impl App {
             Ok(result) => {
                 self.quick_view = Some(QuickViewerState {
                     offsets,
-                    content: QuickViewContent::Preview(result),
+                    content: QuickViewContent::Preview(Box::new(result)),
                 });
                 self.last_error = None;
             }
@@ -8969,14 +8969,14 @@ auto_reconnect = true
             app.viewer = None;
             app.quick_view = Some(QuickViewerState {
                 offsets: ViewerOffsets::default(),
-                content: QuickViewContent::Preview(lossy.clone()),
+                content: QuickViewContent::Preview(Box::new(lossy.clone())),
             });
             assert!(buffer_text(&render_buffer(&mut app, 100, 12)).contains("text / utf-8 lossy"));
             app.quick_view.as_mut().expect("quick view").content =
-                QuickViewContent::Preview(hex.clone());
+                QuickViewContent::Preview(Box::new(hex.clone()));
             assert!(buffer_text(&render_buffer(&mut app, 60, 12)).contains("ff 00 41"));
             app.quick_view.as_mut().expect("quick view").content =
-                QuickViewContent::Preview(image.clone());
+                QuickViewContent::Preview(Box::new(image.clone()));
             let quick_image = buffer_text(&render_buffer(&mut app, 100, 12));
             assert!(quick_image.contains("dimensions: 640 x 480"));
             assert!(quick_image.contains("preview: available"));
