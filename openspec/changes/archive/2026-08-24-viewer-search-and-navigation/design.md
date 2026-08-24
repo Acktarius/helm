@@ -119,9 +119,14 @@ clears the old result, and waits for a new user action before scanning.
 The v1 settings schema gains optional `viewer.wrap_f3` and
 `viewer.wrap_quick_view`, both default false. They cross `Query::Settings`,
 the typed update command, `helm-cli settings`, and Config UI. Each preview
-mount initializes from its setting. A live Wrap click writes through core and
-updates presentation only after the stored value is re-read; rejection keeps
-the prior state and shows the typed error.
+mount initializes from its setting. A live Wrap click writes through core,
+shows the requested value while saving, and confirms it from a stored-state
+re-read; rejection restores the prior state and shows the typed error.
+
+The live control reflects the requested value while the write is in flight,
+then settles onto the re-read stored value. A refusal restores the prior value
+and shows its typed reason, so temporary feedback is responsive without being
+presented as persisted success.
 
 Wrap is a user preference rather than transient workspace state, so it does
 not also enter the session-store schema. Missing fields preserve old files and
@@ -156,4 +161,3 @@ loader contract.
 
 _None. The operator approved text-only literal search, Match case, separate
 Wrap settings, and Ctrl+Shift+F for quick-view search._
-

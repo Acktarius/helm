@@ -60,3 +60,8 @@ desktop contracts._
   and Playwright acceptance.
 - `docs/` and OpenSpec specs: command, settings, viewer, and usage contracts.
 - No new runtime dependency is planned.
+
+## Decision record
+
+This change is recorded as ADR-0080
+(`docs/adr/0080-viewer-search-is-bounded-session-state.md`).
