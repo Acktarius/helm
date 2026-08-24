@@ -38,6 +38,9 @@ expression: rendered
     "query_result_window",
     "query_result_workspace",
     "row",
+    "view_goto_line_args",
+    "view_search_args",
+    "view_target_args",
     "window_result"
   ],
   "properties": {
@@ -130,6 +133,15 @@ expression: rendered
     },
     "row": {
       "$ref": "#/definitions/Row"
+    },
+    "view_goto_line_args": {
+      "$ref": "#/definitions/ViewGotoLineArgs"
+    },
+    "view_search_args": {
+      "$ref": "#/definitions/ViewSearchArgs"
+    },
+    "view_target_args": {
+      "$ref": "#/definitions/ViewTargetArgs"
     },
     "window_result": {
       "$ref": "#/definitions/WindowResult"
@@ -488,6 +500,41 @@ expression: rendered
           "type": "string",
           "enum": [
             "QuickViewDisabled"
+          ]
+        },
+        {
+          "description": "A viewer search literal was empty or contained a line break.",
+          "type": "string",
+          "enum": [
+            "InvalidViewerSearchNeedle"
+          ]
+        },
+        {
+          "description": "The operating system refused to start the search worker.",
+          "type": "string",
+          "enum": [
+            "ViewerSearchWorkerStart"
+          ]
+        },
+        {
+          "description": "Search or goto-line was requested for a non-text viewer mode.",
+          "type": "string",
+          "enum": [
+            "UnsupportedViewerSearchMode"
+          ]
+        },
+        {
+          "description": "Next or previous search was requested before criteria existed.",
+          "type": "string",
+          "enum": [
+            "NoViewerSearchCriteria"
+          ]
+        },
+        {
+          "description": "A one-based goto-line target did not exist in the text file.",
+          "type": "string",
+          "enum": [
+            "ViewerLineOutOfRange"
           ]
         },
         {
@@ -3334,6 +3381,28 @@ expression: rendered
         }
       }
     },
+    "ViewGotoLineArgs": {
+      "description": "Arguments for `view.goto_line`; `line` is one-based.",
+      "type": "object",
+      "required": [
+        "line"
+      ],
+      "properties": {
+        "line": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "target": {
+          "default": "view",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ViewTarget"
+            }
+          ]
+        }
+      }
+    },
     "ViewHexRow": {
       "description": "One hex dump row.",
       "type": "object",
@@ -3417,6 +3486,56 @@ expression: rendered
         }
       }
     },
+    "ViewMatchSpan": {
+      "description": "One literal match within a returned text line. Byte positions are local to that line's decoded UTF-8 bytes.",
+      "type": "object",
+      "required": [
+        "active",
+        "byte_end",
+        "byte_start",
+        "line_index"
+      ],
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "byte_end": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "byte_start": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "line_index": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "ViewNavigationState": {
+      "description": "Latest viewer scroll target. `target_line` is zero-based.",
+      "type": "object",
+      "required": [
+        "revision",
+        "target_line"
+      ],
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "target_line": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "ViewPayload": {
       "description": "Mode-tagged window payload inside [`ViewResult`].",
       "oneOf": [
@@ -3493,6 +3612,17 @@ expression: rendered
             }
           ]
         },
+        "navigation": {
+          "description": "Latest search landing or explicit goto-line target, if any.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ViewNavigationState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "path": {
           "description": "Absolute path of the open file.",
           "type": "string"
@@ -3504,6 +3634,180 @@ expression: rendered
               "$ref": "#/definitions/ViewPayload"
             }
           ]
+        },
+        "search": {
+          "description": "Bounded state for the active literal search, if any.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ViewSearchState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "ViewSearchArgs": {
+      "description": "Arguments for `view.search`.",
+      "type": "object",
+      "required": [
+        "needle"
+      ],
+      "properties": {
+        "anchor_line": {
+          "description": "Optional zero-based line from which the initial search starts.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "match_case": {
+          "default": false,
+          "type": "boolean"
+        },
+        "needle": {
+          "type": "string"
+        },
+        "target": {
+          "default": "view",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ViewTarget"
+            }
+          ]
+        }
+      }
+    },
+    "ViewSearchCriteria": {
+      "description": "Literal and comparison mode retained by one viewer search.",
+      "type": "object",
+      "required": [
+        "match_case",
+        "needle"
+      ],
+      "properties": {
+        "match_case": {
+          "type": "boolean"
+        },
+        "needle": {
+          "type": "string"
+        }
+      }
+    },
+    "ViewSearchDirection": {
+      "description": "Direction used to choose the active viewer match.",
+      "type": "string",
+      "enum": [
+        "forward",
+        "backward"
+      ]
+    },
+    "ViewSearchMatch": {
+      "description": "One retained active match. Offsets and columns count UTF-8 bytes.",
+      "type": "object",
+      "required": [
+        "byte_column",
+        "byte_end",
+        "byte_start",
+        "line"
+      ],
+      "properties": {
+        "byte_column": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "byte_end": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "byte_start": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "ViewSearchPhase": {
+      "description": "Current phase of the bounded background search.",
+      "type": "string",
+      "enum": [
+        "searching",
+        "found",
+        "not-found",
+        "failed"
+      ]
+    },
+    "ViewSearchState": {
+      "description": "Bounded state for one viewer-search generation.",
+      "type": "object",
+      "required": [
+        "bytes_scanned",
+        "criteria",
+        "direction",
+        "generation",
+        "phase",
+        "total_bytes",
+        "wrapped"
+      ],
+      "properties": {
+        "active_match": {
+          "description": "At most one active match is retained.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ViewSearchMatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bytes_scanned": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "criteria": {
+          "$ref": "#/definitions/ViewSearchCriteria"
+        },
+        "direction": {
+          "$ref": "#/definitions/ViewSearchDirection"
+        },
+        "failure": {
+          "description": "A worker failure is typed like every other frontend-facing failure.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ApiError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "phase": {
+          "$ref": "#/definitions/ViewSearchPhase"
+        },
+        "total_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "wrapped": {
+          "type": "boolean"
         }
       }
     },
@@ -3537,6 +3841,39 @@ expression: rendered
           "type": "integer",
           "format": "uint",
           "minimum": 0.0
+        }
+      }
+    },
+    "ViewTarget": {
+      "description": "Viewer session addressed by search and line-navigation commands.",
+      "oneOf": [
+        {
+          "description": "The full-screen F3 viewer.",
+          "type": "string",
+          "enum": [
+            "view"
+          ]
+        },
+        {
+          "description": "The Ctrl+Q quick-view pane.",
+          "type": "string",
+          "enum": [
+            "quick-view"
+          ]
+        }
+      ]
+    },
+    "ViewTargetArgs": {
+      "description": "Target-only arguments for next, previous, and clear search commands.",
+      "type": "object",
+      "properties": {
+        "target": {
+          "default": "view",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ViewTarget"
+            }
+          ]
         }
       }
     },
@@ -3588,6 +3925,14 @@ expression: rendered
           "type": "array",
           "items": {
             "$ref": "#/definitions/ViewTextLine"
+          }
+        },
+        "match_spans": {
+          "description": "Literal matches only for lines present in this returned window.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ViewMatchSpan"
           }
         },
         "spans": {

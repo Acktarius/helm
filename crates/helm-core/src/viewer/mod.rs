@@ -20,6 +20,7 @@ pub use image::{ImageFormat, ImageInfo};
 pub use search::{
     NavigationState, SearchCriteria, SearchDirection, SearchMatch, SearchPhase, SearchState,
 };
+pub(crate) use session::TextSnapshot;
 pub use session::{DetectedEncoding, ResolvedMode, ViewerMode, ViewerOpenOptions, ViewerSession};
 pub use syntax::{SyntaxKind, SyntaxSpan};
 pub use text::{MatchSpan, TextLine, TextWindow};

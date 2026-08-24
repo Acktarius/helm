@@ -17,7 +17,7 @@
 
 ## 2. Shared API and command contract
 
-- [ ] 2.1 Add and wire the typed viewer target, search/navigation command args,
+- [x] 2.1 Add and wire the typed viewer target, search/navigation command args,
       result/search/match/navigation DTOs, async failure kinds, registered
       handlers (including validated `view.quick_search_open`), and additive API
       schema/generated-type snapshots. Preserve `view.goto`; prove malformed

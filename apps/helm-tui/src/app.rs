@@ -8864,6 +8864,8 @@ auto_reconnect = true
             mode,
             encoding: None,
             file_size: 321,
+            search: None,
+            navigation: None,
             payload,
         }
     }
@@ -8885,6 +8887,7 @@ auto_reconnect = true
                     text: "long viewer text abcdefghijklmnopqrstuvwxyz".into(),
                 }],
                 spans: Vec::new(),
+                match_spans: Vec::new(),
                 exhausted: true,
                 indexed_lines: 0,
             }),

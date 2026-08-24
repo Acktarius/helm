@@ -755,8 +755,127 @@ pub struct ViewResult {
     pub encoding: Option<DetectedEncoding>,
     /// File size in bytes from VFS metadata at open.
     pub file_size: u64,
+    /// Bounded state for the active literal search, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<ViewSearchState>,
+    /// Latest search landing or explicit goto-line target, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navigation: Option<ViewNavigationState>,
     /// Mode-tagged bounded payload for the requested window.
     pub payload: ViewPayload,
+}
+
+/// Viewer session addressed by search and line-navigation commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ViewTarget {
+    /// The full-screen F3 viewer.
+    #[default]
+    View,
+    /// The Ctrl+Q quick-view pane.
+    QuickView,
+}
+
+/// Arguments for `view.search`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewSearchArgs {
+    #[serde(default)]
+    pub target: ViewTarget,
+    pub needle: String,
+    #[serde(default)]
+    pub match_case: bool,
+    /// Optional zero-based line from which the initial search starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_line: Option<u64>,
+}
+
+/// Target-only arguments for next, previous, and clear search commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
+pub struct ViewTargetArgs {
+    #[serde(default)]
+    pub target: ViewTarget,
+}
+
+impl<'de> Deserialize<'de> for ViewTargetArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            #[serde(default)]
+            target: ViewTarget,
+        }
+        Ok(Option::<Raw>::deserialize(deserializer)?
+            .map_or_else(Self::default, |raw| Self { target: raw.target }))
+    }
+}
+
+/// Arguments for `view.goto_line`; `line` is one-based.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewGotoLineArgs {
+    #[serde(default)]
+    pub target: ViewTarget,
+    pub line: u64,
+}
+
+/// Literal and comparison mode retained by one viewer search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewSearchCriteria {
+    pub needle: String,
+    pub match_case: bool,
+}
+
+/// Direction used to choose the active viewer match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ViewSearchDirection {
+    Forward,
+    Backward,
+}
+
+/// Current phase of the bounded background search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ViewSearchPhase {
+    Searching,
+    Found,
+    NotFound,
+    Failed,
+}
+
+/// One retained active match. Offsets and columns count UTF-8 bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewSearchMatch {
+    pub byte_start: u64,
+    pub byte_end: u64,
+    pub line: u64,
+    pub byte_column: u64,
+}
+
+/// Bounded state for one viewer-search generation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewSearchState {
+    pub generation: u64,
+    pub criteria: ViewSearchCriteria,
+    pub direction: ViewSearchDirection,
+    pub phase: ViewSearchPhase,
+    pub bytes_scanned: u64,
+    pub total_bytes: u64,
+    pub wrapped: bool,
+    /// At most one active match is retained.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_match: Option<ViewSearchMatch>,
+    /// A worker failure is typed like every other frontend-facing failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<ApiError>,
+}
+
+/// Latest viewer scroll target. `target_line` is zero-based.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewNavigationState {
+    pub revision: u64,
+    pub target_line: u64,
 }
 
 /// Resolved viewer mode on the wire — Auto is never present (detection has
@@ -791,6 +910,9 @@ pub struct ViewTextWindow {
     pub lines: Vec<ViewTextLine>,
     /// Best-effort syntax spans over the concatenated window text.
     pub spans: Vec<ViewSyntaxSpan>,
+    /// Literal matches only for lines present in this returned window.
+    #[serde(default)]
+    pub match_spans: Vec<ViewMatchSpan>,
     /// True when no further lines exist past this window.
     pub exhausted: bool,
     /// Lines the session has indexed so far — a scroll surface sizes itself
@@ -798,6 +920,16 @@ pub struct ViewTextWindow {
     /// true this is the file's exact line count.
     #[serde(default)]
     pub indexed_lines: u64,
+}
+
+/// One literal match within a returned text line. Byte positions are local
+/// to that line's decoded UTF-8 bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewMatchSpan {
+    pub line_index: u64,
+    pub byte_start: u64,
+    pub byte_end: u64,
+    pub active: bool,
 }
 
 /// One decoded text line in a [`ViewTextWindow`].
@@ -1828,6 +1960,16 @@ pub enum ApiErrorKind {
     /// mode is disabled — distinct from [`Self::NoViewerSession`] (enabled
     /// but no preview file, e.g. directory cursor).
     QuickViewDisabled,
+    /// A viewer search literal was empty or contained a line break.
+    InvalidViewerSearchNeedle,
+    /// The operating system refused to start the search worker.
+    ViewerSearchWorkerStart,
+    /// Search or goto-line was requested for a non-text viewer mode.
+    UnsupportedViewerSearchMode,
+    /// Next or previous search was requested before criteria existed.
+    NoViewerSearchCriteria,
+    /// A one-based goto-line target did not exist in the text file.
+    ViewerLineOutOfRange,
     /// `file.edit` with neither `VISUAL` nor `EDITOR` configured.
     EditorNotConfigured,
     /// `file.edit` targeted a path without a local OS mapping.
@@ -1947,6 +2089,9 @@ pub struct PublicApiSurface {
     pub provider_kind: ProviderKind,
     pub error: ApiError,
     pub cursor_to_args: CursorToArgs,
+    pub view_search_args: ViewSearchArgs,
+    pub view_target_args: ViewTargetArgs,
+    pub view_goto_line_args: ViewGotoLineArgs,
 }
 
 #[cfg(test)]
@@ -2577,6 +2722,19 @@ mod tests {
                 index: 17,
                 generation: Some(23),
             },
+            view_search_args: ViewSearchArgs {
+                target: ViewTarget::QuickView,
+                needle: "hello".into(),
+                match_case: true,
+                anchor_line: Some(3),
+            },
+            view_target_args: ViewTargetArgs {
+                target: ViewTarget::View,
+            },
+            view_goto_line_args: ViewGotoLineArgs {
+                target: ViewTarget::QuickView,
+                line: 9,
+            },
             query: Query::ListWindow {
                 tab: TabId::new(7),
                 offset: 0,
@@ -2787,6 +2945,29 @@ mod tests {
                 mode: ResolvedViewerMode::Text,
                 encoding: Some(DetectedEncoding::Utf8),
                 file_size: 12,
+                search: Some(ViewSearchState {
+                    generation: 4,
+                    criteria: ViewSearchCriteria {
+                        needle: "hello".into(),
+                        match_case: false,
+                    },
+                    direction: ViewSearchDirection::Forward,
+                    phase: ViewSearchPhase::Found,
+                    bytes_scanned: 12,
+                    total_bytes: 12,
+                    wrapped: false,
+                    active_match: Some(ViewSearchMatch {
+                        byte_start: 0,
+                        byte_end: 5,
+                        line: 0,
+                        byte_column: 0,
+                    }),
+                    failure: None,
+                }),
+                navigation: Some(ViewNavigationState {
+                    revision: 2,
+                    target_line: 0,
+                }),
                 payload: ViewPayload::Text(ViewTextWindow {
                     lines: vec![ViewTextLine {
                         line_index: 0,
@@ -2794,6 +2975,12 @@ mod tests {
                         text: "hello".into(),
                     }],
                     spans: vec![],
+                    match_spans: vec![ViewMatchSpan {
+                        line_index: 0,
+                        byte_start: 0,
+                        byte_end: 5,
+                        active: true,
+                    }],
                     exhausted: true,
                     indexed_lines: 1,
                 }),

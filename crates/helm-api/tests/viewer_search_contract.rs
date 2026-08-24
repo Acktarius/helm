@@ -1,0 +1,126 @@
+#![allow(clippy::expect_used)]
+
+use helm_api::{
+    ApiError, ApiErrorKind, DetectedEncoding, QueryResult, ResolvedViewerMode, VPathRepr,
+    ViewGotoLineArgs, ViewMatchSpan, ViewNavigationState, ViewPayload, ViewResult, ViewSearchArgs,
+    ViewSearchCriteria, ViewSearchDirection, ViewSearchMatch, ViewSearchPhase, ViewSearchState,
+    ViewTarget, ViewTargetArgs, ViewTextLine, ViewTextWindow,
+};
+use serde_json::json;
+
+#[test]
+fn viewer_search_contract_command_args_default_and_reject_unknown_targets() {
+    let search: ViewSearchArgs = serde_json::from_value(json!({
+        "needle": "token",
+        "anchor_line": 4
+    }))
+    .expect("omitted search target and match_case use their defaults");
+    assert_eq!(search.target, ViewTarget::View);
+    assert!(!search.match_case);
+    assert_eq!(search.anchor_line, Some(4));
+
+    let target: ViewTargetArgs =
+        serde_json::from_value(json!({})).expect("omitted target defaults to F3 view");
+    assert_eq!(target.target, ViewTarget::View);
+    let bare: ViewTargetArgs =
+        serde_json::from_value(json!(null)).expect("bare execute args default to F3 view");
+    assert_eq!(bare.target, ViewTarget::View);
+
+    let goto: ViewGotoLineArgs = serde_json::from_value(json!({
+        "target": "quick-view",
+        "line": 7
+    }))
+    .expect("quick-view goto-line args deserialize");
+    assert_eq!(goto.target, ViewTarget::QuickView);
+    assert_eq!(goto.line, 7);
+
+    serde_json::from_value::<ViewSearchArgs>(json!({
+        "target": "preview",
+        "needle": "token"
+    }))
+    .expect_err("unknown viewer targets must fail deserialization");
+}
+
+#[test]
+fn viewer_search_contract_bounded_result_round_trips_with_typed_state() {
+    let result = QueryResult::View(ViewResult {
+        path: VPathRepr::from("/notes.txt"),
+        mode: ResolvedViewerMode::Text,
+        encoding: Some(DetectedEncoding::Utf8),
+        file_size: 19,
+        search: Some(ViewSearchState {
+            generation: 3,
+            criteria: ViewSearchCriteria {
+                needle: "needle".into(),
+                match_case: true,
+            },
+            direction: ViewSearchDirection::Backward,
+            phase: ViewSearchPhase::Failed,
+            bytes_scanned: 11,
+            total_bytes: 19,
+            wrapped: true,
+            active_match: Some(ViewSearchMatch {
+                byte_start: 6,
+                byte_end: 12,
+                line: 1,
+                byte_column: 0,
+            }),
+            failure: Some(ApiError {
+                kind: ApiErrorKind::Vfs,
+                target: Some("/notes.txt".into()),
+                reason: "read failed".into(),
+                action: Some("retry".into()),
+            }),
+        }),
+        navigation: Some(ViewNavigationState {
+            revision: 8,
+            target_line: 1,
+        }),
+        payload: ViewPayload::Text(ViewTextWindow {
+            lines: vec![ViewTextLine {
+                line_index: 1,
+                byte_offset: 6,
+                text: "needle".into(),
+            }],
+            spans: vec![],
+            match_spans: vec![ViewMatchSpan {
+                line_index: 1,
+                byte_start: 0,
+                byte_end: 6,
+                active: true,
+            }],
+            exhausted: true,
+            indexed_lines: 2,
+        }),
+    });
+
+    let value = serde_json::to_value(&result).expect("viewer result serializes");
+    assert_eq!(value.pointer("/View/search/phase"), Some(&json!("failed")));
+    assert_eq!(
+        value.pointer("/View/search/direction"),
+        Some(&json!("backward"))
+    );
+    assert_eq!(
+        value.pointer("/View/payload/Text/match_spans/0/line_index"),
+        Some(&json!(1))
+    );
+    let round_tripped: QueryResult =
+        serde_json::from_value(value).expect("viewer result deserializes");
+    assert_eq!(round_tripped, result);
+}
+
+#[test]
+fn viewer_search_contract_immediate_failure_kinds_round_trip() {
+    for kind in [
+        ApiErrorKind::InvalidViewerSearchNeedle,
+        ApiErrorKind::ViewerSearchWorkerStart,
+        ApiErrorKind::UnsupportedViewerSearchMode,
+        ApiErrorKind::NoViewerSearchCriteria,
+        ApiErrorKind::ViewerLineOutOfRange,
+    ] {
+        let encoded = serde_json::to_value(&kind).expect("error kind serializes");
+        let decoded: ApiErrorKind =
+            serde_json::from_value(encoded).expect("error kind deserializes");
+        assert_eq!(decoded, kind);
+    }
+}

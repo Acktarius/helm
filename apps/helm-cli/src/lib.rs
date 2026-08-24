@@ -8260,6 +8260,8 @@ mod tests {
             mode: ResolvedViewerMode::Text,
             encoding: Some(DetectedEncoding::Utf8),
             file_size: 12,
+            search: None,
+            navigation: None,
             payload: ViewPayload::Text(ViewTextWindow {
                 lines: vec![
                     ViewTextLine {
@@ -8274,6 +8276,7 @@ mod tests {
                     },
                 ],
                 spans: vec![],
+                match_spans: vec![],
                 exhausted: true,
                 indexed_lines: 2,
             }),
@@ -8297,6 +8300,8 @@ mod tests {
             mode: ResolvedViewerMode::Hex,
             encoding: None,
             file_size: 4,
+            search: None,
+            navigation: None,
             payload: ViewPayload::Hex(ViewHexWindow {
                 rows: vec![ViewHexRow {
                     offset: 0x10,
@@ -8320,6 +8325,8 @@ mod tests {
             mode: ResolvedViewerMode::Image,
             encoding: None,
             file_size: 64,
+            search: None,
+            navigation: None,
             payload: ViewPayload::Image(ViewImageInfo {
                 format: ViewImageFormat::Png,
                 width: 2,

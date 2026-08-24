@@ -264,6 +264,8 @@ mod tests {
             mode,
             encoding: None,
             file_size: 321,
+            search: None,
+            navigation: None,
             payload,
         }
     }
@@ -286,6 +288,7 @@ mod tests {
                     },
                 ],
                 spans: Vec::new(),
+                match_spans: Vec::new(),
                 exhausted: false,
                 indexed_lines: 0,
             }),
@@ -330,6 +333,7 @@ mod tests {
                     },
                 ],
                 spans: Vec::new(),
+                match_spans: Vec::new(),
                 exhausted: true,
                 indexed_lines: 0,
             }),
@@ -410,6 +414,7 @@ mod tests {
             ViewPayload::Text(ViewTextWindow {
                 lines: Vec::new(),
                 spans: Vec::new(),
+                match_spans: Vec::new(),
                 exhausted: true,
                 indexed_lines: 0,
             }),

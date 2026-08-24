@@ -112,11 +112,12 @@ use crate::command::{
     FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs,
     PageArgs, PaneArgs, PatternArgs, Registry, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
-    TabActivateArgs, TabCloseArgs, ViewGotoArgs, ViewModeArg, ViewOpenArgs, ViewSetModeArgs,
+    TabActivateArgs, TabCloseArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs,
+    ViewSearchArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 use crate::connections::{ConnectionKind, SavedConnection};
 use crate::error::{CoreError, Result};
-use crate::viewer::ViewerMode;
+use crate::viewer::{ResolvedMode, SearchCriteria, ViewerMode};
 use crate::workspace::AutoReconnectOptions;
 
 use super::Workspace;
@@ -528,6 +529,66 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("view.goto"),
         |ws, args: ViewGotoArgs| ws.goto_view(args.offset),
     )?;
+    registry.attach_handler::<ViewSearchArgs, _>(
+        CommandId::new("view.search"),
+        |ws, args: ViewSearchArgs| {
+            let criteria = SearchCriteria {
+                needle: args.needle,
+                match_case: args.match_case,
+            };
+            match args.target {
+                ViewTarget::View => ws.start_view_search(criteria, args.anchor_line),
+                ViewTarget::QuickView => {
+                    require_quick_view_session(ws)?;
+                    ws.start_quick_view_search(criteria, args.anchor_line)
+                }
+            }
+        },
+    )?;
+    registry.attach_handler::<ViewTargetArgs, _>(
+        CommandId::new("view.search_next"),
+        |ws, args: ViewTargetArgs| match args.target {
+            ViewTarget::View => ws.search_view_next(false),
+            ViewTarget::QuickView => {
+                require_quick_view_session(ws)?;
+                ws.search_quick_view_next(false)
+            }
+        },
+    )?;
+    registry.attach_handler::<ViewTargetArgs, _>(
+        CommandId::new("view.search_previous"),
+        |ws, args: ViewTargetArgs| match args.target {
+            ViewTarget::View => ws.search_view_previous(false),
+            ViewTarget::QuickView => {
+                require_quick_view_session(ws)?;
+                ws.search_quick_view_previous(false)
+            }
+        },
+    )?;
+    registry.attach_handler::<ViewTargetArgs, _>(
+        CommandId::new("view.search_clear"),
+        |ws, args: ViewTargetArgs| match args.target {
+            ViewTarget::View => ws.clear_view_search(),
+            ViewTarget::QuickView => {
+                require_quick_view_session(ws)?;
+                ws.clear_quick_view_search()
+            }
+        },
+    )?;
+    registry.attach_handler::<ViewGotoLineArgs, _>(
+        CommandId::new("view.goto_line"),
+        |ws, args: ViewGotoLineArgs| match args.target {
+            ViewTarget::View => ws.goto_view_line(args.line).map(|_| ()),
+            ViewTarget::QuickView => {
+                require_quick_view_session(ws)?;
+                ws.goto_quick_view_line(args.line).map(|_| ())
+            }
+        },
+    )?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("view.quick_search_open"), |ws, NoArgs| {
+            validate_quick_search_open(ws)
+        })?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("view.quick_toggle"), |ws, NoArgs| {
         ws.toggle_quick_view()
     })?;
@@ -573,6 +634,29 @@ fn view_mode_from_arg(mode: ViewModeArg) -> ViewerMode {
         ViewModeArg::Hex => ViewerMode::Hex,
         ViewModeArg::Image => ViewerMode::Image,
         ViewModeArg::Auto => ViewerMode::Auto,
+    }
+}
+
+fn require_quick_view_session(ws: &Workspace) -> Result<()> {
+    if !ws.quick_view_enabled() {
+        return Err(CoreError::QuickViewDisabled);
+    }
+    if ws.quick_view_session().is_none() {
+        return Err(CoreError::NoViewerSession);
+    }
+    Ok(())
+}
+
+fn validate_quick_search_open(ws: &Workspace) -> Result<()> {
+    require_quick_view_session(ws)?;
+    let mode = ws
+        .quick_view_session()
+        .ok_or(CoreError::NoViewerSession)?
+        .mode();
+    match mode {
+        ResolvedMode::Text => Ok(()),
+        ResolvedMode::Hex => Err(CoreError::UnsupportedViewerSearchMode { mode: "hex" }),
+        ResolvedMode::Image => Err(CoreError::UnsupportedViewerSearchMode { mode: "image" }),
     }
 }
 

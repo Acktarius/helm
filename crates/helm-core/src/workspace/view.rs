@@ -5,7 +5,7 @@ use helm_vfs::VPath;
 
 use crate::error::{CoreError, Result};
 use crate::viewer::{
-    HexWindow, ImageInfo, NavigationState, SearchCriteria, TextWindow, ViewerMode,
+    HexWindow, ImageInfo, NavigationState, SearchCriteria, TextSnapshot, TextWindow, ViewerMode,
     ViewerOpenOptions, ViewerSession,
 };
 
@@ -110,6 +110,18 @@ impl Workspace {
             .as_mut()
             .ok_or(CoreError::NoViewerSession)?;
         session.query_text_window(offset, len)
+    }
+
+    pub(crate) fn query_view_text_snapshot(
+        &mut self,
+        offset: u64,
+        len: u32,
+    ) -> Result<TextSnapshot> {
+        let session = self
+            .viewer_session
+            .as_mut()
+            .ok_or(CoreError::NoViewerSession)?;
+        session.query_text_snapshot(offset, len)
     }
 
     /// Bounded hex window over the active viewer.

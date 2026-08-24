@@ -797,6 +797,7 @@ fn handle_query_core(
 }
 
 /// Which viewer session a [`Query::View`] / [`Query::QuickView`] addresses.
+#[derive(Clone, Copy)]
 enum ViewQueryTarget {
     Viewer,
     QuickView,
@@ -826,22 +827,31 @@ fn view_query_result(
         )
     };
 
-    let payload = match mode {
+    let (payload, search, navigation) = match mode {
         helm_api::ResolvedViewerMode::Text => {
-            let window = match target {
-                ViewQueryTarget::Viewer => workspace.query_view_text_window(offset, len)?,
+            let snapshot = match target {
+                ViewQueryTarget::Viewer => workspace.query_view_text_snapshot(offset, len)?,
                 ViewQueryTarget::QuickView => {
-                    workspace.query_quick_view_text_window(offset, len)?
+                    workspace.query_quick_view_text_snapshot(offset, len)?
                 }
             };
-            helm_api::ViewPayload::Text(to_api_view_text_window(window))
+            (
+                helm_api::ViewPayload::Text(to_api_view_text_window(snapshot.window)),
+                snapshot.search,
+                snapshot.navigation,
+            )
         }
         helm_api::ResolvedViewerMode::Hex => {
             let window = match target {
                 ViewQueryTarget::Viewer => workspace.query_view_hex_window(offset, len)?,
                 ViewQueryTarget::QuickView => workspace.query_quick_view_hex_window(offset, len)?,
             };
-            helm_api::ViewPayload::Hex(to_api_view_hex_window(window))
+            let (search, navigation) = view_state_snapshot(workspace, target)?;
+            (
+                helm_api::ViewPayload::Hex(to_api_view_hex_window(window)),
+                search,
+                navigation,
+            )
         }
         helm_api::ResolvedViewerMode::Image => {
             let info = match target {
@@ -849,17 +859,105 @@ fn view_query_result(
                 ViewQueryTarget::QuickView => workspace.query_quick_view_image_info()?,
             }
             .ok_or_else(|| CoreError::Ops("viewer image mode has no image metadata".into()))?;
-            helm_api::ViewPayload::Image(to_api_view_image_info(info))
+            let (search, navigation) = view_state_snapshot(workspace, target)?;
+            (
+                helm_api::ViewPayload::Image(to_api_view_image_info(info)),
+                search,
+                navigation,
+            )
         }
     };
+
+    #[cfg(test)]
+    run_view_query_race_hook(workspace);
 
     Ok(helm_api::ViewResult {
         path,
         mode,
         encoding,
         file_size,
+        search: search.map(to_api_view_search_state),
+        navigation: navigation.map(to_api_view_navigation_state),
         payload,
     })
+}
+
+fn view_state_snapshot(
+    workspace: &Workspace,
+    target: ViewQueryTarget,
+) -> Result<(
+    Option<crate::viewer::SearchState>,
+    Option<crate::viewer::NavigationState>,
+)> {
+    let session = match target {
+        ViewQueryTarget::Viewer => workspace.viewer_session(),
+        ViewQueryTarget::QuickView => workspace.quick_view_session(),
+    }
+    .ok_or(CoreError::NoViewerSession)?;
+    Ok(session.state_snapshot())
+}
+
+#[cfg(test)]
+type ViewQueryRaceHook = Box<dyn FnOnce(&mut Workspace)>;
+
+#[cfg(test)]
+thread_local! {
+    static VIEW_QUERY_RACE_HOOK: std::cell::RefCell<Option<ViewQueryRaceHook>> =
+        std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+fn set_view_query_race_hook(hook: impl FnOnce(&mut Workspace) + 'static) {
+    VIEW_QUERY_RACE_HOOK.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(hook));
+    });
+}
+
+#[cfg(test)]
+fn run_view_query_race_hook(workspace: &mut Workspace) {
+    let hook = VIEW_QUERY_RACE_HOOK.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook(workspace);
+    }
+}
+
+fn to_api_view_search_state(state: crate::viewer::SearchState) -> helm_api::ViewSearchState {
+    helm_api::ViewSearchState {
+        generation: state.generation,
+        criteria: helm_api::ViewSearchCriteria {
+            needle: state.criteria.needle,
+            match_case: state.criteria.match_case,
+        },
+        direction: match state.direction {
+            crate::viewer::SearchDirection::Forward => helm_api::ViewSearchDirection::Forward,
+            crate::viewer::SearchDirection::Backward => helm_api::ViewSearchDirection::Backward,
+        },
+        phase: match state.phase {
+            crate::viewer::SearchPhase::Searching => helm_api::ViewSearchPhase::Searching,
+            crate::viewer::SearchPhase::Found => helm_api::ViewSearchPhase::Found,
+            crate::viewer::SearchPhase::NotFound => helm_api::ViewSearchPhase::NotFound,
+            crate::viewer::SearchPhase::Failed => helm_api::ViewSearchPhase::Failed,
+        },
+        bytes_scanned: state.bytes_scanned,
+        total_bytes: state.total_bytes,
+        wrapped: state.wrapped,
+        active_match: state.active_match.map(|found| helm_api::ViewSearchMatch {
+            byte_start: found.byte_start,
+            byte_end: found.byte_end,
+            line: found.line,
+            byte_column: found.byte_column,
+        }),
+        failure: state.failure.map(helm_api::ApiError::from),
+    }
+}
+
+fn to_api_view_navigation_state(
+    state: crate::viewer::NavigationState,
+) -> helm_api::ViewNavigationState {
+    helm_api::ViewNavigationState {
+        revision: state.revision,
+        target_line: state.target_line,
+    }
 }
 
 fn to_api_resolved_viewer_mode(mode: crate::viewer::ResolvedMode) -> helm_api::ResolvedViewerMode {
@@ -897,6 +995,16 @@ fn to_api_view_text_window(window: crate::viewer::TextWindow) -> helm_api::ViewT
                 start: span.start,
                 end: span.end,
                 kind: to_api_view_syntax_kind(span.kind),
+            })
+            .collect(),
+        match_spans: window
+            .match_spans
+            .into_iter()
+            .map(|span| helm_api::ViewMatchSpan {
+                line_index: span.line_index,
+                byte_start: span.byte_start,
+                byte_end: span.byte_end,
+                active: span.active,
             })
             .collect(),
         exhausted: window.exhausted,
@@ -3040,6 +3148,83 @@ mod dispatch_tests {
             }
             other => panic!("expected Text payload, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn viewer_search_contract_view_query_uses_one_coherent_search_snapshot() {
+        let body = "needle in the returned window\n";
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/notes.txt", body)
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "view.open".into(),
+                args: serde_json::json!({"path": "/notes.txt", "mode": "text"}),
+            },
+        )
+        .expect("view.open");
+
+        set_view_query_race_hook(|workspace| {
+            workspace
+                .start_view_search(
+                    crate::SearchCriteria {
+                        needle: "needle".into(),
+                        match_case: false,
+                    },
+                    None,
+                )
+                .expect("search starts at the old race point");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let settled = workspace
+                    .viewer_session()
+                    .and_then(|session| session.search_state())
+                    .is_some_and(|state| state.phase == crate::SearchPhase::Found);
+                if settled {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "search did not land in hook");
+                std::thread::yield_now();
+            }
+        });
+
+        let view = expect_view(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                Query::View { offset: 0, len: 1 },
+            )
+            .expect("view query"),
+        );
+        assert_eq!(
+            ws.viewer_session()
+                .and_then(|session| session.search_state())
+                .map(|state| state.phase),
+            Some(crate::SearchPhase::Found),
+            "the worker must have landed at the forced race point"
+        );
+        assert!(
+            view.search.is_none(),
+            "the answer must keep the pre-landing search snapshot"
+        );
+        assert!(
+            view.navigation.is_none(),
+            "navigation must come from the same pre-landing search snapshot"
+        );
+        let helm_api::ViewPayload::Text(window) = view.payload else {
+            panic!("expected text payload")
+        };
+        assert!(
+            window.match_spans.is_empty(),
+            "pre-landing spans and search state must describe the same snapshot"
+        );
     }
 
     /// frontend-api: hex window round-trip — only the requested row window.

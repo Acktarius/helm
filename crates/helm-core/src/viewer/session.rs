@@ -86,6 +86,14 @@ pub struct ViewerSession {
     navigation: Option<NavigationState>,
 }
 
+/// One coherent text query result. Match spans, search state, and navigation
+/// are all derived from the same search-controller snapshot.
+pub(crate) struct TextSnapshot {
+    pub window: TextWindow,
+    pub search: Option<SearchState>,
+    pub navigation: Option<NavigationState>,
+}
+
 impl ViewerSession {
     /// Open `path` for viewing. Directories and unreadable paths return a typed error.
     pub fn open(
@@ -165,19 +173,29 @@ impl ViewerSession {
     }
 
     pub fn query_text_window(&mut self, offset: u64, len: u32) -> Result<TextWindow> {
+        Ok(self.query_text_snapshot(offset, len)?.window)
+    }
+
+    pub(crate) fn query_text_snapshot(&mut self, offset: u64, len: u32) -> Result<TextSnapshot> {
         if self.encoding.is_none() {
             self.detect_bom_and_encoding()?;
         }
         let mut window = text::query_window(self, offset, len)?;
         window.spans = syntax::spans_for_window(&self.extension, &window.lines);
-        if let Some(state) = self.search_state() {
+        let search = self.search_state();
+        if let Some(state) = search.as_ref() {
             window.match_spans = text::match_spans_for_window(
                 &window.lines,
                 &state.criteria,
                 state.active_match.as_ref(),
             );
         }
-        Ok(window)
+        let navigation = self.navigation_state_from_search(search.as_ref());
+        Ok(TextSnapshot {
+            window,
+            search,
+            navigation,
+        })
     }
 
     /// Start a fresh forward search from a zero-based line (or file start).
@@ -258,7 +276,21 @@ impl ViewerSession {
 
     /// Last visible search or goto-line target, whichever has the newer revision.
     pub fn navigation_state(&self) -> Option<NavigationState> {
-        let search = self.search_state().and_then(|state| state.navigation);
+        self.state_snapshot().1
+    }
+
+    /// Capture search and navigation from one search-controller snapshot.
+    pub(crate) fn state_snapshot(&self) -> (Option<SearchState>, Option<NavigationState>) {
+        let search = self.search_state();
+        let navigation = self.navigation_state_from_search(search.as_ref());
+        (search, navigation)
+    }
+
+    fn navigation_state_from_search(
+        &self,
+        search: Option<&SearchState>,
+    ) -> Option<NavigationState> {
+        let search = search.and_then(|state| state.navigation);
         match (self.navigation, search) {
             (Some(goto), Some(found)) => Some(if found.revision > goto.revision {
                 found

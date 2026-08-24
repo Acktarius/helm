@@ -724,25 +724,27 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some("enable quick-view with view.quick_toggle first"),
         ),
         CoreError::InvalidViewerSearchNeedle { .. } => (
-            Kind::InvalidArguments,
+            Kind::InvalidViewerSearchNeedle,
             None,
             Some("enter a non-empty, single-line literal"),
         ),
-        CoreError::ViewerSearchWorkerStart { .. } => {
-            (Kind::Vfs, None, Some("retry the viewer search"))
-        }
+        CoreError::ViewerSearchWorkerStart { .. } => (
+            Kind::ViewerSearchWorkerStart,
+            None,
+            Some("retry the viewer search"),
+        ),
         CoreError::UnsupportedViewerSearchMode { mode } => (
-            Kind::InvalidArguments,
+            Kind::UnsupportedViewerSearchMode,
             Some((*mode).to_owned()),
             Some("switch the viewer to text mode"),
         ),
         CoreError::NoViewerSearchCriteria => (
-            Kind::InvalidArguments,
+            Kind::NoViewerSearchCriteria,
             None,
             Some("start a viewer search first"),
         ),
         CoreError::ViewerLineOutOfRange { requested, .. } => (
-            Kind::InvalidArguments,
+            Kind::ViewerLineOutOfRange,
             Some(requested.to_string()),
             Some("choose a one-based line within the file"),
         ),

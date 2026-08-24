@@ -52,7 +52,7 @@ use super::args::{
     LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
     LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
     SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, ViewGotoArgs,
-    ViewOpenArgs, ViewSetModeArgs,
+    ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs, ViewSetModeArgs, ViewTargetArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -585,6 +585,42 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         CommandMeta::new::<ViewGotoArgs>(
             CommandId::new("view.goto"),
             "Viewer Goto Offset",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<ViewSearchArgs>(
+            CommandId::new("view.search"),
+            "Search Viewer",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<ViewTargetArgs>(
+            CommandId::new("view.search_next"),
+            "Next Viewer Match",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<ViewTargetArgs>(
+            CommandId::new("view.search_previous"),
+            "Previous Viewer Match",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<ViewTargetArgs>(
+            CommandId::new("view.search_clear"),
+            "Clear Viewer Search",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<ViewGotoLineArgs>(
+            CommandId::new("view.goto_line"),
+            "Viewer Goto Line",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("view.quick_search_open"),
+            "Open Quick View Search",
             Category::File,
             None,
         ),
