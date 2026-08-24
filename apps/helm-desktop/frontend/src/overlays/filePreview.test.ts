@@ -436,38 +436,76 @@ describe("viewer_search_controller", () => {
   });
 
   it("accepts a reset navigation revision after a same-path quick-view session replacement", async () => {
+    vi.useFakeTimers();
+    try {
+      const offsets: number[] = [];
+      let revision = 7;
+      const controller = createFilePreviewController({
+        source: "quick-view",
+        debounceMs: 25,
+        query: async (query) => {
+          const request = typeof query === "object" && "QuickView" in query ? query.QuickView : null;
+          offsets.push(request!.offset);
+          const atTarget = request!.offset > 0;
+          return {
+            View: textView({
+              lines: [{ line_index: atTarget ? 500 : 0, byte_offset: atTarget ? 5000 : 0, text: "line" }],
+              indexed_lines: 1_000,
+              navigation: { revision, target_line: 500 },
+            }),
+          };
+        },
+      });
+      await controller.attach();
+      expect(offsets).toEqual([0, 450]);
+      expect(controller.takePendingScroll()).toEqual({ revision: 7, line: 500 });
+      expect(controller.takePendingScroll()).toBeNull();
+
+      controller.ensureWindow({ heightPx: 200, scrollTopPx: 450 * 20, rowHeightPx: 20 });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(controller.takePendingScroll(), "same revision must never scroll twice").toBeNull();
+
+      revision = 1;
+      controller.attachDebounced();
+      await vi.advanceTimersByTimeAsync(25);
+      expect(offsets).toEqual([0, 450, 0, 450]);
+      expect(controller.takePendingScroll()).toEqual({ revision: 1, line: 500 });
+      expect(controller.takePendingScroll(), "replacement revision must still scroll once").toBeNull();
+      controller.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not replay a consumed F3 navigation after a direct mode-refresh attach", async () => {
     const offsets: number[] = [];
-    let revision = 7;
     const controller = createFilePreviewController({
-      source: "quick-view",
+      source: "view",
       query: async (query) => {
-        const request = typeof query === "object" && "QuickView" in query ? query.QuickView : null;
+        const request = typeof query === "object" && "View" in query ? query.View : null;
         offsets.push(request!.offset);
         const atTarget = request!.offset > 0;
         return {
           View: textView({
             lines: [{ line_index: atTarget ? 500 : 0, byte_offset: atTarget ? 5000 : 0, text: "line" }],
             indexed_lines: 1_000,
-            navigation: { revision, target_line: 500 },
+            navigation: { revision: 7, target_line: 500 },
           }),
         };
       },
     });
     await controller.attach();
-    expect(offsets).toEqual([0, 450]);
     expect(controller.takePendingScroll()).toEqual({ revision: 7, line: 500 });
-    expect(controller.takePendingScroll()).toBeNull();
 
     controller.ensureWindow({ heightPx: 200, scrollTopPx: 450 * 20, rowHeightPx: 20 });
     await Promise.resolve();
     await Promise.resolve();
-    expect(controller.takePendingScroll(), "same revision must never scroll twice").toBeNull();
+    expect(controller.takePendingScroll()).toBeNull();
 
-    revision = 1;
     await controller.attach();
-    expect(offsets).toEqual([0, 450, 0, 450]);
-    expect(controller.takePendingScroll()).toEqual({ revision: 1, line: 500 });
-    expect(controller.takePendingScroll(), "replacement revision must still scroll once").toBeNull();
+    expect(offsets).toEqual([0, 450, 0]);
+    expect(controller.takePendingScroll(), "mode refresh must not replay revision 7").toBeNull();
   });
 
   it("drops an unconsumed scroll target when a replacement search starts", async () => {
@@ -761,10 +799,9 @@ describe("viewer_search_renderer", () => {
     expect(parseGotoLine("  ")).toEqual({ error: "Enter a positive whole line number." });
   });
 
-  it("shows wrap only after stored readback and keeps the old value on refusal", async () => {
-    const calls: string[] = [];
+  it("shows the requested wrap value immediately while its write is pending", async () => {
     let stored = false;
-    let refuse = false;
+    let finishWrite: (() => void) | undefined;
     const controller = createFilePreviewController({
       source: "view",
       query: async () => ({
@@ -774,28 +811,78 @@ describe("viewer_search_renderer", () => {
         }),
       }),
       settings: {
-        readWrap: async () => {
-          calls.push(`read:${stored}`);
-          return stored;
-        },
-        updateWrap: async (value) => {
-          calls.push(`write:${value}`);
-          if (refuse) throw { kind: "SettingsIo", reason: "settings file is read-only" };
-          // A discriminating store readback: the first accepted write is
-          // deliberately normalised back to false by the store.
-          stored = value && calls.filter((call) => call.startsWith("write:")).length > 1;
-        },
+        readWrap: async () => stored,
+        updateWrap: (value) =>
+          new Promise<void>((resolve) => {
+            finishWrite = () => {
+              stored = value;
+              resolve();
+            };
+          }),
       },
     });
-    await controller.initializeWrap();
-    expect(controller.snapshot().wrap).toBe(false);
-    await controller.setWrapPersisted(true);
-    expect(calls.slice(-2)).toEqual(["write:true", "read:false"]);
-    expect(controller.snapshot().wrap, "requested value is not the stored value").toBe(false);
+    const saving = controller.setWrapPersisted(true);
 
-    refuse = true;
+    expect(controller.snapshot().wrap).toBe(true);
+    expect(controller.snapshot().wrapSaving).toBe(true);
+    expect(controller.snapshot().wrapError).toBeNull();
+
+    finishWrite?.();
+    await saving;
+    expect(controller.snapshot().wrap).toBe(true);
+    expect(controller.snapshot().wrapSaving).toBe(false);
+  });
+
+  it("settles optimistic wrap to the store's normalized readback", async () => {
+    const controller = createFilePreviewController({
+      source: "view",
+      query: async () => ({
+        View: textView({
+          lines: [{ line_index: 0, byte_offset: 0, text: "line" }],
+          indexed_lines: 1,
+        }),
+      }),
+      settings: {
+        readWrap: async () => false,
+        updateWrap: async () => {},
+      },
+    });
+
     await controller.setWrapPersisted(true);
+
+    expect(controller.snapshot().wrap, "stored normalization must win").toBe(false);
+    expect(controller.snapshot().wrapSaving).toBe(false);
+    expect(controller.snapshot().wrapError).toBeNull();
+  });
+
+  it("reverts optimistic wrap and surfaces the typed refusal", async () => {
+    let refuseWrite: (() => void) | undefined;
+    const controller = createFilePreviewController({
+      source: "view",
+      query: async () => ({
+        View: textView({
+          lines: [{ line_index: 0, byte_offset: 0, text: "line" }],
+          indexed_lines: 1,
+        }),
+      }),
+      settings: {
+        readWrap: async () => true,
+        updateWrap: () =>
+          new Promise<void>((_resolve, reject) => {
+            refuseWrite = () => reject({ kind: "SettingsIo", reason: "settings file is read-only" });
+          }),
+      },
+    });
+    controller.setWrap(true);
+    const saving = controller.setWrapPersisted(false);
+
     expect(controller.snapshot().wrap).toBe(false);
+    expect(controller.snapshot().wrapSaving).toBe(true);
+
+    refuseWrite?.();
+    await saving;
+    expect(controller.snapshot().wrap).toBe(true);
+    expect(controller.snapshot().wrapSaving).toBe(false);
     expect(controller.snapshot().wrapError).toBe("settings file is read-only");
     expect(controller.snapshot().wrapErrorKind).toBe("SettingsIo");
     expect(controller.snapshot().errorKind).toBeNull();

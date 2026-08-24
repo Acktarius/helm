@@ -584,8 +584,6 @@ export function createFilePreviewController(deps: {
     cancelPoll();
     queuedViewport = null;
     erroredRequest = null;
-    lastNavigationRevision = -1;
-    lastNavigationPath = null;
     navigationRequest = null;
     navigationLanding = null;
     pendingScroll = null;
@@ -706,7 +704,7 @@ export function createFilePreviewController(deps: {
     }
     const writeGen = ++wrapWriteGeneration;
     const previous = state.wrap;
-    commit({ ...state, wrapSaving: true, wrapError: null, wrapErrorKind: null });
+    commit({ ...state, wrap, wrapSaving: true, wrapError: null, wrapErrorKind: null });
     try {
       await deps.settings.updateWrap(wrap);
       const stored = await deps.settings.readWrap();
