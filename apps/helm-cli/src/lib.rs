@@ -4472,7 +4472,8 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
          ui.fn_bar_hidden={} ui.density={} \
          keymap.preset={} tools.editor={:?} \
-         viewer.default_mode={} panel.show_hidden={} panel.sort_key={} \
+         viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
+         panel.show_hidden={} panel.sort_key={} \
          panel.sort_direction={} safety.confirm_permanent_delete={}\n",
         theme_choice_str(snapshot.ui.theme),
         snapshot.ui.first_run_seen,
@@ -4482,6 +4483,8 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         keymap_preset_str(snapshot.keymap.preset),
         snapshot.tools.editor,
         viewer_default_mode_str(snapshot.viewer.default_mode),
+        snapshot.viewer.wrap_f3,
+        snapshot.viewer.wrap_quick_view,
         snapshot.panel.show_hidden,
         sort_key_str(snapshot.panel.sort_key),
         sort_direction_str(snapshot.panel.sort_direction),
@@ -4493,14 +4496,12 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
 /// them — shared by the unknown-field refusal so the two never drift apart.
 const SETTINGS_FIELD_NAMES: &str =
     "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.density, \
-     keymap.preset, tools.editor, viewer.default_mode, panel.show_hidden, panel.sort_key, \
-     panel.sort_direction, safety.confirm_permanent_delete";
+     keymap.preset, tools.editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
+     panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
-/// on refusal. Shared by every boolean settings field
-/// (`ui.first_run_seen`, `panel.show_hidden`,
-/// `safety.confirm_permanent_delete`) rather than repeating the same parse
-/// three times.
+/// on refusal. Shared by every boolean settings field rather than repeating
+/// the same parse at each key.
 fn parse_settings_bool(field: &str, value: &str) -> Result<bool, CliError> {
     match value {
         "true" => Ok(true),
@@ -4520,10 +4521,8 @@ fn parse_settings_bool(field: &str, value: &str) -> Result<bool, CliError> {
 /// by the CLI — core's typed refusal (`SettingsUnknownTheme` /
 /// `SettingsInvalidChoice`) is what rejects an out-of-set value and leaves
 /// the stored settings untouched, so the CLI never duplicates the schema's
-/// accepted sets. `tools.editor` is freeform. The three booleans
-/// (`ui.first_run_seen`, `panel.show_hidden`,
-/// `safety.confirm_permanent_delete`) are parsed strictly via
-/// [`parse_settings_bool`].
+/// accepted sets. `tools.editor` is freeform. Boolean values are parsed
+/// strictly via [`parse_settings_bool`].
 pub fn run_settings_set(
     field: &str,
     value: &str,
@@ -4536,6 +4535,8 @@ pub fn run_settings_set(
     let mut preset = None;
     let mut editor = None;
     let mut default_mode = None;
+    let mut wrap_f3 = None;
+    let mut wrap_quick_view = None;
     let mut show_hidden = None;
     let mut sort_key = None;
     let mut sort_direction = None;
@@ -4557,6 +4558,8 @@ pub fn run_settings_set(
         "keymap.preset" => preset = Some(value.to_owned()),
         "tools.editor" => editor = Some(value.to_owned()),
         "viewer.default_mode" => default_mode = Some(value.to_owned()),
+        "viewer.wrap_f3" => wrap_f3 = Some(parse_settings_bool(field, value)?),
+        "viewer.wrap_quick_view" => wrap_quick_view = Some(parse_settings_bool(field, value)?),
         "panel.show_hidden" => show_hidden = Some(parse_settings_bool(field, value)?),
         "panel.sort_key" => sort_key = Some(value.to_owned()),
         "panel.sort_direction" => sort_direction = Some(value.to_owned()),
@@ -4582,6 +4585,8 @@ pub fn run_settings_set(
             preset,
             editor,
             default_mode,
+            wrap_f3,
+            wrap_quick_view,
             show_hidden,
             sort_key,
             sort_direction,
@@ -7338,6 +7343,8 @@ mod tests {
                 preset: None,
                 editor: None,
                 default_mode: None,
+                wrap_f3: None,
+                wrap_quick_view: None,
                 show_hidden: None,
                 sort_key: None,
                 sort_direction: None,
@@ -8013,6 +8020,35 @@ mod tests {
         assert!(
             shown.contains("viewer.default_mode=hex"),
             "show after set must read the stored mode back, got: {shown}"
+        );
+    }
+
+    #[test]
+    fn viewer_wrap_settings_cli_round_trip_independently_and_refuse_invalid_boolean() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        run_settings_set("viewer.wrap_f3", "true", Some(settings_path.clone()))
+            .expect("set F3 wrap");
+        run_settings_set(
+            "viewer.wrap_quick_view",
+            "false",
+            Some(settings_path.clone()),
+        )
+        .expect("set quick-view wrap");
+
+        let shown = run_settings_show(Some(settings_path.clone())).expect("show viewer wraps");
+        assert!(shown.contains("viewer.wrap_f3=true"));
+        assert!(shown.contains("viewer.wrap_quick_view=false"));
+        let before = std::fs::read_to_string(&settings_path).expect("read stored settings");
+
+        let err = run_settings_set("viewer.wrap_quick_view", "yes", Some(settings_path.clone()))
+            .expect_err("non-boolean quick-view wrap must be refused");
+        assert!(err.to_string().contains("viewer.wrap_quick_view"));
+        assert_eq!(
+            std::fs::read_to_string(settings_path).expect("read after refusal"),
+            before,
+            "invalid boolean must preserve both stored wrap settings"
         );
     }
 

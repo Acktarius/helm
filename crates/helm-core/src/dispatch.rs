@@ -288,6 +288,8 @@ fn handle_command_core(
             preset,
             editor,
             default_mode,
+            wrap_f3,
+            wrap_quick_view,
             show_hidden,
             sort_key,
             sort_direction,
@@ -302,6 +304,8 @@ fn handle_command_core(
                 preset,
                 editor,
                 default_mode,
+                wrap_f3,
+                wrap_quick_view,
                 show_hidden,
                 sort_key,
                 sort_direction,
@@ -1108,6 +1112,8 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
         },
         viewer: helm_api::ViewerSettingsSnapshot {
             default_mode: to_api_viewer_default_mode(settings.viewer.default_mode),
+            wrap_f3: settings.viewer.wrap_f3,
+            wrap_quick_view: settings.viewer.wrap_quick_view,
         },
         panel: helm_api::PanelSettingsSnapshot {
             show_hidden: settings.panel.show_hidden,
@@ -4555,6 +4561,8 @@ mod dispatch_tests {
             preset: None,
             editor: None,
             default_mode: None,
+            wrap_f3: None,
+            wrap_quick_view: None,
             show_hidden: None,
             sort_key: None,
             sort_direction: None,
@@ -4620,7 +4628,11 @@ mod dispatch_tests {
             tools: helm_api::ToolsSettingsSnapshot {
                 editor: editor.to_owned(),
             },
-            viewer: helm_api::ViewerSettingsSnapshot { default_mode },
+            viewer: helm_api::ViewerSettingsSnapshot {
+                default_mode,
+                wrap_f3: false,
+                wrap_quick_view: false,
+            },
             panel: helm_api::PanelSettingsSnapshot {
                 show_hidden,
                 sort_key,
@@ -4768,6 +4780,8 @@ mod dispatch_tests {
                 preset: None,
                 editor: None,
                 default_mode: None,
+                wrap_f3: None,
+                wrap_quick_view: None,
                 show_hidden: None,
                 sort_key: None,
                 sort_direction: None,
@@ -4855,6 +4869,8 @@ mod dispatch_tests {
                 preset: Some("vanilla-tc".into()),
                 editor: Some("nvim".into()),
                 default_mode: Some("hex".into()),
+                wrap_f3: None,
+                wrap_quick_view: None,
                 show_hidden: Some(true),
                 sort_key: Some("size".into()),
                 sort_direction: Some("desc".into()),
@@ -4902,6 +4918,88 @@ mod dispatch_tests {
         }
     }
 
+    #[test]
+    fn viewer_wrap_settings_update_preserves_sibling_and_failed_save_is_atomic() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let (_dir, store) = temp_settings_store(
+            "version = 1\n[viewer]\ndefault_mode = \"auto\"\nwrap_f3 = true\nwrap_quick_view = false\n",
+        );
+        let path = store.path().to_owned();
+        ws.set_settings_store(store);
+
+        let initial = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
+            .expect("read initial settings");
+        let QueryResult::Settings(initial) = initial else {
+            panic!("expected Settings snapshot");
+        };
+        assert!(initial.viewer.wrap_f3);
+        assert!(!initial.viewer.wrap_quick_view);
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::UpdateSettings {
+                theme: None,
+                first_run_seen: None,
+                pane_split_percent: None,
+                fn_bar_hidden: None,
+                preset: None,
+                editor: None,
+                default_mode: None,
+                wrap_f3: None,
+                wrap_quick_view: Some(true),
+                show_hidden: None,
+                sort_key: None,
+                sort_direction: None,
+                confirm_permanent_delete: None,
+                density: None,
+            },
+        )
+        .expect("update quick-view wrap only");
+
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
+            .expect("read updated settings");
+        let QueryResult::Settings(snapshot) = result else {
+            panic!("expected Settings snapshot");
+        };
+        assert!(snapshot.viewer.wrap_f3, "omitted F3 sibling must stay true");
+        assert!(snapshot.viewer.wrap_quick_view);
+
+        let before_failed_save = std::fs::read_to_string(&path).expect("read stored settings");
+        std::fs::create_dir(path.with_file_name("settings.toml.tmp"))
+            .expect("block atomic temp-file write");
+        let err = handle_command(
+            &mut ws,
+            &registry,
+            Command::UpdateSettings {
+                theme: None,
+                first_run_seen: None,
+                pane_split_percent: None,
+                fn_bar_hidden: None,
+                preset: None,
+                editor: None,
+                default_mode: None,
+                wrap_f3: Some(false),
+                wrap_quick_view: Some(false),
+                show_hidden: None,
+                sort_key: None,
+                sort_direction: None,
+                confirm_permanent_delete: None,
+                density: None,
+            },
+        )
+        .expect_err("blocked temp path must refuse save");
+        assert_eq!(err.kind, ApiErrorKind::SettingsIo);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read original after refusal"),
+            before_failed_save,
+            "failed save must change neither wrap field"
+        );
+    }
+
     /// The all-or-nothing guard (settings-store spec: "no field of that
     /// update is written") holds across a MIXED command — one valid field
     /// (`editor`) and one invalid field (`sort_key`) in the same
@@ -4930,6 +5028,8 @@ mod dispatch_tests {
                 preset: None,
                 editor: Some("nvim".into()),
                 default_mode: None,
+                wrap_f3: None,
+                wrap_quick_view: None,
                 show_hidden: None,
                 sort_key: Some("not-a-real-key".into()),
                 sort_direction: None,
@@ -4970,6 +5070,8 @@ mod dispatch_tests {
                     preset: Some("emacs".into()),
                     editor: None,
                     default_mode: None,
+                    wrap_f3: None,
+                    wrap_quick_view: None,
                     show_hidden: None,
                     sort_key: None,
                     sort_direction: None,
@@ -4987,6 +5089,8 @@ mod dispatch_tests {
                     preset: None,
                     editor: None,
                     default_mode: Some("image".into()),
+                    wrap_f3: None,
+                    wrap_quick_view: None,
                     show_hidden: None,
                     sort_key: None,
                     sort_direction: None,
@@ -5004,6 +5108,8 @@ mod dispatch_tests {
                     preset: None,
                     editor: None,
                     default_mode: None,
+                    wrap_f3: None,
+                    wrap_quick_view: None,
                     show_hidden: None,
                     sort_key: Some("owner".into()),
                     sort_direction: None,
@@ -5021,6 +5127,8 @@ mod dispatch_tests {
                     preset: None,
                     editor: None,
                     default_mode: None,
+                    wrap_f3: None,
+                    wrap_quick_view: None,
                     show_hidden: None,
                     sort_key: None,
                     sort_direction: Some("sideways".into()),

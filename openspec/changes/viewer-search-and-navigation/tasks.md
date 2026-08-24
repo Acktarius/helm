@@ -35,12 +35,12 @@
 
 ## 4. Persisted Wrap settings
 
-- [ ] 4.1 Add optional `viewer.wrap_f3` and `viewer.wrap_quick_view` booleans to
+- [x] 4.1 Add optional `viewer.wrap_f3` and `viewer.wrap_quick_view` booleans to
       the typed v1 TOML schema, API settings snapshot/update path, examples,
       and `helm-cli settings` list/set surface. Tests prove absent=false,
       independent round-trip, atomic refusal, sibling preservation, and API
       snapshot coverage.
-- [ ] 4.2 Add separate keyboard-operable F3 Wrap and Quick View Wrap controls
+- [x] 4.2 Add separate keyboard-operable F3 Wrap and Quick View Wrap controls
       to the desktop Config UI Tools section. Reuse its write-then-readback
       discipline so a rejected save restores the stored state and shows the
       core reason; add focused controller/source tests for both controls and

@@ -22,7 +22,7 @@ function settingsWithPaneSplit(paneSplitPercent: number): SettingsSnapshot {
       pane_split_percent: paneSplitPercent,
       theme: "system",
     },
-    viewer: { default_mode: "auto" },
+    viewer: { default_mode: "auto", wrap_f3: false, wrap_quick_view: false },
   };
 }
 

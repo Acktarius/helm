@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { SettingsSnapshot, ViewerDefaultMode } from "../generated/api";
@@ -13,10 +14,14 @@ vi.mock("../coreCommandGateway", () => ({
 
 const {
   createEditorController,
+  createF3WrapController,
+  createQuickViewWrapController,
   createViewerModeController,
   loadToolsSettings,
   VIEWER_MODE_OPTIONS,
   writeEditor,
+  writeF3Wrap,
+  writeQuickViewWrap,
   writeViewerMode,
 } = await import("./tools");
 
@@ -25,7 +30,7 @@ function settingsFixture(overrides: Partial<SettingsSnapshot> = {}): SettingsSna
     ui: { first_run_seen: true, theme: "system" },
     keymap: { preset: "helm-default" },
     tools: { editor: "" },
-    viewer: { default_mode: "auto" },
+    viewer: { default_mode: "auto", wrap_f3: false, wrap_quick_view: false },
     panel: { show_hidden: false, sort_key: "Name", sort_direction: "Asc" },
     safety: { confirm_permanent_delete: true },
     ...overrides,
@@ -60,14 +65,19 @@ describe("loadToolsSettings", () => {
     // Discriminating: neither value is its schema default ("" and "auto").
     const fixture = settingsFixture({
       tools: { editor: "nvim" },
-      viewer: { default_mode: "hex" },
+      viewer: { default_mode: "hex", wrap_f3: true, wrap_quick_view: false },
     });
     queryMock.mockResolvedValueOnce({ Settings: fixture });
 
     const loaded = await loadToolsSettings();
 
     expect(queryMock).toHaveBeenCalledWith("Settings");
-    expect(loaded).toEqual({ editor: "nvim", viewerMode: "hex" });
+    expect(loaded).toEqual({
+      editor: "nvim",
+      viewerMode: "hex",
+      wrapF3: true,
+      wrapQuickView: false,
+    });
   });
 });
 
@@ -102,7 +112,9 @@ describe("writeEditor", () => {
 describe("writeViewerMode", () => {
   it("sends the lowercase wire spelling under `default_mode` and re-reads the store", async () => {
     queryMock.mockResolvedValueOnce({
-      Settings: settingsFixture({ viewer: { default_mode: "text" } }),
+      Settings: settingsFixture({
+        viewer: { default_mode: "text", wrap_f3: false, wrap_quick_view: false },
+      }),
     });
 
     const stored: ViewerDefaultMode = await writeViewerMode("hex");
@@ -176,5 +188,78 @@ describe("the Tools controls never display a value the store refused", () => {
     expect(controller.draft()).toBe("vi");
     expect(draft).toBe("vi");
     expect(errorMessage).toMatch(/I\/O error/);
+  });
+});
+
+describe("viewer wrap settings", () => {
+  it("writes each typed patch independently and returns stored readback", async () => {
+    queryMock
+      .mockResolvedValueOnce({
+        Settings: settingsFixture({
+          viewer: { default_mode: "auto", wrap_f3: false, wrap_quick_view: true },
+        }),
+      })
+      .mockResolvedValueOnce({
+        Settings: settingsFixture({
+          viewer: { default_mode: "auto", wrap_f3: true, wrap_quick_view: false },
+        }),
+      });
+
+    await expect(writeF3Wrap(true)).resolves.toBe(false);
+    await expect(writeQuickViewWrap(true)).resolves.toBe(false);
+    expect(dispatchMock.mock.calls).toEqual([
+      [{ UpdateSettings: { wrap_f3: true } }],
+      [{ UpdateSettings: { wrap_quick_view: true } }],
+    ]);
+  });
+
+  it("restores each stored value and reports the exact core refusal", async () => {
+    let f3Value = false;
+    let quickValue = true;
+    const errors: Array<string | null> = [];
+    const f3 = createF3WrapController({
+      onValueChange: (value) => {
+        f3Value = value;
+      },
+      onError: (message) => errors.push(message),
+    });
+    const quick = createQuickViewWrapController({
+      onValueChange: (value) => {
+        quickValue = value;
+      },
+      onError: (message) => errors.push(message),
+    });
+    f3.initialize(false);
+    quick.initialize(true);
+
+    const f3Reason = "settings store I/O error at `settings.toml`: read-only file system";
+    const quickReason = "settings store I/O error at `settings.toml`: permission denied";
+    dispatchMock
+      .mockRejectedValueOnce(new Error(f3Reason))
+      .mockRejectedValueOnce(new Error(quickReason));
+
+    await f3.toggle();
+    await quick.toggle();
+
+    expect(f3.value()).toBe(false);
+    expect(f3Value).toBe(false);
+    expect(quick.value()).toBe(true);
+    expect(quickValue).toBe(true);
+    expect(errors).toContain(f3Reason);
+    expect(errors).toContain(quickReason);
+  });
+
+  it("renders two distinct labeled native checkboxes in the Tools tab order", () => {
+    const source = readFileSync(new URL("./ToolsSection.tsx", import.meta.url), "utf8");
+    expect(source).toContain('for="tools-wrap-f3"');
+    expect(source).toContain('id="tools-wrap-f3"');
+    expect(source).toContain('data-testid="tools-wrap-f3"');
+    expect(source).toContain('for="tools-wrap-quick-view"');
+    expect(source).toContain('id="tools-wrap-quick-view"');
+    expect(source).toContain('data-testid="tools-wrap-quick-view"');
+    expect(source.match(/type="checkbox"/g)).toHaveLength(2);
+    expect(source.indexOf('id="tools-wrap-f3"')).toBeLessThan(
+      source.indexOf('id="tools-wrap-quick-view"'),
+    );
   });
 });

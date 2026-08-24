@@ -840,8 +840,8 @@ impl Workspace {
     /// `default_mode`, `sort_key`, `sort_direction` are validated the same
     /// way `theme` is (parse a `String`, refuse an out-of-set value with
     /// [`crate::SettingsError::InvalidChoice`] → [`CoreError::SettingsInvalidChoice`]);
-    /// `editor`, `show_hidden`, `confirm_permanent_delete` have no invalid
-    /// values to refuse.
+    /// Freeform strings and booleans have no invalid values to refuse once
+    /// they cross the typed command boundary.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn update_settings(
         &self,
@@ -852,6 +852,8 @@ impl Workspace {
         preset: Option<String>,
         editor: Option<String>,
         default_mode: Option<String>,
+        wrap_f3: Option<bool>,
+        wrap_quick_view: Option<bool>,
         show_hidden: Option<bool>,
         sort_key: Option<String>,
         sort_direction: Option<String>,
@@ -887,6 +889,12 @@ impl Workspace {
             settings.viewer.default_mode =
                 crate::ViewerDefaultMode::parse(&default_mode).map_err(CoreError::from)?;
         }
+        if let Some(wrap_f3) = wrap_f3 {
+            settings.viewer.wrap_f3 = wrap_f3;
+        }
+        if let Some(wrap_quick_view) = wrap_quick_view {
+            settings.viewer.wrap_quick_view = wrap_quick_view;
+        }
         if let Some(show_hidden) = show_hidden {
             settings.panel.show_hidden = show_hidden;
         }
@@ -921,6 +929,8 @@ impl Workspace {
             .theme;
         self.update_settings(
             Some(current.next().as_str().to_owned()),
+            None,
+            None,
             None,
             None,
             None,

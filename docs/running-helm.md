@@ -341,6 +341,8 @@ with a typed error naming the field on an out-of-set value. `tools.editor` is fr
 | `keymap.preset` | `helm-default` \| `vanilla-tc` | `helm-default` | Keymap composition's preset layer |
 | `tools.editor` | freeform string; empty means use the environment | empty string (`""`) | `resolve_editor_program()`, which falls back to `VISUAL` then `EDITOR` when empty (`file.edit`'s single call site) — **not** consulted by `helm-cli edit` (see the note in §2) |
 | `viewer.default_mode` | `auto` \| `text` \| `hex` | `auto` | `view.open`'s mode, only when the command's own call omits one (an explicit mode always wins) — **not** consulted by `helm-cli view` (see the note in §2) |
+| `viewer.wrap_f3` | `true` \| `false` | `false` | Default line wrapping for the F3 viewer |
+| `viewer.wrap_quick_view` | `true` \| `false` | `false` | Default line wrapping for quick view |
 | `panel.show_hidden` | `true` \| `false` | `false` | Initial hidden-entry visibility for a newly **created** tab (`Ctrl+H` / `panel.toggle_hidden` toggles it live; a restored tab keeps its saved visibility instead) |
 | `panel.sort_key` | `name` \| `ext` \| `size` \| `mtime` | `name` | Initial sort key for a newly created tab |
 | `panel.sort_direction` | `asc` \| `desc` | `asc` | Initial sort direction for a newly created tab |
@@ -353,7 +355,8 @@ helm-cli settings --store /tmp/demo-settings.toml set panel.sort_key size
 helm-cli settings --store /tmp/demo-settings.toml set tools.editor /usr/bin/vim
 helm-cli settings --store /tmp/demo-settings.toml
 #   settings: ui.theme=system ui.first_run_seen=false ui.pane_split_percent=63 keymap.preset=helm-default
-#   tools.editor="/usr/bin/vim" viewer.default_mode=auto panel.show_hidden=true
+#   tools.editor="/usr/bin/vim" viewer.default_mode=auto viewer.wrap_f3=false
+#   viewer.wrap_quick_view=false panel.show_hidden=true
 #   panel.sort_key=size panel.sort_direction=asc safety.confirm_permanent_delete=true
 ```
 

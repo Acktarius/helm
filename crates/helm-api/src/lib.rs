@@ -291,8 +291,8 @@ pub enum Command {
     /// `preset`, `default_mode`, `sort_key`, and `sort_direction` follow the
     /// same `String`-not-enum precedent as `theme`, each earning
     /// [`ApiErrorKind::SettingsInvalidChoice`] on an out-of-set value.
-    /// `editor` (freeform) and the two booleans (`show_hidden`,
-    /// `confirm_permanent_delete`) have no invalid values to refuse.
+    /// `editor` (freeform) and boolean fields have no invalid values to
+    /// refuse once the command has crossed the typed transport.
     UpdateSettings {
         #[serde(default)]
         theme: Option<String>,
@@ -323,6 +323,12 @@ pub enum Command {
         /// [`ViewerDefaultMode`] — see `preset`'s doc comment.
         #[serde(default)]
         default_mode: Option<String>,
+        /// `[viewer] wrap_f3` — wrap lines in the modal F3 viewer.
+        #[serde(default)]
+        wrap_f3: Option<bool>,
+        /// `[viewer] wrap_quick_view` — wrap lines in quick view.
+        #[serde(default)]
+        wrap_quick_view: Option<bool>,
         /// `[panel] show_hidden`.
         #[serde(default)]
         show_hidden: Option<bool>,
@@ -1793,6 +1799,8 @@ pub enum ViewerDefaultMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ViewerSettingsSnapshot {
     pub default_mode: ViewerDefaultMode,
+    pub wrap_f3: bool,
+    pub wrap_quick_view: bool,
 }
 
 /// The `[panel]` settings section, on the wire — part of [`SettingsSnapshot`].
@@ -2937,6 +2945,8 @@ mod tests {
                 },
                 viewer: ViewerSettingsSnapshot {
                     default_mode: ViewerDefaultMode::Hex,
+                    wrap_f3: true,
+                    wrap_quick_view: false,
                 },
                 panel: PanelSettingsSnapshot {
                     show_hidden: true,
@@ -3481,6 +3491,8 @@ mod tests {
                 preset: None,
                 editor: None,
                 default_mode: None,
+                wrap_f3: None,
+                wrap_quick_view: None,
                 show_hidden: None,
                 sort_key: None,
                 sort_direction: None,
@@ -3497,6 +3509,8 @@ mod tests {
             preset: None,
             editor: None,
             default_mode: None,
+            wrap_f3: None,
+            wrap_quick_view: None,
             show_hidden: None,
             sort_key: None,
             sort_direction: None,
@@ -3558,6 +3572,8 @@ mod tests {
             preset: Some("vanilla-tc".into()),
             editor: Some("nvim".into()),
             default_mode: Some("hex".into()),
+            wrap_f3: None,
+            wrap_quick_view: None,
             show_hidden: Some(true),
             sort_key: Some("size".into()),
             sort_direction: Some("desc".into()),
@@ -3656,6 +3672,8 @@ mod tests {
             preset: None,
             editor: None,
             default_mode: None,
+            wrap_f3: None,
+            wrap_quick_view: None,
             show_hidden: None,
             sort_key: None,
             sort_direction: None,
@@ -3719,6 +3737,8 @@ mod tests {
             },
             viewer: ViewerSettingsSnapshot {
                 default_mode: ViewerDefaultMode::Auto,
+                wrap_f3: false,
+                wrap_quick_view: false,
             },
             panel: PanelSettingsSnapshot {
                 show_hidden: false,
@@ -3767,6 +3787,8 @@ mod tests {
             },
             viewer: ViewerSettingsSnapshot {
                 default_mode: ViewerDefaultMode::Hex,
+                wrap_f3: true,
+                wrap_quick_view: false,
             },
             panel: PanelSettingsSnapshot {
                 show_hidden: true,
@@ -3790,6 +3812,43 @@ mod tests {
         );
         let round_tripped: SettingsSnapshot = serde_json::from_value(value).expect("deserialize");
         assert_eq!(round_tripped, snapshot);
+    }
+
+    #[test]
+    fn viewer_wrap_settings_are_covered_by_update_and_snapshot_schema() {
+        let command: Command = serde_json::from_value(json!({
+            "UpdateSettings": {
+                "wrap_f3": true
+            }
+        }))
+        .expect("deserialize wrap update");
+        let Command::UpdateSettings {
+            wrap_f3,
+            wrap_quick_view,
+            ..
+        } = command
+        else {
+            panic!("expected UpdateSettings");
+        };
+        assert_eq!(wrap_f3, Some(true));
+        assert_eq!(wrap_quick_view, None);
+
+        let viewer = ViewerSettingsSnapshot {
+            default_mode: ViewerDefaultMode::Auto,
+            wrap_f3: true,
+            wrap_quick_view: false,
+        };
+        let value = serde_json::to_value(viewer).expect("serialize viewer settings");
+        assert_eq!(value.pointer("/wrap_f3"), Some(&json!(true)));
+        assert_eq!(value.pointer("/wrap_quick_view"), Some(&json!(false)));
+
+        let schema = serde_json::to_value(schemars::schema_for!(PublicApiSurface))
+            .expect("serialize public schema");
+        let viewer_schema = schema
+            .pointer("/definitions/ViewerSettingsSnapshot/properties")
+            .expect("viewer schema properties");
+        assert!(viewer_schema.get("wrap_f3").is_some());
+        assert!(viewer_schema.get("wrap_quick_view").is_some());
     }
 
     #[test]

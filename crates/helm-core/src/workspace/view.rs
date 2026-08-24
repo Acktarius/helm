@@ -440,6 +440,8 @@ mod tests {
         let settings = crate::Settings {
             viewer: crate::ViewerSettings {
                 default_mode: crate::ViewerDefaultMode::Hex,
+                wrap_f3: false,
+                wrap_quick_view: false,
             },
             ..Default::default()
         };
@@ -475,6 +477,8 @@ mod tests {
         let settings = crate::Settings {
             viewer: crate::ViewerSettings {
                 default_mode: crate::ViewerDefaultMode::Hex,
+                wrap_f3: false,
+                wrap_quick_view: false,
             },
             ..Default::default()
         };
