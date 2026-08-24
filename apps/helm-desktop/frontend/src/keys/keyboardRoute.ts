@@ -57,6 +57,8 @@ export interface KeyboardRouteDeps {
   feed: (event: KeyEventLike) => Promise<FeedOutcome>;
   /** Narrow escape hatch for a product-owned chord from one known input. */
   allowEditableTarget?: (event: RoutableKeyEvent) => boolean;
+  /** Shell-owned shortcut offered only after editable/modal ownership checks. */
+  routeLocalShortcut?: (event: RoutableKeyEvent) => boolean;
   setPending: (sequence: readonly string[]) => void;
   onExecuted: (id: string, pane?: ExecutedPane) => void;
   onNeedsName: (id: string) => void;
@@ -75,10 +77,6 @@ export async function routeKeyDown(
   if (editableTarget && !allowedEditableTarget) {
     return;
   }
-  // `preventDefault()` after `await feed()` cannot beat the browser's native
-  // action. The only editable-target chord allowed by the shell is Quick
-  // View's Ctrl+F, so claim it synchronously before core resolves it.
-  if (allowedEditableTarget) event.preventDefault();
 
   // While any modal chrome owns focus, do not feed chords (Esc/Enter belong to
   // the dialog — cancel must never dispatch a workspace command). This has to
@@ -94,6 +92,15 @@ export async function routeKeyDown(
   ) {
     return;
   }
+
+  if (deps.routeLocalShortcut?.(event) === true) {
+    return;
+  }
+
+  // `preventDefault()` after `await feed()` cannot beat the browser's native
+  // action. Quick View's editable-target Ctrl+G was already claimed by the
+  // local route above; Ctrl+F continues to core, so claim it synchronously.
+  if (allowedEditableTarget) event.preventDefault();
 
   // Claim the browser default NOW, inside the synchronous dispatch of the
   // keydown. `preventDefault()` after the `await` below is a no-op — the

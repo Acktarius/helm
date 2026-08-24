@@ -31,8 +31,8 @@ export function paneShowsQuickView(
   return enabled && paneSide === inactiveSide(activeSide);
 }
 
-/** The one editable-target chord Quick View returns to the pane command route. */
-export function isQuickViewPaneFilterShortcut(
+/** Editable-target chords owned by the mounted Quick View search input. */
+export function isQuickViewEditableShortcut(
   event: {
     key: string;
     ctrlKey?: boolean;
@@ -46,18 +46,26 @@ export function isQuickViewPaneFilterShortcut(
     !event.ctrlKey ||
     event.shiftKey ||
     event.altKey ||
-    event.metaKey ||
-    event.key.toLowerCase() !== "f"
+    event.metaKey
   ) {
     return false;
   }
+  const key = event.key.toLowerCase();
+  if (key !== "f" && key !== "g") return false;
   const target = event.target as { getAttribute?: (name: string) => string | null } | null;
   return target?.getAttribute?.("data-testid") === "quick-view-search-input";
 }
 
 /** Ctrl+G is quick-view-local; search chords must still resolve through core. */
 export function routeQuickViewLocalShortcut(
-  event: Pick<KeyboardEvent, "key" | "ctrlKey" | "shiftKey" | "altKey" | "metaKey" | "preventDefault">,
+  event: {
+    key: string;
+    ctrlKey?: boolean;
+    shiftKey?: boolean;
+    altKey?: boolean;
+    metaKey?: boolean;
+    preventDefault: () => void;
+  },
   openGoto: () => void,
 ): boolean {
   if (

@@ -435,19 +435,20 @@ describe("viewer_search_controller", () => {
     expect(controller.snapshot().search?.criteria.needle).toBe("new");
   });
 
-  it("requests a bounded target window and consumes each navigation revision once", async () => {
+  it("accepts a reset navigation revision after a same-path quick-view session replacement", async () => {
     const offsets: number[] = [];
+    let revision = 7;
     const controller = createFilePreviewController({
-      source: "view",
+      source: "quick-view",
       query: async (query) => {
-        const request = typeof query === "object" && "View" in query ? query.View : null;
+        const request = typeof query === "object" && "QuickView" in query ? query.QuickView : null;
         offsets.push(request!.offset);
         const atTarget = request!.offset > 0;
         return {
           View: textView({
             lines: [{ line_index: atTarget ? 500 : 0, byte_offset: atTarget ? 5000 : 0, text: "line" }],
             indexed_lines: 1_000,
-            navigation: { revision: 7, target_line: 500 },
+            navigation: { revision, target_line: 500 },
           }),
         };
       },
@@ -462,9 +463,11 @@ describe("viewer_search_controller", () => {
     await Promise.resolve();
     expect(controller.takePendingScroll(), "same revision must never scroll twice").toBeNull();
 
+    revision = 1;
     await controller.attach();
-    expect(offsets).toEqual([0, 450, 0]);
-    expect(controller.takePendingScroll(), "same path/revision stays consumed after reattach").toBeNull();
+    expect(offsets).toEqual([0, 450, 0, 450]);
+    expect(controller.takePendingScroll()).toEqual({ revision: 1, line: 500 });
+    expect(controller.takePendingScroll(), "replacement revision must still scroll once").toBeNull();
   });
 
   it("drops an unconsumed scroll target when a replacement search starts", async () => {

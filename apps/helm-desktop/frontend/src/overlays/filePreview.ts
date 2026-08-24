@@ -584,6 +584,8 @@ export function createFilePreviewController(deps: {
     cancelPoll();
     queuedViewport = null;
     erroredRequest = null;
+    lastNavigationRevision = -1;
+    lastNavigationPath = null;
     navigationRequest = null;
     navigationLanding = null;
     pendingScroll = null;
@@ -606,6 +608,8 @@ export function createFilePreviewController(deps: {
     cancelPoll();
     generation += 1;
     queuedViewport = null;
+    lastNavigationRevision = -1;
+    lastNavigationPath = null;
     navigationRequest = null;
     navigationLanding = null;
     pendingScroll = null;

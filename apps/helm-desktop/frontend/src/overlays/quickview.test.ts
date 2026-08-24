@@ -2,7 +2,12 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { inactiveSide, paneShowsQuickView, routeQuickViewLocalShortcut } from "./quickview";
+import {
+  inactiveSide,
+  isQuickViewEditableShortcut,
+  paneShowsQuickView,
+  routeQuickViewLocalShortcut,
+} from "./quickview";
 
 const paneSource = readFileSync(new URL("./QuickViewPane.tsx", import.meta.url), "utf8");
 const mainSource = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
@@ -56,6 +61,34 @@ describe("viewer_search_shortcuts", () => {
     expect(opened).toEqual(["goto"]);
   });
 
+  it("allows only Quick View's search input to hand Ctrl+G to the local route", () => {
+    const target = (testId: string) => ({
+      getAttribute: (name: string) => (name === "data-testid" ? testId : null),
+    });
+
+    expect(
+      isQuickViewEditableShortcut({
+        key: "g",
+        ctrlKey: true,
+        target: target("quick-view-search-input"),
+      }),
+    ).toBe(true);
+    expect(
+      isQuickViewEditableShortcut({
+        key: "g",
+        ctrlKey: true,
+        target: target("find-name-input"),
+      }),
+    ).toBe(false);
+    expect(
+      isQuickViewEditableShortcut({
+        key: "g",
+        ctrlKey: true,
+        target: target("settings-search-input"),
+      }),
+    ).toBe(false);
+  });
+
   it("routes successful core quick-search execution to the mounted controller only", () => {
     expect(compact(mainSource)).toContain(
       'if(id==="view.quick_search_open"){quickViewController?.openSearch();return;}',
@@ -64,7 +97,7 @@ describe("viewer_search_shortcuts", () => {
       "onQuickViewControllerReady={(controller)=>(quickViewController=controller)}",
     );
     expect(compact(mainSource)).toContain(
-      "allowEditableTarget:(keyEvent)=>quickViewEnabled()&&isQuickViewPaneFilterShortcut(keyEvent)",
+      "allowEditableTarget:(keyEvent)=>quickViewEnabled()&&isQuickViewEditableShortcut(keyEvent)",
     );
     expect(compact(mainSource)).toContain(
       'if(id==="ui.quick_filter_open"){focusQuickFilter(resolveActiveSide());return;}',
@@ -73,6 +106,15 @@ describe("viewer_search_shortcuts", () => {
     // Failures take KeyboardRoute.onFailed and never call handleExecutedCommand.
     expect(compact(mainSource)).toContain("onFailed:(message)=>{");
     expect(compact(mainSource)).not.toContain('if(message.includes("quick_search"))');
+  });
+
+  it("offers quick-view Ctrl+G through the guarded global keyboard route", () => {
+    expect(compact(mainSource)).toContain(
+      "routeLocalShortcut:(keyEvent)=>quickViewEnabled()&&quickViewController!=null&&routeQuickViewLocalShortcut(keyEvent,()=>quickViewController?.openGoto())",
+    );
+    expect(compact(mainSource)).not.toContain(
+      "asyncfunctiononKeyDown(event:KeyboardEvent){if(quickViewEnabled()",
+    );
   });
 });
 

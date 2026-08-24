@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import type { OverlayChordState } from "../overlays/suppress";
-import { isQuickViewPaneFilterShortcut } from "../overlays/quickview";
+import {
+  isQuickViewEditableShortcut,
+  routeQuickViewLocalShortcut,
+} from "../overlays/quickview";
 import { focusQuickFilter, registerQuickFilter } from "../panel/quickFilterFocus";
 import type { ChosenSetMark, ConfirmDeleteRequest } from "./confirmDelete";
 import { routeKeyDown, type KeyboardRouteDeps } from "./keyboardRoute";
@@ -186,6 +189,58 @@ describe("chord suppression while modal chrome owns focus", () => {
   });
 });
 
+describe("shell-local shortcuts", () => {
+  function installLocalShortcut(h: Harness) {
+    let routed = 0;
+    const deps = Object.assign(h.deps, {
+      routeLocalShortcut: (keyEvent: Parameters<typeof routeKeyDown>[0]) => {
+        routed += 1;
+        keyEvent.preventDefault();
+        return true;
+      },
+    });
+    return { deps, routed: () => routed };
+  }
+
+  it("routes a shell-local shortcut before offering the key to core", async () => {
+    const h = harness(() => Promise.resolve({ kind: "executed", id: "wrong.command" }));
+    const local = installLocalShortcut(h);
+
+    await routeKeyDown({ ...event(h, "g"), ctrlKey: true }, local.deps);
+
+    expect(local.routed()).toBe(1);
+    expect(h.fed).toEqual([]);
+    expect(h.executed).toEqual([]);
+    expect(h.prevented).toBe(1);
+  });
+
+  it("does not offer a shell-local shortcut from an editable target", async () => {
+    const h = harness(() => Promise.resolve({ kind: "executed", id: "wrong.command" }));
+    const local = installLocalShortcut(h);
+
+    await routeKeyDown(
+      { ...event(h, "g"), ctrlKey: true, target: { tagName: "INPUT" } },
+      local.deps,
+    );
+
+    expect(local.routed()).toBe(0);
+    expect(h.fed).toEqual([]);
+    expect(h.prevented).toBe(0);
+  });
+
+  it("does not offer a shell-local shortcut while another overlay owns input", async () => {
+    const h = harness(() => Promise.resolve({ kind: "executed", id: "wrong.command" }));
+    h.overlays.settingsOpen = true;
+    const local = installLocalShortcut(h);
+
+    await routeKeyDown({ ...event(h, "g"), ctrlKey: true }, local.deps);
+
+    expect(local.routed()).toBe(0);
+    expect(h.fed).toEqual([]);
+    expect(h.prevented).toBe(0);
+  });
+});
+
 describe("witnessing what may move the chosen set", () => {
   /** Every executed chord may have moved the cursor or the selection. */
   it("notes an executed command against the gate", async () => {
@@ -361,6 +416,12 @@ describe("native editable target routing", () => {
 });
 
 describe("viewer_search_shortcuts", () => {
+  const quickViewSearchTarget = {
+    tagName: "INPUT",
+    getAttribute: (name: string) =>
+      name === "data-testid" ? "quick-view-search-input" : null,
+  };
+
   it("claims Ctrl+F from the Quick View search input before core resolves", async () => {
     let resolveFeed: ((outcome: FeedOutcome) => void) | undefined;
     const h = harness(
@@ -369,7 +430,7 @@ describe("viewer_search_shortcuts", () => {
           resolveFeed = resolve;
         }),
     );
-    h.deps.allowEditableTarget = isQuickViewPaneFilterShortcut;
+    h.deps.allowEditableTarget = isQuickViewEditableShortcut;
     const focused: string[] = [];
     const unregister = registerQuickFilter("left", () => ({
       focus: () => focused.push("left-filter"),
@@ -385,11 +446,7 @@ describe("viewer_search_shortcuts", () => {
           ...event(h, "f"),
           ctrlKey: true,
           shiftKey: false,
-          target: {
-            tagName: "INPUT",
-            getAttribute: (name: string) =>
-              name === "data-testid" ? "quick-view-search-input" : null,
-          },
+          target: quickViewSearchTarget,
         },
         h.deps,
       );
@@ -407,6 +464,58 @@ describe("viewer_search_shortcuts", () => {
       unregister();
     }
   });
+
+  it("switches from the focused Quick View search input to goto on Ctrl+G", async () => {
+    const h = harness(() => Promise.resolve({ kind: "executed", id: "wrong.command" }));
+    let opened = 0;
+    h.deps.allowEditableTarget = isQuickViewEditableShortcut;
+    h.deps.routeLocalShortcut = (keyEvent) =>
+      routeQuickViewLocalShortcut(keyEvent, () => {
+        opened += 1;
+      });
+
+    await routeKeyDown(
+      {
+        ...event(h, "g"),
+        ctrlKey: true,
+        shiftKey: false,
+        target: quickViewSearchTarget,
+      },
+      h.deps,
+    );
+
+    expect(opened).toBe(1);
+    expect(h.fed).toEqual([]);
+    expect(h.prevented).toBe(1);
+  });
+
+  it.each(["settingsOpen", "findOpen"] as const)(
+    "keeps %s authoritative over Quick View's focused input",
+    async (overlay) => {
+      const h = harness(() => Promise.resolve({ kind: "executed", id: "wrong.command" }));
+      let opened = 0;
+      h.overlays[overlay] = true;
+      h.deps.allowEditableTarget = isQuickViewEditableShortcut;
+      h.deps.routeLocalShortcut = (keyEvent) =>
+        routeQuickViewLocalShortcut(keyEvent, () => {
+          opened += 1;
+        });
+
+      await routeKeyDown(
+        {
+          ...event(h, "g"),
+          ctrlKey: true,
+          shiftKey: false,
+          target: quickViewSearchTarget,
+        },
+        h.deps,
+      );
+
+      expect(opened).toBe(0);
+      expect(h.fed).toEqual([]);
+      expect(h.prevented).toBe(0);
+    },
+  );
 });
 
 describe("claiming native defaults during dispatch", () => {

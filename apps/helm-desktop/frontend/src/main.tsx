@@ -77,7 +77,7 @@ import { MultiRenameOverlay } from "./overlays/MultiRenameOverlay";
 import { ViewerOverlay } from "./overlays/ViewerOverlay";
 import { QuickView } from "./overlays/QuickViewPane";
 import {
-  isQuickViewPaneFilterShortcut, paneShowsQuickView,
+  isQuickViewEditableShortcut, paneShowsQuickView,
   QUICKVIEW_WINDOW_LEN,
   routeQuickViewLocalShortcut,
 } from "./overlays/quickview";
@@ -2431,13 +2431,6 @@ function App(props: AppProps) {
    * tests for. What stays here is only the shell's own effects.
    */
   async function onKeyDown(event: KeyboardEvent) {
-    if (
-      quickViewEnabled() &&
-      quickViewController != null &&
-      routeQuickViewLocalShortcut(event, () => quickViewController?.openGoto())
-    ) {
-      return;
-    }
     await routeKeyDown(event, {
       overlays: () => ({
         introOpen: introOpen(),
@@ -2458,7 +2451,11 @@ function App(props: AppProps) {
       gate: confirmDeleteGate,
       feed: (keyEvent) => resolver.feed(keyEvent),
       allowEditableTarget: (keyEvent) =>
-        quickViewEnabled() && isQuickViewPaneFilterShortcut(keyEvent),
+        quickViewEnabled() && isQuickViewEditableShortcut(keyEvent),
+      routeLocalShortcut: (keyEvent) =>
+        quickViewEnabled() &&
+        quickViewController != null &&
+        routeQuickViewLocalShortcut(keyEvent, () => quickViewController?.openGoto()),
       setPending,
       onExecuted: handleExecutedCommand,
       onNeedsName: (id) => {
