@@ -39,9 +39,9 @@ unchanged).
 
 ### Requirement: Identity icon set — Phosphor regular
 
-Every inline icon the desktop shell renders (entry glyphs, empty states,
-provider glyphs, chrome buttons) SHALL come from the vendored Phosphor regular
-set (MIT, license text vendored with the assets). Icons SHALL render via
+Every inline icon the desktop shell renders SHALL come from the vendored
+Phosphor regular set (entry glyphs, empty states, provider glyphs, chrome
+buttons; MIT, license text vendored with the assets). Icons SHALL render via
 `currentColor` so role tokens recolor them, SHALL keep the existing class
 names and test hooks, and no component SHALL introduce per-icon colors.
 
