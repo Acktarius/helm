@@ -108,6 +108,10 @@ fn window_match(
     let len = needle.len();
     let mut pos = 0usize;
     while pos.saturating_add(len) <= window.len() {
+        let Some(found) = find_literal(window, needle, options.case_sensitive, pos) else {
+            return false;
+        };
+        pos = found;
         if bytes_equal(&window[pos..pos + len], needle, options.case_sensitive) {
             if !options.whole_words {
                 return true;
@@ -139,6 +143,32 @@ fn bytes_equal(a: &[u8], b: &[u8], case_sensitive: bool) -> bool {
     } else {
         a.eq_ignore_ascii_case(b)
     }
+}
+
+/// Find the next literal byte match at or after `from`.
+///
+/// This is shared by find-content and viewer search so both surfaces use the
+/// same ASCII-only case folding rule. Callers that need overlapping matches
+/// continue at `found + 1`.
+pub(crate) fn find_literal(
+    haystack: &[u8],
+    needle: &[u8],
+    case_sensitive: bool,
+    from: usize,
+) -> Option<usize> {
+    if needle.is_empty() {
+        return (from <= haystack.len()).then_some(from);
+    }
+    if needle.len() > haystack.len() || from > haystack.len() - needle.len() {
+        return None;
+    }
+    (from..=haystack.len() - needle.len()).find(|&position| {
+        bytes_equal(
+            &haystack[position..position + needle.len()],
+            needle,
+            case_sensitive,
+        )
+    })
 }
 
 fn is_word_byte(b: u8) -> bool {

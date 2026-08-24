@@ -1,0 +1,84 @@
+<!-- forge-brief-specs-hash:8cfaf43927f0b7fd -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Viewer search and navigation</title>
+  <style>
+    body { max-width: 48rem; margin: 2rem auto; padding: 0 1rem; font: 16px/1.55 system-ui, sans-serif; color: #202124; background: #fff; }
+    h1, h2 { line-height: 1.2; }
+    code { background: #f3f4f6; padding: .1rem .3rem; border-radius: .2rem; }
+    li { margin: .35rem 0; }
+    .risk { color: #7c2d12; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>Viewer search and navigation</h1>
+
+  <h2>TL;DR</h2>
+  <p>F3 and Ctrl+Q will search anywhere in a text file, move to the next or
+  previous match, and jump to a line without loading the file into memory.
+  Each viewer surface will also remember its own Wrap choice.</p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Literal text search with an optional Match case switch.</li>
+    <li>Next and previous match navigation, including an honest boundary-wrap indicator.</li>
+    <li>One-based goto-line in both the F3 viewer and Ctrl+Q preview.</li>
+    <li>Highlighted matches and clear searching, not-found, and failure states.</li>
+    <li>Separate saved Wrap defaults for the full viewer and quick view.</li>
+    <li>The same behavior available through <code>helm-cli</code> for scripts and tests.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>Core scans the open file in small chunks on a cancellable background
+  worker. It retains one match and progress, not a list of every occurrence.
+  The existing bounded viewer query carries that state to CLI and desktop, and
+  the shared preview component scrolls to the line and marks the match.</p>
+  <pre class="mermaid">
+flowchart LR
+  Input[Search / next / previous / goto] --> Cmd[Registered core command]
+  Cmd --> Worker[Bounded cancellable viewer worker]
+  Worker --> State[Viewer search + navigation state]
+  State --> Query[Bounded View / QuickView query]
+  Query --> CLI[helm-cli]
+  Query --> Preview[Shared desktop FilePreview]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>F3 viewer: <code>Ctrl+F</code> opens search and <code>Ctrl+G</code> opens goto-line.</li>
+    <li>Quick view: <code>Ctrl+Shift+F</code> opens preview search; <code>Ctrl+F</code> still opens the active pane filter.</li>
+    <li>In search, Enter moves next, Shift+Enter moves previous, and Esc returns focus.</li>
+    <li>The Config UI's Tools section gains separate F3 Wrap and Quick View Wrap controls.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li class="risk">Previous search may read most of a large file. It stays off the command path, bounded, cancellable, and reports progress.</li>
+    <li class="risk">Case-insensitive matching folds ASCII letters only, matching Helm's current file-content search rule.</li>
+    <li class="risk">Moving the quick-view cursor cancels old work; the typed needle stays, but Helm waits for Enter before searching the new file.</li>
+  </ul>
+  <p>There are no unresolved product choices.</p>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Hex/raw-byte and image search.</li>
+    <li>Regex, whole-word, multiline search, replacement, and editing.</li>
+    <li>TUI search controls.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Bounded core search engine — 2 tasks.</li>
+    <li>Shared API and command contract — 1 task.</li>
+    <li>Headless CLI consumer — 1 task.</li>
+    <li>Persisted Wrap settings and Config UI — 2 tasks.</li>
+    <li>Shared desktop controller, renderer, and shortcuts — 3 tasks.</li>
+    <li>CLI/webview product proof and documentation — 3 tasks.</li>
+  </ul>
+</body>
+</html>

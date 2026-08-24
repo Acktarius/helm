@@ -1,0 +1,42 @@
+{
+  "change": "viewer-search-and-navigation",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "internal-viewer — bounded background text search and target-line navigation",
+      "library": "crates/helm-core/src/viewer search module and ViewerSession integration",
+      "runtimeOwner": "Workspace handlers for view.search/view.search_next/view.search_previous/view.search_clear/view.goto_line targeting F3 or quick view",
+      "writes": "per-ViewerSession search progress, active match, failure, and monotonic navigation state",
+      "reads": "bounded VFS ReadHandle chunks plus the targeted ViewerSession path/mode/index",
+      "uiConsumer": "helm-cli workspace query view/query quick-view and desktop filePreview.ts controller",
+      "evidence": "core FakeVfs/read-spy tests plus scripts/e2e-viewer-search.sh through the compiled helm-cli"
+    },
+    {
+      "capability": "frontend-api and command-registry — typed search/navigation contract and validated quick-view entry",
+      "library": "crates/helm-api DTOs and crates/helm-core command args/catalog/registry",
+      "runtimeOwner": "helm-core dispatch/query boundary used by helm-cli and helm-desktop bridge",
+      "writes": "typed ViewResult search/navigation fields and command domain effects",
+      "reads": "Workspace viewer/quick-view session state and active composed keymap",
+      "uiConsumer": "generated desktop API types, command router, FilePreview controller, CLI formatter",
+      "evidence": "helm-api snapshot and dispatch/registry tests plus both e2e.json product-loop legs"
+    },
+    {
+      "capability": "settings-store — independent persisted F3 and quick-view Wrap choices",
+      "library": "crates/helm-core/src/settings.rs typed v1 schema and settings dispatch mapping",
+      "runtimeOwner": "settings update/query commands used by helm-cli, Config UI, ViewerOverlay, and QuickViewPane",
+      "writes": "viewer.wrap_f3 and viewer.wrap_quick_view in settings.toml",
+      "reads": "SettingsStore current value before and after atomic update",
+      "uiConsumer": "helm-cli settings output, desktop Tools controls, and both live preview Wrap toggles",
+      "evidence": "settings/API/CLI/frontend tests plus CLI and Playwright Wrap round trips in e2e.json"
+    },
+    {
+      "capability": "desktop-viewer and keymap — one search/goto UI on F3 and Ctrl+Q with correct focus ownership",
+      "library": "apps/helm-desktop/frontend/src/overlays/filePreview.ts and FilePreview.tsx",
+      "runtimeOwner": "ViewerOverlay and QuickViewPane mounts plus core-resolved view.quick_search_open routing",
+      "writes": "search/goto DOM state, bounded match marks, scroller position, and persisted Wrap updates",
+      "reads": "Query::View/QuickView search/navigation state, Query::Settings, and core chord resolution",
+      "uiConsumer": "desktop user through F3 Ctrl+F/Ctrl+G and Ctrl+Q Ctrl+Shift+F/Ctrl+G",
+      "evidence": "frontend controller/source tests and e2e/viewer-search.spec.ts in the real webview"
+    }
+  ]
+}

@@ -5,7 +5,8 @@ use helm_vfs::VPath;
 
 use crate::error::{CoreError, Result};
 use crate::viewer::{
-    HexWindow, ImageInfo, TextWindow, ViewerMode, ViewerOpenOptions, ViewerSession,
+    HexWindow, ImageInfo, NavigationState, SearchCriteria, TextWindow, ViewerMode,
+    ViewerOpenOptions, ViewerSession,
 };
 
 use super::Workspace;
@@ -127,6 +128,46 @@ impl Workspace {
             .as_mut()
             .ok_or(CoreError::NoViewerSession)?;
         session.image_info()
+    }
+
+    pub fn start_view_search(
+        &mut self,
+        criteria: SearchCriteria,
+        anchor_line: Option<u64>,
+    ) -> Result<()> {
+        self.viewer_session
+            .as_mut()
+            .ok_or(CoreError::NoViewerSession)?
+            .start_search(criteria, anchor_line)
+    }
+
+    pub fn search_view_next(&mut self, wrap: bool) -> Result<()> {
+        self.viewer_session
+            .as_mut()
+            .ok_or(CoreError::NoViewerSession)?
+            .search_next(wrap)
+    }
+
+    pub fn search_view_previous(&mut self, wrap: bool) -> Result<()> {
+        self.viewer_session
+            .as_mut()
+            .ok_or(CoreError::NoViewerSession)?
+            .search_previous(wrap)
+    }
+
+    pub fn clear_view_search(&mut self) -> Result<()> {
+        self.viewer_session
+            .as_mut()
+            .ok_or(CoreError::NoViewerSession)?
+            .clear_search();
+        Ok(())
+    }
+
+    pub fn goto_view_line(&mut self, line: u64) -> Result<NavigationState> {
+        self.viewer_session
+            .as_mut()
+            .ok_or(CoreError::NoViewerSession)?
+            .goto_line(line)
     }
 }
 

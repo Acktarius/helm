@@ -247,6 +247,35 @@ pub enum CoreError {
     /// preview session — e.g. cursor on a directory).
     #[error("quick-view is disabled")]
     QuickViewDisabled,
+    /// A viewer literal search was empty or contained a line break.
+    #[error("invalid viewer search needle: {reason}")]
+    InvalidViewerSearchNeedle {
+        /// Why the literal cannot be searched.
+        reason: String,
+    },
+    /// The operating system refused to start a viewer search thread.
+    #[error("viewer search worker could not start: {reason}")]
+    ViewerSearchWorkerStart {
+        /// Thread-spawn failure detail.
+        reason: String,
+    },
+    /// Search or goto-line was requested for a non-text viewer mode.
+    #[error("viewer search is not supported in {mode} mode")]
+    UnsupportedViewerSearchMode {
+        /// Resolved viewer mode (`hex` or `image`).
+        mode: &'static str,
+    },
+    /// Next/previous was requested before any literal criteria existed.
+    #[error("no viewer search criteria are active")]
+    NoViewerSearchCriteria,
+    /// A one-based goto-line target does not exist in the text file.
+    #[error("viewer line {requested} is out of range ({total} line(s))")]
+    ViewerLineOutOfRange {
+        /// One-based line supplied by the caller.
+        requested: u64,
+        /// Exact number of lines after indexing reached EOF.
+        total: u64,
+    },
     /// `file.edit` ran with neither `VISUAL` nor `EDITOR` set to a non-empty
     /// program path.
     #[error("external editor not configured: {hint}")]
@@ -693,6 +722,29 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::QuickViewDisabled,
             None,
             Some("enable quick-view with view.quick_toggle first"),
+        ),
+        CoreError::InvalidViewerSearchNeedle { .. } => (
+            Kind::InvalidArguments,
+            None,
+            Some("enter a non-empty, single-line literal"),
+        ),
+        CoreError::ViewerSearchWorkerStart { .. } => {
+            (Kind::Vfs, None, Some("retry the viewer search"))
+        }
+        CoreError::UnsupportedViewerSearchMode { mode } => (
+            Kind::InvalidArguments,
+            Some((*mode).to_owned()),
+            Some("switch the viewer to text mode"),
+        ),
+        CoreError::NoViewerSearchCriteria => (
+            Kind::InvalidArguments,
+            None,
+            Some("start a viewer search first"),
+        ),
+        CoreError::ViewerLineOutOfRange { requested, .. } => (
+            Kind::InvalidArguments,
+            Some(requested.to_string()),
+            Some("choose a one-based line within the file"),
         ),
         CoreError::EditorNotConfigured { .. } => (
             Kind::EditorNotConfigured,

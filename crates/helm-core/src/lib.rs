@@ -84,8 +84,9 @@ pub use settings::{
     ViewerDefaultMode, ViewerSettings, SCHEMA_VERSION,
 };
 pub use viewer::{
-    DetectedEncoding, HexRow, HexWindow, ImageFormat, ImageInfo, ResolvedMode, SyntaxKind,
-    SyntaxSpan, TextLine, TextWindow, ViewerMode, ViewerOpenOptions, ViewerSession,
+    DetectedEncoding, HexRow, HexWindow, ImageFormat, ImageInfo, MatchSpan, NavigationState,
+    ResolvedMode, SearchCriteria, SearchDirection, SearchMatch, SearchPhase, SearchState,
+    SyntaxKind, SyntaxSpan, TextLine, TextWindow, ViewerMode, ViewerOpenOptions, ViewerSession,
 };
 pub use workspace::{
     commands::build_registry, AutoReconnectOptions, AutoReconnectReport, DiscoverServicesResult,

@@ -1,0 +1,23 @@
+{
+  "change": "viewer-search-and-navigation",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-desktop-e2e-binary",
+      "cmd": "bash -c 'cd apps/helm-desktop/frontend && npm run build >/dev/null && touch ../src/lib.rs && cd ../../.. && cargo build -p helm-desktop --features e2e-testing --release --target-dir target-e2e'",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "cli-core-viewer-search-loop",
+      "cmd": "bash openspec/changes/viewer-search-and-navigation/scripts/e2e-viewer-search.sh",
+      "expect": "VIEWER_SEARCH_E2E_OK",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "desktop-webview-viewer-search-loop",
+      "cmd": "bash -c 'cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target-e2e/release/helm-desktop npx playwright test e2e/viewer-search.spec.ts'",
+      "expect": "passed",
+      "timeoutMs": 300000
+    }
+  ]
+}
