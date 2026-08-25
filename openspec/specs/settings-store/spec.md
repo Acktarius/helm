@@ -13,7 +13,8 @@ following sections. The schema SHALL live next to the loader in `helm-core`.
 - `[ui]` — `theme` (`"system" | "dark" | "light" | "night-helm"`) and
   `first_run_seen` (boolean), and `pane_split_percent` (integer 25–75, default `50`).
 - `[keymap]` — `preset` (`"helm-default" | "vanilla-tc"`).
-- `[tools]` — `editor` (string; empty means "use the environment").
+- `[tools]` — `editor` (string; empty means automatic resolution through
+  `VISUAL`, `EDITOR`, then the supported-platform default).
 - `[viewer]` — `default_mode` (`"auto" | "text" | "hex"`). The set is
   deliberately narrower than the viewer's own mode enum: image is a detection
   outcome, not a preference a user can sensibly default every file to.
@@ -62,6 +63,12 @@ config-UI prerequisite failure.
   that set
 - **THEN** loading or updating fails with an error naming the offending key,
   and no field of that update is written
+
+#### Scenario: Empty editor remains a valid stored default
+
+- **WHEN** `tools.editor` is absent or stored as an empty string
+- **THEN** settings loading succeeds without rewriting the value and
+  `file.edit` performs automatic editor resolution
 
 ### Requirement: Load failures are loud and actionable; absence is not a failure
 

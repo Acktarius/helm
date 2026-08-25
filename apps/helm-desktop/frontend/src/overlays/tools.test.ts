@@ -97,7 +97,7 @@ describe("writeEditor", () => {
     expect(stored).not.toBe("nvim");
   });
 
-  it("writes the empty string as a real value — empty means 'use the environment'", async () => {
+  it("writes the empty string as a real value — empty uses the automatic fallback order", async () => {
     queryMock.mockResolvedValueOnce({
       Settings: settingsFixture({ tools: { editor: "" } }),
     });
@@ -106,6 +106,11 @@ describe("writeEditor", () => {
 
     expect(dispatchMock).toHaveBeenCalledWith({ UpdateSettings: { editor: "" } });
     expect(stored).toBe("");
+  });
+
+  it("explains the full automatic editor fallback order", () => {
+    const source = readFileSync(new URL("./ToolsSection.tsx", import.meta.url), "utf8");
+    expect(source).toContain("Automatic: VISUAL, EDITOR, then the platform default");
   });
 });
 

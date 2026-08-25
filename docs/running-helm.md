@@ -9,7 +9,8 @@
 > platform data dir, or `HELM_QUEUE_DIR`), and dispatches `file.*` / job commands through
 > the same engine `helm-cli` uses — progress strip, job panel, and conflict card included.
 > `F8` / `Delete` trash via the OS recycle bin; `Shift+Delete` deletes permanently.
-> `F4` opens the configured external editor (`file.edit`; `VISUAL` then `EDITOR`).
+> `F4` opens the external editor (`file.edit`; attached `tools.editor`, `VISUAL`,
+> `EDITOR`, then the supported platform default).
 > `Shift+F4` creates an empty file only (`file.create`; no editor launch).
 > Desktop rows support plain, modifier, and double-click navigation/selection;
 > native tab label activation is separate from close, and the accessible pane
@@ -105,7 +106,7 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli settings [set <FIELD> <VALUE>]` | Show settings (bare) or set one field against `settings.toml` (`--store`, default `data_dir()/settings.toml`); no desktop shell required (P2) — see § Settings fields for every field and value |
 | `helm-cli find [--root PATH] [--name PATTERN] [--content NEEDLE]` | Recursive name (+ optional UTF-8 content) find; prints a bounded hit window |
 | `helm-cli view <PATH> [--mode text\|hex\|image\|auto] [--offset N] [--len N]` | Internal viewer window (alias `viewer`); text lines, hex rows, or image meta. **Does not** honour `[viewer] default_mode` — see the note below the table |
-| `helm-cli edit <PATH>` | Open a local file in the external editor (`VISUAL` then `EDITOR`; does not wait for exit). **Does not** honour `[tools] editor` — see the note below the table |
+| `helm-cli edit <PATH>` | Open a local file in the external editor (`VISUAL`, `EDITOR`, then the supported platform default; does not wait for exit). **Does not** honour `[tools] editor` — see the note below the table |
 | `helm-cli multi-rename <PATH>…` | Apply multi-rename rules to paths sharing a parent (`file.multi_rename.apply`; see § Multi-rename) |
 | `helm-cli keymap resolve '<CHORD>' [--settings-store PATH] [--keymap-store PATH]` | Print the command a key chord is bound to, against the full composed map (shipped default → selected preset → `keymap.toml` overrides) |
 | `helm-cli keymap list [--query <q>] [--settings-store PATH] [--keymap-store PATH]` | List every registered command with its LIVE chords, generated from the keymap actually in effect — doubles as the keymap reference (identical rendering to `commands list`, but composed from an injectable store pair rather than always the platform default) |
@@ -123,10 +124,11 @@ convenience default.
 **`edit` and `view` (and every other one-shot command in this table — `ls`, `sort`, `filter`,
 `find`, `multi-rename`, …) attach no settings store at all.** They all open their workspace
 through `open_workspace_pair`, which passes `None` for settings. That means `helm-cli edit`
-ignores `[tools] editor` and `helm-cli view` ignores `[viewer] default_mode` — both still work
-(`VISUAL`/`EDITOR` and mode auto-detection are unaffected), they simply never consult those two
-settings fields. Only the `helm-cli workspace` exec session (§3) attaches a real settings store,
-so `[tools] editor` and `[viewer] default_mode` take effect there, and there alone, for `helm-cli`.
+ignores `[tools] editor` and `helm-cli view` ignores `[viewer] default_mode` — both still work.
+One-shot edit starts at `VISUAL`, then `EDITOR`, and still falls back to the supported host default;
+viewer mode auto-detection is unaffected. They simply never consult those two settings fields. Only
+the `helm-cli workspace` exec session (§3) attaches a real settings store, so `[tools] editor` and
+`[viewer] default_mode` take effect there, and there alone, for `helm-cli`.
 `keymap resolve`/`keymap list`/`keymap set`/`keymap preset` are the exception in this table: they
 take an explicit `--settings-store`/`--keymap-store` pair for exactly this reason.
 
@@ -329,7 +331,8 @@ whole megabytes, so `N` lands at the same point of the same item on every machin
 `helm-cli settings set <FIELD> <VALUE>` against `settings.toml` (`--store`, default
 `data_dir()/settings.toml`). Every field is optional and defaults as shown; a missing file or a
 missing field is not an error (ADR-0047). The enumerated fields are validated by core and refuse
-with a typed error naming the field on an out-of-set value. `tools.editor` is freeform,
+with a typed error naming the field on an out-of-set value. `tools.editor` accepts one
+executable path/name and is not shell-parsed,
 `ui.pane_split_percent` is a bounded integer, and the explicitly boolean fields use
 `true`/`false`.
 
@@ -339,7 +342,7 @@ with a typed error naming the field on an out-of-set value. `tools.editor` is fr
 | `ui.first_run_seen` | `true` \| `false` | `false` | First-run keymap intro |
 | `ui.pane_split_percent` | integer, inclusive `25`–`75` | `50` | Desktop pane geometry; persisted when a splitter interaction completes |
 | `keymap.preset` | `helm-default` \| `vanilla-tc` | `helm-default` | Keymap composition's preset layer |
-| `tools.editor` | freeform string; empty means use the environment | empty string (`""`) | `resolve_editor_program()`, which falls back to `VISUAL` then `EDITOR` when empty (`file.edit`'s single call site) — **not** consulted by `helm-cli edit` (see the note in §2) |
+| `tools.editor` | executable path/name; empty means automatic resolution | empty string (`""`) | `resolve_editor_command()`: attached setting, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open` — **not** consulted by `helm-cli edit` (see the note in §2) |
 | `viewer.default_mode` | `auto` \| `text` \| `hex` | `auto` | `view.open`'s mode, only when the command's own call omits one (an explicit mode always wins) — **not** consulted by `helm-cli view` (see the note in §2) |
 | `viewer.wrap_f3` | `true` \| `false` | `false` | Default line wrapping for the F3 viewer |
 | `viewer.wrap_quick_view` | `true` \| `false` | `false` | Default line wrapping for quick view |
@@ -944,15 +947,19 @@ keyboard scroll + document card: **shipped**
 
 Total Commander–style **F4 edit**: open the file under the cursor (or an
 explicit path) in the user's configured **external** editor. There is no
-internal editor in MVP — Helm resolves a program from the environment and
-spawns it against a local OS path, then returns (does not wait for the
-editor to exit).
+internal editor in MVP — Helm resolves an editor command, spawns it against
+a local OS path, then returns (does not wait for the editor to exit).
 
-Editor resolution: **`VISUAL`**, then **`EDITOR`** (first non-empty wins).
-Neither set → typed `EditorNotConfigured` with a hint to set one. Paths must
-map through `VfsProvider::to_os_path` (LocalProvider). Remotes, archives, and
-other non-OS providers are refused with an action hint to use a local path or
-copy the file out first; directories are refused (`IsADirectory`).
+Editor resolution: the attached **`tools.editor`** setting, then **`VISUAL`**,
+then **`EDITOR`** (first non-empty wins), then Windows **`notepad.exe`**,
+macOS **`open -e`**, or Linux **`xdg-open`**. `tools.editor`, `VISUAL`, and
+`EDITOR` each name one executable path/name; Helm does not shell-parse
+multiword values. The macOS `-e` argument is fixed platform data added by
+Helm. Unsupported targets with no non-empty override retain the typed
+`EditorNotConfigured` error. Paths must map through `VfsProvider::to_os_path`
+(LocalProvider). Remotes, archives, and other non-OS providers are refused
+with an action hint to use a local path or copy the file out first;
+directories are refused (`IsADirectory`).
 
 Default keymap: **`F4` → `file.edit`**. **`Shift+F4` stays create-only**
 (`file.create` — empty file, no editor launch). Command id `file.edit` is
@@ -970,6 +977,10 @@ helm-cli keymap resolve 'F4'              # → file.edit
 helm-cli keymap resolve 'Shift+F4'        # → file.create (still create-only)
 ```
 
+This one-shot command has no settings store, so it starts at `VISUAL` rather
+than `tools.editor`. With neither environment override it still uses the host
+default listed above.
+
 **Workspace session:**
 
 ```bash
@@ -982,7 +993,8 @@ Product loop (until archive):
 (`forge e2e run`).
 
 Status: **shipped** (EditorLauncher + `file.edit` + F4 + `helm-cli edit` +
-fixture e2e). No internal editor; structured editor config deferred to Phase 7.
+fixture e2e). Attached workspaces honour `tools.editor`; one-shot edit retains
+the documented exception above. No internal editor.
 
 ### Directory sizes + open terminal (Phase 6 slice 6f — CLI/core)
 
@@ -1353,7 +1365,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.copy_path` | unbound by default; `Ctrl+P` under the `vanilla-tc` preset (see § Keymap customization) | Resolve the cursor entry's path (`Query::CursorPath` reads the same resolution); refuses if nothing is under the cursor. Palette-reachable; rebindable like any other command. Phase 7 — registers the command `ARCHITECTURE.md` §7.2 promises exists, but does not close it: the handler resolves and discards the path, no frontend consumes `Query::CursorPath` to write it anywhere, and no chord is bound by default because binding one would be a keystroke to nothing |
 | `file.mkdir` | `F7` | `{"name":"…"}` |
 | `file.create` | `Shift+F4` | `{"name":"…"}`; empty file in the active pane (create-only; no editor) |
-| `file.edit` | `F4` | `{"path":"…"}?`; open local OS path in `VISUAL`/`EDITOR` (cursor file if path omitted); remotes/archives refused |
+| `file.edit` | `F4` | `{"path":"…"}?`; open a local OS path using attached `tools.editor`, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open` (cursor file if path omitted); remotes/archives refused |
 | `file.multi_rename.preview` | `Ctrl+M` | `{"search":"…","replace":"…","counter_start":N,"counter_step":N,"counter_width":N,"case":"none\|upper\|lower\|title"}` — live preview on chosen paths; no writes |
 | `file.multi_rename.apply` | — | Same rules as preview; one MultiRename job; arms single-slot undo |
 | `file.multi_rename.undo` | — | Reverse the last successful apply (one queued job) |

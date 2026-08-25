@@ -95,7 +95,7 @@ toggles (and on a directory, starts a size calculation); **Num+/−/\*** and
 | **F8** / **Delete** | Send to OS trash |
 | **Shift+Delete** | Permanent delete (desktop asks for confirmation by default) |
 | **Shift+F4** | Create a new empty file (create-only; does not open an editor) |
-| **F4** | Open in your external editor (`VISUAL` / `EDITOR` / Settings → Tools) |
+| **F4** | Open in your external editor (Settings → Tools, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open`) |
 | **Alt+F5** | Pack selection into a zip/tar/tar.gz in the other pane |
 
 On desktop, drag a rendered file or directory row to the opposite pane's current

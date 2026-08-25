@@ -1,10 +1,11 @@
 //! Integration test for `helm-cli`'s workspace-exec wiring of
 //! `file.open_system`.
 //!
-//! Unlike `file.edit` (configurable via `VISUAL`/`EDITOR`, see `edit.rs`'s
-//! stub-editor tests), `file.open_system` always spawns the platform's fixed
-//! default handler (`xdg-open`/`open`/`cmd start`) with no environment
-//! override — driving the real built binary all the way through a live
+//! Unlike `file.edit` (attached setting/environment overrides followed by a
+//! platform fallback; see `edit.rs`'s stub-editor tests), `file.open_system`
+//! always spawns the platform's fixed default handler
+//! (`xdg-open`/`open`/`cmd start`) with no override — driving the real built
+//! binary all the way through a live
 //! `xdg-open` would be an untestable, environment-dependent side effect.
 //! This test instead proves the command is genuinely REGISTERED and WIRED
 //! through the same `exec` path every other command uses: a target that

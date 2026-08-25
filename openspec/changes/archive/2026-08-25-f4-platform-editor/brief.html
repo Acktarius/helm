@@ -1,0 +1,60 @@
+<!-- forge-brief-specs-hash:05b3d21b8bb1b3e3 -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>F4 platform editor — operator brief</title>
+  <style>
+    body { margin: 0; background: #f6f7f9; color: #18202a; font: 16px/1.55 system-ui, sans-serif; }
+    main { max-width: 48rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+    h1 { margin: 0 0 1.5rem; font-size: 2rem; line-height: 1.2; }
+    h2 { margin-top: 2rem; font-size: 1.25rem; }
+    code { padding: .1rem .3rem; border-radius: .25rem; background: #e9edf2; }
+    li { margin: .35rem 0; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>F4 works without editor setup</h1>
+
+  <h2>TL;DR</h2>
+  <p>Pressing F4 on a local file will open an editor even on a fresh Helm install. Existing Helm, <code>VISUAL</code>, and <code>EDITOR</code> choices keep winning, while each supported platform gains a final default.</p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Windows opens Notepad when no editor is configured.</li>
+    <li>macOS opens TextEdit through <code>open -e</code>.</li>
+    <li>Linux uses <code>xdg-open</code> after editor environment variables are exhausted.</li>
+    <li>The same behavior works from F4, the command palette, TUI, and <code>helm-cli edit</code>.</li>
+    <li>The desktop Tools setting still lets the user choose a different editor.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>Helm resolves the first non-empty choice in this order: its own <code>tools.editor</code> setting, <code>VISUAL</code>, <code>EDITOR</code>, then the platform default. The result is kept as a program plus separate arguments, so macOS can safely pass <code>-e</code> without a shell. Core then sends the selected local file path through the existing injected launcher.</p>
+
+  <h2>What changes for you</h2>
+  <p>No setup is required. Leave “External editor command” empty for automatic behavior, or save an executable name/path there to override it. F4 remains edit; Shift+F4 remains create-file.</p>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Linux has no universal editor; <code>xdg-open</code> can follow a file association to a viewer. Set <code>tools.editor</code>, <code>VISUAL</code>, or <code>EDITOR</code> when an exact editor matters.</li>
+    <li>A selected program that is missing stays an explicit error; Helm will not hide a bad override by trying another program.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>No built-in editor and no remote-file download.</li>
+    <li>No shell parsing for editor values containing arguments.</li>
+    <li>No changes to system-viewer behavior or key bindings.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Platform resolution and core launch port — 2 tasks.</li>
+    <li>CLI, desktop copy, specs, and docs — 2 tasks.</li>
+    <li>Headless product-loop acceptance — 1 task.</li>
+  </ul>
+</main>
+</body>
+</html>

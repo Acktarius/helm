@@ -1,0 +1,11 @@
+{
+  "change": "f4-platform-editor",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "F4 editor fallback reaches the host platform command",
+      "cmd": "cargo test -p helm-cli --test edit edit_launches_platform_default_without_overrides -- --exact --nocapture",
+      "expect": "test result: ok\\. 1 passed"
+    }
+  ]
+}

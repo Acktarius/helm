@@ -276,12 +276,14 @@ pub enum CoreError {
         /// Exact number of lines after indexing reached EOF.
         total: u64,
     },
-    /// `file.edit` ran with neither `VISUAL` nor `EDITOR` set to a non-empty
-    /// program path.
+    /// `file.edit` had no non-empty `tools.editor`, `VISUAL`, or `EDITOR`
+    /// override and the current platform has no supported default.
     #[error("external editor not configured: {hint}")]
     EditorNotConfigured {
-        /// Human-readable hint naming both env vars and what to set.
+        /// Human-readable hint naming the overrides available in this context.
         hint: String,
+        /// Whether this workspace can persist a `tools.editor` setting.
+        has_settings_store: bool,
     },
     /// `file.edit` targeted a path whose provider has no local OS mapping
     /// (remote, archive, FakeVfs, …).
@@ -762,10 +764,16 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some(requested.to_string()),
             Some("choose a one-based line within the file"),
         ),
-        CoreError::EditorNotConfigured { .. } => (
+        CoreError::EditorNotConfigured {
+            has_settings_store, ..
+        } => (
             Kind::EditorNotConfigured,
             None,
-            Some("set VISUAL or EDITOR to a non-empty program path"),
+            Some(if *has_settings_store {
+                "set tools.editor, VISUAL, or EDITOR to a non-empty executable path or name"
+            } else {
+                "set VISUAL or EDITOR to a non-empty executable path or name"
+            }),
         ),
         CoreError::EditorPathUnsupported { path } => (
             Kind::EditorPathUnsupported,

@@ -29,13 +29,14 @@
 //!
 //! ```ignore
 //! use helm_platform::editor::{
-//!     FakeEditor, OsEditorLauncher, EditorLauncher, EditorError, resolve_editor_program,
+//!     FakeEditor, OsEditorLauncher, EditorLauncher, EditorError, resolve_editor_command,
 //! };
 //! ```
 //!
 //! Production injects [`editor::OsEditorLauncher`]; tests inject
-//! [`editor::FakeEditor`]. Resolve the program via [`editor::resolve_editor_program`]
-//! (`VISUAL` then `EDITOR`).
+//! [`editor::FakeEditor`]. Resolve the command via [`editor::resolve_editor_command`]:
+//! attached `tools.editor`, `VISUAL`, `EDITOR`, then Windows `notepad.exe`,
+//! macOS `open -e`, or Linux `xdg-open`.
 //!
 //! # Consuming the terminal port
 //!

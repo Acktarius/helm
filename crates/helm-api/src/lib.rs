@@ -291,8 +291,9 @@ pub enum Command {
     /// `preset`, `default_mode`, `sort_key`, and `sort_direction` follow the
     /// same `String`-not-enum precedent as `theme`, each earning
     /// [`ApiErrorKind::SettingsInvalidChoice`] on an out-of-set value.
-    /// `editor` (freeform) and boolean fields have no invalid values to
-    /// refuse once the command has crossed the typed transport.
+    /// `editor` (one executable path/name, not shell-parsed) and boolean
+    /// fields have no invalid values to refuse once the command has crossed
+    /// the typed transport.
     UpdateSettings {
         #[serde(default)]
         theme: Option<String>,
@@ -315,8 +316,8 @@ pub enum Command {
         /// the transport with no typed error.
         #[serde(default)]
         preset: Option<String>,
-        /// `[tools] editor` — freeform (not enumerated); empty means "use
-        /// the environment".
+        /// `[tools] editor` — one executable path/name (not enumerated or
+        /// shell-parsed); empty means automatic resolution.
         #[serde(default)]
         editor: Option<String>,
         /// `[viewer] default_mode` — `auto | text | hex`. `String`, not
@@ -1777,7 +1778,8 @@ pub struct KeymapSettingsSnapshot {
 /// The `[tools]` settings section, on the wire — part of [`SettingsSnapshot`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ToolsSettingsSnapshot {
-    /// External editor command; empty means "use the environment".
+    /// External editor executable path/name; empty means automatic resolution
+    /// through `VISUAL`, `EDITOR`, then the supported platform default.
     pub editor: String,
 }
 
@@ -2017,7 +2019,8 @@ pub enum ApiErrorKind {
     NoViewerSearchCriteria,
     /// A one-based goto-line target did not exist in the text file.
     ViewerLineOutOfRange,
-    /// `file.edit` with neither `VISUAL` nor `EDITOR` configured.
+    /// `file.edit` had no configured/environment override and the current
+    /// platform has no supported default.
     EditorNotConfigured,
     /// `file.edit` targeted a path without a local OS mapping.
     EditorPathUnsupported,

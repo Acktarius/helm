@@ -21,7 +21,7 @@
 //! [keymap]
 //! preset = "helm-default"     # helm-default | vanilla-tc
 //! [tools]
-//! editor = ""                 # empty means "use the environment"
+//! editor = ""                 # empty means automatic editor resolution
 //! [viewer]
 //! default_mode = "auto"       # auto | text | hex
 //! wrap_f3 = false
@@ -283,8 +283,9 @@ pub struct KeymapSettings {
 /// `[tools]` section.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ToolsSettings {
-    /// External editor command; empty means "use the environment"
-    /// (`$EDITOR`/platform default). Freeform, not enumerated.
+    /// External editor executable path/name; empty means automatic resolution
+    /// (`VISUAL`, `EDITOR`, then the supported platform default). This value
+    /// is passed as one executable and is not shell-parsed.
     pub editor: String,
 }
 

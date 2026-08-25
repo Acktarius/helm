@@ -542,7 +542,7 @@ expression: rendered
           ]
         },
         {
-          "description": "`file.edit` with neither `VISUAL` nor `EDITOR` configured.",
+          "description": "`file.edit` had no configured/environment override and the current platform has no supported default.",
           "type": "string",
           "enum": [
             "EditorNotConfigured"
@@ -1039,7 +1039,7 @@ expression: rendered
           "additionalProperties": false
         },
         {
-          "description": "Update user settings. Every field is optional: a field present in the command is written, a field absent is left untouched — so a future setting is a new optional field here, not a new snapshot-guarded variant (frontend-api spec, \"typed settings query and update command\").\n\n`theme` is a plain `String`, deliberately NOT [`ThemeChoice`]: an invalid value must survive deserialization so core can refuse it with a typed [`ApiError`] ([`ApiErrorKind::SettingsUnknownTheme`]) while leaving the stored settings untouched — a serde-typed field would fail at the transport with no typed error at all. Accepted values are exactly [`ThemeChoice`]'s: `system | dark | light | night-helm`.\n\n`preset`, `default_mode`, `sort_key`, and `sort_direction` follow the same `String`-not-enum precedent as `theme`, each earning [`ApiErrorKind::SettingsInvalidChoice`] on an out-of-set value. `editor` (freeform) and boolean fields have no invalid values to refuse once the command has crossed the typed transport.",
+          "description": "Update user settings. Every field is optional: a field present in the command is written, a field absent is left untouched — so a future setting is a new optional field here, not a new snapshot-guarded variant (frontend-api spec, \"typed settings query and update command\").\n\n`theme` is a plain `String`, deliberately NOT [`ThemeChoice`]: an invalid value must survive deserialization so core can refuse it with a typed [`ApiError`] ([`ApiErrorKind::SettingsUnknownTheme`]) while leaving the stored settings untouched — a serde-typed field would fail at the transport with no typed error at all. Accepted values are exactly [`ThemeChoice`]'s: `system | dark | light | night-helm`.\n\n`preset`, `default_mode`, `sort_key`, and `sort_direction` follow the same `String`-not-enum precedent as `theme`, each earning [`ApiErrorKind::SettingsInvalidChoice`] on an out-of-set value. `editor` (one executable path/name, not shell-parsed) and boolean fields have no invalid values to refuse once the command has crossed the typed transport.",
           "type": "object",
           "required": [
             "UpdateSettings"
@@ -1073,7 +1073,7 @@ expression: rendered
                   ]
                 },
                 "editor": {
-                  "description": "`[tools] editor` — freeform (not enumerated); empty means \"use the environment\".",
+                  "description": "`[tools] editor` — one executable path/name (not enumerated or shell-parsed); empty means automatic resolution.",
                   "default": null,
                   "type": [
                     "string",
@@ -3372,7 +3372,7 @@ expression: rendered
       ],
       "properties": {
         "editor": {
-          "description": "External editor command; empty means \"use the environment\".",
+          "description": "External editor executable path/name; empty means automatic resolution through `VISUAL`, `EDITOR`, then the supported platform default.",
           "type": "string"
         }
       }

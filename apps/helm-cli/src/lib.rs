@@ -757,7 +757,7 @@ pub enum Commands {
         #[arg(long, default_value_t = 50)]
         len: u32,
     },
-    /// Open a local file in the configured external editor (`VISUAL` / `EDITOR`).
+    /// Open a local file using VISUAL, then EDITOR, then the platform default.
     ///
     /// Dispatches the same `file.edit` command as the F4 keymap. Exits zero
     /// once the editor process is started (does not wait for editor exit).
@@ -2652,12 +2652,13 @@ pub fn run_view(
     format_active_view(&mut ws, &ctx, offset, len)
 }
 
-/// Open `path` in the configured external editor via `file.edit`.
+/// Open `path` in an external editor via `file.edit`.
 ///
 /// Opens a [`Workspace`] on the file's parent directory, then dispatches
-/// `file.edit` with the file's absolute VPath. Uses the same
-/// `EditorLauncher` / `VISUAL`→`EDITOR` stack as the F4 keymap. Success
-/// means the editor process was started (does not wait for exit).
+/// `file.edit` with the file's absolute VPath. The one-shot workspace has no
+/// settings store, so it does not read `tools.editor`: it resolves `VISUAL`,
+/// then `EDITOR`, then the platform default. Success means the editor process
+/// was started (does not wait for exit).
 pub fn run_edit(path: &Path) -> Result<(), CliError> {
     let file_vpath = canonicalize_to_vpath(path)?;
     let parent = path
@@ -8231,7 +8232,7 @@ mod tests {
         let launched = fake.launched();
         assert_eq!(launched.len(), 1, "FakeEditor must record one launch");
         assert_eq!(
-            launched[0].0,
+            launched[0].program,
             PathBuf::from("/fake-editor-for-cli-test"),
             "editor program must come from EDITOR"
         );
@@ -8239,40 +8240,9 @@ mod tests {
             .canonicalize()
             .expect("fixture notes must canonicalize");
         assert_eq!(
-            launched[0].1, expected_os,
-            "FakeEditor must record the file OS path"
-        );
-
-        match prev_visual {
-            Some(v) => std::env::set_var("VISUAL", v),
-            None => std::env::remove_var("VISUAL"),
-        }
-        match prev_editor {
-            Some(v) => std::env::set_var("EDITOR", v),
-            None => std::env::remove_var("EDITOR"),
-        }
-    }
-
-    /// `run_edit` refuses when neither VISUAL nor EDITOR is set.
-    #[test]
-    fn run_edit_refuses_missing_editor() {
-        let _guard = EDIT_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let prev_visual = std::env::var_os("VISUAL");
-        let prev_editor = std::env::var_os("EDITOR");
-        std::env::remove_var("VISUAL");
-        std::env::remove_var("EDITOR");
-
-        let fixture = tempfile::tempdir().expect("fixture");
-        let notes = fixture.path().join("notes.txt");
-        std::fs::write(&notes, b"hello\n").expect("seed");
-
-        let err = run_edit(&notes).expect_err("missing editor must fail");
-        let msg = err.to_string();
-        assert!(
-            msg.contains("EditorNotConfigured") || msg.contains("VISUAL") || msg.contains("EDITOR"),
-            "missing-editor error must be actionable, got: {msg}"
+            launched[0].args,
+            vec![expected_os.into_os_string()],
+            "FakeEditor must record the file OS path as the final argument"
         );
 
         match prev_visual {
