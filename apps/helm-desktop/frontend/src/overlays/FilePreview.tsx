@@ -17,7 +17,9 @@ import { createEffect, createSignal, For, Index, onCleanup, onMount, Show } from
 import type { ViewImageInfo } from "../generated/api";
 import {
   activatePreviewSearch,
+  documentKindLabel,
   parseGotoLine,
+  showsDocumentCard,
   type FilePreviewController,
   type FilePreviewSnapshot,
   type PreviewSegment,
@@ -81,7 +83,15 @@ function segmentClasses(segment: PreviewSegment): Record<string, boolean> {
     "file-preview__seg--keyword": segment.kind === "keyword",
     "file-preview__seg--comment": segment.kind === "comment",
     "file-preview__seg--string": segment.kind === "string",
+    "file-preview__seg--number": segment.kind === "number",
   };
+}
+
+/** Last path segment, for the document card's file-name line. */
+function basename(path: string | null): string {
+  if (path == null) return "";
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1]! : path;
 }
 
 export function FilePreview(props: FilePreviewProps) {
@@ -345,7 +355,25 @@ export function FilePreview(props: FilePreviewProps) {
         }}
       </Show>
 
-      <Show when={snap().textRows != null || snap().hexRows != null}>
+      <Show when={showsDocumentCard(snap())}>
+        <div class="file-preview__card" data-testid={`${props.testIdPrefix}-document-card`}>
+          <p class="file-preview__card-kind">{documentKindLabel(snap().documentKind ?? "")}</p>
+          <p class="file-preview__card-name">{basename(snap().path)}</p>
+          <Show when={snap().fileSize != null}>
+            <p class="file-preview__card-size">{formatBytes(snap().fileSize!)}</p>
+          </Show>
+          <button
+            type="button"
+            class="file-preview__button"
+            data-testid={`${props.testIdPrefix}-open-system`}
+            onClick={() => void props.controller.openInSystemViewer()}
+          >
+            Open in system viewer
+          </button>
+        </div>
+      </Show>
+
+      <Show when={!showsDocumentCard(snap()) && (snap().textRows != null || snap().hexRows != null)}>
         <div
           class="file-preview__scroller"
           classList={{ "file-preview__scroller--wrap": snap().wrap }}

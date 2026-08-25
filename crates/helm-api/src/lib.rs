@@ -769,6 +769,11 @@ pub struct ViewResult {
     pub navigation: Option<ViewNavigationState>,
     /// Mode-tagged bounded payload for the requested window.
     pub payload: ViewPayload,
+    /// Stable system-document kind detected from a curated extension list at
+    /// open (`pdf`, `word`, `excel`, `powerpoint`, `opendocument`, `epub`),
+    /// or `None` outside that list. Detection never changes `mode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_kind: Option<String>,
 }
 
 /// Viewer session addressed by search and line-navigation commands.
@@ -993,6 +998,8 @@ pub enum ViewSyntaxKind {
     Keyword,
     Comment,
     String,
+    /// Numeric literal (integer or simple decimal).
+    Number,
 }
 
 /// Bounded hex window (wire mirror of core `HexWindow`).
@@ -2022,6 +2029,10 @@ pub enum ApiErrorKind {
     TerminalPathUnsupported,
     /// The external terminal process could not be started.
     TerminalLaunch,
+    /// `file.open_system` targeted a path without a local OS mapping.
+    SystemOpenPathUnsupported,
+    /// The platform system-open process could not be started.
+    SystemOpenLaunch,
     /// `file.multi_rename.apply` refused because preview had Collision/Invalid.
     MultiRenameCollision,
     /// `file.multi_rename.undo` with no armed undo slot (or empty slot).
@@ -3031,6 +3042,7 @@ mod tests {
                     exhausted: true,
                     indexed_lines: 1,
                 }),
+                document_kind: Some("word".to_owned()),
             }),
             query_result_find: QueryResult::Find(FindResult {
                 window: WindowResult {

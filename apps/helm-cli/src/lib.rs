@@ -8440,6 +8440,7 @@ mod tests {
             file_size: 12,
             search: None,
             navigation: None,
+            document_kind: None,
             payload: ViewPayload::Text(ViewTextWindow {
                 lines: vec![
                     ViewTextLine {
@@ -8502,6 +8503,7 @@ mod tests {
                 revision: 7,
                 target_line: 1,
             }),
+            document_kind: None,
             payload: ViewPayload::Text(ViewTextWindow {
                 lines: vec![ViewTextLine {
                     line_index: 1,
@@ -8588,6 +8590,7 @@ mod tests {
             file_size: 4,
             search: None,
             navigation: None,
+            document_kind: None,
             payload: ViewPayload::Hex(ViewHexWindow {
                 rows: vec![ViewHexRow {
                     offset: 0x10,
@@ -8613,6 +8616,7 @@ mod tests {
             file_size: 64,
             search: None,
             navigation: None,
+            document_kind: None,
             payload: ViewPayload::Image(ViewImageInfo {
                 format: ViewImageFormat::Png,
                 width: 2,

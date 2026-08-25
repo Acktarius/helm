@@ -1,0 +1,33 @@
+{
+  "change": "quick-view-focus-and-rich-preview",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Clickable focused quick view with keyboard scrolling",
+      "library": "frontend keys/keyboardRoute.ts focused-preview bypass + QuickViewPane/FilePreview focus wiring",
+      "runtimeOwner": "global keydown route in main.tsx consulting the focused quick-view preview; click handlers on the quick-view pane",
+      "writes": "DOM focus + selected styling only (no core state)",
+      "reads": "document focus position; existing Query::QuickView windows via native scroll -> ensureWindow",
+      "uiConsumer": "quick-view pane in the desktop shell",
+      "evidence": "vitest keyboardRoute.quickViewFocus + quickview.focus suites green; Playwright e2e/quick-view-focus.spec.ts green in the real webview (focused scroll, exits, unfocused baseline)"
+    },
+    {
+      "capability": "Expanded syntax spans and document-kind on view answers",
+      "library": "helm-core viewer/syntax.rs rules + document-kind detection at session open; helm-api ViewSyntaxKind::Number + document_kind field",
+      "runtimeOwner": "ViewerSession::query_text_window / workspace view + quick-view query handlers answering Query::View / Query::QuickView",
+      "writes": "nothing \u2014 answer enrichment only",
+      "reads": "window text + path extension",
+      "uiConsumer": "shared FilePreview (number token styling; document card when kind present)",
+      "evidence": "helm-core viewer:: 47 tests green (per-language spans, number kind, document kinds, mode unchanged); helm-api snapshot regenerated additively; frontend documentCard vitest green; PDF card asserted in Playwright"
+    },
+    {
+      "capability": "Open a local file with the OS default handler",
+      "library": "helm-core file.open_system command + helm-platform detached opener spawn",
+      "runtimeOwner": "workspace command dispatch (palette / helm-cli / document card button)",
+      "writes": "spawns a detached OS process (xdg-open family)",
+      "reads": "cursor path or explicit arg; provider locality",
+      "uiConsumer": "document card action + command palette entry",
+      "evidence": "helm-core open_system tests 8 green (FakeOpener matrix incl. spaces + typed refusals); helm-cli tests/open_system.rs green against real binary; card open action dispatch asserted in vitest + e2e"
+    }
+  ]
+}

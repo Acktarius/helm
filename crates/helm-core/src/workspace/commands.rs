@@ -108,12 +108,13 @@ use helm_vfs::{SftpConnectOptions, VPath, VfsName};
 
 use crate::command::{
     phase2a_commands, CommandId, ConnectionsConnectArgs, ConnectionsDeleteArgs,
-    ConnectionsSaveArgs, CursorToArgs, DeletePermanentArgs, FileEditArgs, FindJumpArgs,
-    FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
-    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs,
-    PageArgs, PaneArgs, PatternArgs, Registry, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
-    TabActivateArgs, TabCloseArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs,
-    ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
+    ConnectionsSaveArgs, CursorToArgs, DeletePermanentArgs, FileEditArgs, FileOpenSystemArgs,
+    FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs,
+    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
+    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, Registry,
+    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, ViewGotoArgs,
+    ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs,
+    ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 use crate::connections::{ConnectionKind, SavedConnection};
 use crate::error::{CoreError, Result};
@@ -514,6 +515,16 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                 _ => None,
             };
             ws.edit_file(path)
+        },
+    )?;
+    registry.attach_handler::<FileOpenSystemArgs, _>(
+        CommandId::new("file.open_system"),
+        |ws, args: FileOpenSystemArgs| {
+            let path = match args.path {
+                Some(raw) if !raw.is_empty() => Some(VPath::parse(&raw)?),
+                _ => None,
+            };
+            ws.open_system(path)
         },
     )?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("shell.open_terminal"), |ws, NoArgs| {

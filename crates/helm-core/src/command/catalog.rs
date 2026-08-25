@@ -48,12 +48,12 @@
 
 use super::args::{
     ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs,
-    DeletePermanentArgs, FileEditArgs, FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs,
-    LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
-    LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
-    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, ViewGotoArgs,
-    ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs,
-    ViewTargetArgs,
+    DeletePermanentArgs, FileEditArgs, FileOpenSystemArgs, FindJumpArgs, FindStartArgs,
+    HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
+    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs,
+    PageArgs, PaneArgs, PatternArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
+    TabActivateArgs, TabCloseArgs, ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs,
+    ViewSearchNavigateArgs, ViewSetModeArgs, ViewTargetArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -411,6 +411,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             "Edit File",
             Category::File,
             Some("F4"),
+        ),
+        CommandMeta::new::<FileOpenSystemArgs>(
+            CommandId::new("file.open_system"),
+            "Open With System Viewer",
+            Category::File,
+            None,
         ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("shell.open_terminal"),
@@ -893,6 +899,31 @@ mod tests {
         assert!(
             ranked.iter().any(|m| m.id.as_str() == "file.edit"),
             "fuzzy must find file.edit for a subsequence of its title"
+        );
+    }
+
+    /// command-registry / system-open: `file.open_system` is discoverable
+    /// with optional path args, `Category::File`, and NO default binding
+    /// (palette + document-card button only).
+    #[test]
+    fn file_open_system_is_enumerable_with_optional_path_and_no_default_binding() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "file.open_system")
+            .expect("file.open_system must be in the catalog");
+        assert_eq!(meta.title, "Open With System Viewer");
+        assert_eq!(meta.category, Category::File);
+        assert_eq!(meta.default_binding, None);
+        let open_system_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<FileOpenSystemArgs>();
+        assert_eq!(meta.args_schema, open_system_schema);
+
+        let ranked = registry.fuzzy_match("Open With System");
+        assert!(
+            ranked.iter().any(|m| m.id.as_str() == "file.open_system"),
+            "fuzzy must find file.open_system for a subsequence of its title"
         );
     }
 

@@ -584,6 +584,20 @@ expression: rendered
           ]
         },
         {
+          "description": "`file.open_system` targeted a path without a local OS mapping.",
+          "type": "string",
+          "enum": [
+            "SystemOpenPathUnsupported"
+          ]
+        },
+        {
+          "description": "The platform system-open process could not be started.",
+          "type": "string",
+          "enum": [
+            "SystemOpenLaunch"
+          ]
+        },
+        {
           "description": "`file.multi_rename.apply` refused because preview had Collision/Invalid.",
           "type": "string",
           "enum": [
@@ -3607,6 +3621,13 @@ expression: rendered
         "payload"
       ],
       "properties": {
+        "document_kind": {
+          "description": "Stable system-document kind detected from a curated extension list at open (`pdf`, `word`, `excel`, `powerpoint`, `opendocument`, `epub`), or `None` outside that list. Detection never changes `mode`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "encoding": {
           "description": "Text encoding when known (text mode); `None` for hex/image.",
           "anyOf": [
@@ -3852,11 +3873,22 @@ expression: rendered
     },
     "ViewSyntaxKind": {
       "description": "Span kind (advisory; no theme).",
-      "type": "string",
-      "enum": [
-        "keyword",
-        "comment",
-        "string"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "keyword",
+            "comment",
+            "string"
+          ]
+        },
+        {
+          "description": "Numeric literal (integer or simple decimal).",
+          "type": "string",
+          "enum": [
+            "number"
+          ]
+        }
       ]
     },
     "ViewSyntaxSpan": {

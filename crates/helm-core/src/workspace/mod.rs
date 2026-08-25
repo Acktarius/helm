@@ -42,6 +42,8 @@
 //!   [`helm_platform::editor::EditorLauncher`].
 //! - [`terminal`] — external terminal open (`shell.open_terminal`) via
 //!   injectable [`helm_platform::terminal::TerminalLauncher`].
+//! - [`open_system`] — OS default handler open (`file.open_system`) via
+//!   injectable [`helm_platform::opener::SystemOpener`].
 //! - [`quick_view`] — quick-view overlay (`view.quick_toggle` + sync /
 //!   window queries), independent of the F3 [`view`] session.
 //! - [`session_persist`] — open/restore from [`crate::SessionStore`],
@@ -66,6 +68,7 @@ mod lifecycle;
 mod locations;
 mod multi_rename;
 mod navigation;
+mod open_system;
 mod pane;
 mod quick_view;
 mod selection;
@@ -292,6 +295,11 @@ pub struct Workspace {
     /// inject [`helm_platform::terminal::FakeTerminal`] via
     /// [`Self::set_terminal_launcher`].
     terminal_launcher: Arc<dyn helm_platform::terminal::TerminalLauncher>,
+    /// Injectable "open with OS default handler" opener (`file.open_system`).
+    /// Production uses [`helm_platform::opener::OsSystemOpener`]; tests
+    /// inject [`helm_platform::opener::FakeOpener`] via
+    /// [`Self::set_system_opener`].
+    system_opener: Arc<dyn helm_platform::opener::SystemOpener>,
     /// Last multi-rename preview rows (`file.multi_rename.preview` / apply).
     multi_rename_preview: Option<Vec<crate::PreviewRow>>,
     /// Single-slot multi-rename undo armed by a successful apply submit.
@@ -507,6 +515,7 @@ impl Workspace {
             quick_view_session: None,
             editor_launcher: edit::default_editor_launcher(),
             terminal_launcher: terminal::default_terminal_launcher(),
+            system_opener: open_system::default_system_opener(),
             multi_rename_preview: None,
             multi_rename_undo: None,
         })

@@ -199,6 +199,7 @@ const PAIRS = [
   ["syntax-keyword", "surface-sunken", BODY_TEXT_FLOOR, "preview syntax keyword on the preview scroller"],
   ["syntax-comment", "surface-sunken", BODY_TEXT_FLOOR, "preview syntax comment on the preview scroller"],
   ["syntax-string", "surface-sunken", BODY_TEXT_FLOOR, "preview syntax string on the preview scroller"],
+  ["syntax-number", "surface-sunken", BODY_TEXT_FLOOR, "preview syntax number on the preview scroller"],
   ["entry-symlink", "surface-base", BODY_TEXT_FLOOR, "symlink name on base surface"],
   // Error/status text (base.css: .statusbar__error, ConflictCard, JobPanel).
   ["danger", "surface-base", BODY_TEXT_FLOOR, "danger text on base surface"],

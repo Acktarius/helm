@@ -817,7 +817,7 @@ fn view_query_result(
     offset: u64,
     len: u32,
 ) -> Result<helm_api::ViewResult> {
-    let (path, mode, encoding, file_size) = {
+    let (path, mode, encoding, file_size, document_kind) = {
         let session = match target {
             ViewQueryTarget::Viewer => workspace.viewer_session(),
             ViewQueryTarget::QuickView => workspace.quick_view_session(),
@@ -828,6 +828,7 @@ fn view_query_result(
             to_api_resolved_viewer_mode(session.mode()),
             session.encoding().map(to_api_detected_encoding),
             session.file_size(),
+            session.document_kind().map(str::to_owned),
         )
     };
 
@@ -883,6 +884,7 @@ fn view_query_result(
         search: search.map(to_api_view_search_state),
         navigation: navigation.map(to_api_view_navigation_state),
         payload,
+        document_kind,
     })
 }
 
@@ -1021,6 +1023,7 @@ fn to_api_view_syntax_kind(kind: crate::viewer::SyntaxKind) -> helm_api::ViewSyn
         crate::viewer::SyntaxKind::Keyword => helm_api::ViewSyntaxKind::Keyword,
         crate::viewer::SyntaxKind::Comment => helm_api::ViewSyntaxKind::Comment,
         crate::viewer::SyntaxKind::String => helm_api::ViewSyntaxKind::String,
+        crate::viewer::SyntaxKind::Number => helm_api::ViewSyntaxKind::Number,
     }
 }
 

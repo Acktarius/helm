@@ -507,6 +507,26 @@ expression: rendered
     "bindings": []
   },
   {
+    "id": "file.open_system",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Open the OS default handler on a file (`file.open_system`).\n\n`path` omitted or empty → active pane cursor file. Same null/`{}` tolerance as [`FileEditArgs`] (no default keybinding to dispatch bare args from, but the palette and a document-card button both call this with an omitted path just as often as an explicit one).",
+      "properties": {
+        "path": {
+          "default": null,
+          "description": "Optional file path (display form). Omitted/empty → cursor entry.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "FileOpenSystemArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
     "id": "file.pack",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",

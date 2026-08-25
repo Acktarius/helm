@@ -56,6 +56,22 @@ export function isQuickViewEditableShortcut(
   return target?.getAttribute?.("data-testid") === "quick-view-search-input";
 }
 
+/**
+ * True when `target` sits inside the quick-view preview scroller — the
+ * narrow, testable predicate `routeKeyDown` uses to decide whether a
+ * keydown belongs to the focused preview (TC-style click-to-focus:
+ * quick-view-focus-and-rich-preview). Keyed off the scroller's
+ * `data-testid`, same precedent as {@link isQuickViewEditableShortcut}'s
+ * search-input check above, rather than a live DOM query — a plain object
+ * exposing `closest()` is enough to exercise this without a DOM.
+ */
+export function isQuickViewPreviewFocusTarget(target: unknown): boolean {
+  if (typeof target !== "object" || target === null) return false;
+  const element = target as { closest?: (selector: string) => unknown };
+  if (typeof element.closest !== "function") return false;
+  return element.closest('[data-testid="quick-view-scroller"]') !== null;
+}
+
 /** Ctrl+G is quick-view-local; search chords must still resolve through core. */
 export function routeQuickViewLocalShortcut(
   event: {

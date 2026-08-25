@@ -818,6 +818,15 @@ switch mode, `g` accepts an unsigned offset, and Esc or F3 closes the session.
 The TUI has no presentation for the new text-search/goto-line controls in this
 change and is intentionally unchanged.
 
+**Document card (quick-view-focus-and-rich-preview):** the shared preview
+surface behind both the F3 viewer and quick view detects a curated set of
+document kinds by extension (PDF today; Word/Excel/PowerPoint/OpenDocument/
+EPUB labels are reserved) and, whenever the session's mode was auto-resolved,
+shows an info card — type label, file name, size — instead of a hex dump. The
+card's **"Open in system viewer"** button dispatches `file.open_system` for
+the viewed path. Explicitly switching to hex mode (`t`/`h`/`i`/`a` in the TUI,
+`view.set_mode`) still shows the real hex rows for the same file.
+
 **CLI one-shot** (opens a workspace, runs `view.open`, prints a bounded
 window; `--offset` / `--len` as on `ls`):
 
@@ -884,6 +893,20 @@ or wider it replaces the inactive pane; below 80 it replaces the full visible li
 toggled off. Up/Down keep selecting files through core while the preview follows;
 PgUp/PgDn, Left/Right, and Home move only the preview.
 
+**Focused quick view (quick-view-focus-and-rich-preview):** clicking anywhere
+in the desktop quick-view pane focuses the preview and marks the pane
+selected with the existing active-pane styling (`quick-view--focused`).
+While focused, ArrowUp/ArrowDown, PageUp/PageDown, Home/End, and Space scroll
+the preview itself instead of moving the active pane's cursor — the core
+active pane never changes, and this is DOM focus only, so workspace chords
+(Ctrl+P, Ctrl+Q, …) stay live throughout. **Esc** or **Tab** returns the
+keyboard to the active pane's rows without switching panes; clicking a file
+listing does the same and also runs that click's normal pointer plan (which
+may move the cursor or switch panes). Toggling quick view off while the
+preview is focused also returns the keyboard to the active pane. None of this
+touches the wheel-scroll-without-stealing-focus behavior above — clicking is
+the only way in, and Esc/Tab/a listing click are the only ways out.
+
 **Workspace session:**
 
 ```bash
@@ -906,10 +929,16 @@ query window right
 Product loop (until archive):
 `openspec/changes/archive/2026-08-02-phase-6-quick-view/scripts/e2e-quick-view.sh`
 (`forge e2e run`). The viewer-search extension loop above covers targeted
-Quick View search, wrap, goto, and retarget cancellation too.
+Quick View search, wrap, goto, and retarget cancellation too. Focused quick
+view (click-to-focus, keyboard scroll, Esc/Tab/listing-click exit) and the
+document card are proven by
+`openspec/changes/archive/2026-08-25-quick-view-focus-and-rich-preview/scripts/e2e-quick-view.sh`
+against the packaged desktop webview (`e2e/quick-view-focus.spec.ts`).
 
 Status: **shipped** (quick-view overlay + Ctrl+Q + `query quick-view` +
-fixture e2e) in core, CLI proof, desktop, and TUI.
+fixture e2e) in core, CLI proof, desktop, and TUI. Desktop click-to-focus +
+keyboard scroll + document card: **shipped**
+(quick-view-focus-and-rich-preview).
 
 ### External editor (Phase 6 slice 6d — CLI/core)
 
@@ -1330,6 +1359,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.multi_rename.undo` | — | Reverse the last successful apply (one queued job) |
 | `file.trash` | `F8` / `Delete` | Move chosen paths to the OS trash (recoverable) |
 | `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so; refuses an unconfirmed call with a typed error naming the target(s) while `[safety] confirm_permanent_delete` is on (the default) — see the settings row above and ADR-0058 |
+| `file.open_system` | — (document card button) | `{"path":"…"?}` — hand a local file to the OS default handler, detached (cursor file if `path` omitted); refuses without spawning for a non-OS-mapped path (remote/archive) or a missing target |
 | `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | Stored immediately in `data_dir()/hotlist.toml`. Desktop: `Ctrl+D` opens the hotlist picker (add current / go by name); entries survive restart |
 | `palette.open` | `Ctrl+P` | UI entry-point no-op; desktop opens the command palette (`Query::Commands`, fuzzy filter, execute on confirm) |
 | `queue.panel_open` | — (terminal variant: `F2`) | UI entry-point no-op in core; `helm-tui` executes it and opens the full-screen bounded job panel |

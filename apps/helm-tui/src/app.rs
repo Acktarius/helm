@@ -8867,6 +8867,7 @@ auto_reconnect = true
             search: None,
             navigation: None,
             payload,
+            document_kind: None,
         }
     }
 

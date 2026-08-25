@@ -39,8 +39,8 @@ mod registry;
 
 pub use args::{
     CaseArg, ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs,
-    DeletePermanentArgs, FileEditArgs, FindJumpArgs, FindStartArgs, FindTargetArg,
-    HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
+    DeletePermanentArgs, FileEditArgs, FileOpenSystemArgs, FindJumpArgs, FindStartArgs,
+    FindTargetArg, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs,
     PageArgs, PaneArgs, PaneSide, PatternArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
     TabActivateArgs, TabCloseArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs,

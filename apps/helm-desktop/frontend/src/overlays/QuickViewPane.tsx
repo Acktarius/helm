@@ -19,6 +19,7 @@ import {
   createFilePreviewController,
   type FilePreviewController,
 } from "./filePreview";
+import { isQuickViewPreviewFocusTarget } from "./quickview";
 
 export interface QuickViewProps {
   /** Injected controller (tests). When omitted, builds a quick-view one. */
@@ -54,6 +55,24 @@ export function QuickView(props: QuickViewProps) {
     return controller.snapshot();
   };
 
+  // TC-style click-to-focus (quick-view-focus-and-rich-preview): DOM focus
+  // only, routed around by `keys/keyboardRoute.ts` — core's `active_side`
+  // never learns about it. `focused` drives the active-pane chrome
+  // treatment below; `focusin`/`focusout` bubble, so one pair of handlers
+  // on the root covers the scroller and any control that steals focus back
+  // (search/goto inputs and buttons already focus themselves natively).
+  const [focused, setFocused] = createSignal(false);
+  let rootRef: HTMLDivElement | undefined;
+
+  /** Click anywhere in the pane focuses the preview scroller — unless the
+   *  click already natively focused something inside (a search/goto
+   *  control), which must keep its own focus. */
+  function focusPreviewOnClick() {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && rootRef?.contains(active)) return;
+    rootRef?.querySelector<HTMLElement>('[data-testid="quick-view-scroller"]')?.focus();
+  }
+
   onMount(() => {
     // The header renders path/meta from the controller too — its own
     // subscription, cleaned on unmount (FilePreview subscribes separately
@@ -84,7 +103,18 @@ export function QuickView(props: QuickViewProps) {
   });
 
   return (
-    <div class="quick-view" data-testid="quick-view" aria-label="Quick view">
+    <div
+      class="quick-view"
+      classList={{ "quick-view--focused": focused() }}
+      data-testid="quick-view"
+      aria-label="Quick view"
+      ref={rootRef}
+      onClick={focusPreviewOnClick}
+      onFocusIn={(event) => setFocused(isQuickViewPreviewFocusTarget(event.target))}
+      onFocusOut={(event) =>
+        setFocused(isQuickViewPreviewFocusTarget(event.relatedTarget))
+      }
+    >
       <header class="quick-view__header">
         <p class="quick-view__meta" data-testid="quick-view-meta">
           <span data-testid="quick-view-path">{snap().path ?? "—"}</span>
@@ -98,6 +128,7 @@ export function QuickView(props: QuickViewProps) {
         <FilePreview
           controller={controller}
           testIdPrefix="quick-view"
+          focusable
           onBarClosed={props.onBarClosed}
         />
       </div>

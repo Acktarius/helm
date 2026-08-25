@@ -59,6 +59,20 @@ export interface KeyboardRouteDeps {
   allowEditableTarget?: (event: RoutableKeyEvent) => boolean;
   /** Shell-owned shortcut offered only after editable/modal ownership checks. */
   routeLocalShortcut?: (event: RoutableKeyEvent) => boolean;
+  /**
+   * True when this event's target sits inside the focused quick-view
+   * preview scroller (`overlays/quickview.ts`'s
+   * `isQuickViewPreviewFocusTarget`, keyed off the scroller's target).
+   * While true: nav keys ({@link QUICK_VIEW_PREVIEW_SCROLL_KEYS}) skip both
+   * the eager native-default claim and the keymap feed, so native scrolling
+   * handles them; Esc/Tab are swallowed and call
+   * {@link KeyboardRouteDeps.restoreQuickViewFocus} instead of feeding core
+   * (`panel.switch` must never fire from a focus move); every other key
+   * falls through to the normal route below.
+   */
+  isQuickViewPreviewFocused?: (event: RoutableKeyEvent) => boolean;
+  /** Return DOM focus to the active pane rows — the focused preview's Esc/Tab exit. */
+  restoreQuickViewFocus?: () => void;
   setPending: (sequence: readonly string[]) => void;
   onExecuted: (id: string, pane?: ExecutedPane) => void;
   onNeedsName: (id: string) => void;
@@ -95,6 +109,23 @@ export async function routeKeyDown(
 
   if (deps.routeLocalShortcut?.(event) === true) {
     return;
+  }
+
+  // Focused quick-view preview (TC-style click-to-focus): nav keys must
+  // reach native scrolling untouched (no claim, no feed — core's
+  // active_side and cursor must never move from a focus-driven scroll),
+  // Esc/Tab exit back to the active pane rows without dispatching a chord
+  // (a Tab that reached `feed` below could resolve to `panel.switch`), and
+  // every other key (chords like Ctrl+P, F5) falls through to route below.
+  if (deps.isQuickViewPreviewFocused?.(event) === true) {
+    if (isQuickViewPreviewScrollKey(event)) {
+      return;
+    }
+    if (event.key === "Escape" || event.key === "Tab") {
+      event.preventDefault();
+      deps.restoreQuickViewFocus?.();
+      return;
+    }
   }
 
   // `preventDefault()` after `await feed()` cannot beat the browser's native
@@ -187,6 +218,30 @@ export function claimsNativeDefault(event: KeyEventLike): boolean {
     return false;
   }
   return NATIVE_DEFAULT_NAV_KEYS.has(event.key);
+}
+
+/**
+ * Bare keys the focused quick-view preview scrolls natively (design.md:
+ * "Focus is DOM focus, routed around"). Tab and Backspace are deliberately
+ * excluded — Tab is the focused preview's own exit (handled separately,
+ * below), and Backspace has no scrolling role inside a preview.
+ */
+const QUICK_VIEW_PREVIEW_SCROLL_KEYS = new Set([
+  "ArrowUp",
+  "ArrowDown",
+  "PageUp",
+  "PageDown",
+  "Home",
+  "End",
+  " ",
+]);
+
+/** Bare (unmodified) nav key over the focused quick-view preview — let native scrolling run. */
+function isQuickViewPreviewScrollKey(event: KeyEventLike): boolean {
+  if (event.ctrlKey || event.altKey || event.metaKey === true || event.shiftKey) {
+    return false;
+  }
+  return QUICK_VIEW_PREVIEW_SCROLL_KEYS.has(event.key);
 }
 
 function isEditableTarget(target: unknown): boolean {

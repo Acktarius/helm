@@ -78,6 +78,12 @@ pub struct ViewerSession {
     image_cache: Option<Option<ImageInfo>>,
     /// File-name extension (lowered, without dot) for syntax.
     extension: String,
+    /// Stable document-kind identifier detected from a curated extension
+    /// list at open (`pdf`, `word`, `excel`, `powerpoint`, `opendocument`,
+    /// `epub`), or `None` outside that list. Detection reads only the
+    /// extension already computed for `syntax` — no extra content read —
+    /// and never influences [`Self::resolve_mode`].
+    document_kind: Option<&'static str>,
     /// One cancellable worker for the current search generation.
     search: Option<SearchController>,
     /// Shared monotonic source for search landings and goto-line targets.
@@ -133,6 +139,7 @@ impl ViewerSession {
             line_index: Vec::new(),
             line_index_complete: false,
             image_cache: None,
+            document_kind: document_kind_for_extension(&extension),
             extension,
             search: None,
             next_navigation_revision: 0,
@@ -160,6 +167,13 @@ impl ViewerSession {
 
     pub fn path(&self) -> &VPath {
         &self.path
+    }
+
+    /// Stable document-kind identifier detected at open from a curated
+    /// extension list, or `None` for paths outside it. Never changes for
+    /// the life of the session (only [`Self::open`] recomputes it).
+    pub fn document_kind(&self) -> Option<&'static str> {
+        self.document_kind
     }
 
     /// Switch display mode. `Auto` re-runs detection.
@@ -493,5 +507,22 @@ impl ViewerSession {
             self.encoding = Some(DetectedEncoding::Utf8Lossy);
         }
         Ok(())
+    }
+}
+
+/// Map a lowered, dot-free extension onto a stable document-kind identifier
+/// from the curated system-document list, or `None` outside it. Detection is
+/// extension-only (the same string [`ViewerSession::open`] already computed
+/// for syntax) — it reads no additional file content and never feeds
+/// [`ViewerSession::resolve_mode`].
+fn document_kind_for_extension(extension: &str) -> Option<&'static str> {
+    match extension {
+        "pdf" => Some("pdf"),
+        "doc" | "docx" => Some("word"),
+        "xls" | "xlsx" => Some("excel"),
+        "ppt" | "pptx" => Some("powerpoint"),
+        "odt" | "ods" | "odp" => Some("opendocument"),
+        "epub" => Some("epub"),
+        _ => None,
     }
 }
