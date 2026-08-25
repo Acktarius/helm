@@ -335,14 +335,14 @@
       "file": "overlays/ViewerOverlay.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 17,
+      "line": 24,
       "column": 10
     },
     {
       "file": "overlays/ViewerOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 17,
+      "line": 24,
       "column": 20
     }
   ],
@@ -652,21 +652,21 @@
       "file": "overlays/ViewerOverlay.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 119,
+      "line": 170,
       "column": 13
     },
     {
       "file": "overlays/ViewerOverlay.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 56,
+      "line": 84,
       "column": 17
     },
     {
       "file": "overlays/ViewerOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 48,
+      "line": 76,
       "column": 30
     },
     {
@@ -785,9 +785,16 @@
     },
     {
       "file": "overlays/ViewerOverlay.tsx",
+      "imported": "dispatch",
+      "local": "dispatch",
+      "line": 129,
+      "column": 27
+    },
+    {
+      "file": "overlays/ViewerOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 48,
+      "line": 76,
       "column": 7
     }
   ],

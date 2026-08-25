@@ -20,6 +20,7 @@ editor = ""
 default_mode = "auto"
 wrap_f3 = false
 wrap_quick_view = false
+maximized_f3 = false
 
 [panel]
 show_hidden = false

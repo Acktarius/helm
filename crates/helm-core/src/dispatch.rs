@@ -290,6 +290,7 @@ fn handle_command_core(
             default_mode,
             wrap_f3,
             wrap_quick_view,
+            maximized_f3,
             show_hidden,
             sort_key,
             sort_direction,
@@ -306,6 +307,7 @@ fn handle_command_core(
                 default_mode,
                 wrap_f3,
                 wrap_quick_view,
+                maximized_f3,
                 show_hidden,
                 sort_key,
                 sort_direction,
@@ -1117,6 +1119,7 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
             default_mode: to_api_viewer_default_mode(settings.viewer.default_mode),
             wrap_f3: settings.viewer.wrap_f3,
             wrap_quick_view: settings.viewer.wrap_quick_view,
+            maximized_f3: settings.viewer.maximized_f3,
         },
         panel: helm_api::PanelSettingsSnapshot {
             show_hidden: settings.panel.show_hidden,
@@ -4566,6 +4569,7 @@ mod dispatch_tests {
             default_mode: None,
             wrap_f3: None,
             wrap_quick_view: None,
+            maximized_f3: None,
             show_hidden: None,
             sort_key: None,
             sort_direction: None,
@@ -4635,6 +4639,7 @@ mod dispatch_tests {
                 default_mode,
                 wrap_f3: false,
                 wrap_quick_view: false,
+                maximized_f3: false,
             },
             panel: helm_api::PanelSettingsSnapshot {
                 show_hidden,
@@ -4785,6 +4790,7 @@ mod dispatch_tests {
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: None,
+                maximized_f3: None,
                 show_hidden: None,
                 sort_key: None,
                 sort_direction: None,
@@ -4874,6 +4880,7 @@ mod dispatch_tests {
                 default_mode: Some("hex".into()),
                 wrap_f3: None,
                 wrap_quick_view: None,
+                maximized_f3: None,
                 show_hidden: Some(true),
                 sort_key: Some("size".into()),
                 sort_direction: Some("desc".into()),
@@ -4954,6 +4961,7 @@ mod dispatch_tests {
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: Some(true),
+                maximized_f3: None,
                 show_hidden: None,
                 sort_key: None,
                 sort_direction: None,
@@ -4987,6 +4995,7 @@ mod dispatch_tests {
                 default_mode: None,
                 wrap_f3: Some(false),
                 wrap_quick_view: Some(false),
+                maximized_f3: None,
                 show_hidden: None,
                 sort_key: None,
                 sort_direction: None,
@@ -5000,6 +5009,110 @@ mod dispatch_tests {
             std::fs::read_to_string(&path).expect("read original after refusal"),
             before_failed_save,
             "failed save must change neither wrap field"
+        );
+    }
+
+    /// v2-b task 1.1: `viewer.maximized_f3` defaults false when absent,
+    /// round-trips independently of its `wrap_f3`/`wrap_quick_view` siblings
+    /// through `Query::Settings`, and a rejected write (blocked atomic temp
+    /// path, same fixture as the wrap-settings sibling test above) leaves
+    /// the prior stored value unchanged.
+    #[test]
+    fn maximized_f3_updates_independently_and_a_rejected_write_leaves_it_unchanged() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let (_dir, store) =
+            temp_settings_store("version = 1\n[viewer]\ndefault_mode = \"auto\"\nwrap_f3 = true\n");
+        let path = store.path().to_owned();
+        ws.set_settings_store(store);
+
+        let initial = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
+            .expect("read initial settings");
+        let QueryResult::Settings(initial) = initial else {
+            panic!("expected Settings snapshot");
+        };
+        assert!(
+            !initial.viewer.maximized_f3,
+            "absent maximized_f3 must default false"
+        );
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::UpdateSettings {
+                theme: None,
+                first_run_seen: None,
+                pane_split_percent: None,
+                fn_bar_hidden: None,
+                preset: None,
+                editor: None,
+                default_mode: None,
+                wrap_f3: None,
+                wrap_quick_view: None,
+                maximized_f3: Some(true),
+                show_hidden: None,
+                sort_key: None,
+                sort_direction: None,
+                confirm_permanent_delete: None,
+                density: None,
+            },
+        )
+        .expect("update maximized_f3 only");
+
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
+            .expect("read updated settings");
+        let QueryResult::Settings(snapshot) = result else {
+            panic!("expected Settings snapshot");
+        };
+        assert!(snapshot.viewer.maximized_f3);
+        assert!(
+            snapshot.viewer.wrap_f3,
+            "unnamed sibling field must keep its stored value"
+        );
+
+        let before_failed_save = std::fs::read_to_string(&path).expect("read stored settings");
+        std::fs::create_dir(path.with_file_name("settings.toml.tmp"))
+            .expect("block atomic temp-file write");
+        let err = handle_command(
+            &mut ws,
+            &registry,
+            Command::UpdateSettings {
+                theme: None,
+                first_run_seen: None,
+                pane_split_percent: None,
+                fn_bar_hidden: None,
+                preset: None,
+                editor: None,
+                default_mode: None,
+                wrap_f3: None,
+                wrap_quick_view: None,
+                maximized_f3: Some(false),
+                show_hidden: None,
+                sort_key: None,
+                sort_direction: None,
+                confirm_permanent_delete: None,
+                density: None,
+            },
+        )
+        .expect_err("blocked temp path must refuse save");
+        assert_eq!(err.kind, ApiErrorKind::SettingsIo);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read original after refusal"),
+            before_failed_save,
+            "a rejected write must leave the prior stored maximized_f3 value unchanged"
+        );
+        std::fs::remove_dir(path.with_file_name("settings.toml.tmp"))
+            .expect("clean up blocking directory");
+        let after_refusal = handle_query(Some(&mut ws), &registry, &keymap, Query::Settings)
+            .expect("read settings after refused write");
+        let QueryResult::Settings(after_refusal) = after_refusal else {
+            panic!("expected Settings snapshot");
+        };
+        assert!(
+            after_refusal.viewer.maximized_f3,
+            "the prior value (true) must still be reported after the refusal"
         );
     }
 
@@ -5033,6 +5146,7 @@ mod dispatch_tests {
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: None,
+                maximized_f3: None,
                 show_hidden: None,
                 sort_key: Some("not-a-real-key".into()),
                 sort_direction: None,
@@ -5075,6 +5189,7 @@ mod dispatch_tests {
                     default_mode: None,
                     wrap_f3: None,
                     wrap_quick_view: None,
+                    maximized_f3: None,
                     show_hidden: None,
                     sort_key: None,
                     sort_direction: None,
@@ -5094,6 +5209,7 @@ mod dispatch_tests {
                     default_mode: Some("image".into()),
                     wrap_f3: None,
                     wrap_quick_view: None,
+                    maximized_f3: None,
                     show_hidden: None,
                     sort_key: None,
                     sort_direction: None,
@@ -5113,6 +5229,7 @@ mod dispatch_tests {
                     default_mode: None,
                     wrap_f3: None,
                     wrap_quick_view: None,
+                    maximized_f3: None,
                     show_hidden: None,
                     sort_key: Some("owner".into()),
                     sort_direction: None,
@@ -5132,6 +5249,7 @@ mod dispatch_tests {
                     default_mode: None,
                     wrap_f3: None,
                     wrap_quick_view: None,
+                    maximized_f3: None,
                     show_hidden: None,
                     sort_key: None,
                     sort_direction: Some("sideways".into()),

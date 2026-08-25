@@ -1,0 +1,68 @@
+<!-- forge-brief-specs-hash:fed139da97bcf586 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>viewer-dialog-redesign — operator brief</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+         Helvetica, Arial, sans-serif; color: #1d2733; background: #fdfdfc;
+         max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.55; }
+  h1 { font-size: 1.5rem; border-bottom: 2px solid #d9d4c8; padding-bottom: .4rem; }
+  h2 { font-size: 1.15rem; margin-top: 1.8rem; }
+  code { background: #f0ede6; padding: .1em .3em; border-radius: 3px; font-size: .92em; }
+  ul { padding-left: 1.3rem; }
+</style>
+</head>
+<body>
+<h1>A viewer worth living in</h1>
+
+<h2>TL;DR</h2>
+<p>The F3 viewer stops borrowing the command palette's little dialog box.
+It opens big (nearly the whole window), can be maximized edge to edge with
+one click or Alt+Enter, remembers how you left it, and gets real chrome:
+a proper header, a clean mode toolbar, and a status bar.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>F3 opens a viewer covering ~95% of the window instead of a small
+      centered box.</li>
+  <li>A maximize/restore button in the header — also Alt+Enter and
+      double-clicking the header. The choice is remembered: reopen the
+      viewer and it comes back the way you left it.</li>
+  <li>Header: file icon, file name, its folder, window controls.
+      Toolbar: Auto/Text/Hex/Image as one segmented control, Wrap, plus
+      visible Search and Go-to-line buttons (the Ctrl+F / Ctrl+G features
+      you could not discover before). Bottom status bar: position %,
+      lines, encoding, size, mode.</li>
+  <li>Same identity as the rest of the shell (Night Helm tokens, both
+      themes, Phosphor icons). All shortcuts and behavior unchanged.</li>
+</ul>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>Close moves from a lone footer button to an X in the header (Esc and
+      F3 still close).</li>
+  <li>One new remembered preference: <code>viewer.maximized_f3</code>.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>Guarded tests pin the viewer's test hooks — the redesign keeps every
+      one, verified by re-running the existing viewer suites.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>A separate OS window, drag-resizing, quick-view changes, TUI.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ul>
+  <li>Group 1 — remembered maximize preference in core settings (1 task)</li>
+  <li>Group 2 — the redesigned dialog itself (2 tasks)</li>
+  <li>Group 3 — real-browser acceptance + docs (2 tasks)</li>
+</ul>
+</body>
+</html>

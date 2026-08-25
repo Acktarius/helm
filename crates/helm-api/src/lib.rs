@@ -330,6 +330,9 @@ pub enum Command {
         /// `[viewer] wrap_quick_view` — wrap lines in quick view.
         #[serde(default)]
         wrap_quick_view: Option<bool>,
+        /// `[viewer] maximized_f3` — open the modal F3 viewer maximized.
+        #[serde(default)]
+        maximized_f3: Option<bool>,
         /// `[panel] show_hidden`.
         #[serde(default)]
         show_hidden: Option<bool>,
@@ -1810,6 +1813,7 @@ pub struct ViewerSettingsSnapshot {
     pub default_mode: ViewerDefaultMode,
     pub wrap_f3: bool,
     pub wrap_quick_view: bool,
+    pub maximized_f3: bool,
 }
 
 /// The `[panel]` settings section, on the wire — part of [`SettingsSnapshot`].
@@ -2961,6 +2965,7 @@ mod tests {
                     default_mode: ViewerDefaultMode::Hex,
                     wrap_f3: true,
                     wrap_quick_view: false,
+                    maximized_f3: true,
                 },
                 panel: PanelSettingsSnapshot {
                     show_hidden: true,
@@ -3508,6 +3513,7 @@ mod tests {
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: None,
+                maximized_f3: None,
                 show_hidden: None,
                 sort_key: None,
                 sort_direction: None,
@@ -3526,6 +3532,7 @@ mod tests {
             default_mode: None,
             wrap_f3: None,
             wrap_quick_view: None,
+            maximized_f3: None,
             show_hidden: None,
             sort_key: None,
             sort_direction: None,
@@ -3589,6 +3596,7 @@ mod tests {
             default_mode: Some("hex".into()),
             wrap_f3: None,
             wrap_quick_view: None,
+            maximized_f3: None,
             show_hidden: Some(true),
             sort_key: Some("size".into()),
             sort_direction: Some("desc".into()),
@@ -3689,6 +3697,7 @@ mod tests {
             default_mode: None,
             wrap_f3: None,
             wrap_quick_view: None,
+            maximized_f3: None,
             show_hidden: None,
             sort_key: None,
             sort_direction: None,
@@ -3754,6 +3763,7 @@ mod tests {
                 default_mode: ViewerDefaultMode::Auto,
                 wrap_f3: false,
                 wrap_quick_view: false,
+                maximized_f3: false,
             },
             panel: PanelSettingsSnapshot {
                 show_hidden: false,
@@ -3804,6 +3814,7 @@ mod tests {
                 default_mode: ViewerDefaultMode::Hex,
                 wrap_f3: true,
                 wrap_quick_view: false,
+                maximized_f3: true,
             },
             panel: PanelSettingsSnapshot {
                 show_hidden: true,
@@ -3852,6 +3863,7 @@ mod tests {
             default_mode: ViewerDefaultMode::Auto,
             wrap_f3: true,
             wrap_quick_view: false,
+            maximized_f3: false,
         };
         let value = serde_json::to_value(viewer).expect("serialize viewer settings");
         assert_eq!(value.pointer("/wrap_f3"), Some(&json!(true)));
@@ -3864,6 +3876,40 @@ mod tests {
             .expect("viewer schema properties");
         assert!(viewer_schema.get("wrap_f3").is_some());
         assert!(viewer_schema.get("wrap_quick_view").is_some());
+    }
+
+    /// v2-b task 1.1: `viewer.maximized_f3` — the F3 viewer's maximized
+    /// preference — crosses `Command::UpdateSettings` as an optional field
+    /// and `SettingsSnapshot`'s `[viewer]` section as a typed bool, on the
+    /// same additive-field pattern as `wrap_f3`/`wrap_quick_view` above.
+    #[test]
+    fn viewer_maximized_f3_is_covered_by_update_and_snapshot_schema() {
+        let command: Command = serde_json::from_value(json!({
+            "UpdateSettings": {
+                "maximized_f3": true
+            }
+        }))
+        .expect("deserialize maximized_f3 update");
+        let Command::UpdateSettings { maximized_f3, .. } = command else {
+            panic!("expected UpdateSettings");
+        };
+        assert_eq!(maximized_f3, Some(true));
+
+        let viewer = ViewerSettingsSnapshot {
+            default_mode: ViewerDefaultMode::Auto,
+            wrap_f3: false,
+            wrap_quick_view: false,
+            maximized_f3: true,
+        };
+        let value = serde_json::to_value(viewer).expect("serialize viewer settings");
+        assert_eq!(value.pointer("/maximized_f3"), Some(&json!(true)));
+
+        let schema = serde_json::to_value(schemars::schema_for!(PublicApiSurface))
+            .expect("serialize public schema");
+        let viewer_schema = schema
+            .pointer("/definitions/ViewerSettingsSnapshot/properties")
+            .expect("viewer schema properties");
+        assert!(viewer_schema.get("maximized_f3").is_some());
     }
 
     #[test]

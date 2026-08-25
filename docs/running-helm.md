@@ -346,6 +346,7 @@ executable path/name and is not shell-parsed,
 | `viewer.default_mode` | `auto` \| `text` \| `hex` | `auto` | `view.open`'s mode, only when the command's own call omits one (an explicit mode always wins) — **not** consulted by `helm-cli view` (see the note in §2) |
 | `viewer.wrap_f3` | `true` \| `false` | `false` | Default line wrapping for the F3 viewer |
 | `viewer.wrap_quick_view` | `true` \| `false` | `false` | Default line wrapping for quick view |
+| `viewer.maximized_f3` | `true` \| `false` | `false` | Whether the desktop F3 viewer dialog opens maximized (edge to edge) instead of at its large default size |
 | `panel.show_hidden` | `true` \| `false` | `false` | Initial hidden-entry visibility for a newly **created** tab (`Ctrl+H` / `panel.toggle_hidden` toggles it live; a restored tab keeps its saved visibility instead) |
 | `panel.sort_key` | `name` \| `ext` \| `size` \| `mtime` | `name` | Initial sort key for a newly created tab |
 | `panel.sort_direction` | `asc` \| `desc` | `asc` | Initial sort direction for a newly created tab |
@@ -359,7 +360,7 @@ helm-cli settings --store /tmp/demo-settings.toml set tools.editor /usr/bin/vim
 helm-cli settings --store /tmp/demo-settings.toml
 #   settings: ui.theme=system ui.first_run_seen=false ui.pane_split_percent=63 keymap.preset=helm-default
 #   tools.editor="/usr/bin/vim" viewer.default_mode=auto viewer.wrap_f3=false
-#   viewer.wrap_quick_view=false panel.show_hidden=true
+#   viewer.wrap_quick_view=false viewer.maximized_f3=false panel.show_hidden=true
 #   panel.sort_key=size panel.sort_direction=asc safety.confirm_permanent_delete=true
 ```
 
@@ -814,7 +815,18 @@ case** makes the whole comparison exact. **Enter** moves next,
 The background worker uses bounded reads and exposes searching byte progress,
 found/not-found, the active match, wrap, and typed failure without blocking
 the workspace command path. Hex/image search, multiline needles, and regex
-are out of scope. `Ctrl+Q` toggles quick-view in the inactive pane. **TUI viewer
+are out of scope. `Ctrl+Q` toggles quick-view in the inactive pane.
+
+**Redesigned F3 dialog (viewer-dialog-redesign):** the desktop viewer opens
+large by default (at least 90% of the shell window in both dimensions) and
+can be maximized to fill the window edge to edge three ways — the header's
+maximize button, **Alt+Enter**, or double-clicking the header itself. The
+maximized/restored state persists across opens through the settings store
+(`viewer.maximized_f3`, "Settings fields" table in §2), the same
+read-at-open/write-on-toggle round trip `viewer.wrap_f3` already uses. The toolbar also carries dedicated
+**Search** and **Go to line** buttons that open the same search/goto bars as
+the `Ctrl+F`/`Ctrl+G` shortcuts, and a status bar shows the file's full path,
+resolved mode, and stats (encoding/size/position) at a glance. **TUI viewer
 chrome (V2-c):** `F3` now opens the same bounded text/hex/image-metadata session.
 Up/Down and PgUp/PgDn scroll, Left/Right clips horizontally, Home resets, `t`/`h`/`i`/`a`
 switch mode, `g` accepts an unsigned offset, and Esc or F3 closes the session.

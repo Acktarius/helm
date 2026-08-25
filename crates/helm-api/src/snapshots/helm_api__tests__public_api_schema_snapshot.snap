@@ -1095,6 +1095,14 @@ expression: rendered
                     "null"
                   ]
                 },
+                "maximized_f3": {
+                  "description": "`[viewer] maximized_f3` — open the modal F3 viewer maximized.",
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "pane_split_percent": {
                   "description": "Left pane's requested share of the dual-pane layout. This is a signed integer rather than `u8` so every out-of-range JSON integer reaches core and earns a typed range refusal. Persisted snapshots remain validated `u8` values in 25..=75.",
                   "default": null,
@@ -4046,12 +4054,16 @@ expression: rendered
       "type": "object",
       "required": [
         "default_mode",
+        "maximized_f3",
         "wrap_f3",
         "wrap_quick_view"
       ],
       "properties": {
         "default_mode": {
           "$ref": "#/definitions/ViewerDefaultMode"
+        },
+        "maximized_f3": {
+          "type": "boolean"
         },
         "wrap_f3": {
           "type": "boolean"

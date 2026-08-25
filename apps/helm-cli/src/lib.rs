@@ -4474,6 +4474,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          ui.fn_bar_hidden={} ui.density={} \
          keymap.preset={} tools.editor={:?} \
          viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
+         viewer.maximized_f3={} \
          panel.show_hidden={} panel.sort_key={} \
          panel.sort_direction={} safety.confirm_permanent_delete={}\n",
         theme_choice_str(snapshot.ui.theme),
@@ -4486,6 +4487,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         viewer_default_mode_str(snapshot.viewer.default_mode),
         snapshot.viewer.wrap_f3,
         snapshot.viewer.wrap_quick_view,
+        snapshot.viewer.maximized_f3,
         snapshot.panel.show_hidden,
         sort_key_str(snapshot.panel.sort_key),
         sort_direction_str(snapshot.panel.sort_direction),
@@ -4498,6 +4500,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
 const SETTINGS_FIELD_NAMES: &str =
     "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.density, \
      keymap.preset, tools.editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
+     viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
@@ -4538,6 +4541,7 @@ pub fn run_settings_set(
     let mut default_mode = None;
     let mut wrap_f3 = None;
     let mut wrap_quick_view = None;
+    let mut maximized_f3 = None;
     let mut show_hidden = None;
     let mut sort_key = None;
     let mut sort_direction = None;
@@ -4561,6 +4565,7 @@ pub fn run_settings_set(
         "viewer.default_mode" => default_mode = Some(value.to_owned()),
         "viewer.wrap_f3" => wrap_f3 = Some(parse_settings_bool(field, value)?),
         "viewer.wrap_quick_view" => wrap_quick_view = Some(parse_settings_bool(field, value)?),
+        "viewer.maximized_f3" => maximized_f3 = Some(parse_settings_bool(field, value)?),
         "panel.show_hidden" => show_hidden = Some(parse_settings_bool(field, value)?),
         "panel.sort_key" => sort_key = Some(value.to_owned()),
         "panel.sort_direction" => sort_direction = Some(value.to_owned()),
@@ -4588,6 +4593,7 @@ pub fn run_settings_set(
             default_mode,
             wrap_f3,
             wrap_quick_view,
+            maximized_f3,
             show_hidden,
             sort_key,
             sort_direction,
@@ -7346,6 +7352,7 @@ mod tests {
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: None,
+                maximized_f3: None,
                 show_hidden: None,
                 sort_key: None,
                 sort_direction: None,
@@ -8050,6 +8057,35 @@ mod tests {
             std::fs::read_to_string(settings_path).expect("read after refusal"),
             before,
             "invalid boolean must preserve both stored wrap settings"
+        );
+    }
+
+    /// v2-b task 1.1: `viewer.maximized_f3` round-trips through the CLI
+    /// independently of its `wrap_f3` sibling, and a rejected write (a
+    /// non-boolean value) leaves the stored setting unchanged — same shape
+    /// as [`viewer_wrap_settings_cli_round_trip_independently_and_refuse_invalid_boolean`].
+    #[test]
+    fn viewer_maximized_f3_cli_round_trip_independently_and_refuse_invalid_boolean() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        run_settings_set("viewer.wrap_f3", "true", Some(settings_path.clone()))
+            .expect("set F3 wrap");
+        run_settings_set("viewer.maximized_f3", "true", Some(settings_path.clone()))
+            .expect("set F3 maximized");
+
+        let shown = run_settings_show(Some(settings_path.clone())).expect("show viewer settings");
+        assert!(shown.contains("viewer.wrap_f3=true"));
+        assert!(shown.contains("viewer.maximized_f3=true"));
+        let before = std::fs::read_to_string(&settings_path).expect("read stored settings");
+
+        let err = run_settings_set("viewer.maximized_f3", "yes", Some(settings_path.clone()))
+            .expect_err("non-boolean maximized_f3 must be refused");
+        assert!(err.to_string().contains("viewer.maximized_f3"));
+        assert_eq!(
+            std::fs::read_to_string(settings_path).expect("read after refusal"),
+            before,
+            "invalid boolean must preserve the stored maximized_f3 value and its wrap_f3 sibling"
         );
     }
 

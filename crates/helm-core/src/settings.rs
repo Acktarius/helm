@@ -26,6 +26,7 @@
 //! default_mode = "auto"       # auto | text | hex
 //! wrap_f3 = false
 //! wrap_quick_view = false
+//! maximized_f3 = false       # start the modal F3 viewer maximized
 //! [panel]
 //! show_hidden = false
 //! sort_key = "name"           # name | ext | size | mtime
@@ -342,6 +343,8 @@ pub struct ViewerSettings {
     pub wrap_f3: bool,
     /// Whether quick view wraps lines; default `false`.
     pub wrap_quick_view: bool,
+    /// Whether the modal F3 viewer opens maximized; default `false`.
+    pub maximized_f3: bool,
 }
 
 /// TOML form of a panel sort key. `helm_api::SortKey` has no serde-facing
@@ -539,6 +542,7 @@ impl SettingsStore {
                 default_mode: settings.viewer.default_mode.as_str(),
                 wrap_f3: settings.viewer.wrap_f3,
                 wrap_quick_view: settings.viewer.wrap_quick_view,
+                maximized_f3: settings.viewer.maximized_f3,
             },
             panel: RawPanelSettingsOut {
                 show_hidden: settings.panel.show_hidden,
@@ -633,6 +637,8 @@ struct RawViewerSettings {
     wrap_f3: Option<bool>,
     #[serde(default)]
     wrap_quick_view: Option<bool>,
+    #[serde(default)]
+    maximized_f3: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -688,6 +694,7 @@ struct RawViewerSettingsOut<'a> {
     default_mode: &'a str,
     wrap_f3: bool,
     wrap_quick_view: bool,
+    maximized_f3: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -781,6 +788,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
             default_mode,
             wrap_f3: doc.viewer.wrap_f3.unwrap_or(false),
             wrap_quick_view: doc.viewer.wrap_quick_view.unwrap_or(false),
+            maximized_f3: doc.viewer.maximized_f3.unwrap_or(false),
         },
         panel: PanelSettings {
             show_hidden: doc.panel.show_hidden.unwrap_or(false),
@@ -1153,6 +1161,7 @@ mod tests {
                 default_mode: ViewerDefaultMode::Hex,
                 wrap_f3: false,
                 wrap_quick_view: false,
+                maximized_f3: false,
             },
             ..Settings::default()
         };
@@ -1176,6 +1185,7 @@ mod tests {
                 default_mode: ViewerDefaultMode::Text,
                 wrap_f3: true,
                 wrap_quick_view: false,
+                maximized_f3: false,
             },
             ..Settings::default()
         };
@@ -1188,6 +1198,40 @@ mod tests {
         let on_disk = std::fs::read_to_string(store.path()).expect("read settings file");
         assert!(on_disk.contains("wrap_f3 = true"));
         assert!(on_disk.contains("wrap_quick_view = false"));
+    }
+
+    // ---------------------------------------------------------- v2-b 1.1 (viewer maximized_f3) ---
+
+    #[test]
+    fn maximized_f3_absent_defaults_false_and_round_trips_independently() {
+        let (_dir, store) = store_with("version = 1\n[viewer]\ndefault_mode = \"text\"\n");
+        let absent = store.load().expect("older viewer settings load");
+        assert!(!absent.viewer.maximized_f3);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        let settings = Settings {
+            viewer: ViewerSettings {
+                maximized_f3: true,
+                ..ViewerSettings::default()
+            },
+            ..Settings::default()
+        };
+        store.save(&settings).expect("save maximized_f3");
+        let loaded = store.load().expect("fresh load");
+        assert!(loaded.viewer.maximized_f3);
+        assert!(
+            !loaded.viewer.wrap_f3,
+            "sibling field must stay at its own default"
+        );
+        assert!(
+            !loaded.viewer.wrap_quick_view,
+            "sibling field must stay at its own default"
+        );
+        assert_eq!(loaded, settings);
+
+        let on_disk = std::fs::read_to_string(store.path()).expect("read settings file");
+        assert!(on_disk.contains("maximized_f3 = true"));
     }
 
     #[test]

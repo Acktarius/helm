@@ -865,6 +865,7 @@ impl Workspace {
         default_mode: Option<String>,
         wrap_f3: Option<bool>,
         wrap_quick_view: Option<bool>,
+        maximized_f3: Option<bool>,
         show_hidden: Option<bool>,
         sort_key: Option<String>,
         sort_direction: Option<String>,
@@ -906,6 +907,9 @@ impl Workspace {
         if let Some(wrap_quick_view) = wrap_quick_view {
             settings.viewer.wrap_quick_view = wrap_quick_view;
         }
+        if let Some(maximized_f3) = maximized_f3 {
+            settings.viewer.maximized_f3 = maximized_f3;
+        }
         if let Some(show_hidden) = show_hidden {
             settings.panel.show_hidden = show_hidden;
         }
@@ -940,6 +944,7 @@ impl Workspace {
             .theme;
         self.update_settings(
             Some(current.next().as_str().to_owned()),
+            None,
             None,
             None,
             None,

@@ -32,7 +32,7 @@ function settingsFixture(theme: ThemeChoice, density?: DensityChoice): SettingsS
     ui: { first_run_seen: true, theme, ...(density === undefined ? {} : { density }) },
     keymap: { preset: "helm-default" },
     tools: { editor: "" },
-    viewer: { default_mode: "auto", wrap_f3: false, wrap_quick_view: false },
+    viewer: { default_mode: "auto", maximized_f3: false, wrap_f3: false, wrap_quick_view: false },
     panel: { show_hidden: false, sort_key: "Name", sort_direction: "Asc" },
     safety: { confirm_permanent_delete: true },
   };
