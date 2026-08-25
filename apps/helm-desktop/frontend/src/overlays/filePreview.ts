@@ -43,13 +43,20 @@ export type PreviewCommandId =
   | "view.search_next"
   | "view.search_previous"
   | "view.search_clear"
-  | "view.goto_line";
+  | "view.goto_line"
+  | "file.open_system";
+
+/** Wire args for `file.open_system` (helm-core `FileOpenSystemArgs`: path optional, omitted → cursor entry). */
+export interface FileOpenSystemArgs {
+  path?: string;
+}
 
 export type PreviewCommandArgs =
   | ViewSearchArgs
   | ViewSearchNavigateArgs
   | ViewTargetArgs
-  | ViewGotoLineArgs;
+  | ViewGotoLineArgs
+  | FileOpenSystemArgs;
 
 export type PreviewExecuteFn = (
   id: PreviewCommandId,
@@ -79,7 +86,7 @@ export const PREVIEW_SEARCH_POLL_MS = 80;
 /** One styled run within a rendered text line. */
 export interface PreviewSegment {
   text: string;
-  kind: "plain" | "keyword" | "comment" | "string";
+  kind: "plain" | "keyword" | "comment" | "string" | "number";
   match?: "match" | "active";
 }
 
@@ -98,6 +105,20 @@ export interface FilePreviewSnapshot {
   /** Rendered hex rows for the held window (hex mode). */
   hexRows: ViewHexRow[] | null;
   imageInfo: ViewImageInfo | null;
+  /**
+   * Stable system-document kind detected from a curated extension list at
+   * session open (`pdf`, `word`, `excel`, `powerpoint`, `opendocument`,
+   * `epub`), or `null` outside that list. Drives the document info card
+   * (`showsDocumentCard`) when the mode was auto-resolved.
+   */
+  documentKind: string | null;
+  /**
+   * True once an explicit `view.set_mode` (other than `auto`) has landed
+   * for the CURRENT session — reset to `false` by every fresh `attach()`
+   * (a new file / re-open always starts auto-resolved). Explicit hex wins
+   * over the document card even when `documentKind` is set.
+   */
+  modeExplicit: boolean;
   /** The held window's request (offset/len in rows) — placement anchor. */
   held: WindowRequest | null;
   /**
@@ -154,8 +175,45 @@ export interface FilePreviewController {
   initializeWrap: () => Promise<void>;
   setWrapPersisted: (wrap: boolean) => Promise<void>;
   setWrap: (wrap: boolean) => void;
+  /** Record whether the current session's mode was explicitly requested
+   *  (vs auto-resolved) — the document-card / hex-rows presentation split.
+   *  Callers set this AFTER an `attach()` that followed `view.set_mode`
+   *  lands (attach itself resets the flag to `false`, matching a fresh
+   *  auto-resolved open). */
+  setModeExplicit: (explicit: boolean) => void;
+  /** Dispatch `file.open_system` for the currently viewed path (document
+   *  card's "Open in system viewer" action) through the injected executor —
+   *  the same production command path other preview actions use. Rejects
+   *  when no executor was wired, same as the search commands above. */
+  openInSystemViewer: () => Promise<unknown>;
   /** Drop timers; safe to call on unmount. */
   dispose: () => void;
+}
+
+/** Document-kind → user-facing label (design.md's curated list). Unknown
+ *  kinds (a stable identifier core adds later, or one this snapshot
+ *  predates) fall back to a generic label rather than the raw identifier. */
+const DOCUMENT_KIND_LABELS: Record<string, string> = {
+  pdf: "PDF document",
+  word: "Word document",
+  excel: "Excel spreadsheet",
+  powerpoint: "PowerPoint presentation",
+  opendocument: "OpenDocument file",
+  epub: "EPUB e-book",
+};
+
+/** User-facing label for a `document_kind` value. */
+export function documentKindLabel(kind: string): string {
+  return DOCUMENT_KIND_LABELS[kind] ?? "Document file";
+}
+
+/**
+ * True when the preview should present the document info card instead of
+ * hex rows: a document kind was detected AND the session's mode was
+ * auto-resolved (design.md — explicit `view.set_mode hex` still wins).
+ */
+export function showsDocumentCard(snapshot: FilePreviewSnapshot): boolean {
+  return snapshot.documentKind != null && !snapshot.modeExplicit;
 }
 
 /** Shared Enter/button rule: changed criteria restart, landed criteria navigate. */
@@ -182,6 +240,8 @@ function emptySnapshot(wrap: boolean): FilePreviewSnapshot {
     textRows: null,
     hexRows: null,
     imageInfo: null,
+    documentKind: null,
+    modeExplicit: false,
     held: null,
     totalRows: 0,
     exhausted: false,
@@ -338,6 +398,7 @@ function applyView(
     mode: view.mode,
     encoding: view.encoding ?? null,
     fileSize: view.file_size,
+    documentKind: view.document_kind ?? null,
     held: request,
     loading: false,
     missing: false,
@@ -593,6 +654,10 @@ export function createFilePreviewController(deps: {
       error: null,
       errorKind: null,
       missing: false,
+      // A fresh load is always auto-resolved until a `view.set_mode` lands
+      // for THIS session — carrying a previous file's explicit flag
+      // forward would wrongly suppress that file's document card.
+      modeExplicit: false,
     });
     await enqueue(FIRST_WINDOW, gen);
     if (gen === generation && state.loading) {
@@ -769,6 +834,11 @@ export function createFilePreviewController(deps: {
     setWrap: (wrap) => {
       if (wrap !== state.wrap) commit({ ...state, wrap });
     },
+    setModeExplicit: (explicit) => {
+      if (explicit !== state.modeExplicit) commit({ ...state, modeExplicit: explicit });
+    },
+    openInSystemViewer: () =>
+      executeOrThrow("file.open_system", { path: state.path ?? undefined }),
     dispose: () => {
       if (debounceTimer != null) {
         unschedule(debounceTimer);

@@ -77,7 +77,9 @@ import { MultiRenameOverlay } from "./overlays/MultiRenameOverlay";
 import { ViewerOverlay } from "./overlays/ViewerOverlay";
 import { QuickView } from "./overlays/QuickViewPane";
 import {
-  isQuickViewEditableShortcut, paneShowsQuickView,
+  isQuickViewEditableShortcut,
+  isQuickViewPreviewFocusTarget,
+  paneShowsQuickView,
   QUICKVIEW_WINDOW_LEN,
   routeQuickViewLocalShortcut,
 } from "./overlays/quickview";
@@ -2149,6 +2151,13 @@ function App(props: AppProps) {
       quickViewController?.openSearch();
       return;
     }
+    // Toggling quick view off while its preview holds DOM focus must return
+    // the keyboard to the active pane rows (desktop-viewer spec) — checked
+    // ahead of the toggle branch below so that branch's body stays exactly
+    // what `quickview.test.ts`'s source pin expects.
+    if (id === "view.quick_toggle" && isQuickViewPreviewFocusTarget(document.activeElement)) {
+      focusPaneRows(resolveActiveSide());
+    }
     // Ctrl+Q: core flipped Workspace.quick_view_enabled — re-read the
     // snapshot so both panes derive the swap from core truth. A refetch no
     // longer disturbs FilePanel (tab/chrome identities are memoized), so
@@ -2456,6 +2465,8 @@ function App(props: AppProps) {
         quickViewEnabled() &&
         quickViewController != null &&
         routeQuickViewLocalShortcut(keyEvent, () => quickViewController?.openGoto()),
+      isQuickViewPreviewFocused: (keyEvent) => isQuickViewPreviewFocusTarget(keyEvent.target),
+      restoreQuickViewFocus: () => focusPaneRows(resolveActiveSide()),
       setPending,
       onExecuted: handleExecutedCommand,
       onNeedsName: (id) => {

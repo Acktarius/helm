@@ -7,6 +7,7 @@
 //! - [`trash`] — OS trash / recycle-bin port (`Trash`, `OsTrash`, `FakeTrash`)
 //! - [`editor`] — external editor launch port (`EditorLauncher`, `OsEditorLauncher`, …)
 //! - [`terminal`] — external terminal launch port (`TerminalLauncher`, `OsTerminalLauncher`, …)
+//! - [`opener`] — "open with OS default handler" port (`SystemOpener`, `OsSystemOpener`, …)
 //! - [`credentials`] — OS keychain port (`CredentialStore`, `OsKeychain`, …)
 //! - [`discovery`] — LAN DNS-SD browse (`DiscoveryProbe`, `FakeDiscovery`, …)
 //! - [`paths`] — Helm data-directory resolution
@@ -81,6 +82,7 @@ pub mod credentials;
 pub mod discovery;
 pub mod drives;
 pub mod editor;
+pub mod opener;
 pub mod paths;
 pub mod terminal;
 pub mod trash;

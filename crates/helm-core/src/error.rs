@@ -316,6 +316,20 @@ pub enum CoreError {
         /// Human-readable reason from the platform launcher.
         reason: String,
     },
+    /// `file.open_system` targeted a path whose provider has no local OS
+    /// mapping (remote, archive, FakeVfs, …).
+    #[error("cannot open `{path}` with the system viewer: no local OS path")]
+    SystemOpenPathUnsupported {
+        /// Display form of the refused VPath.
+        path: String,
+    },
+    /// The platform system-open process could not be started (spawn/refuse/
+    /// unsupported platform).
+    #[error("cannot open with the system viewer: {reason}")]
+    SystemOpenLaunch {
+        /// Human-readable reason from the platform opener.
+        reason: String,
+    },
     /// `file.multi_rename.apply` refused: preview contains Collision or Invalid.
     #[error("multi-rename apply refused: preview has collision or invalid rows")]
     MultiRenameCollision,
@@ -777,6 +791,16 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::TerminalLaunch,
             None,
             Some("check the terminal program path and try again"),
+        ),
+        CoreError::SystemOpenPathUnsupported { path } => (
+            Kind::SystemOpenPathUnsupported,
+            Some(path.clone()),
+            Some("use a local path, or copy the file out first"),
+        ),
+        CoreError::SystemOpenLaunch { .. } => (
+            Kind::SystemOpenLaunch,
+            None,
+            Some("check that a system opener (e.g. xdg-open) is installed and try again"),
         ),
         CoreError::MultiRenameCollision => (
             Kind::MultiRenameCollision,

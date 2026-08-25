@@ -1,0 +1,79 @@
+<!-- forge-brief-specs-hash:cb23fdfac5df0c9c -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>quick-view-focus-and-rich-preview — operator brief</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+         Helvetica, Arial, sans-serif; color: #1d2733; background: #fdfdfc;
+         max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.55; }
+  h1 { font-size: 1.5rem; border-bottom: 2px solid #d9d4c8; padding-bottom: .4rem; }
+  h2 { font-size: 1.15rem; margin-top: 1.8rem; }
+  code { background: #f0ede6; padding: .1em .3em; border-radius: 3px; font-size: .92em; }
+  ul { padding-left: 1.3rem; }
+  .risk { background: #fff6e8; border-left: 3px solid #d9a441; padding: .5rem .8rem; }
+</style>
+</head>
+<body>
+<h1>Quick View: click to drive it, and smarter previews</h1>
+
+<h2>TL;DR</h2>
+<p>Quick View becomes a first-class citizen you can click into and scroll
+with the keyboard, exactly like Total Commander. Previews also get wider
+syntax highlighting, and document files (PDF, Word, …) show a clean info
+card with an "Open in system viewer" button instead of a wall of hex.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>Click the Quick View pane → it lights up as selected; PageUp/PageDown,
+      arrows, Home/End then scroll the preview. Your file panel cursor
+      stays where it was.</li>
+  <li>Esc or Tab hands the keyboard back to the file panel; clicking a file
+      panel does the same. When you haven't clicked in, everything behaves
+      exactly as today (wheel scrolls, Down moves the cursor).</li>
+  <li>Syntax highlighting for 11 more languages (C/C++, Go, Java, Ruby,
+      shell, YAML, HTML, CSS, XML, SQL) and numbers get their own color.</li>
+  <li>PDFs and office documents show type + size + an "Open in system
+      viewer" button (new <code>file.open_system</code> command, also in the
+      palette) instead of a hex dump. Hex is still one mode-switch away.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Focus is purely a front-end state: the preview becomes clickable and the
+key router lets navigation keys scroll it natively while it's focused —
+the core's idea of the active pane never changes. Highlighting and document
+detection happen in the core viewer (window-by-window, never loading the
+whole file), so the terminal UI can reuse them later. "Open in system
+viewer" launches your OS's default app, detached, exactly like the F4
+external editor does.</p>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>New palette command: <b>Open With System Viewer</b> (no default key).</li>
+  <li>Quick View gains the selected state; nothing else moves.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<p class="risk">The key-routing change must be surgically scoped to the
+focused preview or panel navigation would regress — it is pinned by unit
+tests and a real-browser test covering both focused and unfocused
+behavior. Document detection is by file extension, so a mislabeled file
+shows a card for the wrong type; hex mode remains available.</p>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Rendered Markdown and embedded PDF viewing (a future tech-stack
+      decision), CSV alignment, and any terminal-UI presentation changes.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ul>
+  <li>Group 1 — core: highlighting expansion, document-kind detection,
+      <code>file.open_system</code> (3 tasks)</li>
+  <li>Group 2 — frontend: focused Quick View + document card (2 tasks)</li>
+  <li>Group 3 — acceptance: real-browser spec + product loop + docs (2 tasks)</li>
+</ul>
+</body>
+</html>

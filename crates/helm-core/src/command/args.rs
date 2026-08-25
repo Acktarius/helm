@@ -327,6 +327,26 @@ mod tests {
     }
 
     #[test]
+    fn file_open_system_args_accept_null_and_empty_but_refuse_unknown_fields() {
+        let from_null: FileOpenSystemArgs =
+            serde_json::from_value(serde_json::Value::Null).expect("null");
+        assert_eq!(from_null, FileOpenSystemArgs::default());
+        let from_obj: FileOpenSystemArgs =
+            serde_json::from_value(serde_json::json!({})).expect("empty object");
+        assert_eq!(from_obj, FileOpenSystemArgs::default());
+        let with_path: FileOpenSystemArgs =
+            serde_json::from_value(serde_json::json!({ "path": "/notes.pdf" })).expect("path");
+        assert_eq!(with_path.path.as_deref(), Some("/notes.pdf"));
+        // The generic bad-arguments probe dispatches `{"name": 42}` and
+        // requires a typed `InvalidArguments` refusal, not silent acceptance.
+        assert!(
+            serde_json::from_value::<FileOpenSystemArgs>(serde_json::json!({ "name": 42 }))
+                .is_err(),
+            "an unrecognized field must be refused, not silently ignored"
+        );
+    }
+
+    #[test]
     fn pattern_args_round_trips_through_json() {
         let args = PatternArgs {
             pattern: "*.rs".into(),
@@ -940,6 +960,41 @@ impl<'de> Deserialize<'de> for FileEditArgs {
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
         #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            path: Option<String>,
+        }
+        let raw = Option::<Raw>::deserialize(deserializer)?;
+        Ok(match raw {
+            None => Self::default(),
+            Some(r) => Self { path: r.path },
+        })
+    }
+}
+
+/// Open the OS default handler on a file (`file.open_system`).
+///
+/// `path` omitted or empty → active pane cursor file. Same null/`{}`
+/// tolerance as [`FileEditArgs`] (no default keybinding to dispatch bare
+/// args from, but the palette and a document-card button both call this
+/// with an omitted path just as often as an explicit one).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, JsonSchema)]
+pub struct FileOpenSystemArgs {
+    /// Optional file path (display form). Omitted/empty → cursor entry.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for FileOpenSystemArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        // `deny_unknown_fields` so junk args are a typed `InvalidArguments`
+        // refusal rather than silently accepted (same reasoning as
+        // `DeletePermanentArgs`); `Option<Raw>` keeps the `null`/`{}`
+        // tolerance the palette and document-card button rely on.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
         struct Raw {
             #[serde(default)]
             path: Option<String>,

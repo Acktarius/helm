@@ -529,6 +529,79 @@ mod tests {
         );
     }
 
+    // --- document-kind detection ---------------------------------------------
+
+    /// A `.pdf` opened in auto mode carries the `pdf` document kind and
+    /// still resolves to hex — detection must not change mode resolution.
+    /// The fixture is NUL-dense so the existing (unchanged) binary
+    /// heuristic actually lands on hex, proving detection rides alongside
+    /// resolution rather than replacing it.
+    #[test]
+    fn pdf_open_carries_document_kind_and_keeps_existing_mode_resolution() {
+        let mut body = b"%PDF-1.4\n".to_vec();
+        body.extend(std::iter::repeat_n(0u8, 64));
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/report.pdf", body)
+            .build();
+        let session = ViewerSession::open(Arc::new(vfs), vp("/report.pdf"), opts(ViewerMode::Auto))
+            .expect("open");
+        assert_eq!(
+            session.document_kind(),
+            Some("pdf"),
+            "a .pdf must report the pdf document kind"
+        );
+        assert_eq!(
+            session.mode(),
+            ResolvedMode::Hex,
+            "document-kind detection must not change auto mode resolution"
+        );
+    }
+
+    /// An ordinary `.txt` file reports no document kind.
+    #[test]
+    fn txt_open_reports_no_document_kind() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/notes.txt", "hello\n")
+            .build();
+        let session = ViewerSession::open(Arc::new(vfs), vp("/notes.txt"), opts(ViewerMode::Auto))
+            .expect("open");
+        assert_eq!(session.document_kind(), None);
+    }
+
+    /// The full curated list maps to its documented stable identifiers.
+    #[test]
+    fn curated_document_extensions_map_to_stable_identifiers() {
+        let cases: &[(&str, &str)] = &[
+            ("a.pdf", "pdf"),
+            ("a.doc", "word"),
+            ("a.docx", "word"),
+            ("a.xls", "excel"),
+            ("a.xlsx", "excel"),
+            ("a.ppt", "powerpoint"),
+            ("a.pptx", "powerpoint"),
+            ("a.odt", "opendocument"),
+            ("a.ods", "opendocument"),
+            ("a.odp", "opendocument"),
+            ("a.epub", "epub"),
+        ];
+        for (name, expected) in cases {
+            let path = format!("/{name}");
+            let vfs = FakeVfs::builder()
+                .dir("/")
+                .file_with_content(path.as_str(), "irrelevant content")
+                .build();
+            let session = ViewerSession::open(Arc::new(vfs), vp(&path), opts(ViewerMode::Auto))
+                .expect("open");
+            assert_eq!(
+                session.document_kind(),
+                Some(*expected),
+                "{name} must map to {expected}"
+            );
+        }
+    }
+
     // --- fixtures / doubles -------------------------------------------------
 
     /// Minimal valid 2×3 PNG (IHDR + IEND).

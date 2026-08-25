@@ -112,6 +112,7 @@ fn viewer_search_contract_bounded_result_round_trips_with_typed_state() {
             exhausted: true,
             indexed_lines: 2,
         }),
+        document_kind: None,
     });
 
     let value = serde_json::to_value(&result).expect("viewer result serializes");

@@ -279,6 +279,43 @@ body {
   color: var(--syntax-string);
 }
 
+.file-preview__seg--number {
+  color: var(--syntax-number);
+}
+
+/* Document info card (quick-view-focus-and-rich-preview): replaces hex rows
+   for a detected document kind while the mode is auto-resolved. Same surface
+   as the scroller it stands in for. */
+.file-preview__card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-3);
+  background: var(--surface-sunken);
+  border-radius: 4px;
+  font-family: var(--font-ui);
+}
+
+.file-preview__card-kind {
+  margin: 0;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.file-preview__card-name {
+  margin: 0;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.file-preview__card-size {
+  margin: 0 0 var(--space-2);
+  color: var(--text-secondary);
+}
+
 .file-preview__match {
   background: var(--match-bg);
   color: var(--match-text);
@@ -331,6 +368,14 @@ body {
   padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-raised);
+  transition: border-color var(--motion-med) var(--ease-out);
+}
+
+/* Click-focused preview (quick-view-focus-and-rich-preview): same active-pane
+   treatment as `.pane[data-active="true"] .panel__chrome` above — reused, not
+   a new color pair. */
+.quick-view--focused .quick-view__header {
+  border-bottom-color: var(--accent);
 }
 
 .quick-view__meta {

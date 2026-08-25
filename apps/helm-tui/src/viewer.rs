@@ -267,6 +267,7 @@ mod tests {
             search: None,
             navigation: None,
             payload,
+            document_kind: None,
         }
     }
 

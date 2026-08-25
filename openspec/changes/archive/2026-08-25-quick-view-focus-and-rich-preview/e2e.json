@@ -1,0 +1,16 @@
+{
+  "change": "quick-view-focus-and-rich-preview",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "core-viewer-suites",
+      "cmd": "cargo test -p helm-core --lib viewer:: && cargo test -p helm-core --lib open_system && cargo test -p helm-api",
+      "expect": null
+    },
+    {
+      "name": "desktop-quick-view-acceptance",
+      "cmd": "bash openspec/changes/quick-view-focus-and-rich-preview/scripts/e2e-quick-view.sh",
+      "expect": "QUICK_VIEW_FOCUS_E2E_OK"
+    }
+  ]
+}

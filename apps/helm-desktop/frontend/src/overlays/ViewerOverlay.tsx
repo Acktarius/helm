@@ -118,6 +118,12 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
     try {
       await dispatch({ Execute: { id: "view.set_mode", args: { mode } } });
       await controller.attach();
+      // After attach — attach() itself resets modeExplicit to false, so
+      // recording the explicit request has to land once the reload settles.
+      // "auto" is a request to re-resolve, not an override: explicit hex
+      // still wins the document card per desktop-viewer spec, but explicit
+      // auto is indistinguishable from a fresh open.
+      controller.setModeExplicit(mode !== "auto");
     } catch (err) {
       console.error("view.set_mode failed", err);
     } finally {

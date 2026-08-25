@@ -298,6 +298,7 @@ impl Workspace {
             quick_view_session: None,
             editor_launcher: super::edit::default_editor_launcher(),
             terminal_launcher: super::terminal::default_terminal_launcher(),
+            system_opener: super::open_system::default_system_opener(),
             multi_rename_preview: None,
             multi_rename_undo: None,
         };
