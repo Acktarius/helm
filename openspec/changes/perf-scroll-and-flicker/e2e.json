@@ -1,0 +1,24 @@
+{
+  "change": "perf-scroll-and-flicker",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "core-reconciling-window-query",
+      "cmd": "cargo test -p helm-core 2>&1 | tail -40 > /tmp/e2e-perf-core.txt; rg -q 'test result: ok' /tmp/e2e-perf-core.txt && ! rg -q 'FAILED' /tmp/e2e-perf-core.txt && echo PERF_CORE_OK",
+      "expect": "PERF_CORE_OK",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "frontend-unit-suites",
+      "cmd": "cd apps/helm-desktop/frontend && npx vitest run src/keys/resolver.test.ts src/panel 2>&1 | tail -30 > /tmp/e2e-perf-unit.txt; rg -q 'Test Files' /tmp/e2e-perf-unit.txt && ! rg -qi 'failed' /tmp/e2e-perf-unit.txt && echo PERF_UNIT_OK",
+      "expect": "PERF_UNIT_OK",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "desktop-cursor-scroll-e2e",
+      "cmd": "npm --prefix apps/helm-desktop/frontend run build >/tmp/e2e-perf-ui.txt 2>&1 && cargo build -p helm-desktop --features e2e-testing --release >>/tmp/e2e-perf-ui.txt 2>&1 && cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npm run test:e2e -- e2e/cursor-scroll-margin.spec.ts e2e/smoke.spec.ts 2>&1 | tee -a /tmp/e2e-perf-ui.txt; rg -q ' passed' /tmp/e2e-perf-ui.txt && ! rg -q ' failed' /tmp/e2e-perf-ui.txt && echo PERF_DESKTOP_UI_OK",
+      "expect": "PERF_DESKTOP_UI_OK",
+      "timeoutMs": 1800000
+    }
+  ]
+}

@@ -1,0 +1,73 @@
+<!-- forge-brief-specs-hash:2e6f0e23016481a7 -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fix slow scrolling and selection flicker</title>
+  <style>
+    body { max-width: 48rem; margin: 3rem auto; padding: 0 1.25rem; color: #202124; background: #fff; font: 17px/1.55 system-ui, sans-serif; }
+    h1, h2 { line-height: 1.2; }
+    h1 { margin-bottom: 2rem; }
+    h2 { margin-top: 2rem; }
+    li { margin: .4rem 0; }
+    .summary { font-size: 1.12rem; }
+    pre { overflow-x: auto; padding: 1rem; background: #f6f7f8; border-radius: .5rem; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>Fix slow scrolling and selection flicker</h1>
+
+  <h2>TL;DR</h2>
+  <p class="summary">Holding a movement key will move through long file lists at the keyboard's repeat rate instead of waiting on every backend round trip. A huge directory loading in another tab will no longer make the visible pane's cursor and selection blink.</p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Every delivered Up, Down, Page Up, and Page Down press contributes to movement; repeat presses are combined instead of dropped.</li>
+    <li>Movement highlights update immediately while the backend catches up.</li>
+    <li>A held movement key is resolved once per physical hold, cutting repeat-time backend calls.</li>
+    <li>Large background listings no longer force unchanged panes to reload their window.</li>
+    <li>After a listing rescan, the next panel query restores the cursor by filename and clears stale selection before rendering.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>The desktop combines adjacent movement presses in the same direction while one move is still running, while preserving any direction changes. Listing refreshes are allowed one active workspace query and one trailing query. The core reconciles a tab's listing generation before returning a visible window.</p>
+  <pre class="mermaid">
+flowchart LR
+  A[Held key presses] --> B[Immediate cursor preview]
+  A --> C[Combine same-direction repeats]
+  C --> D[Ordered multi-row core commands]
+  E[Listing update burst] --> F[One active refresh plus one trailing refresh]
+  F --> G[Only changed panes refetch]
+  G --> H[Core reconciles cursor before window response]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <p>No new command or setting is added. Existing movement keys feel faster, Page Up and Page Down preview immediately, and cursor highlights stay stable while other tabs enumerate large directories.</p>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>One combined move may skip intermediate quick-view updates; only the final row was meaningfully observable at the old backend-limited rate.</li>
+    <li>Releasing a key can still allow the move already in flight and one bounded combined move to finish.</li>
+    <li>No open design question blocks implementation.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Moving authoritative cursor state into the frontend.</li>
+    <li>Changing terminal or command-line key handling.</li>
+    <li>Changing wire formats or saved-session formats.</li>
+    <li>Optimizing unrelated full-list scans.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Core query reconciliation — 1 task.</li>
+    <li>Frontend listing refresh control — 2 tasks.</li>
+    <li>Held-key movement and preview — 3 tasks.</li>
+    <li>Product-loop acceptance — 1 task.</li>
+  </ul>
+</body>
+</html>

@@ -120,13 +120,22 @@ impl Workspace {
     /// from the tab's find cursor — clamped to the last hit, `None` when
     /// there are no hits. A stale overlay (session cancelled since the feed)
     /// is cleared here and the tab falls back to its directory listing,
-    /// which stayed alive underneath.
+    /// which stayed alive underneath. Directory windows reconcile a watch
+    /// `Rescan` before they answer, including cancelling a size job from the
+    /// old enumeration.
     pub(crate) fn query_list_window(
         &mut self,
         tab: TabId,
         offset: u64,
         len: u32,
     ) -> Result<WindowResult> {
+        let rescanned = self
+            .find_tab_mut(tab)
+            .ok_or(CoreError::UnknownTab(tab.get()))?
+            .sync_enumeration_epoch();
+        if rescanned {
+            self.size_jobs.remove(&tab);
+        }
         // Apply a settled cursor landing (navigation's parent/enter
         // placement, or a session-restore rebind) before answering: this is
         // the query the panels poll, so it is the earliest moment the
@@ -303,11 +312,16 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::test_support::LocalTestClock;
     use crate::command::PaneSide;
+    use crate::dispatch::handle_query;
+    use crate::keymap::default_keymap;
     use crate::workspace::commands::build_registry;
+    use helm_api::{Query, QueryResult};
     use helm_testkit::FakeVfs;
     use helm_vfs::{MountTable, VfsProvider};
     use serde_json::json;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -575,6 +589,286 @@ mod tests {
             right_names,
             vec!["elsewhere", "here"],
             "the unfed pane must keep its directory listing (dirs first, name asc)"
+        );
+    }
+
+    #[test]
+    fn list_window_query_reconciles_rescanned_active_and_background_tabs() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/")
+                .dir("/left")
+                .file("/left/left-target.txt", 1)
+                .dir("/right")
+                .file("/right/right-target.txt", 1)
+                .build(),
+        );
+        let left_script = vfs.watch_script(&vp("/left"));
+        let right_script = vfs.watch_script(&vp("/right"));
+        let clock = LocalTestClock::new();
+        let mut table = MountTable::new();
+        table.mount(
+            VPath::from_segments(Vec::new()),
+            Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>,
+        );
+        let mut ws =
+            Workspace::new_with_clock(table, vp("/left"), vp("/right"), Arc::new(clock.clone()))
+                .expect("workspace must open");
+        wait_listing(ws.column(PaneSide::Left).active().session());
+        wait_listing(ws.column(PaneSide::Right).active().session());
+        let registry = build_registry().expect("registry");
+        let keymap = default_keymap().expect("default keymap");
+
+        for (side, path, new_dir, script) in [
+            (
+                PaneSide::Left,
+                vp("/left"),
+                vp("/left/new-dir"),
+                left_script,
+            ),
+            (
+                PaneSide::Right,
+                vp("/right"),
+                vp("/right/new-dir"),
+                right_script,
+            ),
+        ] {
+            let (tab_id, stale_id, saved_name) = {
+                let tab = ws.column_mut(side).active_mut();
+                let initial = tab.query_window(0, u32::MAX);
+                let saved_name = initial
+                    .rows
+                    .first()
+                    .expect("fixture directory has one target")
+                    .name
+                    .clone();
+                assert!(tab.set_cursor_to_basename(&saved_name));
+                let stale_id = tab.cursor().expect("cursor was placed");
+                tab.selection_mut().insert(stale_id);
+                (tab.id(), stale_id, saved_name)
+            };
+            let cancelled = Arc::new(AtomicBool::new(false));
+            ws.size_jobs.insert(
+                tab_id,
+                super::super::selection::SizeJobHandle::new(Arc::clone(&cancelled)),
+            );
+
+            vfs.mkdir(&new_dir).expect("add rescan entry");
+            script.emit(helm_vfs::WatchEvent {
+                path,
+                kind: helm_vfs::WatchEventKind::Rescan,
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            clock.advance(Duration::from_millis(100));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while ws.column(side).active().session().enumeration_epoch() == 0 {
+                assert!(Instant::now() < deadline, "the rescan never landed");
+                std::thread::yield_now();
+            }
+
+            let tab = ws.column(side).active();
+            assert_ne!(
+                tab.session().entry(stale_id).map(|row| row.name),
+                Some(saved_name.clone()),
+                "fixture must make the superseded id name a different entry"
+            );
+            let unreconciled = tab.query_window(0, u32::MAX);
+            assert_eq!(
+                unreconciled.cursor_index, None,
+                "a reader other than ListWindow must stay blank on an epoch mismatch"
+            );
+            assert!(
+                unreconciled.rows.iter().all(|row| !row.selected),
+                "an unreconciled selection must decorate no rows"
+            );
+
+            let result = handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                Query::ListWindow {
+                    tab: tab_id,
+                    offset: 0,
+                    len: u32::MAX,
+                },
+            )
+            .expect("ListWindow query");
+            let QueryResult::Window(window) = result else {
+                panic!("ListWindow must return a window");
+            };
+            let rebound_index = window
+                .rows
+                .iter()
+                .position(|row| row.name == saved_name)
+                .expect("saved basename remains in the current enumeration")
+                as u64;
+            assert_eq!(
+                window.cursor_index,
+                Some(rebound_index),
+                "the query must rebind the cursor to its recorded basename"
+            );
+            assert!(
+                window.rows.iter().all(|row| !row.selected),
+                "the query must clear selection decoration from the old enumeration"
+            );
+            assert_ne!(
+                ws.column(side).active().cursor(),
+                Some(stale_id),
+                "the reconciled tab must not retain the superseded id"
+            );
+            assert!(
+                !ws.size_jobs.contains_key(&tab_id),
+                "the query must remove the rescanned tab's size job"
+            );
+            assert!(
+                cancelled.load(Ordering::SeqCst),
+                "dropping the size-job handle must signal cancellation"
+            );
+        }
+    }
+
+    #[test]
+    fn list_window_query_reconciles_an_inactive_tab_within_a_tab_strip() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/")
+                .dir("/left")
+                .file("/left/target.txt", 1)
+                .dir("/right")
+                .build(),
+        );
+        let script = vfs.watch_script(&vp("/left"));
+        let clock = LocalTestClock::new();
+        let mut table = MountTable::new();
+        table.mount(
+            VPath::from_segments(Vec::new()),
+            Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>,
+        );
+        let mut ws =
+            Workspace::new_with_clock(table, vp("/left"), vp("/right"), Arc::new(clock.clone()))
+                .expect("workspace must open");
+        wait_listing(ws.column(PaneSide::Left).active().session());
+        wait_listing(ws.column(PaneSide::Right).active().session());
+
+        ws.new_tab(PaneSide::Left)
+            .expect("open an independent second tab session");
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .tab(1)
+                .expect("second tab")
+                .session(),
+        );
+        ws.set_active_tab(PaneSide::Left, 0)
+            .expect("leave the second tab inactive");
+        let (tab_id, stale_id, saved_name) = {
+            let tab = ws
+                .column_mut(PaneSide::Left)
+                .tab_mut(1)
+                .expect("inactive second tab");
+            let initial = tab.query_window(0, u32::MAX);
+            let saved_name = initial
+                .rows
+                .first()
+                .expect("fixture tab has one target")
+                .name
+                .clone();
+            assert!(tab.set_cursor_to_basename(&saved_name));
+            let stale_id = tab.cursor().expect("cursor was placed");
+            tab.selection_mut().insert(stale_id);
+            (tab.id(), stale_id, saved_name)
+        };
+        assert_ne!(
+            ws.column(PaneSide::Left).active().id(),
+            tab_id,
+            "the queried tab must remain inactive inside its tab strip"
+        );
+        let cancelled = Arc::new(AtomicBool::new(false));
+        ws.size_jobs.insert(
+            tab_id,
+            super::super::selection::SizeJobHandle::new(Arc::clone(&cancelled)),
+        );
+
+        vfs.mkdir(&vp("/left/new-dir"))
+            .expect("add an entry ahead of the saved basename");
+        script.emit(helm_vfs::WatchEvent {
+            path: vp("/left"),
+            kind: helm_vfs::WatchEventKind::Rescan,
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        clock.advance(Duration::from_millis(100));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ws
+            .column(PaneSide::Left)
+            .tab(1)
+            .expect("inactive second tab")
+            .session()
+            .enumeration_epoch()
+            == 0
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the inactive tab never rescanned"
+            );
+            std::thread::yield_now();
+        }
+        assert_ne!(
+            ws.find_tab(tab_id)
+                .expect("inactive tab by id")
+                .session()
+                .entry(stale_id)
+                .map(|row| row.name),
+            Some(saved_name.clone()),
+            "fixture must make the inactive tab's stale id name a different entry"
+        );
+
+        let registry = build_registry().expect("registry");
+        let keymap = default_keymap().expect("default keymap");
+        let result = handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            Query::ListWindow {
+                tab: tab_id,
+                offset: 0,
+                len: u32::MAX,
+            },
+        )
+        .expect("ListWindow query for inactive tab");
+        let QueryResult::Window(window) = result else {
+            panic!("ListWindow must return a window");
+        };
+        let rebound_index = window
+            .rows
+            .iter()
+            .position(|row| row.name == saved_name)
+            .expect("saved basename remains in the inactive tab's enumeration")
+            as u64;
+        assert_eq!(
+            window.cursor_index,
+            Some(rebound_index),
+            "the inactive tab's cursor must rebind to its recorded basename"
+        );
+        assert!(
+            window.rows.iter().all(|row| !row.selected),
+            "the inactive tab's old selection must decorate no rows"
+        );
+        assert_ne!(
+            ws.find_tab(tab_id).expect("inactive tab by id").cursor(),
+            Some(stale_id),
+            "the inactive tab must not retain its superseded id"
+        );
+        assert!(
+            !ws.size_jobs.contains_key(&tab_id),
+            "the inactive tab's size job must be removed"
+        );
+        assert!(
+            cancelled.load(Ordering::SeqCst),
+            "removing the inactive tab's size job must signal cancellation"
+        );
+        assert_ne!(
+            ws.column(PaneSide::Left).active().id(),
+            tab_id,
+            "querying a tab must not activate it"
         );
     }
 

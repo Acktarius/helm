@@ -1,0 +1,33 @@
+{
+  "change": "perf-scroll-and-flicker",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "desktop-shell: held movement keys coalesce (no press dropped, one resolve per hold, preview at input rate)",
+      "library": "apps/helm-desktop/frontend/src/keys/resolver.ts (hold cache + movement coalescer) + keys/keyboardRoute.ts (keyup/blur signals) + panel/cursorPreview.ts",
+      "runtimeOwner": "window keydown -> routeKeyDown -> ChordResolver.feed; flush dispatches cursor.page_up/page_down {rows} / cursor.first/last via coreCommandGateway",
+      "writes": "coalesced Execute dispatches to core (net multi-row cursor moves)",
+      "reads": "cached ResolveChord result per hold; pageRows() viewport registry",
+      "uiConsumer": "file panel cursor highlight (optimistic preview steps per absorbed press; authoritative cursor_index reconciles)",
+      "evidence": "vitest resolver/coalescer suites + e2e cursor-scroll-margin.spec.ts green (forge e2e run)"
+    },
+    {
+      "capability": "selection-model: bounded window query reconciles the tab's enumeration epoch like a command",
+      "library": "crates/helm-core/src/workspace/find.rs (query_list_window) + workspace/tab.rs (sync_enumeration_epoch)",
+      "runtimeOwner": "Query::ListWindow via dispatch.rs handle_query (desktop bridge run_query, TUI, CLI unchanged callers)",
+      "writes": "tab reconcile: superseded cursor/selection cleared, cursor rebound by basename, stale size job cancelled",
+      "reads": "listing session enumeration epoch + recorded cursor basename",
+      "uiConsumer": "file panels' polled window (cursor_index/selected no longer blank between a rescan and the next command)",
+      "evidence": "cargo test -p helm-core reconciling-query tests (forge e2e run step)"
+    },
+    {
+      "capability": "file-panel: listing-event storms force no refetch in unchanged panes; workspace refresh single-flight",
+      "library": "apps/helm-desktop/frontend/src/panel/FilePanel.tsx (value-memoized revision/total deps) + main.tsx onListingInvalidated (single-flight refetch gate)",
+      "runtimeOwner": "helm://listing event -> onListingInvalidated -> per-tab revision bump + coalesced workspace refetch",
+      "writes": "bounded ListWindow/Workspace queries (bounded count under event bursts)",
+      "reads": "per-tab revision + listing total by value",
+      "uiConsumer": "both panes' rendered windows (visible pane undisturbed while a background tab streams)",
+      "evidence": "vitest FilePanel forced-fetch + refetch-gate suites (forge e2e run step)"
+    }
+  ]
+}

@@ -661,14 +661,14 @@ fn handle_query_core(
     match q {
         Query::ListWindow { tab, offset, len } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
-            // `query_list_window` applies a settled cursor landing (navigation's
-            // parent/enter placement, or a session-restore rebind) before
-            // answering: this is the query the panels poll, so it is the
-            // earliest moment the landing can become visible — deferring to
-            // the next command would show no cursor until the user touched a
-            // key. It is also where a tab's find-results overlay is served
-            // (and a stale one cleared). An unknown `tab` is
-            // [`CoreError::UnknownTab`].
+            // `query_list_window` reconciles a watch `Rescan` and applies a
+            // settled cursor landing (navigation's parent/enter placement, or
+            // a session-restore rebind) before answering: this is the query
+            // the panels poll, so it is the earliest moment either can become
+            // visible — deferring to the next command would show no cursor
+            // until the user touched a key. It is also where a tab's
+            // find-results overlay is served (and a stale one cleared). An
+            // unknown `tab` is [`CoreError::UnknownTab`].
             Ok(QueryResult::Window(
                 workspace.query_list_window(tab, offset, len)?,
             ))
