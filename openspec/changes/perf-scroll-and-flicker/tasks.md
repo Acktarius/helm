@@ -76,7 +76,7 @@
 
 ## 4. Product loop
 
-- [ ] 4.1 Product-loop acceptance: run the `e2e.json` steps green via
+- [x] 4.1 Product-loop acceptance: run the `e2e.json` steps green via
       `forge e2e run` — core reconcile tests, frontend unit suites, a build,
       and the real-webview cursor-scroll + smoke specs (harness per
       `apps/helm-desktop/frontend/e2e/README.md`).
