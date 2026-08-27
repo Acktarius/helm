@@ -45,10 +45,11 @@ interface Harness {
   fed: unknown[];
   prevented: number;
   pending: (readonly string[])[];
-  executed: { id: string; pane?: "left" | "right" }[];
+  executed: { id: string; pane?: "left" | "right"; rows?: number }[];
   named: string[];
   hotlists: number;
   failures: string[];
+  failurePanes: Array<"left" | "right" | undefined>;
   unbounds: number;
   overlays: Omit<OverlayChordState, "confirmDeleteOpen">;
 }
@@ -85,6 +86,7 @@ function harness(
     named: [],
     hotlists: 0,
     failures: [],
+    failurePanes: [],
     unbounds: 0,
     overlays: closedOverlays(),
     deps: undefined as unknown as KeyboardRouteDeps,
@@ -98,12 +100,20 @@ function harness(
       return feed(event, gate);
     },
     setPending: (sequence) => h.pending.push(sequence),
-    onExecuted: (id, pane) => h.executed.push(pane === undefined ? { id } : { id, pane }),
+    onExecuted: (id, pane, rows) =>
+      h.executed.push({
+        id,
+        ...(pane === undefined ? {} : { pane }),
+        ...(rows === undefined ? {} : { rows }),
+      }),
     onNeedsName: (id) => h.named.push(id),
     onNeedsHotlist: () => {
       h.hotlists += 1;
     },
-    onFailed: (message) => h.failures.push(message),
+    onFailed: (message, pane) => {
+      h.failures.push(message);
+      h.failurePanes.push(pane);
+    },
     onUnbound: () => {
       h.unbounds += 1;
     },
@@ -366,6 +376,40 @@ describe("the remaining outcomes", () => {
     await routeKeyDown(event(h), h.deps);
 
     expect(h.executed).toEqual([{ id: "panel.drive_menu", pane: "right" }]);
+  });
+
+  it("carries the addressed pane through a failed dispatch", async () => {
+    const h = harness(() =>
+      Promise.resolve({ kind: "failed", message: "right failed", pane: "right" }),
+    );
+
+    await routeKeyDown(event(h), h.deps);
+
+    expect(h.failures).toEqual(["right failed"]);
+    expect(h.failurePanes).toEqual(["right"]);
+  });
+
+  it("notifies once per actual dispatch and carries its normalized rows", async () => {
+    const outcomes: FeedOutcome[] = [
+      { kind: "executed", id: "cursor.down", rows: 1 },
+      { kind: "executed", id: "cursor.page_down", rows: 3 },
+      { kind: "ignored" },
+      { kind: "ignored" },
+    ];
+    const h = harness(() => Promise.resolve(outcomes.shift()!));
+
+    await Promise.all([
+      routeKeyDown(event(h, "ArrowDown"), h.deps),
+      routeKeyDown(event(h, "ArrowDown"), h.deps),
+      routeKeyDown(event(h, "ArrowDown"), h.deps),
+      routeKeyDown(event(h, "ArrowDown"), h.deps),
+    ]);
+
+    expect(h.executed).toEqual([
+      { id: "cursor.down", rows: 1 },
+      { id: "cursor.page_down", rows: 3 },
+    ]);
+    expect(h.gate.executions).toBe(h.executed.length);
   });
 });
 

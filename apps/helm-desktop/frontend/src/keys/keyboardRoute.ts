@@ -82,10 +82,10 @@ export interface KeyboardRouteDeps {
   /** Return DOM focus to the active pane rows — the focused preview's Esc/Tab exit. */
   restoreQuickViewFocus?: () => void;
   setPending: (sequence: readonly string[]) => void;
-  onExecuted: (id: string, pane?: ExecutedPane) => void;
+  onExecuted: (id: string, pane?: ExecutedPane, rows?: number) => void;
   onNeedsName: (id: string) => void;
   onNeedsHotlist: () => void;
-  onFailed: (message: string) => void;
+  onFailed: (message: string, pane?: ExecutedPane) => void;
   onUnbound: () => void;
 }
 
@@ -175,7 +175,7 @@ export async function routeKeyDown(
       // Any executed command may have moved the cursor or the selection, and
       // so what a permanent delete would resolve to.
       deps.gate.noteExecution();
-      deps.onExecuted(outcome.id, outcome.pane);
+      deps.onExecuted(outcome.id, outcome.pane, outcome.rows);
       break;
     case "needsName":
       deps.onNeedsName(outcome.id);
@@ -197,7 +197,7 @@ export async function routeKeyDown(
       );
       break;
     case "failed":
-      deps.onFailed(outcome.message);
+      deps.onFailed(outcome.message, outcome.pane);
       break;
     case "unbound":
       deps.onUnbound();

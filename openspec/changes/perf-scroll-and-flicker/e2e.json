@@ -16,7 +16,7 @@
     },
     {
       "name": "desktop-cursor-scroll-e2e",
-      "cmd": "npm --prefix apps/helm-desktop/frontend run build >/tmp/e2e-perf-ui.txt 2>&1 && cargo build -p helm-desktop --features e2e-testing --release >>/tmp/e2e-perf-ui.txt 2>&1 && cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npm run test:e2e -- e2e/cursor-scroll-margin.spec.ts e2e/smoke.spec.ts 2>&1 | tee -a /tmp/e2e-perf-ui.txt; rg -q ' passed' /tmp/e2e-perf-ui.txt && ! rg -q ' failed' /tmp/e2e-perf-ui.txt && echo PERF_DESKTOP_UI_OK",
+      "cmd": "npm --prefix apps/helm-desktop/frontend run build >/tmp/e2e-perf-ui.txt 2>&1 && cargo build -p helm-desktop --features e2e-testing --release >>/tmp/e2e-perf-ui.txt 2>&1 && cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npm run test:e2e -- e2e/cursor-scroll-margin.spec.ts e2e/held-movement.spec.ts e2e/smoke.spec.ts 2>&1 | tee -a /tmp/e2e-perf-ui.txt; rg -q ' passed' /tmp/e2e-perf-ui.txt && ! rg -q ' failed' /tmp/e2e-perf-ui.txt && echo PERF_DESKTOP_UI_OK",
       "expect": "PERF_DESKTOP_UI_OK",
       "timeoutMs": 1800000
     }

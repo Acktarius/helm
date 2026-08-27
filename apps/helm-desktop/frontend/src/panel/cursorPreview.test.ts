@@ -1,15 +1,32 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  absolutePreview,
+  previewCursorAbsolute,
+  previewCursorStep,
   previewDisplayIndex,
   reconcilePreview,
   stepPreview,
+  registerPreviewStepper,
   type CursorPreview,
 } from "./cursorPreview";
 
 const display = (preview: CursorPreview | null) => previewDisplayIndex(preview);
 
 describe("the optimistic cursor preview", () => {
+  it("steps by any finite integer row delta and clamps against the fixture total", () => {
+    const total = 73;
+    expect(display(stepPreview(null, 19, total, 12))).toBe(31);
+    expect(display(stepPreview(null, 19, total, -8))).toBe(11);
+    expect(display(stepPreview(null, 69, total, 12))).toBe(total - 1);
+  });
+
+  it("rejects non-finite and fractional deltas", () => {
+    const preview = stepPreview(null, 19, 73, 4);
+    expect(stepPreview(preview, 19, 73, Number.POSITIVE_INFINITY)).toBe(preview);
+    expect(stepPreview(preview, 19, 73, 1.5)).toBe(preview);
+  });
+
   it("steps from the authoritative index when no preview is showing", () => {
     expect(display(stepPreview(null, 40, 1_000, 1))).toBe(41);
     expect(display(stepPreview(null, 40, 1_000, -1))).toBe(39);
@@ -105,5 +122,83 @@ describe("the optimistic cursor preview", () => {
     preview = reconcilePreview(preview!, 45);
     expect(display(preview)).toBe(44);
     expect(reconcilePreview(preview!, 44)).toBeNull();
+  });
+
+  it("lets one combined authoritative landing consume page-sized preview steps", () => {
+    const total = 211;
+    let preview: CursorPreview | null = null;
+    preview = stepPreview(preview, 40, total, 17);
+    preview = stepPreview(preview, 40, total, 17);
+    preview = stepPreview(preview, 40, total, 17);
+    expect(display(preview)).toBe(40 + 3 * 17);
+
+    expect(reconcilePreview(preview!, 40 + 3 * 17)).toBeNull();
+  });
+
+  it("replaces discarded queued deltas around an absorbed Home", () => {
+    const total = 97;
+    let preview: CursorPreview | null = null;
+    preview = stepPreview(preview, 43, total, 1); // actual dispatch may land at 44
+    preview = stepPreview(preview, 43, total, 5); // queued work Home discards
+    preview = absolutePreview(preview, 43, total, "first", true, 1);
+    preview = stepPreview(preview, 43, total, 3); // movement after Home
+
+    expect(preview).toEqual({ start: 43, expected: [44, 0, 3] });
+    preview = reconcilePreview(preview!, 44);
+    expect(display(preview)).toBe(3);
+    preview = reconcilePreview(preview!, 0);
+    expect(display(preview)).toBe(3);
+    expect(reconcilePreview(preview!, 3)).toBeNull();
+  });
+
+  it("drops every queued landing when no same-pane dispatch is in flight", () => {
+    const total = 97;
+    const queued = stepPreview(null, 43, total, 5);
+
+    const preview = absolutePreview(queued, 43, total, "first", true);
+
+    expect(preview).toEqual({ start: 43, expected: [0] });
+  });
+
+  it("targets the fixture-derived last row for End", () => {
+    const total = 63;
+    const preview = absolutePreview(null, 17, total, "last", false);
+    expect(display(preview)).toBe(total - 1);
+    expect(reconcilePreview(preview!, total - 1)).toBeNull();
+  });
+
+  it("does not preserve queued work when the in-flight move is parked at an edge", () => {
+    const total = 41;
+    // Up is the in-flight move from index 0, so it parks and creates no
+    // preview landing. The visible 1 came from queued Down, which Home drops.
+    let preview = stepPreview(null, 0, total, 1);
+    preview = absolutePreview(preview, 0, total, "first", true, -1);
+    preview = stepPreview(preview, 0, total, 2);
+
+    expect(preview).toEqual({ start: 0, expected: [0, 2] });
+    preview = reconcilePreview(preview!, 0);
+    expect(display(preview)).toBe(2);
+    expect(reconcilePreview(preview!, 2)).toBeNull();
+  });
+
+  it("routes relative and absolute preview transitions to the registered pane", () => {
+    const seen: unknown[] = [];
+    const unregister = registerPreviewStepper("left", {
+      step: (delta) => seen.push(["step", delta]),
+      absolute: (edge, discardQueued) =>
+        seen.push(["absolute", edge, discardQueued]),
+      discard: () => seen.push(["discard"]),
+    });
+    try {
+      expect(previewCursorStep("left", 18)).toBe(true);
+      expect(previewCursorAbsolute("left", "first", true)).toBe(true);
+      expect(previewCursorAbsolute("right", "last", false)).toBe(false);
+      expect(seen).toEqual([
+        ["step", 18],
+        ["absolute", "first", true],
+      ]);
+    } finally {
+      unregister();
+    }
   });
 });

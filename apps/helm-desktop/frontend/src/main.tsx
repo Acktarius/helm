@@ -117,8 +117,16 @@ import {
 } from "./panel/paneSplitPersistence";
 import { activateTabCommand, closeTabCommand } from "./panel/tabActions";
 import { pointerCommandPlan, type PointerModifiers } from "./panel/pointerRoute";
-import { isPageCommand, pageRows, scrollPageViewport } from "./panel/viewports";
-import { discardCursorPreview, previewCursorStep } from "./panel/cursorPreview";
+import {
+  executedPaneTab,
+  pageRows,
+  scrollExecutedPageViewport,
+} from "./panel/viewports";
+import {
+  discardCursorPreview,
+  previewCursorAbsolute,
+  previewCursorStep,
+} from "./panel/cursorPreview";
 import { focusQuickFilter } from "./panel/quickFilterFocus";
 import { ConflictCard } from "./queue/ConflictCard";
 import { JobPanel } from "./queue/JobPanel";
@@ -595,15 +603,32 @@ function App(props: AppProps) {
   const resolver = new ChordResolver({
     // The active pane's visible row count is the page PgUp/PgDn move by;
     // the panel owning that pane measures it (`panel/viewports.ts`).
-    pageRows: () => pageRows(resolveActiveSide()),
+    pageRows: (pane) => pageRows(pane ?? resolveActiveSide()),
     // Optimistic cursor preview (ADR-0079): relative steps shift the
     // highlight before the round trip so held keys glide. Resolution just
     // named the command; nothing has been dispatched yet, and a failed
     // dispatch is reconciled away by the next authoritative window.
-    onWillExecute: (id) => {
-      const side = resolveActiveSide();
-      if (id === "cursor.up") void previewCursorStep(side, -1);
-      else if (id === "cursor.down") void previewCursorStep(side, 1);
+    onWillExecute: (id, rows, discardQueued, inFlight, pane) => {
+      const side = pane ?? resolveActiveSide();
+      const inFlightPreview =
+        inFlight?.id === "cursor.up" || inFlight?.id === "cursor.page_up"
+          ? -(inFlight.rows ?? 1)
+          : inFlight?.id === "cursor.down" || inFlight?.id === "cursor.page_down"
+            ? (inFlight.rows ?? 1)
+            : inFlight?.id === "cursor.first"
+              ? "first"
+              : inFlight?.id === "cursor.last"
+                ? "last"
+                : undefined;
+      if (id === "cursor.up" || id === "cursor.page_up") {
+        void previewCursorStep(side, -(rows ?? 1));
+      } else if (id === "cursor.down" || id === "cursor.page_down") {
+        void previewCursorStep(side, rows ?? 1);
+      } else if (id === "cursor.first") {
+        void previewCursorAbsolute(side, "first", discardQueued ?? false, inFlightPreview);
+      } else if (id === "cursor.last") {
+        void previewCursorAbsolute(side, "last", discardQueued ?? false, inFlightPreview);
+      }
     },
   });
   // Raised by core's typed `ConfirmationRequired` refusal of a permanent
@@ -2123,7 +2148,7 @@ function App(props: AppProps) {
   function handleExecutedCommand(
     id: string,
     pane?: ExecutedPane,
-    options: { refresh?: boolean } = {},
+    options: { refresh?: boolean; movementRows?: number } = {},
   ) {
     setMessage(null);
     // Total-Commander paging: after core moved the cursor by a page, step
@@ -2131,13 +2156,7 @@ function App(props: AppProps) {
     // keeps its screen line (the cursor-reveal pass then finds it inside
     // its safe region and leaves the view alone). The panel owning the
     // scroller applies the geometry (`panel/viewports.ts`).
-    if (isPageCommand(id)) {
-      const side = resolveActiveSide();
-      const rows = pageRows(side);
-      if (rows != null) {
-        scrollPageViewport(side, rows, id === "cursor.page_down" ? 1 : -1);
-      }
-    }
+    scrollExecutedPageViewport(id, pane, resolveActiveSide(), options.movementRows);
     // Any executed command may have moved the cursor or the selection, and so
     // what a permanent delete would resolve to. The chord path witnesses this
     // in `keyboardRoute.ts` (where it is under test); this call covers the
@@ -2180,8 +2199,8 @@ function App(props: AppProps) {
         if (workspace.error == null) {
           const ws = workspace();
           if (ws) {
-            const active = ws.active_side === "left" ? ws.left : ws.right;
-            setStale(active.active_tab, (n) => n + 1);
+            const tab = executedPaneTab(ws, pane);
+            setStale(tab, (n) => n + 1);
           }
         }
       } else {
@@ -2471,7 +2490,8 @@ function App(props: AppProps) {
       isQuickViewPreviewFocused: (keyEvent) => isQuickViewPreviewFocusTarget(keyEvent.target),
       restoreQuickViewFocus: () => focusPaneRows(resolveActiveSide()),
       setPending,
-      onExecuted: handleExecutedCommand,
+      onExecuted: (id, pane, rows) =>
+        handleExecutedCommand(id, pane, { movementRows: rows }),
       onNeedsName: (id) => {
         setMessage(null);
         setNamePromptId(id);
@@ -2483,16 +2503,21 @@ function App(props: AppProps) {
       // A failed dispatch never lands the landing a previewed cursor step
       // promised — drop the preview so the highlight falls back to core's
       // authoritative cursor instead of waiting for it (ADR-0079).
-      onFailed: (message) => {
-        discardCursorPreview(resolveActiveSide());
+      onFailed: (message, pane) => {
+        discardCursorPreview(pane ?? resolveActiveSide());
         setMessage(message);
       },
       onUnbound: () => setMessage(null),
     });
   }
 
+  function onKeyUp(event: KeyboardEvent) {
+    resolver.release(event);
+  }
+
   onMount(() => {
     window.addEventListener("keydown", (event) => void onKeyDown(event));
+    window.addEventListener("keyup", onKeyUp);
     // A partial chord should not survive the window losing focus: the user
     // has gone elsewhere and the next key belongs to whatever they do next.
     window.addEventListener("blur", () => {

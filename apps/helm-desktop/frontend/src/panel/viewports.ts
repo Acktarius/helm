@@ -67,3 +67,37 @@ export function scrollPageViewport(side: PaneSide, rows: number, direction: 1 | 
 export function isPageCommand(id: string): boolean {
   return id === "cursor.page_up" || id === "cursor.page_down";
 }
+
+/** The pane addressed by an outcome, falling back for commands without pane args. */
+export function executedPaneSide(pane: PaneSide | undefined, activeSide: PaneSide): PaneSide {
+  return pane ?? activeSide;
+}
+
+interface WorkspaceRefreshTargets {
+  active_side: PaneSide;
+  left: { active_tab: number };
+  right: { active_tab: number };
+}
+
+/** Active tab in the pane addressed by a completed command. */
+export function executedPaneTab(
+  workspace: WorkspaceRefreshTargets,
+  pane: PaneSide | undefined,
+): number {
+  const side = executedPaneSide(pane, workspace.active_side);
+  return side === "left" ? workspace.left.active_tab : workspace.right.active_tab;
+}
+
+/** Route a completed page command to the pane and row count it actually addressed. */
+export function scrollExecutedPageViewport(
+  id: string,
+  pane: PaneSide | undefined,
+  activeSide: PaneSide,
+  executedRows?: number,
+): boolean {
+  if (!isPageCommand(id)) return false;
+  const side = executedPaneSide(pane, activeSide);
+  const rows = executedRows ?? pageRows(side);
+  if (rows === undefined) return false;
+  return scrollPageViewport(side, rows, id === "cursor.page_down" ? 1 : -1);
+}

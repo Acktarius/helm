@@ -8,10 +8,12 @@ Auto-repeat of a bare movement chord (Up, Down, PgUp, PgDn, Home, End,
 outside any pending multi-chord sequence) SHALL NOT be dropped. While a
 movement dispatch is in flight, further bare movement presses SHALL be
 absorbed into an ordered queue. Adjacent relative presses in the same
-direction SHALL combine into one multi-row run (arrow presses contribute one
-row and paging presses contribute the pane's current page size); a direction
-change starts a new run. Home/End SHALL discard queued movement before the
-absolute jump, while movement after it remains ordered. The queue SHALL drain
+direction and addressed pane SHALL combine into one multi-row run (arrow
+presses contribute one row and paging presses contribute the addressed pane's
+current page size); a direction or pane change starts a new run. Home/End
+SHALL discard earlier queued movement for the same addressed pane before the
+absolute jump, while other-pane movement and movement after it remain
+ordered. The queue SHALL drain
 to commands whose end state equals executing the delivered presses
 sequentially, including clamp behavior at list edges. Movement never
 continues on a timer: the drain is bounded by presses already delivered, and
@@ -37,6 +39,8 @@ rendered highlight advances at input rate while dispatches coalesce.
 Each actual combined dispatch SHALL produce one post-execute notification,
 not one per absorbed press, and that notification SHALL carry the normalized
 row count so the pane viewport moves by the same rows as the core cursor.
+Failed movement dispatches SHALL discard the preview for the addressed pane,
+not whichever pane happens to be active when the failure lands.
 
 #### Scenario: A held key advances by every press
 

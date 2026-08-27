@@ -66,11 +66,13 @@ then reads; superseded ids are never resolved.
 **D1 — Coalesce repeats in the resolver layer; preserve movement order.** A
 movement pump inside `ChordResolver` (or a sibling module used by it): when a
 bare movement chord arrives while a movement dispatch is in flight, it joins
-a small ordered queue. Adjacent relative moves in the same direction combine
-into one run — Up and PgUp add upward rows, Down and PgDn add downward rows.
-An opposite direction starts a new run. Home/End replace everything queued
-before them (an absolute jump makes those earlier moves irrelevant), and a
-later relative move starts or extends the run after the jump. The pump drains
+a small ordered queue. Adjacent relative moves in the same direction and
+addressed pane combine into one run — Up and PgUp add upward rows, Down and
+PgDn add downward rows. An opposite direction or a different addressed pane
+starts a new run. Home/End replace earlier queued movement for their addressed
+pane (an absolute jump makes those earlier same-pane moves irrelevant),
+preserve other-pane work, and a later relative move starts or extends the run
+after the jump. The pump drains
 the queue in order as `cursor.page_up/page_down {rows}` and
 `cursor.first/last` commands. Normal auto-repeat of one held key therefore
 collapses to one multi-row dispatch per drain, while mixed directions keep
@@ -80,8 +82,8 @@ The queue classifies movement from core's resolved command id and normalized
 arguments, not from the DOM key name alone. `cursor.up/down`,
 `cursor.page_up/page_down`, and `cursor.first/last` are supported; page runs
 use the resolved binding's explicit `rows` when present and the measured page
-size otherwise. If a user rebinds a named navigation key to any other command,
-that press stays on the ordinary resolve-and-execute path and is never turned
+size of the addressed pane otherwise. If a user rebinds a named navigation
+key to any other command, that press stays on the ordinary resolve-and-execute path and is never turned
 into a cursor command by the frontend.
 
 Each real dispatch publishes one executed outcome carrying its normalized
@@ -126,7 +128,9 @@ contribution. The preview chain remains render sugar; authoritative
 net landing index, matching `reconcilePreview`'s dispatch-order consumption.
 A queued flush must not preview the same presses a second time. Absolute
 Home/End markers must also reset or replace incompatible relative preview
-state before later queued deltas are shown.
+state before later queued deltas are shown. Preview and failed-dispatch
+cleanup use the command's addressed pane; an in-flight landing from another
+pane is never inserted into an absolute preview chain.
 
 **D4 — Value-memoized forced-refetch deps.** In `FilePanel.tsx`, wrap
 `props.revision` and `props.total` in `createMemo` (default value equality)

@@ -51,9 +51,9 @@ export function stepPreview(
   preview: CursorPreview | null,
   authoritative: number | null | undefined,
   total: number,
-  delta: 1 | -1,
+  delta: number,
 ): CursorPreview | null {
-  if (total <= 0) {
+  if (total <= 0 || !Number.isFinite(delta) || !Number.isInteger(delta)) {
     return preview;
   }
   const base = preview == null ? authoritative : previewDisplayIndex(preview);
@@ -69,6 +69,54 @@ export function stepPreview(
   return preview == null
     ? { start: authoritative!, expected: [clamped] }
     : { start: preview.start, expected: [...preview.expected, clamped] };
+}
+
+/** Pure transition: preview Home/End, optionally replacing queued relatives. */
+export function absolutePreview(
+  preview: CursorPreview | null,
+  authoritative: number | null | undefined,
+  total: number,
+  edge: "first" | "last",
+  discardQueued: boolean,
+  inFlight?: number | "first" | "last",
+): CursorPreview | null {
+  if (total <= 0) {
+    return preview;
+  }
+  const target = edge === "first" ? 0 : total - 1;
+  if (preview === null) {
+    if (authoritative == null || authoritative === target) {
+      return preview;
+    }
+    return { start: authoritative, expected: [target] };
+  }
+
+  let expected: number[];
+  if (!discardQueued) {
+    expected = [...preview.expected];
+  } else if (inFlight === undefined) {
+    expected = [];
+  } else {
+    const landing =
+      inFlight === "first"
+        ? 0
+        : inFlight === "last"
+          ? total - 1
+          : Number.isFinite(inFlight) && Number.isInteger(inFlight)
+            ? Math.min(Math.max(0, preview.start + inFlight), total - 1)
+            : preview.start;
+    expected = landing === preview.start ? [] : [landing];
+  }
+  if (expected[expected.length - 1] !== target) {
+    expected.push(target);
+  }
+  if (
+    expected.length === preview.expected.length &&
+    expected.every((landing, index) => landing === preview.expected[index])
+  ) {
+    return preview;
+  }
+  return { start: preview.start, expected };
 }
 
 /** Pure transition: consume one authoritative landing, oldest-first. */
@@ -92,7 +140,12 @@ export function reconcilePreview(
 }
 
 interface PreviewHooks {
-  step: (delta: 1 | -1) => void;
+  step: (delta: number) => void;
+  absolute: (
+    edge: "first" | "last",
+    discardQueued: boolean,
+    inFlight?: number | "first" | "last",
+  ) => void;
   discard: () => void;
 }
 
@@ -113,12 +166,27 @@ export function registerPreviewStepper(
  * Preview one relative cursor step on `side` before its command reaches
  * core; `false` when the panel has not registered a stepper.
  */
-export function previewCursorStep(side: PaneSide, delta: 1 | -1): boolean {
+export function previewCursorStep(side: PaneSide, delta: number): boolean {
   const hooks = panels.get(side);
   if (hooks == null) {
     return false;
   }
   hooks.step(delta);
+  return true;
+}
+
+/** Preview Home/End on `side`; `false` when its panel is not registered. */
+export function previewCursorAbsolute(
+  side: PaneSide,
+  edge: "first" | "last",
+  discardQueued: boolean,
+  inFlight?: number | "first" | "last",
+): boolean {
+  const hooks = panels.get(side);
+  if (hooks == null) {
+    return false;
+  }
+  hooks.absolute(edge, discardQueued, inFlight);
   return true;
 }
 

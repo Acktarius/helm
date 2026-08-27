@@ -41,6 +41,7 @@ import { createTabBoundPanelProjection } from "./tabBoundPanelProjection";
 import type { PointerModifiers } from "./pointerRoute";
 import { registerPageRows, registerPageScroller } from "./viewports";
 import {
+  absolutePreview,
   previewDisplayIndex,
   reconcilePreview,
   registerPreviewStepper,
@@ -320,6 +321,27 @@ export function FilePanel(props: FilePanelProps) {
           // Glide with the previewed row under the same minimum-movement
           // margins as an authoritative reveal; the overscan check keeps the
           // held window covering where we are heading.
+          const viewport = currentViewport();
+          const target = scrollTopToRevealCursor(shown, viewport, listingTotal());
+          if (target !== viewport.scrollTopPx) {
+            scroller.scrollTop = target;
+          }
+          void fetchWindow();
+        },
+        absolute: (edge, discardQueued, inFlight) => {
+          if (scroller == null) return;
+          const next = absolutePreview(
+            preview(),
+            window_()?.cursor_index,
+            listingTotal(),
+            edge,
+            discardQueued,
+            inFlight,
+          );
+          if (next === preview()) return;
+          setPreview(next);
+          const shown = previewDisplayIndex(next);
+          if (shown == null) return;
           const viewport = currentViewport();
           const target = scrollTopToRevealCursor(shown, viewport, listingTotal());
           if (target !== viewport.scrollTopPx) {

@@ -25,6 +25,10 @@ function press(key: string, mods: Record<string, boolean> = {}) {
   return { key, ctrlKey: false, altKey: false, shiftKey: false, ...mods };
 }
 
+function heldPress(key: string, code: string) {
+  return { ...press(key), code };
+}
+
 beforeEach(() => {
   queryMock.mockReset();
   executeMock.mockReset();
@@ -109,7 +113,29 @@ describe("feeding chords to core", () => {
     const outcome = await resolver.feed(press("PageDown"));
 
     expect(executeMock).toHaveBeenCalledWith("cursor.page_down", { rows: 36 });
-    expect(outcome).toEqual({ kind: "executed", id: "cursor.page_down" });
+    expect(outcome).toEqual({ kind: "executed", id: "cursor.page_down", rows: 36 });
+  });
+
+  it("measures the pane addressed by a row-less page command", async () => {
+    resolves({ Command: { id: "cursor.page_down", args: { pane: "right" } } });
+    const pageRows = vi.fn((pane?: "left" | "right") =>
+      pane === "right" ? 31 : 7,
+    );
+    const resolver = new ChordResolver({ pageRows });
+
+    const outcome = await resolver.feed(press("PageDown"));
+
+    expect(pageRows).toHaveBeenCalledWith("right");
+    expect(executeMock).toHaveBeenCalledWith("cursor.page_down", {
+      pane: "right",
+      rows: 31,
+    });
+    expect(outcome).toEqual({
+      kind: "executed",
+      id: "cursor.page_down",
+      pane: "right",
+      rows: 31,
+    });
   });
 
   it("keeps an explicit rows from the binding over the measured page size", async () => {
@@ -461,114 +487,719 @@ describe("executed outcome pane carry", () => {
   });
 });
 
-describe("shedding auto-repeat movement backlog", () => {
-  it("ignores a third unresolved press of the same movement chord", async () => {
+describe("resolving one command per physical movement-key hold", () => {
+  function deferredQuery() {
+    let resolve!: (value: unknown) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<unknown>((land, fail) => {
+      resolve = land;
+      reject = fail;
+    });
+    return { promise, reject, resolve };
+  }
+
+  it("shares the first in-flight resolution across repeats of the same hold", async () => {
+    let landResolution!: (value: unknown) => void;
+    queryMock.mockImplementationOnce(
+      () => new Promise((resolve) => (landResolution = resolve)),
+    );
     const resolver = new ChordResolver();
-    // Two presses in flight — their resolution queries never return.
-    const parked: Array<(value: unknown) => void> = [];
-    queryMock.mockImplementation(() => new Promise((r) => parked.push(r)));
+    const event = heldPress("ArrowDown", "ArrowDown");
 
-    const first = resolver.feed(press("ArrowDown"));
-    const second = resolver.feed(press("ArrowDown"));
-    expect(queryMock).toHaveBeenCalledTimes(2);
+    const first = resolver.feed(event);
+    const repeat = resolver.feed(event);
 
-    // Auto-repeat outruns the round trips: the surplus press is shed
-    // without even a resolution query, and reports itself ignored.
-    await expect(resolver.feed(press("ArrowDown"))).resolves.toEqual({ kind: "ignored" });
-    expect(queryMock).toHaveBeenCalledTimes(2);
+    expect(queryMock).toHaveBeenCalledTimes(1);
+    landResolution({
+      ChordResolution: { Command: { id: "cursor.down", args: {} } },
+    });
+    await expect(Promise.all([first, repeat])).resolves.toEqual([
+      { kind: "executed", id: "cursor.down", rows: 1 },
+      { kind: "executed", id: "cursor.page_down", rows: 1 },
+    ]);
+    expect(executeMock).toHaveBeenCalledTimes(2);
+  });
 
-    for (const r of parked) {
-      r({ ChordResolution: { Command: { id: "cursor.down", args: {} } } });
-    }
-    await expect(first).resolves.toMatchObject({ kind: "executed", id: "cursor.down" });
-    await expect(second).resolves.toMatchObject({ kind: "executed", id: "cursor.down" });
-
-    // Backlog drained — the next press feeds normally again.
+  it("resolves again after keyup and honors a rebind between holds", async () => {
+    const resolver = new ChordResolver();
+    const event = heldPress("ArrowDown", "ArrowDown");
     resolves({ Command: { id: "cursor.down", args: {} } });
-    await expect(resolver.feed(press("ArrowDown"))).resolves.toMatchObject({
-      kind: "executed",
-      id: "cursor.down",
+    await resolver.feed(event);
+
+    resolver.release(event);
+    resolves({ Command: { id: "cursor.up", args: {} } });
+    await resolver.feed(event);
+
+    expect(queryMock).toHaveBeenCalledTimes(2);
+    expect(executeMock.mock.calls.map(([id]) => id)).toEqual([
+      "cursor.down",
+      "cursor.up",
+    ]);
+  });
+
+  it("uses the physical code to release a key whose reported key changed", async () => {
+    const resolver = new ChordResolver();
+    resolves({ Command: { id: "cursor.down", args: {} } });
+    await resolver.feed(heldPress("j", "KeyJ"));
+
+    resolver.release(heldPress("J", "KeyJ"));
+    resolves({ Command: { id: "cursor.up", args: {} } });
+    await resolver.feed(heldPress("j", "KeyJ"));
+
+    expect(queryMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears all held movement resolutions on reset or a non-movement feed", async () => {
+    const resolver = new ChordResolver();
+    const down = heldPress("ArrowDown", "ArrowDown");
+    resolves({ Command: { id: "cursor.down", args: {} } });
+    await resolver.feed(down);
+
+    resolves({ Command: { id: "select.toggle", args: {} } });
+    await resolver.feed(heldPress("Insert", "Insert"));
+    resolves({ Command: { id: "cursor.down", args: {} } });
+    await resolver.feed(down);
+
+    resolver.reset();
+    resolves({ Command: { id: "cursor.down", args: {} } });
+    await resolver.feed(down);
+
+    expect(queryMock).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    ["Pending", "pending"],
+    ["Unbound", "unbound"],
+  ] as const)("does not cache a %s resolution", async (resolution, outcome) => {
+    const resolver = new ChordResolver();
+    const event = heldPress("ArrowDown", "ArrowDown");
+    resolves(resolution);
+    await expect(resolver.feed(event)).resolves.toMatchObject({ kind: outcome });
+    resolves(resolution);
+    await resolver.feed(event);
+
+    expect(queryMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not cache a navigation key rebound to a non-movement command", async () => {
+    const resolver = new ChordResolver();
+    const event = heldPress("ArrowDown", "ArrowDown");
+    resolves({ Command: { id: "select.toggle", args: {} } });
+    await resolver.feed(event);
+    resolves({ Command: { id: "select.toggle", args: {} } });
+    await resolver.feed(event);
+
+    expect(queryMock).toHaveBeenCalledTimes(2);
+    expect(executeMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("continues a shared Pending resolution with the repeated chord", async () => {
+    const firstQuery = deferredQuery();
+    const secondQuery = deferredQuery();
+    queryMock
+      .mockImplementationOnce(() => firstQuery.promise)
+      .mockImplementationOnce(() => secondQuery.promise);
+    const resolver = new ChordResolver();
+    const down = heldPress("ArrowDown", "ArrowDown");
+
+    const first = resolver.feed(down);
+    const repeat = resolver.feed(down);
+    expect(queryMock).toHaveBeenCalledTimes(1);
+
+    firstQuery.resolve({ ChordResolution: "Pending" });
+    await expect(first).resolves.toEqual({ kind: "pending", sequence: ["Down"] });
+    await vi.waitFor(() =>
+      expect(queryMock).toHaveBeenLastCalledWith({
+        ResolveChord: { sequence: ["Down", "Down"] },
+      }),
+    );
+    secondQuery.resolve({
+      ChordResolution: { Command: { id: "cursor.down", args: {} } },
+    });
+    await expect(repeat).resolves.toMatchObject({ kind: "executed", id: "cursor.down" });
+  });
+
+  it("retains a Pending prefix that resolves after keyup", async () => {
+    const pendingQuery = deferredQuery();
+    queryMock.mockImplementationOnce(() => pendingQuery.promise);
+    const resolver = new ChordResolver();
+    const down = heldPress("ArrowDown", "ArrowDown");
+
+    const first = resolver.feed(down);
+    resolver.release(down);
+    pendingQuery.resolve({ ChordResolution: "Pending" });
+
+    await expect(first).resolves.toEqual({ kind: "pending", sequence: ["Down"] });
+    expect(resolver.sequence).toEqual(["Down"]);
+    resolves({ Command: { id: "cursor.up", args: {} } });
+    await resolver.feed(heldPress("ArrowUp", "ArrowUp"));
+    expect(queryMock).toHaveBeenLastCalledWith({
+      ResolveChord: { sequence: ["Down", "Up"] },
     });
   });
 
-  it("tracks each movement chord separately", async () => {
+  it("resolves a repeat ordinarily after an unresolved non-movement intervention", async () => {
     const resolver = new ChordResolver();
-    const parked: Array<(value: unknown) => void> = [];
-    queryMock.mockImplementation(() => new Promise((r) => parked.push(r)));
+    const down = heldPress("ArrowDown", "ArrowDown");
+    const insert = heldPress("Insert", "Insert");
+    resolves({ Command: { id: "cursor.down", args: {} } });
+    await resolver.feed(down);
 
-    void resolver.feed(press("ArrowDown"));
-    void resolver.feed(press("ArrowDown"));
-    // Down is saturated, Up is not.
-    await expect(resolver.feed(press("ArrowDown"))).resolves.toEqual({ kind: "ignored" });
-    void resolver.feed(press("ArrowUp"));
-    expect(queryMock).toHaveBeenCalledTimes(3);
-    for (const r of parked) {
-      r({ ChordResolution: "Unbound" });
-    }
-  });
-
-  it("never sheds a state-changing repeat", async () => {
-    const resolver = new ChordResolver();
-    const parked: Array<(value: unknown) => void> = [];
-    queryMock.mockImplementation(() => new Promise((r) => parked.push(r)));
-
-    void resolver.feed(press("Insert"));
-    void resolver.feed(press("Insert"));
-    void resolver.feed(press("Insert"));
-    // Every Insert toggles a selection — all three must reach core.
-    expect(queryMock).toHaveBeenCalledTimes(3);
-    for (const r of parked) {
-      r({ ChordResolution: "Unbound" });
-    }
-  });
-
-  it("never sheds a movement key completing a pending prefix sequence", async () => {
-    const resolver = new ChordResolver();
-    // Open a prefix so the sequence is non-empty.
-    resolves("Pending");
-    await resolver.feed(press("k", { ctrlKey: true }));
-
-    const parked: Array<(value: unknown) => void> = [];
-    queryMock.mockImplementation(() => new Promise((r) => parked.push(r)));
-    // Inside a sequence the movement key is a completion, not a repeat.
-    void resolver.feed(press("ArrowDown"));
+    const interventionQuery = deferredQuery();
+    queryMock.mockImplementationOnce(() => interventionQuery.promise);
+    const intervention = resolver.feed(insert);
+    const repeat = resolver.feed(down);
     expect(queryMock).toHaveBeenCalledTimes(2);
-    for (const r of parked) {
-      r({ ChordResolution: "Unbound" });
-    }
+
+    interventionQuery.resolve({
+      ChordResolution: { Command: { id: "select.toggle", args: {} } },
+    });
+    resolves({ Command: { id: "cursor.down", args: {} } });
+    await expect(intervention).resolves.toMatchObject({
+      kind: "executed",
+      id: "select.toggle",
+    });
+    await expect(repeat).resolves.toMatchObject({ kind: "executed", id: "cursor.down" });
+    expect(queryMock).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["release", "reset"] as const)(
+    "keeps a newer hold cached when an old query rejects after %s",
+    async (resetKind) => {
+      const oldQuery = deferredQuery();
+      const newQuery = deferredQuery();
+      queryMock
+        .mockImplementationOnce(() => oldQuery.promise)
+        .mockImplementationOnce(() => newQuery.promise)
+        .mockResolvedValue({
+          ChordResolution: { Command: { id: "cursor.down", args: {} } },
+        });
+      const resolver = new ChordResolver();
+      const event = heldPress("ArrowDown", "ArrowDown");
+
+      const oldHold = resolver.feed(event);
+      if (resetKind === "release") resolver.release(event);
+      else resolver.reset();
+      const newHold = resolver.feed(event);
+      oldQuery.reject(new Error("old bridge request failed"));
+      newQuery.resolve({
+        ChordResolution: { Command: { id: "cursor.down", args: {} } },
+      });
+      await expect(newHold).resolves.toMatchObject({ kind: "executed" });
+      await expect(oldHold).resolves.toEqual({
+        kind: "failed",
+        message: "old bridge request failed",
+      });
+
+      await expect(resolver.feed(event)).resolves.toMatchObject({ kind: "executed" });
+      expect(queryMock).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([
+    ["Pending", "pending"],
+    ["Unbound", "unbound"],
+    [{ Command: { id: "select.toggle", args: {} } }, "executed"],
+  ] as const)(
+    "keeps a newer hold cached when an old query resolves %s",
+    async (oldResolution, oldOutcome) => {
+      const oldQuery = deferredQuery();
+      const newQuery = deferredQuery();
+      queryMock
+        .mockImplementationOnce(() => oldQuery.promise)
+        .mockImplementationOnce(() => newQuery.promise)
+        .mockResolvedValue({
+          ChordResolution: { Command: { id: "cursor.down", args: {} } },
+        });
+      const resolver = new ChordResolver();
+      const event = heldPress("ArrowDown", "ArrowDown");
+
+      const oldHold = resolver.feed(event);
+      resolver.release(event);
+      const newHold = resolver.feed(event);
+      oldQuery.resolve({ ChordResolution: oldResolution });
+      newQuery.resolve({
+        ChordResolution: { Command: { id: "cursor.down", args: {} } },
+      });
+      await expect(newHold).resolves.toMatchObject({ kind: "executed" });
+      await expect(oldHold).resolves.toMatchObject({ kind: oldOutcome });
+
+      await expect(resolver.feed(event)).resolves.toMatchObject({ kind: "executed" });
+      expect(queryMock).toHaveBeenCalledTimes(2);
+      expect(resolver.sequence).toEqual([]);
+    },
+  );
+
+  it("does not let an older non-movement completion clear a later movement hold", async () => {
+    const nonMovementQuery = deferredQuery();
+    const movementQuery = deferredQuery();
+    queryMock
+      .mockImplementationOnce(() => nonMovementQuery.promise)
+      .mockImplementationOnce(() => movementQuery.promise)
+      .mockResolvedValue({
+        ChordResolution: { Command: { id: "cursor.down", args: {} } },
+      });
+    const resolver = new ChordResolver();
+    const insert = heldPress("Insert", "Insert");
+    const down = heldPress("ArrowDown", "ArrowDown");
+
+    const ordinary = resolver.feed(insert);
+    const movement = resolver.feed(down);
+    movementQuery.resolve({
+      ChordResolution: { Command: { id: "cursor.down", args: {} } },
+    });
+    nonMovementQuery.resolve({
+      ChordResolution: { Command: { id: "select.toggle", args: {} } },
+    });
+    await expect(movement).resolves.toMatchObject({ kind: "executed" });
+    await expect(ordinary).resolves.toMatchObject({
+      kind: "executed",
+      id: "select.toggle",
+    });
+
+    await expect(resolver.feed(down)).resolves.toMatchObject({ kind: "executed" });
+    expect(queryMock).toHaveBeenCalledTimes(2);
   });
 });
 
-describe("shedding stale queued movement presses", () => {
-  it("drops a movement press that sat in the input queue too long", async () => {
+describe("coalescing delivered movement while a dispatch is in flight", () => {
+  function parkedDispatches() {
+    const landings: Array<() => void> = [];
+    executeMock.mockImplementation(
+      () => new Promise<void>((resolve) => landings.push(resolve)),
+    );
+    return landings;
+  }
+
+  async function waitForDispatches(count: number) {
+    await vi.waitFor(() => expect(executeMock).toHaveBeenCalledTimes(count));
+  }
+
+  it("combines every same-direction repeat into one following run", async () => {
+    const landings = parkedDispatches();
     const resolver = new ChordResolver();
-    const stale = { ...press("ArrowDown"), timeStamp: performance.now() - 500 };
-    await expect(resolver.feed(stale)).resolves.toEqual({ kind: "ignored" });
-    expect(queryMock).not.toHaveBeenCalled();
+    const down = heldPress("ArrowDown", "ArrowDown");
+    resolves({ Command: { id: "cursor.down", args: {} } });
+
+    const outcomes = [resolver.feed(down)];
+    await waitForDispatches(1);
+    outcomes.push(resolver.feed(down), resolver.feed(down), resolver.feed(down));
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalledTimes(1));
+    expect(executeMock).toHaveBeenCalledTimes(1);
+
+    landings[0]?.();
+    await waitForDispatches(2);
+    expect(executeMock.mock.calls).toEqual([
+      ["cursor.down", {}],
+      ["cursor.page_down", { rows: outcomes.length - 1 }],
+    ]);
+    landings[1]?.();
+    await expect(Promise.all(outcomes)).resolves.toEqual([
+      { kind: "executed", id: "cursor.down", rows: 1 },
+      { kind: "executed", id: "cursor.page_down", rows: outcomes.length - 1 },
+      { kind: "ignored" },
+      { kind: "ignored" },
+    ]);
   });
 
-  it("feeds a fresh movement press normally", async () => {
+  it("keeps mixed directions as exact ordered runs instead of netting them", async () => {
+    const landings = parkedDispatches();
     const resolver = new ChordResolver();
+    const down = heldPress("ArrowDown", "ArrowDown");
+    const up = heldPress("ArrowUp", "ArrowUp");
     resolves({ Command: { id: "cursor.down", args: {} } });
-    const fresh = { ...press("ArrowDown"), timeStamp: performance.now() };
-    await expect(resolver.feed(fresh)).resolves.toMatchObject({ kind: "executed" });
+    const feeds = [resolver.feed(down)];
+    await waitForDispatches(1);
+
+    resolves({ Command: { id: "cursor.up", args: {} } });
+    const queuedUp = [up, up];
+    const queuedDown = [down, down];
+    feeds.push(
+      ...queuedUp.map((event) => resolver.feed(event)),
+      ...queuedDown.map((event) => resolver.feed(event)),
+    );
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalledTimes(2));
+    landings[0]?.();
+    await waitForDispatches(2);
+    landings[1]?.();
+    await waitForDispatches(3);
+
+    expect(executeMock.mock.calls).toEqual([
+      ["cursor.down", {}],
+      ["cursor.page_up", { rows: queuedUp.length }],
+      ["cursor.page_down", { rows: queuedDown.length }],
+    ]);
+    landings[2]?.();
+    await Promise.all(feeds);
   });
 
-  it("treats a foreign-epoch or missing timestamp as fresh", async () => {
-    const resolver = new ChordResolver();
-    resolves({ Command: { id: "cursor.down", args: {} } });
-    // A stamp far in the future (different clock origin) must not shed.
-    const foreign = { ...press("ArrowDown"), timeStamp: performance.now() + 1e12 };
-    await expect(resolver.feed(foreign)).resolves.toMatchObject({ kind: "executed" });
-    resolves({ Command: { id: "cursor.down", args: {} } });
-    await expect(resolver.feed(press("ArrowDown"))).resolves.toMatchObject({ kind: "executed" });
+  it("combines only same-target movement and preserves every normalized argument", async () => {
+    const landings = parkedDispatches();
+    const previews: Array<{ id: string; rows?: number; pane?: "left" | "right" }> = [];
+    const resolver = new ChordResolver({
+      onWillExecute: (id, rows, _discardQueued, _inFlight, pane) =>
+        previews.push({ id, rows, pane }),
+    });
+    const firstDown = heldPress("ArrowDown", "ArrowDown");
+    const rightDown = heldPress("j", "KeyJ");
+    const rightAlternate = heldPress("k", "KeyK");
+    const leftDown = heldPress("l", "KeyL");
+
+    resolves({ Command: { id: "cursor.down", args: { pane: "left", mode: "anchor" } } });
+    const first = resolver.feed(firstDown);
+    await waitForDispatches(1);
+
+    resolves({ Command: { id: "cursor.down", args: { pane: "right", mode: "keep" } } });
+    const right = resolver.feed(rightDown);
+    const rightRepeat = resolver.feed(rightDown);
+    resolves({ Command: { id: "cursor.down", args: { pane: "right", mode: "extend" } } });
+    const alternate = resolver.feed(rightAlternate);
+    resolves({ Command: { id: "cursor.down", args: { pane: "left", mode: "extend" } } });
+    const left = resolver.feed(leftDown);
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalledTimes(4));
+
+    landings[0]?.();
+    await waitForDispatches(2);
+    landings[1]?.();
+    await waitForDispatches(3);
+    landings[2]?.();
+    await waitForDispatches(4);
+    expect(executeMock.mock.calls).toEqual([
+      ["cursor.down", { pane: "left", mode: "anchor" }],
+      ["cursor.page_down", { pane: "right", mode: "keep", rows: 2 }],
+      ["cursor.page_down", { pane: "right", mode: "extend", rows: 1 }],
+      ["cursor.page_down", { pane: "left", mode: "extend", rows: 1 }],
+    ]);
+    expect(previews).toEqual([
+      { id: "cursor.down", rows: 1, pane: "left" },
+      { id: "cursor.down", rows: 1, pane: "right" },
+      { id: "cursor.down", rows: 1, pane: "right" },
+      { id: "cursor.down", rows: 1, pane: "right" },
+      { id: "cursor.down", rows: 1, pane: "left" },
+    ]);
+    landings[3]?.();
+    await expect(Promise.all([first, right, rightRepeat, alternate, left])).resolves.toEqual([
+      { kind: "executed", id: "cursor.down", pane: "left", rows: 1 },
+      { kind: "executed", id: "cursor.page_down", pane: "right", rows: 2 },
+      { kind: "ignored" },
+      { kind: "executed", id: "cursor.page_down", pane: "right", rows: 1 },
+      { kind: "executed", id: "cursor.page_down", pane: "left", rows: 1 },
+    ]);
   });
 
-  it("never sheds a stale state-changing press", async () => {
+  it("keeps other-pane queued work when Home replaces its own pane queue", async () => {
+    const landings = parkedDispatches();
+    const previews: Array<{
+      id: string;
+      pane?: "left" | "right";
+      discardQueued?: boolean;
+      inFlight?: { id: string; rows?: number; pane?: "left" | "right" };
+    }> = [];
+    const resolver = new ChordResolver({
+      onWillExecute: (id, _rows, discardQueued, inFlight, pane) =>
+        previews.push({ id, pane, discardQueued, inFlight }),
+    });
+    const activeLeft = heldPress("j", "KeyJ");
+    const queuedLeft = heldPress("k", "KeyK");
+    const queuedRight = heldPress("l", "KeyL");
+    const homeRight = heldPress("Home", "Home");
+
+    resolves({ Command: { id: "cursor.down", args: { pane: "left" } } });
+    const active = resolver.feed(activeLeft);
+    await waitForDispatches(1);
+    resolves({ Command: { id: "cursor.down", args: { pane: "left" } } });
+    const left = resolver.feed(queuedLeft);
+    resolves({ Command: { id: "cursor.down", args: { pane: "right" } } });
+    const discardedRight = resolver.feed(queuedRight);
+    resolves({ Command: { id: "cursor.first", args: { pane: "right" } } });
+    const home = resolver.feed(homeRight);
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalledTimes(4));
+    await vi.waitFor(() => expect(previews.some(({ id }) => id === "cursor.first")).toBe(true));
+
+    expect(previews.at(-1)).toEqual({
+      id: "cursor.first",
+      pane: "right",
+      discardQueued: true,
+      inFlight: undefined,
+    });
+    landings[0]?.();
+    await waitForDispatches(2);
+    landings[1]?.();
+    await waitForDispatches(3);
+    expect(executeMock.mock.calls).toEqual([
+      ["cursor.down", { pane: "left" }],
+      ["cursor.page_down", { pane: "left", rows: 1 }],
+      ["cursor.first", { pane: "right" }],
+    ]);
+    landings[2]?.();
+    await expect(discardedRight).resolves.toEqual({ kind: "ignored" });
+    await Promise.all([active, left, home]);
+  });
+
+  it("continues queued movement after an execute rejection and accepts a later hold", async () => {
+    let rejectFirst!: (reason: Error) => void;
+    executeMock
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockResolvedValue(undefined);
     const resolver = new ChordResolver();
-    resolves("Unbound");
-    const stale = { ...press("Insert"), timeStamp: performance.now() - 5_000 };
-    await expect(resolver.feed(stale)).resolves.toMatchObject({ kind: "unbound" });
+    const down = heldPress("ArrowDown", "ArrowDown");
+    resolves({ Command: { id: "cursor.down", args: {} } });
+
+    const first = resolver.feed(down);
+    await waitForDispatches(1);
+    const queued = resolver.feed(down);
+    rejectFirst(new Error("first dispatch failed"));
+
+    await expect(first).resolves.toEqual({ kind: "failed", message: "first dispatch failed" });
+    await waitForDispatches(2);
+    await expect(queued).resolves.toEqual({
+      kind: "executed",
+      id: "cursor.page_down",
+      rows: 1,
+    });
+
+    resolver.release(down);
+    resolves({ Command: { id: "cursor.down", args: {} } });
+    await expect(resolver.feed(down)).resolves.toEqual({
+      kind: "executed",
+      id: "cursor.down",
+      rows: 1,
+    });
+    expect(executeMock.mock.calls.map(([id]) => id)).toEqual([
+      "cursor.down",
+      "cursor.page_down",
+      "cursor.down",
+    ]);
+  });
+
+  it("carries the addressed pane on a movement execute failure", async () => {
+    resolves({ Command: { id: "cursor.down", args: { pane: "right" } } });
+    executeMock.mockRejectedValueOnce(new Error("right pane failed"));
+    const resolver = new ChordResolver();
+
+    await expect(resolver.feed(heldPress("ArrowDown", "ArrowDown"))).resolves.toEqual({
+      kind: "failed",
+      message: "right pane failed",
+      pane: "right",
+    });
+  });
+
+  it.each([
+    ["cursor.page_down", "PageDown", "PageDown", 13, 13, "cursor.page_down"],
+    ["cursor.page_up", "PageUp", "PageUp", 5, 21, "cursor.page_up"],
+  ] as const)(
+    "uses normalized rows when combining %s",
+    async (id, key, code, bindingRows, measuredRows, combinedId) => {
+      const landings = parkedDispatches();
+      const resolver = new ChordResolver({ pageRows: () => measuredRows });
+      const event = heldPress(key, code);
+      const args = id === "cursor.page_down" ? undefined : { rows: bindingRows };
+      resolves({ Command: { id, args } });
+
+      const first = resolver.feed(event);
+      await waitForDispatches(1);
+      const repeat = resolver.feed(event);
+      landings[0]?.();
+      await waitForDispatches(2);
+
+      const expectedRows = args === undefined ? measuredRows : bindingRows;
+      expect(executeMock.mock.calls).toEqual([
+        [id, { rows: expectedRows }],
+        [combinedId, { rows: expectedRows }],
+      ]);
+      landings[1]?.();
+      await Promise.all([first, repeat]);
+    },
+  );
+
+  it("discards queued work before Home but keeps later movement ordered", async () => {
+    const landings = parkedDispatches();
+    const resolver = new ChordResolver();
+    const down = heldPress("ArrowDown", "ArrowDown");
+    const up = heldPress("ArrowUp", "ArrowUp");
+    const home = heldPress("Home", "Home");
+    resolves({ Command: { id: "cursor.down", args: {} } });
+    const first = resolver.feed(down);
+    await waitForDispatches(1);
+
+    resolves({ Command: { id: "cursor.up", args: {} } });
+    const discarded = resolver.feed(up);
+    resolves({ Command: { id: "cursor.first", args: {} } });
+    const absolute = resolver.feed(home);
+    const laterEvents = [down];
+    const later = resolver.feed(laterEvents[0]!);
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalledTimes(3));
+
+    landings[0]?.();
+    await waitForDispatches(2);
+    landings[1]?.();
+    await waitForDispatches(3);
+    expect(executeMock.mock.calls).toEqual([
+      ["cursor.down", {}],
+      ["cursor.first", {}],
+      ["cursor.page_down", { rows: laterEvents.length }],
+    ]);
+    landings[2]?.();
+    await expect(discarded).resolves.toEqual({ kind: "ignored" });
+    await Promise.all([first, absolute, later]);
+  });
+
+  it("never creates movement after the delivered queue drains", async () => {
+    vi.useFakeTimers();
+    try {
+      const landings = parkedDispatches();
+      const resolver = new ChordResolver();
+      const down = heldPress("ArrowDown", "ArrowDown");
+      resolves({ Command: { id: "cursor.down", args: {} } });
+      const first = resolver.feed(down);
+      await vi.waitFor(() => expect(executeMock).toHaveBeenCalledTimes(1));
+      const repeat = resolver.feed(down);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(executeMock).toHaveBeenCalledTimes(1);
+      landings[0]?.();
+      await vi.waitFor(() => expect(executeMock).toHaveBeenCalledTimes(2));
+      landings[1]?.();
+      await Promise.all([first, repeat]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(executeMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("routes a rebound navigation key ordinarily for every press", async () => {
+    const landings = parkedDispatches();
+    const resolver = new ChordResolver();
+    const down = heldPress("ArrowDown", "ArrowDown");
+    resolves({ Command: { id: "cursor.down", args: {} } });
+    const movement = resolver.feed(down);
+    await waitForDispatches(1);
+
+    const rebound = heldPress("ArrowUp", "ArrowUp");
+    resolves({ Command: { id: "select.toggle", args: {} } });
+    const one = resolver.feed(rebound);
+    resolves({ Command: { id: "select.toggle", args: {} } });
+    const two = resolver.feed(rebound);
+    await waitForDispatches(3);
+    expect(executeMock.mock.calls.map(([id]) => id)).toEqual([
+      "cursor.down",
+      "select.toggle",
+      "select.toggle",
+    ]);
+    landings.forEach((land) => land());
+    await Promise.all([movement, one, two]);
+  });
+
+  it("feeds stale delivered movement instead of dropping it by event age", async () => {
+    const resolver = new ChordResolver();
+    resolves({ Command: { id: "cursor.down", args: {} } });
+    const stale = {
+      ...heldPress("ArrowDown", "ArrowDown"),
+      timeStamp: performance.now() - 5_000,
+    };
+
+    await expect(resolver.feed(stale)).resolves.toMatchObject({
+      kind: "executed",
+      id: "cursor.down",
+    });
+    expect(queryMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a movement key inside a pending sequence on the ordinary path", async () => {
+    const resolver = new ChordResolver();
+    resolves("Pending");
+    await resolver.feed(press("k", { ctrlKey: true }));
+    resolves({ Command: { id: "select.toggle", args: {} } });
+
+    await resolver.feed(heldPress("ArrowDown", "ArrowDown"));
+
+    expect(queryMock).toHaveBeenLastCalledWith({
+      ResolveChord: { sequence: ["Ctrl+K", "Down"] },
+    });
+    expect(executeMock).toHaveBeenCalledWith("select.toggle", {});
+  });
+
+  it("previews every delivered page contribution once at input rate", async () => {
+    const landings = parkedDispatches();
+    const previews: Array<{ id: string; rows?: number; discardQueued?: boolean }> = [];
+    const measuredRows = 14;
+    const resolver = new ChordResolver({
+      pageRows: () => measuredRows,
+      onWillExecute: (id, rows, discardQueued) =>
+        previews.push({ id, rows, discardQueued }),
+    });
+    const pageDown = heldPress("PageDown", "PageDown");
+    resolves({ Command: { id: "cursor.page_down", args: undefined } });
+
+    const first = resolver.feed(pageDown);
+    await waitForDispatches(1);
+    const repeat = resolver.feed(pageDown);
+    const absorbed = resolver.feed(pageDown);
+    await vi.waitFor(() => expect(previews).toHaveLength(3));
+    expect(previews).toEqual([
+      { id: "cursor.page_down", rows: measuredRows, discardQueued: false },
+      { id: "cursor.page_down", rows: measuredRows, discardQueued: false },
+      { id: "cursor.page_down", rows: measuredRows, discardQueued: false },
+    ]);
+
+    landings[0]?.();
+    await waitForDispatches(2);
+    expect(previews).toHaveLength(3);
+    landings[1]?.();
+    await Promise.all([first, repeat, absorbed]);
+  });
+
+  it("marks an absorbed absolute preview as replacing discarded queued work", async () => {
+    const landings = parkedDispatches();
+    const previews: Array<{
+      id: string;
+      rows?: number;
+      discardQueued?: boolean;
+      inFlight?: { id: string; rows?: number };
+    }> = [];
+    const resolver = new ChordResolver({
+      onWillExecute: (id, rows, discardQueued, inFlight) =>
+        previews.push({ id, rows, discardQueued, inFlight }),
+    });
+    const down = heldPress("ArrowDown", "ArrowDown");
+    resolves({ Command: { id: "cursor.down", args: {} } });
+    const first = resolver.feed(down);
+    await waitForDispatches(1);
+
+    const up = heldPress("ArrowUp", "ArrowUp");
+    resolves({ Command: { id: "cursor.up", args: {} } });
+    const discarded = resolver.feed(up);
+    const home = heldPress("Home", "Home");
+    resolves({ Command: { id: "cursor.first", args: {} } });
+    const absolute = resolver.feed(home);
+    await vi.waitFor(() => expect(previews).toHaveLength(3));
+
+    expect(previews).toEqual([
+      { id: "cursor.down", rows: 1, discardQueued: false, inFlight: undefined },
+      {
+        id: "cursor.up",
+        rows: 1,
+        discardQueued: false,
+        inFlight: { id: "cursor.down", rows: 1 },
+      },
+      {
+        id: "cursor.first",
+        rows: undefined,
+        discardQueued: true,
+        inFlight: { id: "cursor.down", rows: 1 },
+      },
+    ]);
+    landings[0]?.();
+    await waitForDispatches(2);
+    expect(previews).toHaveLength(3);
+    landings[1]?.();
+    await expect(discarded).resolves.toEqual({ kind: "ignored" });
+    await Promise.all([first, absolute]);
   });
 });
 
