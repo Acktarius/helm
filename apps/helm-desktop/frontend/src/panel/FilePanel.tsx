@@ -39,7 +39,7 @@ import { providerGlyph, providerPresentation } from "./paneLocations";
 import { paneSortHeaders } from "./sortHeaders";
 import { createTabBoundPanelProjection } from "./tabBoundPanelProjection";
 import type { PointerModifiers } from "./pointerRoute";
-import { registerPageRows, registerPageScroller } from "./viewports";
+import { registerPageRows } from "./viewports";
 import {
   absolutePreview,
   previewDisplayIndex,
@@ -54,7 +54,6 @@ import {
   needsRefetch,
   pageRowCount,
   placeRows,
-  scrollTopAfterPage,
   scrollTopToRevealCursor,
   windowFor,
 } from "./window";
@@ -365,19 +364,6 @@ export function FilePanel(props: FilePanelProps) {
       }
     });
 
-    onCleanup(
-      registerPageScroller(props.side, (rows, direction) => {
-        if (scroller == null) return;
-        scroller.scrollTop = scrollTopAfterPage(
-          scroller.scrollTop,
-          scroller.clientHeight,
-          rowHeight(),
-          listingTotal(),
-          rows,
-          direction,
-        );
-      }),
-    );
     onCleanup(registerQuickFilter(props.side, () => filterInput));
     // A density change re-picks the `--row-height` token; re-read it, restore
     // the cursor's one-row safe margin at the new geometry, and re-fetch the

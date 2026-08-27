@@ -34,8 +34,65 @@ test.afterAll(async () => {
   fixture = undefined;
 });
 
-test.describe("held movement in the real WebKit product", () => {
+test.describe("cursor movement in the real WebKit product", () => {
   test.use({ mode: "tauri" });
+
+  test("PageDown rests at the bottom edge and PageUp rests at the top edge", async ({
+    tauriPage,
+  }) => {
+    if (!desktop || !fixture) throw new Error("helm-desktop fixture did not start");
+
+    const page = await tauriPage.waitForWindow((window) => window.label === "main" || window.visible, {
+      timeout: 30_000,
+    });
+    await page.waitForSelector('[data-testid="pane-left"]', 30_000);
+
+    const activeSide = await page.getAttribute('.pane[data-active="true"]', "data-side");
+    expect(activeSide).toMatch(/^(left|right)$/);
+    const scroller = page.getByTestId(`pane-${activeSide}-rows`);
+    const cursor = scroller.locator(".row--cursor");
+    await scroller.focus();
+    await page.keyboard.press("Home");
+    await expect(cursor).toHaveAttribute("aria-posinset", "1", {
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+
+    const geometry = async () => scroller.evaluate((element) => {
+      const cursorRow = element.querySelector(".row--cursor");
+      if (!(element instanceof HTMLElement) || !(cursorRow instanceof HTMLElement)) {
+        throw new Error("page-key cursor geometry is missing");
+      }
+      const viewport = element.getBoundingClientRect();
+      const row = cursorRow.getBoundingClientRect();
+      return {
+        bottomGap: viewport.top + element.clientTop + element.clientHeight - row.bottom,
+        rowHeight: row.height,
+        topGap: row.top - (viewport.top + element.clientTop),
+      };
+    });
+    const expectEdge = async (edge: "bottom" | "top") => {
+      await scroller.evaluate(
+        () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+      const measured = await geometry();
+      const gap = edge === "bottom" ? measured.bottomGap : measured.topGap;
+      expect(
+        Math.abs(gap - measured.rowHeight),
+        `Page${edge === "bottom" ? "Down" : "Up"} must keep one context row at the ${edge}`,
+      ).toBeLessThanOrEqual(1);
+    };
+
+    await page.keyboard.press("PageDown");
+    await expectEdge("bottom");
+    await page.keyboard.press("PageDown");
+    await expectEdge("bottom");
+    await page.keyboard.press("PageDown");
+    await expectEdge("bottom");
+    await page.keyboard.press("PageUp");
+    await expectEdge("top");
+    await page.keyboard.press("PageUp");
+    await expectEdge("top");
+  });
 
   test("repeated keydowns before one keyup land the cursor and move its viewport", async ({
     tauriPage,

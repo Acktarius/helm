@@ -14,13 +14,9 @@ describe("live movement-key hold wiring", () => {
     );
   });
 
-  it("routes the actual dispatched row count to viewport scrolling", () => {
-    expect(main).toMatch(
-      /onExecuted:\s*\(id, pane, rows\)\s*=>\s*handleExecutedCommand\(id, pane, \{ movementRows: rows \}\)/,
-    );
-    expect(main).toContain(
-      "scrollExecutedPageViewport(id, pane, resolveActiveSide(), options.movementRows)",
-    );
+  it("lets page movement settle at the directional cursor edge", () => {
+    expect(main).not.toContain("scrollExecutedPageViewport(");
+    expect(main).not.toContain("movementRows");
   });
 
   it("routes previews and refreshes into the pane resolved by core", () => {

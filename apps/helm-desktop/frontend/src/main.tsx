@@ -120,7 +120,6 @@ import { pointerCommandPlan, type PointerModifiers } from "./panel/pointerRoute"
 import {
   executedPaneTab,
   pageRows,
-  scrollExecutedPageViewport,
 } from "./panel/viewports";
 import {
   discardCursorPreview,
@@ -2148,15 +2147,9 @@ function App(props: AppProps) {
   function handleExecutedCommand(
     id: string,
     pane?: ExecutedPane,
-    options: { refresh?: boolean; movementRows?: number } = {},
+    options: { refresh?: boolean } = {},
   ) {
     setMessage(null);
-    // Total-Commander paging: after core moved the cursor by a page, step
-    // the active pane's VIEWPORT by the same amount so the highlighted row
-    // keeps its screen line (the cursor-reveal pass then finds it inside
-    // its safe region and leaves the view alone). The panel owning the
-    // scroller applies the geometry (`panel/viewports.ts`).
-    scrollExecutedPageViewport(id, pane, resolveActiveSide(), options.movementRows);
     // Any executed command may have moved the cursor or the selection, and so
     // what a permanent delete would resolve to. The chord path witnesses this
     // in `keyboardRoute.ts` (where it is under test); this call covers the
@@ -2490,8 +2483,7 @@ function App(props: AppProps) {
       isQuickViewPreviewFocused: (keyEvent) => isQuickViewPreviewFocusTarget(keyEvent.target),
       restoreQuickViewFocus: () => focusPaneRows(resolveActiveSide()),
       setPending,
-      onExecuted: (id, pane, rows) =>
-        handleExecutedCommand(id, pane, { movementRows: rows }),
+      onExecuted: (id, pane) => handleExecutedCommand(id, pane),
       onNeedsName: (id) => {
         setMessage(null);
         setNamePromptId(id);

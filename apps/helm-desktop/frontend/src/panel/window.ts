@@ -150,31 +150,6 @@ export function placeRows<T>(
 }
 
 /**
- * Scroll offset after a full-page step (`cursor.page_up`/`page_down`).
- *
- * Total-Commander paging: the VIEWPORT moves by the same amount as core
- * moves the cursor, so the highlighted row keeps its screen line and the
- * content scrolls underneath — instead of the cursor-reveal pass dragging
- * the selection to a viewport edge. Clamping at `[0, maxScroll]` keeps the
- * first/last pages flush; core's identical cursor clamp keeps the two ends
- * consistent.
- */
-export function scrollTopAfterPage(
-  scrollTopPx: number,
-  heightPx: number,
-  rowHeightPx: number,
-  total: number,
-  rows: number,
-  direction: 1 | -1,
-): number {
-  if (rowHeightPx <= 0 || heightPx <= 0 || rows <= 0) {
-    return scrollTopPx;
-  }
-  const maxScroll = Math.max(0, total * rowHeightPx - heightPx);
-  return Math.min(Math.max(0, scrollTopPx + rows * rowHeightPx * direction), maxScroll);
-}
-
-/**
  * Scroll offset that reveals `cursorIndex` with minimum viewport movement.
  *
  * The viewport stays fixed while the cursor is inside the symmetric safe

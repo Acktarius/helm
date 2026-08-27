@@ -12,7 +12,6 @@
 import type { PaneSide } from "../generated/api";
 
 const measurers = new Map<PaneSide, () => number>();
-const pageScrollers = new Map<PaneSide, (rows: number, direction: 1 | -1) => void>();
 
 /** Register `measure` as `side`'s page-size source; returns the unregister. */
 export function registerPageRows(side: PaneSide, measure: () => number): () => void {
@@ -25,34 +24,6 @@ export function registerPageRows(side: PaneSide, measure: () => number): () => v
 /** `side`'s current page size in rows, or `undefined` before its panel mounts. */
 export function pageRows(side: PaneSide): number | undefined {
   return measurers.get(side)?.();
-}
-
-/**
- * Register how `side` applies a page step to its own scroller.
- *
- * Paging must move the VIEWPORT by the same amount core moves the cursor
- * (Total Commander keeps the selection's screen line); only the panel owns
- * its scroller element, so it registers the applier and the shell invokes
- * it after a page command executes.
- */
-export function registerPageScroller(
-  side: PaneSide,
-  scroll: (rows: number, direction: 1 | -1) => void,
-): () => void {
-  pageScrollers.set(side, scroll);
-  return () => {
-    pageScrollers.delete(side);
-  };
-}
-
-/** Apply a full-page viewport step on `side`; `false` when unregistered. */
-export function scrollPageViewport(side: PaneSide, rows: number, direction: 1 | -1): boolean {
-  const scroll = pageScrollers.get(side);
-  if (scroll == null || !Number.isFinite(rows) || rows <= 0) {
-    return false;
-  }
-  scroll(Math.floor(rows), direction);
-  return true;
 }
 
 /**
@@ -86,18 +57,4 @@ export function executedPaneTab(
 ): number {
   const side = executedPaneSide(pane, workspace.active_side);
   return side === "left" ? workspace.left.active_tab : workspace.right.active_tab;
-}
-
-/** Route a completed page command to the pane and row count it actually addressed. */
-export function scrollExecutedPageViewport(
-  id: string,
-  pane: PaneSide | undefined,
-  activeSide: PaneSide,
-  executedRows?: number,
-): boolean {
-  if (!isPageCommand(id)) return false;
-  const side = executedPaneSide(pane, activeSide);
-  const rows = executedRows ?? pageRows(side);
-  if (rows === undefined) return false;
-  return scrollPageViewport(side, rows, id === "cursor.page_down" ? 1 : -1);
 }
