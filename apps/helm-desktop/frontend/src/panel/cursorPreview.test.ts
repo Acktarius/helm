@@ -135,21 +135,6 @@ describe("the optimistic cursor preview", () => {
     expect(reconcilePreview(preview!, 40 + 3 * 17)).toBeNull();
   });
 
-  it("keeps a long combined hold bounded to the real pending landings", () => {
-    const total = 100_000;
-    let preview: CursorPreview | null = stepPreview(null, 40, total, 1);
-    preview = stepPreview(preview, 40, total, 1);
-
-    for (let press = 0; press < 10_000; press += 1) {
-      preview = stepPreview(preview, 40, total, 1, true);
-    }
-
-    expect(preview?.expected).toHaveLength(2);
-    expect(display(preview)).toBe(10_042);
-    expect(reconcilePreview(preview!, 41)?.expected).toEqual([10_042]);
-    expect(reconcilePreview(reconcilePreview(preview!, 41)!, 10_042)).toBeNull();
-  });
-
   it("replaces discarded queued deltas around an absorbed Home", () => {
     const total = 97;
     let preview: CursorPreview | null = null;
@@ -199,19 +184,17 @@ describe("the optimistic cursor preview", () => {
   it("routes relative and absolute preview transitions to the registered pane", () => {
     const seen: unknown[] = [];
     const unregister = registerPreviewStepper("left", {
-      step: (delta, replaceQueued) => seen.push(["step", delta, replaceQueued]),
+      step: (delta) => seen.push(["step", delta]),
       absolute: (edge, discardQueued) =>
         seen.push(["absolute", edge, discardQueued]),
       discard: () => seen.push(["discard"]),
     });
     try {
       expect(previewCursorStep("left", 18)).toBe(true);
-      expect(previewCursorStep("left", 2, true)).toBe(true);
       expect(previewCursorAbsolute("left", "first", true)).toBe(true);
       expect(previewCursorAbsolute("right", "last", false)).toBe(false);
       expect(seen).toEqual([
-        ["step", 18, false],
-        ["step", 2, true],
+        ["step", 18],
         ["absolute", "first", true],
       ]);
     } finally {

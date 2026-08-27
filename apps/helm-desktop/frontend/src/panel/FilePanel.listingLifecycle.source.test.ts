@@ -25,7 +25,7 @@ describe("FilePanel bounded lifecycle wiring", () => {
     expect(source).toContain('role="listbox"');
     expect(source).toContain('aria-label={`${paneLabel()} files`}');
     expect(source).toContain('tabindex="0"');
-    expect(source).toContain('<Index each={positioned()}>');
+    expect(source).toContain('<Index each={placed()}>');
     expect(source).toContain('role="option"');
     expect(source).toContain('aria-selected={entry().row.selected}');
   });

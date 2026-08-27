@@ -515,7 +515,7 @@ describe("resolving one command per physical movement-key hold", () => {
     });
     await expect(Promise.all([first, repeat])).resolves.toEqual([
       { kind: "executed", id: "cursor.down", rows: 1 },
-      { kind: "executed", id: "cursor.page_down", rows: 1 },
+      { kind: "executed", id: "cursor.down", rows: 1 },
     ]);
     expect(executeMock).toHaveBeenCalledTimes(2);
   });
@@ -775,7 +775,7 @@ describe("coalescing delivered movement while a dispatch is in flight", () => {
     await vi.waitFor(() => expect(executeMock).toHaveBeenCalledTimes(count));
   }
 
-  it("combines every same-direction repeat into one following run", async () => {
+  it("defers same-direction auto-repeats until keyup and flushes one run", async () => {
     const landings = parkedDispatches();
     const resolver = new ChordResolver();
     const down = heldPress("ArrowDown", "ArrowDown");
@@ -783,11 +783,24 @@ describe("coalescing delivered movement while a dispatch is in flight", () => {
 
     const outcomes = [resolver.feed(down)];
     await waitForDispatches(1);
-    outcomes.push(resolver.feed(down), resolver.feed(down), resolver.feed(down));
+    const repeatedDown = { ...down, repeat: true };
+    outcomes.push(
+      resolver.feed(repeatedDown),
+      resolver.feed(repeatedDown),
+      resolver.feed(repeatedDown),
+    );
     await vi.waitFor(() => expect(queryMock).toHaveBeenCalledTimes(1));
     expect(executeMock).toHaveBeenCalledTimes(1);
 
     landings[0]?.();
+    await expect(outcomes[0]).resolves.toEqual({
+      kind: "executed",
+      id: "cursor.down",
+      rows: 1,
+    });
+    expect(executeMock).toHaveBeenCalledTimes(1);
+
+    resolver.release(down);
     await waitForDispatches(2);
     expect(executeMock.mock.calls).toEqual([
       ["cursor.down", {}],
@@ -796,7 +809,7 @@ describe("coalescing delivered movement while a dispatch is in flight", () => {
     landings[1]?.();
     await expect(Promise.all(outcomes)).resolves.toEqual([
       { kind: "executed", id: "cursor.down", rows: 1 },
-      { kind: "executed", id: "cursor.page_down", rows: outcomes.length - 1 },
+      { kind: "executed", id: "cursor.down", rows: outcomes.length - 1 },
       { kind: "ignored" },
       { kind: "ignored" },
     ]);
@@ -880,10 +893,10 @@ describe("coalescing delivered movement while a dispatch is in flight", () => {
     landings[3]?.();
     await expect(Promise.all([first, right, rightRepeat, alternate, left])).resolves.toEqual([
       { kind: "executed", id: "cursor.down", pane: "left", rows: 1 },
-      { kind: "executed", id: "cursor.page_down", pane: "right", rows: 2 },
+      { kind: "executed", id: "cursor.down", pane: "right", rows: 2 },
       { kind: "ignored" },
-      { kind: "executed", id: "cursor.page_down", pane: "right", rows: 1 },
-      { kind: "executed", id: "cursor.page_down", pane: "left", rows: 1 },
+      { kind: "executed", id: "cursor.down", pane: "right", rows: 1 },
+      { kind: "executed", id: "cursor.down", pane: "left", rows: 1 },
     ]);
   });
 
@@ -959,7 +972,7 @@ describe("coalescing delivered movement while a dispatch is in flight", () => {
     await waitForDispatches(2);
     await expect(queued).resolves.toEqual({
       kind: "executed",
-      id: "cursor.page_down",
+      id: "cursor.down",
       rows: 1,
     });
 
@@ -1127,14 +1140,11 @@ describe("coalescing delivered movement while a dispatch is in flight", () => {
   it("previews every delivered page contribution once at input rate", async () => {
     const landings = parkedDispatches();
     const previews: Array<{ id: string; rows?: number; discardQueued?: boolean }> = [];
-    const replacements: Array<boolean | undefined> = [];
     const measuredRows = 14;
     const resolver = new ChordResolver({
       pageRows: () => measuredRows,
-      onWillExecute: (id, rows, discardQueued, _inFlight, _pane, replaceQueued) => {
-        previews.push({ id, rows, discardQueued });
-        replacements.push(replaceQueued);
-      },
+      onWillExecute: (id, rows, discardQueued) =>
+        previews.push({ id, rows, discardQueued }),
     });
     const pageDown = heldPress("PageDown", "PageDown");
     resolves({ Command: { id: "cursor.page_down", args: undefined } });
@@ -1149,7 +1159,6 @@ describe("coalescing delivered movement while a dispatch is in flight", () => {
       { id: "cursor.page_down", rows: measuredRows, discardQueued: false },
       { id: "cursor.page_down", rows: measuredRows, discardQueued: false },
     ]);
-    expect(replacements).toEqual([undefined, undefined, true]);
 
     landings[0]?.();
     await waitForDispatches(2);

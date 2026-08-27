@@ -35,7 +35,7 @@ describe("FilePanel reviewed exact-window and virtual-list wiring", () => {
 
   it("wires the container-focused listbox to only mounted virtual cursor options", () => {
     expect(source).toContain('aria-multiselectable="true"');
-    expect(source).toContain("aria-activedescendant={renderedCursorOptionId()}");
+    expect(source).toContain("aria-activedescendant={activeRowOptionId(props.side, placed())}");
     expect(source).toContain("id={virtualOptionMetadata(props.side, entry(), listingTotal()).id}");
     expect(source).toContain("aria-posinset={virtualOptionMetadata(props.side, entry(), listingTotal()).posInSet}");
     expect(source).toContain("aria-setsize={virtualOptionMetadata(props.side, entry(), listingTotal()).setSize}");

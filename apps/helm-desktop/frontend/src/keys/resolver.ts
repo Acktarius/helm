@@ -46,10 +46,7 @@ export interface ChordResolverOptions {
    * Absorbed movement calls it at absorption time; the later combined
    * dispatch does not call it again. `discardQueued` marks Home/End replacing
    * earlier queued movement, while `inFlight` names the one landing that can
-   * still arrive first. `replaceQueuedPreview` marks another contribution to
-   * the same combined dispatch, so the UI can replace that dispatch's last
-   * predicted landing instead of retaining every physical repeat. Must stay
-   * cheap and receives no success guarantee.
+   * still arrive first. Must stay cheap and receives no success guarantee.
    */
   onWillExecute?: (
     id: string,
@@ -57,7 +54,6 @@ export interface ChordResolverOptions {
     discardQueued?: boolean,
     inFlight?: MovementPreviewInFlight,
     pane?: ExecutedPane,
-    replaceQueuedPreview?: boolean,
   ) => void;
 }
 
@@ -115,6 +111,7 @@ interface QueuedMovement extends MovementDispatch {
 interface MovementDelivery {
   before: Promise<void>;
   blocked: boolean;
+  repeat: boolean;
   release: () => void;
 }
 
@@ -128,7 +125,6 @@ export class ChordResolver {
         discardQueued?: boolean,
         inFlight?: MovementPreviewInFlight,
         pane?: ExecutedPane,
-        replaceQueuedPreview?: boolean,
       ) => void)
     | undefined;
   #heldMovement = new Map<string, HeldResolution>();
@@ -139,6 +135,11 @@ export class ChordResolver {
   #movementDeliveryTail = Promise.resolve();
   #movementDeliveriesReserved = 0;
   #activeMovement: MovementDispatch | null = null;
+  // Once the browser marks a movement keydown as auto-repeat, its local
+  // previews keep moving but queued core work waits for keyup. Otherwise a
+  // fast core drains many tiny batches, and each landing triggers another
+  // window query that starves the WebKit input loop.
+  #deferMovementDrain = false;
   /**
    * Core's `reason` for the most recently resolved `needsConfirmation`
    * outcome, or `null`.
@@ -173,12 +174,14 @@ export class ChordResolver {
     this.#holdGeneration += 1;
     this.#sequence = [];
     this.#heldMovement.clear();
+    this.#drainAfterDeliveredInputs();
   }
 
   /** Forget the cached resolution for one physical key hold. */
   release(event: KeyEventLike): void {
     this.#holdGeneration += 1;
     this.#heldMovement.delete(physicalHoldKey(event));
+    this.#drainAfterDeliveredInputs();
   }
 
   /**
@@ -194,6 +197,7 @@ export class ChordResolver {
     const chord = chordFromEvent(event);
     if (chord === null) {
       this.#heldMovement.clear();
+      this.#drainAfterDeliveredInputs();
       return { kind: "ignored" };
     }
 
@@ -201,9 +205,12 @@ export class ChordResolver {
       this.#sequence.length === 0 && isBareKey(event) ? physicalHoldKey(event) : undefined;
     if (holdKey === undefined) {
       this.#heldMovement.clear();
+      this.#drainAfterDeliveredInputs();
     }
 
-    const delivery = holdKey === undefined ? undefined : this.#reserveMovementDelivery();
+    const delivery = holdKey === undefined
+      ? undefined
+      : this.#reserveMovementDelivery(event.repeat === true);
     return await this.#resolveAndExecute(chord, generation, holdKey, delivery);
   }
 
@@ -268,6 +275,8 @@ export class ChordResolver {
         generation,
       );
       this.#clearHeldThrough(generation);
+      delivery?.release();
+      this.#drainAfterDeliveredInputs();
     }
 
     if (resolution === "Pending") {
@@ -314,7 +323,7 @@ export class ChordResolver {
       ) {
         return await this.#resolveAndExecute(chord, generation, holdKey, delivery);
       }
-      const outcome = this.#queueOrExecuteMovement(movement);
+      const outcome = this.#queueOrExecuteMovement(movement, delivery?.repeat === true);
       delivery?.release();
       return await outcome;
     }
@@ -330,7 +339,7 @@ export class ChordResolver {
     }
   }
 
-  #reserveMovementDelivery(): MovementDelivery {
+  #reserveMovementDelivery(repeat: boolean): MovementDelivery {
     const before = this.#movementDeliveryTail;
     const blocked = this.#movementDeliveriesReserved > 0;
     this.#movementDeliveriesReserved += 1;
@@ -344,13 +353,51 @@ export class ChordResolver {
         resolve();
       };
     });
-    return { before, blocked, release };
+    return { before, blocked, repeat, release };
   }
 
-  #queueOrExecuteMovement(movement: MovementDispatch): Promise<FeedOutcome> {
-    if (!this.#movementInFlight) {
+  #drainAfterDeliveredInputs(): void {
+    const delivered = this.#movementDeliveryTail;
+    void delivered.then(() => this.#drainMovementQueue());
+  }
+
+  #drainMovementQueue(): void {
+    if (
+      this.#activeMovement !== null ||
+      (this.#deferMovementDrain && this.#heldMovement.size > 0)
+    ) {
+      return;
+    }
+    const next = this.#movementQueue.shift();
+    if (next === undefined) {
+      this.#movementInFlight = false;
+      this.#deferMovementDrain = false;
+      return;
+    }
+    const dispatch =
+      next.direction === undefined
+        ? next
+        : {
+            ...next,
+            id: combinedCursorMovementCommand(next.direction),
+            args: { ...next.args, rows: next.rows ?? 0 },
+          };
+    void this.#executeMovement(dispatch, false, next.id).then(next.finish);
+  }
+
+  #queueOrExecuteMovement(
+    movement: MovementDispatch,
+    deferUntilRelease: boolean,
+  ): Promise<FeedOutcome> {
+    if (!this.#movementInFlight && !deferUntilRelease) {
       this.#movementInFlight = true;
       return this.#executeMovement(movement, true);
+    }
+    if (!this.#movementInFlight) {
+      this.#movementInFlight = true;
+    }
+    if (deferUntilRelease) {
+      this.#deferMovementDrain = true;
     }
 
     const movementPane = paneFromArgs(movement.args);
@@ -363,14 +410,14 @@ export class ChordResolver {
             ...(activePane === undefined ? {} : { pane: activePane }),
           }
         : undefined;
+    this.#onWillExecute?.(
+      movement.id,
+      movement.rows,
+      movement.direction === undefined,
+      samePaneInFlight,
+      movementPane,
+    );
     if (movement.direction === undefined) {
-      this.#onWillExecute?.(
-        movement.id,
-        movement.rows,
-        true,
-        samePaneInFlight,
-        movementPane,
-      );
       const retained: QueuedMovement[] = [];
       for (const queued of this.#movementQueue) {
         if (sameMovementPane(queued.args, movement.args)) {
@@ -386,25 +433,10 @@ export class ChordResolver {
         last?.direction === movement.direction &&
         sameMovementTarget(last.args, movement.args)
       ) {
-        this.#onWillExecute?.(
-          movement.id,
-          movement.rows,
-          false,
-          samePaneInFlight,
-          movementPane,
-          true,
-        );
         last.rows = (last.rows ?? 0) + (movement.rows ?? 0);
         last.args = { ...last.args, rows: last.rows };
         return Promise.resolve({ kind: "ignored" });
       }
-      this.#onWillExecute?.(
-        movement.id,
-        movement.rows,
-        false,
-        samePaneInFlight,
-        movementPane,
-      );
     }
 
     return new Promise<FeedOutcome>((finish) => {
@@ -415,6 +447,7 @@ export class ChordResolver {
   async #executeMovement(
     movement: MovementDispatch,
     preview = false,
+    outcomeId = movement.id,
   ): Promise<FeedOutcome> {
     this.#activeMovement = movement;
     const outcome = await this.#executeResolved(
@@ -428,22 +461,14 @@ export class ChordResolver {
     // landing enter the ordered queue before choosing the next run.
     const deliveredBeforeLanding = this.#movementDeliveryTail;
     await deliveredBeforeLanding;
-    const next = this.#movementQueue.shift();
-    if (next === undefined) {
-      this.#movementInFlight = false;
-      this.#activeMovement = null;
-    } else {
-      const dispatch =
-        next.direction === undefined
-          ? next
-          : {
-              ...next,
-              id: combinedCursorMovementCommand(next.direction),
-              args: { ...next.args, rows: next.rows ?? 0 },
-            };
-      void this.#executeMovement(dispatch).then(next.finish);
-    }
-    return outcome;
+    this.#activeMovement = null;
+    this.#drainMovementQueue();
+    // Relative Arrow repeats use a page command only as a compact core
+    // transport. Report the original command to the shell, or it will apply
+    // PageDown/PageUp viewport scrolling on top of the local arrow preview.
+    return outcome.kind === "executed" && outcome.id !== outcomeId
+      ? { ...outcome, id: outcomeId }
+      : outcome;
   }
 
   async #executeResolved(

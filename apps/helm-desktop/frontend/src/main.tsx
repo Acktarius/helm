@@ -608,7 +608,7 @@ function App(props: AppProps) {
     // highlight before the round trip so held keys glide. Resolution just
     // named the command; nothing has been dispatched yet, and a failed
     // dispatch is reconciled away by the next authoritative window.
-    onWillExecute: (id, rows, discardQueued, inFlight, pane, replaceQueuedPreview) => {
+    onWillExecute: (id, rows, discardQueued, inFlight, pane) => {
       const side = pane ?? resolveActiveSide();
       const inFlightPreview =
         inFlight?.id === "cursor.up" || inFlight?.id === "cursor.page_up"
@@ -621,9 +621,9 @@ function App(props: AppProps) {
                 ? "last"
                 : undefined;
       if (id === "cursor.up" || id === "cursor.page_up") {
-        void previewCursorStep(side, -(rows ?? 1), replaceQueuedPreview);
+        void previewCursorStep(side, -(rows ?? 1));
       } else if (id === "cursor.down" || id === "cursor.page_down") {
-        void previewCursorStep(side, rows ?? 1, replaceQueuedPreview);
+        void previewCursorStep(side, rows ?? 1);
       } else if (id === "cursor.first") {
         void previewCursorAbsolute(side, "first", discardQueued ?? false, inFlightPreview);
       } else if (id === "cursor.last") {

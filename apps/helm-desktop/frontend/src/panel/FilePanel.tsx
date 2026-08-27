@@ -48,7 +48,7 @@ import {
   stepPreview,
   type CursorPreview,
 } from "./cursorPreview";
-import { rowOptionId, virtualOptionMetadata } from "./virtualListAccessibility";
+import { activeRowOptionId, virtualOptionMetadata } from "./virtualListAccessibility";
 import { decideCursorReveal, type CursorRevealIdentity } from "./cursorReveal";
 import {
   needsRefetch,
@@ -295,17 +295,7 @@ export function FilePanel(props: FilePanelProps) {
   const [preview, setPreview] = createSignal<CursorPreview | null>(null);
   const displayedCursorIndex = () =>
     previewDisplayIndex(preview()) ?? window_()?.cursor_index ?? null;
-  // Row content changes only when the bounded core window changes. Keeping
-  // the optimistic cursor out of this memo means a held key does not replace
-  // every row object merely to move one highlight.
-  const positioned = createMemo(() => placeRows(rows(), held()?.offset ?? 0, null));
-  const renderedCursorOptionId = () => {
-    const cursor = displayedCursorIndex();
-    const offset = held()?.offset ?? 0;
-    return cursor != null && cursor >= offset && cursor < offset + rows().length
-      ? rowOptionId(props.side, cursor)
-      : undefined;
-  };
+  const placed = () => placeRows(rows(), held()?.offset ?? 0, displayedCursorIndex());
   const state = () => panelState(failure(), window_());
   createEffect(() => {
     const changed = status.publish(panelStatus(state(), filterMatchStatus(chrome()?.filter ?? null, window_())));
@@ -321,15 +311,9 @@ export function FilePanel(props: FilePanelProps) {
     onCleanup(registerPageRows(props.side, () => pageRowCount(currentViewport())));
     onCleanup(
       registerPreviewStepper(props.side, {
-        step: (delta, replaceQueued) => {
+        step: (delta) => {
           if (scroller == null) return;
-          const next = stepPreview(
-            preview(),
-            window_()?.cursor_index,
-            listingTotal(),
-            delta,
-            replaceQueued,
-          );
+          const next = stepPreview(preview(), window_()?.cursor_index, listingTotal(), delta);
           if (next === preview()) return;
           setPreview(next);
           const shown = previewDisplayIndex(next);
@@ -481,7 +465,7 @@ export function FilePanel(props: FilePanelProps) {
     if (event.key !== "F10" || !event.shiftKey || scroller == null) return;
     event.preventDefault();
     event.stopPropagation();
-    const activeId = renderedCursorOptionId();
+    const activeId = activeRowOptionId(props.side, placed());
     const intent = deriveKeyboardContextMenuIntent({
       side: props.side,
       tab: props.tab,
@@ -676,7 +660,7 @@ export function FilePanel(props: FilePanelProps) {
         aria-label={`${paneLabel()} files`}
         aria-busy={listingBusy()}
         aria-multiselectable="true"
-        aria-activedescendant={renderedCursorOptionId()}
+        aria-activedescendant={activeRowOptionId(props.side, placed())}
         ref={scroller}
         onScroll={() => void fetchWindow()}
         onKeyDown={openKeyboardContextMenu}
@@ -697,7 +681,7 @@ export function FilePanel(props: FilePanelProps) {
                     contents update. With `<For>` every window response
                     re-created every row (new object identities), and the
                     hover indicator visibly blinked on each cursor move. */}
-                <Index each={positioned()}>
+                <Index each={placed()}>
                   {(entry) => (
                     <div
                       class="row"
@@ -716,7 +700,7 @@ export function FilePanel(props: FilePanelProps) {
                       classList={{
                         [roleClass(entry().row)]: true,
                         "row--selected": entry().row.selected,
-                        "row--cursor": displayedCursorIndex() === entry().index,
+                        "row--cursor": entry().isCursor,
                         "row--hidden": entry().row.is_hidden,
                       }}
                       style={{ height: `${rowHeight()}px` }}

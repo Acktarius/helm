@@ -79,11 +79,25 @@ test.describe("held movement in the real WebKit product", () => {
     const expectedPosition = before.cursorPosition + keydownCount;
     expect(expectedPosition).toBeLessThan(before.total);
 
+    const holdSamples: Array<{ cursorPosition: number; scrollTop: number }> = [];
     try {
       for (let index = 0; index < keydownCount; index += 1) {
         // The first down starts the physical hold. Playwright marks every
         // later down for the still-held key as a repeated keydown.
         await page.keyboard.down("ArrowDown");
+        await scroller.evaluate(
+          () => new Promise<void>((done) => requestAnimationFrame(() => done())),
+        );
+        holdSamples.push(await scroller.evaluate((element) => {
+          const cursorRow = element.querySelector(".row--cursor");
+          if (!(element instanceof HTMLElement) || !(cursorRow instanceof HTMLElement)) {
+            throw new Error("held-key cursor sample is missing");
+          }
+          return {
+            cursorPosition: Number(cursorRow.getAttribute("aria-posinset")),
+            scrollTop: element.scrollTop,
+          };
+        }));
       }
     } finally {
       await page.keyboard.up("ArrowDown");
@@ -92,6 +106,18 @@ test.describe("held movement in the real WebKit product", () => {
     await expect(cursor).toHaveAttribute("aria-posinset", String(expectedPosition), {
       timeout: ASSERT_TIMEOUT_MS,
     });
+    const tolerance = before.rowHeight / 100;
+    for (const sample of holdSamples) {
+      const expectedScrollTop = Math.max(
+        0,
+        sample.cursorPosition * before.rowHeight + before.rowHeight - before.viewportHeight,
+      );
+      expect(
+        Math.abs(sample.scrollTop - expectedScrollTop),
+        `held cursor ${sample.cursorPosition} must reach the bottom safe edge before ` +
+          "the viewport follows it by one row",
+      ).toBeLessThanOrEqual(tolerance);
+    }
     await scroller.evaluate(
       () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
     );

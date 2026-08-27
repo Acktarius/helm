@@ -7,7 +7,7 @@ const model = readFileSync(new URL("./sortHeaders.ts", import.meta.url), "utf8")
 
 describe("sort header structural contract", () => {
   it("keeps sorting in core and preserves the virtualized scroller", () => {
-    expect(filePanel).toContain("<Index each={positioned()}");
+    expect(filePanel).toContain("<Index each={placed()}");
     expect(filePanel).toContain("paneRowsTestId(props.side)");
     expect(filePanel).not.toMatch(/\.sort\s*\(/);
     expect(filePanel).not.toContain("SetSort");

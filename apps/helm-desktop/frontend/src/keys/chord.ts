@@ -70,6 +70,7 @@ export interface KeyEventLike {
   altKey: boolean;
   shiftKey: boolean;
   metaKey?: boolean;
+  repeat?: boolean;
 }
 
 /**
