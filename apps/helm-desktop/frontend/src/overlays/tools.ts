@@ -73,7 +73,8 @@ export async function loadToolsSettings(): Promise<ToolsSettings> {
 }
 
 /** Persist `tools.editor` and answer what the store holds afterwards. The
- *  empty string is a real value ("use the environment"), not a no-op. */
+ *  empty string is a real value (VISUAL, EDITOR, then platform default), not
+ *  a no-op. */
 export async function writeEditor(editor: string): Promise<string> {
   const snapshot = await updateSettings({ editor });
   return snapshot.tools.editor;

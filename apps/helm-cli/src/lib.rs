@@ -757,7 +757,7 @@ pub enum Commands {
         #[arg(long, default_value_t = 50)]
         len: u32,
     },
-    /// Open a local file in the configured external editor (`VISUAL` / `EDITOR`).
+    /// Open a local file using VISUAL, then EDITOR, then the platform default.
     ///
     /// Dispatches the same `file.edit` command as the F4 keymap. Exits zero
     /// once the editor process is started (does not wait for editor exit).
@@ -2652,12 +2652,13 @@ pub fn run_view(
     format_active_view(&mut ws, &ctx, offset, len)
 }
 
-/// Open `path` in the configured external editor via `file.edit`.
+/// Open `path` in an external editor via `file.edit`.
 ///
 /// Opens a [`Workspace`] on the file's parent directory, then dispatches
-/// `file.edit` with the file's absolute VPath. Uses the same
-/// `EditorLauncher` / `VISUAL`→`EDITOR` stack as the F4 keymap. Success
-/// means the editor process was started (does not wait for exit).
+/// `file.edit` with the file's absolute VPath. The one-shot workspace has no
+/// settings store, so it does not read `tools.editor`: it resolves `VISUAL`,
+/// then `EDITOR`, then the platform default. Success means the editor process
+/// was started (does not wait for exit).
 pub fn run_edit(path: &Path) -> Result<(), CliError> {
     let file_vpath = canonicalize_to_vpath(path)?;
     let parent = path
@@ -4473,6 +4474,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          ui.fn_bar_hidden={} ui.density={} \
          keymap.preset={} tools.editor={:?} \
          viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
+         viewer.maximized_f3={} \
          panel.show_hidden={} panel.sort_key={} \
          panel.sort_direction={} safety.confirm_permanent_delete={}\n",
         theme_choice_str(snapshot.ui.theme),
@@ -4485,6 +4487,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         viewer_default_mode_str(snapshot.viewer.default_mode),
         snapshot.viewer.wrap_f3,
         snapshot.viewer.wrap_quick_view,
+        snapshot.viewer.maximized_f3,
         snapshot.panel.show_hidden,
         sort_key_str(snapshot.panel.sort_key),
         sort_direction_str(snapshot.panel.sort_direction),
@@ -4497,6 +4500,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
 const SETTINGS_FIELD_NAMES: &str =
     "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.density, \
      keymap.preset, tools.editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
+     viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
@@ -4537,10 +4541,12 @@ pub fn run_settings_set(
     let mut default_mode = None;
     let mut wrap_f3 = None;
     let mut wrap_quick_view = None;
+    let mut maximized_f3 = None;
     let mut show_hidden = None;
     let mut sort_key = None;
     let mut sort_direction = None;
     let mut confirm_permanent_delete = None;
+    let confirm_trash = None;
     let mut density = None;
 
     match field {
@@ -4560,6 +4566,7 @@ pub fn run_settings_set(
         "viewer.default_mode" => default_mode = Some(value.to_owned()),
         "viewer.wrap_f3" => wrap_f3 = Some(parse_settings_bool(field, value)?),
         "viewer.wrap_quick_view" => wrap_quick_view = Some(parse_settings_bool(field, value)?),
+        "viewer.maximized_f3" => maximized_f3 = Some(parse_settings_bool(field, value)?),
         "panel.show_hidden" => show_hidden = Some(parse_settings_bool(field, value)?),
         "panel.sort_key" => sort_key = Some(value.to_owned()),
         "panel.sort_direction" => sort_direction = Some(value.to_owned()),
@@ -4587,10 +4594,16 @@ pub fn run_settings_set(
             default_mode,
             wrap_f3,
             wrap_quick_view,
+            maximized_f3,
             show_hidden,
             sort_key,
             sort_direction,
             confirm_permanent_delete,
+            // No `safety.confirm_trash` field name is exposed by
+            // `settings set` yet (compile-fallout fix only, task 2.1 scope);
+            // this always stays `None`, matching `confirm_permanent_delete`
+            // before this same field list grew a match arm for it.
+            confirm_trash,
             density,
         },
     )
@@ -6645,6 +6658,11 @@ pub fn run_delete_queued(
     if !yes {
         let core_err = helm_core::CoreError::ConfirmationRequired {
             target: path.display().to_string(),
+            // This CLI path is `helm-cli delete` (permanent-delete only,
+            // ADR-0017) — it has no trash concept, so it always constructs
+            // the PermanentDelete subject, same wording it raised before
+            // confirm-trash-delete added `ConfirmationSubject`.
+            subject: helm_core::ConfirmationSubject::PermanentDelete,
         };
         return Err(CliError::Msg(format!("{core_err} — pass --yes to proceed")));
     }
@@ -7345,10 +7363,12 @@ mod tests {
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: None,
+                maximized_f3: None,
                 show_hidden: None,
                 sort_key: None,
                 sort_direction: None,
                 confirm_permanent_delete: None,
+                confirm_trash: None,
                 density: None,
             },
         )
@@ -8052,6 +8072,35 @@ mod tests {
         );
     }
 
+    /// v2-b task 1.1: `viewer.maximized_f3` round-trips through the CLI
+    /// independently of its `wrap_f3` sibling, and a rejected write (a
+    /// non-boolean value) leaves the stored setting unchanged — same shape
+    /// as [`viewer_wrap_settings_cli_round_trip_independently_and_refuse_invalid_boolean`].
+    #[test]
+    fn viewer_maximized_f3_cli_round_trip_independently_and_refuse_invalid_boolean() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        run_settings_set("viewer.wrap_f3", "true", Some(settings_path.clone()))
+            .expect("set F3 wrap");
+        run_settings_set("viewer.maximized_f3", "true", Some(settings_path.clone()))
+            .expect("set F3 maximized");
+
+        let shown = run_settings_show(Some(settings_path.clone())).expect("show viewer settings");
+        assert!(shown.contains("viewer.wrap_f3=true"));
+        assert!(shown.contains("viewer.maximized_f3=true"));
+        let before = std::fs::read_to_string(&settings_path).expect("read stored settings");
+
+        let err = run_settings_set("viewer.maximized_f3", "yes", Some(settings_path.clone()))
+            .expect_err("non-boolean maximized_f3 must be refused");
+        assert!(err.to_string().contains("viewer.maximized_f3"));
+        assert_eq!(
+            std::fs::read_to_string(settings_path).expect("read after refusal"),
+            before,
+            "invalid boolean must preserve the stored maximized_f3 value and its wrap_f3 sibling"
+        );
+    }
+
     /// Boolean-field round trip (`panel.show_hidden`) plus its strict
     /// `true`/`false` parse — a non-boolean value is refused naming the
     /// field, and the store stays untouched.
@@ -8231,7 +8280,7 @@ mod tests {
         let launched = fake.launched();
         assert_eq!(launched.len(), 1, "FakeEditor must record one launch");
         assert_eq!(
-            launched[0].0,
+            launched[0].program,
             PathBuf::from("/fake-editor-for-cli-test"),
             "editor program must come from EDITOR"
         );
@@ -8239,40 +8288,9 @@ mod tests {
             .canonicalize()
             .expect("fixture notes must canonicalize");
         assert_eq!(
-            launched[0].1, expected_os,
-            "FakeEditor must record the file OS path"
-        );
-
-        match prev_visual {
-            Some(v) => std::env::set_var("VISUAL", v),
-            None => std::env::remove_var("VISUAL"),
-        }
-        match prev_editor {
-            Some(v) => std::env::set_var("EDITOR", v),
-            None => std::env::remove_var("EDITOR"),
-        }
-    }
-
-    /// `run_edit` refuses when neither VISUAL nor EDITOR is set.
-    #[test]
-    fn run_edit_refuses_missing_editor() {
-        let _guard = EDIT_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let prev_visual = std::env::var_os("VISUAL");
-        let prev_editor = std::env::var_os("EDITOR");
-        std::env::remove_var("VISUAL");
-        std::env::remove_var("EDITOR");
-
-        let fixture = tempfile::tempdir().expect("fixture");
-        let notes = fixture.path().join("notes.txt");
-        std::fs::write(&notes, b"hello\n").expect("seed");
-
-        let err = run_edit(&notes).expect_err("missing editor must fail");
-        let msg = err.to_string();
-        assert!(
-            msg.contains("EditorNotConfigured") || msg.contains("VISUAL") || msg.contains("EDITOR"),
-            "missing-editor error must be actionable, got: {msg}"
+            launched[0].args,
+            vec![expected_os.into_os_string()],
+            "FakeEditor must record the file OS path as the final argument"
         );
 
         match prev_visual {

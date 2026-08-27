@@ -23,8 +23,8 @@ use crate::layout::{
 };
 use crate::locations::LocationPickerState;
 use crate::mode::{
-    confirm_delete_prompt, confirmed_name_args, conflict_key_hints, format_conflict_body,
-    name_prompt_label, requires_name_prompt, JobPanelView, UiMode,
+    confirm_delete_prompt, confirm_trash_prompt, confirmed_name_args, conflict_key_hints,
+    format_conflict_body, name_prompt_label, requires_name_prompt, JobPanelView, UiMode,
 };
 use crate::palette::{project_palette, PaletteLayout, PaletteState};
 use crate::queue::{
@@ -728,10 +728,13 @@ impl App {
     }
 
     /// Dispatch an execute; on core's typed `ConfirmationRequired` refusal of
-    /// `file.delete_permanent`, park the command behind the confirm-delete
-    /// prompt instead of surfacing a failure — the prompt's `y` re-issues the
-    /// same id with `{"confirmed": true}` (finding F39: this used to be a dead
-    /// end, no in-app way to confirm at the shipped default).
+    /// `file.delete_permanent` or `file.trash`, park the command behind the
+    /// confirm-delete prompt instead of surfacing a failure — the prompt's
+    /// `y` re-issues the SAME id that was refused (never a rewritten one)
+    /// with `{"confirmed": true}` (finding F39: this used to be a dead end
+    /// for `file.delete_permanent`, no in-app way to confirm at the shipped
+    /// default; confirm-trash-delete task 4.1 extends the same parked-confirm
+    /// flow to `file.trash`).
     fn execute_or_confirm(&mut self, id: &str, args: serde_json::Value) -> FeedOutcome {
         match self.dispatch_execute(id, args) {
             Ok(()) => {
@@ -766,10 +769,14 @@ impl App {
             }
             Err(err)
                 if err.kind == helm_api::ApiErrorKind::ConfirmationRequired
-                    && id == "file.delete_permanent" =>
+                    && (id == "file.delete_permanent" || id == "file.trash") =>
             {
                 let target = err.target.clone().unwrap_or_else(|| err.reason.clone());
-                self.mode = UiMode::ConfirmDelete { target };
+                self.mode = UiMode::ConfirmDelete {
+                    command_id: id.to_string(),
+                    target,
+                    reason: err.reason.clone(),
+                };
                 self.record_outcome(FeedOutcome::NeedsConfirmation { id: id.to_string() })
             }
             Err(err) => self.record_outcome(FeedOutcome::Failed {
@@ -2509,29 +2516,27 @@ impl App {
         }
     }
 
-    /// `y` confirms the parked permanent delete (re-issued with
-    /// `{"confirmed": true}`); `n`/`Esc` cancels. Any other key is ignored so
-    /// an accidental keypress cannot delete.
+    /// `y` confirms the parked delete/trash by re-issuing the EXACT command
+    /// id that was refused (`command_id`, never a rewritten one) with
+    /// `{"confirmed": true}`; `n`/`Esc` cancels with nothing acted on. Any
+    /// other key is ignored so an accidental keypress cannot delete or
+    /// trash.
     fn handle_confirm_delete_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::KeyCode;
 
-        if !matches!(self.mode, UiMode::ConfirmDelete { .. }) {
+        let UiMode::ConfirmDelete { command_id, .. } = &self.mode else {
             return FeedOutcome::Ignored;
-        }
+        };
+        let command_id = command_id.clone();
 
         match event.code {
             KeyCode::Char('y') | KeyCode::Char('Y') => {
                 self.mode = UiMode::Normal;
-                self.execute_or_confirm(
-                    "file.delete_permanent",
-                    serde_json::json!({ "confirmed": true }),
-                )
+                self.execute_or_confirm(&command_id, serde_json::json!({ "confirmed": true }))
             }
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                 self.mode = UiMode::Normal;
-                FeedOutcome::ConfirmationCancelled {
-                    id: "file.delete_permanent".to_string(),
-                }
+                FeedOutcome::ConfirmationCancelled { id: command_id }
             }
             _ => FeedOutcome::Ignored,
         }
@@ -4019,10 +4024,18 @@ impl App {
                     (String::new(), theme.primary)
                 }
             }
-            UiMode::ConfirmDelete { target } => (
-                format!("Confirm: {}", confirm_delete_prompt(target)),
-                theme.warning,
-            ),
+            UiMode::ConfirmDelete {
+                command_id,
+                target,
+                reason,
+            } => {
+                let prompt = if command_id == "file.trash" {
+                    confirm_trash_prompt(target, reason)
+                } else {
+                    confirm_delete_prompt(target)
+                };
+                (format!("Confirm: {prompt}"), theme.warning)
+            }
             UiMode::QuickFilter { .. } => self
                 .normal_status_text(theme)
                 .unwrap_or_else(|| (String::new(), theme.primary)),
@@ -12033,6 +12046,111 @@ auto_reconnect = true
         );
         assert!(matches!(app.mode(), UiMode::Normal));
         assert!(target.exists(), "a cancelled delete must keep the file");
+    }
+
+    /// confirm-trash-delete task 4.1: at the shipped default (`confirm_trash
+    /// = true`) F8 used to be a dead end for the same reason Shift+Delete
+    /// was (F39) — a typed `ConfirmationRequired` refusal with no in-app way
+    /// to re-issue `{"confirmed": true}`. Now it parks behind the same y/n
+    /// prompt shape, naming `file.trash` (not a rewritten id) and wording
+    /// the prompt without claiming permanence (trash is recoverable).
+    #[test]
+    fn f8_trash_prompts_and_y_trashes_via_confirmed_redispatch() {
+        use std::time::{Duration, Instant};
+
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+
+        fn key(code: KeyCode) -> KeyEvent {
+            KeyEvent {
+                code,
+                modifiers: KeyModifiers::NONE,
+                kind: KeyEventKind::Press,
+                state: KeyEventState::NONE,
+            }
+        }
+
+        fn wait_gone(path: &Path) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if !path.exists() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("{} still exists after confirmed trash", path.display());
+        }
+
+        let fixture = fixture();
+        let target = fixture.path().join("alpha.txt");
+        let mut app = open_app(fixture.path());
+        app.execute_command("cursor.to", serde_json::json!({ "index": 0 }))
+            .expect("cursor to alpha.txt");
+
+        let outcome = app.handle_chord(Chord::from_str("F8").expect("F8"));
+        assert_eq!(
+            outcome,
+            FeedOutcome::NeedsConfirmation {
+                id: "file.trash".to_string()
+            }
+        );
+        assert!(
+            matches!(app.mode(), UiMode::ConfirmDelete { .. }),
+            "the refusal must park behind the confirm prompt, got {:?}",
+            app.mode()
+        );
+        assert!(target.exists(), "nothing may be trashed before confirmation");
+
+        // Chords are ignored while the prompt owns input — no chord path
+        // ever carries `{"confirmed": true}`.
+        assert_eq!(
+            app.handle_chord(Chord::from_str("Tab").expect("Tab")),
+            FeedOutcome::Ignored
+        );
+
+        // The status line asks to trash without claiming permanence.
+        let text = buffer_text(&render_buffer(&mut app, 120, 24));
+        assert!(text.contains("Trash"), "status line must ask to trash, got: {text}");
+        assert!(
+            !text.to_lowercase().contains("permanent"),
+            "trash wording must not claim permanence, got: {text}"
+        );
+
+        let confirmed = app.handle_key(key(KeyCode::Char('y')));
+        assert_eq!(
+            confirmed,
+            FeedOutcome::Executed {
+                id: "file.trash".to_string()
+            }
+        );
+        assert!(matches!(app.mode(), UiMode::Normal));
+        wait_gone(&target);
+    }
+
+    #[test]
+    fn f8_trash_n_cancels_and_keeps_the_file() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+
+        let fixture = fixture();
+        let target = fixture.path().join("alpha.txt");
+        let mut app = open_app(fixture.path());
+        app.execute_command("cursor.to", serde_json::json!({ "index": 0 }))
+            .expect("cursor to alpha.txt");
+
+        app.handle_chord(Chord::from_str("F8").expect("F8"));
+        let outcome = app.handle_key(KeyEvent {
+            code: KeyCode::Char('n'),
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        });
+        assert_eq!(
+            outcome,
+            FeedOutcome::ConfirmationCancelled {
+                id: "file.trash".to_string()
+            }
+        );
+        assert!(matches!(app.mode(), UiMode::Normal));
+        assert!(target.exists(), "a cancelled trash must keep the file");
     }
 
     fn active_cursor(

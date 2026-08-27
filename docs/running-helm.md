@@ -8,8 +8,10 @@
 > manager**: it browses real directories, attaches an operation queue (default under the
 > platform data dir, or `HELM_QUEUE_DIR`), and dispatches `file.*` / job commands through
 > the same engine `helm-cli` uses — progress strip, job panel, and conflict card included.
-> `F8` / `Delete` trash via the OS recycle bin; `Shift+Delete` deletes permanently.
-> `F4` opens the configured external editor (`file.edit`; `VISUAL` then `EDITOR`).
+> `F8` / `Delete` trash via the OS recycle bin (asks for confirmation by
+> default, same as `Shift+Delete`); `Shift+Delete` deletes permanently.
+> `F4` opens the external editor (`file.edit`; attached `tools.editor`, `VISUAL`,
+> `EDITOR`, then the supported platform default).
 > `Shift+F4` creates an empty file only (`file.create`; no editor launch).
 > Desktop rows support plain, modifier, and double-click navigation/selection;
 > native tab label activation is separate from close, and the accessible pane
@@ -105,7 +107,7 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli settings [set <FIELD> <VALUE>]` | Show settings (bare) or set one field against `settings.toml` (`--store`, default `data_dir()/settings.toml`); no desktop shell required (P2) — see § Settings fields for every field and value |
 | `helm-cli find [--root PATH] [--name PATTERN] [--content NEEDLE]` | Recursive name (+ optional UTF-8 content) find; prints a bounded hit window |
 | `helm-cli view <PATH> [--mode text\|hex\|image\|auto] [--offset N] [--len N]` | Internal viewer window (alias `viewer`); text lines, hex rows, or image meta. **Does not** honour `[viewer] default_mode` — see the note below the table |
-| `helm-cli edit <PATH>` | Open a local file in the external editor (`VISUAL` then `EDITOR`; does not wait for exit). **Does not** honour `[tools] editor` — see the note below the table |
+| `helm-cli edit <PATH>` | Open a local file in the external editor (`VISUAL`, `EDITOR`, then the supported platform default; does not wait for exit). **Does not** honour `[tools] editor` — see the note below the table |
 | `helm-cli multi-rename <PATH>…` | Apply multi-rename rules to paths sharing a parent (`file.multi_rename.apply`; see § Multi-rename) |
 | `helm-cli keymap resolve '<CHORD>' [--settings-store PATH] [--keymap-store PATH]` | Print the command a key chord is bound to, against the full composed map (shipped default → selected preset → `keymap.toml` overrides) |
 | `helm-cli keymap list [--query <q>] [--settings-store PATH] [--keymap-store PATH]` | List every registered command with its LIVE chords, generated from the keymap actually in effect — doubles as the keymap reference (identical rendering to `commands list`, but composed from an injectable store pair rather than always the platform default) |
@@ -123,10 +125,11 @@ convenience default.
 **`edit` and `view` (and every other one-shot command in this table — `ls`, `sort`, `filter`,
 `find`, `multi-rename`, …) attach no settings store at all.** They all open their workspace
 through `open_workspace_pair`, which passes `None` for settings. That means `helm-cli edit`
-ignores `[tools] editor` and `helm-cli view` ignores `[viewer] default_mode` — both still work
-(`VISUAL`/`EDITOR` and mode auto-detection are unaffected), they simply never consult those two
-settings fields. Only the `helm-cli workspace` exec session (§3) attaches a real settings store,
-so `[tools] editor` and `[viewer] default_mode` take effect there, and there alone, for `helm-cli`.
+ignores `[tools] editor` and `helm-cli view` ignores `[viewer] default_mode` — both still work.
+One-shot edit starts at `VISUAL`, then `EDITOR`, and still falls back to the supported host default;
+viewer mode auto-detection is unaffected. They simply never consult those two settings fields. Only
+the `helm-cli workspace` exec session (§3) attaches a real settings store, so `[tools] editor` and
+`[viewer] default_mode` take effect there, and there alone, for `helm-cli`.
 `keymap resolve`/`keymap list`/`keymap set`/`keymap preset` are the exception in this table: they
 take an explicit `--settings-store`/`--keymap-store` pair for exactly this reason.
 
@@ -178,6 +181,26 @@ at the shipped default parks behind a bottom-line prompt naming the target — `
 the desktop, core owns the policy; the TUI never reads the setting to decide whether to ask.
 Setting `helm-cli settings set safety.confirm_permanent_delete false` still turns the refusal
 off everywhere at once, for users who prefer not to be asked.
+
+**`trash` asks too, by default, but answers to its own setting.** Since
+`confirm-trash-delete`, `file.trash` carries the same `confirmed` flag as
+`file.delete_permanent` and is gated by its own `[safety] confirm_trash`
+(also on by default) — turning `confirm_permanent_delete` off does not
+silence trash prompts, and vice versa. On the desktop, `F8` / `Delete` raise
+the same confirm-delete prompt component `Shift+Delete` uses, worded for
+trash ("Delete to Trash?", never claiming permanence) and naming the target;
+accepting re-issues `file.trash` with `confirmed: true`. `helm-tui` has the
+same y/n bottom-line prompt for `F8`/`Delete`. Independently of the setting,
+a target whose provider cannot resolve an OS path (an archive member, most
+remote paths) always asks before trashing, because ADR-0029 sends exactly
+those targets through a permanent `VfsProvider::delete` instead of the OS
+trash — the refusal's reason names them and says so, and turning
+`confirm_trash` off does not silence that one. `Shift+Delete` (permanent
+delete) is unaffected by any of this. **`helm-cli trash <PATH>` itself does
+not change**: like `copy`/`move`, it submits straight to the queue and never
+asks — the confirmation conversation above belongs to `file.trash` dispatch
+(`workspace exec`, the desktop, `helm-tui`), not to this one-shot scripted
+path.
 
 **Five of these seven now go through the operation queue.** `mkdir`, `new-file`, `delete`,
 `trash` and `rename` are submitted as jobs — same conflict policy, same journal, same recovery
@@ -329,7 +352,8 @@ whole megabytes, so `N` lands at the same point of the same item on every machin
 `helm-cli settings set <FIELD> <VALUE>` against `settings.toml` (`--store`, default
 `data_dir()/settings.toml`). Every field is optional and defaults as shown; a missing file or a
 missing field is not an error (ADR-0047). The enumerated fields are validated by core and refuse
-with a typed error naming the field on an out-of-set value. `tools.editor` is freeform,
+with a typed error naming the field on an out-of-set value. `tools.editor` accepts one
+executable path/name and is not shell-parsed,
 `ui.pane_split_percent` is a bounded integer, and the explicitly boolean fields use
 `true`/`false`.
 
@@ -339,14 +363,16 @@ with a typed error naming the field on an out-of-set value. `tools.editor` is fr
 | `ui.first_run_seen` | `true` \| `false` | `false` | First-run keymap intro |
 | `ui.pane_split_percent` | integer, inclusive `25`–`75` | `50` | Desktop pane geometry; persisted when a splitter interaction completes |
 | `keymap.preset` | `helm-default` \| `vanilla-tc` | `helm-default` | Keymap composition's preset layer |
-| `tools.editor` | freeform string; empty means use the environment | empty string (`""`) | `resolve_editor_program()`, which falls back to `VISUAL` then `EDITOR` when empty (`file.edit`'s single call site) — **not** consulted by `helm-cli edit` (see the note in §2) |
+| `tools.editor` | executable path/name; empty means automatic resolution | empty string (`""`) | `resolve_editor_command()`: attached setting, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open` — **not** consulted by `helm-cli edit` (see the note in §2) |
 | `viewer.default_mode` | `auto` \| `text` \| `hex` | `auto` | `view.open`'s mode, only when the command's own call omits one (an explicit mode always wins) — **not** consulted by `helm-cli view` (see the note in §2) |
 | `viewer.wrap_f3` | `true` \| `false` | `false` | Default line wrapping for the F3 viewer |
 | `viewer.wrap_quick_view` | `true` \| `false` | `false` | Default line wrapping for quick view |
+| `viewer.maximized_f3` | `true` \| `false` | `false` | Whether the desktop F3 viewer dialog opens maximized (edge to edge) instead of at its large default size |
 | `panel.show_hidden` | `true` \| `false` | `false` | Initial hidden-entry visibility for a newly **created** tab (`Ctrl+H` / `panel.toggle_hidden` toggles it live; a restored tab keeps its saved visibility instead) |
 | `panel.sort_key` | `name` \| `ext` \| `size` \| `mtime` | `name` | Initial sort key for a newly created tab |
 | `panel.sort_direction` | `asc` \| `desc` | `asc` | Initial sort direction for a newly created tab |
 | `safety.confirm_permanent_delete` | `true` \| `false` | `true` | Whether `file.delete_permanent` (`Shift+Delete`) requires confirmation before it proceeds (§2's "`delete` requires `--yes`" note; §4's `file.delete_permanent` row) |
+| `safety.confirm_trash` | `true` \| `false` | `true` | Whether `file.trash` (`F8` / `Delete`) requires confirmation before it proceeds, governed independently of `confirm_permanent_delete` (§2's "`trash` asks too" note; §4's `file.trash` row). **Not yet exposed by `helm-cli settings set`/`settings`** — set it through the desktop Config UI's General section, or by editing `settings.toml` directly |
 
 ```bash
 helm-cli settings --store /tmp/demo-settings.toml set ui.pane_split_percent 63
@@ -356,7 +382,7 @@ helm-cli settings --store /tmp/demo-settings.toml set tools.editor /usr/bin/vim
 helm-cli settings --store /tmp/demo-settings.toml
 #   settings: ui.theme=system ui.first_run_seen=false ui.pane_split_percent=63 keymap.preset=helm-default
 #   tools.editor="/usr/bin/vim" viewer.default_mode=auto viewer.wrap_f3=false
-#   viewer.wrap_quick_view=false panel.show_hidden=true
+#   viewer.wrap_quick_view=false viewer.maximized_f3=false panel.show_hidden=true
 #   panel.sort_key=size panel.sort_direction=asc safety.confirm_permanent_delete=true
 ```
 
@@ -811,7 +837,18 @@ case** makes the whole comparison exact. **Enter** moves next,
 The background worker uses bounded reads and exposes searching byte progress,
 found/not-found, the active match, wrap, and typed failure without blocking
 the workspace command path. Hex/image search, multiline needles, and regex
-are out of scope. `Ctrl+Q` toggles quick-view in the inactive pane. **TUI viewer
+are out of scope. `Ctrl+Q` toggles quick-view in the inactive pane.
+
+**Redesigned F3 dialog (viewer-dialog-redesign):** the desktop viewer opens
+large by default (at least 90% of the shell window in both dimensions) and
+can be maximized to fill the window edge to edge three ways — the header's
+maximize button, **Alt+Enter**, or double-clicking the header itself. The
+maximized/restored state persists across opens through the settings store
+(`viewer.maximized_f3`, "Settings fields" table in §2), the same
+read-at-open/write-on-toggle round trip `viewer.wrap_f3` already uses. The toolbar also carries dedicated
+**Search** and **Go to line** buttons that open the same search/goto bars as
+the `Ctrl+F`/`Ctrl+G` shortcuts, and a status bar shows the file's full path,
+resolved mode, and stats (encoding/size/position) at a glance. **TUI viewer
 chrome (V2-c):** `F3` now opens the same bounded text/hex/image-metadata session.
 Up/Down and PgUp/PgDn scroll, Left/Right clips horizontally, Home resets, `t`/`h`/`i`/`a`
 switch mode, `g` accepts an unsigned offset, and Esc or F3 closes the session.
@@ -944,15 +981,19 @@ keyboard scroll + document card: **shipped**
 
 Total Commander–style **F4 edit**: open the file under the cursor (or an
 explicit path) in the user's configured **external** editor. There is no
-internal editor in MVP — Helm resolves a program from the environment and
-spawns it against a local OS path, then returns (does not wait for the
-editor to exit).
+internal editor in MVP — Helm resolves an editor command, spawns it against
+a local OS path, then returns (does not wait for the editor to exit).
 
-Editor resolution: **`VISUAL`**, then **`EDITOR`** (first non-empty wins).
-Neither set → typed `EditorNotConfigured` with a hint to set one. Paths must
-map through `VfsProvider::to_os_path` (LocalProvider). Remotes, archives, and
-other non-OS providers are refused with an action hint to use a local path or
-copy the file out first; directories are refused (`IsADirectory`).
+Editor resolution: the attached **`tools.editor`** setting, then **`VISUAL`**,
+then **`EDITOR`** (first non-empty wins), then Windows **`notepad.exe`**,
+macOS **`open -e`**, or Linux **`xdg-open`**. `tools.editor`, `VISUAL`, and
+`EDITOR` each name one executable path/name; Helm does not shell-parse
+multiword values. The macOS `-e` argument is fixed platform data added by
+Helm. Unsupported targets with no non-empty override retain the typed
+`EditorNotConfigured` error. Paths must map through `VfsProvider::to_os_path`
+(LocalProvider). Remotes, archives, and other non-OS providers are refused
+with an action hint to use a local path or copy the file out first;
+directories are refused (`IsADirectory`).
 
 Default keymap: **`F4` → `file.edit`**. **`Shift+F4` stays create-only**
 (`file.create` — empty file, no editor launch). Command id `file.edit` is
@@ -970,6 +1011,10 @@ helm-cli keymap resolve 'F4'              # → file.edit
 helm-cli keymap resolve 'Shift+F4'        # → file.create (still create-only)
 ```
 
+This one-shot command has no settings store, so it starts at `VISUAL` rather
+than `tools.editor`. With neither environment override it still uses the host
+default listed above.
+
 **Workspace session:**
 
 ```bash
@@ -982,7 +1027,8 @@ Product loop (until archive):
 (`forge e2e run`).
 
 Status: **shipped** (EditorLauncher + `file.edit` + F4 + `helm-cli edit` +
-fixture e2e). No internal editor; structured editor config deferred to Phase 7.
+fixture e2e). Attached workspaces honour `tools.editor`; one-shot edit retains
+the documented exception above. No internal editor.
 
 ### Directory sizes + open terminal (Phase 6 slice 6f — CLI/core)
 
@@ -1353,11 +1399,11 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.copy_path` | unbound by default; `Ctrl+P` under the `vanilla-tc` preset (see § Keymap customization) | Resolve the cursor entry's path (`Query::CursorPath` reads the same resolution); refuses if nothing is under the cursor. Palette-reachable; rebindable like any other command. Phase 7 — registers the command `ARCHITECTURE.md` §7.2 promises exists, but does not close it: the handler resolves and discards the path, no frontend consumes `Query::CursorPath` to write it anywhere, and no chord is bound by default because binding one would be a keystroke to nothing |
 | `file.mkdir` | `F7` | `{"name":"…"}` |
 | `file.create` | `Shift+F4` | `{"name":"…"}`; empty file in the active pane (create-only; no editor) |
-| `file.edit` | `F4` | `{"path":"…"}?`; open local OS path in `VISUAL`/`EDITOR` (cursor file if path omitted); remotes/archives refused |
+| `file.edit` | `F4` | `{"path":"…"}?`; open a local OS path using attached `tools.editor`, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open` (cursor file if path omitted); remotes/archives refused |
 | `file.multi_rename.preview` | `Ctrl+M` | `{"search":"…","replace":"…","counter_start":N,"counter_step":N,"counter_width":N,"case":"none\|upper\|lower\|title"}` — live preview on chosen paths; no writes |
 | `file.multi_rename.apply` | — | Same rules as preview; one MultiRename job; arms single-slot undo |
 | `file.multi_rename.undo` | — | Reverse the last successful apply (one queued job) |
-| `file.trash` | `F8` / `Delete` | Move chosen paths to the OS trash (recoverable) |
+| `file.trash` | `F8` / `Delete` | Move chosen paths to the OS trash (recoverable); refuses an unconfirmed call with a typed error naming the target(s) while `[safety] confirm_trash` is on (the default, governed independently of `confirm_permanent_delete`) — see the settings row above and §2's "`trash` asks too" note. A target that cannot resolve an OS path (archive members, most remotes) always asks and, once confirmed, is permanently deleted via the provider instead (ADR-0029) |
 | `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so; refuses an unconfirmed call with a typed error naming the target(s) while `[safety] confirm_permanent_delete` is on (the default) — see the settings row above and ADR-0058 |
 | `file.open_system` | — (document card button) | `{"path":"…"?}` — hand a local file to the OS default handler, detached (cursor file if `path` omitted); refuses without spawning for a non-OS-mapped path (remote/archive) or a missing target |
 | `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | Stored immediately in `data_dir()/hotlist.toml`. Desktop: `Ctrl+D` opens the hotlist picker (add current / go by name); entries survive restart |
@@ -1409,12 +1455,17 @@ exactly the caller that can answer a parked job. **Exception:** `file.create` su
 `SubmitJob` and states its own policy.
 
 `F8` and `Delete` bind to `file.trash` (Phase 3C): recoverable delete through the OS trash /
-recycle bin. `Shift+Delete` stays on `file.delete_permanent` — permanent and recursive, and, since
+recycle bin, refused unless confirmed while `[safety] confirm_trash` is on (the default, since
+`confirm-trash-delete`; see §2's "`trash` asks too" note). `Shift+Delete` stays on
+`file.delete_permanent` — permanent and recursive, and, since
 Phase 7 (ADR-0058), refused unless confirmed while `[safety] confirm_permanent_delete` is on (the
 default; see §2's "`delete` requires `--yes`" note) — and says "permanent" in both its id and its
 title so neither the palette nor a keymap can offer it as the recoverable one. Trash that the OS
-refuses fails the item closed (no fall-through to
-permanent delete).
+trash port itself refuses (a real OS-backed path the platform declines) fails the item closed, with
+no fall-through to permanent delete (ADR-0025); a target the OS trash cannot even address at all —
+`to_os_path` reporting `Unsupported`, e.g. an archive member — is the one case that does fall
+through to a permanent `VfsProvider::delete`, and that fall-through always asks first regardless of
+`confirm_trash` (ADR-0029).
 
 **The desktop shell and `helm-cli workspace` both dispatch them.** The shell resolves the
 chords and forwards file/job commands through the attached engine (§6). A scripted `workspace`
@@ -1513,8 +1564,8 @@ the other configuration diagnostics.
   the dragged row is used. F5/F6 remain the keyboard-equivalent paths; dropping on a child row
   does not target that child directory. The same-pane, external, stale-tab, and stale-listing
   drops do no work. OS drag-out and drag-in are not supported by this slice
-- **A confirmation prompt for `Shift+Delete`**, naming the target in full; dismissing deletes
-  nothing
+- **A confirmation prompt for `F8`/`Delete` and `Shift+Delete`**, naming the target in full and
+  worded for trash vs. permanent delete; dismissing either deletes nothing
 - **The Config UI** (§2): theme, keymap editing, tools/viewer and panel/safety settings — all
   keyboard-operable, all writing to the same `settings.toml`/`keymap.toml` the CLI uses
 - Your tabs' sort order and hidden-file visibility survive a restart, along with the panes,

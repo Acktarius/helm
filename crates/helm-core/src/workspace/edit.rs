@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use helm_platform::editor::{
-    resolve_editor_program, EditorError, EditorLauncher, OsEditorLauncher,
+    resolve_editor_command, EditorError, EditorLauncher, OsEditorLauncher,
 };
 use helm_vfs::{FileType, VPath, VfsError};
 
@@ -58,21 +58,30 @@ impl Workspace {
         // value", the same `.ok()` discipline `new_tab`'s `[panel]` read
         // uses, for the same reason: `file.edit` is not the surface that
         // exists to report a broken settings file, `Query::Settings` is).
+        let has_settings_store = self.settings_store().is_some();
         let configured_editor = self
             .settings_store()
             .and_then(|store| store.load().ok())
             .map(|settings| settings.tools.editor)
             .unwrap_or_default();
-        let editor = resolve_editor_program(&configured_editor).map_err(map_editor_resolve)?;
+        let editor = resolve_editor_command(&configured_editor)
+            .map_err(|err| map_editor_resolve(err, has_settings_store))?;
         self.editor_launcher
             .launch(&editor, &os_path)
             .map_err(map_editor_launch)
     }
 }
 
-fn map_editor_resolve(err: EditorError) -> CoreError {
+fn map_editor_resolve(err: EditorError, has_settings_store: bool) -> CoreError {
     match err {
-        EditorError::NotConfigured { hint } => CoreError::EditorNotConfigured { hint },
+        EditorError::NotConfigured { hint } => CoreError::EditorNotConfigured {
+            hint: if has_settings_store {
+                hint
+            } else {
+                "set VISUAL or EDITOR to a non-empty program path".to_owned()
+            },
+            has_settings_store,
+        },
         other => CoreError::EditorLaunch {
             reason: other.to_string(),
         },
@@ -95,16 +104,78 @@ mod tests {
     use super::*;
     use crate::command::PaneSide;
     use crate::workspace::commands::build_registry;
-    use helm_platform::editor::FakeEditor;
+    use helm_platform::editor::{EditorInvocation, FakeEditor, ResolvedEditorCommand};
     use helm_testkit::FakeVfs;
     use helm_vfs::{LocalProvider, MountTable, VfsProvider};
     use serde_json::json;
-    use std::path::PathBuf;
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
     /// Env mutations are process-global; serialize tests that touch them.
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[derive(Debug, Default)]
+    struct RefusingEditor {
+        attempts: Mutex<Vec<EditorInvocation>>,
+    }
+
+    impl RefusingEditor {
+        fn attempts(&self) -> Vec<EditorInvocation> {
+            self.attempts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        }
+    }
+
+    impl EditorLauncher for RefusingEditor {
+        fn launch(
+            &self,
+            editor: &ResolvedEditorCommand,
+            file: &Path,
+        ) -> std::result::Result<(), EditorError> {
+            let mut args = editor.fixed_args.clone();
+            args.push(file.as_os_str().to_owned());
+            self.attempts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(EditorInvocation {
+                    program: editor.program.clone(),
+                    args,
+                });
+            Err(EditorError::Refused {
+                file: file.display().to_string(),
+                reason: "test launcher refusal".to_owned(),
+            })
+        }
+    }
+
+    fn invocation(program: impl Into<PathBuf>, args: Vec<OsString>) -> EditorInvocation {
+        EditorInvocation {
+            program: program.into(),
+            args,
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn host_fallback_invocation(file: &Path) -> EditorInvocation {
+        invocation("notepad.exe", vec![file.as_os_str().to_owned()])
+    }
+
+    #[cfg(target_os = "macos")]
+    fn host_fallback_invocation(file: &Path) -> EditorInvocation {
+        invocation(
+            "open",
+            vec![OsString::from("-e"), file.as_os_str().to_owned()],
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn host_fallback_invocation(file: &Path) -> EditorInvocation {
+        invocation("xdg-open", vec![file.as_os_str().to_owned()])
+    }
 
     fn vp(s: &str) -> VPath {
         VPath::parse(s).expect("valid test path")
@@ -129,6 +200,56 @@ mod tests {
         wait_listing(ws.column(PaneSide::Left).active().session());
         wait_listing(ws.column(PaneSide::Right).active().session());
         ws
+    }
+
+    fn unsupported_platform_editor_error() -> EditorError {
+        EditorError::NotConfigured {
+            hint: "set the editor setting (tools.editor), or VISUAL/EDITOR, to a non-empty program path"
+                .to_owned(),
+        }
+    }
+
+    #[test]
+    fn editor_not_configured_hint_with_settings_store_names_all_overrides() {
+        let err = map_editor_resolve(unsupported_platform_editor_error(), true);
+
+        assert_eq!(
+            err.to_string(),
+            "external editor not configured: set the editor setting (tools.editor), or VISUAL/EDITOR, to a non-empty program path"
+        );
+        let wire = helm_api::ApiError::from(err);
+        assert_eq!(
+            wire.action.as_deref(),
+            Some("set tools.editor, VISUAL, or EDITOR to a non-empty executable path or name")
+        );
+    }
+
+    #[test]
+    fn editor_not_configured_hint_without_settings_store_names_only_environment() {
+        let err = map_editor_resolve(unsupported_platform_editor_error(), false);
+
+        let reason = err.to_string();
+        assert_eq!(
+            reason,
+            "external editor not configured: set VISUAL or EDITOR to a non-empty program path"
+        );
+        assert!(
+            !reason.contains("tools.editor"),
+            "a workspace without a settings store must not recommend tools.editor: {reason}"
+        );
+
+        let wire = helm_api::ApiError::from(err);
+        assert_eq!(
+            wire.action.as_deref(),
+            Some("set VISUAL or EDITOR to a non-empty executable path or name")
+        );
+        assert!(
+            !wire
+                .action
+                .as_deref()
+                .is_some_and(|action| action.contains("tools.editor")),
+            "a workspace without a settings store must not expose tools.editor in its wire action"
+        );
     }
 
     fn set_cursor_named(ws: &mut Workspace, name: &str) {
@@ -253,7 +374,10 @@ mod tests {
 
         assert_eq!(
             fake.launched(),
-            vec![(PathBuf::from("/usr/bin/visual-ed"), expected_os)],
+            vec![invocation(
+                "/usr/bin/visual-ed",
+                vec![expected_os.into_os_string()],
+            )],
             "VISUAL must win and FakeEditor must record the OS path"
         );
     }
@@ -309,7 +433,10 @@ mod tests {
 
         assert_eq!(
             fake.launched(),
-            vec![(PathBuf::from("/opt/configured-ed"), expected_os)],
+            vec![invocation(
+                "/opt/configured-ed",
+                vec![expected_os.into_os_string()],
+            )],
             "the configured tools.editor setting must win over VISUAL and EDITOR"
         );
     }
@@ -363,8 +490,53 @@ mod tests {
 
         assert_eq!(
             fake.launched(),
-            vec![(PathBuf::from("/usr/bin/visual-ed"), expected_os)],
+            vec![invocation(
+                "/usr/bin/visual-ed",
+                vec![expected_os.into_os_string()],
+            )],
             "an empty configured setting must fall through to VISUAL"
+        );
+    }
+
+    /// Empty VISUAL falls through to EDITOR before the host fallback.
+    #[test]
+    fn file_edit_editor_is_used_when_visual_is_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let left_os = dir.path().join("left");
+        let right_os = dir.path().join("right");
+        std::fs::create_dir(&left_os).expect("left");
+        std::fs::create_dir(&right_os).expect("right");
+        std::fs::write(left_os.join("notes.txt"), b"edit-me").expect("seed");
+
+        let provider = Arc::new(LocalProvider::new(dir.path().to_path_buf()));
+        let provider_dyn = Arc::clone(&provider) as Arc<dyn VfsProvider + Send + Sync>;
+        let mut table = MountTable::new();
+        table.mount(VPath::from_segments(Vec::new()), provider_dyn);
+
+        let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
+        wait_listing(ws.column(PaneSide::Left).active().session());
+        wait_listing(ws.column(PaneSide::Right).active().session());
+
+        let fake = Arc::new(FakeEditor::new());
+        ws.set_editor_launcher(Arc::clone(&fake) as Arc<dyn EditorLauncher>);
+        let registry = build_registry().expect("registry");
+        let expected_os = provider
+            .to_os_path(&vp("/left/notes.txt"))
+            .expect("local OS path");
+
+        with_editor_env(Some(""), Some("/usr/bin/editor-ed"), || {
+            registry
+                .dispatch(&mut ws, "file.edit", json!({ "path": "/left/notes.txt" }))
+                .expect("file.edit on local file");
+        });
+
+        assert_eq!(
+            fake.launched(),
+            vec![invocation(
+                "/usr/bin/editor-ed",
+                vec![expected_os.into_os_string()],
+            )],
+            "empty VISUAL must fall through to EDITOR"
         );
     }
 
@@ -404,7 +576,7 @@ mod tests {
 
         assert_eq!(
             fake.launched(),
-            vec![(PathBuf::from("/bin/ed"), expected_os)]
+            vec![invocation("/bin/ed", vec![expected_os.into_os_string()],)]
         );
     }
 
@@ -443,9 +615,10 @@ mod tests {
         assert!(fake.launched().is_empty());
     }
 
-    /// Missing VISUAL/EDITOR → typed not-configured, no spawn.
+    /// Empty overrides use the supported host platform's typed command.
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     #[test]
-    fn file_edit_missing_editor_is_typed_failure() {
+    fn file_edit_empty_overrides_use_host_platform_fallback() {
         let dir = tempfile::tempdir().expect("tempdir");
         let left_os = dir.path().join("left");
         let right_os = dir.path().join("right");
@@ -462,29 +635,137 @@ mod tests {
         wait_listing(ws.column(PaneSide::Left).active().session());
         wait_listing(ws.column(PaneSide::Right).active().session());
 
+        let settings_dir = tempfile::tempdir().expect("settings dir");
+        let settings_store = crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
+        settings_store
+            .save(&crate::Settings::default())
+            .expect("seed empty editor setting");
+        ws.set_settings_store(settings_store);
+
         let fake = Arc::new(FakeEditor::new());
         ws.set_editor_launcher(Arc::clone(&fake) as Arc<dyn EditorLauncher>);
         let registry = build_registry().expect("registry");
 
-        let err = with_editor_env(None, None, || {
+        with_editor_env(Some(""), Some(""), || {
             registry
                 .dispatch(&mut ws, "file.edit", json!({ "path": "/left/notes.txt" }))
-                .expect_err("must fail when editor unset")
+                .expect("supported host must resolve its platform editor")
         });
-        match err {
-            CoreError::EditorNotConfigured { hint } => {
-                let lower = hint.to_lowercase();
-                assert!(
-                    hint.contains("VISUAL") || lower.contains("visual"),
-                    "hint must name VISUAL, got: {hint}"
-                );
-                assert!(
-                    hint.contains("EDITOR") || lower.contains("editor"),
-                    "hint must name EDITOR, got: {hint}"
-                );
-            }
-            other => panic!("expected EditorNotConfigured, got {other:?}"),
-        }
-        assert!(fake.launched().is_empty());
+
+        let expected_os = provider
+            .to_os_path(&vp("/left/notes.txt"))
+            .expect("local OS path");
+        assert_eq!(
+            fake.launched(),
+            vec![host_fallback_invocation(&expected_os)],
+            "the host fallback must preserve fixed arguments and append the file last"
+        );
+    }
+
+    /// A selected configured program's typed refusal is final: no fallback retry.
+    #[test]
+    fn file_edit_configured_launch_refusal_is_final() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let left_os = dir.path().join("left");
+        let right_os = dir.path().join("right");
+        std::fs::create_dir(&left_os).expect("left");
+        std::fs::create_dir(&right_os).expect("right");
+        std::fs::write(left_os.join("notes.txt"), b"edit-me").expect("seed");
+
+        let provider = Arc::new(LocalProvider::new(dir.path().to_path_buf()));
+        let provider_dyn = Arc::clone(&provider) as Arc<dyn VfsProvider + Send + Sync>;
+        let mut table = MountTable::new();
+        table.mount(VPath::from_segments(Vec::new()), provider_dyn);
+
+        let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
+        wait_listing(ws.column(PaneSide::Left).active().session());
+        wait_listing(ws.column(PaneSide::Right).active().session());
+
+        let settings_dir = tempfile::tempdir().expect("settings dir");
+        let settings_store = crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
+        let settings = crate::Settings {
+            tools: crate::ToolsSettings {
+                editor: "/opt/refused-configured-ed".to_owned(),
+            },
+            ..Default::default()
+        };
+        settings_store.save(&settings).expect("seed settings");
+        ws.set_settings_store(settings_store);
+
+        let refusing = Arc::new(RefusingEditor::default());
+        ws.set_editor_launcher(Arc::clone(&refusing) as Arc<dyn EditorLauncher>);
+        let registry = build_registry().expect("registry");
+        let expected_os = provider
+            .to_os_path(&vp("/left/notes.txt"))
+            .expect("local OS path");
+
+        let err = with_editor_env(
+            Some("/usr/bin/unused-visual-ed"),
+            Some("/usr/bin/unused-editor-ed"),
+            || {
+                registry
+                    .dispatch(&mut ws, "file.edit", json!({ "path": "/left/notes.txt" }))
+                    .expect_err("configured launcher refusal must remain final")
+            },
+        );
+
+        assert!(
+            matches!(err, CoreError::EditorLaunch { .. }),
+            "launcher refusal must remain a typed core launch error, got {err:?}"
+        );
+        assert_eq!(
+            refusing.attempts(),
+            vec![invocation(
+                "/opt/refused-configured-ed",
+                vec![expected_os.into_os_string()],
+            )],
+            "the selected configured editor must be attempted exactly once"
+        );
+    }
+
+    /// A selected environment program's typed refusal is final: no fallback retry.
+    #[test]
+    fn file_edit_environment_launch_refusal_is_final() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let left_os = dir.path().join("left");
+        let right_os = dir.path().join("right");
+        std::fs::create_dir(&left_os).expect("left");
+        std::fs::create_dir(&right_os).expect("right");
+        std::fs::write(left_os.join("notes.txt"), b"edit-me").expect("seed");
+
+        let provider = Arc::new(LocalProvider::new(dir.path().to_path_buf()));
+        let provider_dyn = Arc::clone(&provider) as Arc<dyn VfsProvider + Send + Sync>;
+        let mut table = MountTable::new();
+        table.mount(VPath::from_segments(Vec::new()), provider_dyn);
+
+        let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
+        wait_listing(ws.column(PaneSide::Left).active().session());
+        wait_listing(ws.column(PaneSide::Right).active().session());
+
+        let refusing = Arc::new(RefusingEditor::default());
+        ws.set_editor_launcher(Arc::clone(&refusing) as Arc<dyn EditorLauncher>);
+        let registry = build_registry().expect("registry");
+        let expected_os = provider
+            .to_os_path(&vp("/left/notes.txt"))
+            .expect("local OS path");
+
+        let err = with_editor_env(Some("/usr/bin/refused-visual-ed"), None, || {
+            registry
+                .dispatch(&mut ws, "file.edit", json!({ "path": "/left/notes.txt" }))
+                .expect_err("environment launcher refusal must remain final")
+        });
+
+        assert!(
+            matches!(err, CoreError::EditorLaunch { .. }),
+            "launcher refusal must remain a typed core launch error, got {err:?}"
+        );
+        assert_eq!(
+            refusing.attempts(),
+            vec![invocation(
+                "/usr/bin/refused-visual-ed",
+                vec![expected_os.into_os_string()],
+            )],
+            "the selected environment editor must be attempted exactly once"
+        );
     }
 }

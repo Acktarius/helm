@@ -1,0 +1,24 @@
+{
+  "change": "viewer-dialog-redesign",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Large, maximizable, restructured F3 viewer dialog",
+      "library": "overlays/ViewerOverlay.tsx chrome + dedicated .viewer-overlay CSS states",
+      "runtimeOwner": "view.open dispatch rendering ViewerOverlay in main.tsx; maximize via header button / Alt+Enter / header double-click",
+      "writes": "viewer.maximized_f3 through Command::UpdateSettings on toggle",
+      "reads": "Query::Settings viewer.maximized_f3 at open; existing view session queries",
+      "uiConsumer": "F3 viewer in the desktop shell (both themes)",
+      "evidence": "apps/helm-desktop/frontend/src/overlays/viewerChrome.test.ts + viewerOverlayChrome.source.test.ts (vitest, chrome logic + testid/source-shape); apps/helm-desktop/frontend/e2e/viewer-dialog.spec.ts (real WebKitGTK webview: >=90% large default, maximize button fills edge-to-edge, Alt+Enter restores, both persist through close/reopen via viewer.maximized_f3, viewer-search-open opens the shared search bar and finds a fixture-specific hit, status bar shows real path/mode/stats); e2e/viewer-open-close.spec.ts, e2e/file-preview.spec.ts (excluding the pre-existing F91 'F3 deep scroll' failure), e2e/quick-view-focus.spec.ts, e2e/v2-b-workflows.spec.ts re-run green — product loop: openspec/changes/viewer-dialog-redesign/scripts/e2e-viewer-dialog.sh"
+    },
+    {
+      "capability": "Persisted viewer.maximized_f3 setting",
+      "library": "helm-core settings schema/parse/serialize + helm-api UpdateSettings wire field",
+      "runtimeOwner": "workspace update_settings; helm-cli settings field; frontend toggle",
+      "writes": "settings.toml viewer.maximized_f3",
+      "reads": "typed settings query",
+      "uiConsumer": "viewer dialog open-state restore",
+      "evidence": "crates/helm-core/src/settings.rs maximized_f3_absent_defaults_false_and_round_trips_independently (omitted defaults false, independent round-trip); apps/helm-cli/src/lib.rs viewer_maximized_f3_cli_round_trip_independently_and_refuse_invalid_boolean (CLI field round-trip + rejected write leaves prior value); crates/helm-api/src/snapshots/helm_api__tests__public_api_schema_snapshot.snap regenerated for the additive UpdateSettings field; core-settings-suites step in e2e.json (cargo test -p helm-core --lib maximized_f3 && cargo test -p helm-api --lib)"
+    }
+  ]
+}

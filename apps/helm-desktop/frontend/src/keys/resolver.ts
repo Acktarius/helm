@@ -14,7 +14,11 @@ import { requiresHotlistPicker } from "../overlays/hotlist";
 import { opensFindPanelWithoutExecute } from "../overlays/routing";
 import { isPageCommand } from "../panel/viewports";
 import { chordFromEvent, type KeyEventLike } from "./chord";
-import { confirmableDeleteCommand, confirmationRequiredTarget } from "./confirmDelete";
+import {
+  confirmableDeleteCommand,
+  confirmationRequiredReason,
+  confirmationRequiredTarget,
+} from "./confirmDelete";
 import { requiresNamePrompt } from "./namePrompt";
 
 /** Pane side carried on executed outcomes when chord args include `pane`. */
@@ -108,6 +112,19 @@ export class ChordResolver {
   #pageRows: (() => number | undefined) | undefined;
   #onWillExecute: ((id: string) => void) | undefined;
   #movementBacklog = new Map<string, number>();
+  /**
+   * Core's `reason` for the most recently resolved `needsConfirmation`
+   * outcome, or `null`.
+   *
+   * Deliberately not a field on {@link FeedOutcome} itself: callers assert
+   * that outcome's exact shape (`resolver.test.ts`), and adding a field there
+   * would change what a `toEqual` on it already checks. This is the side
+   * channel `keys/keyboardRoute.ts` reads it through instead, to fill
+   * {@link ConfirmDeleteRequest.reason}. Reset on every feed, so a stale
+   * reason from an earlier refusal can never attach to a later, unrelated
+   * one.
+   */
+  #lastConfirmationReason: string | null = null;
 
   constructor(options: ChordResolverOptions = {}) {
     this.#pageRows = options.pageRows;
@@ -117,6 +134,11 @@ export class ChordResolver {
   /** Chords fed so far and not yet resolved — for a "pending" indicator. */
   get sequence(): readonly string[] {
     return this.#sequence;
+  }
+
+  /** See {@link ChordResolver.#lastConfirmationReason}. */
+  get lastConfirmationReason(): string | null {
+    return this.#lastConfirmationReason;
   }
 
   /** Abandon a partial sequence (a click elsewhere, a lost focus). */
@@ -161,6 +183,7 @@ export class ChordResolver {
   }
 
   async #resolveAndExecute(chord: string): Promise<FeedOutcome> {
+    this.#lastConfirmationReason = null;
     const candidate = [...this.#sequence, chord];
     let resolution: ChordResolution;
     try {
@@ -213,6 +236,7 @@ export class ChordResolver {
       // have acted on, so the shell can ask and re-issue.
       const target = confirmableDeleteCommand(id) ? confirmationRequiredTarget(err) : null;
       if (target !== null) {
+        this.#lastConfirmationReason = confirmationRequiredReason(err);
         return { kind: "needsConfirmation", id, target };
       }
       return { kind: "failed", message: err instanceof Error ? err.message : String(err) };

@@ -1,0 +1,24 @@
+{
+  "change": "confirm-trash-delete",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "trash-confirm-core-scenarios",
+      "cmd": "cargo test -p helm-core --test file_commands 2>&1 | tee /tmp/e2e-trash-core.txt; rg -q 'test result: ok' /tmp/e2e-trash-core.txt && ! rg -q 'FAILED' /tmp/e2e-trash-core.txt && echo TRASH_CORE_OK",
+      "expect": "TRASH_CORE_OK",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "trash-confirm-tui-scenarios",
+      "cmd": "cargo test -p helm-tui --lib -- f8_trash shift_delete confirm_trash_prompt 2>&1 | tee /tmp/e2e-trash-tui.txt; rg -q 'test result: ok' /tmp/e2e-trash-tui.txt && ! rg -q 'FAILED' /tmp/e2e-trash-tui.txt && echo TRASH_TUI_OK",
+      "expect": "TRASH_TUI_OK",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "trash-confirm-desktop-ui",
+      "cmd": "npm --prefix apps/helm-desktop/frontend run build >/tmp/e2e-trash-ui.txt 2>&1 && cargo build -p helm-desktop --features e2e-testing --release >>/tmp/e2e-trash-ui.txt 2>&1 && cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npm run test:e2e -- e2e/trash-confirm.spec.ts e2e/trash-confirm-cancel.spec.ts 2>&1 | tee -a /tmp/e2e-trash-ui.txt; rg -q ' passed' /tmp/e2e-trash-ui.txt && ! rg -q ' failed' /tmp/e2e-trash-ui.txt && echo TRASH_DESKTOP_UI_OK",
+      "expect": "TRASH_DESKTOP_UI_OK",
+      "timeoutMs": 1500000
+    }
+  ]
+}

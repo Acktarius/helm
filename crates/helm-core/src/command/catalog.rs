@@ -52,8 +52,8 @@ use super::args::{
     HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs,
     PageArgs, PaneArgs, PatternArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
-    TabActivateArgs, TabCloseArgs, ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs,
-    ViewSearchNavigateArgs, ViewSetModeArgs, ViewTargetArgs,
+    TabActivateArgs, TabCloseArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs,
+    ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTargetArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -424,7 +424,17 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Panel,
             Some("F9"),
         ),
-        CommandMeta::new::<NoArgs>(
+        // confirm-trash-delete task 1.2: `TrashArgs`, not `NoArgs` — a
+        // `confirmed` flag defaulting to unconfirmed, gated by `[safety]
+        // confirm_trash` (workspace::commands' handler), and independently
+        // refused whenever any chosen target cannot resolve an OS path
+        // (ADR-0029's permanent-delete fallback), regardless of that
+        // setting. It deserializes from `null` exactly like `NoArgs` did, so
+        // the shipped F8/Delete chords above still dispatch unchanged; see
+        // `TrashArgs`'s doc comment for why that matters here specifically
+        // (`Registry::validate_args` would refuse to let this id be rebound
+        // otherwise).
+        CommandMeta::new::<TrashArgs>(
             CommandId::new("file.trash"),
             "Delete to Trash",
             Category::File,
@@ -945,6 +955,33 @@ mod tests {
             meta.args_schema, name_args_schema,
             "file.pack must require a NameArgs name field"
         );
+    }
+
+    /// confirm-trash-delete task 1.2: `file.trash` now carries a `confirmed`
+    /// flag ([`TrashArgs`]), not [`NoArgs`] — mirroring
+    /// `delete_permanent_uses_the_delete_permanent_args_schema_not_no_args`
+    /// below for the same reason: the shipped F8/Delete chords dispatch with
+    /// no args at all, so `null` must still parse (proven directly against
+    /// the deserializer in `command::args`'s tests, and against a live
+    /// dispatch in `helm-core/tests/file_commands.rs`).
+    #[test]
+    fn file_trash_uses_trash_args_schema_not_no_args() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "file.trash")
+            .expect("file.trash must be in the catalog");
+        let no_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>();
+        let trash_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<TrashArgs>();
+        assert_ne!(
+            meta.args_schema, no_args_schema,
+            "file.trash must take a confirmation argument, not NoArgs"
+        );
+        assert_eq!(meta.args_schema, trash_schema);
+        assert_eq!(meta.default_binding, Some("F8"));
     }
 
     /// command-registry: trash is discoverable; its identity must not claim

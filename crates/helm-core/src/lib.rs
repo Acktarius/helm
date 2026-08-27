@@ -40,7 +40,7 @@ pub use connections::{
     default_path as connections_default_path, ConnectionKind, ConnectionStore, SavedConnection,
 };
 pub use dispatch::{handle_command, handle_query, to_api_event};
-pub use error::{CoreError, Result};
+pub use error::{ConfirmationSubject, CoreError, Result};
 pub use find::{
     FindFilters, FindHit, FindOptions, FindQuery, FindSession, FindSummary, FindTarget,
 };

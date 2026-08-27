@@ -442,6 +442,7 @@ mod tests {
                 default_mode: crate::ViewerDefaultMode::Hex,
                 wrap_f3: false,
                 wrap_quick_view: false,
+                maximized_f3: false,
             },
             ..Default::default()
         };
@@ -479,6 +480,7 @@ mod tests {
                 default_mode: crate::ViewerDefaultMode::Hex,
                 wrap_f3: false,
                 wrap_quick_view: false,
+                maximized_f3: false,
             },
             ..Default::default()
         };

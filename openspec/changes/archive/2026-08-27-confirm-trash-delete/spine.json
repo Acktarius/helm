@@ -1,0 +1,42 @@
+{
+  "change": "confirm-trash-delete",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "os-trash: trash requires confirmation (setting-gated + unconditional permanent fallback)",
+      "library": "crates/helm-core/src/workspace/commands.rs (file.trash handler, TrashArgs, confirm_trash_required) + crates/helm-core/src/error.rs (ConfirmationSubject)",
+      "runtimeOwner": "file.trash command dispatch — F8/Delete chords, desktop fn bar, context menu, palette, TUI key loop",
+      "writes": "typed ConfirmationRequired refusal (nothing submitted) or JobRequest::Trash submission",
+      "reads": "[safety] confirm_trash + per-target provider to_os_path probe (permanent subset)",
+      "uiConsumer": "desktop confirm-delete prompt (trash wording + reason) and helm-tui y/n prompt",
+      "evidence": ".forge/sessions/20260827T093348Z-confirm-trash-delete-f2b234/tasks/1.4/tdd-runs.jsonl (cargo test -p helm-core --test file_commands, 5 delta scenarios) + apps/helm-desktop/frontend/e2e/trash-confirm.spec.ts"
+    },
+    {
+      "capability": "settings-store: [safety] confirm_trash (boolean, default true)",
+      "library": "crates/helm-core/src/settings.rs (SafetySettings) + crates/helm-core/src/dispatch.rs + crates/helm-api/src/lib.rs (UpdateSettings/SafetySettingsSnapshot)",
+      "runtimeOwner": "settings.set via Command::UpdateSettings -> Workspace::update_settings",
+      "writes": "settings.toml [safety] confirm_trash",
+      "reads": "stored settings snapshot",
+      "uiConsumer": "desktop Config UI General section toggle (data-testid general-confirm-trash)",
+      "evidence": ".forge/sessions/20260827T093348Z-confirm-trash-delete-f2b234/tasks/2.1/tdd-runs.jsonl (update_settings_writes_every_new_field_end_to_end: snapshot + on-disk TOML asserted)"
+    },
+    {
+      "capability": "desktop-config-ui: trash confirmable through the shared gate with trash-honest wording",
+      "library": "apps/helm-desktop/frontend/src/keys/confirmDelete.ts + keys/ConfirmDeletePrompt.tsx + shellCommandRoute.ts + keys/resolver.ts + keys/keyboardRoute.ts + overlays/general.ts",
+      "runtimeOwner": "main.tsx routing: routeKeyDown (chords), routeShellActivation (fn bar + context menu) -> ConfirmDeleteGate",
+      "writes": "confirmed re-dispatch of the refused command id with {confirmed:true}; settings write for the toggle",
+      "reads": "ApiError kind/target/reason from the refusal",
+      "uiConsumer": "confirm-delete-prompt dialog (title Delete to Trash?, reason rendered whole, scoped to file.trash)",
+      "evidence": ".forge/sessions/20260827T093348Z-confirm-trash-delete-f2b234/tasks/3.1..3.3/tdd-runs.jsonl + apps/helm-desktop/frontend/e2e/trash-confirm.spec.ts and trash-confirm-cancel.spec.ts (real WebKitGTK; both guard-demonstrated red)"
+    },
+    {
+      "capability": "helm-tui: trash asks in-app (y re-dispatches confirmed, n/Esc cancels)",
+      "library": "apps/helm-tui/src/app.rs (execute_or_confirm, handle_confirm_delete_key) + apps/helm-tui/src/mode.rs (ConfirmDelete, confirm_trash_prompt)",
+      "runtimeOwner": "TUI key loop execute path for file.trash (F8/Delete)",
+      "writes": "confirmed re-dispatch {\"confirmed\": true} of the parked command id",
+      "reads": "ApiError reason (permanent-fallback marker phrase, test-locked both sides)",
+      "uiConsumer": "TUI bottom-line y/n prompt",
+      "evidence": ".forge/sessions/20260827T093348Z-confirm-trash-delete-f2b234/tasks/4.1/tdd-runs.jsonl (f8_trash_prompts_and_y_trashes_via_confirmed_redispatch asserts the file leaves disk; f8_trash_n_cancels_and_keeps_the_file)"
+    }
+  ]
+}

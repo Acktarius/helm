@@ -15,14 +15,14 @@ function settingsWithPaneSplit(paneSplitPercent: number): SettingsSnapshot {
   return {
     keymap: { preset: "helm-default" },
     panel: { show_hidden: false, sort_direction: "Asc", sort_key: "Name" },
-    safety: { confirm_permanent_delete: true },
+    safety: { confirm_permanent_delete: true, confirm_trash: true },
     tools: { editor: "" },
     ui: {
       first_run_seen: false,
       pane_split_percent: paneSplitPercent,
       theme: "system",
     },
-    viewer: { default_mode: "auto", wrap_f3: false, wrap_quick_view: false },
+    viewer: { default_mode: "auto", maximized_f3: false, wrap_f3: false, wrap_quick_view: false },
   };
 }
 

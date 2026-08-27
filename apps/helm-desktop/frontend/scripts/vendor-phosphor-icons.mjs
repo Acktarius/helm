@@ -33,6 +33,8 @@ const ROLES = {
   provSftp: "prov-sftp.svg",
   provArchive: "prov-archive.svg",
   provVirtual: "prov-virtual.svg",
+  cornersOut: "corners-out.svg",
+  cornersIn: "corners-in.svg",
 };
 
 function pathOf(file) {

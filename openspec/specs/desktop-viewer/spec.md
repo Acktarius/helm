@@ -20,6 +20,19 @@ derived from the reported window byte position. Text SHALL be selectable,
 a wrap toggle SHALL be available in text mode, and core-provided syntax
 spans SHALL render with theme-token styling in both light and dark themes.
 
+The viewer dialog SHALL open large by default (at least 90% of the shell
+window in both dimensions on common desktop sizes) and SHALL offer a
+maximize/restore control — reachable by button, by Alt+Enter, and by
+double-clicking the header — that fills the shell window edge to edge. The
+maximized preference SHALL persist through the settings store
+(`viewer.maximized_f3`) so the viewer reopens in the state it was last
+used. The chrome SHALL be structured as a header (file identity and window
+controls), a toolbar (mode selection as a segmented control, the wrap
+toggle, and buttons surfacing viewer search and go-to-line), the preview
+filling the remaining space, and a status bar carrying the session
+metadata and position; styling SHALL use theme tokens only and hold in
+both light and dark themes.
+
 While a window fetch is in flight, at most one fetch SHALL be outstanding
 with at most one queued rerun that re-reads the scroll position when it
 runs, and a landed window from a superseded session, mode, or path MUST NOT
@@ -48,6 +61,22 @@ be presented.
   mode
 - **THEN** keyword, comment, and string spans from the wire render with
   distinct theme-token styling, and unmarked text renders plain
+
+#### Scenario: Maximize fills the window and persists
+- **WHEN** the user toggles maximize (button, Alt+Enter, or header
+  double-click), closes the viewer, and opens another file with F3
+- **THEN** the dialog fills the shell window edge to edge before closing,
+  and the next viewer opens already maximized
+
+#### Scenario: Restore returns to the large default
+- **WHEN** a maximized viewer's restore control is activated
+- **THEN** the dialog returns to the large default size and the persisted
+  preference records the restored state
+
+#### Scenario: Search and go-to-line are discoverable
+- **WHEN** the viewer toolbar's search (or go-to-line) button is activated
+- **THEN** the same search (or goto) bar opens as the Ctrl+F (or Ctrl+G)
+  shortcut produces
 
 ### Requirement: Viewer mode switching and navigation use the core commands
 Mode changes SHALL dispatch `view.set_mode` and re-query; goto SHALL dispatch

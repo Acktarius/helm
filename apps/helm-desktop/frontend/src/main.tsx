@@ -2459,6 +2459,7 @@ function App(props: AppProps) {
       activeTab: activeTabId,
       gate: confirmDeleteGate,
       feed: (keyEvent) => resolver.feed(keyEvent),
+      confirmationReason: () => resolver.lastConfirmationReason,
       allowEditableTarget: (keyEvent) =>
         quickViewEnabled() && isQuickViewEditableShortcut(keyEvent),
       routeLocalShortcut: (keyEvent) =>

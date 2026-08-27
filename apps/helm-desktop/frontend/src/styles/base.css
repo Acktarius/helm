@@ -1851,14 +1851,225 @@ body {
   padding: var(--space-2) var(--space-4);
 }
 
+/* ---- viewer dialog chrome (viewer-dialog-redesign) ----
+   `.viewer-overlay` overrides `.shell-overlay`'s sizing wholesale: large by
+   default, edge-to-edge when `viewer-overlay--maximized` (persisted via
+   `viewer.maximized_f3` — see ViewerOverlay.tsx/viewerChrome.ts). Native
+   `<dialog>` centers with `margin: auto`; maximized pins to the viewport
+   instead so a 100vw/100vh box cannot pick up stray centering slack. No
+   size-transition animation — a maximize/restore is a state swap, not
+   motion the 200ms chrome budget should spend. */
+.viewer-overlay {
+  width: max(90vw, min(110rem, 96vw));
+  height: 92vh;
+  max-width: none;
+  max-height: none;
+}
+
+.viewer-overlay--maximized {
+  width: 100vw;
+  height: 100vh;
+  max-height: none;
+  margin: 0;
+  border-radius: 0;
+}
+
+.viewer-overlay__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  /* Chrome, not content: a double-click here toggles maximize rather than
+     selecting the filename/path text underneath it. */
+  user-select: none;
+}
+
+.viewer-overlay__identity {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.viewer-overlay__file-icon {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  color: var(--text-secondary);
+}
+
+.viewer-overlay__identity-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.viewer-overlay__filename {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.viewer-overlay__dirname {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.viewer-overlay__header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+}
+
+.viewer-overlay__icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+
+.viewer-overlay__icon-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.viewer-overlay__icon-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.viewer-overlay__icon-btn[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+.viewer-overlay__icon-btn svg {
+  width: 1.1rem;
+  height: 1.1rem;
+}
+
+.viewer-overlay__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* Segmented mode control: one connected group on a sunken well, the
+   selected segment taking the same accent fill as `.shell-overlay__btn--
+   primary` (reuses that gated accent/accent-ink pair rather than inventing
+   a new one). Mirrors `.find-overlay__segmented`'s shape. */
+.viewer-overlay__segmented {
+  display: inline-flex;
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+  padding: 2px;
+  gap: 2px;
+}
+
+.viewer-overlay__segment {
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+
+.viewer-overlay__segment:hover {
+  color: var(--text-primary);
+}
+
+.viewer-overlay__segment:disabled {
+  cursor: default;
+}
+
+.viewer-overlay__segment--active,
+.viewer-overlay__segment--active:hover {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.viewer-overlay__toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: auto;
+}
+
 /* The viewer owns a virtualized inner scroller. Give it a real viewport
    instead of letting the generic dialog body grow to the spacer height and
    become the scrolling element itself. */
 .viewer-overlay__body {
   display: flex;
   flex-direction: column;
-  height: 60vh;
+  flex: 1;
+  min-height: 0;
   overflow: hidden;
+}
+
+.viewer-overlay__status {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-4);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.viewer-overlay__status-segment {
+  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewer-overlay__status-segment:not(:first-child) {
+  padding-left: var(--space-2);
+  border-left: 1px solid var(--border-subtle);
+}
+
+/* The full path is the one segment that can genuinely overflow; it
+   truncates from the LEFT (the RTL/plaintext trick below) so the file name
+   at the tail stays visible instead of the drive/share prefix. */
+.viewer-overlay__status-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  direction: rtl;
+  text-align: left;
+  unicode-bidi: plaintext;
 }
 
 .shell-overlay__loading {

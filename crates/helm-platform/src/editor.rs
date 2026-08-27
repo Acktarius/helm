@@ -9,16 +9,18 @@
 //! | Type | Role |
 //! | ---- | ---- |
 //! | [`OsEditorLauncher`] | Production — detached `Command::spawn` of the editor program |
-//! | [`FakeEditor`] | Tests — records `(editor, file)` invocations; can refuse |
+//! | [`FakeEditor`] | Tests — records complete editor invocations; can refuse |
 //!
-//! Editor program resolution lives in [`resolve_editor_program`] (configured
-//! setting, then `VISUAL`, then `EDITOR`). Missing/empty everywhere →
+//! Editor command resolution lives in [`resolve_editor_command`] (configured
+//! setting, then `VISUAL`, then `EDITOR`, then the supported-platform
+//! default). Missing/empty everywhere on an unsupported platform →
 //! [`EditorError::NotConfigured`].
 //!
 //! Inject either behind `dyn EditorLauncher` (or a generic bound). Prefer
 //! `helm_platform::editor::…` imports — same module-path style as
 //! [`crate::trash`].
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -28,10 +30,11 @@ use thiserror::Error;
 /// Failures from resolving or launching an external editor.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum EditorError {
-    /// Neither `VISUAL` nor `EDITOR` is set to a non-empty value.
+    /// No configured/environment override is non-empty and this platform has
+    /// no supported default editor command.
     #[error("external editor not configured: {hint}")]
     NotConfigured {
-        /// Human-readable hint naming both env vars and what to set.
+        /// Human-readable hint naming the available overrides.
         hint: String,
     },
 
@@ -56,12 +59,61 @@ pub enum EditorError {
     },
 }
 
+/// Editor executable plus arguments fixed by resolution.
+///
+/// The target file is deliberately absent. [`EditorLauncher::launch`] appends
+/// it as the final process argument.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedEditorCommand {
+    /// Executable name or path passed directly to [`Command::new`].
+    pub program: PathBuf,
+    /// Arguments placed between the executable and target file.
+    pub fixed_args: Vec<OsString>,
+}
+
+impl ResolvedEditorCommand {
+    fn program(program: impl Into<PathBuf>) -> Self {
+        Self {
+            program: program.into(),
+            fixed_args: Vec::new(),
+        }
+    }
+
+    fn with_fixed_args(
+        program: impl Into<PathBuf>,
+        fixed_args: impl IntoIterator<Item = impl Into<OsString>>,
+    ) -> Self {
+        Self {
+            program: program.into(),
+            fixed_args: fixed_args.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    fn for_file(&self, file: &Path) -> EditorInvocation {
+        let mut args = self.fixed_args.clone();
+        args.push(file.as_os_str().to_owned());
+        EditorInvocation {
+            program: self.program.clone(),
+            args,
+        }
+    }
+}
+
+/// Complete process invocation recorded by [`FakeEditor`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorInvocation {
+    /// Executable name or path.
+    pub program: PathBuf,
+    /// Every process argument, including the target file as the last item.
+    pub args: Vec<OsString>,
+}
+
 /// Injectable seam for launching an external editor on a local OS file path.
 ///
 /// Production code uses [`OsEditorLauncher`]. Tests substitute [`FakeEditor`]
 /// so launches can be asserted without spawning a real process.
 pub trait EditorLauncher: Send + Sync {
-    /// Start `editor` as a detached child with `file` as an argument.
+    /// Start `editor` as a detached child with `file` as the final argument.
     ///
     /// Success means the process was started; implementations MUST NOT wait
     /// for the editor to exit.
@@ -69,7 +121,7 @@ pub trait EditorLauncher: Send + Sync {
     /// # Errors
     ///
     /// Typed [`EditorError`] variants for spawn failure or refusal.
-    fn launch(&self, editor: &Path, file: &Path) -> Result<(), EditorError>;
+    fn launch(&self, editor: &ResolvedEditorCommand, file: &Path) -> Result<(), EditorError>;
 }
 
 /// Production editor launcher: detached `std::process::Command` spawn.
@@ -87,14 +139,15 @@ impl OsEditorLauncher {
 }
 
 impl EditorLauncher for OsEditorLauncher {
-    fn launch(&self, editor: &Path, file: &Path) -> Result<(), EditorError> {
+    fn launch(&self, editor: &ResolvedEditorCommand, file: &Path) -> Result<(), EditorError> {
+        let invocation = editor.for_file(file);
         // Drop the Child on success — do not wait for editor exit.
-        Command::new(editor)
-            .arg(file)
+        Command::new(&invocation.program)
+            .args(&invocation.args)
             .spawn()
             .map(|_| ())
             .map_err(|err| EditorError::Spawn {
-                editor: editor.display().to_string(),
+                editor: editor.program.display().to_string(),
                 file: file.display().to_string(),
                 reason: err.to_string(),
             })
@@ -110,8 +163,8 @@ pub struct FakeEditor {
 
 #[derive(Debug, Default)]
 struct FakeEditorState {
-    /// Successful `(editor, file)` launches, in call order.
-    launched: Vec<(PathBuf, PathBuf)>,
+    /// Successful complete process invocations, in call order.
+    launched: Vec<EditorInvocation>,
     /// File paths that return [`EditorError::Refused`] without recording.
     refuse: Vec<PathBuf>,
 }
@@ -133,8 +186,8 @@ impl FakeEditor {
         guard.refuse.push(file.into());
     }
 
-    /// `(editor, file)` pairs from successful launches, in call order.
-    pub fn launched(&self) -> Vec<(PathBuf, PathBuf)> {
+    /// Complete successful invocations, in call order.
+    pub fn launched(&self) -> Vec<EditorInvocation> {
         let guard = self
             .inner
             .lock()
@@ -144,7 +197,7 @@ impl FakeEditor {
 }
 
 impl EditorLauncher for FakeEditor {
-    fn launch(&self, editor: &Path, file: &Path) -> Result<(), EditorError> {
+    fn launch(&self, editor: &ResolvedEditorCommand, file: &Path) -> Result<(), EditorError> {
         let mut guard = self
             .inner
             .lock()
@@ -157,52 +210,64 @@ impl EditorLauncher for FakeEditor {
             });
         }
 
-        guard
-            .launched
-            .push((editor.to_path_buf(), file.to_path_buf()));
+        guard.launched.push(editor.for_file(file));
         Ok(())
     }
 }
 
-/// Resolve the external editor program, preferring `configured` (Helm's own
-/// `tools.editor` setting) over the process environment.
+/// Resolve the external editor command, preferring `configured` (Helm's own
+/// `tools.editor` setting) over the process environment and platform default.
 ///
 /// `configured` wins when non-empty — a user who names an editor in Helm's
 /// own settings has expressed a preference about Helm, while `VISUAL`/
 /// `EDITOR` are machine-wide defaults. An empty `configured` (unset setting,
 /// or no settings store attached) falls through to the environment: `VISUAL`
-/// when set and non-empty, otherwise `EDITOR`. When none of the three yields
-/// a non-empty value, returns [`EditorError::NotConfigured`] with a hint that
-/// names the setting and both variables.
+/// when set and non-empty, otherwise `EDITOR`. When none of the three yields a
+/// non-empty value, Windows uses `notepad.exe`, macOS uses `open -e`,
+/// and Linux uses `xdg-open`. Other platforms return
+/// [`EditorError::NotConfigured`] with a hint that names all overrides.
 ///
 /// # Errors
 ///
-/// [`EditorError::NotConfigured`] when `configured` is empty and both env
-/// vars are missing or empty.
-pub fn resolve_editor_program(configured: &str) -> Result<PathBuf, EditorError> {
+/// [`EditorError::NotConfigured`] when all overrides are empty and the current
+/// platform has no default.
+pub fn resolve_editor_command(configured: &str) -> Result<ResolvedEditorCommand, EditorError> {
+    resolve_editor_command_for_platform(configured, std::env::consts::OS)
+}
+
+fn resolve_editor_command_for_platform(
+    configured: &str,
+    platform: &str,
+) -> Result<ResolvedEditorCommand, EditorError> {
     if !configured.is_empty() {
-        return Ok(PathBuf::from(configured));
+        return Ok(ResolvedEditorCommand::program(configured));
     }
     if let Ok(visual) = std::env::var("VISUAL") {
         if !visual.is_empty() {
-            return Ok(PathBuf::from(visual));
+            return Ok(ResolvedEditorCommand::program(visual));
         }
     }
     if let Ok(editor) = std::env::var("EDITOR") {
         if !editor.is_empty() {
-            return Ok(PathBuf::from(editor));
+            return Ok(ResolvedEditorCommand::program(editor));
         }
     }
-    Err(EditorError::NotConfigured {
-        hint:
-            "set the editor setting (tools.editor), or VISUAL/EDITOR, to a non-empty program path"
+
+    match platform {
+        "windows" => Ok(ResolvedEditorCommand::program("notepad.exe")),
+        "macos" => Ok(ResolvedEditorCommand::with_fixed_args("open", ["-e"])),
+        "linux" => Ok(ResolvedEditorCommand::program("xdg-open")),
+        _ => Err(EditorError::NotConfigured {
+            hint: "set the editor setting (tools.editor), or VISUAL/EDITOR, to a non-empty program path"
                 .to_string(),
-    })
+        }),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
     use std::path::PathBuf;
     use std::sync::Mutex;
 
@@ -239,11 +304,25 @@ mod tests {
         result
     }
 
+    fn resolved(program: &str, fixed_args: &[&str]) -> ResolvedEditorCommand {
+        ResolvedEditorCommand {
+            program: PathBuf::from(program),
+            fixed_args: fixed_args.iter().map(OsString::from).collect(),
+        }
+    }
+
+    fn invocation(program: &str, args: &[&str]) -> EditorInvocation {
+        EditorInvocation {
+            program: PathBuf::from(program),
+            args: args.iter().map(OsString::from).collect(),
+        }
+    }
+
     /// Successful Fake launch must record the editor program and file path.
     #[test]
     fn fake_editor_records_launch_invocation() {
         let fake = FakeEditor::new();
-        let editor = PathBuf::from("/usr/bin/nano");
+        let editor = resolved("/usr/bin/nano", &["--wait"]);
         let file = PathBuf::from("/tmp/notes.txt");
 
         fake.launch(&editor, &file)
@@ -251,8 +330,8 @@ mod tests {
 
         assert_eq!(
             fake.launched(),
-            vec![(editor, file)],
-            "FakeEditor must record the successful (editor, file) launch"
+            vec![invocation("/usr/bin/nano", &["--wait", "/tmp/notes.txt"])],
+            "FakeEditor must record fixed arguments and append the file last"
         );
     }
 
@@ -260,7 +339,7 @@ mod tests {
     #[test]
     fn fake_editor_refused_path_does_not_record_launch() {
         let fake = FakeEditor::new();
-        let editor = PathBuf::from("/usr/bin/vim");
+        let editor = resolved("/usr/bin/vim", &[]);
         let file = PathBuf::from("/tmp/secret.key");
         fake.refuse_path(&file);
 
@@ -291,7 +370,7 @@ mod tests {
     #[test]
     fn fake_editor_records_launches_in_call_order() {
         let fake = FakeEditor::new();
-        let ed = PathBuf::from("ed");
+        let ed = resolved("ed", &[]);
         let a = PathBuf::from("/tmp/a.txt");
         let b = PathBuf::from("/tmp/b.txt");
 
@@ -300,7 +379,16 @@ mod tests {
 
         assert_eq!(
             fake.launched(),
-            vec![(ed.clone(), a), (ed, b)],
+            vec![
+                EditorInvocation {
+                    program: ed.program.clone(),
+                    args: vec![a.into_os_string()],
+                },
+                EditorInvocation {
+                    program: ed.program,
+                    args: vec![b.into_os_string()],
+                },
+            ],
             "launches must be recorded in call order"
         );
     }
@@ -312,7 +400,11 @@ mod tests {
         struct RefuseAll;
 
         impl EditorLauncher for RefuseAll {
-            fn launch(&self, _editor: &Path, file: &Path) -> Result<(), EditorError> {
+            fn launch(
+                &self,
+                _editor: &ResolvedEditorCommand,
+                file: &Path,
+            ) -> Result<(), EditorError> {
                 Err(EditorError::Refused {
                     file: file.display().to_string(),
                     reason: "test double refuses all launches".to_string(),
@@ -322,7 +414,7 @@ mod tests {
 
         let launcher: Box<dyn EditorLauncher> = Box::new(RefuseAll);
         let handle = std::thread::spawn(move || {
-            launcher.launch(Path::new("vim"), Path::new("/tmp/fixture.txt"))
+            launcher.launch(&resolved("vim", &[]), Path::new("/tmp/fixture.txt"))
         });
         let result = handle.join().expect("thread should not panic");
         let err = result.expect_err("RefuseAll must refuse");
@@ -338,120 +430,80 @@ mod tests {
         }
     }
 
-    /// VISUAL wins when both VISUAL and EDITOR are set to non-empty values
-    /// and no setting is configured.
+    /// The configured setting wins over distinct VISUAL, EDITOR, and platform
+    /// choices and carries no fixed arguments.
     #[test]
-    fn resolve_prefers_visual_over_editor() {
+    fn resolve_configured_setting_wins_over_visual_editor_and_platform() {
         with_editor_env(Some("/bin/visual-ed"), Some("/bin/editor-ed"), || {
-            let resolved = resolve_editor_program("").expect("VISUAL set");
+            let command = resolve_editor_command_for_platform("/opt/configured-ed", "linux")
+                .expect("configured setting present");
             assert_eq!(
-                resolved,
-                PathBuf::from("/bin/visual-ed"),
-                "VISUAL must win over EDITOR"
+                command,
+                resolved("/opt/configured-ed", &[]),
+                "the configured setting must win and remain one executable name"
             );
         });
     }
 
-    /// EDITOR is used when VISUAL is unset.
+    /// VISUAL wins over distinct EDITOR and platform choices and carries no
+    /// fixed arguments.
     #[test]
-    fn resolve_uses_editor_when_visual_unset() {
-        with_editor_env(None, Some("/bin/editor-only"), || {
-            let resolved = resolve_editor_program("").expect("EDITOR set");
-            assert_eq!(resolved, PathBuf::from("/bin/editor-only"));
+    fn resolve_visual_wins_over_editor_and_platform() {
+        with_editor_env(Some("/bin/visual-ed"), Some("/bin/editor-ed"), || {
+            let command = resolve_editor_command_for_platform("", "linux").expect("VISUAL set");
+            assert_eq!(command, resolved("/bin/visual-ed", &[]));
         });
     }
 
-    /// Empty VISUAL falls through to EDITOR.
+    /// EDITOR wins over the distinct platform choice when VISUAL is empty and
+    /// carries no fixed arguments.
     #[test]
-    fn resolve_empty_visual_falls_through_to_editor() {
-        with_editor_env(Some(""), Some("/bin/from-editor"), || {
-            let resolved = resolve_editor_program("").expect("EDITOR set");
-            assert_eq!(resolved, PathBuf::from("/bin/from-editor"));
+    fn resolve_editor_wins_over_platform_when_visual_is_empty() {
+        with_editor_env(Some(""), Some("/bin/editor-ed"), || {
+            let command = resolve_editor_command_for_platform("", "linux").expect("EDITOR set");
+            assert_eq!(command, resolved("/bin/editor-ed", &[]));
         });
     }
 
-    /// Missing/empty both vars → typed NotConfigured naming VISUAL and EDITOR.
+    /// Each supported platform has the exact shell-free command shape. The
+    /// macOS fixed argument is separate from the executable.
     #[test]
-    fn resolve_missing_both_returns_not_configured_naming_both_vars() {
+    fn resolve_supported_platform_default_command_shapes() {
         with_editor_env(None, None, || {
-            let err = resolve_editor_program("").expect_err("must fail when unset");
-            match err {
-                EditorError::NotConfigured { hint } => {
-                    let lower = hint.to_lowercase();
-                    assert!(
-                        hint.contains("VISUAL") || lower.contains("visual"),
-                        "hint must name VISUAL, got: {hint}"
-                    );
-                    assert!(
-                        hint.contains("EDITOR") || lower.contains("editor"),
-                        "hint must name EDITOR, got: {hint}"
-                    );
-                }
-                other => panic!("expected NotConfigured, got {other:?}"),
-            }
+            assert_eq!(
+                resolve_editor_command_for_platform("", "windows").expect("Windows default"),
+                resolved("notepad.exe", &[])
+            );
+            assert_eq!(
+                resolve_editor_command_for_platform("", "macos").expect("macOS default"),
+                resolved("open", &["-e"])
+            );
+            assert_eq!(
+                resolve_editor_command_for_platform("", "linux").expect("Linux default"),
+                resolved("xdg-open", &[])
+            );
         });
     }
 
-    /// Empty VISUAL and empty EDITOR → same NotConfigured.
+    /// The public resolver uses the host platform after all overrides are
+    /// exhausted.
     #[test]
-    fn resolve_empty_both_returns_not_configured() {
+    fn resolve_uses_current_platform_default() {
         with_editor_env(Some(""), Some(""), || {
-            let err = resolve_editor_program("").expect_err("empty must fail");
-            assert!(
-                matches!(err, EditorError::NotConfigured { .. }),
-                "expected NotConfigured, got {err:?}"
-            );
-            let msg = err.to_string();
-            assert!(
-                msg.to_lowercase().contains("not configured")
-                    || msg.to_lowercase().contains("visual"),
-                "display should signal not-configured, got: {msg}"
-            );
-        });
-    }
-
-    /// The configured setting wins over both env vars — fixture picks three
-    /// distinct program paths so a passing test proves the *right* one won,
-    /// not merely that resolution ran.
-    #[test]
-    fn resolve_configured_setting_wins_over_visual_and_editor() {
-        with_editor_env(Some("/bin/visual-ed"), Some("/bin/editor-ed"), || {
-            let resolved =
-                resolve_editor_program("/opt/configured-ed").expect("configured setting present");
             assert_eq!(
-                resolved,
-                PathBuf::from("/opt/configured-ed"),
-                "the configured setting must win over VISUAL and EDITOR"
+                resolve_editor_command(""),
+                resolve_editor_command_for_platform("", std::env::consts::OS)
             );
         });
     }
 
-    /// An empty configured setting falls through to the environment rather
-    /// than being treated as a configured (but blank) program.
+    /// Unsupported targets retain the typed error and name all available
+    /// overrides in its hint.
     #[test]
-    fn resolve_empty_configured_setting_falls_through_to_visual() {
-        with_editor_env(Some("/bin/visual-ed"), Some("/bin/editor-ed"), || {
-            let resolved = resolve_editor_program("").expect("VISUAL set");
-            assert_eq!(
-                resolved,
-                PathBuf::from("/bin/visual-ed"),
-                "empty configured setting must fall through to VISUAL, not fail"
-            );
-        });
-    }
-
-    /// Configured setting empty, VISUAL empty/unset, EDITOR unset → typed
-    /// NotConfigured naming the setting and both env vars.
-    ///
-    /// Asserts the literal setting key `tools.editor`, not merely the
-    /// substring "editor" — the hint already contains "editor" verbatim via
-    /// the `EDITOR` env var name, so a weaker `contains("editor")` check
-    /// would pass even if the setting's own name were dropped from the
-    /// message.
-    #[test]
-    fn resolve_all_three_empty_returns_not_configured_naming_the_setting() {
+    fn resolve_unsupported_platform_returns_not_configured() {
         with_editor_env(None, None, || {
-            let err = resolve_editor_program("").expect_err("nothing configured must fail");
+            let err = resolve_editor_command_for_platform("", "unsupported-test-target")
+                .expect_err("unsupported platform must fail");
             match err {
                 EditorError::NotConfigured { hint } => {
                     assert!(
@@ -490,7 +542,7 @@ mod tests {
     #[test]
     fn os_launcher_missing_editor_returns_spawn_error() {
         let launcher = OsEditorLauncher::new();
-        let missing_editor = PathBuf::from("/nonexistent/helm-editor-does-not-exist-xyz");
+        let missing_editor = resolved("/nonexistent/helm-editor-does-not-exist-xyz", &["--wait"]);
         let file = PathBuf::from("/tmp/helm-editor-fixture.txt");
 
         let err = launcher
@@ -503,7 +555,7 @@ mod tests {
                 file: err_file,
                 reason,
             } => {
-                assert_eq!(editor, missing_editor.display().to_string());
+                assert_eq!(editor, missing_editor.program.display().to_string());
                 assert_eq!(err_file, file.display().to_string());
                 assert!(
                     !reason.is_empty(),

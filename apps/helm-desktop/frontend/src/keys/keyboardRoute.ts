@@ -55,6 +55,14 @@ export interface KeyboardRouteDeps {
   gate: ChordConfirmGate;
   /** `ChordResolver.feed`. */
   feed: (event: KeyEventLike) => Promise<FeedOutcome>;
+  /**
+   * `ChordResolver.lastConfirmationReason`, read once a `feed` resolves to
+   * `needsConfirmation` — core's `reason` does not fit on `FeedOutcome`
+   * itself (see that getter's doc), so this is how it reaches
+   * {@link ConfirmDeleteRequest.reason}. Absent callers get an undefined
+   * reason, which the prompt simply shows nothing extra for.
+   */
+  confirmationReason?: () => string | null;
   /** Narrow escape hatch for a product-owned chord from one known input. */
   allowEditableTarget?: (event: RoutableKeyEvent) => boolean;
   /** Shell-owned shortcut offered only after editable/modal ownership checks. */
@@ -179,7 +187,14 @@ export async function routeKeyDown(
       // Core refused and submitted nothing; the shell asks. It does not decide
       // whether to ask — with the confirmation setting off this outcome never
       // occurs, because core stops refusing.
-      deps.gate.request({ commandId: outcome.id, target: outcome.target }, mark);
+      deps.gate.request(
+        {
+          commandId: outcome.id,
+          target: outcome.target,
+          reason: deps.confirmationReason?.() ?? undefined,
+        },
+        mark,
+      );
       break;
     case "failed":
       deps.onFailed(outcome.message);

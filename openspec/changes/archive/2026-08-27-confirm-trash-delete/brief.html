@@ -1,0 +1,97 @@
+<!-- forge-brief-specs-hash:65cd4e4e136dc724 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brief — Ask before deleting to trash</title>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>window.addEventListener('load', () => mermaid.initialize({ startOnLoad: true }));</script>
+<style>
+  body { max-width: 48rem; margin: 2rem auto; padding: 0 1rem;
+         font-family: system-ui, sans-serif; line-height: 1.55; color: #1a1a1a; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.15rem; margin-top: 2rem; }
+  code { background: #f2f2f2; padding: 0.1em 0.3em; border-radius: 3px; }
+  li { margin: 0.3em 0; }
+</style>
+</head>
+<body>
+
+<h1>Ask before deleting to trash</h1>
+
+<h2>TL;DR</h2>
+<p>Today F8/Delete moves files to the trash instantly, with no question — and on
+places that have no trash (inside archives, remote SSH folders) it silently
+deletes them <em>forever</em>. After this change, F8 asks first, the way Total
+Commander always has, and the cases that would be permanent always ask, no
+matter what.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>Pressing F8 or Delete shows a prompt naming exactly what will be
+      deleted; Enter confirms, Esc cancels. Same in the terminal version
+      (y/n).</li>
+  <li>If any of the selected items can't go to the OS trash — archive members,
+      remote files — the prompt says so plainly: those would be gone for good.</li>
+  <li>A new setting, "Confirm delete to trash" (on by default), next to the
+      existing "Confirm permanent delete" in the settings screen. Turn it off
+      and F8 is instant again — <strong>except</strong> for the
+      gone-for-good cases, which always ask.</li>
+  <li><code>helm-cli trash</code> keeps working unprompted — scripts stay
+      scripts, like <code>rm</code>.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>The decision lives in the core engine, not in each window: an unconfirmed
+delete-to-trash is simply refused by core with a typed "needs confirmation"
+answer that names the targets. The desktop and terminal front ends already
+have exactly this dance for Shift+Delete (permanent delete) — they show the
+prompt and re-send the same command marked confirmed. This change teaches that
+existing machinery one more command.</p>
+<pre class="mermaid">
+flowchart TD
+  A[F8 pressed] --> B{Core: all targets\ncan reach OS trash?}
+  B -- "no (archive / remote)" --> C[Refuse: prompt says\n'would be PERMANENT']
+  B -- yes --> D{Setting\n'confirm trash' on?}
+  D -- yes --> E[Refuse: prompt says\n'delete to trash?']
+  D -- no --> F[Trash immediately]
+  C --> G{User confirms?}
+  E --> G
+  G -- Enter/y --> H[Same trash job as today]
+  G -- Esc/n --> I[Nothing deleted]
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>F8/Delete gains one keypress (Enter) by default.</li>
+  <li>One new toggle in the settings screen and one new line in
+      <code>settings.toml</code>: <code>[safety] confirm_trash = true</code>.</li>
+  <li>Existing settings files upgrade safely — the prompt just turns on.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>People used to instant F8 will notice; the toggle is the escape hatch.</li>
+  <li>When a mixed selection has both trash-able and permanent items, one
+      prompt covers all of them (the permanent ones are named) — we don't
+      split the selection.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>No change to how the deletion itself runs, to the CLI, or to
+      Shift+Delete.</li>
+  <li>No per-folder or "only ask for non-empty directories" granularity — one
+      on/off switch.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ul>
+  <li>Core policy: setting + refusal logic in the engine (4 tasks)</li>
+  <li>API surface: expose the new setting to the front ends (1 task)</li>
+  <li>Desktop: prompt wording + settings toggle (3 tasks)</li>
+  <li>Terminal UI: y/n prompt for F8 (1 task)</li>
+  <li>End-to-end proof + docs (2 tasks)</li>
+</ul>
+
+</body>
+</html>

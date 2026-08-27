@@ -189,6 +189,21 @@ impl Panel {
         self._settings_dir = Some(dir);
     }
 
+    /// confirm-trash-delete task 1.4: attach a settings store whose
+    /// `[safety] confirm_trash` is set explicitly to `confirm`, the trash
+    /// analog of [`Self::set_confirm_permanent_delete`].
+    fn set_confirm_trash(&mut self, confirm: bool) {
+        let dir = tempfile::tempdir().expect("settings tempdir");
+        let path = dir.path().join("settings.toml");
+        std::fs::write(
+            &path,
+            format!("version = 1\n[safety]\nconfirm_trash = {confirm}\n"),
+        )
+        .expect("write settings fixture");
+        self.ws.set_settings_store(SettingsStore::at(path));
+        self._settings_dir = Some(dir);
+    }
+
     fn ask(&mut self, query: Query) -> QueryResult {
         handle_query(Some(&mut self.ws), &self.registry, &self.keymap, query)
             .expect("query must answer")
@@ -939,22 +954,109 @@ fn confirm_permanent_delete_setting_off_lets_unconfirmed_delete_proceed() {
     );
 }
 
-/// os-trash spec, "Trash is unaffected" scenario: `file.trash` proceeds
-/// without confirmation even while `confirm_permanent_delete` is on — it is
-/// the recoverable path, and the setting only gates the permanent one.
+/// confirm-trash-delete os-trash delta, scenario (1): "unconfirmed trash
+/// refused by default, target still exists" — `[safety] confirm_trash`
+/// reads as its own default (`true`) with no settings store attached, the
+/// same "no store means the default" reasoning
+/// `unconfirmed_permanent_delete_is_refused_by_default_and_leaves_the_target_on_disk`
+/// above relies on for `confirm_permanent_delete`.
+///
+/// FakeVfs cannot resolve OS paths, so every target here also falls into the
+/// permanent subset — that half is `confirm_trash_setting_off_still_refuses_a_target_that_cannot_reach_the_os_trash`
+/// below, which turns the setting off specifically to isolate it. This test
+/// isolates the ORDINARY setting-gated refusal instead: `permanent_subset`
+/// must be `None`, proving the plain-setting branch fired, not the
+/// always-on permanent-subset one.
 #[test]
-fn file_trash_is_unaffected_by_the_confirm_permanent_delete_setting() {
+fn unconfirmed_trash_is_refused_by_default_and_leaves_the_target_on_disk() {
     let mut panel = Panel::open();
-    // No settings store attached: confirm_permanent_delete reads as `true`
-    // — the same "on" state that refuses an unconfirmed
-    // `file.delete_permanent` in the tests above.
+    panel.focus(PaneSide::Left, "beta.txt");
+    let expected_target = format!("{LEFT}/beta.txt");
+
+    let err = panel
+        .exec("file.trash", Value::Null)
+        .expect_err("an unconfirmed trash must be refused while confirm_trash is on");
+    assert_eq!(
+        err.kind,
+        ApiErrorKind::ConfirmationRequired,
+        "the refusal must be the typed ConfirmationRequired kind, not a generic one"
+    );
+    assert_eq!(
+        err.target.as_deref(),
+        Some(expected_target.as_str()),
+        "the refusal must name exactly what would have been trashed"
+    );
+    assert!(
+        panel.jobs().is_empty(),
+        "an unconfirmed refusal must queue nothing: {:?}",
+        panel.jobs()
+    );
+    assert_eq!(
+        names(&panel.vfs, LEFT),
+        set(&["alpha.txt", "beta.txt", "gamma.log", NESTED]),
+        "the target must still exist on disk after the refusal"
+    );
+}
+
+/// confirm-trash-delete os-trash delta, scenario (4): "setting off +
+/// Unsupported target → refused, reason names it as permanently deleted" —
+/// independent of `confirm_trash`, which this test turns OFF specifically to
+/// prove the permanent-subset refusal does not answer to it.
+#[test]
+fn confirm_trash_setting_off_still_refuses_a_target_that_cannot_reach_the_os_trash() {
+    let mut panel = Panel::open();
+    panel.set_confirm_trash(false);
+    panel.focus(PaneSide::Left, "beta.txt");
+    let expected_target = format!("{LEFT}/beta.txt");
+
+    let err = panel.exec("file.trash", Value::Null).expect_err(
+        "a target whose provider cannot resolve an OS path must be refused \
+         even while confirm_trash is off",
+    );
+    assert_eq!(err.kind, ApiErrorKind::ConfirmationRequired);
+    assert_eq!(
+        err.target.as_deref(),
+        Some(expected_target.as_str()),
+        "the refusal must still name what would have been trashed"
+    );
+    assert!(
+        err.reason.contains(&expected_target)
+            && err.reason.to_lowercase().contains("os trash")
+            && err.reason.to_lowercase().contains("permanently deleted"),
+        "reason must name the target and state it cannot go to the OS trash \
+         and would be permanently deleted, got: {}",
+        err.reason
+    );
+    assert!(
+        panel.jobs().is_empty(),
+        "the permanent-subset refusal must queue nothing: {:?}",
+        panel.jobs()
+    );
+    assert_eq!(
+        names(&panel.vfs, LEFT),
+        set(&["alpha.txt", "beta.txt", "gamma.log", NESTED]),
+        "the target must still exist on disk after the refusal"
+    );
+}
+
+/// confirm-trash-delete os-trash delta, scenario (5): "confirmed fallback
+/// trash still deletes via the provider (execution unchanged, ADR-0029)" —
+/// explicit confirmation over a FakeVfs target (always in the permanent
+/// subset) proceeds through the SAME VFS-delete fallback trash always used,
+/// unchanged by this change.
+#[test]
+fn confirmed_trash_over_a_permanent_only_target_still_deletes_via_the_provider_fallback() {
+    let mut panel = Panel::open();
     panel.focus(PaneSide::Left, "beta.txt");
 
-    panel.exec("file.trash", Value::Null).expect(
-        "file.trash must proceed without confirmation regardless of \
-             confirm_permanent_delete — it is the recoverable path",
+    panel
+        .exec("file.trash", json!({ "confirmed": true }))
+        .expect("an explicitly confirmed trash must proceed regardless of confirm_trash");
+    let job = panel.one_completed_job("trash");
+    assert_eq!(
+        job.verb, "trash",
+        "confirmation must not change which job verb is submitted"
     );
-    panel.one_completed_job("trash");
 
     assert_eq!(
         names(&panel.vfs, LEFT),
@@ -973,6 +1075,10 @@ struct LocalTrashPanel {
     trash: Arc<FakeTrash>,
     /// Kept so the LocalProvider root stays alive for the test.
     _dir: tempfile::TempDir,
+    /// Backing directory for a settings store attached via
+    /// [`Self::set_safety`], if any — held for the same lazy-load reason
+    /// `Panel::_settings_dir` is.
+    _settings_dir: Option<tempfile::TempDir>,
 }
 
 impl LocalTrashPanel {
@@ -1005,9 +1111,29 @@ impl LocalTrashPanel {
             provider,
             trash,
             _dir: dir,
+            _settings_dir: None,
         };
         panel.wait_listed();
         panel
+    }
+
+    /// confirm-trash-delete task 1.4: attach a settings store with explicit
+    /// `[safety]` values for both fields — used by the "governed separately"
+    /// scenario, which needs `confirm_permanent_delete` and `confirm_trash`
+    /// to disagree at the same time.
+    fn set_safety(&mut self, confirm_permanent_delete: bool, confirm_trash: bool) {
+        let dir = tempfile::tempdir().expect("settings tempdir");
+        let path = dir.path().join("settings.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "version = 1\n[safety]\nconfirm_permanent_delete = {confirm_permanent_delete}\n\
+                 confirm_trash = {confirm_trash}\n"
+            ),
+        )
+        .expect("write settings fixture");
+        self.ws.set_settings_store(SettingsStore::at(path));
+        self._settings_dir = Some(dir);
     }
 
     fn ask(&mut self, query: Query) -> QueryResult {
@@ -1114,6 +1240,12 @@ impl LocalTrashPanel {
 /// falls back to VFS delete. This fixture is the OS-trash settle path: the
 /// same `Engine::with_trash` inject seam ops tests use, attached to a
 /// workspace so `chosen_paths()` still drives the targets.
+///
+/// os-trash delta scenario (2): "confirmed trash proceeds through the SAME
+/// queued job path" — no settings store attached (`confirm_trash` reads its
+/// own default, `true`), so this dispatch supplies explicit confirmation
+/// rather than weakening the assertion; the job-submission/settle detail
+/// this test exists for is otherwise untouched.
 #[test]
 fn trash_removes_exactly_the_chosen_entries_via_fake_trash() {
     let mut panel = LocalTrashPanel::open();
@@ -1127,7 +1259,7 @@ fn trash_removes_exactly_the_chosen_entries_via_fake_trash() {
 
     panel.select("*.txt");
     panel
-        .exec("file.trash", Value::Null)
+        .exec("file.trash", json!({ "confirmed": true }))
         .expect("file.trash must dispatch");
     panel.one_completed_job("trash");
 
@@ -1166,6 +1298,66 @@ fn trash_removes_exactly_the_chosen_entries_via_fake_trash() {
         moved.len() as u64,
         expected_moved,
         "moved count must match the fixture's chosen set"
+    );
+}
+
+/// os-trash delta scenario (3): "setting off + all-OS-path targets → submits
+/// without refusal" — `confirm_trash` explicitly off, dispatched with
+/// `Value::Null` (unconfirmed), over targets `LocalProvider` can resolve.
+#[test]
+fn confirm_trash_setting_off_lets_unconfirmed_trash_proceed_for_os_path_targets() {
+    let mut panel = LocalTrashPanel::open();
+    panel.set_safety(true, false);
+
+    let expected_os = panel.os_path("/left/beta.txt");
+
+    panel.select("beta.txt");
+    panel.exec("file.trash", Value::Null).expect(
+        "with confirm_trash off, an unconfirmed trash over OS-path targets \
+         must proceed exactly as it did before this change",
+    );
+    panel.one_completed_job("trash");
+
+    assert!(
+        !expected_os.exists(),
+        "the chosen original must be gone: {}",
+        expected_os.display()
+    );
+    assert_eq!(
+        panel.trash.moved_paths(),
+        vec![expected_os],
+        "FakeTrash must record the target — proves the job actually ran, \
+         not a no-op"
+    );
+}
+
+/// os-trash spec MODIFIED scenario: "Trash confirmation is governed
+/// separately" — `file.trash` with `confirm_permanent_delete` ON but
+/// `confirm_trash` OFF, over OS-path targets, proceeds unprompted. Replaces
+/// the pre-confirm-trash-delete `file_trash_is_unaffected_by_the_confirm_permanent_delete_setting`
+/// assumption (that trash was unconditionally unaffected by ANY safety
+/// setting) with the real rule: trash answers to `confirm_trash` alone, and
+/// this is the discriminating case — the two settings disagree — that
+/// distinguishes "unaffected by confirm_permanent_delete specifically" from
+/// "unaffected by any setting at all".
+#[test]
+fn trash_confirmation_is_governed_separately_from_permanent_delete_setting() {
+    let mut panel = LocalTrashPanel::open();
+    panel.set_safety(true, false);
+
+    let expected_os = panel.os_path("/left/beta.txt");
+
+    panel.select("beta.txt");
+    panel.exec("file.trash", Value::Null).expect(
+        "file.trash must proceed unprompted when confirm_trash is off, \
+         regardless of confirm_permanent_delete's value",
+    );
+    panel.one_completed_job("trash");
+
+    assert!(
+        !expected_os.exists(),
+        "the chosen original must be gone: {}",
+        expected_os.display()
     );
 }
 
@@ -1232,17 +1424,18 @@ fn no_file_operation_command_lacks_an_implementation() {
             format!("made-by-{}", id.replace('.', "-"))
         };
 
-        // Task 7.1/7.2: `file.delete_permanent`'s null-probe still
-        // deserializes (see `DeletePermanentArgs`) but is now legitimately
-        // refused with `ConfirmationRequired` (not `InvalidArguments`) while
-        // the setting is on its default — `dispatch_with_registered_args`
-        // would read that as a genuine dispatch failure, since only
-        // `InvalidArguments` triggers its NameArgs fallback. Supplying
-        // explicit confirmation directly is the deliberate, minimal
-        // accommodation for the one command in this set whose contract
-        // changed; every other id still goes through the shared probe
-        // unchanged.
-        let outcome = if id == "file.delete_permanent" {
+        // Task 7.1/7.2, extended by confirm-trash-delete task 1.4:
+        // `file.delete_permanent`'s AND `file.trash`'s null-probes still
+        // deserialize (see `DeletePermanentArgs`/`TrashArgs`) but are now
+        // legitimately refused with `ConfirmationRequired` (not
+        // `InvalidArguments`) while their respective settings are on their
+        // defaults — `dispatch_with_registered_args` would read that as a
+        // genuine dispatch failure, since only `InvalidArguments` triggers
+        // its NameArgs fallback. Supplying explicit confirmation directly is
+        // the deliberate, minimal accommodation for the two commands in this
+        // set whose contract changed; every other id still goes through the
+        // shared probe unchanged.
+        let outcome = if id == "file.delete_permanent" || id == "file.trash" {
             panel.exec(id, json!({ "confirmed": true }))
         } else {
             dispatch_with_registered_args(&mut panel, id, &name)

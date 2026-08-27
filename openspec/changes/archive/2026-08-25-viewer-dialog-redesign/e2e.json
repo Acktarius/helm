@@ -1,0 +1,16 @@
+{
+  "change": "viewer-dialog-redesign",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "core-settings-suites",
+      "cmd": "cargo test -p helm-core --lib maximized_f3 && cargo test -p helm-api --lib",
+      "expect": null
+    },
+    {
+      "name": "viewer-dialog-acceptance",
+      "cmd": "bash openspec/changes/viewer-dialog-redesign/scripts/e2e-viewer-dialog.sh",
+      "expect": "VIEWER_DIALOG_E2E_OK"
+    }
+  ]
+}

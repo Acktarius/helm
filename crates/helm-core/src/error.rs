@@ -276,12 +276,14 @@ pub enum CoreError {
         /// Exact number of lines after indexing reached EOF.
         total: u64,
     },
-    /// `file.edit` ran with neither `VISUAL` nor `EDITOR` set to a non-empty
-    /// program path.
+    /// `file.edit` had no non-empty `tools.editor`, `VISUAL`, or `EDITOR`
+    /// override and the current platform has no supported default.
     #[error("external editor not configured: {hint}")]
     EditorNotConfigured {
-        /// Human-readable hint naming both env vars and what to set.
+        /// Human-readable hint naming the overrides available in this context.
         hint: String,
+        /// Whether this workspace can persist a `tools.editor` setting.
+        has_settings_store: bool,
     },
     /// `file.edit` targeted a path whose provider has no local OS mapping
     /// (remote, archive, FakeVfs, …).
@@ -408,18 +410,82 @@ pub enum CoreError {
     /// instead, from the same loader every other keymap document uses.
     #[error("user keymap store I/O error: {0}")]
     KeymapIo(String),
-    /// `file.delete_permanent` (Shift+Delete) was dispatched without
-    /// explicit confirmation while `[safety] confirm_permanent_delete` is
-    /// on — its default. Nothing is deleted; `target` names what would have
-    /// been, so a frontend can render a prompt and re-issue the SAME
-    /// command id with `{"confirmed": true}`. os-trash spec: "Permanent
-    /// delete requires explicit confirmation while configured".
-    #[error("permanent delete of `{target}` requires confirmation")]
+    /// `file.delete_permanent` (Shift+Delete) or `file.trash` (F8/Delete)
+    /// was dispatched without explicit confirmation while the governing
+    /// `[safety]` setting is on — its default for both. Nothing is
+    /// deleted/trashed; `target` names what would have been acted on, so a
+    /// frontend can render a prompt and re-issue the SAME command id with
+    /// `{"confirmed": true}`. os-trash spec: "Permanent delete requires
+    /// explicit confirmation while configured", and (confirm-trash-delete
+    /// change) "`file.trash` SHALL accept a confirmation argument" plus the
+    /// independent-of-setting refusal for targets that cannot reach the OS
+    /// trash at all.
+    ///
+    /// `subject` distinguishes the three shapes this refusal can take, so
+    /// [`confirmation_required_message`] can give each honest wording
+    /// instead of collapsing `file.delete_permanent`'s own refusal and
+    /// `file.trash`'s ordinary setting-gated refusal onto one message that
+    /// happened to claim permanence for both (F-group-3 review finding: a
+    /// `file.trash` prompt that says "permanent delete" violates the
+    /// os-trash spec's "SHALL NOT claim permanence").
+    #[error("{}", confirmation_required_message(target, subject))]
     ConfirmationRequired {
-        /// Display form of what would have been permanently deleted (one or
-        /// more paths, comma-joined).
+        /// Display form of what would have been acted on (one or more
+        /// paths, comma-joined) — the full chosen set, not just the
+        /// permanent subset a [`ConfirmationSubject::TrashPermanentFallback`]
+        /// names.
         target: String,
+        /// Which of the three wordings applies. See
+        /// [`ConfirmationSubject`]'s variants for what each covers.
+        subject: ConfirmationSubject,
     },
+}
+
+/// Which of [`CoreError::ConfirmationRequired`]'s three wordings applies.
+///
+/// Both `file.delete_permanent` and `file.trash` route through the same
+/// error variant (`ApiErrorKind::ConfirmationRequired` has one producer
+/// pattern, not one per command), but only `file.delete_permanent` may ever
+/// say "permanent" — `file.trash`'s ordinary refusal is fully recoverable
+/// (the OS trash), and must say so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfirmationSubject {
+    /// `file.delete_permanent`'s own refusal. Wording held byte-identical to
+    /// this variant's wording from before `ConfirmationSubject` existed
+    /// (existing frontends parse/display it).
+    PermanentDelete,
+    /// `file.trash`'s ordinary setting-gated refusal — every chosen target
+    /// CAN reach the OS trash. The message must never contain "permanent".
+    Trash,
+    /// `file.trash` found targets whose provider answers `to_os_path` as
+    /// `Unsupported` — the ones ADR-0029 sends to permanent
+    /// `VfsProvider::delete` instead, regardless of the `confirm_trash`
+    /// setting. Display-joined list of just that subset (not the full chosen
+    /// set, which `target` above already carries). Wording held exactly as
+    /// it was when this was `permanent_subset: Some(..)` —
+    /// `helm-tui::mode::confirm_trash_prompt` test-locks its marker phrase.
+    TrashPermanentFallback(String),
+}
+
+/// [`CoreError::ConfirmationRequired`]'s `Display` text — a free function
+/// rather than inline in `#[error(...)]` because the wording genuinely
+/// branches on `subject`, not just interpolates it: the `PermanentDelete`
+/// case must stay byte-identical to this variant's wording from before
+/// `ConfirmationSubject` existed (existing frontends parse/display it), so
+/// the branch has to be explicit per case rather than one template.
+fn confirmation_required_message(target: &str, subject: &ConfirmationSubject) -> String {
+    match subject {
+        ConfirmationSubject::PermanentDelete => {
+            format!("permanent delete of `{target}` requires confirmation")
+        }
+        ConfirmationSubject::Trash => {
+            format!("delete to trash of `{target}` requires confirmation")
+        }
+        ConfirmationSubject::TrashPermanentFallback(subset) => format!(
+            "`{subset}` cannot go to the OS trash and would be permanently \
+             deleted; confirmation is required"
+        ),
+    }
 }
 
 /// Result alias for core fallible paths.
@@ -762,10 +828,16 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some(requested.to_string()),
             Some("choose a one-based line within the file"),
         ),
-        CoreError::EditorNotConfigured { .. } => (
+        CoreError::EditorNotConfigured {
+            has_settings_store, ..
+        } => (
             Kind::EditorNotConfigured,
             None,
-            Some("set VISUAL or EDITOR to a non-empty program path"),
+            Some(if *has_settings_store {
+                "set tools.editor, VISUAL, or EDITOR to a non-empty executable path or name"
+            } else {
+                "set VISUAL or EDITOR to a non-empty executable path or name"
+            }),
         ),
         CoreError::EditorPathUnsupported { path } => (
             Kind::EditorPathUnsupported,
@@ -867,7 +939,7 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             None,
             Some("check the keymap.toml path and permissions"),
         ),
-        CoreError::ConfirmationRequired { target } => (
+        CoreError::ConfirmationRequired { target, .. } => (
             Kind::ConfirmationRequired,
             Some(target.clone()),
             Some(
@@ -932,6 +1004,106 @@ mod tests {
         let api_err: helm_api::ApiError = CoreError::UnknownTab(7).into();
         assert_eq!(api_err.kind, helm_api::ApiErrorKind::UnknownTab);
         assert_eq!(api_err.target.as_deref(), Some("7"));
+    }
+
+    // ---------------------------------------------------- confirm-trash-delete 1.3 ---
+
+    /// `ConfirmationSubject::PermanentDelete` — `file.delete_permanent`'s own
+    /// refusal — must keep the wording this variant already shipped, word
+    /// for word, so no existing frontend copy silently changes.
+    #[test]
+    fn confirmation_required_permanent_delete_keeps_existing_wording() {
+        let err = CoreError::ConfirmationRequired {
+            target: "/left/beta.txt".to_owned(),
+            subject: ConfirmationSubject::PermanentDelete,
+        };
+        assert_eq!(
+            err.to_string(),
+            "permanent delete of `/left/beta.txt` requires confirmation",
+            "the PermanentDelete wording must be byte-identical to the \
+             pre-existing message"
+        );
+        let api_err: helm_api::ApiError = err.into();
+        assert_eq!(api_err.kind, helm_api::ApiErrorKind::ConfirmationRequired);
+        assert_eq!(api_err.target.as_deref(), Some("/left/beta.txt"));
+        assert_eq!(
+            api_err.reason,
+            "permanent delete of `/left/beta.txt` requires confirmation"
+        );
+    }
+
+    /// `ConfirmationSubject::Trash` — `file.trash`'s ordinary setting-gated
+    /// refusal, every chosen target able to reach the OS trash — must say
+    /// so, and must never contain "permanent": trash is recoverable, and a
+    /// frontend that rendered this reason verbatim under a "Delete to
+    /// Trash?" prompt would otherwise claim permanence for a recoverable
+    /// delete (F-group-3 review finding).
+    #[test]
+    fn confirmation_required_trash_never_claims_permanence() {
+        let err = CoreError::ConfirmationRequired {
+            target: "/left/beta.txt".to_owned(),
+            subject: ConfirmationSubject::Trash,
+        };
+        let message = err.to_string();
+        assert!(
+            message.contains("/left/beta.txt"),
+            "reason must name the target, got: {message}"
+        );
+        assert!(
+            !message.to_lowercase().contains("permanent"),
+            "trash wording must not claim permanence, got: {message}"
+        );
+        assert_ne!(
+            message,
+            "permanent delete of `/left/beta.txt` requires confirmation",
+            "the Trash wording must differ from PermanentDelete's"
+        );
+        let api_err: helm_api::ApiError = err.into();
+        assert_eq!(api_err.kind, helm_api::ApiErrorKind::ConfirmationRequired);
+        assert_eq!(api_err.target.as_deref(), Some("/left/beta.txt"));
+        assert_eq!(api_err.reason, message);
+    }
+
+    /// `ConfirmationSubject::TrashPermanentFallback` — `file.trash` found
+    /// targets whose provider cannot resolve an OS path (ADR-0029's
+    /// permanent-delete fallback) — must name those targets and say plainly
+    /// they cannot go to the OS trash and would be permanently deleted,
+    /// distinct from the other two wordings, and held exactly as it was
+    /// (`helm-tui::mode::confirm_trash_prompt` test-locks this marker
+    /// phrase).
+    #[test]
+    fn confirmation_required_with_permanent_subset_names_it_and_warns_of_permanent_delete() {
+        let err = CoreError::ConfirmationRequired {
+            target: "/left/beta.txt, /left/archive.zip/inner.txt".to_owned(),
+            subject: ConfirmationSubject::TrashPermanentFallback(
+                "/left/archive.zip/inner.txt".to_owned(),
+            ),
+        };
+        let message = err.to_string();
+        assert!(
+            message.contains("/left/archive.zip/inner.txt"),
+            "reason must name the permanent-subset target, got: {message}"
+        );
+        assert!(
+            message.to_lowercase().contains("os trash")
+                && message.to_lowercase().contains("permanently deleted"),
+            "reason must state the subset cannot go to the OS trash and would \
+             be permanently deleted, got: {message}"
+        );
+        assert_ne!(
+            message,
+            "permanent delete of `/left/beta.txt, /left/archive.zip/inner.txt` requires confirmation",
+            "the Some-subset wording must differ from the None-subset wording"
+        );
+
+        let api_err: helm_api::ApiError = err.into();
+        assert_eq!(api_err.kind, helm_api::ApiErrorKind::ConfirmationRequired);
+        assert_eq!(
+            api_err.target.as_deref(),
+            Some("/left/beta.txt, /left/archive.zip/inner.txt"),
+            "the wire target stays the full chosen set, not just the subset"
+        );
+        assert_eq!(api_err.reason, message);
     }
 
     /// Task 1.3's error-mapping decision: an out-of-set enumerated settings

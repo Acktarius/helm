@@ -13,6 +13,7 @@ vi.mock("../coreCommandGateway", () => ({
 
 const {
   createConfirmDeleteController,
+  createConfirmTrashController,
   createShowHiddenController,
   createSortKeyController,
   loadGeneralSettings,
@@ -21,6 +22,7 @@ const {
   sortDirectionWire,
   sortKeyWire,
   writeConfirmPermanentDelete,
+  writeConfirmTrash,
   writeFnBarHidden,
   writeShowHidden,
   writeSortDirection,
@@ -32,9 +34,9 @@ function settingsFixture(overrides: Partial<SettingsSnapshot> = {}): SettingsSna
     ui: { first_run_seen: true, theme: "system" },
     keymap: { preset: "helm-default" },
     tools: { editor: "" },
-    viewer: { default_mode: "auto", wrap_f3: false, wrap_quick_view: false },
+    viewer: { default_mode: "auto", maximized_f3: false, wrap_f3: false, wrap_quick_view: false },
     panel: { show_hidden: false, sort_key: "Name", sort_direction: "Asc" },
-    safety: { confirm_permanent_delete: true },
+    safety: { confirm_permanent_delete: true, confirm_trash: true },
     ...overrides,
   };
 }
@@ -84,7 +86,7 @@ describe("loadGeneralSettings", () => {
     const fixture = settingsFixture({
       ui: { first_run_seen: true, theme: "system", fn_bar_hidden: true },
       panel: { show_hidden: true, sort_key: "Size", sort_direction: "Desc" },
-      safety: { confirm_permanent_delete: false },
+      safety: { confirm_permanent_delete: false, confirm_trash: true },
     });
     queryMock.mockResolvedValueOnce({ Settings: fixture });
 
@@ -96,6 +98,11 @@ describe("loadGeneralSettings", () => {
       sortKey: "Size",
       sortDirection: "Desc",
       confirmPermanentDelete: false,
+      // `GeneralSettings` grew `confirmTrash` alongside `confirm_trash` on
+      // `SafetySettingsSnapshot` (os-trash delta) — added here rather than
+      // dropped from the assertion, so the fixture's `confirm_trash: true`
+      // is still checked, not merely tolerated.
+      confirmTrash: true,
       fnBarHidden: true,
     });
   });
@@ -170,7 +177,7 @@ describe("writeSortDirection", () => {
 describe("writeConfirmPermanentDelete", () => {
   it("sends only `confirm_permanent_delete` and answers what the store holds", async () => {
     queryMock.mockResolvedValueOnce({
-      Settings: settingsFixture({ safety: { confirm_permanent_delete: true } }),
+      Settings: settingsFixture({ safety: { confirm_permanent_delete: true, confirm_trash: true } }),
     });
 
     const stored = await writeConfirmPermanentDelete(false);
@@ -179,6 +186,39 @@ describe("writeConfirmPermanentDelete", () => {
       UpdateSettings: { confirm_permanent_delete: false },
     });
     expect(stored).toBe(true);
+  });
+});
+
+/**
+ * The Config UI toggles confirm-trash (os-trash delta), mirroring
+ * `writeConfirmPermanentDelete` exactly: same dispatch → re-query write path,
+ * governed independently of `confirm_permanent_delete`.
+ */
+describe("writeConfirmTrash", () => {
+  it("sends only `confirm_trash` and answers what the store holds", async () => {
+    // Discriminating: the store keeps `confirm_permanent_delete` at its own
+    // (differing) value, so a control that echoed the wrong field would show
+    // up as a mismatch here, not just a coincidental pass.
+    queryMock.mockResolvedValueOnce({
+      Settings: settingsFixture({ safety: { confirm_permanent_delete: true, confirm_trash: false } }),
+    });
+
+    const stored = await writeConfirmTrash(false);
+
+    expect(dispatchMock).toHaveBeenCalledWith({ UpdateSettings: { confirm_trash: false } });
+    expect(stored).toBe(false);
+  });
+
+  it("answers what the store actually holds, not the value that was sent", async () => {
+    // The store refuses the flip and keeps `true`.
+    queryMock.mockResolvedValueOnce({
+      Settings: settingsFixture({ safety: { confirm_permanent_delete: true, confirm_trash: true } }),
+    });
+
+    const stored = await writeConfirmTrash(false);
+
+    expect(stored).toBe(true);
+    expect(stored).not.toBe(false);
   });
 });
 
@@ -251,6 +291,53 @@ describe("the General controls never display a value the store refused", () => {
 
     // A safety prompt that appears disabled but is not would be the worst
     // version of this defect.
+    expect(controller.value()).toBe(true);
+    expect(value).toBe(true);
+  });
+
+  /**
+   * Delta scenario "The Config UI toggles confirm-trash": the control is
+   * keyboard-operable (a plain toggle, same as every other one here),
+   * write-through-then-re-read, and a refused write keeps the prior
+   * displayed value — the exact same contract `confirmPermanentDelete` has,
+   * proven independently so the two controllers cannot be confused for one
+   * another under the hood.
+   */
+  it("the trash confirmation is a setting this section owns too, and reverts the same way", async () => {
+    let value: boolean | null = null;
+    const controller = createConfirmTrashController({
+      onValueChange: (next) => {
+        value = next;
+      },
+      onError: () => {},
+    });
+    controller.initialize(true);
+
+    dispatchMock.mockRejectedValueOnce(new Error("settings store I/O error"));
+    await controller.set(false);
+
+    expect(controller.value()).toBe(true);
+    expect(value).toBe(true);
+    expect(dispatchMock).toHaveBeenCalledWith({ UpdateSettings: { confirm_trash: false } });
+  });
+
+  /** Round-trips through the store on a successful write — the "on" path the
+   *  revert test above does not cover. */
+  it("the trash confirmation round-trips through the store on a successful write", async () => {
+    let value: boolean | null = null;
+    const controller = createConfirmTrashController({
+      onValueChange: (next) => {
+        value = next;
+      },
+      onError: () => {},
+    });
+    controller.initialize(false);
+
+    queryMock.mockResolvedValueOnce({
+      Settings: settingsFixture({ safety: { confirm_permanent_delete: true, confirm_trash: true } }),
+    });
+    await controller.set(true);
+
     expect(controller.value()).toBe(true);
     expect(value).toBe(true);
   });

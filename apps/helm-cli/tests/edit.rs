@@ -1,10 +1,11 @@
 //! Integration tests for `helm-cli edit` (Phase 6 external-editor product loop).
 //!
-//! Drives the built binary against a real local file with `EDITOR` pointing at
-//! a stub script that records argv. Missing-editor and directory-refuse cases
-//! assert non-zero exit + actionable stderr. FakeEditor inject coverage lives
-//! in `helm_cli` unit tests (`file_edit_with_fake_editor_records_os_path`);
-//! this file covers the OsEditorLauncher path via stub EDITOR (same as e2e).
+//! Drives the built binary against a real local file with either `EDITOR` or a
+//! platform-named fallback pointing at a stub script that records argv.
+//! Directory-refuse cases assert non-zero exit + actionable stderr. FakeEditor
+//! inject coverage lives in `helm_cli` unit tests
+//! (`file_edit_with_fake_editor_records_os_path`); this file covers the
+//! OsEditorLauncher path without opening a real editor.
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use std::fs;
@@ -76,6 +77,40 @@ fn run_edit(path: &Path, editor: Option<&Path>) -> Output {
         .expect("helm-cli edit must spawn and run to completion")
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn run_edit_with_platform_recorder(path: &Path, recorder_dir: &Path) -> Output {
+    helm_cli()
+        .arg("edit")
+        .arg(path)
+        .env_remove("VISUAL")
+        .env_remove("EDITOR")
+        .env("PATH", recorder_dir)
+        .output()
+        .expect("helm-cli edit must spawn and run to completion")
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn write_platform_recorder(dir: &Path, argv_log: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    #[cfg(target_os = "linux")]
+    let recorder = dir.join("xdg-open");
+    #[cfg(target_os = "macos")]
+    let recorder = dir.join("open");
+
+    let log = argv_log.display();
+    fs::write(
+        &recorder,
+        format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >>'{log}'\n"),
+    )
+    .expect("write platform editor recorder");
+    let mut perms = fs::metadata(&recorder)
+        .expect("platform editor recorder metadata")
+        .permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(recorder, perms).expect("chmod platform editor recorder");
+}
+
 fn run_workspace(root: &Path, script: &str, editor: &Path) -> Output {
     // Path must not exist yet — an empty NamedTempFile would be treated as a
     // present store and open_from_session would fall back to VFS `/`.
@@ -129,22 +164,55 @@ fn edit_launches_stub_editor_with_file_os_path() {
 }
 
 #[test]
-fn edit_refuses_missing_editor() {
+fn edit_help_names_only_the_one_shot_fallback_order() {
+    let out = helm_cli()
+        .args(["edit", "--help"])
+        .output()
+        .expect("helm-cli edit --help must run");
+    assert!(
+        out.status.success(),
+        "edit --help must exit 0, stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("VISUAL, then EDITOR, then the platform default"),
+        "edit help must name the one-shot fallback order, got:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("tools.editor"),
+        "one-shot edit help must not claim to read tools.editor, got:\n{stdout}"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn edit_launches_platform_default_without_overrides() {
     let dir = tempfile::tempdir().expect("tempdir");
     let notes = dir.path().join("notes.txt");
     fs::write(&notes, b"alpha\n").expect("notes");
+    let argv_log = dir.path().join("platform-editor-argv.txt");
+    write_platform_recorder(dir.path(), &argv_log);
 
-    let out = run_edit(&notes, None);
+    let out = run_edit_with_platform_recorder(&notes, dir.path());
     assert!(
-        !out.status.success(),
-        "missing EDITOR/VISUAL must exit non-zero"
+        out.status.success(),
+        "platform fallback must exit 0, stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
     );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("EditorNotConfigured")
-            || stderr.contains("VISUAL")
-            || stderr.contains("EDITOR"),
-        "stderr must be actionable, got:\n{stderr}"
+
+    let argv = wait_for_argv(&argv_log, Duration::from_secs(2));
+    let args: Vec<&str> = argv.lines().collect();
+    let expected = notes.canonicalize().expect("canonicalize notes");
+    let expected = expected.to_str().expect("utf-8 path");
+    #[cfg(target_os = "linux")]
+    let expected_args = vec![expected];
+    #[cfg(target_os = "macos")]
+    let expected_args = vec!["-e", expected];
+    assert_eq!(
+        args, expected_args,
+        "platform fallback must pass only fixed arguments and the canonical OS path last; got:\n{argv}"
     );
 }
 

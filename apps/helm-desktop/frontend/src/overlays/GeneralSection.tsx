@@ -1,7 +1,7 @@
 /**
  * General section of the Config UI (tasks 6.2 + 6.3): how the panel lists a
- * directory, how careful a permanent delete is, and — when something went
- * wrong at startup — why.
+ * directory, how careful a permanent delete or a trash is, and — when
+ * something went wrong at startup — why.
  *
  * Logic lives in `./general.ts` and `./diagnostics.ts` (and under them
  * `./setting-controls.ts`), all unit tested; this file is DOM glue only, the
@@ -30,6 +30,7 @@ import type { SortDirection, SortKey } from "../generated/api";
 import { configProblems, loadConfigDiagnostics, type ConfigProblem } from "./diagnostics";
 import {
   createConfirmDeleteController,
+  createConfirmTrashController,
   createFnBarHiddenController,
   createShowHiddenController,
   createSortDirectionController,
@@ -42,6 +43,7 @@ import {
 export function GeneralSection() {
   const [showHidden, setShowHidden] = createSignal(false);
   const [confirmDelete, setConfirmDelete] = createSignal(true);
+  const [confirmTrash, setConfirmTrash] = createSignal(true);
   const [fnBarHidden, setFnBarHidden] = createSignal(false);
   const [sortKeyHighlight, setSortKeyHighlight] = createSignal(0);
   const [sortKeyStored, setSortKeyStored] = createSignal<SortKey | null>(null);
@@ -54,6 +56,10 @@ export function GeneralSection() {
   const hidden = createShowHiddenController({ onValueChange: setShowHidden, onError: setError });
   const confirm = createConfirmDeleteController({
     onValueChange: setConfirmDelete,
+    onError: setError,
+  });
+  const confirmTrashCtrl = createConfirmTrashController({
+    onValueChange: setConfirmTrash,
     onError: setError,
   });
   const fnBar = createFnBarHiddenController({ onValueChange: setFnBarHidden, onError: setError });
@@ -73,6 +79,7 @@ export function GeneralSection() {
       .then((settings) => {
         hidden.initialize(settings.showHidden);
         confirm.initialize(settings.confirmPermanentDelete);
+        confirmTrashCtrl.initialize(settings.confirmTrash);
         fnBar.initialize(settings.fnBarHidden);
         sortKey.initialize(settings.sortKey);
         setSortKeyStored(settings.sortKey);
@@ -134,6 +141,16 @@ export function GeneralSection() {
             onChange={(event) => void confirm.set(event.currentTarget.checked)}
           />
           Ask before a permanent (non-trash) delete
+        </label>
+
+        <label class="settings-overlay__toggle">
+          <input
+            type="checkbox"
+            checked={confirmTrash()}
+            data-testid="general-confirm-trash"
+            onChange={(event) => void confirmTrashCtrl.set(event.currentTarget.checked)}
+          />
+          Ask before sending to the trash
         </label>
 
         <label class="settings-overlay__toggle">

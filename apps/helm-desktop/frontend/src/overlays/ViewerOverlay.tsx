@@ -10,17 +10,31 @@
  * (arrows / PgUp / PgDn / Home / End) is the focused scroller's native
  * behavior (workspace chords are suppressed while a modal is open, and the
  * eager nav-key claim only runs when chords are live).
+ *
+ * Chrome (viewer-dialog-redesign): header (file identity + maximize/close),
+ * toolbar (segmented mode control, wrap, search/goto), the preview filling
+ * the remaining space, and a status bar carrying path/mode/stats. Maximize
+ * is a persisted preference (`viewer.maximized_f3`, read at mount from the
+ * same Settings query wrap uses, written on toggle) — see `viewerChrome.ts`
+ * for the extracted, unit-tested settings round trip and toggle predicates.
  */
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
 import { query } from "../api";
 import { dispatch, execute } from "../coreCommandGateway";
+import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { closeShellDialog } from "./dialog";
 import { FilePreview, previewMetaLabel } from "./FilePreview";
 import {
   createFilePreviewController,
   type FilePreviewController,
 } from "./filePreview";
+import {
+  headerDoubleClickTogglesMaximize,
+  isMaximizeShortcut,
+  persistMaximized,
+  readMaximizedPreference,
+} from "./viewerChrome";
 
 /** Wire args for `view.set_mode` (command catalog, not a generated enum). */
 export type ViewerModeArg = "text" | "hex" | "image" | "auto";
@@ -37,6 +51,20 @@ export interface ViewerOverlayProps {
   onClose: () => void;
   /** Injected controller (tests). When omitted, builds a view-source one. */
   controller?: FilePreviewController;
+}
+
+/** Filename + parent directory, split for the header identity block. */
+function splitPathForHeader(path: string | null): { name: string; parent: string } {
+  if (path == null) return { name: "—", parent: "" };
+  const normalized = path.replace(/[\\/]+$/, "");
+  const lastSlash = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
+  if (lastSlash === -1) return { name: normalized, parent: "" };
+  const name = normalized.slice(lastSlash + 1) || normalized;
+  const parentSlice = normalized.slice(0, lastSlash);
+  // A root-level file ("/file.txt") slices to an empty parent — the root
+  // itself, not "no parent to show".
+  const parent = parentSlice === "" ? normalized.slice(0, 1) : parentSlice;
+  return { name, parent };
 }
 
 export function ViewerOverlay(props: ViewerOverlayProps) {
@@ -64,6 +92,7 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
   // RESOLVED mode and is never "auto", so comparing it against the Auto
   // button left Auto permanently unlit (review nit 7).
   const [requestedMode, setRequestedMode] = createSignal<ViewerModeArg>("auto");
+  const [maximized, setMaximized] = createSignal(false);
   let dialogRef: HTMLDialogElement | undefined;
 
   const snap = () => {
@@ -83,13 +112,35 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
           ?.focus();
       });
     });
+    // The maximized preference is core truth, read once at open — same
+    // shape as wrap's read-at-open, write-on-toggle round trip.
+    void readMaximizedPreference(() => query("Settings"))
+      .then((value) => setMaximized(value))
+      .catch((err) => console.error("read maximized_f3 failed", err));
   });
 
   function requestClose() {
     closeShellDialog(dialogRef);
   }
 
+  function toggleMaximize() {
+    const next = !maximized();
+    setMaximized(next);
+    void persistMaximized(dispatch, next);
+  }
+
+  function onHeaderDblClick(event: MouseEvent) {
+    if (!headerDoubleClickTogglesMaximize(event.target as HTMLElement)) return;
+    toggleMaximize();
+  }
+
   function onKeyDown(event: KeyboardEvent) {
+    if (isMaximizeShortcut(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleMaximize();
+      return;
+    }
     if (event.ctrlKey && !event.altKey && !event.metaKey) {
       if (event.key.toLowerCase() === "f") {
         event.preventDefault();
@@ -131,34 +182,78 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
     }
   }
 
+  const identity = () => splitPathForHeader(snap().path);
+
   return (
     <dialog
       ref={dialogRef}
       class="shell-overlay viewer-overlay"
+      classList={{ "viewer-overlay--maximized": maximized() }}
       data-testid="viewer-overlay"
       aria-label="File viewer"
       onClose={() => props.onClose()}
       onKeyDown={onKeyDown}
     >
-      <div class="shell-overlay__body viewer-overlay__body">
-        <p class="shell-overlay__hint" data-testid="viewer-meta">
-          <span data-testid="viewer-path">{snap().path ?? "—"}</span>
-          {" · "}
-          <span data-testid="viewer-mode">{snap().mode ?? "—"}</span>
-          {" · "}
-          <span data-testid="viewer-stats">{previewMetaLabel(snap())}</span>
-        </p>
+      <div class="viewer-overlay__header" onDblClick={onHeaderDblClick}>
+        <div class="viewer-overlay__identity">
+          <svg class="viewer-overlay__file-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+            <path d={phosphorPaths.file} />
+          </svg>
+          <div class="viewer-overlay__identity-text">
+            <span class="viewer-overlay__filename">{identity().name}</span>
+            <Show when={identity().parent}>
+              <span class="viewer-overlay__dirname" title={identity().parent}>
+                {identity().parent}
+              </span>
+            </Show>
+          </div>
+        </div>
+        <div class="viewer-overlay__header-actions">
+          <button
+            type="button"
+            class="viewer-overlay__icon-btn"
+            data-testid="viewer-maximize-toggle"
+            aria-pressed={maximized()}
+            aria-label={maximized() ? "Restore" : "Maximize"}
+            title={maximized() ? "Restore (Alt+Enter)" : "Maximize (Alt+Enter)"}
+            onClick={() => toggleMaximize()}
+          >
+            <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+              <path d={maximized() ? phosphorPaths.cornersIn : phosphorPaths.cornersOut} />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="viewer-overlay__icon-btn"
+            data-testid="viewer-close"
+            aria-label="Close"
+            title="Close"
+            onClick={() => requestClose()}
+          >
+            <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+              <path d={phosphorPaths.close} />
+            </svg>
+          </button>
+        </div>
+      </div>
 
-        <div class="shell-overlay__actions" data-testid="viewer-mode-controls">
+      <div class="viewer-overlay__toolbar">
+        <div
+          class="viewer-overlay__segmented"
+          role="group"
+          aria-label="Viewer mode"
+          data-testid="viewer-mode-controls"
+        >
           <For each={MODE_OPTIONS}>
             {(option) => (
               <button
                 type="button"
-                class="shell-overlay__btn"
+                class="viewer-overlay__segment"
                 classList={{
-                  "shell-overlay__btn--primary": requestedMode() === option.id,
+                  "viewer-overlay__segment--active": requestedMode() === option.id,
                 }}
                 data-testid={`viewer-mode-${option.id}`}
+                aria-pressed={requestedMode() === option.id}
                 disabled={busy()}
                 onClick={() => void onMode(option.id)}
               >
@@ -166,19 +261,41 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
               </button>
             )}
           </For>
-          <Show when={snap().mode === "text"}>
-            <button
-              type="button"
-              class="shell-overlay__btn"
-              data-testid="viewer-wrap-toggle"
-              aria-pressed={snap().wrap}
-              onClick={() => void controller.setWrapPersisted(!snap().wrap)}
-            >
-              Wrap
-            </button>
-          </Show>
         </div>
+        <Show when={snap().mode === "text"}>
+          <button
+            type="button"
+            class="shell-overlay__btn"
+            data-testid="viewer-wrap-toggle"
+            aria-pressed={snap().wrap}
+            onClick={() => void controller.setWrapPersisted(!snap().wrap)}
+          >
+            Wrap
+          </button>
+        </Show>
+        <div class="viewer-overlay__toolbar-actions">
+          <button
+            type="button"
+            class="shell-overlay__btn"
+            data-testid="viewer-search-open"
+            title="Ctrl+F"
+            onClick={() => controller.openSearch()}
+          >
+            Search
+          </button>
+          <button
+            type="button"
+            class="shell-overlay__btn"
+            data-testid="viewer-goto-open"
+            title="Ctrl+G"
+            onClick={() => controller.openGoto()}
+          >
+            Go to line
+          </button>
+        </div>
+      </div>
 
+      <div class="viewer-overlay__body">
         <FilePreview
           controller={controller}
           testIdPrefix="viewer"
@@ -191,16 +308,17 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
         />
       </div>
 
-      <div class="shell-overlay__actions">
-        <button
-          type="button"
-          class="shell-overlay__btn"
-          data-testid="viewer-close"
-          onClick={() => requestClose()}
-        >
-          Close
-        </button>
-      </div>
+      <p class="viewer-overlay__status" data-testid="viewer-meta">
+        <span class="viewer-overlay__status-segment viewer-overlay__status-path" data-testid="viewer-path">
+          {snap().path ?? "—"}
+        </span>
+        <span class="viewer-overlay__status-segment" data-testid="viewer-mode">
+          {snap().mode ?? "—"}
+        </span>
+        <span class="viewer-overlay__status-segment" data-testid="viewer-stats">
+          {previewMetaLabel(snap())}
+        </span>
+      </p>
     </dialog>
   );
 }

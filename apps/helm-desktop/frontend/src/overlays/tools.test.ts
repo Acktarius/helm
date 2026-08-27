@@ -30,9 +30,9 @@ function settingsFixture(overrides: Partial<SettingsSnapshot> = {}): SettingsSna
     ui: { first_run_seen: true, theme: "system" },
     keymap: { preset: "helm-default" },
     tools: { editor: "" },
-    viewer: { default_mode: "auto", wrap_f3: false, wrap_quick_view: false },
+    viewer: { default_mode: "auto", maximized_f3: false, wrap_f3: false, wrap_quick_view: false },
     panel: { show_hidden: false, sort_key: "Name", sort_direction: "Asc" },
-    safety: { confirm_permanent_delete: true },
+    safety: { confirm_permanent_delete: true, confirm_trash: true },
     ...overrides,
   };
 }
@@ -65,7 +65,7 @@ describe("loadToolsSettings", () => {
     // Discriminating: neither value is its schema default ("" and "auto").
     const fixture = settingsFixture({
       tools: { editor: "nvim" },
-      viewer: { default_mode: "hex", wrap_f3: true, wrap_quick_view: false },
+      viewer: { default_mode: "hex", maximized_f3: false, wrap_f3: true, wrap_quick_view: false },
     });
     queryMock.mockResolvedValueOnce({ Settings: fixture });
 
@@ -97,7 +97,7 @@ describe("writeEditor", () => {
     expect(stored).not.toBe("nvim");
   });
 
-  it("writes the empty string as a real value — empty means 'use the environment'", async () => {
+  it("writes the empty string as a real value — empty uses the automatic fallback order", async () => {
     queryMock.mockResolvedValueOnce({
       Settings: settingsFixture({ tools: { editor: "" } }),
     });
@@ -107,13 +107,18 @@ describe("writeEditor", () => {
     expect(dispatchMock).toHaveBeenCalledWith({ UpdateSettings: { editor: "" } });
     expect(stored).toBe("");
   });
+
+  it("explains the full automatic editor fallback order", () => {
+    const source = readFileSync(new URL("./ToolsSection.tsx", import.meta.url), "utf8");
+    expect(source).toContain("Automatic: VISUAL, EDITOR, then the platform default");
+  });
 });
 
 describe("writeViewerMode", () => {
   it("sends the lowercase wire spelling under `default_mode` and re-reads the store", async () => {
     queryMock.mockResolvedValueOnce({
       Settings: settingsFixture({
-        viewer: { default_mode: "text", wrap_f3: false, wrap_quick_view: false },
+        viewer: { default_mode: "text", maximized_f3: false, wrap_f3: false, wrap_quick_view: false },
       }),
     });
 
@@ -196,12 +201,12 @@ describe("viewer wrap settings", () => {
     queryMock
       .mockResolvedValueOnce({
         Settings: settingsFixture({
-          viewer: { default_mode: "auto", wrap_f3: false, wrap_quick_view: true },
+          viewer: { default_mode: "auto", maximized_f3: false, wrap_f3: false, wrap_quick_view: true },
         }),
       })
       .mockResolvedValueOnce({
         Settings: settingsFixture({
-          viewer: { default_mode: "auto", wrap_f3: true, wrap_quick_view: false },
+          viewer: { default_mode: "auto", maximized_f3: false, wrap_f3: true, wrap_quick_view: false },
         }),
       });
 

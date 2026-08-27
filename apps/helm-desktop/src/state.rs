@@ -750,10 +750,12 @@ mod tests {
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: None,
+                maximized_f3: None,
                 show_hidden: None,
                 sort_key: None,
                 sort_direction: None,
                 confirm_permanent_delete: None,
+                confirm_trash: None,
                 density: None,
             },
         )

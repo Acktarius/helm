@@ -83,6 +83,9 @@ export interface GeneralSettings {
   sortKey: SortKey;
   sortDirection: SortDirection;
   confirmPermanentDelete: boolean;
+  /** `safety.confirm_trash` — governed independently of
+   *  `confirmPermanentDelete` (`SafetySettingsSnapshot`'s own doc). */
+  confirmTrash: boolean;
   fnBarHidden: boolean;
 }
 
@@ -93,6 +96,7 @@ export function generalSettingsFrom(snapshot: SettingsSnapshot): GeneralSettings
     sortKey: snapshot.panel.sort_key,
     sortDirection: snapshot.panel.sort_direction,
     confirmPermanentDelete: snapshot.safety.confirm_permanent_delete,
+    confirmTrash: snapshot.safety.confirm_trash,
     fnBarHidden: snapshot.ui.fn_bar_hidden ?? false,
   };
 }
@@ -131,6 +135,19 @@ export async function writeConfirmPermanentDelete(confirm: boolean): Promise<boo
   return snapshot.safety.confirm_permanent_delete;
 }
 
+/**
+ * Persist `safety.confirm_trash`; answers what the store holds.
+ *
+ * Governed independently of `confirm_permanent_delete` — this section owns
+ * the *setting*; the prompt it governs is the same `ConfirmationRequired`
+ * gate the permanent delete uses (`keys/confirmDelete.ts`), keyed on command
+ * id (`confirmableDeleteCommand`).
+ */
+export async function writeConfirmTrash(confirm: boolean): Promise<boolean> {
+  const snapshot = await updateSettings({ confirm_trash: confirm });
+  return snapshot.safety.confirm_trash;
+}
+
 /** Persist `ui.fn_bar_hidden`; answers what the store holds afterwards. */
 export async function writeFnBarHidden(hidden: boolean): Promise<boolean> {
   const snapshot = await updateSettings({ fn_bar_hidden: hidden });
@@ -166,4 +183,10 @@ export function createConfirmDeleteController(
   callbacks: SettingToggleCallbacks,
 ): SettingToggleController {
   return new SettingToggleController(writeConfirmPermanentDelete, callbacks);
+}
+
+export function createConfirmTrashController(
+  callbacks: SettingToggleCallbacks,
+): SettingToggleController {
+  return new SettingToggleController(writeConfirmTrash, callbacks);
 }

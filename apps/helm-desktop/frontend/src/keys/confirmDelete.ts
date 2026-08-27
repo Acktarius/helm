@@ -93,6 +93,18 @@ export interface ConfirmDeleteRequest {
   /** Core's own display form of what would be deleted: one or more paths,
    *  comma-joined. Shown whole; see {@link confirmDeleteTargetText}. */
   target: string;
+  /**
+   * Core's own explanation of the refusal (`ApiError.reason`), extracted
+   * alongside `target` by {@link confirmationRequiredReason}. Shown whole,
+   * same no-elision rule as `target` — when `file.trash` falls back to a
+   * permanent delete for a target the OS trash cannot take (ADR-0029), this
+   * is the only place that says so.
+   *
+   * Optional rather than always populated: a caller that never extracted it
+   * (or a refusal shaped without one) leaves the prompt to say nothing extra
+   * rather than a placeholder that would be a false claim of its own.
+   */
+  reason?: string;
 }
 
 /**
@@ -110,27 +122,30 @@ export interface ChosenSetMark {
 }
 
 /**
- * `true` for the one command whose confirmation this prompt is about.
+ * `true` for the two commands whose confirmation this prompt is about:
+ * `file.delete_permanent` and `file.trash`.
  *
- * Keyed on the id as well as on the error kind: `ConfirmationRequired` has a
- * single producer today (`workspace/commands.rs:186`), but a second one would
- * otherwise inherit a prompt that says "Delete permanently?" and a re-dispatch
- * of `{confirmed: true}` into a schema that denies unknown fields.
+ * Keyed on the id as well as on the error kind: two producers of
+ * `ConfirmationRequired` exist today (`workspace/commands.rs`, one per
+ * command), and each re-dispatches `{confirmed: true}` into its own
+ * deny-unknown-fields schema (`DeletePermanentArgs` / `TrashArgs`, the latter
+ * mirroring the former). A third command inheriting this check unexamined
+ * would get a prompt whose wording ({@link confirmDeleteWording}) is wrong
+ * for it and a re-dispatch its schema may refuse outright.
  */
 export function confirmableDeleteCommand(id: string): boolean {
-  return id === "file.delete_permanent";
+  return id === "file.delete_permanent" || id === "file.trash";
 }
 
 /**
- * Core's target when `err` is the typed `ConfirmationRequired` refusal, else
- * `null`.
+ * The typed `ConfirmationRequired` refusal inside `err`, else `null`.
  *
  * Matched on `ApiErrorKind`, so an unrelated failure whose text happens to
- * mention confirmation can never raise a delete prompt. A refusal of the right
- * kind that names nothing — absent or empty — is declined too: a prompt that
- * cannot say what it would delete has no business asking.
+ * mention confirmation can never raise a delete prompt. Shared by
+ * {@link confirmationRequiredTarget} and {@link confirmationRequiredReason} so
+ * the match itself is written once.
  */
-export function confirmationRequiredTarget(err: unknown): string | null {
+function confirmationRequiredError(err: unknown): ApiError | null {
   if (typeof err !== "object" || err === null || !("api" in err)) {
     return null;
   }
@@ -138,11 +153,39 @@ export function confirmationRequiredTarget(err: unknown): string | null {
   if (typeof api !== "object" || api === null || !("kind" in api)) {
     return null;
   }
-  const { kind, target } = api as ApiError;
-  if (kind !== "ConfirmationRequired") {
-    return null;
-  }
+  const typed = api as ApiError;
+  return typed.kind === "ConfirmationRequired" ? typed : null;
+}
+
+/**
+ * Core's target when `err` is the typed `ConfirmationRequired` refusal, else
+ * `null`.
+ *
+ * A refusal of the right kind that names nothing — absent or empty — is
+ * declined too: a prompt that cannot say what it would delete has no
+ * business asking.
+ */
+export function confirmationRequiredTarget(err: unknown): string | null {
+  const api = confirmationRequiredError(err);
+  if (api === null) return null;
+  const { target } = api;
   return typeof target === "string" && target.length > 0 ? target : null;
+}
+
+/**
+ * Core's `reason` when `err` is the typed `ConfirmationRequired` refusal,
+ * else `null` — the text {@link ConfirmDeleteRequest.reason} carries. When
+ * `file.trash` falls back to a permanent delete for a target the OS trash
+ * cannot take, this is core's wording of that fact, not the shell's.
+ *
+ * Same absent-or-empty decline as {@link confirmationRequiredTarget}: a
+ * reason with nothing to say is not worth showing as if it did.
+ */
+export function confirmationRequiredReason(err: unknown): string | null {
+  const api = confirmationRequiredError(err);
+  if (api === null) return null;
+  const { reason } = api;
+  return typeof reason === "string" && reason.length > 0 ? reason : null;
 }
 
 /**
@@ -170,6 +213,62 @@ export function confirmedDeleteArgs(): { confirmed: true } {
  */
 export function confirmDeleteTargetText(target: string): string {
   return target;
+}
+
+/**
+ * The text the prompt puts on screen for `reason`, or `null` to render
+ * nothing — same identity/no-elision rule as {@link confirmDeleteTargetText},
+ * pulled out here for the same reason: a `.tsx` under `environment: "node"`
+ * cannot hold this decision itself.
+ *
+ * Scoped to `file.trash` (F-group-3 review finding): `file.delete_permanent`'s
+ * prompt must render exactly what it rendered before `reason` existed — core's
+ * `ConfirmationSubject::PermanentDelete` wording is already the prompt's own
+ * title/warning restated, so showing it too would be a redundant paragraph,
+ * not new information. `file.trash`'s reason, by contrast, is the only place
+ * that says a target fell into ADR-0029's permanent-delete fallback, so it is
+ * shown whenever core sent one.
+ *
+ * `null` for an absent or empty reason (a refusal shape that never carried
+ * one) rather than an empty paragraph, which would be noise between the
+ * target list and the actions.
+ */
+export function confirmDeleteReasonText(commandId: string, reason: string | undefined): string | null {
+  if (commandId !== "file.trash") return null;
+  return typeof reason === "string" && reason.length > 0 ? reason : null;
+}
+
+/** The prompt's title and its permanence line, keyed on the command id the
+ *  gate is confirming. */
+export interface ConfirmDeleteWording {
+  /** The dialog's heading. */
+  title: string;
+  /** The line under the heading describing what accepting does. */
+  warning: string;
+}
+
+/**
+ * `file.trash` vs `file.delete_permanent` wording — keyed on `commandId`
+ * alone, never on `target` or `reason`, which name what would be acted on and
+ * why core refused, not which command this is.
+ *
+ * `file.trash` must never claim permanence: it sends the chosen paths to the
+ * OS trash by default. Core's fallback for a target the trash cannot take
+ * (ADR-0029) still deletes that one target permanently, but that nuance is
+ * `reason`'s to state ({@link confirmDeleteReasonText}) — this heading
+ * describes the command, not any one target's outcome.
+ */
+export function confirmDeleteWording(commandId: string): ConfirmDeleteWording {
+  if (commandId === "file.trash") {
+    return {
+      title: "Delete to Trash?",
+      warning: "This sends the selected items to the trash.",
+    };
+  }
+  return {
+    title: "Delete permanently?",
+    warning: "This does not go to the trash and cannot be undone.",
+  };
 }
 
 /** The part of `HTMLDialogElement` the prompt drives — structural, so this

@@ -86,3 +86,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0080 | Viewer search is bounded session state | Accepted | 2026-08-24 |
 | 0081 | Static musl packaging and a real-SSH acceptance loop gate TUI releases | Accepted | 2026-08-24 |
 | 0082 | Viewer focus is frontend state; document kinds are answer fields, not modes | Accepted | 2026-08-25 |
+| 0083 | F4 editor resolution uses platform fallbacks | Accepted | 2026-08-25 |

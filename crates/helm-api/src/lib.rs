@@ -291,8 +291,9 @@ pub enum Command {
     /// `preset`, `default_mode`, `sort_key`, and `sort_direction` follow the
     /// same `String`-not-enum precedent as `theme`, each earning
     /// [`ApiErrorKind::SettingsInvalidChoice`] on an out-of-set value.
-    /// `editor` (freeform) and boolean fields have no invalid values to
-    /// refuse once the command has crossed the typed transport.
+    /// `editor` (one executable path/name, not shell-parsed) and boolean
+    /// fields have no invalid values to refuse once the command has crossed
+    /// the typed transport.
     UpdateSettings {
         #[serde(default)]
         theme: Option<String>,
@@ -315,8 +316,8 @@ pub enum Command {
         /// the transport with no typed error.
         #[serde(default)]
         preset: Option<String>,
-        /// `[tools] editor` — freeform (not enumerated); empty means "use
-        /// the environment".
+        /// `[tools] editor` — one executable path/name (not enumerated or
+        /// shell-parsed); empty means automatic resolution.
         #[serde(default)]
         editor: Option<String>,
         /// `[viewer] default_mode` — `auto | text | hex`. `String`, not
@@ -329,6 +330,9 @@ pub enum Command {
         /// `[viewer] wrap_quick_view` — wrap lines in quick view.
         #[serde(default)]
         wrap_quick_view: Option<bool>,
+        /// `[viewer] maximized_f3` — open the modal F3 viewer maximized.
+        #[serde(default)]
+        maximized_f3: Option<bool>,
         /// `[panel] show_hidden`.
         #[serde(default)]
         show_hidden: Option<bool>,
@@ -343,6 +347,9 @@ pub enum Command {
         /// `[safety] confirm_permanent_delete`.
         #[serde(default)]
         confirm_permanent_delete: Option<bool>,
+        /// `[safety] confirm_trash`.
+        #[serde(default)]
+        confirm_trash: Option<bool>,
         /// `[ui] density` — `compact | default | comfortable`. `String`, not
         /// [`DensityChoice`] — see `preset`'s doc comment.
         #[serde(default)]
@@ -1777,7 +1784,8 @@ pub struct KeymapSettingsSnapshot {
 /// The `[tools]` settings section, on the wire — part of [`SettingsSnapshot`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ToolsSettingsSnapshot {
-    /// External editor command; empty means "use the environment".
+    /// External editor executable path/name; empty means automatic resolution
+    /// through `VISUAL`, `EDITOR`, then the supported platform default.
     pub editor: String,
 }
 
@@ -1808,6 +1816,7 @@ pub struct ViewerSettingsSnapshot {
     pub default_mode: ViewerDefaultMode,
     pub wrap_f3: bool,
     pub wrap_quick_view: bool,
+    pub maximized_f3: bool,
 }
 
 /// The `[panel]` settings section, on the wire — part of [`SettingsSnapshot`].
@@ -1827,6 +1836,9 @@ pub struct PanelSettingsSnapshot {
 pub struct SafetySettingsSnapshot {
     /// Ask for confirmation before a permanent (non-trash) delete.
     pub confirm_permanent_delete: bool,
+    /// Ask for confirmation before `file.trash`, governed independently of
+    /// `confirm_permanent_delete`.
+    pub confirm_trash: bool,
 }
 
 /// The current user settings — answers [`Query::Settings`]. Bounded by the
@@ -2017,7 +2029,8 @@ pub enum ApiErrorKind {
     NoViewerSearchCriteria,
     /// A one-based goto-line target did not exist in the text file.
     ViewerLineOutOfRange,
-    /// `file.edit` with neither `VISUAL` nor `EDITOR` configured.
+    /// `file.edit` had no configured/environment override and the current
+    /// platform has no supported default.
     EditorNotConfigured,
     /// `file.edit` targeted a path without a local OS mapping.
     EditorPathUnsupported,
@@ -2067,9 +2080,14 @@ pub enum ApiErrorKind {
     /// Reading or writing the user keymap overrides file (`keymap.toml`)
     /// failed, or its default path could not be resolved.
     KeymapIo,
-    /// `file.delete_permanent` was dispatched without explicit confirmation
-    /// while `[safety] confirm_permanent_delete` is on (its default).
-    /// Nothing was deleted; `target` names what would have been.
+    /// `file.delete_permanent` or `file.trash` was dispatched without
+    /// explicit confirmation while its governing setting —
+    /// `[safety] confirm_permanent_delete` or `[safety] confirm_trash`
+    /// respectively, each on by default — requires one. The two settings are
+    /// independent (os-trash spec: "Trash confirmation is governed
+    /// separately"), so either command can trip this on its own even with
+    /// the other setting off. Nothing was deleted or trashed; `target` names
+    /// what would have been.
     ConfirmationRequired,
 }
 
@@ -2958,6 +2976,7 @@ mod tests {
                     default_mode: ViewerDefaultMode::Hex,
                     wrap_f3: true,
                     wrap_quick_view: false,
+                    maximized_f3: true,
                 },
                 panel: PanelSettingsSnapshot {
                     show_hidden: true,
@@ -2966,6 +2985,7 @@ mod tests {
                 },
                 safety: SafetySettingsSnapshot {
                     confirm_permanent_delete: false,
+                    confirm_trash: true,
                 },
             }),
             query_result_session: QueryResult::Session(SessionSnapshot {
@@ -3505,10 +3525,12 @@ mod tests {
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: None,
+                maximized_f3: None,
                 show_hidden: None,
                 sort_key: None,
                 sort_direction: None,
                 confirm_permanent_delete: None,
+                confirm_trash: None,
                 density: None,
             }
         );
@@ -3523,10 +3545,12 @@ mod tests {
             default_mode: None,
             wrap_f3: None,
             wrap_quick_view: None,
+            maximized_f3: None,
             show_hidden: None,
             sort_key: None,
             sort_direction: None,
             confirm_permanent_delete: None,
+            confirm_trash: None,
             density: None,
         };
         let value = serde_json::to_value(&partial).expect("serialize");
@@ -3560,6 +3584,7 @@ mod tests {
             sort_key,
             sort_direction,
             confirm_permanent_delete,
+            confirm_trash,
             ..
         } = empty
         else {
@@ -3572,6 +3597,7 @@ mod tests {
         assert_eq!(sort_key, None);
         assert_eq!(sort_direction, None);
         assert_eq!(confirm_permanent_delete, None);
+        assert_eq!(confirm_trash, None);
 
         // Every new field present at once, each a value that differs from
         // its schema default so a dropped-field bug can't hide behind
@@ -3586,10 +3612,12 @@ mod tests {
             default_mode: Some("hex".into()),
             wrap_f3: None,
             wrap_quick_view: None,
+            maximized_f3: None,
             show_hidden: Some(true),
             sort_key: Some("size".into()),
             sort_direction: Some("desc".into()),
             confirm_permanent_delete: Some(false),
+            confirm_trash: Some(false),
             density: None,
         };
         let value = serde_json::to_value(&full).expect("serialize");
@@ -3619,6 +3647,10 @@ mod tests {
         );
         assert_eq!(
             value.pointer("/UpdateSettings/confirm_permanent_delete"),
+            Some(&json!(false))
+        );
+        assert_eq!(
+            value.pointer("/UpdateSettings/confirm_trash"),
             Some(&json!(false))
         );
         assert_eq!(
@@ -3686,10 +3718,12 @@ mod tests {
             default_mode: None,
             wrap_f3: None,
             wrap_quick_view: None,
+            maximized_f3: None,
             show_hidden: None,
             sort_key: None,
             sort_direction: None,
             confirm_permanent_delete: None,
+            confirm_trash: None,
             density: None,
         };
         let value = serde_json::to_value(&command).expect("serialize update");
@@ -3751,6 +3785,7 @@ mod tests {
                 default_mode: ViewerDefaultMode::Auto,
                 wrap_f3: false,
                 wrap_quick_view: false,
+                maximized_f3: false,
             },
             panel: PanelSettingsSnapshot {
                 show_hidden: false,
@@ -3759,6 +3794,7 @@ mod tests {
             },
             safety: SafetySettingsSnapshot {
                 confirm_permanent_delete: true,
+                confirm_trash: true,
             },
         });
         let value = serde_json::to_value(&result).expect("serialize");
@@ -3801,6 +3837,7 @@ mod tests {
                 default_mode: ViewerDefaultMode::Hex,
                 wrap_f3: true,
                 wrap_quick_view: false,
+                maximized_f3: true,
             },
             panel: PanelSettingsSnapshot {
                 show_hidden: true,
@@ -3809,6 +3846,7 @@ mod tests {
             },
             safety: SafetySettingsSnapshot {
                 confirm_permanent_delete: false,
+                confirm_trash: true,
             },
         };
         let value = serde_json::to_value(&snapshot).expect("serialize");
@@ -3822,6 +3860,7 @@ mod tests {
             value.pointer("/safety/confirm_permanent_delete"),
             Some(&json!(false))
         );
+        assert_eq!(value.pointer("/safety/confirm_trash"), Some(&json!(true)));
         let round_tripped: SettingsSnapshot = serde_json::from_value(value).expect("deserialize");
         assert_eq!(round_tripped, snapshot);
     }
@@ -3849,6 +3888,7 @@ mod tests {
             default_mode: ViewerDefaultMode::Auto,
             wrap_f3: true,
             wrap_quick_view: false,
+            maximized_f3: false,
         };
         let value = serde_json::to_value(viewer).expect("serialize viewer settings");
         assert_eq!(value.pointer("/wrap_f3"), Some(&json!(true)));
@@ -3861,6 +3901,40 @@ mod tests {
             .expect("viewer schema properties");
         assert!(viewer_schema.get("wrap_f3").is_some());
         assert!(viewer_schema.get("wrap_quick_view").is_some());
+    }
+
+    /// v2-b task 1.1: `viewer.maximized_f3` — the F3 viewer's maximized
+    /// preference — crosses `Command::UpdateSettings` as an optional field
+    /// and `SettingsSnapshot`'s `[viewer]` section as a typed bool, on the
+    /// same additive-field pattern as `wrap_f3`/`wrap_quick_view` above.
+    #[test]
+    fn viewer_maximized_f3_is_covered_by_update_and_snapshot_schema() {
+        let command: Command = serde_json::from_value(json!({
+            "UpdateSettings": {
+                "maximized_f3": true
+            }
+        }))
+        .expect("deserialize maximized_f3 update");
+        let Command::UpdateSettings { maximized_f3, .. } = command else {
+            panic!("expected UpdateSettings");
+        };
+        assert_eq!(maximized_f3, Some(true));
+
+        let viewer = ViewerSettingsSnapshot {
+            default_mode: ViewerDefaultMode::Auto,
+            wrap_f3: false,
+            wrap_quick_view: false,
+            maximized_f3: true,
+        };
+        let value = serde_json::to_value(viewer).expect("serialize viewer settings");
+        assert_eq!(value.pointer("/maximized_f3"), Some(&json!(true)));
+
+        let schema = serde_json::to_value(schemars::schema_for!(PublicApiSurface))
+            .expect("serialize public schema");
+        let viewer_schema = schema
+            .pointer("/definitions/ViewerSettingsSnapshot/properties")
+            .expect("viewer schema properties");
+        assert!(viewer_schema.get("maximized_f3").is_some());
     }
 
     #[test]

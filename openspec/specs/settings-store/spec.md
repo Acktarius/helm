@@ -13,12 +13,14 @@ following sections. The schema SHALL live next to the loader in `helm-core`.
 - `[ui]` — `theme` (`"system" | "dark" | "light" | "night-helm"`) and
   `first_run_seen` (boolean), and `pane_split_percent` (integer 25–75, default `50`).
 - `[keymap]` — `preset` (`"helm-default" | "vanilla-tc"`).
-- `[tools]` — `editor` (string; empty means "use the environment").
+- `[tools]` — `editor` (string; empty means automatic resolution through
+  `VISUAL`, `EDITOR`, then the supported-platform default).
 - `[viewer]` — `default_mode` (`"auto" | "text" | "hex"`). The set is
   deliberately narrower than the viewer's own mode enum: image is a detection
   outcome, not a preference a user can sensibly default every file to.
 - `[panel]` — `show_hidden` (boolean), `sort_key`, and `sort_direction`.
-- `[safety]` — `confirm_permanent_delete` (boolean, default `true`).
+- `[safety]` — `confirm_permanent_delete` (boolean, default `true`) and
+  `confirm_trash` (boolean, default `true`).
 
 The version SHALL remain `1`: every field above is optional and defaulted, so
 these are additions rather than a migration.
@@ -46,15 +48,16 @@ config-UI prerequisite failure.
 #### Scenario: New sections round trip
 
 - **WHEN** a value is set in each of `[keymap]`, `[tools]`, `[viewer]`,
-  `[panel]`, and `[safety]`, saved, and loaded again
+  `[panel]`, and `[safety]` (both safety booleans), saved, and loaded again
 - **THEN** every value comes back exactly
 
 #### Scenario: A pre-existing v1 file keeps loading
 
 - **WHEN** a `settings.toml` written before this change — `version = 1` with
-  only a `[ui]` section — is loaded
-- **THEN** loading succeeds, the `[ui]` values are preserved, and every new
-  field takes its default
+  only a `[ui]` section, or with a `[safety]` section lacking
+  `confirm_trash` — is loaded
+- **THEN** loading succeeds, the present values are preserved, and every new
+  field takes its default (`confirm_trash` loads as `true`)
 
 #### Scenario: An out-of-set value earns a typed refusal
 
@@ -62,6 +65,12 @@ config-UI prerequisite failure.
   that set
 - **THEN** loading or updating fails with an error naming the offending key,
   and no field of that update is written
+
+#### Scenario: Empty editor remains a valid stored default
+
+- **WHEN** `tools.editor` is absent or stored as an empty string
+- **THEN** settings loading succeeds without rewriting the value and
+  `file.edit` performs automatic editor resolution
 
 ### Requirement: Load failures are loud and actionable; absence is not a failure
 
@@ -192,4 +201,24 @@ setting SHALL be drivable headless like every other settings field.
 - **WHEN** `ui.density` is set to `"compact"` and settings are saved and
   reloaded
 - **THEN** the reloaded store reports `density = "compact"`
+
+### Requirement: The F3 viewer's maximized preference persists
+
+The v1 typed settings store SHALL carry an optional boolean field
+`viewer.maximized_f3`, defaulting to false when absent. Load/save, typed
+settings query/update, and `helm-cli settings` SHALL round-trip the field
+independently of every other setting, and a rejected write MUST leave the
+prior stored value unchanged.
+
+#### Scenario: Older settings default to not maximized
+
+- **WHEN** a valid v1 settings file omits `viewer.maximized_f3`
+- **THEN** it loads with the F3 maximized preference false
+
+#### Scenario: Maximized preference round-trips independently
+
+- **WHEN** `viewer.maximized_f3` is saved true without naming any other
+  setting
+- **THEN** a fresh load and typed settings query report it true and every
+  other setting keeps its stored value
 

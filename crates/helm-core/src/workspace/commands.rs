@@ -104,7 +104,7 @@
 //! no-ops, `cursor.to`'s reject-not-clamp) is pinned in
 //! [`super::cursor`]'s module docs, not repeated here.
 
-use helm_vfs::{SftpConnectOptions, VPath, VfsName};
+use helm_vfs::{SftpConnectOptions, VPath, VfsError, VfsName};
 
 use crate::command::{
     phase2a_commands, CommandId, ConnectionsConnectArgs, ConnectionsDeleteArgs,
@@ -112,12 +112,12 @@ use crate::command::{
     FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs,
     LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
     MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, Registry,
-    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, ViewGotoArgs,
-    ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs,
-    ViewSetModeArgs, ViewTarget, ViewTargetArgs,
+    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, TrashArgs,
+    ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs,
+    ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 use crate::connections::{ConnectionKind, SavedConnection};
-use crate::error::{CoreError, Result};
+use crate::error::{ConfirmationSubject, CoreError, Result};
 use crate::viewer::{ResolvedMode, SearchCriteria, ViewerMode};
 use crate::workspace::AutoReconnectOptions;
 
@@ -193,7 +193,10 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                     .map(VPath::display)
                     .collect::<Vec<_>>()
                     .join(", ");
-                return Err(CoreError::ConfirmationRequired { target });
+                return Err(CoreError::ConfirmationRequired {
+                    target,
+                    subject: ConfirmationSubject::PermanentDelete,
+                });
             }
             let request = helm_ops::JobRequest::Delete {
                 targets,
@@ -202,12 +205,55 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             ws.submit_job(request)
         },
     )?;
-    registry.attach_handler::<NoArgs, _>(CommandId::new("file.trash"), |ws, NoArgs| {
-        let request = helm_ops::JobRequest::Trash {
-            targets: ws.chosen_paths()?,
-        };
-        ws.submit_job(request)
-    })?;
+    // confirm-trash-delete task 1.4 (os-trash spec, "Independently of the
+    // setting..."): resolve targets FIRST — `NothingChosen` still wins, same
+    // as `file.delete_permanent` above — THEN classify which targets cannot
+    // reach the OS trash at all (`to_os_path` answering `Unsupported`, the
+    // same provider probe `file.open_system` uses, `workspace/open_system.rs`)
+    // — the "permanent subset" ADR-0029 sends through permanent
+    // `VfsProvider::delete` instead of the OS trash. That subset is refused
+    // unconfirmed REGARDLESS of `[safety] confirm_trash`: turning the
+    // setting off only restores unprompted trash for targets that can
+    // actually reach the OS trash. Only once the permanent-subset refusal
+    // does not fire does the ordinary setting-gated refusal
+    // (`confirm_trash_required`) get a say — mirroring
+    // `confirm_permanent_delete_required` above, and answering to its OWN
+    // setting only ("Trash confirmation is governed separately" — a
+    // `confirm_permanent_delete=on`/`confirm_trash=off` call over OS-path
+    // targets proceeds unprompted).
+    registry.attach_handler::<TrashArgs, _>(
+        CommandId::new("file.trash"),
+        |ws, args: TrashArgs| {
+            let targets = ws.chosen_paths()?;
+            let provider = ws.vfs_provider();
+            let permanent_subset: Vec<String> = targets
+                .iter()
+                .filter(|target| {
+                    matches!(
+                        provider.to_os_path(target),
+                        Err(VfsError::Unsupported { .. })
+                    )
+                })
+                .map(|target| target.display())
+                .collect();
+            let target = || targets.iter().map(VPath::display).collect::<Vec<_>>().join(", ");
+            if !args.confirmed && !permanent_subset.is_empty() {
+                return Err(CoreError::ConfirmationRequired {
+                    target: target(),
+                    subject: ConfirmationSubject::TrashPermanentFallback(
+                        permanent_subset.join(", "),
+                    ),
+                });
+            }
+            if !args.confirmed && ws.confirm_trash_required() {
+                return Err(CoreError::ConfirmationRequired {
+                    target: target(),
+                    subject: ConfirmationSubject::Trash,
+                });
+            }
+            ws.submit_job(helm_ops::JobRequest::Trash { targets })
+        },
+    )?;
     registry.attach_handler::<NameArgs, _>(
         CommandId::new("file.rename"),
         |ws, args: NameArgs| {
@@ -837,6 +883,20 @@ impl Workspace {
             .unwrap_or(true)
     }
 
+    /// Whether an unconfirmed `file.trash` must be refused right now — the
+    /// persisted `[safety] confirm_trash` value. Mirrors
+    /// [`Self::confirm_permanent_delete_required`] exactly, including the
+    /// "no store / unreadable store defaults to the SAFER answer, `true`"
+    /// reasoning: `file.trash`'s own setting governs it, independent of
+    /// `confirm_permanent_delete` (os-trash spec: "Trash confirmation is
+    /// governed separately").
+    fn confirm_trash_required(&self) -> bool {
+        self.settings_store()
+            .and_then(|store| store.load().ok())
+            .map(|settings| settings.safety.confirm_trash)
+            .unwrap_or(true)
+    }
+
     /// The validate-apply-save core of [`helm_api::Command::UpdateSettings`],
     /// shared so `ui.theme_cycle` writes through the SAME path rather than
     /// duplicating it: the store refusal ([`CoreError::SettingsIo`] when none
@@ -865,11 +925,13 @@ impl Workspace {
         default_mode: Option<String>,
         wrap_f3: Option<bool>,
         wrap_quick_view: Option<bool>,
+        maximized_f3: Option<bool>,
         show_hidden: Option<bool>,
         sort_key: Option<String>,
         sort_direction: Option<String>,
         confirm_permanent_delete: Option<bool>,
         density: Option<String>,
+        confirm_trash: Option<bool>,
     ) -> Result<()> {
         let store = crate::dispatch::settings_store(self)?;
         let mut settings = store.load().map_err(CoreError::from)?;
@@ -906,6 +968,9 @@ impl Workspace {
         if let Some(wrap_quick_view) = wrap_quick_view {
             settings.viewer.wrap_quick_view = wrap_quick_view;
         }
+        if let Some(maximized_f3) = maximized_f3 {
+            settings.viewer.maximized_f3 = maximized_f3;
+        }
         if let Some(show_hidden) = show_hidden {
             settings.panel.show_hidden = show_hidden;
         }
@@ -924,6 +989,9 @@ impl Workspace {
             settings.ui.density =
                 crate::settings::DensityChoice::parse(&density).map_err(CoreError::from)?;
         }
+        if let Some(confirm_trash) = confirm_trash {
+            settings.safety.confirm_trash = confirm_trash;
+        }
         store.save(&settings).map_err(CoreError::from)
     }
 
@@ -940,6 +1008,8 @@ impl Workspace {
             .theme;
         self.update_settings(
             Some(current.next().as_str().to_owned()),
+            None,
+            None,
             None,
             None,
             None,

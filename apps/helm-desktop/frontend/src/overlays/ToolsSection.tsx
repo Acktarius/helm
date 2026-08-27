@@ -128,12 +128,12 @@ export function ToolsSection() {
             class="shell-overlay__filter"
             type="text"
             value={editorDraft()}
-            placeholder="Leave empty to use the environment"
+            placeholder="Automatic: VISUAL, EDITOR, then the platform default"
             data-testid="tools-editor-input"
             onInput={(event) => editor.setDraft(event.currentTarget.value)}
           />
           <p class="shell-overlay__hint" data-testid="tools-editor-stored">
-            Stored: {editorStored() === "" ? "(empty — uses the environment)" : editorStored()}
+            Stored: {editorStored() === "" ? "(empty — automatic)" : editorStored()}
           </p>
           <div class="settings-overlay__field-actions">
             <button type="submit" class="shell-overlay__btn" data-testid="tools-editor-save">

@@ -1,5 +1,6 @@
 import {
   confirmableDeleteCommand,
+  confirmationRequiredReason,
   confirmationRequiredTarget,
   type ChosenSetMark,
   type ConfirmDeleteRequest,
@@ -65,7 +66,8 @@ export async function routeShellCommand(
   } catch (err) {
     const target = confirmableDeleteCommand(id) ? confirmationRequiredTarget(err) : null;
     if (target !== null) {
-      dependencies.confirmDelete.request({ commandId: id, target }, mark);
+      const reason = confirmationRequiredReason(err) ?? undefined;
+      dependencies.confirmDelete.request({ commandId: id, target, reason }, mark);
       return { kind: "needsConfirmation" };
     }
     dependencies.onFailed(err instanceof Error ? err.message : String(err));

@@ -13,12 +13,14 @@ density = "default"           # compact | default | comfortable
 preset = "helm-default"
 
 [tools]
+# One executable path/name. Empty uses VISUAL, EDITOR, then the supported platform default.
 editor = ""
 
 [viewer]
 default_mode = "auto"
 wrap_f3 = false
 wrap_quick_view = false
+maximized_f3 = false
 
 [panel]
 show_hidden = false
@@ -27,3 +29,4 @@ sort_direction = "asc"
 
 [safety]
 confirm_permanent_delete = true
+confirm_trash = true
