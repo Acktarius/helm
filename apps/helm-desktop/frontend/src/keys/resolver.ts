@@ -12,6 +12,12 @@ import { execute } from "../coreCommandGateway";
 import type { ChordResolution, QueryResult } from "../generated/api";
 import { requiresHotlistPicker } from "../overlays/hotlist";
 import { opensFindPanelWithoutExecute } from "../overlays/routing";
+import {
+  combinedCursorMovementCommand,
+  cursorMovementDispatch,
+  isCursorMovementCommand,
+  type CursorMovementDispatch,
+} from "../panel/cursorMovement";
 import { isPageCommand } from "../panel/viewports";
 import { chordFromEvent, type KeyEventLike } from "./chord";
 import {
@@ -40,7 +46,10 @@ export interface ChordResolverOptions {
    * Absorbed movement calls it at absorption time; the later combined
    * dispatch does not call it again. `discardQueued` marks Home/End replacing
    * earlier queued movement, while `inFlight` names the one landing that can
-   * still arrive first. Must stay cheap and receives no success guarantee.
+   * still arrive first. `replaceQueuedPreview` marks another contribution to
+   * the same combined dispatch, so the UI can replace that dispatch's last
+   * predicted landing instead of retaining every physical repeat. Must stay
+   * cheap and receives no success guarantee.
    */
   onWillExecute?: (
     id: string,
@@ -48,6 +57,7 @@ export interface ChordResolverOptions {
     discardQueued?: boolean,
     inFlight?: MovementPreviewInFlight,
     pane?: ExecutedPane,
+    replaceQueuedPreview?: boolean,
   ) => void;
 }
 
@@ -96,12 +106,7 @@ export type FeedOutcome =
  * is state, and making it explicit is what stops it being smuggled into a
  * module-level variable that two panes would then share.
  */
-interface MovementDispatch {
-  id: string;
-  args: Record<string, unknown> | undefined;
-  direction?: 1 | -1;
-  rows?: number;
-}
+type MovementDispatch = CursorMovementDispatch;
 
 interface QueuedMovement extends MovementDispatch {
   finish: (outcome: FeedOutcome) => void;
@@ -123,6 +128,7 @@ export class ChordResolver {
         discardQueued?: boolean,
         inFlight?: MovementPreviewInFlight,
         pane?: ExecutedPane,
+        replaceQueuedPreview?: boolean,
       ) => void)
     | undefined;
   #heldMovement = new Map<string, HeldResolution>();
@@ -297,7 +303,7 @@ export class ChordResolver {
       return { kind: "executed", id };
     }
     const record = isRecord(args) ? args : undefined;
-    const movement = movementDispatch(id, record);
+    const movement = cursorMovementDispatch(id, record);
     if (movement !== null && holdKey !== undefined) {
       await delivery?.before;
       if (
@@ -357,15 +363,14 @@ export class ChordResolver {
             ...(activePane === undefined ? {} : { pane: activePane }),
           }
         : undefined;
-    this.#onWillExecute?.(
-      movement.id,
-      movement.rows,
-      movement.direction === undefined,
-      samePaneInFlight,
-      movementPane,
-    );
-
     if (movement.direction === undefined) {
+      this.#onWillExecute?.(
+        movement.id,
+        movement.rows,
+        true,
+        samePaneInFlight,
+        movementPane,
+      );
       const retained: QueuedMovement[] = [];
       for (const queued of this.#movementQueue) {
         if (sameMovementPane(queued.args, movement.args)) {
@@ -381,10 +386,25 @@ export class ChordResolver {
         last?.direction === movement.direction &&
         sameMovementTarget(last.args, movement.args)
       ) {
+        this.#onWillExecute?.(
+          movement.id,
+          movement.rows,
+          false,
+          samePaneInFlight,
+          movementPane,
+          true,
+        );
         last.rows = (last.rows ?? 0) + (movement.rows ?? 0);
         last.args = { ...last.args, rows: last.rows };
         return Promise.resolve({ kind: "ignored" });
       }
+      this.#onWillExecute?.(
+        movement.id,
+        movement.rows,
+        false,
+        samePaneInFlight,
+        movementPane,
+      );
     }
 
     return new Promise<FeedOutcome>((finish) => {
@@ -418,7 +438,7 @@ export class ChordResolver {
           ? next
           : {
               ...next,
-              id: next.direction === 1 ? "cursor.page_down" : "cursor.page_up",
+              id: combinedCursorMovementCommand(next.direction),
               args: { ...next.args, rows: next.rows ?? 0 },
             };
       void this.#executeMovement(dispatch).then(next.finish);
@@ -472,7 +492,7 @@ export class ChordResolver {
     const record = this.#withPageRows(id, isRecord(args) ? args : undefined);
     return {
       resolution: { Command: { id, args: record } },
-      cacheableMovement: isSupportedMovementCommand(id),
+      cacheableMovement: isCursorMovementCommand(id),
     };
   }
 
@@ -510,50 +530,6 @@ function physicalHoldKey(event: KeyEventLike): string {
   }
   const key = [...event.key].length === 1 ? event.key.toLowerCase() : event.key;
   return `key:${key}`;
-}
-
-function isSupportedMovementCommand(id: string): boolean {
-  return (
-    id === "cursor.up" ||
-    id === "cursor.down" ||
-    id === "cursor.page_up" ||
-    id === "cursor.page_down" ||
-    id === "cursor.first" ||
-    id === "cursor.last"
-  );
-}
-
-function movementDispatch(
-  id: string,
-  args: Record<string, unknown> | undefined,
-): MovementDispatch | null {
-  if (id === "cursor.up" || id === "cursor.down") {
-    return {
-      id,
-      args,
-      direction: id === "cursor.down" ? 1 : -1,
-      rows: 1,
-    };
-  }
-  if (id === "cursor.page_up" || id === "cursor.page_down") {
-    return {
-      id,
-      args,
-      direction: id === "cursor.page_down" ? 1 : -1,
-      rows: normalizedPageRows(args),
-    };
-  }
-  if (id === "cursor.first" || id === "cursor.last") {
-    return { id, args };
-  }
-  return null;
-}
-
-function normalizedPageRows(args: Record<string, unknown> | undefined): number {
-  const rows = args?.rows;
-  return typeof rows === "number" && Number.isFinite(rows) && rows >= 0
-    ? Math.floor(rows)
-    : 1;
 }
 
 /** Same movement destination/options, ignoring the row count being combined. */

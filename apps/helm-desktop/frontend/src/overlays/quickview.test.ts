@@ -104,7 +104,10 @@ describe("viewer_search_shortcuts", () => {
     );
     expect(compact(paneSource)).toContain("props.onControllerReady?.(controller)");
     // Failures take KeyboardRoute.onFailed and never call handleExecutedCommand.
-    expect(compact(mainSource)).toContain("onFailed:(message)=>{");
+    expect(compact(mainSource)).toContain("onFailed:(message,pane)=>{");
+    expect(compact(mainSource)).toContain(
+      "discardCursorPreview(pane??resolveActiveSide())",
+    );
     expect(compact(mainSource)).not.toContain('if(message.includes("quick_search"))');
   });
 

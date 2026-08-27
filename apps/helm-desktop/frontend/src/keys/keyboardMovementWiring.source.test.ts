@@ -24,11 +24,15 @@ describe("live movement-key hold wiring", () => {
   });
 
   it("routes previews and refreshes into the pane resolved by core", () => {
-    expect(main).toContain("onWillExecute: (id, rows, discardQueued, inFlight, pane) =>");
+    expect(main).toContain(
+      "onWillExecute: (id, rows, discardQueued, inFlight, pane, replaceQueuedPreview) =>",
+    );
     expect(main).toContain("const side = pane ?? resolveActiveSide()");
     expect(main).toContain("const tab = executedPaneTab(ws, pane)");
     expect(main).toContain("setStale(tab, (n) => n + 1)");
-    expect(main).toContain("previewCursorStep(side, rows ?? 1)");
+    expect(main).toContain(
+      "previewCursorStep(side, rows ?? 1, replaceQueuedPreview)",
+    );
     expect(main).toContain(
       'previewCursorAbsolute(side, "first", discardQueued ?? false, inFlightPreview)',
     );

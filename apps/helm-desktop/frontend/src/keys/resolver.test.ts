@@ -1127,11 +1127,14 @@ describe("coalescing delivered movement while a dispatch is in flight", () => {
   it("previews every delivered page contribution once at input rate", async () => {
     const landings = parkedDispatches();
     const previews: Array<{ id: string; rows?: number; discardQueued?: boolean }> = [];
+    const replacements: Array<boolean | undefined> = [];
     const measuredRows = 14;
     const resolver = new ChordResolver({
       pageRows: () => measuredRows,
-      onWillExecute: (id, rows, discardQueued) =>
-        previews.push({ id, rows, discardQueued }),
+      onWillExecute: (id, rows, discardQueued, _inFlight, _pane, replaceQueued) => {
+        previews.push({ id, rows, discardQueued });
+        replacements.push(replaceQueued);
+      },
     });
     const pageDown = heldPress("PageDown", "PageDown");
     resolves({ Command: { id: "cursor.page_down", args: undefined } });
@@ -1146,6 +1149,7 @@ describe("coalescing delivered movement while a dispatch is in flight", () => {
       { id: "cursor.page_down", rows: measuredRows, discardQueued: false },
       { id: "cursor.page_down", rows: measuredRows, discardQueued: false },
     ]);
+    expect(replacements).toEqual([undefined, undefined, true]);
 
     landings[0]?.();
     await waitForDispatches(2);

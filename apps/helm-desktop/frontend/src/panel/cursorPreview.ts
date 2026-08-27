@@ -52,6 +52,7 @@ export function stepPreview(
   authoritative: number | null | undefined,
   total: number,
   delta: number,
+  replaceQueued = false,
 ): CursorPreview | null {
   if (total <= 0 || !Number.isFinite(delta) || !Number.isInteger(delta)) {
     return preview;
@@ -66,9 +67,13 @@ export function stepPreview(
   if (clamped === base) {
     return preview;
   }
-  return preview == null
-    ? { start: authoritative!, expected: [clamped] }
-    : { start: preview.start, expected: [...preview.expected, clamped] };
+  if (preview == null) {
+    return { start: authoritative!, expected: [clamped] };
+  }
+  const expected = replaceQueued
+    ? [...preview.expected.slice(0, -1), clamped]
+    : [...preview.expected, clamped];
+  return { start: preview.start, expected };
 }
 
 /** Pure transition: preview Home/End, optionally replacing queued relatives. */
@@ -140,7 +145,7 @@ export function reconcilePreview(
 }
 
 interface PreviewHooks {
-  step: (delta: number) => void;
+  step: (delta: number, replaceQueued: boolean) => void;
   absolute: (
     edge: "first" | "last",
     discardQueued: boolean,
@@ -166,12 +171,16 @@ export function registerPreviewStepper(
  * Preview one relative cursor step on `side` before its command reaches
  * core; `false` when the panel has not registered a stepper.
  */
-export function previewCursorStep(side: PaneSide, delta: number): boolean {
+export function previewCursorStep(
+  side: PaneSide,
+  delta: number,
+  replaceQueued = false,
+): boolean {
   const hooks = panels.get(side);
   if (hooks == null) {
     return false;
   }
-  hooks.step(delta);
+  hooks.step(delta, replaceQueued);
   return true;
 }
 
