@@ -49,6 +49,7 @@ import { routeKeyDown } from "./keys/keyboardRoute";
 import { NamePrompt } from "./keys/NamePromptDialog";
 import { confirmedNameArgs } from "./keys/namePrompt";
 import { isCursorOrSelectionOnly } from "./refreshClass";
+import { createSingleFlightTrailingRequest } from "./listingRefreshGate";
 import { ChordResolver, type ExecutedPane } from "./keys/resolver";
 import { HistoryOverlay } from "./overlays/HistoryOverlay";
 import { HotlistOverlay } from "./overlays/HotlistOverlay";
@@ -470,6 +471,7 @@ interface AppProps {
 
 function App(props: AppProps) {
   const [workspace, { refetch }] = createResource(loadWorkspace);
+  const requestListingWorkspaceRefresh = createSingleFlightTrailingRequest(() => refetch());
   const refreshWorkspaceForChrome = async (): Promise<WorkspaceSnapshot> => {
     const refreshed = await refetch();
     if (refreshed == null) throw new Error("Workspace refresh returned no snapshot");
@@ -2663,7 +2665,7 @@ function App(props: AppProps) {
       confirmDeleteGate.noteListingInvalidated(tab);
       // The pane/tab structure can change too (a tab's `total` moves as a
       // directory grows), so the snapshot is re-read alongside.
-      void refetch();
+      requestListingWorkspaceRefresh();
     });
 
     // JobUpdated invalidates job queries only — never listings on its own.

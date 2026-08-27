@@ -27,6 +27,7 @@ import type { CoreCommandGateway } from "../coreCommandGateway";
 import { recordRoundtrip, registerPanel } from "../instrument";
 import type { PaneSide, Row, WorkspaceSnapshot } from "../generated/api";
 import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
+import { createFilePanelForcedRefreshEffect } from "./filePanelForcedRefresh";
 import { HELM_DRAG_MIME, type DragSource } from "./dragDrop";
 import { createStatusController, filterMatchStatus } from "./quickFilter";
 import { registerQuickFilter } from "./quickFilterFocus";
@@ -252,7 +253,7 @@ export function FilePanel(props: FilePanelProps) {
   const chromeIdentity = createMemo(() => props.chromeIdentity);
   createEffect(on(chromeIdentity, () =>
     void sortOrchestrator.fetch(windowFor(currentViewport(), listingTotal())), { defer: true }));
-  createEffect(on(() => [props.revision, props.total], () => void fetchWindow(true), { defer: true }));
+  createFilePanelForcedRefreshEffect(() => props.revision, () => props.total, () => void fetchWindow(true));
   createEffect(on(capacityRevision, async (revision) => {
     try {
       await sortOrchestrator.refreshChrome();

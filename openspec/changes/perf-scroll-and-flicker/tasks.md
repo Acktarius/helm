@@ -18,14 +18,14 @@
 
 ## 2. Frontend: refresh discipline under listing storms (file-panel delta)
 
-- [ ] 2.1 `FilePanel.tsx`: track the forced-`fetchWindow(true)` effect
+- [x] 2.1 `FilePanel.tsx`: track the forced-`fetchWindow(true)` effect
       through `createMemo`s of `props.revision` and `props.total` (default
       value equality — the `tabIdentity`/`chromeIdentity` pattern) so a
       workspace snapshot refresh that changed neither value forces no window
       refetch in that pane. Vitest: with revision/total held constant, a new
       snapshot identity triggers zero forced fetches; a real revision bump
       still triggers exactly one.
-- [ ] 2.2 `main.tsx` listing-invalidation handler: keep the per-tab revision
+- [x] 2.2 `main.tsx` listing-invalidation handler: keep the per-tab revision
       bump per event, but put the whole-workspace `refetch()` behind a
       single-flight-plus-one-trailing gate (same shape as `fetchWindow`'s
       active/queued pair). Vitest: a burst of N events while one refetch is
@@ -34,9 +34,11 @@
 ## 3. Frontend: held-key movement coalescing (desktop-shell delta)
 
 - [ ] 3.1 Per-hold resolution cache in `ChordResolver`: a bare single-chord
-      movement chord's `Command` resolution is cached and reused while the
-      same physical key stays held; invalidated on that key's `keyup`, window
-      blur, and any non-movement feed; `Pending`/`Unbound` never cached.
+      key's supported cursor-movement `Command` resolution is cached and
+      reused while the same physical key stays held, including repeats that
+      arrive while the first resolution is in flight; invalidated on that
+      key's `keyup`, window blur, and any non-movement feed;
+      `Pending`/`Unbound`/non-movement commands never cached for coalescing.
       Requires routing `keyup`/blur signals into the resolver from
       `keyboardRoute.ts`/`main.tsx`. Vitest: repeats of a held chord issue
       one `ResolveChord`; release-then-press resolves again; a rebind between
@@ -50,15 +52,23 @@
       `cursor.page_down {rows: n}` / `cursor.page_up {rows: n}` and
       `cursor.first`/`cursor.last`. Delete `MOVEMENT_BACKLOG_LIMIT` /
       `STALE_MOVEMENT_MS` and their shed paths. Multi-chord prefixes and
-      non-movement chords bypass absorption. Vitest: exact edge-safe order
-      for mixed up/down, paging, Home-then-delta; no press dropped; no timer;
-      Space/Insert never absorbed.
+      non-movement commands bypass absorption; classification uses the core
+      resolution and normalized args, so a rebound navigation key is never
+      rewritten and explicit page rows still win. Vitest: exact edge-safe
+      order for mixed up/down, paging, Home-then-delta; no press dropped; no
+      timer; Space/Insert and a navigation key rebound to a non-movement
+      command are never absorbed. Each real combined dispatch yields one
+      executed outcome carrying its normalized rows through `keyboardRoute`
+      to `handleExecutedCommand`, so the viewport scroll matches the cursor
+      move rather than one hard-coded measured page.
 - [ ] 3.3 Preview at input rate: extend the ADR-0079 preview so page commands
       step ±rows in `onWillExecute`, and every press absorbed by the
       coalescer steps the preview by its contribution at absorption time;
       flushed dispatches promise the net landing so `reconcilePreview`
-      consumes them in dispatch order. Vitest on the preview chain; keep the
-      existing cursor-scroll e2e spec green (it pins TC scrolling behavior).
+      consumes them in dispatch order without previewing a queued run twice;
+      Home/End replace incompatible relative preview state before later
+      deltas. Vitest on the preview chain; keep the existing cursor-scroll
+      e2e spec green (it pins TC scrolling behavior).
 
 ## 4. Product loop
 

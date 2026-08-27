@@ -76,6 +76,21 @@ the queue in order as `cursor.page_up/page_down {rows}` and
 collapses to one multi-row dispatch per drain, while mixed directions keep
 the exact end state of sequential presses even at a listing edge.
 
+The queue classifies movement from core's resolved command id and normalized
+arguments, not from the DOM key name alone. `cursor.up/down`,
+`cursor.page_up/page_down`, and `cursor.first/last` are supported; page runs
+use the resolved binding's explicit `rows` when present and the measured page
+size otherwise. If a user rebinds a named navigation key to any other command,
+that press stays on the ordinary resolve-and-execute path and is never turned
+into a cursor command by the frontend.
+
+Each real dispatch publishes one executed outcome carrying its normalized
+movement rows. Absorbed presses do not each trigger the shell's post-command
+refresh. The one outcome for a combined page command carries the combined
+row count through `keyboardRoute` to `handleExecutedCommand`, so the viewport
+scrolls by the same rows core moved rather than blindly scrolling one measured
+page from the command id alone.
+
 A single signed net delta was rejected during the implementation re-check:
 clamping makes it incorrect for mixed directions at an edge (at row 0, Up
 then Down lands on row 1, while net zero stays on row 0). Widening the shed
@@ -90,15 +105,18 @@ sequences bypass the coalescer entirely; Shift-modified movement
 (selection-extending in some presets) is not a bare movement chord and is
 untouched.
 
-**D2 — Per-hold resolution cache.** For a bare single-chord movement chord,
-the first `ResolveChord` answer (a `Command` resolution only — never
-`Pending`/`Unbound`) is cached keyed by chord name. The cache is consulted
-only while the same physical key is held (cleared on `keyup` of that key, on
-window blur, and on any non-movement feed). Rationale: the keymap cannot be
-edited mid-hold, so no cross-cutting invalidation protocol is needed; this
-removes IPC #1 from every repeat. Alternative — a global cache invalidated on
-keymap-mutating commands — rejected as a wider consistency surface for no
-additional win.
+**D2 — Per-hold resolution cache.** For a bare single-chord key that core
+resolves to one of D1's supported cursor commands, the first `ResolveChord`
+answer is cached by the physical hold. `Pending`, `Unbound`, and commands
+outside that supported set are never cached for coalescing. Repeats that
+arrive while the first resolution is still in flight share that resolution
+rather than starting another query. The cache is consulted only while the
+same physical key is held (cleared on `keyup` of that key, on window blur,
+and on any non-movement feed). Rationale: the keymap cannot be edited mid-hold,
+so no cross-cutting invalidation protocol is needed; this removes IPC #1 from
+every repeat without making the frontend a second keymap. Alternative — a
+global cache invalidated on keymap-mutating commands — rejected as a wider
+consistency surface for no additional win.
 
 **D3 — Preview at input rate.** `onWillExecute` already steps the ADR-0079
 preview for `cursor.up/down`. Extend: page commands step ±rows, and every
@@ -106,6 +124,9 @@ press absorbed by the coalescer steps the preview immediately by its
 contribution. The preview chain remains render sugar; authoritative
 `cursor_index` still reconciles it. Flushed multi-row dispatches promise the
 net landing index, matching `reconcilePreview`'s dispatch-order consumption.
+A queued flush must not preview the same presses a second time. Absolute
+Home/End markers must also reset or replace incompatible relative preview
+state before later queued deltas are shown.
 
 **D4 — Value-memoized forced-refetch deps.** In `FilePanel.tsx`, wrap
 `props.revision` and `props.total` in `createMemo` (default value equality)

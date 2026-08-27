@@ -38,7 +38,7 @@ describe("FilePanel breadcrumb/location production AST audit", () => {
     expect(audit(panel.replace("await sortOrchestrator.fetchWindow(windowFor(viewport, listingTotal()));", "await sortOrchestrator.initial(windowFor(viewport, listingTotal()));"))).not.toEqual([]);
     expect(audit(panel.replace('onScroll={() => void fetchWindow()}', 'onScroll={() => void sortOrchestrator.initial(windowFor(currentViewport(), props.total))}'))).not.toEqual([]);
     expect(audit(panel.replace("void fetchWindow();", "void sortOrchestrator.fetch(windowFor(currentViewport(), props.total));"))).not.toEqual([]);
-    expect(audit(panel.replace("() => void fetchWindow(true), { defer: true }", "() => void sortOrchestrator.initial(windowFor(currentViewport(), props.total)), { defer: true }"))).not.toEqual([]);
+    expect(audit(panel.replace("() => void fetchWindow(true)", "() => void sortOrchestrator.initial(windowFor(currentViewport(), props.total))"))).not.toEqual([]);
     expect(audit(panel.replace("void sortOrchestrator.initial(windowFor(currentViewport(), props.total))", "void fetchWindow(true)"))).not.toEqual([]);
   });
   it("does not accept dead descendant decoys for a mutated live route", () => {
@@ -74,6 +74,16 @@ ${exactBreadcrumb}`,
     expect(audit(duplicateDirectBreadcrumb)).not.toEqual([]);
   });
   it("retains revision plus total effect dependencies", () => {
-    expect(audit(panel.replace("[props.revision, props.total]", "props.revision"))).not.toEqual([]);
+    expect(audit(panel.replace(
+      "() => props.total, () => void fetchWindow(true)",
+      "() => 0, () => void fetchWindow(true)",
+    ))).not.toEqual([]);
+  });
+  it("pins memoized revision and total refresh to the live forced window route", () => {
+    expect(audit(panel.replace(
+      "createFilePanelForcedRefreshEffect(() => props.revision, () => props.total, () => void fetchWindow(true));",
+      "",
+    ))).not.toEqual([]);
+    expect(audit(panel.replace("() => void fetchWindow(true)", "() => void fetchWindow()"))).not.toEqual([]);
   });
 });

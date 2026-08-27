@@ -169,10 +169,14 @@ export function auditFilePanelChromeWiring(panelSource: string, orchestratorSour
     || !chromeEffect.includes("{defer:true}")) {
     issues.push("chrome identity effect must run a deferred chrome-changing fetch");
   }
-  const revisionEffects = effects.filter((effect) => effect.includes("props.revision"));
-  const revisionEffect = revisionEffects.length === 1 ? revisionEffects[0] : undefined;
-  if (revisionEffect !== "createEffect(on(()=>[props.revision,props.total],()=>voidfetchWindow(true),{defer:true}));") {
-    issues.push("direct revision and streaming total effect must depend on exactly revision plus total and use local fetchWindow only");
+  const forcedRefreshCalls = directStatements.filter((statement) =>
+    ts.isExpressionStatement(statement)
+      && ts.isCallExpression(statement.expression)
+      && statement.expression.expression.getText(panel) === "createFilePanelForcedRefreshEffect",
+  ).map((statement) => compact(statement.getText(panel)));
+  if (forcedRefreshCalls.length !== 1 || forcedRefreshCalls[0]
+    !== "createFilePanelForcedRefreshEffect(()=>props.revision,()=>props.total,()=>voidfetchWindow(true));") {
+    issues.push("live forced refresh must memoize revision and total and use local fetchWindow only");
   }
   const cursorEffects = effects.filter((effect) => effect.includes("decideCursorReveal("));
   const cursorEffect = cursorEffects.length === 1 ? cursorEffects[0] : undefined;

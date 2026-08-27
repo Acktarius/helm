@@ -24,9 +24,19 @@ for subsequent auto-repeat of the same chord until that key is released, the
 window loses focus, or a non-movement key intervenes. Resolutions answering
 `Pending` or `Unbound` are never cached.
 
+Coalescing and per-hold caching SHALL apply only when core resolves the chord
+to a supported cursor movement command. The frontend SHALL use the resolved
+command and its normalized arguments (including an explicit page-row binding)
+as the movement contribution. A named navigation key rebound to any other
+command takes the ordinary path for every press and is never rewritten into a
+cursor command by the frontend.
+
 The optimistic cursor preview SHALL cover paging as well as arrow steps, and
 SHALL step for absorbed presses at the moment they are absorbed, so the
 rendered highlight advances at input rate while dispatches coalesce.
+Each actual combined dispatch SHALL produce one post-execute notification,
+not one per absorbed press, and that notification SHALL carry the normalized
+row count so the pane viewport moves by the same rows as the core cursor.
 
 #### Scenario: A held key advances by every press
 
@@ -54,9 +64,22 @@ rendered highlight advances at input rate while dispatches coalesce.
 - **THEN** the optimistic preview steps by the pane's page size before the
   dispatch round trip completes
 
+#### Scenario: Combined movement keeps cursor and viewport aligned
+
+- **WHEN** absorbed presses flush as a multi-row page command
+- **THEN** the shell refreshes once for that dispatch and scrolls the viewport
+  by the command's actual normalized rows, without previewing the presses twice
+
 #### Scenario: Multi-chord sequences and non-movement keys are untouched
 
 - **WHEN** a movement key arrives while a multi-chord prefix is pending, or a
   non-movement chord arrives during a movement burst
 - **THEN** it takes the ordinary resolve-and-execute path — never absorbed,
   never served from the hold cache
+
+#### Scenario: A rebound navigation key keeps its mapped command
+
+- **WHEN** a named navigation key resolves to a command outside the supported
+  cursor movement set
+- **THEN** every press executes that resolved command through the ordinary
+  path and the frontend never substitutes a cursor command

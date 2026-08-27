@@ -20,8 +20,9 @@ panes, and a rescan-moved enumeration epoch makes every window query answer
   a multi-row core command (`cursor.page_up/page_down {rows}`), while direction
   changes and `cursor.first/last` keep their order. The drop-shedding rules
   (`MOVEMENT_BACKLOG_LIMIT`, `STALE_MOVEMENT_MS`) are removed with them.
-- Bare movement chords cache their resolution for the duration of a physical
-  key hold, eliminating the per-repeat `ResolveChord` round trip.
+- Bare chords that core resolves to supported cursor movement commands cache
+  that resolution for the duration of a physical key hold, eliminating the
+  per-repeat `ResolveChord` round trip without bypassing user keymap rebinds.
 - The ADR-0079 optimistic cursor preview extends to PgUp/PgDn and to presses
   absorbed by the coalescer, so the highlight glides at input rate.
 - The file panel's forced window refetch fires only when the tab's revision
