@@ -1745,19 +1745,34 @@ impl Panel {
     /// error, or a `NotFound` race on a stat — `session.rs` escalates all of
     /// them to `Rescan`), and wait for it to land.
     ///
-    /// Waits on WORK, not wall-clock (`AGENTS.md`): `marker` is an entry
-    /// created behind the workspace's back, so it can only appear in the
-    /// window once the rescan has actually rebuilt the table — which is the
-    /// same moment the enumeration epoch moves.
+    /// Waits on WORK, not wall-clock (`AGENTS.md`): the listing session's
+    /// enumeration epoch moves only after the rescan has rebuilt its table.
+    /// Deliberately do not poll `ListWindow` here: that query now reconciles
+    /// the epoch by contract, while these F60 tests need to exercise the
+    /// safety window before any reconciling access.
     fn rescan_left(&mut self, marker: &str) {
+        let before_epoch = self
+            .ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .enumeration_epoch();
         self.vfs.watch_script(&vp(LEFT)).emit(helm_vfs::WatchEvent {
             path: vp(LEFT),
             kind: helm_vfs::WatchEventKind::Rescan,
         });
         until("the rescan to re-enumerate the left pane", || {
-            let window = self.window(PaneSide::Left);
-            window.complete && window.rows.iter().any(|row| row.name == marker)
+            self.ws
+                .column(PaneSide::Left)
+                .active()
+                .session()
+                .enumeration_epoch()
+                != before_epoch
         });
+        assert!(
+            names(&self.vfs, LEFT).contains(marker),
+            "the provider fixture must contain the rescan marker"
+        );
     }
 
     /// `Query::CursorPath` — the read-only half of the same resolution
@@ -1816,6 +1831,53 @@ fn a_permanent_delete_after_a_rescan_refuses_and_leaves_the_aliased_file_on_disk
         err.kind,
         ApiErrorKind::NothingChosen,
         "the refusal must be the existing typed `nothing chosen` error, got {err:?}"
+    );
+}
+
+/// selection-model delta, "The bounded window query reconciles like a
+/// command": once the product's panel poll has rebound the saved basename,
+/// a later file command acts on that live entry rather than either refusing
+/// forever or following the stale numeric slot.
+#[test]
+fn a_list_window_after_a_rescan_rebinds_before_a_file_command_resolves() {
+    let mut panel = Panel::open();
+    panel.focus(PaneSide::Left, "gamma.log");
+    let before = enumeration_order(&panel.vfs, LEFT);
+
+    panel
+        .vfs
+        .mkdir(&vp("/left/aaa"))
+        .expect("mkdir must succeed");
+    panel.rescan_left("aaa");
+    let after = enumeration_order(&panel.vfs, LEFT);
+    let aliased = discriminating_alias(&before, &after, "gamma.log");
+
+    let window = panel.window(PaneSide::Left);
+    let rebound = window
+        .cursor_index
+        .expect("ListWindow must rebind the cursor") as usize;
+    assert_eq!(
+        window.rows.get(rebound).map(|row| row.name.as_str()),
+        Some("gamma.log"),
+        "the panel poll must rebind by saved basename, not retain the aliased slot"
+    );
+    assert!(
+        window.rows.iter().all(|row| !row.selected),
+        "the old enumeration's selection must stay cleared"
+    );
+
+    panel
+        .exec("file.delete_permanent", json!({ "confirmed": true }))
+        .expect("the rebound cursor is a live chosen entry");
+    panel.one_completed_job("delete");
+    let remaining = names(&panel.vfs, LEFT);
+    assert!(
+        !remaining.contains("gamma.log"),
+        "the rebound entry is deleted"
+    );
+    assert!(
+        remaining.contains(&aliased),
+        "the entry that occupied the stale numeric slot must remain"
     );
 }
 

@@ -1,4 +1,4 @@
-<!-- forge-brief-specs-hash:2c410b37d5613e08 -->
+<!-- forge-brief-specs-hash:6001f443399f2b23 -->
 <!doctype html>
 <html lang="en">
 <head>
@@ -28,16 +28,17 @@
     <li>Every delivered Up, Down, Page Up, and Page Down press contributes to movement; repeat presses are combined instead of dropped.</li>
     <li>Movement highlights update immediately while the backend catches up.</li>
     <li>A held cursor-movement key is resolved once per physical hold, cutting repeat-time backend calls while preserving custom keymap commands.</li>
+    <li>Pane-targeted bindings keep their pane, page size, refresh, viewport scroll, and failure cleanup aligned while moves are combined.</li>
     <li>Large background listings no longer force unchanged panes to reload their window.</li>
     <li>After a listing rescan, the next panel query restores the cursor by filename and clears stale selection before rendering.</li>
   </ul>
 
   <h2>How it works</h2>
-  <p>The desktop combines adjacent movement presses in the same direction while one move is still running, while preserving any direction changes. Listing refreshes are allowed one active workspace query and one trailing query. The core reconciles a tab's listing generation before returning a visible window.</p>
+  <p>The desktop combines adjacent movement presses only when their direction and addressed pane match, while preserving direction and pane changes. Home and End replace earlier queued movement only for their own pane. Listing refreshes are allowed one active workspace query and one trailing query. The core reconciles a tab's listing generation before returning a visible window.</p>
   <pre class="mermaid">
 flowchart LR
   A[Held key presses] --> B[Immediate cursor preview]
-  A --> C[Combine same-direction repeats]
+  A --> C[Combine same-direction, same-pane repeats]
   C --> D[Ordered multi-row core commands]
   E[Listing update burst] --> F[One active refresh plus one trailing refresh]
   F --> G[Only changed panes refetch]
