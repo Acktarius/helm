@@ -35,6 +35,9 @@ export interface WindowRequest {
  */
 export const OVERSCAN_ROWS = 40;
 
+/** Hard R2 budget: one desktop listing query never asks for more rows. */
+export const MAX_PAGE_WINDOW_ROWS = 200;
+
 /** Full rows kept between the core cursor and either viewport edge. */
 export const CURSOR_SCROLL_MARGIN_ROWS = 1;
 
@@ -93,6 +96,37 @@ export function windowFor(viewport: Viewport, total: number): WindowRequest {
 }
 
 /**
+ * A bounded, direction-biased window for rapid PageUp/PageDown travel.
+ *
+ * Paging consumes whole viewports, so symmetric overscan can be exhausted
+ * before one query returns. Keep one viewport behind the current view and
+ * use the remaining R2 row budget ahead.
+ */
+export function pageWindowFor(
+  viewport: Viewport,
+  total: number,
+  direction: 1 | -1,
+): WindowRequest {
+  const ordinary = windowFor(viewport, total);
+  const visible = visibleRowCount(viewport);
+  const len = Math.min(
+    MAX_PAGE_WINDOW_ROWS,
+    Math.max(ordinary.len, visible * 5),
+  );
+  if (viewport.rowHeightPx <= 0 || total <= 0) {
+    return { offset: 0, len };
+  }
+
+  const firstVisible = Math.floor(viewport.scrollTopPx / viewport.rowHeightPx);
+  const context = Math.min(visible, Math.max(0, len - visible));
+  const desired = direction === 1
+    ? firstVisible - context
+    : firstVisible + visible + context - len;
+  const maxOffset = Math.max(0, total - len);
+  return { offset: Math.min(Math.max(0, desired), maxOffset), len };
+}
+
+/**
  * Is a re-fetch needed to render `viewport`, given what we already hold?
  *
  * Scrolling within the overscan needs no round trip — that is what the
@@ -118,6 +152,30 @@ export function needsRefetch(
   // Everything the user can see must already be inside the held window; the
   // moment either edge escapes it, the held rows cannot cover the screen.
   return firstVisible < held.offset || lastVisible > held.offset + held.len;
+}
+
+/** Start the next directional page window while two viewports remain. */
+export function needsPagePrefetch(
+  viewport: Viewport,
+  total: number,
+  held: WindowRequest | null,
+  direction: 1 | -1,
+): boolean {
+  if (held === null) return true;
+  const wanted = pageWindowFor(viewport, total, direction);
+  if (wanted.len > held.len) return true;
+
+  const firstVisible = viewport.rowHeightPx > 0
+    ? Math.floor(viewport.scrollTopPx / viewport.rowHeightPx)
+    : 0;
+  const visible = visibleRowCount(viewport);
+  const lastVisible = firstVisible + visible;
+  const heldEnd = held.offset + held.len;
+  const lead = visible * 2;
+  if (direction === 1) {
+    return heldEnd < total && heldEnd - lastVisible < lead;
+  }
+  return held.offset > 0 && firstVisible - held.offset < lead;
 }
 
 /** One row, positioned in the full listing rather than within the window. */

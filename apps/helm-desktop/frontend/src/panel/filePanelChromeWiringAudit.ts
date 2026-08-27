@@ -136,7 +136,7 @@ export function auditFilePanelChromeWiring(panelSource: string, orchestratorSour
   const localWindow = compact(directFunction(livePanel, "fetchWindow")?.body?.getText(panel) ?? "");
   const localRoutes = [...localWindow.matchAll(/sortOrchestrator\.(\w+)\(/g)].map((match) => match[1]);
   if (localRoutes.length !== 1 || localRoutes[0] !== "fetchWindow"
-    || !localWindow.includes("sortOrchestrator.fetchWindow(windowFor(viewport,listingTotal()))")) {
+    || !localWindow.includes("awaitsortOrchestrator.fetchWindow(request)")) {
     issues.push("live local fetchWindow must call only sortOrchestrator.fetchWindow");
   }
   const scrollers = liveOpenings.filter((element) => attr(panel, element, "data-testid")?.includes("paneRowsTestId"));

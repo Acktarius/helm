@@ -46,7 +46,7 @@ describe("FilePanel responsive presentation contract", () => {
     expect(panel).toContain('role="alert"');
     expect(panel).toContain('role="listbox"');
     expect(panel).toContain('aria-multiselectable="true"');
-    expect(panel).toContain('aria-activedescendant={activeRowOptionId(props.side, placed())}');
+    expect(panel).toContain('aria-activedescendant={renderedCursorOptionId()}');
     expect(panel).toContain('role="option"');
     expect(panel).toContain('aria-posinset={virtualOptionMetadata(props.side, entry(), listingTotal()).posInSet}');
     expect(panel).toContain('aria-setsize={virtualOptionMetadata(props.side, entry(), listingTotal()).setSize}');
@@ -54,6 +54,7 @@ describe("FilePanel responsive presentation contract", () => {
 
   it("keeps strong focus rules and no motion on rows or virtual containers", () => {
     expect(styles).toMatch(/:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--accent\)/s);
+    expect(styles).toMatch(/\.panel__scroller:focus-visible\s*\{[^}]*outline:\s*none/s);
     const rowBlock = styles.match(/\.row\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
     expect(rowBlock).not.toMatch(/(?:transition|animation)\s*:/);
   });

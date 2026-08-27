@@ -64,17 +64,26 @@ test.describe("cursor movement in the real WebKit product", () => {
       }
       const viewport = element.getBoundingClientRect();
       const row = cursorRow.getBoundingClientRect();
+      const rows = Array.from(element.querySelectorAll(".row"));
+      const first = rows.at(0)?.getBoundingClientRect();
+      const last = rows.at(-1)?.getBoundingClientRect();
+      const viewportTop = viewport.top + element.clientTop;
+      const viewportBottom = viewportTop + element.clientHeight;
       return {
-        bottomGap: viewport.top + element.clientTop + element.clientHeight - row.bottom,
+        blankBottom: last == null ? element.clientHeight : Math.max(0, viewportBottom - last.bottom),
+        blankTop: first == null ? element.clientHeight : Math.max(0, first.top - viewportTop),
+        bottomGap: viewportBottom - row.bottom,
         rowHeight: row.height,
-        topGap: row.top - (viewport.top + element.clientTop),
+        topGap: row.top - viewportTop,
       };
     });
     const expectEdge = async (edge: "bottom" | "top") => {
       await scroller.evaluate(
-        () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+        () => new Promise<void>((done) => requestAnimationFrame(() => done())),
       );
       const measured = await geometry();
+      expect(measured.blankTop, "PageUp must not expose an unfetched strip").toBeLessThanOrEqual(1);
+      expect(measured.blankBottom, "PageDown must not expose an unfetched strip").toBeLessThanOrEqual(1);
       const gap = edge === "bottom" ? measured.bottomGap : measured.topGap;
       expect(
         Math.abs(gap - measured.rowHeight),

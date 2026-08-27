@@ -184,17 +184,19 @@ describe("the optimistic cursor preview", () => {
   it("routes relative and absolute preview transitions to the registered pane", () => {
     const seen: unknown[] = [];
     const unregister = registerPreviewStepper("left", {
-      step: (delta) => seen.push(["step", delta]),
+      step: (delta, paging) => seen.push(["step", delta, paging]),
       absolute: (edge, discardQueued) =>
         seen.push(["absolute", edge, discardQueued]),
       discard: () => seen.push(["discard"]),
     });
     try {
       expect(previewCursorStep("left", 18)).toBe(true);
+      expect(previewCursorStep("left", 18, true)).toBe(true);
       expect(previewCursorAbsolute("left", "first", true)).toBe(true);
       expect(previewCursorAbsolute("right", "last", false)).toBe(false);
       expect(seen).toEqual([
-        ["step", 18],
+        ["step", 18, false],
+        ["step", 18, true],
         ["absolute", "first", true],
       ]);
     } finally {

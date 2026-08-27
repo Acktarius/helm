@@ -35,15 +35,15 @@ describe("FilePanel breadcrumb/location production AST audit", () => {
     expect(audit(panel, unit.replace('fetchPanelWindow(options.queryCore, tab, request)', 'fetchPanelProjection(options.queryCore, tab, request)'))).not.toEqual([]);
   });
   it("pins every live FilePanel window trigger to the local window-only route", () => {
-    expect(audit(panel.replace("await sortOrchestrator.fetchWindow(windowFor(viewport, listingTotal()));", "await sortOrchestrator.initial(windowFor(viewport, listingTotal()));"))).not.toEqual([]);
+    expect(audit(panel.replace("await sortOrchestrator.fetchWindow(request);", "await sortOrchestrator.initial(request);"))).not.toEqual([]);
     expect(audit(panel.replace('onScroll={() => void fetchWindow()}', 'onScroll={() => void sortOrchestrator.initial(windowFor(currentViewport(), props.total))}'))).not.toEqual([]);
     expect(audit(panel.replace("void fetchWindow();", "void sortOrchestrator.fetch(windowFor(currentViewport(), props.total));"))).not.toEqual([]);
     expect(audit(panel.replace("() => void fetchWindow(true)", "() => void sortOrchestrator.initial(windowFor(currentViewport(), props.total))"))).not.toEqual([]);
     expect(audit(panel.replace("void sortOrchestrator.initial(windowFor(currentViewport(), props.total))", "void fetchWindow(true)"))).not.toEqual([]);
   });
   it("does not accept dead descendant decoys for a mutated live route", () => {
-    const mutated = panel.replace("await sortOrchestrator.fetchWindow(windowFor(viewport, listingTotal()));", "await sortOrchestrator.initial(windowFor(viewport, listingTotal()));")
-      .replace("// A tab load owns", "if (false) { async function fetchWindow() { await sortOrchestrator.fetchWindow(windowFor(currentViewport(), props.total)); } }\n  // A tab load owns");
+    const mutated = panel.replace("await sortOrchestrator.fetchWindow(request);", "await sortOrchestrator.initial(request);")
+      .replace("// A tab load owns", "if (false) { async function fetchWindow() { await sortOrchestrator.fetchWindow(request); } }\n  // A tab load owns");
     expect(audit(mutated)).not.toEqual([]);
   });
   it("rejects dead and ambiguous breadcrumb subtrees in the live return", () => {

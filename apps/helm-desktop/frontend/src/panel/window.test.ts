@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   CURSOR_SCROLL_MARGIN_ROWS,
+  needsPagePrefetch,
   needsRefetch,
   OVERSCAN_ROWS,
+  pageWindowFor,
   pageRowCount,
   placeRows,
   scrollTopToRevealCursor,
@@ -116,6 +118,45 @@ describe("re-fetching", () => {
   it("fetches when scrolling back above the held window", () => {
     const held = windowFor(viewport(800, 500 * ROW), 100_000);
     expect(needsRefetch(viewport(800, 0), 100_000, held)).toBe(true);
+  });
+
+  it("keeps page-ahead data bounded and biased toward travel", () => {
+    const view = viewport(800, 500 * ROW);
+    const down = pageWindowFor(view, 100_000, 1);
+    const up = pageWindowFor(view, 100_000, -1);
+    const firstVisible = 500;
+    const visible = visibleRowCount(view);
+
+    expect(down.len).toBeLessThanOrEqual(200);
+    expect(up.len).toBeLessThanOrEqual(200);
+    expect(down.offset + down.len - (firstVisible + visible)).toBeGreaterThan(
+      firstVisible - down.offset,
+    );
+    expect(firstVisible - up.offset).toBeGreaterThan(
+      up.offset + up.len - (firstVisible + visible),
+    );
+
+    const tallView = viewport(150 * ROW, 500 * ROW);
+    const tall = pageWindowFor(tallView, 100_000, 1);
+    expect(tall.len).toBe(200);
+    expect(tall.offset).toBeLessThanOrEqual(500);
+    expect(tall.offset + tall.len).toBeGreaterThanOrEqual(500 + visibleRowCount(tallView));
+  });
+
+  it("prefetches page travel before the mounted window can go blank", () => {
+    const view = viewport(800, 500 * ROW);
+    const down = pageWindowFor(view, 100_000, 1);
+    const up = pageWindowFor(view, 100_000, -1);
+
+    expect(needsPagePrefetch(view, 100_000, null, 1)).toBe(true);
+    expect(needsPagePrefetch(view, 100_000, windowFor(view, 100_000), 1)).toBe(true);
+    expect(needsPagePrefetch(view, 100_000, down, 1)).toBe(false);
+    expect(needsPagePrefetch(view, 100_000, up, -1)).toBe(false);
+
+    const twoPagesDown = viewport(800, (500 + 2 * pageRowCount(view)) * ROW);
+    const twoPagesUp = viewport(800, (500 - 2 * pageRowCount(view)) * ROW);
+    expect(needsPagePrefetch(twoPagesDown, 100_000, down, 1)).toBe(true);
+    expect(needsPagePrefetch(twoPagesUp, 100_000, up, -1)).toBe(true);
   });
 });
 

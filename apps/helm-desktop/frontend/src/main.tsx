@@ -620,9 +620,9 @@ function App(props: AppProps) {
                 ? "last"
                 : undefined;
       if (id === "cursor.up" || id === "cursor.page_up") {
-        void previewCursorStep(side, -(rows ?? 1));
+        void previewCursorStep(side, -(rows ?? 1), id === "cursor.page_up");
       } else if (id === "cursor.down" || id === "cursor.page_down") {
-        void previewCursorStep(side, rows ?? 1);
+        void previewCursorStep(side, rows ?? 1, id === "cursor.page_down");
       } else if (id === "cursor.first") {
         void previewCursorAbsolute(side, "first", discardQueued ?? false, inFlightPreview);
       } else if (id === "cursor.last") {

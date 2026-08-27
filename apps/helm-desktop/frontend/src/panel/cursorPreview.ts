@@ -140,7 +140,7 @@ export function reconcilePreview(
 }
 
 interface PreviewHooks {
-  step: (delta: number) => void;
+  step: (delta: number, paging: boolean) => void;
   absolute: (
     edge: "first" | "last",
     discardQueued: boolean,
@@ -166,12 +166,12 @@ export function registerPreviewStepper(
  * Preview one relative cursor step on `side` before its command reaches
  * core; `false` when the panel has not registered a stepper.
  */
-export function previewCursorStep(side: PaneSide, delta: number): boolean {
+export function previewCursorStep(side: PaneSide, delta: number, paging = false): boolean {
   const hooks = panels.get(side);
   if (hooks == null) {
     return false;
   }
-  hooks.step(delta);
+  hooks.step(delta, paging);
   return true;
 }
 

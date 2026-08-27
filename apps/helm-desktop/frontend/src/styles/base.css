@@ -911,6 +911,13 @@ body {
   scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
+/* The active pane's amber chrome already identifies keyboard focus. An
+   inset ring around the whole scroller touches a cursor at either edge and
+   looks like a second selected row. */
+.panel__scroller:focus-visible {
+  outline: none;
+}
+
 /* Slim overlay-style scrollbars: the thumb floats on the content with a
    transparent border clipping it narrow, so it neither steals a column of
    the listing nor shouts when idle. */

@@ -48,10 +48,12 @@ import {
   stepPreview,
   type CursorPreview,
 } from "./cursorPreview";
-import { activeRowOptionId, virtualOptionMetadata } from "./virtualListAccessibility";
+import { rowOptionId, virtualOptionMetadata } from "./virtualListAccessibility";
 import { decideCursorReveal, type CursorRevealIdentity } from "./cursorReveal";
 import {
+  needsPagePrefetch,
   needsRefetch,
+  pageWindowFor,
   pageRowCount,
   placeRows,
   scrollTopToRevealCursor,
@@ -212,21 +214,52 @@ export function FilePanel(props: FilePanelProps) {
   // publishes every round trip instead.
   let windowFetchActive = false;
   let windowFetchQueued = false;
-  async function fetchWindow(force = false) {
+  let windowFetchQueuedForce = false;
+  let windowFetchQueuedDirection: 1 | -1 | undefined;
+  async function fetchWindow(force = false, pagingDirection?: 1 | -1) {
     const viewport = currentViewport();
-    if (!force && !needsRefetch(viewport, listingTotal(), held())) return;
+    const needsWindow = pagingDirection == null
+      ? needsRefetch(viewport, listingTotal(), held())
+      : needsPagePrefetch(viewport, listingTotal(), held(), pagingDirection);
+    if (!force && !needsWindow) return;
     if (windowFetchActive) {
       windowFetchQueued = true;
+      windowFetchQueuedForce ||= force;
+      if (pagingDirection != null) windowFetchQueuedDirection = pagingDirection;
       return;
     }
     windowFetchActive = true;
+    let direction = pagingDirection;
     try {
       do {
         windowFetchQueued = false;
         // Shadowed on purpose: the trailing rerun must see where the view
         // is NOW, not where it was when the fetch was first requested.
         const viewport = currentViewport();
-        await sortOrchestrator.fetchWindow(windowFor(viewport, listingTotal()));
+        const request = direction == null
+          ? windowFor(viewport, listingTotal())
+          : pageWindowFor(viewport, listingTotal(), direction);
+        direction = undefined;
+        await sortOrchestrator.fetchWindow(request);
+        if (windowFetchQueued) {
+          const queuedViewport = currentViewport();
+          const queuedDirection = windowFetchQueuedDirection;
+          const stillNeeded = windowFetchQueuedForce || (queuedDirection == null
+            ? needsRefetch(queuedViewport, listingTotal(), held())
+            : needsPagePrefetch(
+                queuedViewport,
+                listingTotal(),
+                held(),
+                queuedDirection,
+              ));
+          windowFetchQueuedForce = false;
+          windowFetchQueuedDirection = undefined;
+          if (stillNeeded) {
+            direction = queuedDirection;
+          } else {
+            windowFetchQueued = false;
+          }
+        }
       } while (windowFetchQueued);
     } finally {
       windowFetchActive = false;
@@ -294,7 +327,16 @@ export function FilePanel(props: FilePanelProps) {
   const [preview, setPreview] = createSignal<CursorPreview | null>(null);
   const displayedCursorIndex = () =>
     previewDisplayIndex(preview()) ?? window_()?.cursor_index ?? null;
-  const placed = () => placeRows(rows(), held()?.offset ?? 0, displayedCursorIndex());
+  // Cursor previews change at input rate. Row data changes only when a
+  // bounded core window lands, so keep those object identities separate.
+  const positioned = createMemo(() => placeRows(rows(), held()?.offset ?? 0, null));
+  const renderedCursorOptionId = () => {
+    const cursor = displayedCursorIndex();
+    const offset = held()?.offset ?? 0;
+    return cursor != null && cursor >= offset && cursor < offset + rows().length
+      ? rowOptionId(props.side, cursor)
+      : undefined;
+  };
   const state = () => panelState(failure(), window_());
   createEffect(() => {
     const changed = status.publish(panelStatus(state(), filterMatchStatus(chrome()?.filter ?? null, window_())));
@@ -310,7 +352,7 @@ export function FilePanel(props: FilePanelProps) {
     onCleanup(registerPageRows(props.side, () => pageRowCount(currentViewport())));
     onCleanup(
       registerPreviewStepper(props.side, {
-        step: (delta) => {
+        step: (delta, paging) => {
           if (scroller == null) return;
           const next = stepPreview(preview(), window_()?.cursor_index, listingTotal(), delta);
           if (next === preview()) return;
@@ -325,7 +367,7 @@ export function FilePanel(props: FilePanelProps) {
           if (target !== viewport.scrollTopPx) {
             scroller.scrollTop = target;
           }
-          void fetchWindow();
+          void fetchWindow(false, paging ? (delta > 0 ? 1 : -1) : undefined);
         },
         absolute: (edge, discardQueued, inFlight) => {
           if (scroller == null) return;
@@ -451,7 +493,7 @@ export function FilePanel(props: FilePanelProps) {
     if (event.key !== "F10" || !event.shiftKey || scroller == null) return;
     event.preventDefault();
     event.stopPropagation();
-    const activeId = activeRowOptionId(props.side, placed());
+    const activeId = renderedCursorOptionId();
     const intent = deriveKeyboardContextMenuIntent({
       side: props.side,
       tab: props.tab,
@@ -646,7 +688,7 @@ export function FilePanel(props: FilePanelProps) {
         aria-label={`${paneLabel()} files`}
         aria-busy={listingBusy()}
         aria-multiselectable="true"
-        aria-activedescendant={activeRowOptionId(props.side, placed())}
+        aria-activedescendant={renderedCursorOptionId()}
         ref={scroller}
         onScroll={() => void fetchWindow()}
         onKeyDown={openKeyboardContextMenu}
@@ -667,7 +709,7 @@ export function FilePanel(props: FilePanelProps) {
                     contents update. With `<For>` every window response
                     re-created every row (new object identities), and the
                     hover indicator visibly blinked on each cursor move. */}
-                <Index each={placed()}>
+                <Index each={positioned()}>
                   {(entry) => (
                     <div
                       class="row"
@@ -686,7 +728,7 @@ export function FilePanel(props: FilePanelProps) {
                       classList={{
                         [roleClass(entry().row)]: true,
                         "row--selected": entry().row.selected,
-                        "row--cursor": entry().isCursor,
+                        "row--cursor": displayedCursorIndex() === entry().index,
                         "row--hidden": entry().row.is_hidden,
                       }}
                       style={{ height: `${rowHeight()}px` }}

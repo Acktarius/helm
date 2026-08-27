@@ -16,6 +16,10 @@ Virtualizing only the DOM while transferring a whole directory would satisfy the
 - **WHEN** the user scrolls through a large directory
 - **THEN** each query requests a window of bounded size, and the rendered node count stays bounded
 
+#### Scenario: Rapid paging prefetches in its direction of travel
+- **WHEN** held PageUp or PageDown input advances by successive viewports
+- **THEN** the panel requests direction-biased windows before the mounted rows are exhausted, each request remains at or below 200 rows, and no unfetched strip is exposed
+
 ### Requirement: Events invalidate; the panel re-queries
 The panel SHALL treat `ListingUpdated` as an instruction to re-query, and MUST NOT accept row content over the event channel. A missed event MUST be recoverable by re-querying.
 
@@ -131,6 +135,10 @@ When the core-reported cursor index moves within the same listing, the file pane
 #### Scenario: Keyboard following is immediate
 - **WHEN** rapid or held Arrow input produces successive core cursor projections
 - **THEN** each required viewport adjustment is applied directly without a queued scroll animation
+
+#### Scenario: Page keys keep the cursor at the directional safe edge
+- **WHEN** PageDown or PageUp is pressed repeatedly away from a listing boundary
+- **THEN** the cursor remains at the bottom or top one-row safe edge respectively while the viewport advances, with one unambiguous cursor outline
 
 ### Requirement: Cursor-only updates do not remount the panel from a workspace refetch
 Moving the cursor or toggling selection SHALL update the rendered window without requiring a full workspace resource remount. Path-changing and listing-mutating commands MAY still refresh the workspace snapshot.
@@ -305,4 +313,3 @@ During an accepted in-app drag, the destination pane SHALL visibly identify itse
 #### Scenario: Feedback clears on every terminal path
 - **WHEN** a drag ends by success, cancellation, refusal, or error
 - **THEN** neither pane remains marked as a drag destination
-
