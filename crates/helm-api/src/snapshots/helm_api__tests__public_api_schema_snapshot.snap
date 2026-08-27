@@ -689,7 +689,7 @@ expression: rendered
           ]
         },
         {
-          "description": "`file.delete_permanent` was dispatched without explicit confirmation while `[safety] confirm_permanent_delete` is on (its default). Nothing was deleted; `target` names what would have been.",
+          "description": "`file.delete_permanent` or `file.trash` was dispatched without explicit confirmation while its governing setting — `[safety] confirm_permanent_delete` or `[safety] confirm_trash` respectively, each on by default — requires one. The two settings are independent (os-trash spec: \"Trash confirmation is governed separately\"), so either command can trip this on its own even with the other setting off. Nothing was deleted or trashed; `target` names what would have been.",
           "type": "string",
           "enum": [
             "ConfirmationRequired"
@@ -1050,6 +1050,14 @@ expression: rendered
               "properties": {
                 "confirm_permanent_delete": {
                   "description": "`[safety] confirm_permanent_delete`.",
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "confirm_trash": {
+                  "description": "`[safety] confirm_trash`.",
                   "default": null,
                   "type": [
                     "boolean",
@@ -3103,11 +3111,16 @@ expression: rendered
       "description": "The `[safety]` settings section, on the wire — part of [`SettingsSnapshot`].",
       "type": "object",
       "required": [
-        "confirm_permanent_delete"
+        "confirm_permanent_delete",
+        "confirm_trash"
       ],
       "properties": {
         "confirm_permanent_delete": {
           "description": "Ask for confirmation before a permanent (non-trash) delete.",
+          "type": "boolean"
+        },
+        "confirm_trash": {
+          "description": "Ask for confirmation before `file.trash`, governed independently of `confirm_permanent_delete`.",
           "type": "boolean"
         }
       }

@@ -20,7 +20,7 @@ helm-cli keymap list
 | F6 | Move / rename | Move to other pane (queued) |
 | Shift+F6 | Rename | Rename in place |
 | F7 | Mkdir | New directory |
-| F8 / Del | Delete | Trash (OS recycle) |
+| F8 / Del | Delete | Trash (OS recycle, confirm by default) |
 | Shift+Del | Delete permanently | Permanent delete (confirm on desktop) |
 | Enter | Open / enter | Open / enter dir or archive |
 | Backspace | Parent | Parent |

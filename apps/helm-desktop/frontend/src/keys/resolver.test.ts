@@ -358,14 +358,15 @@ describe("permanent delete confirmation", () => {
   });
 
   /**
-   * The prompt is keyed on the command as well as the kind. Core has one
-   * producer of `ConfirmationRequired` today, but a second one would
-   * otherwise inherit a "Delete permanently?" prompt and a re-dispatch of
-   * `{confirmed: true}` into a schema that denies unknown fields.
+   * The prompt is keyed on the command as well as the kind. Core has two
+   * producers of `ConfirmationRequired` today (`file.delete_permanent`,
+   * `file.trash`), but a third would otherwise inherit a "Delete
+   * permanently?" prompt and a re-dispatch of `{confirmed: true}` into a
+   * schema that denies unknown fields.
    */
   it("does not offer the delete prompt for a different command's confirmation", async () => {
     queryMock.mockResolvedValueOnce({
-      ChordResolution: { Command: { id: "file.trash" } },
+      ChordResolution: { Command: { id: "file.move" } },
     });
     executeMock.mockRejectedValueOnce(refusal("/w/left/beta.txt"));
     const resolver = new ChordResolver();

@@ -1,9 +1,12 @@
 /**
- * The permanent-delete confirmation prompt — DOM glue only.
+ * The permanent-delete / trash confirmation prompt — DOM glue only, shared by
+ * both `file.delete_permanent` and `file.trash` (`confirmableDeleteCommand`).
  *
  * Every decision this prompt makes lives in `keys/confirmDelete.ts` (which
- * `vitest` can test — this file it cannot: the suite is `environment: "node"`).
- * What is here is the dialog itself and its keyboard wiring.
+ * `vitest` can test — this file it cannot: the suite is `environment: "node"`),
+ * including which of the two commands' wording to show
+ * (`confirmDeleteWording`, keyed on `props.request.commandId`). What is here
+ * is the dialog itself and its keyboard wiring.
  *
  * # Keyboard-first, because that is how the user got here
  *
@@ -31,13 +34,17 @@
  * part of what it is about to delete is showing the user something that is not
  * true, and a count derived by splitting the joined string would be a second
  * such claim: a file name may itself contain ", ", so the wire form cannot be
- * counted reliably. Long lists scroll instead.
+ * counted reliably. Long lists scroll instead. `reason`, when core sent one,
+ * gets the same whole-and-unelided treatment — it is what makes a `file.trash`
+ * prompt honest about a target the OS trash could not take (ADR-0029).
  */
-import { onMount } from "solid-js";
+import { onMount, Show } from "solid-js";
 
 import { closeShellDialog } from "../overlays/dialog";
 import {
+  confirmDeleteReasonText,
   confirmDeleteTargetText,
+  confirmDeleteWording,
   openConfirmDeletePrompt,
   type ConfirmDeleteRequest,
 } from "./confirmDelete";
@@ -98,21 +105,24 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
     answer(true);
   }
 
+  // Keyed on the command id, not the target/reason — see `confirmDelete.ts`'s
+  // `confirmDeleteWording` for why. Solid derives this per render off
+  // `props.request`, same as `confirmDeleteTargetText` below.
+  const wording = () => confirmDeleteWording(props.request.commandId);
+
   return (
     <dialog
       ref={dialogRef}
       class="shell-overlay"
       data-testid="confirm-delete-prompt"
       tabIndex={-1}
-      aria-label="Confirm permanent delete"
+      aria-label={wording().title}
       onClose={onDialogClose}
       onKeyDown={onKeyDown}
     >
       <header class="shell-overlay__header">
-        <h2 class="shell-overlay__title">Delete permanently?</h2>
-        <p class="confirm-delete__warning">
-          This does not go to the trash and cannot be undone.
-        </p>
+        <h2 class="shell-overlay__title">{wording().title}</h2>
+        <p class="confirm-delete__warning">{wording().warning}</p>
         <p class="shell-overlay__hint">Enter to delete, Esc to cancel.</p>
       </header>
       <div
@@ -123,6 +133,17 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
         <p class="confirm-delete__targets" data-testid="confirm-delete-target">
           {confirmDeleteTargetText(props.request.target)}
         </p>
+        {/* Core's own explanation of the refusal — shown whole, exactly like
+            `target` above. This is what makes a `file.trash` prompt honest
+            when core's fallback would permanently delete some of the named
+            paths (ADR-0029). */}
+        <Show when={confirmDeleteReasonText(props.request.commandId, props.request.reason)}>
+          {(reason) => (
+            <p class="confirm-delete__reason" data-testid="confirm-delete-reason">
+              {reason()}
+            </p>
+          )}
+        </Show>
       </div>
       {/* Both buttons carry a `data-testid` for the same reason the prompt
           and its target do (group 7): `e2e/config-ui-delete.spec.ts` has to be

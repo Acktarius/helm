@@ -8,7 +8,8 @@
 > manager**: it browses real directories, attaches an operation queue (default under the
 > platform data dir, or `HELM_QUEUE_DIR`), and dispatches `file.*` / job commands through
 > the same engine `helm-cli` uses — progress strip, job panel, and conflict card included.
-> `F8` / `Delete` trash via the OS recycle bin; `Shift+Delete` deletes permanently.
+> `F8` / `Delete` trash via the OS recycle bin (asks for confirmation by
+> default, same as `Shift+Delete`); `Shift+Delete` deletes permanently.
 > `F4` opens the external editor (`file.edit`; attached `tools.editor`, `VISUAL`,
 > `EDITOR`, then the supported platform default).
 > `Shift+F4` creates an empty file only (`file.create`; no editor launch).
@@ -181,6 +182,26 @@ the desktop, core owns the policy; the TUI never reads the setting to decide whe
 Setting `helm-cli settings set safety.confirm_permanent_delete false` still turns the refusal
 off everywhere at once, for users who prefer not to be asked.
 
+**`trash` asks too, by default, but answers to its own setting.** Since
+`confirm-trash-delete`, `file.trash` carries the same `confirmed` flag as
+`file.delete_permanent` and is gated by its own `[safety] confirm_trash`
+(also on by default) — turning `confirm_permanent_delete` off does not
+silence trash prompts, and vice versa. On the desktop, `F8` / `Delete` raise
+the same confirm-delete prompt component `Shift+Delete` uses, worded for
+trash ("Delete to Trash?", never claiming permanence) and naming the target;
+accepting re-issues `file.trash` with `confirmed: true`. `helm-tui` has the
+same y/n bottom-line prompt for `F8`/`Delete`. Independently of the setting,
+a target whose provider cannot resolve an OS path (an archive member, most
+remote paths) always asks before trashing, because ADR-0029 sends exactly
+those targets through a permanent `VfsProvider::delete` instead of the OS
+trash — the refusal's reason names them and says so, and turning
+`confirm_trash` off does not silence that one. `Shift+Delete` (permanent
+delete) is unaffected by any of this. **`helm-cli trash <PATH>` itself does
+not change**: like `copy`/`move`, it submits straight to the queue and never
+asks — the confirmation conversation above belongs to `file.trash` dispatch
+(`workspace exec`, the desktop, `helm-tui`), not to this one-shot scripted
+path.
+
 **Five of these seven now go through the operation queue.** `mkdir`, `new-file`, `delete`,
 `trash` and `rename` are submitted as jobs — same conflict policy, same journal, same recovery
 as anything else — and their surface did not change, which was the test of whether the temporary
@@ -351,6 +372,7 @@ executable path/name and is not shell-parsed,
 | `panel.sort_key` | `name` \| `ext` \| `size` \| `mtime` | `name` | Initial sort key for a newly created tab |
 | `panel.sort_direction` | `asc` \| `desc` | `asc` | Initial sort direction for a newly created tab |
 | `safety.confirm_permanent_delete` | `true` \| `false` | `true` | Whether `file.delete_permanent` (`Shift+Delete`) requires confirmation before it proceeds (§2's "`delete` requires `--yes`" note; §4's `file.delete_permanent` row) |
+| `safety.confirm_trash` | `true` \| `false` | `true` | Whether `file.trash` (`F8` / `Delete`) requires confirmation before it proceeds, governed independently of `confirm_permanent_delete` (§2's "`trash` asks too" note; §4's `file.trash` row). **Not yet exposed by `helm-cli settings set`/`settings`** — set it through the desktop Config UI's General section, or by editing `settings.toml` directly |
 
 ```bash
 helm-cli settings --store /tmp/demo-settings.toml set ui.pane_split_percent 63
@@ -1381,7 +1403,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.multi_rename.preview` | `Ctrl+M` | `{"search":"…","replace":"…","counter_start":N,"counter_step":N,"counter_width":N,"case":"none\|upper\|lower\|title"}` — live preview on chosen paths; no writes |
 | `file.multi_rename.apply` | — | Same rules as preview; one MultiRename job; arms single-slot undo |
 | `file.multi_rename.undo` | — | Reverse the last successful apply (one queued job) |
-| `file.trash` | `F8` / `Delete` | Move chosen paths to the OS trash (recoverable) |
+| `file.trash` | `F8` / `Delete` | Move chosen paths to the OS trash (recoverable); refuses an unconfirmed call with a typed error naming the target(s) while `[safety] confirm_trash` is on (the default, governed independently of `confirm_permanent_delete`) — see the settings row above and §2's "`trash` asks too" note. A target that cannot resolve an OS path (archive members, most remotes) always asks and, once confirmed, is permanently deleted via the provider instead (ADR-0029) |
 | `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so; refuses an unconfirmed call with a typed error naming the target(s) while `[safety] confirm_permanent_delete` is on (the default) — see the settings row above and ADR-0058 |
 | `file.open_system` | — (document card button) | `{"path":"…"?}` — hand a local file to the OS default handler, detached (cursor file if `path` omitted); refuses without spawning for a non-OS-mapped path (remote/archive) or a missing target |
 | `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | Stored immediately in `data_dir()/hotlist.toml`. Desktop: `Ctrl+D` opens the hotlist picker (add current / go by name); entries survive restart |
@@ -1433,12 +1455,17 @@ exactly the caller that can answer a parked job. **Exception:** `file.create` su
 `SubmitJob` and states its own policy.
 
 `F8` and `Delete` bind to `file.trash` (Phase 3C): recoverable delete through the OS trash /
-recycle bin. `Shift+Delete` stays on `file.delete_permanent` — permanent and recursive, and, since
+recycle bin, refused unless confirmed while `[safety] confirm_trash` is on (the default, since
+`confirm-trash-delete`; see §2's "`trash` asks too" note). `Shift+Delete` stays on
+`file.delete_permanent` — permanent and recursive, and, since
 Phase 7 (ADR-0058), refused unless confirmed while `[safety] confirm_permanent_delete` is on (the
 default; see §2's "`delete` requires `--yes`" note) — and says "permanent" in both its id and its
 title so neither the palette nor a keymap can offer it as the recoverable one. Trash that the OS
-refuses fails the item closed (no fall-through to
-permanent delete).
+trash port itself refuses (a real OS-backed path the platform declines) fails the item closed, with
+no fall-through to permanent delete (ADR-0025); a target the OS trash cannot even address at all —
+`to_os_path` reporting `Unsupported`, e.g. an archive member — is the one case that does fall
+through to a permanent `VfsProvider::delete`, and that fall-through always asks first regardless of
+`confirm_trash` (ADR-0029).
 
 **The desktop shell and `helm-cli workspace` both dispatch them.** The shell resolves the
 chords and forwards file/job commands through the attached engine (§6). A scripted `workspace`
@@ -1537,8 +1564,8 @@ the other configuration diagnostics.
   the dragged row is used. F5/F6 remain the keyboard-equivalent paths; dropping on a child row
   does not target that child directory. The same-pane, external, stale-tab, and stale-listing
   drops do no work. OS drag-out and drag-in are not supported by this slice
-- **A confirmation prompt for `Shift+Delete`**, naming the target in full; dismissing deletes
-  nothing
+- **A confirmation prompt for `F8`/`Delete` and `Shift+Delete`**, naming the target in full and
+  worded for trash vs. permanent delete; dismissing either deletes nothing
 - **The Config UI** (§2): theme, keymap editing, tools/viewer and panel/safety settings — all
   keyboard-operable, all writing to the same `settings.toml`/`keymap.toml` the CLI uses
 - Your tabs' sort order and hidden-file visibility survive a restart, along with the panes,

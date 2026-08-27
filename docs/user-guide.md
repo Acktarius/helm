@@ -92,11 +92,17 @@ toggles (and on a directory, starts a size calculation); **Num+/−/\*** and
 | **F6** | Move to the other pane |
 | **Shift+F6** | Rename in place |
 | **F7** | New directory |
-| **F8** / **Delete** | Send to OS trash |
+| **F8** / **Delete** | Send to OS trash (desktop asks for confirmation by default) |
 | **Shift+Delete** | Permanent delete (desktop asks for confirmation by default) |
 | **Shift+F4** | Create a new empty file (create-only; does not open an editor) |
 | **F4** | Open in your external editor (Settings → Tools, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open`) |
 | **Alt+F5** | Pack selection into a zip/tar/tar.gz in the other pane |
+
+Both delete confirmations can be turned off independently in Settings → General
+("Ask before sending to the trash" / "Ask before a permanent (non-trash)
+delete"). One case always asks regardless of that setting: an item the OS
+trash cannot take at all — an archive member, most remote paths — is
+permanently deleted instead when you confirm, and the prompt says so.
 
 On desktop, drag a rendered file or directory row to the opposite pane's current
 directory. Normal and Ctrl-modified drops copy; Shift-modified drops move, and
@@ -161,7 +167,7 @@ offers Connect.
 
 **Ctrl+P** opens the command palette (fuzzy search over every command and its
 live chords). From the palette, open **Settings** for theme, keymap rebinding,
-editor/viewer defaults, panel defaults, and delete confirmation.
+editor/viewer defaults, panel defaults, and trash/delete confirmation.
 
 **F1 opens Keyboard Help**, a searchable reference projected from the active
 command registry and keymap. It includes every command, all alternate bindings and

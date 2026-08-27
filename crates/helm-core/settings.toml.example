@@ -29,3 +29,4 @@ sort_direction = "asc"
 
 [safety]
 confirm_permanent_delete = true
+confirm_trash = true

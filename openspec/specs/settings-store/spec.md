@@ -19,7 +19,8 @@ following sections. The schema SHALL live next to the loader in `helm-core`.
   deliberately narrower than the viewer's own mode enum: image is a detection
   outcome, not a preference a user can sensibly default every file to.
 - `[panel]` — `show_hidden` (boolean), `sort_key`, and `sort_direction`.
-- `[safety]` — `confirm_permanent_delete` (boolean, default `true`).
+- `[safety]` — `confirm_permanent_delete` (boolean, default `true`) and
+  `confirm_trash` (boolean, default `true`).
 
 The version SHALL remain `1`: every field above is optional and defaulted, so
 these are additions rather than a migration.
@@ -47,15 +48,16 @@ config-UI prerequisite failure.
 #### Scenario: New sections round trip
 
 - **WHEN** a value is set in each of `[keymap]`, `[tools]`, `[viewer]`,
-  `[panel]`, and `[safety]`, saved, and loaded again
+  `[panel]`, and `[safety]` (both safety booleans), saved, and loaded again
 - **THEN** every value comes back exactly
 
 #### Scenario: A pre-existing v1 file keeps loading
 
 - **WHEN** a `settings.toml` written before this change — `version = 1` with
-  only a `[ui]` section — is loaded
-- **THEN** loading succeeds, the `[ui]` values are preserved, and every new
-  field takes its default
+  only a `[ui]` section, or with a `[safety]` section lacking
+  `confirm_trash` — is loaded
+- **THEN** loading succeeds, the present values are preserved, and every new
+  field takes its default (`confirm_trash` loads as `true`)
 
 #### Scenario: An out-of-set value earns a typed refusal
 

@@ -4546,6 +4546,7 @@ pub fn run_settings_set(
     let mut sort_key = None;
     let mut sort_direction = None;
     let mut confirm_permanent_delete = None;
+    let confirm_trash = None;
     let mut density = None;
 
     match field {
@@ -4598,6 +4599,11 @@ pub fn run_settings_set(
             sort_key,
             sort_direction,
             confirm_permanent_delete,
+            // No `safety.confirm_trash` field name is exposed by
+            // `settings set` yet (compile-fallout fix only, task 2.1 scope);
+            // this always stays `None`, matching `confirm_permanent_delete`
+            // before this same field list grew a match arm for it.
+            confirm_trash,
             density,
         },
     )
@@ -6652,6 +6658,11 @@ pub fn run_delete_queued(
     if !yes {
         let core_err = helm_core::CoreError::ConfirmationRequired {
             target: path.display().to_string(),
+            // This CLI path is `helm-cli delete` (permanent-delete only,
+            // ADR-0017) — it has no trash concept, so it always constructs
+            // the PermanentDelete subject, same wording it raised before
+            // confirm-trash-delete added `ConfirmationSubject`.
+            subject: helm_core::ConfirmationSubject::PermanentDelete,
         };
         return Err(CliError::Msg(format!("{core_err} — pass --yes to proceed")));
     }
@@ -7357,6 +7368,7 @@ mod tests {
                 sort_key: None,
                 sort_direction: None,
                 confirm_permanent_delete: None,
+                confirm_trash: None,
                 density: None,
             },
         )

@@ -313,6 +313,44 @@ mod tests {
         );
     }
 
+    // ---------------------------------------------------- confirm-trash-delete 1.2 ---
+
+    #[test]
+    fn trash_args_accept_null_and_empty_object_as_unconfirmed() {
+        let from_null: TrashArgs = serde_json::from_value(serde_json::Value::Null).expect("null");
+        assert_eq!(
+            from_null,
+            TrashArgs::default(),
+            "the shipped F8/Delete chords dispatch with args: null — it must \
+             deserialize into the default (unconfirmed) shape, not fail"
+        );
+        assert!(
+            !from_null.confirmed,
+            "null must mean unconfirmed, not silently confirmed"
+        );
+        let from_obj: TrashArgs =
+            serde_json::from_value(serde_json::json!({})).expect("empty object");
+        assert_eq!(from_obj, TrashArgs::default());
+    }
+
+    #[test]
+    fn trash_args_explicit_confirmed_true_round_trips() {
+        let confirmed: TrashArgs = serde_json::from_value(serde_json::json!({ "confirmed": true }))
+            .expect("explicit confirmed: true");
+        assert!(confirmed.confirmed);
+        let value = serde_json::to_value(confirmed).expect("serializes");
+        let round_tripped: TrashArgs = serde_json::from_value(value).expect("round trips");
+        assert_eq!(round_tripped, confirmed);
+    }
+
+    #[test]
+    fn trash_args_rejects_unrecognized_fields() {
+        assert!(
+            serde_json::from_value::<TrashArgs>(serde_json::json!({ "name": 42 })).is_err(),
+            "an unrecognized field must be refused, not silently ignored"
+        );
+    }
+
     #[test]
     fn file_edit_args_accept_null_and_empty_object() {
         let from_null: FileEditArgs =
@@ -1037,6 +1075,49 @@ pub struct DeletePermanentArgs {
     /// Explicit confirmation. Omitted / `false` -> unconfirmed.
     #[serde(default)]
     pub confirmed: bool,
+}
+
+/// Confirmation flag for `file.trash` (F8/Delete).
+///
+/// Mirrors [`DeletePermanentArgs`] exactly — same defaulting, same
+/// null/`{}` tolerance, same `deny_unknown_fields` — for the same reasons:
+/// os-trash spec's "`file.trash` SHALL accept a confirmation argument
+/// defaulting to unconfirmed", and the shipped F8/Delete keymap chords
+/// dispatch with no fixed args, so this type has to accept `null`/`{}` as
+/// unconfirmed or those bindings break at keypress. Confirmation is not a
+/// keymap concept — no chord ever carries `{"confirmed": true}` — so
+/// `null`/`{}` always means unconfirmed; only an explicit wire-level
+/// re-dispatch can confirm.
+///
+/// `deny_unknown_fields` for the same reason as `DeletePermanentArgs`'s own:
+/// `helm-core/tests/file_commands.rs`'s generic bad-arguments probe
+/// dispatches every probeable `file.*` command with `{"name": 42}` and
+/// requires a typed `InvalidArguments` refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
+pub struct TrashArgs {
+    /// Explicit confirmation. Omitted / `false` -> unconfirmed.
+    #[serde(default)]
+    pub confirmed: bool,
+}
+
+impl<'de> Deserialize<'de> for TrashArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            #[serde(default)]
+            confirmed: bool,
+        }
+        let raw = Option::<Raw>::deserialize(deserializer)?;
+        Ok(match raw {
+            None => Self::default(),
+            Some(r) => Self {
+                confirmed: r.confirmed,
+            },
+        })
+    }
 }
 
 impl<'de> Deserialize<'de> for DeletePermanentArgs {

@@ -133,19 +133,22 @@ describe("recognising core's refusal", () => {
 });
 
 /**
- * `file.delete_permanent` is the only command whose args accept `confirmed`
- * (`DeletePermanentArgs`, which denies unknown fields). Re-dispatching
- * `{confirmed: true}` at anything else would be refused as `InvalidArguments`
- * — and the prompt would have said "Delete permanently?" about something that
- * is not a delete.
+ * `file.delete_permanent` and `file.trash` are the only commands whose args
+ * accept `confirmed` (`DeletePermanentArgs` / `TrashArgs`, both denying
+ * unknown fields). Re-dispatching `{confirmed: true}` at anything else would
+ * be refused as `InvalidArguments` — and the prompt would have said "Delete
+ * permanently?" (or "Delete to Trash?") about something that is not a delete.
  */
 describe("which command this prompt is for", () => {
   it("claims file.delete_permanent", () => {
     expect(confirmableDeleteCommand("file.delete_permanent")).toBe(true);
   });
 
-  it("claims nothing else — not trash, not the other file commands", () => {
-    expect(confirmableDeleteCommand("file.trash")).toBe(false);
+  it("claims file.trash too", () => {
+    expect(confirmableDeleteCommand("file.trash")).toBe(true);
+  });
+
+  it("claims nothing else — not the other file commands", () => {
     expect(confirmableDeleteCommand("file.move")).toBe(false);
     expect(confirmableDeleteCommand("file.copy")).toBe(false);
     expect(confirmableDeleteCommand("file.delete")).toBe(false);

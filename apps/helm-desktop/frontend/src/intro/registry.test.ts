@@ -29,7 +29,7 @@ function settings(first_run_seen: boolean): SettingsSnapshot {
     tools: { editor: "" },
     viewer: { default_mode: "auto", maximized_f3: false, wrap_f3: false, wrap_quick_view: false },
     panel: { show_hidden: false, sort_key: "Name", sort_direction: "Asc" },
-    safety: { confirm_permanent_delete: true },
+    safety: { confirm_permanent_delete: true, confirm_trash: true },
   };
 }
 

@@ -347,6 +347,9 @@ pub enum Command {
         /// `[safety] confirm_permanent_delete`.
         #[serde(default)]
         confirm_permanent_delete: Option<bool>,
+        /// `[safety] confirm_trash`.
+        #[serde(default)]
+        confirm_trash: Option<bool>,
         /// `[ui] density` — `compact | default | comfortable`. `String`, not
         /// [`DensityChoice`] — see `preset`'s doc comment.
         #[serde(default)]
@@ -1833,6 +1836,9 @@ pub struct PanelSettingsSnapshot {
 pub struct SafetySettingsSnapshot {
     /// Ask for confirmation before a permanent (non-trash) delete.
     pub confirm_permanent_delete: bool,
+    /// Ask for confirmation before `file.trash`, governed independently of
+    /// `confirm_permanent_delete`.
+    pub confirm_trash: bool,
 }
 
 /// The current user settings — answers [`Query::Settings`]. Bounded by the
@@ -2074,9 +2080,14 @@ pub enum ApiErrorKind {
     /// Reading or writing the user keymap overrides file (`keymap.toml`)
     /// failed, or its default path could not be resolved.
     KeymapIo,
-    /// `file.delete_permanent` was dispatched without explicit confirmation
-    /// while `[safety] confirm_permanent_delete` is on (its default).
-    /// Nothing was deleted; `target` names what would have been.
+    /// `file.delete_permanent` or `file.trash` was dispatched without
+    /// explicit confirmation while its governing setting —
+    /// `[safety] confirm_permanent_delete` or `[safety] confirm_trash`
+    /// respectively, each on by default — requires one. The two settings are
+    /// independent (os-trash spec: "Trash confirmation is governed
+    /// separately"), so either command can trip this on its own even with
+    /// the other setting off. Nothing was deleted or trashed; `target` names
+    /// what would have been.
     ConfirmationRequired,
 }
 
@@ -2974,6 +2985,7 @@ mod tests {
                 },
                 safety: SafetySettingsSnapshot {
                     confirm_permanent_delete: false,
+                    confirm_trash: true,
                 },
             }),
             query_result_session: QueryResult::Session(SessionSnapshot {
@@ -3518,6 +3530,7 @@ mod tests {
                 sort_key: None,
                 sort_direction: None,
                 confirm_permanent_delete: None,
+                confirm_trash: None,
                 density: None,
             }
         );
@@ -3537,6 +3550,7 @@ mod tests {
             sort_key: None,
             sort_direction: None,
             confirm_permanent_delete: None,
+            confirm_trash: None,
             density: None,
         };
         let value = serde_json::to_value(&partial).expect("serialize");
@@ -3570,6 +3584,7 @@ mod tests {
             sort_key,
             sort_direction,
             confirm_permanent_delete,
+            confirm_trash,
             ..
         } = empty
         else {
@@ -3582,6 +3597,7 @@ mod tests {
         assert_eq!(sort_key, None);
         assert_eq!(sort_direction, None);
         assert_eq!(confirm_permanent_delete, None);
+        assert_eq!(confirm_trash, None);
 
         // Every new field present at once, each a value that differs from
         // its schema default so a dropped-field bug can't hide behind
@@ -3601,6 +3617,7 @@ mod tests {
             sort_key: Some("size".into()),
             sort_direction: Some("desc".into()),
             confirm_permanent_delete: Some(false),
+            confirm_trash: Some(false),
             density: None,
         };
         let value = serde_json::to_value(&full).expect("serialize");
@@ -3630,6 +3647,10 @@ mod tests {
         );
         assert_eq!(
             value.pointer("/UpdateSettings/confirm_permanent_delete"),
+            Some(&json!(false))
+        );
+        assert_eq!(
+            value.pointer("/UpdateSettings/confirm_trash"),
             Some(&json!(false))
         );
         assert_eq!(
@@ -3702,6 +3723,7 @@ mod tests {
             sort_key: None,
             sort_direction: None,
             confirm_permanent_delete: None,
+            confirm_trash: None,
             density: None,
         };
         let value = serde_json::to_value(&command).expect("serialize update");
@@ -3772,6 +3794,7 @@ mod tests {
             },
             safety: SafetySettingsSnapshot {
                 confirm_permanent_delete: true,
+                confirm_trash: true,
             },
         });
         let value = serde_json::to_value(&result).expect("serialize");
@@ -3823,6 +3846,7 @@ mod tests {
             },
             safety: SafetySettingsSnapshot {
                 confirm_permanent_delete: false,
+                confirm_trash: true,
             },
         };
         let value = serde_json::to_value(&snapshot).expect("serialize");
@@ -3836,6 +3860,7 @@ mod tests {
             value.pointer("/safety/confirm_permanent_delete"),
             Some(&json!(false))
         );
+        assert_eq!(value.pointer("/safety/confirm_trash"), Some(&json!(true)));
         let round_tripped: SettingsSnapshot = serde_json::from_value(value).expect("deserialize");
         assert_eq!(round_tripped, snapshot);
     }

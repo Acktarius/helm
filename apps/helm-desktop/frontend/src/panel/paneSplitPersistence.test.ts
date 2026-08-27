@@ -15,7 +15,7 @@ function settingsWithPaneSplit(paneSplitPercent: number): SettingsSnapshot {
   return {
     keymap: { preset: "helm-default" },
     panel: { show_hidden: false, sort_direction: "Asc", sort_key: "Name" },
-    safety: { confirm_permanent_delete: true },
+    safety: { confirm_permanent_delete: true, confirm_trash: true },
     tools: { editor: "" },
     ui: {
       first_run_seen: false,

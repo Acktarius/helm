@@ -33,6 +33,7 @@
 //! sort_direction = "asc"      # asc | desc
 //! [safety]
 //! confirm_permanent_delete = true
+//! confirm_trash = true
 //! ```
 //!
 //! Default path: [`default_path`] (`data_dir()/settings.toml` — the same
@@ -431,12 +432,18 @@ pub struct SafetySettings {
     /// Ask for confirmation before a permanent (non-trash) delete; default
     /// `true` — safety prompts default on, not off.
     pub confirm_permanent_delete: bool,
+    /// Ask for confirmation before `file.trash`; default `true` — same
+    /// safety-defaults-on reasoning as [`Self::confirm_permanent_delete`],
+    /// governed independently (os-trash spec: "Trash confirmation is
+    /// governed separately").
+    pub confirm_trash: bool,
 }
 
 impl Default for SafetySettings {
     fn default() -> Self {
         Self {
             confirm_permanent_delete: true,
+            confirm_trash: true,
         }
     }
 }
@@ -551,6 +558,7 @@ impl SettingsStore {
             },
             safety: RawSafetySettingsOut {
                 confirm_permanent_delete: settings.safety.confirm_permanent_delete,
+                confirm_trash: settings.safety.confirm_trash,
             },
         };
         let body = toml::to_string_pretty(&doc).map_err(|e| SettingsError::Syntax {
@@ -655,6 +663,8 @@ struct RawPanelSettings {
 struct RawSafetySettings {
     #[serde(default)]
     confirm_permanent_delete: Option<bool>,
+    #[serde(default)]
+    confirm_trash: Option<bool>,
 }
 
 /// Serialization writes every field — the file is meant to be hand-edited,
@@ -707,6 +717,7 @@ struct RawPanelSettingsOut<'a> {
 #[derive(Debug, Serialize)]
 struct RawSafetySettingsOut {
     confirm_permanent_delete: bool,
+    confirm_trash: bool,
 }
 
 pub(crate) fn validate_pane_split_percent(value: i64) -> Result<u8, SettingsError> {
@@ -797,6 +808,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         },
         safety: SafetySettings {
             confirm_permanent_delete: doc.safety.confirm_permanent_delete.unwrap_or(true),
+            confirm_trash: doc.safety.confirm_trash.unwrap_or(true),
         },
     })
 }
@@ -1265,6 +1277,7 @@ mod tests {
         let settings = Settings {
             safety: SafetySettings {
                 confirm_permanent_delete: false,
+                ..SafetySettings::default()
             },
             ..Settings::default()
         };
@@ -1273,6 +1286,52 @@ mod tests {
         let loaded = store.load().expect("load");
         assert!(!loaded.safety.confirm_permanent_delete);
         assert_eq!(loaded, settings);
+    }
+
+    // ---------------------------------------------------- confirm-trash-delete 1.1 ---
+
+    /// A pre-existing `[safety]` block that predates `confirm_trash` (only
+    /// `confirm_permanent_delete` present) must still load, and the new
+    /// field must take its own default (`true`) — the os-trash spec's
+    /// "settings-store" delta: "a pre-existing v1 file whose `[safety]`
+    /// lacks `confirm_trash` loads it as `true`".
+    #[test]
+    fn confirm_trash_absent_defaults_true_and_round_trips_independently() {
+        let (_dir, store) = store_with(
+            "version = 1\n[safety]\nconfirm_permanent_delete = false\n",
+        );
+        let absent = store.load().expect("legacy [safety] without confirm_trash loads");
+        assert!(
+            absent.safety.confirm_trash,
+            "absent confirm_trash takes its own default (true), independent of \
+             the sibling field's value"
+        );
+        assert!(
+            !absent.safety.confirm_permanent_delete,
+            "sibling field must still carry its explicit value"
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        let settings = Settings {
+            safety: SafetySettings {
+                confirm_trash: false,
+                ..SafetySettings::default()
+            },
+            ..Settings::default()
+        };
+        assert_ne!(settings.safety, SafetySettings::default());
+        store.save(&settings).expect("save");
+        let loaded = store.load().expect("load");
+        assert!(!loaded.safety.confirm_trash);
+        assert!(
+            loaded.safety.confirm_permanent_delete,
+            "sibling field must stay at its own default"
+        );
+        assert_eq!(loaded, settings);
+
+        let on_disk = std::fs::read_to_string(store.path()).expect("read settings file");
+        assert!(on_disk.contains("confirm_trash = false"));
     }
 
     #[test]
@@ -1294,6 +1353,7 @@ mod tests {
             "sort_direction = \"asc\"",
             "[safety]",
             "confirm_permanent_delete = true",
+            "confirm_trash = true",
         ] {
             assert!(
                 on_disk.contains(needle),

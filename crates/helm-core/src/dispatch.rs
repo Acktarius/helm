@@ -295,6 +295,7 @@ fn handle_command_core(
             sort_key,
             sort_direction,
             confirm_permanent_delete,
+            confirm_trash,
             density,
         } => {
             workspace.update_settings(
@@ -313,6 +314,7 @@ fn handle_command_core(
                 sort_direction,
                 confirm_permanent_delete,
                 density,
+                confirm_trash,
             )?;
             Ok(None)
         }
@@ -1128,6 +1130,7 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
         },
         safety: helm_api::SafetySettingsSnapshot {
             confirm_permanent_delete: settings.safety.confirm_permanent_delete,
+            confirm_trash: settings.safety.confirm_trash,
         },
     }
 }
@@ -4574,6 +4577,7 @@ mod dispatch_tests {
             sort_key: None,
             sort_direction: None,
             confirm_permanent_delete: None,
+            confirm_trash: None,
             density: None,
         }
     }
@@ -4605,6 +4609,7 @@ mod dispatch_tests {
             helm_api::SortKey::Name,
             helm_api::SortDirection::Asc,
             true,
+            true,
         )
     }
 
@@ -4622,6 +4627,7 @@ mod dispatch_tests {
         sort_key: helm_api::SortKey,
         sort_direction: helm_api::SortDirection,
         confirm_permanent_delete: bool,
+        confirm_trash: bool,
     ) -> helm_api::SettingsSnapshot {
         helm_api::SettingsSnapshot {
             ui: helm_api::UiSettingsSnapshot {
@@ -4648,6 +4654,7 @@ mod dispatch_tests {
             },
             safety: helm_api::SafetySettingsSnapshot {
                 confirm_permanent_delete,
+                confirm_trash,
             },
         }
     }
@@ -4795,6 +4802,7 @@ mod dispatch_tests {
                 sort_key: None,
                 sort_direction: None,
                 confirm_permanent_delete: None,
+                confirm_trash: None,
                 density: None,
             },
         )
@@ -4862,7 +4870,7 @@ mod dispatch_tests {
              [tools]\neditor = \"\"\n\
              [viewer]\ndefault_mode = \"auto\"\n\
              [panel]\nshow_hidden = false\nsort_key = \"name\"\nsort_direction = \"asc\"\n\
-             [safety]\nconfirm_permanent_delete = true\n",
+             [safety]\nconfirm_permanent_delete = true\nconfirm_trash = true\n",
         );
         let path = store.path().to_owned();
         ws.set_settings_store(store);
@@ -4885,6 +4893,7 @@ mod dispatch_tests {
                 sort_key: Some("size".into()),
                 sort_direction: Some("desc".into()),
                 confirm_permanent_delete: Some(false),
+                confirm_trash: Some(false),
                 density: None,
             },
         )
@@ -4905,6 +4914,7 @@ mod dispatch_tests {
                 helm_api::SortKey::Size,
                 helm_api::SortDirection::Desc,
                 false,
+                false,
             )),
             "every new field must reach the store and read back through Query::Settings"
         );
@@ -4920,6 +4930,7 @@ mod dispatch_tests {
             "sort_key = \"size\"",
             "sort_direction = \"desc\"",
             "confirm_permanent_delete = false",
+            "confirm_trash = false",
         ] {
             assert!(
                 on_disk.contains(needle),
@@ -4966,6 +4977,7 @@ mod dispatch_tests {
                 sort_key: None,
                 sort_direction: None,
                 confirm_permanent_delete: None,
+                confirm_trash: None,
                 density: None,
             },
         )
@@ -5000,6 +5012,7 @@ mod dispatch_tests {
                 sort_key: None,
                 sort_direction: None,
                 confirm_permanent_delete: None,
+                confirm_trash: None,
                 density: None,
             },
         )
@@ -5056,6 +5069,7 @@ mod dispatch_tests {
                 sort_key: None,
                 sort_direction: None,
                 confirm_permanent_delete: None,
+                confirm_trash: None,
                 density: None,
             },
         )
@@ -5093,6 +5107,7 @@ mod dispatch_tests {
                 sort_key: None,
                 sort_direction: None,
                 confirm_permanent_delete: None,
+                confirm_trash: None,
                 density: None,
             },
         )
@@ -5151,6 +5166,7 @@ mod dispatch_tests {
                 sort_key: Some("not-a-real-key".into()),
                 sort_direction: None,
                 confirm_permanent_delete: None,
+                confirm_trash: None,
                 density: None,
             },
         )
@@ -5194,6 +5210,7 @@ mod dispatch_tests {
                     sort_key: None,
                     sort_direction: None,
                     confirm_permanent_delete: None,
+                    confirm_trash: None,
                     density: None,
                 },
                 "keymap.preset",
@@ -5214,6 +5231,7 @@ mod dispatch_tests {
                     sort_key: None,
                     sort_direction: None,
                     confirm_permanent_delete: None,
+                    confirm_trash: None,
                     density: None,
                 },
                 "viewer.default_mode",
@@ -5234,6 +5252,7 @@ mod dispatch_tests {
                     sort_key: Some("owner".into()),
                     sort_direction: None,
                     confirm_permanent_delete: None,
+                    confirm_trash: None,
                     density: None,
                 },
                 "panel.sort_key",
@@ -5254,6 +5273,7 @@ mod dispatch_tests {
                     sort_key: None,
                     sort_direction: Some("sideways".into()),
                     confirm_permanent_delete: None,
+                    confirm_trash: None,
                     density: None,
                 },
                 "panel.sort_direction",
