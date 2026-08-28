@@ -1,0 +1,547 @@
+//! Durable, semantic facts needed to plan one safe reverse operation.
+//!
+//! These types describe what a completed job changed. They do not inspect the
+//! filesystem, select the global undo slot, or execute an inverse.
+
+use helm_api::JobId;
+use helm_platform::trash::TrashReceipt;
+use helm_vfs::{MutationProof, UndoBackupTag, VPath, VfsName};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// Current serialized [`UndoReceipt`] envelope version.
+pub const UNDO_RECEIPT_VERSION: u16 = 1;
+
+/// Current serialized [`UndoEffect`] envelope version.
+pub const UNDO_EFFECT_VERSION: u16 = 1;
+
+/// Current serialized [`RelocationIdentity`] envelope version.
+pub const RELOCATION_IDENTITY_VERSION: u16 = 1;
+
+/// Maximum encoded provider token size retained in one relocation effect.
+pub const MAX_RELOCATION_IDENTITY_BYTES: usize = 512;
+
+/// Stable, opaque identity for the provider that owns an effect path.
+///
+/// The operation engine stores this token unchanged. Its producer defines the
+/// token and must keep it stable across queue restarts; receipt code never
+/// guesses provider identity from a path or from [`helm_vfs::ProviderKind`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ProviderIdentity(String);
+
+impl ProviderIdentity {
+    /// Store a provider-minted identity without normalization.
+    pub fn new(identity: impl Into<String>) -> Self {
+        Self(identity.into())
+    }
+
+    /// Exact provider identity text supplied by its producer.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Opaque provider-minted identity for the entry moved by a relocation.
+///
+/// Unlike [`MutationProof`], this token remains stable across content edits.
+/// Receipt code stores it unchanged and does not interpret it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RelocationIdentity(String);
+
+/// Invalid provider-minted relocation identity.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RelocationIdentityError {
+    #[error("relocation identity must not be empty")]
+    Empty,
+    #[error(
+        "relocation identity is {actual} bytes; maximum is {MAX_RELOCATION_IDENTITY_BYTES} bytes"
+    )]
+    TooLong { actual: usize },
+}
+
+impl RelocationIdentity {
+    /// Store one bounded provider token without normalization.
+    pub fn new(token: impl Into<String>) -> Result<Self, RelocationIdentityError> {
+        let token = token.into();
+        if token.is_empty() {
+            return Err(RelocationIdentityError::Empty);
+        }
+        if token.len() > MAX_RELOCATION_IDENTITY_BYTES {
+            return Err(RelocationIdentityError::TooLong {
+                actual: token.len(),
+            });
+        }
+        Ok(Self(token))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct RelocationIdentityWire {
+    version: u16,
+    token: String,
+}
+
+impl Serialize for RelocationIdentity {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        RelocationIdentityWire {
+            version: RELOCATION_IDENTITY_VERSION,
+            token: self.0.clone(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RelocationIdentity {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = RelocationIdentityWire::deserialize(deserializer)?;
+        if wire.version != RELOCATION_IDENTITY_VERSION {
+            return Err(serde::de::Error::custom(format!(
+                "unsupported relocation identity version {}; expected {}",
+                wire.version, RELOCATION_IDENTITY_VERSION
+            )));
+        }
+        Self::new(wire.token).map_err(serde::de::Error::custom)
+    }
+}
+
+/// A virtual path bound to the exact provider that owned it when recorded.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EffectPath {
+    provider: ProviderIdentity,
+    path: VPath,
+}
+
+/// Durable ownership of one exact provider-side overwrite backup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupOwnership {
+    source_job_id: JobId,
+    item_index: usize,
+    destination: EffectPath,
+    tag: UndoBackupTag,
+}
+
+impl BackupOwnership {
+    pub fn new(
+        source_job_id: JobId,
+        item_index: usize,
+        destination: EffectPath,
+        tag: UndoBackupTag,
+    ) -> Self {
+        Self {
+            source_job_id,
+            item_index,
+            destination,
+            tag,
+        }
+    }
+
+    pub fn source_job_id(&self) -> JobId {
+        self.source_job_id
+    }
+
+    pub fn item_index(&self) -> usize {
+        self.item_index
+    }
+
+    pub fn destination(&self) -> &EffectPath {
+        &self.destination
+    }
+
+    pub fn tag(&self) -> &UndoBackupTag {
+        &self.tag
+    }
+}
+
+impl EffectPath {
+    /// Bind `path` to its provider identity.
+    pub fn new(provider: ProviderIdentity, path: VPath) -> Self {
+        Self { provider, path }
+    }
+
+    /// Provider that owned this path when the effect was recorded.
+    pub fn provider(&self) -> &ProviderIdentity {
+        &self.provider
+    }
+
+    /// Exact virtual path recorded for the effect.
+    pub fn path(&self) -> &VPath {
+        &self.path
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct EffectPathWire {
+    provider: ProviderIdentity,
+    segments: Vec<String>,
+}
+
+impl Serialize for EffectPath {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let segments = self
+            .path
+            .segments()
+            .iter()
+            .map(|name| {
+                let text = name.display();
+                if VfsName::from(text.as_str()).as_os_str() == name.as_os_str() {
+                    Ok(text)
+                } else {
+                    Err(serde::ser::Error::custom(
+                        "undo receipt cannot serialize a non-UTF-8 VPath segment exactly",
+                    ))
+                }
+            })
+            .collect::<std::result::Result<Vec<_>, S::Error>>()?;
+
+        EffectPathWire {
+            provider: self.provider.clone(),
+            segments,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for EffectPath {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = EffectPathWire::deserialize(deserializer)?;
+        if wire
+            .segments
+            .iter()
+            .any(|segment| segment.is_empty() || segment.contains('/'))
+        {
+            return Err(serde::de::Error::custom(
+                "undo receipt contains an invalid VPath segment",
+            ));
+        }
+        Ok(Self {
+            provider: wire.provider,
+            path: VPath::from_segments(
+                wire.segments
+                    .into_iter()
+                    .map(|segment| VfsName::from(segment.as_str()))
+                    .collect(),
+            ),
+        })
+    }
+}
+
+/// Stable source-operation category shown to the user for one receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UndoOrigin {
+    Copy,
+    Move,
+    Rename,
+    MultiRename,
+    CreateFile,
+    Mkdir,
+    Pack,
+    Trash,
+    PermanentDelete,
+}
+
+impl UndoOrigin {
+    /// Stable label shared by queue state and frontend status.
+    pub const fn operation_label(self) -> &'static str {
+        match self {
+            Self::Copy => "copy",
+            Self::Move => "move",
+            Self::Rename => "rename",
+            Self::MultiRename => "multi-rename",
+            Self::CreateFile => "create-file",
+            Self::Mkdir => "mkdir",
+            Self::Pack => "pack",
+            Self::Trash => "trash",
+            Self::PermanentDelete => "permanent-delete",
+        }
+    }
+}
+
+/// One successful filesystem mutation with the facts needed for its inverse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UndoEffect {
+    /// A new entry was published and may be removed only while its proof holds.
+    Created {
+        target: EffectPath,
+        proof: MutationProof,
+    },
+    /// An entry moved between two exact provider paths.
+    Relocated {
+        from: EffectPath,
+        to: EffectPath,
+        identity: RelocationIdentity,
+    },
+    /// A new result replaced an entry kept under one exact provider backup tag.
+    Replaced {
+        target: EffectPath,
+        backup: UndoBackupTag,
+        proof: MutationProof,
+    },
+    /// The platform trash port moved one exact item and returned a portable receipt.
+    Trashed {
+        original: EffectPath,
+        receipt: TrashReceipt,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+struct UndoEffectWire {
+    version: u16,
+    #[serde(flatten)]
+    effect: UndoEffectKindWire,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+enum UndoEffectKindWire {
+    Created {
+        target: EffectPath,
+        proof: MutationProof,
+    },
+    Relocated {
+        from: EffectPath,
+        to: EffectPath,
+        identity: RelocationIdentity,
+    },
+    Replaced {
+        target: EffectPath,
+        backup: UndoBackupTag,
+        proof: MutationProof,
+    },
+    Trashed {
+        original: EffectPath,
+        receipt: TrashReceipt,
+    },
+}
+
+impl From<&UndoEffect> for UndoEffectKindWire {
+    fn from(effect: &UndoEffect) -> Self {
+        match effect {
+            UndoEffect::Created { target, proof } => Self::Created {
+                target: target.clone(),
+                proof: *proof,
+            },
+            UndoEffect::Relocated { from, to, identity } => Self::Relocated {
+                from: from.clone(),
+                to: to.clone(),
+                identity: identity.clone(),
+            },
+            UndoEffect::Replaced {
+                target,
+                backup,
+                proof,
+            } => Self::Replaced {
+                target: target.clone(),
+                backup: backup.clone(),
+                proof: *proof,
+            },
+            UndoEffect::Trashed { original, receipt } => Self::Trashed {
+                original: original.clone(),
+                receipt: receipt.clone(),
+            },
+        }
+    }
+}
+
+impl From<UndoEffectKindWire> for UndoEffect {
+    fn from(effect: UndoEffectKindWire) -> Self {
+        match effect {
+            UndoEffectKindWire::Created { target, proof } => Self::Created { target, proof },
+            UndoEffectKindWire::Relocated { from, to, identity } => {
+                Self::Relocated { from, to, identity }
+            }
+            UndoEffectKindWire::Replaced {
+                target,
+                backup,
+                proof,
+            } => Self::Replaced {
+                target,
+                backup,
+                proof,
+            },
+            UndoEffectKindWire::Trashed { original, receipt } => {
+                Self::Trashed { original, receipt }
+            }
+        }
+    }
+}
+
+impl Serialize for UndoEffect {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        UndoEffectWire {
+            version: UNDO_EFFECT_VERSION,
+            effect: self.into(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for UndoEffect {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = UndoEffectWire::deserialize(deserializer)?;
+        if wire.version != UNDO_EFFECT_VERSION {
+            return Err(serde::de::Error::custom(format!(
+                "unsupported undo effect version {}; expected {}",
+                wire.version, UNDO_EFFECT_VERSION
+            )));
+        }
+        Ok(wire.effect.into())
+    }
+}
+
+/// Ordered successful effects produced by one source job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoReceipt {
+    source_job_id: JobId,
+    origin: UndoOrigin,
+    submission_sequence: u64,
+    effects: Vec<UndoEffect>,
+}
+
+impl UndoReceipt {
+    /// Build a receipt in effect completion order.
+    pub fn new(
+        source_job_id: JobId,
+        origin: UndoOrigin,
+        submission_sequence: u64,
+        effects: Vec<UndoEffect>,
+    ) -> Self {
+        Self {
+            source_job_id,
+            origin,
+            submission_sequence,
+            effects,
+        }
+    }
+
+    pub fn source_job_id(&self) -> JobId {
+        self.source_job_id
+    }
+
+    pub fn origin(&self) -> UndoOrigin {
+        self.origin
+    }
+
+    pub fn submission_sequence(&self) -> u64 {
+        self.submission_sequence
+    }
+
+    /// Successful effects in their recorded order.
+    pub fn effects(&self) -> &[UndoEffect] {
+        &self.effects
+    }
+
+    /// Model-only reverse plan: later effects are unwound first.
+    pub fn reverse_effects(&self) -> impl Iterator<Item = &UndoEffect> {
+        self.effects.iter().rev()
+    }
+}
+
+/// Durable description of the newest operation when no complete inverse exists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UndoUnavailable {
+    source_job_id: JobId,
+    origin: UndoOrigin,
+    submission_sequence: u64,
+    reason: String,
+}
+
+impl UndoUnavailable {
+    pub fn new(
+        source_job_id: JobId,
+        origin: UndoOrigin,
+        submission_sequence: u64,
+        reason: impl Into<String>,
+    ) -> Self {
+        Self {
+            source_job_id,
+            origin,
+            submission_sequence,
+            reason: reason.into(),
+        }
+    }
+
+    pub fn source_job_id(&self) -> JobId {
+        self.source_job_id
+    }
+
+    pub fn origin(&self) -> UndoOrigin {
+        self.origin
+    }
+
+    pub fn submission_sequence(&self) -> u64 {
+        self.submission_sequence
+    }
+
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct UndoReceiptWire {
+    version: u16,
+    source_job_id: JobId,
+    origin: UndoOrigin,
+    submission_sequence: u64,
+    effects: Vec<UndoEffect>,
+}
+
+impl Serialize for UndoReceipt {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        UndoReceiptWire {
+            version: UNDO_RECEIPT_VERSION,
+            source_job_id: self.source_job_id,
+            origin: self.origin,
+            submission_sequence: self.submission_sequence,
+            effects: self.effects.clone(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for UndoReceipt {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = UndoReceiptWire::deserialize(deserializer)?;
+        if wire.version != UNDO_RECEIPT_VERSION {
+            return Err(serde::de::Error::custom(format!(
+                "unsupported undo receipt version {}; expected {}",
+                wire.version, UNDO_RECEIPT_VERSION
+            )));
+        }
+        Ok(Self {
+            source_job_id: wire.source_job_id,
+            origin: wire.origin,
+            submission_sequence: wire.submission_sequence,
+            effects: wire.effects,
+        })
+    }
+}

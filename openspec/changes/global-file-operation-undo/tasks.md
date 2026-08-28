@@ -9,11 +9,11 @@
 
 ## 2. Durable undo journal
 
-- [ ] 2.1 Add `helm-ops` receipt/effect/origin models for created, relocated, replaced, and trashed effects, including versioned serialization and reverse-order planning tests.
-- [ ] 2.2 Add failing journal migration tests for current legacy journals, ready/unavailable/spent slots, submission ordering, torn tails, and interrupted undo records; then implement the new record kinds.
-- [ ] 2.3 Journal exact overwrite-backup ownership before publication and prove with fault injection that recovery never loses or guesses a backup tag.
-- [ ] 2.4 Add journaled obsolete-backup cleanup and startup retry, with tests for cleanup refusal, exact-tag deletion, and preservation of lookalike user entries.
-- [ ] 2.5 Add crash-simulation cases at receipt, slot-arm, slot-spend, inverse-item, and cleanup checkpoints; verify recovered state never claims more undoability than the durable facts allow.
+- [x] 2.1 Add `helm-ops` receipt/effect/origin models for created, relocated, replaced, and trashed effects, including versioned serialization and reverse-order planning tests.
+- [x] 2.2 Add failing journal migration tests for current legacy journals, ready/unavailable/spent slots, submission ordering, torn tails, and interrupted undo records; then implement the new record kinds.
+- [x] 2.3 Journal exact overwrite-backup ownership before publication and prove with fault injection that recovery never loses or guesses a backup tag.
+- [x] 2.4 Add journaled obsolete-backup cleanup and startup retry, with tests for cleanup refusal, exact-tag deletion, and preservation of lookalike user entries.
+- [x] 2.5 Add crash-simulation cases at receipt, slot-arm, slot-spend, inverse-item, and cleanup checkpoints; verify recovered state never claims more undoability than the durable facts allow.
 
 ## 3. Operation engine reversal
 

@@ -33,16 +33,18 @@ use std::thread;
 
 use helm_api::JobId;
 use helm_platform::trash::{OsTrash, Trash};
-use helm_vfs::{StagingTag, VfsError, VfsProvider};
+use helm_vfs::{StagingTag, UndoBackupTag, VfsError, VfsProvider};
 
 use crate::error::{OpsError, Result};
 use helm_api::{ConflictDecision, ConflictPolicy, JobState};
 
 use crate::job::{JobSpec, PlanItem};
-use crate::journal::{ItemOutcome, Journal};
+use crate::journal::{BackupState, ItemOutcome, Journal, RecoveredBackup};
 use crate::runner::{
-    execute, execute_pack_members, pack_batch_end, Control, ControlState, Executed, ItemContext,
+    execute, execute_pack_members, pack_batch_end, BackupCheckpoint, Control, ControlState,
+    Executed, ItemContext, OverwriteBackupContext,
 };
+use crate::{BackupOwnership, EffectPath, ProviderIdentity};
 
 /// Lock a mutex, recovering the inner value even if a prior panic poisoned it.
 ///
@@ -239,6 +241,7 @@ impl JobRecord {
 
 struct Shared {
     provider: Arc<dyn VfsProvider + Send + Sync>,
+    provider_identity: Option<ProviderIdentity>,
     /// Platform trash port for [`crate::ItemAction::Trash`] items.
     trash: Arc<dyn Trash>,
     jobs: Mutex<BTreeMap<u64, JobRecord>>,
@@ -254,6 +257,12 @@ struct Shared {
     /// milliseconds, and holding the queue lock across one would make every
     /// query wait on a disk.
     journal: Mutex<Option<Journal>>,
+    /// Exact obsolete backups still awaiting a durable cleanup completion.
+    pending_backup_cleanups: Mutex<Vec<BackupOwnership>>,
+    /// Last actionable refusal for each pending cleanup.
+    backup_cleanup_failures: Mutex<Vec<BackupCleanupFailure>>,
+    /// Exact backup facts known from durable ownership checkpoints.
+    known_backups: Mutex<Vec<RecoveredBackup>>,
 }
 
 /// Write a record, and treat failure as fatal to the job it describes.
@@ -269,6 +278,38 @@ fn journal_write(
     match slot.as_mut() {
         Some(journal) => write(journal),
         None => Ok(()),
+    }
+}
+
+fn remember_backup_checkpoint(
+    shared: &Arc<Shared>,
+    state: BackupCheckpoint,
+    ownership: &BackupOwnership,
+) {
+    let mut backups = lock(&shared.known_backups);
+    match state {
+        BackupCheckpoint::Owned => {
+            backups.retain(|backup| {
+                backup.ownership.source_job_id() != ownership.source_job_id()
+                    || backup.ownership.item_index() != ownership.item_index()
+            });
+            backups.push(RecoveredBackup {
+                ownership: ownership.clone(),
+                state: BackupState::Recorded,
+            });
+        }
+        BackupCheckpoint::Stashed | BackupCheckpoint::Published => {
+            if let Some(backup) = backups
+                .iter_mut()
+                .find(|backup| backup.ownership == *ownership)
+            {
+                if state == BackupCheckpoint::Stashed {
+                    backup.state = BackupState::Stashed;
+                } else if backup.state == BackupState::Stashed {
+                    backup.state = BackupState::Published;
+                }
+            }
+        }
     }
 }
 
@@ -288,6 +329,43 @@ impl Shared {
 /// The operation queue.
 pub struct Engine {
     shared: Arc<Shared>,
+}
+
+/// One obsolete backup whose last cleanup attempt was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupCleanupFailure {
+    ownership: BackupOwnership,
+    kind: BackupCleanupFailureKind,
+    message: String,
+}
+
+/// Why an exact obsolete-backup cleanup was retained for a later retry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupCleanupFailureKind {
+    /// The engine was opened without a stable identity for its provider.
+    ProviderIdentityUnconfigured,
+    /// The durable ownership names a different provider.
+    ProviderIdentityMismatch,
+    /// The requested path or tag conflicts with another durable ownership fact.
+    OwnershipMismatch,
+    /// The provider refused or failed the exact discard.
+    Provider,
+    /// Cleanup succeeded but its durable completion record failed.
+    Journal,
+}
+
+impl BackupCleanupFailure {
+    pub fn ownership(&self) -> &BackupOwnership {
+        &self.ownership
+    }
+
+    pub fn kind(&self) -> BackupCleanupFailureKind {
+        self.kind
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
 }
 
 impl std::fmt::Debug for Engine {
@@ -310,6 +388,7 @@ impl Engine {
         Self {
             shared: Arc::new(Shared {
                 provider,
+                provider_identity: None,
                 trash: Arc::new(OsTrash::new()),
                 jobs: Mutex::new(BTreeMap::new()),
                 changed: Condvar::new(),
@@ -317,6 +396,9 @@ impl Engine {
                 sink: Box::new(sink),
                 max_concurrent: 1,
                 journal: Mutex::new(None),
+                pending_backup_cleanups: Mutex::new(Vec::new()),
+                backup_cleanup_failures: Mutex::new(Vec::new()),
+                known_backups: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -339,6 +421,25 @@ impl Engine {
     /// [`OpsError::Journal`] if the journal cannot be read or is not one.
     pub fn open(
         provider: Arc<dyn VfsProvider + Send + Sync>,
+        journal: Journal,
+        sink: impl Fn(JobEvent) + Send + Sync + 'static,
+    ) -> Result<Self> {
+        Self::open_with_optional_provider_identity(provider, None, journal, sink)
+    }
+
+    /// Open a durable engine with the provider identity needed for exact cleanup recovery.
+    pub fn open_with_provider_identity(
+        provider: Arc<dyn VfsProvider + Send + Sync>,
+        provider_identity: ProviderIdentity,
+        journal: Journal,
+        sink: impl Fn(JobEvent) + Send + Sync + 'static,
+    ) -> Result<Self> {
+        Self::open_with_optional_provider_identity(provider, Some(provider_identity), journal, sink)
+    }
+
+    fn open_with_optional_provider_identity(
+        provider: Arc<dyn VfsProvider + Send + Sync>,
+        provider_identity: Option<ProviderIdentity>,
         mut journal: Journal,
         sink: impl Fn(JobEvent) + Send + Sync + 'static,
     ) -> Result<Self> {
@@ -360,6 +461,7 @@ impl Engine {
         let engine = Self {
             shared: Arc::new(Shared {
                 provider,
+                provider_identity,
                 trash: Arc::new(OsTrash::new()),
                 jobs: Mutex::new(jobs),
                 changed: Condvar::new(),
@@ -367,8 +469,12 @@ impl Engine {
                 sink: Box::new(sink),
                 max_concurrent: 1,
                 journal: Mutex::new(Some(journal)),
+                pending_backup_cleanups: Mutex::new(recovered.pending_backup_cleanups),
+                backup_cleanup_failures: Mutex::new(Vec::new()),
+                known_backups: Mutex::new(recovered.pending_backups),
             }),
         };
+        engine.retry_pending_backup_cleanups_once();
         Ok(engine)
     }
 
@@ -437,6 +543,17 @@ impl Engine {
         self
     }
 
+    /// Set the stable identity persisted beside provider-bound undo facts before live work.
+    ///
+    /// This builder does not retry cleanup recovered during [`Self::open`]. Use
+    /// [`Self::open_with_provider_identity`] when startup cleanup is required.
+    pub fn with_provider_identity(mut self, identity: ProviderIdentity) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.provider_identity = Some(identity);
+        }
+        self
+    }
+
     /// The VFS provider this engine routes jobs through.
     ///
     /// Frontends that attach an engine to a [`helm_core::Workspace`] must
@@ -444,6 +561,132 @@ impl Engine {
     /// stay visible to both sides.
     pub fn provider(&self) -> &Arc<dyn VfsProvider + Send + Sync> {
         &self.shared.provider
+    }
+
+    /// Journal and perform cleanup of one exact obsolete overwrite backup.
+    pub fn schedule_backup_cleanup(&self, ownership: BackupOwnership) -> Result<()> {
+        journal_write(&self.shared, |journal| {
+            journal.record_backup_cleanup_pending(&ownership)
+        })?;
+        {
+            let mut pending = lock(&self.shared.pending_backup_cleanups);
+            if !pending.contains(&ownership) {
+                pending.push(ownership.clone());
+            }
+        }
+
+        self.attempt_pending_backup_cleanup(&ownership)
+    }
+
+    /// Exact cleanup records that remain durable after a refusal or crash.
+    pub fn pending_backup_cleanups(&self) -> Vec<BackupOwnership> {
+        lock(&self.shared.pending_backup_cleanups).clone()
+    }
+
+    /// Last refusal for each exact cleanup that remains pending.
+    pub fn backup_cleanup_failures(&self) -> Vec<BackupCleanupFailure> {
+        lock(&self.shared.backup_cleanup_failures).clone()
+    }
+
+    fn remember_backup_cleanup_failure(
+        &self,
+        ownership: &BackupOwnership,
+        kind: BackupCleanupFailureKind,
+        message: String,
+    ) {
+        let mut failures = lock(&self.shared.backup_cleanup_failures);
+        failures.retain(|failure| failure.ownership != *ownership);
+        failures.push(BackupCleanupFailure {
+            ownership: ownership.clone(),
+            kind,
+            message,
+        });
+    }
+
+    fn retry_pending_backup_cleanups_once(&self) {
+        for ownership in self.pending_backup_cleanups() {
+            let _ = self.attempt_pending_backup_cleanup(&ownership);
+        }
+    }
+
+    fn attempt_pending_backup_cleanup(&self, ownership: &BackupOwnership) -> Result<()> {
+        let Some(provider_identity) = self.shared.provider_identity.as_ref() else {
+            let err = OpsError::InvalidRequest {
+                message:
+                    "stable provider identity is not configured; exact backup cleanup retained"
+                        .to_owned(),
+            };
+            self.remember_backup_cleanup_failure(
+                ownership,
+                BackupCleanupFailureKind::ProviderIdentityUnconfigured,
+                err.to_string(),
+            );
+            return Err(err);
+        };
+        if ownership.destination().provider() != provider_identity {
+            let err = OpsError::InvalidRequest {
+                message: format!(
+                    "backup cleanup provider {} does not match engine provider {}",
+                    ownership.destination().provider().as_str(),
+                    provider_identity.as_str()
+                ),
+            };
+            self.remember_backup_cleanup_failure(
+                ownership,
+                BackupCleanupFailureKind::ProviderIdentityMismatch,
+                err.to_string(),
+            );
+            return Err(err);
+        }
+        let recorded_mismatch = lock(&self.shared.known_backups)
+            .iter()
+            .find(|backup| {
+                backup.ownership.source_job_id() == ownership.source_job_id()
+                    && backup.ownership.item_index() == ownership.item_index()
+            })
+            .is_some_and(|backup| backup.ownership != *ownership);
+        if recorded_mismatch {
+            let err = OpsError::InvalidRequest {
+                message: format!(
+                    "backup cleanup path or tag does not match the owned backup for job {} item {}",
+                    ownership.source_job_id().get(),
+                    ownership.item_index()
+                ),
+            };
+            self.remember_backup_cleanup_failure(
+                ownership,
+                BackupCleanupFailureKind::OwnershipMismatch,
+                err.to_string(),
+            );
+            return Err(err);
+        }
+        if let Err(err) = self
+            .shared
+            .provider
+            .discard_undo_backup(ownership.destination().path(), ownership.tag())
+        {
+            self.remember_backup_cleanup_failure(
+                ownership,
+                BackupCleanupFailureKind::Provider,
+                err.to_string(),
+            );
+            return Err(err.into());
+        }
+        if let Err(err) = journal_write(&self.shared, |journal| {
+            journal.record_backup_cleanup_complete(ownership)
+        }) {
+            self.remember_backup_cleanup_failure(
+                ownership,
+                BackupCleanupFailureKind::Journal,
+                err.to_string(),
+            );
+            return Err(err);
+        }
+        lock(&self.shared.pending_backup_cleanups).retain(|pending| pending != ownership);
+        lock(&self.shared.backup_cleanup_failures)
+            .retain(|failure| failure.ownership != *ownership);
+        lock(&self.shared.known_backups).retain(|backup| backup.ownership != *ownership);
+        Ok(())
     }
 
     /// Scan `spec` and queue it. Returns as soon as the job is accepted; the
@@ -916,6 +1159,45 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                     }
                 }
             };
+            let backup_ownership = if let (true, Some(provider_identity)) = (
+                lock(&shared.journal).is_some(),
+                shared.provider_identity.clone(),
+            ) {
+                let backup_tag = match UndoBackupTag::new(format!("j{id}-i{cursor}")) {
+                    Ok(tag) => tag,
+                    Err(err) => {
+                        fail_job(&shared, id, &OpsError::Vfs(err));
+                        return;
+                    }
+                };
+                Some(BackupOwnership::new(
+                    JobId::new(id),
+                    cursor,
+                    EffectPath::new(provider_identity, item.target().clone()),
+                    backup_tag,
+                ))
+            } else {
+                None
+            };
+            let checkpoint = |state: BackupCheckpoint,
+                              ownership: &BackupOwnership|
+             -> std::result::Result<(), VfsError> {
+                let recorded = journal_write(&shared, |journal| match state {
+                    BackupCheckpoint::Owned => journal.record_backup_owned(ownership),
+                    BackupCheckpoint::Stashed => journal.record_backup_stashed(ownership),
+                    BackupCheckpoint::Published => journal.record_backup_published(ownership),
+                });
+                if recorded.is_ok() {
+                    remember_backup_checkpoint(&shared, state, ownership);
+                }
+                recorded.map_err(|err| VfsError::Other {
+                    message: err.to_string(),
+                })
+            };
+            let overwrite_backup = backup_ownership.map(|ownership| OverwriteBackupContext {
+                ownership,
+                checkpoint: &checkpoint,
+            });
             let ctx = ItemContext {
                 provider: &*shared.provider,
                 policy,
@@ -925,6 +1207,7 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 on_copy_path: None,
                 force_generic_copy: false,
                 trash: &*shared.trash,
+                overwrite_backup,
             };
             let outcome = if item.action() == crate::ItemAction::PackMember {
                 execute_pack_members(&batch, &ctx)

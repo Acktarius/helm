@@ -86,6 +86,10 @@ pub enum OpKind {
     WriteChunk,
     Mkdir,
     Delete,
+    /// Moving an existing destination into an exact journal-owned backup.
+    StashUndoBackup,
+    /// Removing one exact journal-owned overwrite backup.
+    DiscardUndoBackup,
     /// Keyed on the *source* path, which is the one that must exist.
     Rename,
 }
@@ -100,6 +104,8 @@ impl fmt::Display for OpKind {
             Self::WriteChunk => "write_chunk",
             Self::Mkdir => "mkdir",
             Self::Delete => "delete",
+            Self::StashUndoBackup => "stash_undo_backup",
+            Self::DiscardUndoBackup => "discard_undo_backup",
             Self::Rename => "rename",
         };
         f.write_str(name)

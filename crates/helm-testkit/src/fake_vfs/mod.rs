@@ -359,6 +359,7 @@ impl VfsProvider for FakeVfs {
     }
 
     fn stash_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> VfsResult<()> {
+        self.check(OpKind::StashUndoBackup, dest)?;
         lock_or_recover(&self.tree).stash_undo_backup(dest, tag)
     }
 
@@ -367,6 +368,7 @@ impl VfsProvider for FakeVfs {
     }
 
     fn discard_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> VfsResult<()> {
+        self.check(OpKind::DiscardUndoBackup, dest)?;
         lock_or_recover(&self.tree).discard_undo_backup(dest, tag);
         Ok(())
     }

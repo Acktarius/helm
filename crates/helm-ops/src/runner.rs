@@ -27,6 +27,7 @@ use helm_vfs::{
 use helm_api::ConflictPolicy;
 
 use crate::job::{Collision, ItemAction, PlanItem};
+use crate::BackupOwnership;
 
 /// What a caller has asked a running job to do.
 ///
@@ -228,6 +229,22 @@ pub struct ItemContext<'a> {
     /// [`helm_platform::trash::OsTrash`]; tests inject
     /// [`helm_platform::trash::FakeTrash`].
     pub trash: &'a dyn Trash,
+    /// Exact durable backup ownership for this item, when the engine has a journal.
+    pub overwrite_backup: Option<OverwriteBackupContext<'a>>,
+}
+
+/// Durable checkpoints around one overwrite backup mutation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupCheckpoint {
+    Owned,
+    Stashed,
+    Published,
+}
+
+/// Exact ownership and journal callback for one possible item overwrite.
+pub struct OverwriteBackupContext<'a> {
+    pub ownership: BackupOwnership,
+    pub checkpoint: &'a dyn Fn(BackupCheckpoint, &BackupOwnership) -> Result<(), VfsError>,
 }
 
 /// Which copy path the engine took for one file item (F75 observation).
@@ -628,10 +645,11 @@ fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
         });
     };
     let mut target = item.target().clone();
+    let mut overwrite = false;
 
     if let Some(found) = occupant(ctx.provider, &target) {
         match resolve(ctx, &target, found) {
-            Resolution::Proceed => {}
+            Resolution::Proceed => overwrite = true,
             Resolution::Skip => return Executed::Skipped,
             Resolution::Park(found) => return Executed::Parked(found),
             Resolution::Refuse => {
@@ -643,11 +661,57 @@ fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
         }
     }
 
+    let stashed = if overwrite {
+        match stash_overwrite_backup(ctx, &target) {
+            Ok(stashed) => stashed,
+            Err(err) => return Executed::Failed(err),
+        }
+    } else {
+        false
+    };
+
     match copy_bytes(ctx, source, &target) {
-        Ok(bytes) => Executed::Done { bytes },
+        Ok(bytes) => {
+            if let Err(err) = record_backup_published(ctx, stashed) {
+                return Executed::Failed(err);
+            }
+            Executed::Done { bytes }
+        }
         Err(err) if is_interrupt(&err) => Executed::Interrupted,
         Err(err) => Executed::Failed(err),
     }
+}
+
+fn stash_overwrite_backup(ctx: &ItemContext<'_>, target: &VPath) -> Result<bool, VfsError> {
+    let Some(backup) = ctx.overwrite_backup.as_ref() else {
+        return Ok(false);
+    };
+    if backup.ownership.destination().path() != target {
+        return Err(VfsError::InvalidInput {
+            message: format!(
+                "overwrite backup destination {} does not match {}",
+                backup.ownership.destination().path().display(),
+                target.display()
+            ),
+        });
+    }
+    (backup.checkpoint)(BackupCheckpoint::Owned, &backup.ownership)?;
+    ctx.provider
+        .stash_undo_backup(target, backup.ownership.tag())?;
+    (backup.checkpoint)(BackupCheckpoint::Stashed, &backup.ownership)?;
+    Ok(true)
+}
+
+fn record_backup_published(ctx: &ItemContext<'_>, stashed: bool) -> Result<(), VfsError> {
+    if !stashed {
+        return Ok(());
+    }
+    let Some(backup) = ctx.overwrite_backup.as_ref() else {
+        return Err(VfsError::Other {
+            message: "stashed overwrite backup lost its journal context".to_owned(),
+        });
+    };
+    (backup.checkpoint)(BackupCheckpoint::Published, &backup.ownership)
 }
 
 /// Stream `source` into `target`, publishing only on success.

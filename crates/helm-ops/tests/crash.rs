@@ -32,8 +32,12 @@ use std::process::{Child, Command};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use helm_ops::{ConflictPolicy, Engine, JobRequest, JobSpec, Journal};
-use helm_vfs::{LocalProvider, VPath};
+use helm_api::JobId;
+use helm_ops::{
+    BackupOwnership, ConflictPolicy, EffectPath, Engine, JobRequest, JobSpec, Journal,
+    ProviderIdentity, RecoveredUndo, UndoEffect, UndoOrigin, UndoReceipt,
+};
+use helm_vfs::{LocalProvider, MutationProof, UndoBackupTag, VPath, VfsError, VfsProvider};
 
 const FILES: usize = 5;
 const SIZE: usize = 400_000;
@@ -61,6 +65,172 @@ const HOLD: &str = "HELM_CRASH_CHILD_HOLD";
 
 /// Written by the holding child once its artefact is on disk and journaled.
 const HOLDING: &str = "child-holding";
+
+/// Select one durable undo checkpoint for the child to reach before it waits.
+const UNDO_CHECKPOINT: &str = "HELM_CRASH_CHILD_UNDO_CHECKPOINT";
+const CHECKPOINT_HELD: &str = "undo-checkpoint-held";
+const RECEIPT_ONLY: &str = "receipt-only";
+const READY: &str = "ready";
+const SPEND_PREPARED: &str = "spend-prepared";
+const REVERSE_SUBMITTED: &str = "reverse-submitted";
+const SPENT: &str = "spent";
+const INVERSE_ITEM: &str = "inverse-item";
+const CLEANUP_PENDING: &str = "cleanup-pending";
+const CLEANUP_DISCARDED: &str = "cleanup-discarded";
+const CLEANUP_COMPLETE: &str = "cleanup-complete";
+
+fn crash_receipt() -> UndoReceipt {
+    UndoReceipt::new(
+        JobId::new(81),
+        UndoOrigin::Copy,
+        901,
+        vec![UndoEffect::Created {
+            target: EffectPath::new(ProviderIdentity::new("crash:local"), vp("/created.txt")),
+            proof: MutationProof::new(1, [81; MutationProof::TOKEN_LEN]),
+        }],
+    )
+}
+
+fn crash_backup() -> BackupOwnership {
+    BackupOwnership::new(
+        JobId::new(81),
+        0,
+        EffectPath::new(ProviderIdentity::new("crash:local"), vp("/owned.txt")),
+        UndoBackupTag::new("crash-exact-backup-tag").expect("valid backup tag"),
+    )
+}
+
+fn hold_at_undo_checkpoint(root: &Path, checkpoint: &str) {
+    let receipt = crash_receipt();
+    if checkpoint == INVERSE_ITEM {
+        let engine = open_engine(root);
+        let job = engine
+            .submit(JobSpec::new(
+                JobRequest::Copy {
+                    sources: vec![vp("/src/first.bin"), vp("/src/second.bin")],
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Ask,
+            ))
+            .expect("submit inverse-shaped checkpoint job");
+        engine.wait(job);
+        std::fs::write(root.join(CHECKPOINT_HELD), checkpoint).expect("write checkpoint marker");
+        loop {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    if matches!(checkpoint, SPEND_PREPARED | REVERSE_SUBMITTED | SPENT) {
+        let reverse_job = JobId::new(1);
+        {
+            let mut journal = Journal::open(root.join("queue.jsonl")).expect("journal");
+            journal.record_undo_ready(&receipt).expect("record ready");
+            journal
+                .record_undo_spend_prepared(&receipt, reverse_job)
+                .expect("record spend preparation");
+        }
+        if checkpoint == SPEND_PREPARED {
+            std::fs::write(root.join(CHECKPOINT_HELD), checkpoint)
+                .expect("write checkpoint marker");
+            loop {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        let engine = open_engine(root);
+        let submitted = engine
+            .submit(JobSpec::new(
+                JobRequest::Mkdir {
+                    path: vp("/reverse-submitted"),
+                },
+                ConflictPolicy::Fail,
+            ))
+            .expect("submit reverse-shaped job");
+        assert_eq!(submitted, reverse_job);
+        engine.wait(submitted);
+        drop(engine);
+        if checkpoint == REVERSE_SUBMITTED {
+            std::fs::write(root.join(CHECKPOINT_HELD), checkpoint)
+                .expect("write checkpoint marker");
+            loop {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        if checkpoint == SPENT {
+            Journal::open(root.join("queue.jsonl"))
+                .expect("reopen journal")
+                .record_undo_spent(&receipt)
+                .expect("record spent");
+        }
+        std::fs::write(root.join(CHECKPOINT_HELD), checkpoint).expect("write checkpoint marker");
+        loop {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    if matches!(
+        checkpoint,
+        CLEANUP_PENDING | CLEANUP_DISCARDED | CLEANUP_COMPLETE
+    ) {
+        let backup = crash_backup();
+        std::fs::write(root.join("owned.txt"), b"exact old bytes").expect("write old bytes");
+        let provider = LocalProvider::new(root.to_path_buf());
+        provider
+            .stash_undo_backup(backup.destination().path(), backup.tag())
+            .expect("stash exact backup");
+        {
+            let mut journal = Journal::open(root.join("queue.jsonl")).expect("journal");
+            journal
+                .record_backup_owned(&backup)
+                .expect("record ownership");
+            journal
+                .record_backup_stashed(&backup)
+                .expect("record stash");
+            journal
+                .record_backup_cleanup_pending(&backup)
+                .expect("record cleanup pending");
+        }
+        if checkpoint == CLEANUP_DISCARDED || checkpoint == CLEANUP_COMPLETE {
+            provider
+                .discard_undo_backup(backup.destination().path(), backup.tag())
+                .expect("discard exact backup");
+        }
+        if checkpoint == CLEANUP_COMPLETE {
+            Journal::open(root.join("queue.jsonl"))
+                .expect("reopen journal")
+                .record_backup_cleanup_complete(&backup)
+                .expect("record cleanup complete");
+        }
+        std::fs::write(root.join(CHECKPOINT_HELD), checkpoint).expect("write checkpoint marker");
+        loop {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    let mut journal = Journal::open(root.join("queue.jsonl")).expect("journal");
+    match checkpoint {
+        RECEIPT_ONLY => {
+            let backup = crash_backup();
+            std::fs::write(root.join("owned.txt"), b"exact old bytes").expect("write old bytes");
+            LocalProvider::new(root.to_path_buf())
+                .stash_undo_backup(backup.destination().path(), backup.tag())
+                .expect("stash exact backup");
+            journal
+                .record_backup_owned(&backup)
+                .expect("record ownership");
+            journal
+                .record_backup_stashed(&backup)
+                .expect("record stash");
+            journal
+                .record_undo_receipt(&receipt)
+                .expect("record receipt");
+        }
+        READY => journal.record_undo_ready(&receipt).expect("record ready"),
+        other => panic!("unknown undo crash checkpoint {other}"),
+    }
+    drop(journal);
+    std::fs::write(root.join(CHECKPOINT_HELD), checkpoint).expect("write checkpoint marker");
+    loop {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
 
 fn payload(seed: usize) -> Vec<u8> {
     (0..SIZE)
@@ -172,6 +342,10 @@ fn crash_child() {
     // to start at all — which is a different problem from a child that
     // started and made no progress, and the two are worth telling apart.
     let _ = std::fs::write(root.join("child-started"), b"1");
+    if let Ok(checkpoint) = std::env::var(UNDO_CHECKPOINT) {
+        hold_at_undo_checkpoint(&root, &checkpoint);
+        return;
+    }
     if std::env::var(HOLD).is_ok() {
         hold_and_wait(&root);
         return;
@@ -196,6 +370,18 @@ fn spawn_child(root: &Path) -> Child {
 /// A child copying one long-lived item, so an artefact is provably in flight.
 fn spawn_holding_child(root: &Path) -> Child {
     spawn_child_inner(root, true)
+}
+
+fn spawn_undo_checkpoint_child(root: &Path, checkpoint: &str) -> Child {
+    let mut command = Command::new(std::env::current_exe().expect("test binary"));
+    command
+        .args(["--exact", "crash_child", "--ignored", "--nocapture"])
+        .env(ROLE, root)
+        .env(UNDO_CHECKPOINT, checkpoint)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn undo checkpoint child")
 }
 
 fn spawn_child_inner(root: &Path, hold: bool) -> Child {
@@ -285,6 +471,200 @@ fn wait_until(what: &str, mut predicate: impl FnMut() -> bool) {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+fn kill_at_undo_checkpoint(root: &Path, checkpoint: &str) {
+    let mut child = spawn_undo_checkpoint_child(root, checkpoint);
+    wait_for_child(root);
+    wait_until(checkpoint, || root.join(CHECKPOINT_HELD).exists());
+    child.kill().expect("kill checkpoint child");
+    let status = child.wait().expect("reap checkpoint child");
+    assert!(!status.success(), "checkpoint child must be killed");
+}
+
+#[test]
+fn kill_after_receipt_before_ready_recovers_empty_and_keeps_exact_backup() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = directory.path();
+    kill_at_undo_checkpoint(root, RECEIPT_ONLY);
+
+    let recovered = helm_ops::replay(root.join("queue.jsonl")).expect("replay receipt checkpoint");
+    assert_eq!(recovered.undo, RecoveredUndo::Empty);
+    assert_eq!(recovered.pending_backups.len(), 1);
+    let backup = &recovered.pending_backups[0];
+    assert_eq!(backup.ownership, crash_backup());
+    LocalProvider::new(root.to_path_buf())
+        .restore_undo_backup(
+            backup.ownership.destination().path(),
+            backup.ownership.tag(),
+        )
+        .expect("restore using only the exact recovered tag");
+    assert_eq!(
+        std::fs::read(root.join("owned.txt")).expect("read restored bytes"),
+        b"exact old bytes"
+    );
+}
+
+#[test]
+fn kill_after_ready_marker_recovers_the_exact_ready_receipt() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = directory.path();
+    kill_at_undo_checkpoint(root, READY);
+
+    let recovered = helm_ops::replay(root.join("queue.jsonl")).expect("replay ready checkpoint");
+    assert_eq!(recovered.undo, RecoveredUndo::Ready(crash_receipt()));
+}
+
+#[test]
+fn kill_after_spend_preparation_before_reverse_submission_is_conservative() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = directory.path();
+    kill_at_undo_checkpoint(root, SPEND_PREPARED);
+
+    let recovered = helm_ops::replay(root.join("queue.jsonl")).expect("replay prepared spend");
+    assert!(
+        recovered.jobs.is_empty(),
+        "the pre-submission kill must not have durably submitted a reverse job"
+    );
+    assert_eq!(
+        recovered.undo,
+        RecoveredUndo::Consuming {
+            receipt: crash_receipt(),
+            reverse_job: JobId::new(1),
+        },
+        "durable preparation must consume the ready offer before reverse submission"
+    );
+}
+
+#[test]
+fn kill_after_reverse_submission_before_spend_cannot_offer_ready_twice() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = directory.path();
+    kill_at_undo_checkpoint(root, REVERSE_SUBMITTED);
+
+    let recovered = helm_ops::replay(root.join("queue.jsonl")).expect("replay reverse submission");
+    assert_eq!(recovered.jobs.len(), 1);
+    assert_eq!(recovered.jobs[0].id, JobId::new(1));
+    assert_eq!(
+        recovered.undo,
+        RecoveredUndo::Consuming {
+            receipt: crash_receipt(),
+            reverse_job: JobId::new(1),
+        }
+    );
+}
+
+#[test]
+fn kill_after_spend_marker_recovers_spent() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = directory.path();
+    kill_at_undo_checkpoint(root, SPENT);
+
+    let recovered = helm_ops::replay(root.join("queue.jsonl")).expect("replay spent checkpoint");
+    assert_eq!(recovered.jobs.len(), 1);
+    assert_eq!(recovered.undo, RecoveredUndo::Spent(crash_receipt()));
+}
+
+#[test]
+fn kill_after_one_inverse_item_checkpoint_does_not_repeat_it() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = directory.path();
+    std::fs::create_dir(root.join("src")).expect("mkdir src");
+    std::fs::create_dir(root.join("dst")).expect("mkdir dst");
+    std::fs::write(root.join("src/first.bin"), b"first-before-kill").expect("write first");
+    std::fs::write(root.join("src/second.bin"), b"second").expect("write second");
+    std::fs::write(root.join("dst/second.bin"), b"collision").expect("write collision");
+    kill_at_undo_checkpoint(root, INVERSE_ITEM);
+
+    std::fs::write(root.join("src/first.bin"), b"first-after-kill").expect("change source");
+    let engine = open_engine(root);
+    let recovered = engine.jobs().into_iter().next().expect("recovered job");
+    assert_eq!(recovered.progress.items_done, 1);
+    assert!(recovered.awaiting_resume);
+
+    engine.resume_recovered();
+    engine.wait(recovered.id);
+    let parked = engine.job(recovered.id).expect("parked remaining job");
+    assert_eq!(parked.progress.items_done, 1);
+    assert_eq!(
+        std::fs::read(root.join("dst/first.bin")).expect("read first result"),
+        b"first-before-kill",
+        "the checkpointed item must not repeat after its source changes"
+    );
+    assert_eq!(
+        std::fs::read(root.join("dst/second.bin")).expect("read collision"),
+        b"collision",
+        "remaining inverse-shaped work stays recovered and parked"
+    );
+}
+
+fn reopen_crash_cleanup(root: &Path) -> Engine {
+    Engine::open_with_provider_identity(
+        Arc::new(LocalProvider::new(root.to_path_buf())) as Arc<_>,
+        ProviderIdentity::new("crash:local"),
+        Journal::open(root.join("queue.jsonl")).expect("journal"),
+        |_| {},
+    )
+    .expect("open cleanup recovery engine")
+}
+
+#[test]
+fn kill_after_cleanup_pending_retries_the_exact_discard() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = directory.path();
+    kill_at_undo_checkpoint(root, CLEANUP_PENDING);
+
+    let before = helm_ops::replay(root.join("queue.jsonl")).expect("replay cleanup pending");
+    assert_eq!(before.pending_backup_cleanups, vec![crash_backup()]);
+    assert_eq!(before.pending_backups.len(), 1);
+    let engine = reopen_crash_cleanup(root);
+    assert!(engine.pending_backup_cleanups().is_empty());
+    assert!(matches!(
+        LocalProvider::new(root.to_path_buf())
+            .restore_undo_backup(crash_backup().destination().path(), crash_backup().tag()),
+        Err(VfsError::NotFound { .. })
+    ));
+    drop(engine);
+    let after = helm_ops::replay(root.join("queue.jsonl")).expect("replay cleanup retry");
+    assert!(after.pending_backup_cleanups.is_empty());
+    assert!(after.pending_backups.is_empty());
+}
+
+#[test]
+fn kill_after_cleanup_discard_before_complete_retries_idempotently() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = directory.path();
+    kill_at_undo_checkpoint(root, CLEANUP_DISCARDED);
+
+    let before = helm_ops::replay(root.join("queue.jsonl")).expect("replay discarded cleanup");
+    assert_eq!(before.pending_backup_cleanups, vec![crash_backup()]);
+    assert!(matches!(
+        LocalProvider::new(root.to_path_buf())
+            .restore_undo_backup(crash_backup().destination().path(), crash_backup().tag()),
+        Err(VfsError::NotFound { .. })
+    ));
+    let engine = reopen_crash_cleanup(root);
+    assert!(engine.pending_backup_cleanups().is_empty());
+    drop(engine);
+    let after = helm_ops::replay(root.join("queue.jsonl")).expect("replay cleanup completion");
+    assert!(after.pending_backup_cleanups.is_empty());
+    assert!(after.pending_backups.is_empty());
+}
+
+#[test]
+fn kill_after_cleanup_complete_recovers_no_pending_work() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = directory.path();
+    kill_at_undo_checkpoint(root, CLEANUP_COMPLETE);
+
+    let recovered = helm_ops::replay(root.join("queue.jsonl")).expect("replay completed cleanup");
+    assert!(recovered.pending_backup_cleanups.is_empty());
+    assert!(recovered.pending_backups.is_empty());
+    assert!(matches!(
+        LocalProvider::new(root.to_path_buf())
+            .restore_undo_backup(crash_backup().destination().path(), crash_backup().tag()),
+        Err(VfsError::NotFound { .. })
+    ));
 }
 
 /// The whole point: kill at each checkpoint in turn, and assert the invariants

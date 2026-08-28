@@ -10,10 +10,12 @@
 use std::sync::Arc;
 
 use helm_ops::{
-    ConflictDecision, ConflictPolicy, Engine, JobRequest, JobSpec, JobState, Journal, OpsError,
+    BackupOwnership, BackupState, ConflictDecision, ConflictPolicy, EffectPath, Engine, JobRequest,
+    JobSpec, JobState, Journal, OpsError, ProviderIdentity, RecoveredBackup, RecoveredUndo,
+    UndoEffect, UndoOrigin, UndoReceipt, UndoUnavailable,
 };
 use helm_testkit::{FakeVfs, FaultRule, OpKind};
-use helm_vfs::{StagingTag, VPath, VfsError, VfsProvider};
+use helm_vfs::{MutationProof, StagingTag, UndoBackupTag, VPath, VfsError, VfsProvider};
 use tempfile::TempDir;
 
 fn vp(path: &str) -> VPath {
@@ -49,6 +51,488 @@ fn engine_at(vfs: &Arc<FakeVfs>, dir: &TempDir) -> Engine {
 
 fn journal_text(dir: &TempDir) -> String {
     std::fs::read_to_string(dir.path().join("queue.jsonl")).expect("read journal")
+}
+
+fn undo_receipt(job: u64, sequence: u64, target: &str) -> UndoReceipt {
+    UndoReceipt::new(
+        helm_api::JobId::new(job),
+        UndoOrigin::Copy,
+        sequence,
+        vec![UndoEffect::Created {
+            target: EffectPath::new(ProviderIdentity::new("test:root"), vp(target)),
+            proof: MutationProof::new(1, [job as u8; MutationProof::TOKEN_LEN]),
+        }],
+    )
+}
+
+// ------------------------------------------------------- undo migration ---
+
+#[test]
+fn a_pre_undo_format_one_journal_recovers_with_an_empty_slot() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("queue.jsonl");
+    let legacy = concat!(
+        "{\"Version\":1}\n",
+        "{\"Submitted\":{\"job\":41,\"request\":{\"Mkdir\":{\"path\":{\"segments\":[\"legacy\"],\"exact\":true}}},\"conflict\":\"Fail\",\"error\":\"Continue\"}}\n",
+        "{\"Planned\":{\"job\":41}}\n",
+        "{\"Terminal\":{\"job\":41,\"state\":\"Completed\"}}\n",
+    );
+    std::fs::write(&path, legacy).expect("write legacy journal");
+
+    let recovered = helm_ops::replay(&path).expect("replay legacy journal");
+
+    assert_eq!(recovered.jobs.len(), 1);
+    assert_eq!(recovered.jobs[0].id.get(), 41);
+    assert_eq!(recovered.jobs[0].state, JobState::Completed);
+    assert_eq!(recovered.undo, RecoveredUndo::Empty);
+}
+
+#[test]
+fn opening_format_one_for_append_durably_migrates_before_undo_records() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("queue.jsonl");
+    std::fs::write(
+        &path,
+        concat!(
+            "{\"Version\":1}\n",
+            "{\"Submitted\":{\"job\":41,\"request\":{\"Mkdir\":{\"path\":{\"segments\":[\"legacy\"],\"exact\":true}}},\"conflict\":\"Fail\",\"error\":\"Continue\"}}\n",
+            "{\"Planned\":{\"job\":41}}\n",
+            "{\"Terminal\":{\"job\":41,\"state\":\"Completed\"}}\n",
+        ),
+    )
+    .expect("write legacy journal");
+    let unavailable = UndoUnavailable::new(
+        helm_api::JobId::new(42),
+        UndoOrigin::PermanentDelete,
+        91,
+        "permanent delete has no inverse",
+    );
+
+    {
+        let mut journal = Journal::open(&path).expect("open and migrate legacy journal");
+        journal
+            .record_undo_unavailable(&unavailable)
+            .expect("append format-two undo record");
+    }
+
+    let text = std::fs::read_to_string(&path).expect("read migrated journal");
+    let transition = text.find("{\"Version\":2}").expect("format transition");
+    let undo = text.find("\"UndoUnavailable\"").expect("undo record");
+    assert!(
+        transition < undo,
+        "migration must precede format-two records"
+    );
+    assert_eq!(
+        helm_ops::replay(&path)
+            .expect("replay migrated journal")
+            .undo,
+        RecoveredUndo::Unavailable(unavailable)
+    );
+}
+
+#[test]
+fn format_one_undo_records_without_a_format_two_transition_are_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("queue.jsonl");
+    let descriptor = UndoUnavailable::new(
+        helm_api::JobId::new(8),
+        UndoOrigin::PermanentDelete,
+        9,
+        "no inverse",
+    );
+    {
+        let mut journal = Journal::open(&path).expect("create format-two journal");
+        journal
+            .record_undo_unavailable(&descriptor)
+            .expect("write format-two record");
+    }
+    let text = std::fs::read_to_string(&path)
+        .expect("read journal")
+        .replacen("{\"Version\":2}", "{\"Version\":1}", 1);
+    std::fs::write(&path, text).expect("remove required transition");
+
+    let error = helm_ops::replay(&path).expect_err("v2 record under format one must fail closed");
+    assert!(error.to_string().contains("before format 2 transition"));
+}
+
+#[test]
+fn invalid_reverse_and_future_format_transitions_are_refused() {
+    for (name, text) in [
+        ("reverse", concat!("{\"Version\":2}\n", "{\"Version\":1}\n")),
+        ("future", concat!("{\"Version\":1}\n", "{\"Version\":99}\n")),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("queue.jsonl");
+        std::fs::write(&path, text).expect("write invalid transition");
+
+        let error = helm_ops::replay(&path).expect_err("invalid transition must fail closed");
+        assert!(
+            error.to_string().contains("format transition"),
+            "case {name}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_ready_receipt_is_durable_before_the_slot_is_armed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let receipt = undo_receipt(42, 90, "/output.txt");
+    {
+        let mut journal = journal_at(&dir);
+        journal
+            .record_undo_ready(&receipt)
+            .expect("record ready receipt");
+    }
+
+    let recovered = helm_ops::replay(dir.path().join("queue.jsonl")).expect("replay");
+    assert_eq!(recovered.undo, RecoveredUndo::Ready(receipt));
+
+    let text = journal_text(&dir);
+    let receipt_record = text.find("\"UndoReceipt\"").expect("receipt record");
+    let ready_record = text.find("\"UndoReady\"").expect("ready record");
+    assert!(
+        receipt_record < ready_record,
+        "the complete receipt must be appended and synced before readiness is armed: {text}"
+    );
+}
+
+#[test]
+fn a_durable_receipt_without_its_ready_marker_remains_empty() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let receipt = undo_receipt(76, 304, "/not-yet-ready.txt");
+    {
+        let mut journal = journal_at(&dir);
+        journal
+            .record_undo_receipt(&receipt)
+            .expect("record receipt only");
+    }
+
+    let recovered = helm_ops::replay(dir.path().join("queue.jsonl")).expect("replay");
+    assert_eq!(recovered.undo, RecoveredUndo::Empty);
+}
+
+#[test]
+fn an_unavailable_descriptor_survives_replay_with_its_ordering_metadata() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let descriptor = UndoUnavailable::new(
+        helm_api::JobId::new(43),
+        UndoOrigin::Trash,
+        91,
+        "the trash backend returned no exact restore receipt",
+    );
+    {
+        let mut journal = journal_at(&dir);
+        journal
+            .record_undo_unavailable(&descriptor)
+            .expect("record unavailable slot");
+    }
+
+    let recovered = helm_ops::replay(dir.path().join("queue.jsonl")).expect("replay");
+    assert_eq!(
+        recovered.undo,
+        RecoveredUndo::Unavailable(descriptor.clone())
+    );
+    assert_eq!(descriptor.source_job_id(), helm_api::JobId::new(43));
+    assert_eq!(descriptor.origin(), UndoOrigin::Trash);
+    assert_eq!(descriptor.submission_sequence(), 91);
+    assert_eq!(
+        descriptor.reason(),
+        "the trash backend returned no exact restore receipt"
+    );
+}
+
+#[test]
+fn a_spent_record_consumes_only_its_exact_ready_receipt() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let receipt = undo_receipt(44, 92, "/spent.txt");
+    {
+        let mut journal = journal_at(&dir);
+        journal
+            .record_undo_ready(&receipt)
+            .expect("record ready receipt");
+        journal
+            .record_undo_spent(&receipt)
+            .expect("record spent slot");
+    }
+
+    let recovered = helm_ops::replay(dir.path().join("queue.jsonl")).expect("replay");
+    assert_eq!(recovered.undo, RecoveredUndo::Spent(receipt));
+
+    let text = journal_text(&dir);
+    assert!(
+        text.find("\"UndoReady\"").expect("ready record")
+            < text.find("\"UndoSpent\"").expect("spent record"),
+        "the synced spend must follow the ready state it consumes: {text}"
+    );
+}
+
+#[test]
+fn a_prepared_reverse_submission_is_not_offered_ready_again() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let receipt = undo_receipt(77, 305, "/being-reversed.txt");
+    let reverse_job = helm_api::JobId::new(78);
+    {
+        let mut journal = journal_at(&dir);
+        journal.record_undo_ready(&receipt).expect("record ready");
+        journal
+            .record_undo_spend_prepared(&receipt, reverse_job)
+            .expect("record reverse submission preparation");
+    }
+
+    let recovered = helm_ops::replay(dir.path().join("queue.jsonl")).expect("replay");
+    assert_eq!(
+        recovered.undo,
+        RecoveredUndo::Consuming {
+            receipt,
+            reverse_job,
+        }
+    );
+}
+
+#[test]
+fn the_highest_submission_sequence_wins_even_if_it_was_recorded_first() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let newer = undo_receipt(52, 200, "/newer.txt");
+    let older = UndoUnavailable::new(
+        helm_api::JobId::new(51),
+        UndoOrigin::Trash,
+        100,
+        "older unavailable operation",
+    );
+    {
+        let mut journal = journal_at(&dir);
+        journal.record_undo_ready(&newer).expect("record newer");
+        journal
+            .record_undo_unavailable(&older)
+            .expect("record older after newer");
+    }
+
+    let recovered = helm_ops::replay(dir.path().join("queue.jsonl")).expect("replay");
+    assert_eq!(
+        recovered.undo,
+        RecoveredUndo::Ready(newer),
+        "completion order must not replace the later-submitted operation"
+    );
+}
+
+#[test]
+fn a_receipt_without_its_ready_commit_recovers_empty() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let receipt = undo_receipt(61, 300, "/interrupted.txt");
+    {
+        let mut journal = journal_at(&dir);
+        journal.record_undo_ready(&receipt).expect("record ready");
+    }
+    let kept = journal_text(&dir)
+        .lines()
+        .filter(|line| !line.contains("\"UndoReady\""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(dir.path().join("queue.jsonl"), format!("{kept}\n"))
+        .expect("remove ready commit");
+
+    let recovered = helm_ops::replay(dir.path().join("queue.jsonl")).expect("replay");
+    assert_eq!(recovered.undo, RecoveredUndo::Empty);
+}
+
+#[test]
+fn a_ready_commit_without_its_exact_receipt_recovers_empty() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("queue.jsonl");
+    let text = concat!(
+        "{\"Version\":2}\n",
+        "{\"UndoReady\":{\"version\":1,\"source_job\":62,\"submission_sequence\":301}}\n",
+    );
+    std::fs::write(&path, text).expect("write interrupted sequence");
+
+    let recovered = helm_ops::replay(&path).expect("replay");
+    assert_eq!(recovered.undo, RecoveredUndo::Empty);
+}
+
+#[test]
+fn a_torn_trailing_spend_does_not_consume_the_ready_slot() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let receipt = undo_receipt(63, 302, "/still-ready.txt");
+    {
+        let mut journal = journal_at(&dir);
+        journal.record_undo_ready(&receipt).expect("record ready");
+    }
+    let mut text = journal_text(&dir);
+    text.push_str("{\"UndoSpent\":{\"version\":1,\"source_job\":63");
+    std::fs::write(dir.path().join("queue.jsonl"), text).expect("append torn spend");
+
+    let recovered = helm_ops::replay(dir.path().join("queue.jsonl")).expect("replay");
+    assert_eq!(recovered.undo, RecoveredUndo::Ready(receipt));
+}
+
+#[test]
+fn a_future_undo_record_version_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("queue.jsonl");
+    let text = concat!(
+        "{\"Version\":2}\n",
+        "{\"UndoReady\":{\"version\":99,\"source_job\":64,\"submission_sequence\":303}}\n",
+    );
+    std::fs::write(&path, text).expect("write future undo record");
+
+    let error = helm_ops::replay(&path).expect_err("future undo record must fail closed");
+    assert!(
+        error.to_string().contains("undo record version 99"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn exact_backup_ownership_survives_replay_without_deriving_its_tag() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ownership = BackupOwnership::new(
+        helm_api::JobId::new(71),
+        3,
+        EffectPath::new(
+            ProviderIdentity::new("sftp:alice@example.test:2222/root"),
+            vp("/reports/current.csv"),
+        ),
+        UndoBackupTag::new("opaque-CUSTOM_tag-91").expect("valid exact tag"),
+    );
+    {
+        let mut journal = journal_at(&dir);
+        journal
+            .record_backup_owned(&ownership)
+            .expect("record exact ownership");
+    }
+
+    let recovered = helm_ops::replay(dir.path().join("queue.jsonl")).expect("replay");
+    assert_eq!(
+        recovered.pending_backups,
+        vec![RecoveredBackup {
+            ownership,
+            state: BackupState::Recorded,
+        }]
+    );
+}
+
+#[test]
+fn stashed_backup_checkpoint_keeps_the_exact_owned_fact() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ownership = BackupOwnership::new(
+        helm_api::JobId::new(72),
+        4,
+        EffectPath::new(ProviderIdentity::new("local:workspace"), vp("/old.txt")),
+        UndoBackupTag::new("stash-checkpoint-exact").expect("valid exact tag"),
+    );
+    {
+        let mut journal = journal_at(&dir);
+        journal
+            .record_backup_owned(&ownership)
+            .expect("record ownership");
+        journal
+            .record_backup_stashed(&ownership)
+            .expect("record stash checkpoint");
+    }
+
+    let recovered = helm_ops::replay(dir.path().join("queue.jsonl")).expect("replay");
+    assert_eq!(recovered.pending_backups.len(), 1);
+    assert_eq!(recovered.pending_backups[0].ownership, ownership);
+    assert_eq!(recovered.pending_backups[0].state, BackupState::Stashed);
+}
+
+#[test]
+fn published_backup_checkpoint_is_distinct_from_stashed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ownership = BackupOwnership::new(
+        helm_api::JobId::new(73),
+        5,
+        EffectPath::new(
+            ProviderIdentity::new("local:workspace"),
+            vp("/replacement.txt"),
+        ),
+        UndoBackupTag::new("published-checkpoint-exact").expect("valid exact tag"),
+    );
+    {
+        let mut journal = journal_at(&dir);
+        journal
+            .record_backup_owned(&ownership)
+            .expect("record ownership");
+        journal
+            .record_backup_stashed(&ownership)
+            .expect("record stash checkpoint");
+        journal
+            .record_backup_published(&ownership)
+            .expect("record publication checkpoint");
+    }
+
+    let recovered = helm_ops::replay(dir.path().join("queue.jsonl")).expect("replay");
+    assert_eq!(recovered.pending_backups.len(), 1);
+    assert_eq!(recovered.pending_backups[0].ownership, ownership);
+    assert_eq!(recovered.pending_backups[0].state, BackupState::Published);
+}
+
+#[test]
+fn a_checkpoint_with_a_different_tag_cannot_replace_the_owned_tag() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let destination = EffectPath::new(
+        ProviderIdentity::new("local:workspace"),
+        vp("/replacement.txt"),
+    );
+    let ownership = BackupOwnership::new(
+        helm_api::JobId::new(74),
+        6,
+        destination.clone(),
+        UndoBackupTag::new("owned-exact-tag").expect("valid exact tag"),
+    );
+    let wrong_checkpoint = BackupOwnership::new(
+        helm_api::JobId::new(74),
+        6,
+        destination,
+        UndoBackupTag::new("guessed-wrong-tag").expect("valid exact tag"),
+    );
+    {
+        let mut journal = journal_at(&dir);
+        journal
+            .record_backup_owned(&ownership)
+            .expect("record ownership");
+        journal
+            .record_backup_stashed(&wrong_checkpoint)
+            .expect("record mismatched checkpoint");
+    }
+
+    let recovered = helm_ops::replay(dir.path().join("queue.jsonl")).expect("replay");
+    assert_eq!(
+        recovered.pending_backups,
+        vec![RecoveredBackup {
+            ownership,
+            state: BackupState::Recorded,
+        }]
+    );
+}
+
+#[test]
+fn a_future_backup_record_version_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ownership = BackupOwnership::new(
+        helm_api::JobId::new(75),
+        7,
+        EffectPath::new(ProviderIdentity::new("local:workspace"), vp("/old.txt")),
+        UndoBackupTag::new("future-record-version").expect("valid exact tag"),
+    );
+    {
+        let mut journal = journal_at(&dir);
+        journal
+            .record_backup_owned(&ownership)
+            .expect("record ownership");
+    }
+    let path = dir.path().join("queue.jsonl");
+    let text = journal_text(&dir).replace(
+        "\"BackupOwned\":{\"version\":1",
+        "\"BackupOwned\":{\"version\":99",
+    );
+    std::fs::write(&path, text).expect("write future backup record");
+
+    let error = helm_ops::replay(&path).expect_err("future backup record must fail closed");
+    assert!(
+        error.to_string().contains("backup record version 99"),
+        "unexpected error: {error}"
+    );
 }
 
 // --------------------------------------------------------- reopening ---
@@ -649,7 +1133,7 @@ fn the_journal_is_line_oriented_json_a_person_can_read() {
     engine.wait(id);
 
     let text = journal_text(&dir);
-    assert!(text.starts_with("{\"Version\":1}\n"));
+    assert!(text.starts_with("{\"Version\":2}\n"));
     for line in text.lines() {
         serde_json::from_str::<serde_json::Value>(line)
             .unwrap_or_else(|err| panic!("every line must be one JSON value: {line} ({err})"));

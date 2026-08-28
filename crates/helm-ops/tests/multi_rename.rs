@@ -59,6 +59,7 @@ fn run(vfs: &FakeVfs, request: JobRequest, policy: ConflictPolicy) -> helm_ops::
             control: Control::default(),
             progress: None,
             staging_tag: None,
+            overwrite_backup: None,
             on_copy_path: None,
             force_generic_copy: false,
             trash: &trash,

@@ -39,16 +39,27 @@ mod job;
 mod journal;
 mod plan;
 mod runner;
+mod undo;
 
-pub use engine::{Engine, FailureWindow, ItemFailure, JobEvent, JobSummary, Progress};
+pub use engine::{
+    BackupCleanupFailure, BackupCleanupFailureKind, Engine, FailureWindow, ItemFailure, JobEvent,
+    JobSummary, Progress,
+};
 pub use error::{OpsError, Result};
 pub use helm_api::{ConflictDecision, ConflictPolicy, ErrorPolicy, JobState};
 pub use job::{
     Collision, ItemAction, Job, JobRequest, JobSpec, ParkedConflict, Plan, PlanItem, ScanError,
 };
-pub use journal::{replay, Journal, Recovered, RecoveredJob};
+pub use journal::{
+    replay, BackupState, Journal, Recovered, RecoveredBackup, RecoveredJob, RecoveredUndo,
+};
 pub use plan::scan;
 pub use runner::{
-    execute, run_plan, Control, ControlState, CopyPathKind, Executed, ItemContext, RunReport,
-    PROGRESS_STEP,
+    execute, run_plan, BackupCheckpoint, Control, ControlState, CopyPathKind, Executed,
+    ItemContext, OverwriteBackupContext, RunReport, PROGRESS_STEP,
+};
+pub use undo::{
+    BackupOwnership, EffectPath, ProviderIdentity, RelocationIdentity, RelocationIdentityError,
+    UndoEffect, UndoOrigin, UndoReceipt, UndoUnavailable, MAX_RELOCATION_IDENTITY_BYTES,
+    RELOCATION_IDENTITY_VERSION, UNDO_EFFECT_VERSION, UNDO_RECEIPT_VERSION,
 };
