@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1a3a41"/>
+      <stop offset="1" stop-color="#071d21"/>
+    </linearGradient>
+    <clipPath id="round"><rect x="0" y="0" width="1024" height="1024" rx="228"/></clipPath>
+  </defs>
+  <g clip-path="url(#round)">
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <g stroke="#e7ff54" stroke-width="54" stroke-linecap="round" fill="none">
+      <line x1="576.7" y1="538.8" x2="855.7" y2="654.4" />
+<line x1="538.8" y1="576.7" x2="654.4" y2="855.7" />
+<line x1="485.2" y1="576.7" x2="369.6" y2="855.7" />
+<line x1="447.3" y1="538.8" x2="168.3" y2="654.4" />
+<line x1="447.3" y1="485.2" x2="168.3" y2="369.6" />
+<line x1="485.2" y1="447.3" x2="369.6" y2="168.3" />
+<line x1="538.8" y1="447.3" x2="654.4" y2="168.3" />
+<line x1="576.7" y1="485.2" x2="855.7" y2="369.6" />
+      <circle cx="512.0" cy="512.0" r="272"/>
+    </g>
+    <circle cx="512.0" cy="512.0" r="86" fill="#e7ff54"/>
+    <circle cx="512.0" cy="512.0" r="30" fill="#071d21"/>
+  </g>
+</svg>
