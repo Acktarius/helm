@@ -13,8 +13,9 @@
 use std::ffi::OsStr;
 
 use helm_vfs::{
-    DeleteMode, FastCopyOptions, FastCopyProgress, ListOptions, Metadata, RenameOptions,
-    Result as VfsResult, StagingTag, VPath, VfsError, VfsProvider, WriteOptions,
+    DeleteMode, FastCopyOptions, FastCopyProgress, GuardedDeleteOutcome, ListOptions, Metadata,
+    RenameOptions, Result as VfsResult, StagingTag, UndoBackupTag, VPath, VfsError, VfsProvider,
+    WriteOptions,
 };
 
 use super::{Capability, CaseSensitivity, Expectations, RenameOverExisting};
@@ -259,12 +260,432 @@ const REQ_STAGING_TAG: &str =
 const REQ_DISCARD: &str =
     "vfs-write / A provider can discard an incomplete write it was told to expect";
 const REQ_FAST_COPY: &str = "vfs-write / Fast copy obeys the staged write contract";
+const REQ_MUTATION_PROOF: &str =
+    "vfs-provider / Providers expose safe mutation proofs when available";
+const REQ_UNDO_BACKUP: &str = "vfs-provider / Undo backups are hidden and addressed by exact tag";
 
 /// Build a tag or fail the case: an invalid tag here is a harness bug, not a
 /// provider defect, and saying so keeps the two apart in a failure report.
 fn tag(text: &str) -> Result<StagingTag, String> {
     StagingTag::new(text)
         .map_err(|err| format!("harness bug: {text:?} is not a valid tag: {err:?}"))
+}
+
+fn undo_tag(text: &str) -> Result<UndoBackupTag, String> {
+    UndoBackupTag::new(text)
+        .map_err(|err| format!("harness bug: {text:?} is not a valid undo tag: {err:?}"))
+}
+
+// ----------------------------------------------- mutation proof & undo backup ---
+
+fn same_size_file_edit_invalidates_a_mutation_proof(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let path = vp("/proof.txt")?;
+    let before = b"first bytes";
+    let after = b"other bytes";
+    ensure_eq!(
+        before.len(),
+        after.len(),
+        "harness bug: the replacement must have the same size"
+    );
+    write_file(provider, &path, before)?;
+    let proof = expect_ok(
+        "capturing a file mutation proof",
+        provider.capture_mutation_proof(&path),
+    )?;
+
+    write_file(provider, &path, after)?;
+
+    ensure!(
+        !expect_ok(
+            "comparing a proof after a same-size rewrite",
+            provider.mutation_proof_matches(&path, &proof),
+        )?,
+        "a same-size content edit must make the old proof stale"
+    );
+    Ok(())
+}
+
+fn directory_child_set_mutation_invalidates_a_mutation_proof(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let dir = vp("/proof-dir")?;
+    mkdir(provider, &dir)?;
+    let proof = expect_ok(
+        "capturing a directory mutation proof",
+        provider.capture_mutation_proof(&dir),
+    )?;
+
+    write_file(provider, &vp("/proof-dir/new-child.txt")?, b"child")?;
+
+    ensure!(
+        !expect_ok(
+            "comparing a directory proof after adding a direct child",
+            provider.mutation_proof_matches(&dir, &proof),
+        )?,
+        "a direct child-set change must make the directory proof stale"
+    );
+    Ok(())
+}
+
+fn guarded_delete_refuses_stale_state_and_preserves_changed_bytes(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let path = vp("/guarded.txt")?;
+    let original = b"old bytes";
+    let changed = b"new bytes";
+    ensure_eq!(
+        original.len(),
+        changed.len(),
+        "harness bug: stale-state fixture must keep its size"
+    );
+    write_file(provider, &path, original)?;
+    let proof = expect_ok(
+        "capturing the pre-edit proof",
+        provider.capture_mutation_proof(&path),
+    )?;
+    let tag = undo_tag("guarded-stale")?;
+    write_file(provider, &path, changed)?;
+
+    ensure_eq!(
+        expect_ok(
+            "guarded delete with a stale proof",
+            provider.delete_if_proof_matches(&path, DeleteMode::Single, &proof, &tag),
+        )?,
+        GuardedDeleteOutcome::Stale,
+        "guarded delete must report stale without deleting"
+    );
+    ensure_bytes_eq(
+        "bytes after a refused guarded delete",
+        &read_file(provider, &path)?,
+        changed,
+    )?;
+    Ok(())
+}
+
+fn guarded_delete_with_a_matching_proof_removes_the_entry(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let doomed = vp("/guarded-delete.txt")?;
+    let kept = vp("/guarded-neighbour.txt")?;
+    write_file(provider, &doomed, b"delete me")?;
+    write_file(provider, &kept, b"keep me")?;
+    let proof = expect_ok(
+        "capturing the proof for a guarded delete",
+        provider.capture_mutation_proof(&doomed),
+    )?;
+    let tag = undo_tag("guarded-match")?;
+
+    ensure_eq!(
+        expect_ok(
+            "guarded delete with a matching proof",
+            provider.delete_if_proof_matches(&doomed, DeleteMode::Single, &proof, &tag),
+        )?,
+        GuardedDeleteOutcome::Deleted,
+        "a matching proof must report that the entry was deleted"
+    );
+    expect_err(
+        "reading an entry after its guarded delete",
+        provider.read(&doomed),
+        "NotFound",
+    )?;
+    ensure_bytes_eq(
+        "the neighbour after guarded delete",
+        &read_file(provider, &kept)?,
+        b"keep me",
+    )?;
+    Ok(())
+}
+
+fn guarded_recursive_directory_delete_is_refused(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let dir = vp("/guarded-recursive")?;
+    mkdir(provider, &dir)?;
+    let proof = expect_ok(
+        "capturing the directory proof before recursive refusal",
+        provider.capture_mutation_proof(&dir),
+    )?;
+    let tag = undo_tag("guarded-recursive")?;
+
+    ensure!(
+        provider
+            .delete_if_proof_matches(&dir, DeleteMode::Recursive, &proof, &tag)
+            .is_err(),
+        "a direct-child proof must never authorize recursive subtree deletion"
+    );
+    expect_ok("metadata after recursive refusal", provider.metadata(&dir))?;
+    Ok(())
+}
+
+fn stashing_and_restoring_a_destination_is_private_and_byte_exact(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let dest = vp("/replace.txt")?;
+    let bytes = payload(257);
+    let tag = undo_tag("journal-one")?;
+    write_file(provider, &dest, &bytes)?;
+
+    expect_ok(
+        "moving the destination into undo-backup storage",
+        provider.stash_undo_backup(&dest, &tag),
+    )?;
+    ensure_eq!(
+        listing(provider, &root()?)?,
+        Vec::<String>::new(),
+        "a stashed destination must leave no public entry"
+    );
+    expect_err(
+        "metadata for a stashed destination",
+        provider.metadata(&dest),
+        "NotFound",
+    )?;
+    expect_err(
+        "read for a stashed destination",
+        provider.read(&dest),
+        "NotFound",
+    )?;
+
+    expect_ok(
+        "restoring the exact undo backup",
+        provider.restore_undo_backup(&dest, &tag),
+    )?;
+    ensure_bytes_eq("restored destination", &read_file(provider, &dest)?, &bytes)?;
+    Ok(())
+}
+
+fn occupied_restore_refuses_without_losing_either_entry(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let dest = vp("/occupied.txt")?;
+    let original = b"backed up";
+    let occupant = b"new owner";
+    let tag = undo_tag("journal-occupied")?;
+    write_file(provider, &dest, original)?;
+    expect_ok(
+        "stashing the original destination",
+        provider.stash_undo_backup(&dest, &tag),
+    )?;
+    write_file(provider, &dest, occupant)?;
+
+    expect_err(
+        "restoring over an occupied destination",
+        provider.restore_undo_backup(&dest, &tag),
+        "AlreadyExists",
+    )?;
+    ensure_bytes_eq(
+        "the public occupant after refused restore",
+        &read_file(provider, &dest)?,
+        occupant,
+    )?;
+
+    expect_ok(
+        "removing the occupant for a safe retry",
+        provider.delete(&dest, DeleteMode::Single),
+    )?;
+    expect_ok(
+        "retrying the retained backup",
+        provider.restore_undo_backup(&dest, &tag),
+    )?;
+    ensure_bytes_eq(
+        "the retained backup after retry",
+        &read_file(provider, &dest)?,
+        original,
+    )?;
+    Ok(())
+}
+
+fn exact_tag_cleanup_preserves_another_backup_and_a_user_lookalike(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let dest = vp("/multi.txt")?;
+    let lookalike = vp("/.helm-undo-journal-two-multi.txt")?;
+    let first = undo_tag("journal-one")?;
+    let second = undo_tag("journal-two")?;
+    write_file(provider, &lookalike, b"user lookalike")?;
+    write_file(provider, &dest, b"first backup")?;
+    expect_ok(
+        "stashing the first tag",
+        provider.stash_undo_backup(&dest, &first),
+    )?;
+    write_file(provider, &dest, b"second backup")?;
+    expect_ok(
+        "stashing the second tag",
+        provider.stash_undo_backup(&dest, &second),
+    )?;
+
+    expect_ok(
+        "discarding only the first exact tag",
+        provider.discard_undo_backup(&dest, &first),
+    )?;
+    expect_ok(
+        "restoring only the second exact tag",
+        provider.restore_undo_backup(&dest, &second),
+    )?;
+    ensure_bytes_eq(
+        "the other tag's restored bytes",
+        &read_file(provider, &dest)?,
+        b"second backup",
+    )?;
+    ensure_bytes_eq(
+        "the user-created lookalike",
+        &read_file(provider, &lookalike)?,
+        b"user lookalike",
+    )?;
+    ensure_eq!(
+        listing(provider, &root()?)?,
+        vec![
+            ".helm-undo-journal-two-multi.txt".to_owned(),
+            "multi.txt".to_owned(),
+        ],
+        "exact-tag backup calls must not hide or remove a user lookalike"
+    );
+    Ok(())
+}
+
+fn ancestor_rename_carries_exact_backup_ownership(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let restore_parent = vp("/restore-parent")?;
+    let restore_nested = vp("/restore-parent/nested")?;
+    let restore_dest = vp("/restore-parent/nested/value.bin")?;
+    let restore_moved = vp("/restore-moved")?;
+    let restore_tag = undo_tag("moved-restore")?;
+    mkdir(provider, &restore_parent)?;
+    mkdir(provider, &restore_nested)?;
+    write_file(provider, &restore_dest, b"restore bytes")?;
+    expect_ok(
+        "stashing the backup carried by restore ancestor rename",
+        provider.stash_undo_backup(&restore_dest, &restore_tag),
+    )?;
+    expect_ok(
+        "renaming the restore ancestor with its private backup",
+        provider.rename(&restore_parent, &restore_moved, RenameOptions::default()),
+    )?;
+    expect_err(
+        "restoring while the recorded parent is absent",
+        provider.restore_undo_backup(&restore_dest, &restore_tag),
+        "NotFound",
+    )?;
+    expect_ok(
+        "renaming the restore ancestor back",
+        provider.rename(&restore_moved, &restore_parent, RenameOptions::default()),
+    )?;
+    expect_ok(
+        "restoring through the recorded path after rename back",
+        provider.restore_undo_backup(&restore_dest, &restore_tag),
+    )?;
+    ensure_bytes_eq(
+        "restored bytes after ancestor rename round trip",
+        &read_file(provider, &restore_dest)?,
+        b"restore bytes",
+    )?;
+
+    let discard_parent = vp("/discard-parent")?;
+    let discard_nested = vp("/discard-parent/nested")?;
+    let discard_dest = vp("/discard-parent/nested/value.bin")?;
+    let discard_moved = vp("/discard-moved")?;
+    let discard_tag = undo_tag("moved-discard")?;
+    mkdir(provider, &discard_parent)?;
+    mkdir(provider, &discard_nested)?;
+    write_file(provider, &discard_dest, b"discard bytes")?;
+    expect_ok(
+        "stashing the backup carried by discard ancestor rename",
+        provider.stash_undo_backup(&discard_dest, &discard_tag),
+    )?;
+    expect_ok(
+        "renaming the discard ancestor with its private backup",
+        provider.rename(&discard_parent, &discard_moved, RenameOptions::default()),
+    )?;
+    expect_ok(
+        "discarding by the recorded path while its ancestor is moved",
+        provider.discard_undo_backup(&discard_dest, &discard_tag),
+    )?;
+    expect_ok(
+        "renaming the discarded ancestor back",
+        provider.rename(&discard_moved, &discard_parent, RenameOptions::default()),
+    )?;
+    expect_err(
+        "restoring an exactly discarded moved backup",
+        provider.restore_undo_backup(&discard_dest, &discard_tag),
+        "NotFound",
+    )?;
+    Ok(())
+}
+
+fn new_capability_methods_fail_closed_when_flag_is_false(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let path = vp("/unsupported-proof-backup.txt")?;
+    let caps = expect_ok(
+        "querying capabilities for the safety-method path",
+        provider.capabilities_at(&path),
+    )?;
+    let proof = helm_vfs::MutationProof::new(0, [0; 16]);
+    let tag = undo_tag("unsupported-backup")?;
+
+    if !caps.strong_mutation_proof {
+        for (method, outcome) in [
+            (
+                "capture_mutation_proof",
+                provider.capture_mutation_proof(&path).map(|_| ()),
+            ),
+            (
+                "mutation_proof_matches",
+                provider.mutation_proof_matches(&path, &proof).map(|_| ()),
+            ),
+            (
+                "delete_if_proof_matches",
+                provider
+                    .delete_if_proof_matches(&path, DeleteMode::Single, &proof, &tag)
+                    .map(|_| ()),
+            ),
+        ] {
+            match outcome {
+                Err(VfsError::Unsupported { op }) => {
+                    ensure_eq!(op, method, "{method} must name the method it refused")
+                }
+                other => fail!(
+                    "{method} must fail closed when strong_mutation_proof is false; got {other:?}"
+                ),
+            }
+        }
+    }
+
+    if !caps.undo_backup {
+        for (method, outcome) in [
+            ("stash_undo_backup", provider.stash_undo_backup(&path, &tag)),
+            (
+                "restore_undo_backup",
+                provider.restore_undo_backup(&path, &tag),
+            ),
+            (
+                "discard_undo_backup",
+                provider.discard_undo_backup(&path, &tag),
+            ),
+        ] {
+            match outcome {
+                Err(VfsError::Unsupported { op }) => {
+                    ensure_eq!(op, method, "{method} must name the method it refused")
+                }
+                other => {
+                    fail!("{method} must fail closed when undo_backup is false; got {other:?}")
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 // ----------------------------------------------------- staging tag & discard ---
@@ -727,8 +1148,11 @@ fn capability_flags_are_obligations(
     provider: &dyn VfsProvider,
     _expect: &Expectations,
 ) -> CaseResult {
-    let caps = provider.capabilities();
     let root = root()?;
+    let caps = expect_ok(
+        "querying capabilities for the conformance root",
+        provider.capabilities_at(&root),
+    )?;
 
     ensure!(
         !caps.atomic_publish || caps.write,
@@ -798,13 +1222,26 @@ fn capability_flags_are_obligations(
                     )
                     .map(|_| ())
             }
+            Capability::StrongMutationProof => {
+                provider.capture_mutation_proof(&fixture_file).map(|_| ())
+            }
+            Capability::UndoBackup => provider
+                .stash_undo_backup(&fixture_file, &undo_tag("caps-refused-backup")?)
+                .map(|_| ()),
         };
         match outcome {
-            Err(VfsError::Unsupported { op }) => ensure_eq!(
-                op,
-                capability.flag(),
-                "a refusal must name the operation it refused"
-            ),
+            Err(VfsError::Unsupported { op }) => {
+                let expected_op = match capability {
+                    Capability::StrongMutationProof => "capture_mutation_proof",
+                    Capability::UndoBackup => "stash_undo_backup",
+                    _ => capability.flag(),
+                };
+                ensure_eq!(
+                    op,
+                    expected_op,
+                    "a refusal must name the operation it refused"
+                )
+            }
             other => fail!(
                 "capabilities().{flag} is false, so {flag}() must return Unsupported having \
                  changed nothing; got {other:?}",
@@ -877,6 +1314,32 @@ fn capability_flags_are_obligations(
         expect_ok(
             "fast_copy onto a free destination",
             provider.fast_copy(&movable, &dest, FastCopyOptions::default(), &mut on_segment),
+        )?;
+    }
+    if caps.strong_mutation_proof {
+        let proof = expect_ok(
+            "capture_mutation_proof of an existing file",
+            provider.capture_mutation_proof(&movable),
+        )?;
+        ensure!(
+            expect_ok(
+                "mutation_proof_matches for unchanged state",
+                provider.mutation_proof_matches(&movable, &proof),
+            )?,
+            "a newly captured proof must match unchanged state"
+        );
+    }
+    if caps.undo_backup {
+        let backup_path = vp("/caps_ok_backup.txt")?;
+        let backup_tag = undo_tag("caps-ok-backup")?;
+        write_file(provider, &backup_path, b"backup capability")?;
+        expect_ok(
+            "stash_undo_backup on an existing destination",
+            provider.stash_undo_backup(&backup_path, &backup_tag),
+        )?;
+        expect_ok(
+            "restore_undo_backup into the vacant destination",
+            provider.restore_undo_backup(&backup_path, &backup_tag),
         )?;
     }
     if caps.delete {
@@ -1815,10 +2278,115 @@ pub(super) const CASES: &[Case] = &[
         run: capability_flags_are_obligations,
     },
     Case {
+        name: "new_capability_methods_fail_closed_when_their_flags_are_false",
+        requirement: REQ_CAPABILITIES,
+        requires: &[],
+        run: new_capability_methods_fail_closed_when_flag_is_false,
+    },
+    Case {
         name: "write_read_round_trip_is_byte_exact",
         requirement: REQ_STREAMING,
         requires: &[Capability::Write, Capability::Read, Capability::Metadata],
         run: write_read_round_trip_is_byte_exact,
+    },
+    Case {
+        name: "same_size_file_edit_invalidates_a_mutation_proof",
+        requirement: REQ_MUTATION_PROOF,
+        requires: &[
+            Capability::StrongMutationProof,
+            Capability::Write,
+            Capability::Read,
+        ],
+        run: same_size_file_edit_invalidates_a_mutation_proof,
+    },
+    Case {
+        name: "directory_child_set_mutation_invalidates_a_mutation_proof",
+        requirement: REQ_MUTATION_PROOF,
+        requires: &[
+            Capability::StrongMutationProof,
+            Capability::Mkdir,
+            Capability::Write,
+        ],
+        run: directory_child_set_mutation_invalidates_a_mutation_proof,
+    },
+    Case {
+        name: "guarded_delete_refuses_stale_state_and_preserves_changed_bytes",
+        requirement: REQ_MUTATION_PROOF,
+        requires: &[
+            Capability::StrongMutationProof,
+            Capability::Delete,
+            Capability::Write,
+            Capability::Read,
+        ],
+        run: guarded_delete_refuses_stale_state_and_preserves_changed_bytes,
+    },
+    Case {
+        name: "guarded_delete_with_a_matching_proof_removes_the_entry",
+        requirement: REQ_MUTATION_PROOF,
+        requires: &[
+            Capability::StrongMutationProof,
+            Capability::Delete,
+            Capability::Write,
+            Capability::Read,
+        ],
+        run: guarded_delete_with_a_matching_proof_removes_the_entry,
+    },
+    Case {
+        name: "guarded_recursive_directory_delete_is_refused",
+        requirement: REQ_MUTATION_PROOF,
+        requires: &[
+            Capability::StrongMutationProof,
+            Capability::Delete,
+            Capability::Mkdir,
+            Capability::Metadata,
+        ],
+        run: guarded_recursive_directory_delete_is_refused,
+    },
+    Case {
+        name: "stashing_and_restoring_a_destination_is_private_and_byte_exact",
+        requirement: REQ_UNDO_BACKUP,
+        requires: &[
+            Capability::UndoBackup,
+            Capability::Write,
+            Capability::Read,
+            Capability::List,
+            Capability::Metadata,
+        ],
+        run: stashing_and_restoring_a_destination_is_private_and_byte_exact,
+    },
+    Case {
+        name: "occupied_restore_refuses_without_losing_either_entry",
+        requirement: REQ_UNDO_BACKUP,
+        requires: &[
+            Capability::UndoBackup,
+            Capability::Write,
+            Capability::Read,
+            Capability::Delete,
+        ],
+        run: occupied_restore_refuses_without_losing_either_entry,
+    },
+    Case {
+        name: "exact_tag_cleanup_preserves_another_backup_and_a_user_lookalike",
+        requirement: REQ_UNDO_BACKUP,
+        requires: &[
+            Capability::UndoBackup,
+            Capability::Write,
+            Capability::Read,
+            Capability::List,
+        ],
+        run: exact_tag_cleanup_preserves_another_backup_and_a_user_lookalike,
+    },
+    Case {
+        name: "ancestor_rename_carries_exact_backup_ownership",
+        requirement: REQ_UNDO_BACKUP,
+        requires: &[
+            Capability::UndoBackup,
+            Capability::Rename,
+            Capability::Mkdir,
+            Capability::Write,
+            Capability::Read,
+        ],
+        run: ancestor_rename_carries_exact_backup_ownership,
     },
     Case {
         name: "a_tagged_write_publishes_exactly_what_an_untagged_one_would",

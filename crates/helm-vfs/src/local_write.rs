@@ -46,8 +46,30 @@ use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::{Result, VfsError};
-use crate::provider::{ReadSource, StagingTag, WriteSink};
+use crate::local::{acquire_mutation_lock, BoundRoot, MutationLock};
+use crate::local_undo::is_owned_internal_path;
+use crate::provider::{ReadSource, StagingTag, WritePublication, WriteSink};
 use crate::vpath::VPath;
+
+#[cfg(debug_assertions)]
+thread_local! {
+    static POST_PUBLISH_TEST_HOOK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn set_post_publish_test_hook(hook: Option<Box<dyn FnMut()>>) {
+    POST_PUBLISH_TEST_HOOK.with(|slot| *slot.borrow_mut() = hook);
+}
+
+#[cfg(debug_assertions)]
+fn run_post_publish_test_hook() {
+    POST_PUBLISH_TEST_HOOK.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().as_mut() {
+            hook();
+        }
+    });
+}
 
 /// Prefix marking a file as this provider's staging area.
 ///
@@ -249,6 +271,14 @@ pub(crate) struct StagedFile {
     dest: PathBuf,
     /// The caller's own spelling of the destination, for error messages.
     dest_vpath: VPath,
+    /// Shared with backup and ancestor mutations; held only for the final
+    /// ownership check and atomic publication.
+    mutation_lock: MutationLock,
+    /// Keeps the accepted Linux provider directory alive through staging,
+    /// publication, and cleanup. Paths above are derived from this descriptor.
+    bound_root: BoundRoot,
+    /// Updated only with bytes the staging handle actually accepted.
+    proof_hasher: blake3::Hasher,
 }
 
 impl StagedFile {
@@ -260,6 +290,8 @@ impl StagedFile {
         dest: PathBuf,
         dest_vpath: VPath,
         tag: Option<&StagingTag>,
+        mutation_lock: MutationLock,
+        bound_root: BoundRoot,
     ) -> Result<Self> {
         let parent = dest.parent().ok_or_else(|| VfsError::InvalidInput {
             message: format!(
@@ -279,6 +311,9 @@ impl StagedFile {
             staging,
             dest,
             dest_vpath,
+            mutation_lock,
+            bound_root,
+            proof_hasher: crate::local_undo::file_proof_hasher(),
         })
     }
 
@@ -315,12 +350,30 @@ impl WriteSink for StagedFile {
         })?;
         // `write`, not `write_all`: a short accept is part of the contract,
         // and reporting it lets `WriteHandle` drive the retry.
-        file.write(buf).map_err(|err| VfsError::Io {
+        let accepted = file.write(buf).map_err(|err| VfsError::Io {
             message: format!("write {}: {err}", self.dest_vpath.display()),
-        })
+        })?;
+        self.proof_hasher.update(&buf[..accepted]);
+        Ok(accepted)
     }
 
     fn finish(&mut self) -> Result<()> {
+        self.publish(false).map(|_| ())
+    }
+
+    fn finish_with_proof(&mut self) -> Result<WritePublication> {
+        Ok(WritePublication {
+            proof: self.publish(true)?,
+        })
+    }
+
+    fn abandon(&mut self) {
+        self.discard();
+    }
+}
+
+impl StagedFile {
+    fn publish(&mut self, with_proof: bool) -> Result<Option<crate::MutationProof>> {
         let mut file = self.file.take().ok_or_else(|| VfsError::Other {
             message: format!(
                 "write handle for {} completed twice",
@@ -337,10 +390,35 @@ impl WriteSink for StagedFile {
             .map_err(|err| VfsError::Io {
                 message: format!("flushing {}: {err}", self.dest_vpath.display()),
             });
-        drop(file);
         if let Err(err) = durable {
+            drop(file);
             let _ = fs::remove_file(&self.staging);
             return Err(err);
+        }
+
+        let _guard = match acquire_mutation_lock(&self.mutation_lock) {
+            Ok(guard) => guard,
+            Err(err) => {
+                drop(file);
+                let _ = fs::remove_file(&self.staging);
+                return Err(err);
+            }
+        };
+        if let Err(err) = self.bound_root.revalidate() {
+            drop(file);
+            let _ = fs::remove_file(&self.staging);
+            return Err(err);
+        }
+        let strong_proof_before_publish = self.bound_root.strong_path_supported(&self.dest_vpath);
+        if is_owned_internal_path(&self.dest) {
+            drop(file);
+            let _ = fs::remove_file(&self.staging);
+            return Err(VfsError::InvalidInput {
+                message: format!(
+                    "cannot publish {} over a private undo backup",
+                    self.dest_vpath.display()
+                ),
+            });
         }
 
         // A directory at the destination is not something a file write may
@@ -348,6 +426,7 @@ impl WriteSink for StagedFile {
         // platforms with an empty directory, succeed and discard it.
         if let Ok(meta) = fs::symlink_metadata(&self.dest) {
             if meta.is_dir() {
+                drop(file);
                 let _ = fs::remove_file(&self.staging);
                 return Err(VfsError::IsADirectory {
                     path: self.dest_vpath.display(),
@@ -355,25 +434,24 @@ impl WriteSink for StagedFile {
             }
         }
 
-        fs::rename(&self.staging, &self.dest).map_err(|err| {
+        if let Err(err) = fs::rename(&self.staging, &self.dest) {
+            drop(file);
             let _ = fs::remove_file(&self.staging);
-            VfsError::Io {
+            return Err(VfsError::Io {
                 message: format!("publishing {}: {err}", self.dest_vpath.display()),
-            }
-        })
-    }
+            });
+        }
 
-    /// Removes the staging file. This is the *only* cleanup path, and it
-    /// covers a merely-dropped handle too: `WriteHandle`'s own `Drop` calls
-    /// `abandon` for any handle that did not publish, including one unwound
-    /// past by `?` in a copy loop.
-    ///
-    /// Deliberately **no** `Drop` on this type. A second cleanup here would
-    /// be unreachable — `WriteHandle` always gets there first — so no test
-    /// could tell whether it worked, and two mechanisms for one invariant
-    /// means neither is provable. Removing this method's body fails three
-    /// tests; a `Drop` alongside it failed none.
-    fn abandon(&mut self) {
-        self.discard();
+        #[cfg(debug_assertions)]
+        run_post_publish_test_hook();
+        if !with_proof
+            || !strong_proof_before_publish
+            || !self.bound_root.strong_path_supported(&self.dest_vpath)
+        {
+            return Ok(None);
+        }
+        Ok(file.metadata().ok().and_then(|metadata| {
+            crate::local_undo::streamed_file_proof(self.proof_hasher.clone(), &metadata)
+        }))
     }
 }

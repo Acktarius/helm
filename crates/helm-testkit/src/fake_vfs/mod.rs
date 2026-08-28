@@ -51,9 +51,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use helm_vfs::{
-    Capabilities, DeleteMode, DirEntry, ListOptions, ListingStream, Metadata, ReadHandle,
-    RenameOptions, Result as VfsResult, StagingTag, VPath, VfsProvider, WatchStream, WriteHandle,
-    WriteOptions,
+    Capabilities, DeleteMode, DirEntry, GuardedDeleteOutcome, ListOptions, ListingStream, Metadata,
+    MutationProof, ReadHandle, RenameOptions, Result as VfsResult, StagingTag, UndoBackupTag,
+    VPath, VfsProvider, WatchStream, WriteHandle, WriteOptions,
 };
 
 pub use faults::{Fault, FaultReport, FaultRule, HangGate, OpKind};
@@ -291,6 +291,8 @@ impl VfsProvider for FakeVfs {
             // FakeVfs stays on the generic streaming path so fault schedules
             // keep their meaning (f75 task 1.2).
             fast_copy: false,
+            strong_mutation_proof: true,
+            undo_backup: true,
         }
     }
 
@@ -335,6 +337,37 @@ impl VfsProvider for FakeVfs {
     /// sabotage by accident.
     fn discard_incomplete(&self, path: &VPath, tag: &StagingTag) -> VfsResult<()> {
         lock_or_recover(&self.tree).discard_tagged(path, tag);
+        Ok(())
+    }
+
+    fn capture_mutation_proof(&self, path: &VPath) -> VfsResult<MutationProof> {
+        lock_or_recover(&self.tree).capture_mutation_proof(path)
+    }
+
+    fn mutation_proof_matches(&self, path: &VPath, proof: &MutationProof) -> VfsResult<bool> {
+        lock_or_recover(&self.tree).mutation_proof_matches(path, proof)
+    }
+
+    fn delete_if_proof_matches(
+        &self,
+        path: &VPath,
+        mode: DeleteMode,
+        proof: &MutationProof,
+        tag: &UndoBackupTag,
+    ) -> VfsResult<GuardedDeleteOutcome> {
+        lock_or_recover(&self.tree).delete_if_proof_matches(path, mode, proof, tag)
+    }
+
+    fn stash_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> VfsResult<()> {
+        lock_or_recover(&self.tree).stash_undo_backup(dest, tag)
+    }
+
+    fn restore_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> VfsResult<()> {
+        lock_or_recover(&self.tree).restore_undo_backup(dest, tag)
+    }
+
+    fn discard_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> VfsResult<()> {
+        lock_or_recover(&self.tree).discard_undo_backup(dest, tag);
         Ok(())
     }
 

@@ -1,0 +1,29 @@
+{
+  "change": "global-file-operation-undo",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-product-entry-points",
+      "cmd": "cargo build -p helm-cli -p helm-tui -p helm-desktop",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "cli-global-undo-domain-loop",
+      "cmd": "bash openspec/changes/global-file-operation-undo/scripts/e2e-undo-cli.sh",
+      "expect": "GLOBAL_UNDO_CLI_OK",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "tui-ctrl-z-domain-loop",
+      "cmd": "bash openspec/changes/global-file-operation-undo/scripts/e2e-undo-tui.sh",
+      "expect": "GLOBAL_UNDO_TUI_OK",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "desktop-icon-domain-loop",
+      "cmd": "bash openspec/changes/global-file-operation-undo/scripts/e2e-undo-desktop.sh",
+      "expect": "GLOBAL_UNDO_DESKTOP_OK",
+      "timeoutMs": 1200000
+    }
+  ]
+}

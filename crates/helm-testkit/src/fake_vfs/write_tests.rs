@@ -7,7 +7,8 @@
 //! running.
 
 use helm_vfs::{
-    DeleteMode, ListOptions, RenameOptions, VPath, VfsError, VfsProvider, WriteOptions,
+    DeleteMode, ListOptions, RenameOptions, UndoBackupTag, VPath, VfsError, VfsProvider,
+    WriteOptions,
 };
 
 use super::FakeVfs;
@@ -134,6 +135,44 @@ fn single_delete_removes_an_empty_directory() {
     assert_eq!(listing(&vfs, "/"), Vec::<String>::new());
 }
 
+#[test]
+fn owned_nested_backup_refuses_direct_parent_single_delete_and_remains_restorable() {
+    let vfs = FakeVfs::builder()
+        .dir("/")
+        .dir("/protected")
+        .dir("/ordinary-empty")
+        .build();
+    write_all(&vfs, "/protected/backup.txt", b"backup bytes");
+    write_all(&vfs, "/outside.txt", b"outside bytes");
+    let tag = UndoBackupTag::new("single-delete").expect("valid undo tag");
+    vfs.stash_undo_backup(&vp("/protected/backup.txt"), &tag)
+        .expect("stash direct child as nested backup");
+    assert_eq!(listing(&vfs, "/protected"), Vec::<String>::new());
+
+    let root_before = listing(&vfs, "/");
+    match vfs.delete(&vp("/protected"), DeleteMode::Single) {
+        Err(VfsError::InvalidInput { message }) => assert_eq!(
+            message,
+            "cannot delete /protected while it contains a private undo backup"
+        ),
+        other => panic!("expected InvalidInput, got {other:?}"),
+    }
+
+    assert_eq!(listing(&vfs, "/"), root_before);
+    assert_eq!(listing(&vfs, "/protected"), Vec::<String>::new());
+    assert_eq!(read_all(&vfs, "/outside.txt"), b"outside bytes");
+    vfs.restore_undo_backup(&vp("/protected/backup.txt"), &tag)
+        .expect("restore backup after refused single delete");
+    assert_eq!(read_all(&vfs, "/protected/backup.txt"), b"backup bytes");
+
+    vfs.delete(&vp("/ordinary-empty"), DeleteMode::Single)
+        .expect("an ordinary empty directory must remain single-deletable");
+    assert!(matches!(
+        vfs.metadata(&vp("/ordinary-empty")),
+        Err(VfsError::NotFound { .. })
+    ));
+}
+
 /// Task 2.2's headline failure mode: non-recursive delete must REFUSE a
 /// populated directory, and must remove nothing on the way out.
 #[test]
@@ -193,6 +232,95 @@ fn recursive_delete_of_a_file_behaves_like_single() {
 }
 
 #[test]
+fn owned_nested_backup_refuses_recursive_ancestor_delete_and_remains_restorable() {
+    let vfs = FakeVfs::builder()
+        .dir("/")
+        .dir("/protected")
+        .dir("/protected/nested")
+        .build();
+    write_all(&vfs, "/protected/nested/backup.txt", b"backup bytes");
+    write_all(&vfs, "/protected/sibling.txt", b"sibling bytes");
+    write_all(&vfs, "/outside.txt", b"outside bytes");
+    let tag = UndoBackupTag::new("nested-delete").expect("valid undo tag");
+    vfs.stash_undo_backup(&vp("/protected/nested/backup.txt"), &tag)
+        .expect("stash nested backup");
+
+    let root_before = listing(&vfs, "/");
+    let protected_before = listing(&vfs, "/protected");
+    let nested_before = listing(&vfs, "/protected/nested");
+
+    match vfs.delete(&vp("/protected"), DeleteMode::Recursive) {
+        Err(VfsError::InvalidInput { message }) => assert_eq!(
+            message,
+            "cannot recursively delete /protected while it contains a private undo backup"
+        ),
+        other => panic!("expected InvalidInput, got {other:?}"),
+    }
+
+    assert_eq!(listing(&vfs, "/"), root_before);
+    assert_eq!(listing(&vfs, "/protected"), protected_before);
+    assert_eq!(listing(&vfs, "/protected/nested"), nested_before);
+    assert_eq!(read_all(&vfs, "/protected/sibling.txt"), b"sibling bytes");
+
+    vfs.delete(&vp("/outside.txt"), DeleteMode::Recursive)
+        .expect("a non-ancestor recursive delete must still work");
+    vfs.restore_undo_backup(&vp("/protected/nested/backup.txt"), &tag)
+        .expect("restore nested backup after refused delete");
+    assert_eq!(
+        read_all(&vfs, "/protected/nested/backup.txt"),
+        b"backup bytes"
+    );
+}
+
+#[test]
+fn owned_nested_backup_refuses_ancestor_stash_and_remains_restorable() {
+    let vfs = FakeVfs::builder()
+        .dir("/")
+        .dir("/protected")
+        .dir("/protected/nested")
+        .dir("/ordinary")
+        .build();
+    write_all(&vfs, "/protected/nested/backup.txt", b"backup bytes");
+    write_all(&vfs, "/protected/sibling.txt", b"sibling bytes");
+    write_all(&vfs, "/ordinary/file.txt", b"ordinary bytes");
+    let nested_tag = UndoBackupTag::new("nested-stash").expect("valid undo tag");
+    let ancestor_tag = UndoBackupTag::new("ancestor-stash").expect("valid undo tag");
+    vfs.stash_undo_backup(&vp("/protected/nested/backup.txt"), &nested_tag)
+        .expect("stash nested backup");
+
+    let root_before = listing(&vfs, "/");
+    let protected_before = listing(&vfs, "/protected");
+    let nested_before = listing(&vfs, "/protected/nested");
+
+    match vfs.stash_undo_backup(&vp("/protected"), &ancestor_tag) {
+        Err(VfsError::InvalidInput { message }) => assert_eq!(
+            message,
+            "cannot stash /protected while it contains a private undo backup"
+        ),
+        other => panic!("expected InvalidInput, got {other:?}"),
+    }
+
+    assert_eq!(listing(&vfs, "/"), root_before);
+    assert_eq!(listing(&vfs, "/protected"), protected_before);
+    assert_eq!(listing(&vfs, "/protected/nested"), nested_before);
+    assert_eq!(read_all(&vfs, "/protected/sibling.txt"), b"sibling bytes");
+
+    vfs.restore_undo_backup(&vp("/protected/nested/backup.txt"), &nested_tag)
+        .expect("restore nested backup after refused ancestor stash");
+    assert_eq!(
+        read_all(&vfs, "/protected/nested/backup.txt"),
+        b"backup bytes"
+    );
+
+    let ordinary_tag = UndoBackupTag::new("ordinary-stash").expect("valid undo tag");
+    vfs.stash_undo_backup(&vp("/ordinary"), &ordinary_tag)
+        .expect("an ordinary unrelated directory must remain stashable");
+    vfs.restore_undo_backup(&vp("/ordinary"), &ordinary_tag)
+        .expect("restore ordinary directory");
+    assert_eq!(read_all(&vfs, "/ordinary/file.txt"), b"ordinary bytes");
+}
+
+#[test]
 fn deleting_a_missing_path_is_not_found_in_either_mode() {
     let vfs = FakeVfs::builder().dir("/").build();
 
@@ -235,6 +363,60 @@ fn rename_moves_a_file_with_its_content() {
         Err(VfsError::NotFound { .. })
     ));
     assert_eq!(read_all(&vfs, "/dst/b.txt"), b"payload");
+}
+
+#[test]
+fn ancestor_rename_carries_owned_backup_until_rename_back_restore() {
+    let vfs = FakeVfs::builder()
+        .dir("/")
+        .dir("/protected")
+        .dir("/protected/nested")
+        .build();
+    write_all(&vfs, "/protected/nested/backup.txt", b"backup bytes");
+    write_all(&vfs, "/protected/sibling.txt", b"sibling bytes");
+    let tag = UndoBackupTag::new("nested-rename").expect("valid undo tag");
+    vfs.stash_undo_backup(&vp("/protected/nested/backup.txt"), &tag)
+        .expect("stash nested backup");
+
+    vfs.rename(&vp("/protected"), &vp("/moved"), RenameOptions::default())
+        .expect("ancestor rename carries private backup ownership");
+    assert_eq!(read_all(&vfs, "/moved/sibling.txt"), b"sibling bytes");
+    assert!(matches!(
+        vfs.restore_undo_backup(&vp("/protected/nested/backup.txt"), &tag),
+        Err(VfsError::NotFound { .. })
+    ));
+    vfs.rename(&vp("/moved"), &vp("/protected"), RenameOptions::default())
+        .expect("rename ancestor back before restoring recorded backup");
+    vfs.restore_undo_backup(&vp("/protected/nested/backup.txt"), &tag)
+        .expect("restore by recorded original path and tag");
+    assert_eq!(
+        read_all(&vfs, "/protected/nested/backup.txt"),
+        b"backup bytes"
+    );
+}
+
+#[test]
+fn discard_by_recorded_path_succeeds_while_backup_ancestor_is_moved() {
+    let vfs = FakeVfs::builder()
+        .dir("/")
+        .dir("/protected")
+        .dir("/protected/nested")
+        .build();
+    write_all(&vfs, "/protected/nested/backup.txt", b"backup bytes");
+    let tag = UndoBackupTag::new("moved-discard").expect("valid undo tag");
+    vfs.stash_undo_backup(&vp("/protected/nested/backup.txt"), &tag)
+        .expect("stash nested backup");
+    vfs.rename(&vp("/protected"), &vp("/moved"), RenameOptions::default())
+        .expect("ancestor rename carries private backup ownership");
+
+    vfs.discard_undo_backup(&vp("/protected/nested/backup.txt"), &tag)
+        .expect("discard remains keyed by recorded original path and tag");
+    vfs.rename(&vp("/moved"), &vp("/protected"), RenameOptions::default())
+        .expect("rename ancestor back");
+    assert!(matches!(
+        vfs.restore_undo_backup(&vp("/protected/nested/backup.txt"), &tag),
+        Err(VfsError::NotFound { .. })
+    ));
 }
 
 #[test]

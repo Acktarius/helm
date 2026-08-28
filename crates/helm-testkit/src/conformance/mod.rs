@@ -71,6 +71,8 @@ pub enum Capability {
     Watch,
     AtomicPublish,
     FastCopy,
+    StrongMutationProof,
+    UndoBackup,
 }
 
 impl Capability {
@@ -87,6 +89,8 @@ impl Capability {
             Self::Watch => "watch",
             Self::AtomicPublish => "atomic_publish",
             Self::FastCopy => "fast_copy",
+            Self::StrongMutationProof => "strong_mutation_proof",
+            Self::UndoBackup => "undo_backup",
         }
     }
 
@@ -103,6 +107,8 @@ impl Capability {
             Self::Watch => caps.watch,
             Self::AtomicPublish => caps.atomic_publish,
             Self::FastCopy => caps.fast_copy,
+            Self::StrongMutationProof => caps.strong_mutation_proof,
+            Self::UndoBackup => caps.undo_backup,
         }
     }
 
@@ -121,6 +127,8 @@ impl Capability {
         Self::Watch,
         Self::AtomicPublish,
         Self::FastCopy,
+        Self::StrongMutationProof,
+        Self::UndoBackup,
     ];
 }
 

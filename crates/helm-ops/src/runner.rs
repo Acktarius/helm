@@ -457,7 +457,7 @@ fn execute_trash(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     };
 
     match ctx.trash.move_to_trash(&os_path) {
-        Ok(()) => Executed::Done {
+        Ok(_outcome) => Executed::Done {
             bytes: item.bytes(),
         },
         Err(err) => Executed::Failed(VfsError::Other {

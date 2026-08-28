@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::UNIX_EPOCH;
 
 use notify::event::{ModifyKind, RenameMode};
@@ -13,12 +13,21 @@ use notify::{EventKind, RecursiveMode, Watcher};
 
 use crate::error::{Result, VfsError};
 use crate::list_pool::{parallel_map, PoolConfig};
+use crate::local_undo::{
+    backup_paths, capture_entry_state, capture_marker_fingerprint, cheap_entry_identity,
+    contains_owned_backup, create_or_validate_marker, discard_quarantine_path,
+    is_owned_internal_path, marker_parent_identity, physical_parent_identity,
+    publish_cleanup_marker, remove_marker_if_unchanged, remove_validated_cleanup,
+    valid_cleanup_marker, valid_marker_content, valid_marker_content_at,
+    validated_marker_is_unchanged, BackupPaths, MarkerPublication, ValidatedCleanup,
+    ValidatedMarker,
+};
 use crate::local_write::{is_staging_name, LocalReadSource, StagedFile};
 use crate::name::VfsName;
 use crate::provider::{
-    Capabilities, DeleteMode, DirEntry, FileType, ListOptions, ListingStream, Metadata, ReadHandle,
-    RenameOptions, StagingTag, TargetKind, VfsProvider, WatchEvent, WatchEventKind, WatchSender,
-    WatchStream, WriteHandle, WriteOptions,
+    Capabilities, DeleteMode, DirEntry, FileType, GuardedDeleteOutcome, ListOptions, ListingStream,
+    Metadata, MutationProof, ReadHandle, RenameOptions, StagingTag, TargetKind, UndoBackupTag,
+    VfsProvider, WatchEvent, WatchEventKind, WatchSender, WatchStream, WriteHandle, WriteOptions,
 };
 use crate::vpath::VPath;
 
@@ -48,6 +57,519 @@ pub struct LocalProvider {
     /// technique, and same motivation, as `list_with_liveness`'s `Arc<()>`
     /// token for the `stat` pool.
     live_watchers: Arc<AtomicUsize>,
+    /// Serializes Helm-owned backup transitions with destructive ancestor
+    /// checks inside this provider instance.
+    mutation_lock: MutationLock,
+}
+
+pub(crate) struct RootMutationLock {
+    thread_lock: Mutex<()>,
+    #[cfg(debug_assertions)]
+    contention_hook: Mutex<Option<Box<dyn FnMut() + Send>>>,
+}
+
+pub(crate) type MutationLock = Arc<RootMutationLock>;
+
+enum PreparedStash {
+    Replay {
+        paths: BackupPaths,
+        marker: ValidatedMarker,
+    },
+    Fresh {
+        paths: BackupPaths,
+        fingerprint: [u8; 32],
+        source_identity: [u8; 44],
+    },
+}
+
+struct DiscardQuarantine {
+    backup: PathBuf,
+    marker: PathBuf,
+}
+
+enum DiscardPosition {
+    Original(ValidatedMarker),
+    BackupQuarantined(ValidatedMarker),
+    Quarantined(ValidatedMarker),
+    Cleanup(ValidatedCleanup),
+}
+
+struct LocatedBackup {
+    original: BackupPaths,
+    quarantine: DiscardQuarantine,
+    position: DiscardPosition,
+    #[cfg(target_os = "linux")]
+    _recovery_anchor: Option<Arc<fs::File>>,
+}
+
+const DISCARD_BEFORE_QUARANTINE: u8 = 0;
+const DISCARD_AFTER_BACKUP_QUARANTINE: u8 = 1;
+const DISCARD_AFTER_PAIR_QUARANTINE: u8 = 2;
+const DISCARD_AFTER_CLEANUP_STATE: u8 = 3;
+const DISCARD_AFTER_DESCENDANT_REMOVAL: u8 = 4;
+const DISCARD_AFTER_BACKUP_REMOVAL: u8 = 5;
+
+fn discard_quarantine_paths(paths: &BackupPaths) -> Result<DiscardQuarantine> {
+    Ok(DiscardQuarantine {
+        backup: discard_quarantine_path(&paths.backup).ok_or_else(|| VfsError::InvalidInput {
+            message: "undo backup has no deterministic quarantine path".to_owned(),
+        })?,
+        marker: discard_quarantine_path(&paths.marker).ok_or_else(|| VfsError::InvalidInput {
+            message: "undo marker has no deterministic quarantine path".to_owned(),
+        })?,
+    })
+}
+
+/// Recovery is exceptional, but remains bounded even on hostile directory trees.
+const RECOVERY_SCAN_BUDGET: usize = 100_000;
+#[cfg(target_os = "linux")]
+type PhysicalEntryIdentity = (u64, u64);
+#[cfg(target_os = "linux")]
+type PhysicalCandidateKey = (PhysicalEntryIdentity, Option<PhysicalEntryIdentity>);
+
+#[cfg(target_os = "linux")]
+struct RecoveryRoot {
+    descriptor: Arc<fs::File>,
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+fn path_exists(path: &Path, dest: &VPath) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(map_io_error(&err, dest)),
+    }
+}
+
+fn consume_recovery_budget(budget: &mut usize, dest: &VPath) -> Result<()> {
+    if *budget == 0 {
+        return Err(VfsError::InvalidInput {
+            message: format!(
+                "bounded undo recovery scan budget exceeded for {}",
+                dest.display()
+            ),
+        });
+    }
+    *budget -= 1;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn add_recovery_root(roots: &mut Vec<RecoveryRoot>, path: &Path, dest: &VPath) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+
+    let descriptor = fs::File::open(path).map_err(|err| map_io_error(&err, dest))?;
+    let metadata = descriptor
+        .metadata()
+        .map_err(|err| map_io_error(&err, dest))?;
+    if !metadata.is_dir() {
+        return Err(VfsError::NotADirectory {
+            path: dest.display(),
+        });
+    }
+    if roots
+        .iter()
+        .any(|root| (root.device, root.inode) == (metadata.dev(), metadata.ino()))
+    {
+        return Ok(());
+    }
+    let descriptor = Arc::new(descriptor);
+    let proc_path = PathBuf::from(format!("/proc/self/fd/{}", descriptor.as_raw_fd()));
+    roots.push(RecoveryRoot {
+        descriptor,
+        path: proc_path,
+        device: metadata.dev(),
+        inode: metadata.ino(),
+    });
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn physical_candidate_key(candidate: &LocatedBackup, dest: &VPath) -> Result<PhysicalCandidateKey> {
+    use std::os::unix::fs::MetadataExt;
+
+    let marker = match &candidate.position {
+        DiscardPosition::Original(_) | DiscardPosition::BackupQuarantined(_) => {
+            &candidate.original.marker
+        }
+        DiscardPosition::Quarantined(_) | DiscardPosition::Cleanup(_) => {
+            &candidate.quarantine.marker
+        }
+    };
+    let marker_metadata = fs::symlink_metadata(marker).map_err(|err| map_io_error(&err, dest))?;
+    let backup = match &candidate.position {
+        DiscardPosition::Original(_) => Some(&candidate.original.backup),
+        DiscardPosition::BackupQuarantined(_) | DiscardPosition::Quarantined(_) => {
+            Some(&candidate.quarantine.backup)
+        }
+        DiscardPosition::Cleanup(cleanup) if cleanup.backup_present => {
+            Some(&candidate.quarantine.backup)
+        }
+        DiscardPosition::Cleanup(_) => None,
+    };
+    let backup_identity = match backup {
+        Some(path) => {
+            let metadata = fs::symlink_metadata(path).map_err(|err| map_io_error(&err, dest))?;
+            Some((metadata.dev(), metadata.ino()))
+        }
+        None => None,
+    };
+    Ok((
+        (marker_metadata.dev(), marker_metadata.ino()),
+        backup_identity,
+    ))
+}
+
+pub(crate) struct BoundRoot {
+    #[cfg(target_os = "linux")]
+    _descriptor: fs::File,
+    #[cfg(target_os = "linux")]
+    accepted_entry: RootIdentity,
+    #[cfg(target_os = "linux")]
+    accepted_directory: RootIdentity,
+    #[cfg(target_os = "linux")]
+    accepted_mount_id: Option<u64>,
+    textual_root: PathBuf,
+    base: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RootIdentity {
+    device: u64,
+    inode: u64,
+    mode: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StrongPathGeometry {
+    Stable,
+    Missing,
+    Unsupported,
+}
+
+#[cfg(target_os = "linux")]
+fn root_identity(metadata: &fs::Metadata) -> RootIdentity {
+    use std::os::unix::fs::MetadataExt;
+
+    RootIdentity {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        mode: metadata.mode(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn path_mount_id(path: &Path) -> Option<u64> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `status` is initialized by `statx`, and `path` is a live
+    // NUL-terminated pathname for the duration of the call.
+    let mut status: libc::statx = unsafe { std::mem::zeroed() };
+    let result = unsafe {
+        libc::statx(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            0,
+            libc::STATX_MNT_ID,
+            &mut status,
+        )
+    };
+    (result == 0 && status.stx_mask & libc::STATX_MNT_ID != 0).then_some(status.stx_mnt_id)
+}
+
+impl BoundRoot {
+    pub(crate) fn open(root: &Path) -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::fs::MetadataExt;
+
+            let root_entry = fs::symlink_metadata(root).map_err(|err| VfsError::Io {
+                message: format!(
+                    "cannot inspect local provider root entry {}: {err}",
+                    root.display()
+                ),
+            })?;
+            let descriptor = fs::File::open(root).map_err(|err| VfsError::Io {
+                message: format!("cannot bind local provider root {}: {err}", root.display()),
+            })?;
+            let accepted = descriptor.metadata().map_err(|err| VfsError::Io {
+                message: format!(
+                    "cannot inspect bound local provider root {}: {err}",
+                    root.display()
+                ),
+            })?;
+            if !accepted.is_dir() {
+                return Err(VfsError::NotADirectory {
+                    path: root.display().to_string(),
+                });
+            }
+            let base = PathBuf::from(format!("/proc/self/fd/{}", descriptor.as_raw_fd()));
+            let proc_view = fs::metadata(&base).map_err(|err| VfsError::Io {
+                message: format!(
+                    "cannot use bound local provider root {} through /proc/self/fd: {err}",
+                    root.display()
+                ),
+            })?;
+            if !proc_view.is_dir()
+                || (proc_view.dev(), proc_view.ino()) != (accepted.dev(), accepted.ino())
+            {
+                return Err(VfsError::Io {
+                    message: format!(
+                        "bound local provider root {} changed identity through /proc/self/fd",
+                        root.display()
+                    ),
+                });
+            }
+            Ok(Self {
+                _descriptor: descriptor,
+                accepted_entry: root_identity(&root_entry),
+                accepted_directory: root_identity(&accepted),
+                accepted_mount_id: path_mount_id(&base),
+                textual_root: root.to_path_buf(),
+                base,
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Ok(Self {
+                textual_root: root.to_path_buf(),
+                base: root.to_path_buf(),
+            })
+        }
+    }
+
+    pub(crate) fn resolve(&self, path: &VPath) -> Result<PathBuf> {
+        resolve_from_root(&self.base, path)
+    }
+
+    pub(crate) fn revalidate(&self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            let current_entry =
+                fs::symlink_metadata(&self.textual_root).map_err(|err| VfsError::InvalidInput {
+                    message: format!(
+                        "local provider root {} changed while waiting for the mutation lock: {err}",
+                        self.textual_root.display()
+                    ),
+                })?;
+            let current_directory = fs::metadata(&self.textual_root).map_err(|err| {
+                VfsError::InvalidInput {
+                    message: format!(
+                        "local provider root {} no longer resolves to its accepted directory: {err}",
+                        self.textual_root.display()
+                    ),
+                }
+            })?;
+            if root_identity(&current_entry) != self.accepted_entry
+                || !current_directory.is_dir()
+                || root_identity(&current_directory) != self.accepted_directory
+            {
+                return Err(VfsError::InvalidInput {
+                    message: format!(
+                        "local provider root {} changed while waiting for the mutation lock",
+                        self.textual_root.display()
+                    ),
+                });
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = &self.textual_root;
+        Ok(())
+    }
+
+    fn strong_path_geometry(&self, path: &VPath) -> StrongPathGeometry {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+
+            let mut current = self.base.clone();
+            for segment in path
+                .segments()
+                .iter()
+                .take(path.segments().len().saturating_sub(1))
+            {
+                current.push(segment.as_os_str());
+                match fs::symlink_metadata(&current) {
+                    Ok(metadata)
+                        if metadata.is_dir()
+                            && !metadata.file_type().is_symlink()
+                            && metadata.dev() == self.accepted_directory.device
+                            && path_mount_id(&current) == self.accepted_mount_id
+                            && self.accepted_mount_id.is_some() => {}
+                    Ok(_) => return StrongPathGeometry::Unsupported,
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                        return StrongPathGeometry::Missing;
+                    }
+                    Err(_) => return StrongPathGeometry::Unsupported,
+                }
+            }
+            StrongPathGeometry::Stable
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = path;
+            StrongPathGeometry::Unsupported
+        }
+    }
+
+    pub(crate) fn strong_path_supported(&self, path: &VPath) -> bool {
+        self.strong_path_geometry(path) == StrongPathGeometry::Stable
+    }
+
+    fn require_strong_path(
+        &self,
+        path: &VPath,
+        op: &'static str,
+        allow_missing: bool,
+    ) -> Result<()> {
+        match self.strong_path_geometry(path) {
+            StrongPathGeometry::Stable => Ok(()),
+            StrongPathGeometry::Missing if allow_missing => Ok(()),
+            StrongPathGeometry::Missing | StrongPathGeometry::Unsupported => {
+                Err(VfsError::Unsupported { op })
+            }
+        }
+    }
+}
+
+impl RootMutationLock {
+    pub(crate) fn new(_root: PathBuf) -> Self {
+        Self {
+            thread_lock: Mutex::new(()),
+            #[cfg(debug_assertions)]
+            contention_hook: Mutex::new(None),
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn set_contention_hook(&self, hook: Option<Box<dyn FnMut() + Send>>) {
+        *self
+            .contention_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = hook;
+    }
+
+    #[cfg(debug_assertions)]
+    fn report_contention(&self) {
+        if let Some(hook) = self
+            .contention_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            hook();
+        }
+    }
+}
+
+pub(crate) struct MutationGuard<'a> {
+    _thread_guard: MutexGuard<'a, ()>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    _namespace_anchor: fs::File,
+    #[cfg(debug_assertions)]
+    _work_scope: MutationWorkScope,
+}
+
+#[cfg(debug_assertions)]
+thread_local! {
+    static MUTATION_LOCK_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(debug_assertions)]
+struct MutationWorkScope;
+
+#[cfg(debug_assertions)]
+impl MutationWorkScope {
+    fn enter() -> Self {
+        MUTATION_LOCK_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        Self
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for MutationWorkScope {
+    fn drop(&mut self) {
+        MUTATION_LOCK_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn mutation_lock_is_held() -> bool {
+    MUTATION_LOCK_DEPTH.with(|depth| depth.get() != 0)
+}
+
+pub(crate) fn acquire_mutation_lock(lock: &RootMutationLock) -> Result<MutationGuard<'_>> {
+    let thread_guard = lock
+        .thread_lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let namespace_anchor = lock_local_namespace(lock)?;
+    Ok(MutationGuard {
+        _thread_guard: thread_guard,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        _namespace_anchor: namespace_anchor,
+        #[cfg(debug_assertions)]
+        _work_scope: MutationWorkScope::enter(),
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn lock_local_namespace(lock: &RootMutationLock) -> Result<fs::File> {
+    use std::os::fd::AsRawFd;
+
+    // This deliberately serializes all short Helm local mutation sections.
+    // Provider paths can cross descendant symlinks and mounts, so a narrower
+    // path-shaped lock cannot cover the physical namespace. Streaming and
+    // copying bytes stay outside this lock; only publication and the existing
+    // short mutation sections hold it.
+    let anchor = fs::File::open("/").map_err(namespace_lock_error)?;
+    let metadata = anchor.metadata().map_err(namespace_lock_error)?;
+    if !metadata.is_dir() {
+        return Err(VfsError::Io {
+            message: "Helm local namespace lock anchor / is not a directory".to_owned(),
+        });
+    }
+    #[cfg(debug_assertions)]
+    loop {
+        // SAFETY: `anchor` owns this live directory descriptor.
+        if unsafe { libc::flock(anchor.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(anchor);
+        }
+        let error = io::Error::last_os_error();
+        match error.kind() {
+            io::ErrorKind::Interrupted => continue,
+            io::ErrorKind::WouldBlock => {
+                lock.report_contention();
+                break;
+            }
+            _ => return Err(namespace_lock_error(error)),
+        }
+    }
+    loop {
+        // SAFETY: `anchor` owns this live directory descriptor.
+        if unsafe { libc::flock(anchor.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            return Ok(anchor);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(namespace_lock_error(error));
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn namespace_lock_error(error: io::Error) -> VfsError {
+    VfsError::Io {
+        message: format!("cannot acquire Helm local namespace lock on /: {error}"),
+    }
 }
 
 /// Owns a live `notify` watcher together with the provider's live-watcher
@@ -91,10 +613,12 @@ impl LocalProvider {
     /// and spawns nothing — the `stat` pool is sized here but only comes
     /// into existence when a listing stream is actually pulled.
     pub fn new(root: PathBuf) -> Self {
+        let mutation_lock = Arc::new(RootMutationLock::new(root.clone()));
         Self {
             root,
             stat_pool: PoolConfig::detect(),
             live_watchers: Arc::new(AtomicUsize::new(0)),
+            mutation_lock,
         }
     }
 
@@ -116,6 +640,856 @@ impl LocalProvider {
     pub fn with_stat_workers(mut self, workers: usize) -> Self {
         self.stat_pool = PoolConfig::with_workers(workers);
         self
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn capture_mutation_proof_with_test_hook(
+        &self,
+        path: &VPath,
+        hook: &mut dyn FnMut(),
+    ) -> Result<MutationProof> {
+        let bound_root = self.bind_strong_path(path, "capture_mutation_proof", false, false)?;
+        let real = bound_root.resolve(path)?;
+        let proof = crate::local_undo::capture_mutation_proof_with_test_hook(&real, path, hook)?;
+        bound_root.require_strong_path(path, "capture_mutation_proof", false)?;
+        Ok(proof)
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn reset_proof_io_test_counts() {
+        crate::local_undo::reset_proof_io_test_counts();
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn proof_io_test_counts() -> (usize, usize) {
+        crate::local_undo::proof_io_test_counts()
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn reset_backup_fingerprint_test_count() {
+        crate::local_undo::reset_backup_fingerprint_test_count();
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn backup_fingerprint_test_count() -> usize {
+        crate::local_undo::backup_fingerprint_test_count()
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn reset_lock_held_work_test_counts() {
+        crate::local_undo::reset_lock_held_work_test_counts();
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn lock_held_work_test_counts() -> (usize, usize, usize) {
+        crate::local_undo::lock_held_work_test_counts()
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn reset_recursive_work_test_count() {
+        crate::local_undo::reset_recursive_work_test_count();
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn recursive_work_test_count() -> usize {
+        crate::local_undo::recursive_work_test_count()
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn reset_recovery_directory_visits() {
+        crate::local_undo::reset_recovery_directory_visits();
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn recovery_directory_visits() -> usize {
+        crate::local_undo::recovery_directory_visits()
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn set_recovery_budget_for_test(budget: Option<usize>) {
+        crate::local_undo::set_recovery_budget_override(budget);
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn set_post_publish_test_hook(hook: Option<Box<dyn FnMut()>>) {
+        crate::local_write::set_post_publish_test_hook(hook);
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn delete_if_proof_matches_with_test_hook(
+        &self,
+        path: &VPath,
+        mode: DeleteMode,
+        proof: &MutationProof,
+        tag: &UndoBackupTag,
+        hook: &mut dyn FnMut(),
+    ) -> Result<GuardedDeleteOutcome> {
+        let bound_root = self.bind_strong_path(path, "delete_if_proof_matches", false, false)?;
+        if mode == DeleteMode::Recursive {
+            return Err(VfsError::Unsupported {
+                op: "delete_if_proof_matches_recursive",
+            });
+        }
+        if path.segments().is_empty() {
+            return Err(VfsError::InvalidInput {
+                message: "cannot delete the provider root".to_owned(),
+            });
+        }
+        self.delete_if_proof_matches_prevalidated(&bound_root, path, proof, tag, hook)
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn stash_undo_backup_with_test_hook(
+        &self,
+        dest: &VPath,
+        tag: &UndoBackupTag,
+        hook: &mut dyn FnMut(),
+    ) -> Result<()> {
+        let bound_root = self.bind_strong_path(dest, "stash_undo_backup", true, false)?;
+        let mut no_lock_hook = || {};
+        self.stash_backup_prevalidated(&bound_root, dest, tag, &mut no_lock_hook, hook)
+            .map(|_| ())
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn stash_undo_backup_with_lock_test_hook(
+        &self,
+        dest: &VPath,
+        tag: &UndoBackupTag,
+        hook: &mut dyn FnMut(),
+    ) -> Result<()> {
+        let bound_root = self.bind_strong_path(dest, "stash_undo_backup", true, false)?;
+        let mut no_post_move_hook = || {};
+        self.stash_backup_prevalidated(&bound_root, dest, tag, hook, &mut no_post_move_hook)
+            .map(|_| ())
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn discard_undo_backup_with_quarantine_test_hook(
+        &self,
+        dest: &VPath,
+        tag: &UndoBackupTag,
+        hook: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        let bound_root = self.bind_strong_path(dest, "discard_undo_backup", true, true)?;
+        let mut no_validation_hook = || {};
+        let mut checkpoint_hook = |checkpoint| {
+            if checkpoint == DISCARD_AFTER_BACKUP_QUARANTINE {
+                hook()
+            } else {
+                Ok(())
+            }
+        };
+        self.discard_backup_prevalidated_with_hook(
+            &bound_root,
+            dest,
+            tag,
+            &mut no_validation_hook,
+            &mut checkpoint_hook,
+        )
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn restore_undo_backup_with_validation_test_hook(
+        &self,
+        dest: &VPath,
+        tag: &UndoBackupTag,
+        hook: &mut dyn FnMut(),
+    ) -> Result<()> {
+        let bound_root = self.bind_strong_path(dest, "restore_undo_backup", true, true)?;
+        self.restore_backup_prevalidated_with_hook(&bound_root, dest, tag, hook)
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn discard_undo_backup_with_validation_test_hook(
+        &self,
+        dest: &VPath,
+        tag: &UndoBackupTag,
+        hook: &mut dyn FnMut(),
+    ) -> Result<()> {
+        let bound_root = self.bind_strong_path(dest, "discard_undo_backup", true, true)?;
+        let mut no_checkpoint_hook = |_| Ok(());
+        self.discard_backup_prevalidated_with_hook(
+            &bound_root,
+            dest,
+            tag,
+            hook,
+            &mut no_checkpoint_hook,
+        )
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn discard_undo_backup_with_checkpoint_test_hook(
+        &self,
+        dest: &VPath,
+        tag: &UndoBackupTag,
+        hook: &mut dyn FnMut(u8) -> Result<()>,
+    ) -> Result<()> {
+        let bound_root = self.bind_strong_path(dest, "discard_undo_backup", true, true)?;
+        let mut no_validation_hook = || {};
+        self.discard_backup_prevalidated_with_hook(
+            &bound_root,
+            dest,
+            tag,
+            &mut no_validation_hook,
+            hook,
+        )
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn set_mutation_lock_contention_hook(&self, hook: Option<Box<dyn FnMut() + Send>>) {
+        self.mutation_lock.set_contention_hook(hook);
+    }
+
+    fn lock_mutations(&self) -> Result<MutationGuard<'_>> {
+        acquire_mutation_lock(&self.mutation_lock)
+    }
+
+    fn bind_root(&self) -> Result<BoundRoot> {
+        BoundRoot::open(&self.root)
+    }
+
+    fn bind_strong_path(
+        &self,
+        path: &VPath,
+        op: &'static str,
+        needs_backup: bool,
+        allow_missing: bool,
+    ) -> Result<BoundRoot> {
+        let capabilities = self.capabilities();
+        if if needs_backup {
+            !capabilities.undo_backup
+        } else {
+            !capabilities.strong_mutation_proof
+        } {
+            return Err(VfsError::Unsupported { op });
+        }
+        let bound_root = self.bind_root()?;
+        bound_root.require_strong_path(path, op, allow_missing)?;
+        Ok(bound_root)
+    }
+
+    fn prepare_stash(
+        &self,
+        real: &Path,
+        dest: &VPath,
+        tag: &UndoBackupTag,
+    ) -> Result<PreparedStash> {
+        let paths = backup_paths(real, dest, tag)?;
+        let destination_metadata = match fs::symlink_metadata(real) {
+            Ok(metadata) => Some(metadata),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            Err(err) => return Err(map_io_error(&err, dest)),
+        };
+        let backup_exists = match fs::symlink_metadata(&paths.backup) {
+            Ok(_) => true,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+            Err(err) => return Err(map_io_error(&err, dest)),
+        };
+        if backup_exists {
+            if destination_metadata.is_none() {
+                if let Some(marker) = valid_marker_content(&paths, dest) {
+                    return Ok(PreparedStash::Replay { paths, marker });
+                }
+            }
+            return Err(VfsError::AlreadyExists {
+                path: dest.display(),
+            });
+        }
+        let Some(destination_metadata) = destination_metadata else {
+            return Err(VfsError::NotFound {
+                path: dest.display(),
+            });
+        };
+        if destination_metadata.is_dir() && contains_owned_backup(real, dest)? {
+            return Err(VfsError::InvalidInput {
+                message: format!(
+                    "cannot stash {} while it contains a private undo backup",
+                    dest.display()
+                ),
+            });
+        }
+        let fingerprint = capture_marker_fingerprint(real, dest)?;
+        let source_identity = cheap_entry_identity(real).ok_or(VfsError::Unsupported {
+            op: "stash_undo_backup",
+        })?;
+        Ok(PreparedStash::Fresh {
+            paths,
+            fingerprint,
+            source_identity,
+        })
+    }
+
+    fn commit_prepared_stash_locked(
+        &self,
+        real: &Path,
+        dest: &VPath,
+        prepared: &PreparedStash,
+    ) -> Result<Option<MarkerPublication>> {
+        match prepared {
+            PreparedStash::Replay { paths, marker } => {
+                if fs::symlink_metadata(real).is_ok()
+                    || !validated_marker_is_unchanged(paths, marker)
+                {
+                    return Err(VfsError::InvalidInput {
+                        message: format!(
+                            "{} changed after its undo backup was validated",
+                            dest.display()
+                        ),
+                    });
+                }
+                Ok(None)
+            }
+            PreparedStash::Fresh {
+                paths,
+                fingerprint,
+                source_identity,
+            } => {
+                if cheap_entry_identity(real) != Some(*source_identity) {
+                    return Err(VfsError::InvalidInput {
+                        message: format!(
+                            "{} changed before its undo backup could be created",
+                            dest.display()
+                        ),
+                    });
+                }
+                match fs::symlink_metadata(&paths.backup) {
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Ok(_) => {
+                        return Err(VfsError::AlreadyExists {
+                            path: dest.display(),
+                        })
+                    }
+                    Err(err) => return Err(map_io_error(&err, dest)),
+                }
+                let marker = create_or_validate_marker(paths, dest, fingerprint, source_identity)?;
+                if let Err(err) = helm_platform::rename_no_replace(real, &paths.backup) {
+                    if marker.created {
+                        let _ = remove_marker_if_unchanged(&paths.marker, dest, &marker.content);
+                    }
+                    return Err(map_io_error(&err, dest));
+                }
+                if cheap_entry_identity(&paths.backup) != Some(*source_identity) {
+                    let _ = helm_platform::rename_no_replace(&paths.backup, real);
+                    let _ = remove_marker_if_unchanged(&paths.marker, dest, &marker.content);
+                    return Err(VfsError::InvalidInput {
+                        message: format!("{} changed while it was stashed", dest.display()),
+                    });
+                }
+                Ok(Some(marker))
+            }
+        }
+    }
+
+    fn rollback_changed_stash(
+        &self,
+        bound_root: &BoundRoot,
+        dest: &VPath,
+        paths: &BackupPaths,
+        marker: &MarkerPublication,
+        observed_identity: Option<[u8; 44]>,
+    ) -> Result<()> {
+        let _guard = self.lock_mutations()?;
+        bound_root.revalidate()?;
+        bound_root.require_strong_path(dest, "stash_undo_backup", false)?;
+        let real = bound_root.resolve(dest)?;
+        if cheap_entry_identity(&paths.backup) != observed_identity
+            || !fs::read(&paths.marker).is_ok_and(|actual| actual == marker.content)
+        {
+            return Err(VfsError::InvalidInput {
+                message: format!(
+                    "{} changed again while its undo backup was being checked",
+                    dest.display()
+                ),
+            });
+        }
+        match helm_platform::rename_no_replace(&paths.backup, &real) {
+            Ok(()) => remove_marker_if_unchanged(&paths.marker, dest, &marker.content),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                remove_marker_if_unchanged(&paths.marker, dest, &marker.content)?;
+                Err(VfsError::Other {
+                    message: format!(
+                        "cannot restore changed stash for {} because the destination is occupied; recovery is preserved at {}",
+                        dest.display(),
+                        paths.backup.display()
+                    ),
+                })
+            }
+            Err(err) => Err(map_io_error(&err, dest)),
+        }
+    }
+
+    fn stash_backup_prevalidated(
+        &self,
+        bound_root: &BoundRoot,
+        dest: &VPath,
+        tag: &UndoBackupTag,
+        lock_hook: &mut (impl FnMut() + ?Sized),
+        post_move_hook: &mut (impl FnMut() + ?Sized),
+    ) -> Result<BackupPaths> {
+        let real = bound_root.resolve(dest)?;
+        let prepared = self.prepare_stash(&real, dest, tag)?;
+        let marker = {
+            let _guard = self.lock_mutations()?;
+            bound_root.revalidate()?;
+            lock_hook();
+            bound_root.require_strong_path(dest, "stash_undo_backup", false)?;
+            let current_real = bound_root.resolve(dest)?;
+            self.commit_prepared_stash_locked(&current_real, dest, &prepared)?
+        };
+        let paths = match &prepared {
+            PreparedStash::Replay { paths, .. } | PreparedStash::Fresh { paths, .. } => paths,
+        };
+        let Some(marker) = marker else {
+            return backup_paths(&real, dest, tag);
+        };
+        post_move_hook();
+        if valid_marker_content(paths, dest).is_some() {
+            return backup_paths(&real, dest, tag);
+        }
+        let observed_identity = cheap_entry_identity(&paths.backup);
+        self.rollback_changed_stash(bound_root, dest, paths, &marker, observed_identity)?;
+        Err(VfsError::InvalidInput {
+            message: format!(
+                "{} changed while it was moved into its undo backup",
+                dest.display()
+            ),
+        })
+    }
+
+    fn restore_backup_prevalidated(
+        &self,
+        bound_root: &BoundRoot,
+        dest: &VPath,
+        tag: &UndoBackupTag,
+    ) -> Result<()> {
+        let mut no_hook = || {};
+        self.restore_backup_prevalidated_with_hook(bound_root, dest, tag, &mut no_hook)
+    }
+
+    fn restore_backup_prevalidated_with_hook(
+        &self,
+        bound_root: &BoundRoot,
+        dest: &VPath,
+        tag: &UndoBackupTag,
+        validation_hook: &mut (impl FnMut() + ?Sized),
+    ) -> Result<()> {
+        let _guard = self.lock_mutations()?;
+        bound_root.revalidate()?;
+        validation_hook();
+        bound_root.require_strong_path(dest, "restore_undo_backup", true)?;
+        let Some(located) = self.locate_backup_locked(bound_root, dest, tag)? else {
+            return Err(VfsError::NotFound {
+                path: dest.display(),
+            });
+        };
+        let DiscardPosition::Original(marker) = located.position else {
+            return Err(VfsError::InvalidInput {
+                message: format!("{} has a discard in progress", dest.display()),
+            });
+        };
+        let real = bound_root.resolve(dest)?;
+        if physical_parent_identity(&real) != marker_parent_identity(&marker) {
+            return Err(VfsError::NotFound {
+                path: dest.display(),
+            });
+        }
+        helm_platform::rename_no_replace(&located.original.backup, &real)
+            .map_err(|err| map_io_error(&err, dest))?;
+        remove_marker_if_unchanged(&located.original.marker, dest, &marker.content)
+    }
+
+    fn locate_backup_locked(
+        &self,
+        bound_root: &BoundRoot,
+        dest: &VPath,
+        tag: &UndoBackupTag,
+    ) -> Result<Option<LocatedBackup>> {
+        let logical_real = bound_root.resolve(dest)?;
+        let logical = backup_paths(&logical_real, dest, tag)?;
+        let logical_quarantine = discard_quarantine_paths(&logical)?;
+        let original_name = logical
+            .marker
+            .file_name()
+            .ok_or_else(|| VfsError::InvalidInput {
+                message: "undo marker has no basename".to_owned(),
+            })?;
+        let quarantine_name =
+            logical_quarantine
+                .marker
+                .file_name()
+                .ok_or_else(|| VfsError::InvalidInput {
+                    message: "undo quarantine marker has no basename".to_owned(),
+                })?;
+        let mut direct = Vec::new();
+        for marker in [&logical.marker, &logical_quarantine.marker] {
+            if path_exists(marker, dest)? {
+                if let Some(candidate) =
+                    self.located_candidate_at(&logical, marker, original_name, dest)?
+                {
+                    direct.push(candidate);
+                }
+            }
+        }
+        match direct.len() {
+            1 => return Ok(direct.pop()),
+            2.. => {
+                return Err(VfsError::InvalidInput {
+                    message: format!("ambiguous direct undo ownership for {}", dest.display()),
+                })
+            }
+            _ => {}
+        }
+
+        let mut matches = self.collect_recovery_candidates(
+            bound_root,
+            dest,
+            &logical,
+            original_name,
+            quarantine_name,
+        )?;
+        match matches.len() {
+            0 => Ok(None),
+            1 => Ok(matches.pop()),
+            _ => Err(VfsError::InvalidInput {
+                message: format!("ambiguous undo ownership for {}", dest.display()),
+            }),
+        }
+    }
+
+    fn located_candidate_at(
+        &self,
+        logical: &BackupPaths,
+        marker_path: &Path,
+        original_name: &OsStr,
+        dest: &VPath,
+    ) -> Result<Option<LocatedBackup>> {
+        let Some(parent) = marker_path.parent() else {
+            return Ok(None);
+        };
+        let original = BackupPaths {
+            backup: parent.join(logical.backup.file_name().unwrap_or_default()),
+            marker: parent.join(original_name),
+        };
+        let quarantine = discard_quarantine_paths(&original)?;
+        let original_exists = path_exists(&original.backup, dest)?;
+        let quarantine_exists = path_exists(&quarantine.backup, dest)?;
+        let marker_is_original = marker_path.file_name() == Some(original_name);
+        let position = if marker_is_original {
+            if original_exists && !quarantine_exists {
+                valid_marker_content_at(logical, &original.backup, &original.marker, dest)
+                    .map(DiscardPosition::Original)
+            } else if !original_exists && quarantine_exists {
+                valid_marker_content_at(logical, &quarantine.backup, &original.marker, dest)
+                    .map(DiscardPosition::BackupQuarantined)
+            } else {
+                None
+            }
+        } else if let Some(cleanup) =
+            valid_cleanup_marker(logical, &quarantine.backup, &quarantine.marker, dest)
+        {
+            Some(DiscardPosition::Cleanup(cleanup))
+        } else if quarantine_exists {
+            valid_marker_content_at(logical, &quarantine.backup, &quarantine.marker, dest)
+                .map(DiscardPosition::Quarantined)
+        } else {
+            None
+        };
+        Ok(position.map(|position| LocatedBackup {
+            original,
+            quarantine,
+            position,
+            #[cfg(target_os = "linux")]
+            _recovery_anchor: None,
+        }))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn collect_recovery_candidates(
+        &self,
+        bound_root: &BoundRoot,
+        dest: &VPath,
+        logical: &BackupPaths,
+        original_name: &OsStr,
+        quarantine_name: &OsStr,
+    ) -> Result<Vec<LocatedBackup>> {
+        use std::collections::HashSet;
+        use std::os::unix::fs::MetadataExt;
+
+        let mut roots = Vec::new();
+        add_recovery_root(&mut roots, &bound_root.resolve(&VPath::root())?, dest)?;
+
+        let mut prefix = bound_root.resolve(&VPath::root())?;
+        for segment in dest
+            .segments()
+            .iter()
+            .take(dest.segments().len().saturating_sub(1))
+        {
+            prefix.push(segment.as_os_str());
+            match fs::symlink_metadata(&prefix) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    add_recovery_root(&mut roots, &prefix, dest)?;
+                }
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => break,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => break,
+                Err(err) => return Err(map_io_error(&err, dest)),
+            }
+        }
+
+        let mut budget = {
+            #[cfg(debug_assertions)]
+            {
+                crate::local_undo::recovery_budget_override().unwrap_or(RECOVERY_SCAN_BUDGET)
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                RECOVERY_SCAN_BUDGET
+            }
+        };
+        let mut visited = HashSet::new();
+        let mut physical_candidates = HashSet::new();
+        let mut matches = Vec::new();
+        for root in &roots {
+            let mut stack = vec![root.path.clone()];
+            while let Some(directory) = stack.pop() {
+                consume_recovery_budget(&mut budget, dest)?;
+                let metadata = fs::metadata(&directory).map_err(|err| map_io_error(&err, dest))?;
+                if metadata.dev() != root.device
+                    || !visited.insert((metadata.dev(), metadata.ino()))
+                {
+                    continue;
+                }
+                #[cfg(debug_assertions)]
+                crate::local_undo::record_recovery_directory_visit();
+                let entries = fs::read_dir(&directory).map_err(|err| map_io_error(&err, dest))?;
+                for entry in entries {
+                    consume_recovery_budget(&mut budget, dest)?;
+                    let entry = entry.map_err(|err| map_io_error(&err, dest))?;
+                    let path = entry.path();
+                    let metadata =
+                        fs::symlink_metadata(&path).map_err(|err| map_io_error(&err, dest))?;
+                    if metadata.is_dir() {
+                        if metadata.dev() == root.device {
+                            stack.push(path);
+                        }
+                        continue;
+                    }
+                    if entry.file_name() != original_name && entry.file_name() != quarantine_name {
+                        continue;
+                    }
+                    if let Some(mut candidate) =
+                        self.located_candidate_at(logical, &path, original_name, dest)?
+                    {
+                        let key = physical_candidate_key(&candidate, dest)?;
+                        if physical_candidates.insert(key) {
+                            candidate._recovery_anchor = Some(Arc::clone(&root.descriptor));
+                            matches.push(candidate);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(matches)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn collect_recovery_candidates(
+        &self,
+        _bound_root: &BoundRoot,
+        _dest: &VPath,
+        _logical: &BackupPaths,
+        _original_name: &OsStr,
+        _quarantine_name: &OsStr,
+    ) -> Result<Vec<LocatedBackup>> {
+        Err(VfsError::Unsupported {
+            op: "local_undo_recovery",
+        })
+    }
+
+    fn discard_backup_prevalidated(
+        &self,
+        bound_root: &BoundRoot,
+        dest: &VPath,
+        tag: &UndoBackupTag,
+    ) -> Result<()> {
+        let mut no_validation_hook = || {};
+        let mut no_hook = |_| Ok(());
+        self.discard_backup_prevalidated_with_hook(
+            bound_root,
+            dest,
+            tag,
+            &mut no_validation_hook,
+            &mut no_hook,
+        )
+    }
+
+    fn discard_backup_prevalidated_with_hook(
+        &self,
+        bound_root: &BoundRoot,
+        dest: &VPath,
+        tag: &UndoBackupTag,
+        validation_hook: &mut (impl FnMut() + ?Sized),
+        checkpoint_hook: &mut (impl FnMut(u8) -> Result<()> + ?Sized),
+    ) -> Result<()> {
+        let _guard = self.lock_mutations()?;
+        bound_root.revalidate()?;
+        validation_hook();
+        bound_root.require_strong_path(dest, "discard_undo_backup", true)?;
+        let Some(located) = self.locate_backup_locked(bound_root, dest, tag)? else {
+            return Ok(());
+        };
+        checkpoint_hook(DISCARD_BEFORE_QUARANTINE)?;
+        let mut cleanup = match located.position {
+            DiscardPosition::Original(marker) => {
+                if fs::symlink_metadata(&located.quarantine.backup).is_ok()
+                    || fs::symlink_metadata(&located.quarantine.marker).is_ok()
+                {
+                    return Err(VfsError::AlreadyExists {
+                        path: dest.display(),
+                    });
+                }
+                helm_platform::rename_no_replace(
+                    &located.original.backup,
+                    &located.quarantine.backup,
+                )
+                .map_err(|err| map_io_error(&err, dest))?;
+                checkpoint_hook(DISCARD_AFTER_BACKUP_QUARANTINE)?;
+                helm_platform::rename_no_replace(
+                    &located.original.marker,
+                    &located.quarantine.marker,
+                )
+                .map_err(|err| map_io_error(&err, dest))?;
+                checkpoint_hook(DISCARD_AFTER_PAIR_QUARANTINE)?;
+                publish_cleanup_marker(
+                    &backup_paths(&bound_root.resolve(dest)?, dest, tag)?,
+                    &located.quarantine.backup,
+                    &located.quarantine.marker,
+                    dest,
+                    &marker,
+                )?
+            }
+            DiscardPosition::BackupQuarantined(marker) => {
+                helm_platform::rename_no_replace(
+                    &located.original.marker,
+                    &located.quarantine.marker,
+                )
+                .map_err(|err| map_io_error(&err, dest))?;
+                checkpoint_hook(DISCARD_AFTER_PAIR_QUARANTINE)?;
+                publish_cleanup_marker(
+                    &backup_paths(&bound_root.resolve(dest)?, dest, tag)?,
+                    &located.quarantine.backup,
+                    &located.quarantine.marker,
+                    dest,
+                    &marker,
+                )?
+            }
+            DiscardPosition::Quarantined(marker) => publish_cleanup_marker(
+                &backup_paths(&bound_root.resolve(dest)?, dest, tag)?,
+                &located.quarantine.backup,
+                &located.quarantine.marker,
+                dest,
+                &marker,
+            )?,
+            DiscardPosition::Cleanup(cleanup) => cleanup,
+        };
+        checkpoint_hook(DISCARD_AFTER_CLEANUP_STATE)?;
+        if cleanup.backup_present {
+            remove_validated_cleanup(
+                &located.quarantine.backup,
+                &located.quarantine.marker,
+                dest,
+                &mut cleanup,
+                &mut || checkpoint_hook(DISCARD_AFTER_DESCENDANT_REMOVAL),
+            )?;
+        }
+        checkpoint_hook(DISCARD_AFTER_BACKUP_REMOVAL)?;
+        remove_marker_if_unchanged(&located.quarantine.marker, dest, &cleanup.content)?;
+        if fs::symlink_metadata(&located.quarantine.backup).is_ok()
+            || fs::symlink_metadata(&located.quarantine.marker).is_ok()
+        {
+            return Err(VfsError::InvalidInput {
+                message: format!("undo cleanup residue remains for {}", dest.display()),
+            });
+        }
+        Ok(())
+    }
+
+    fn delete_if_proof_matches_prevalidated(
+        &self,
+        bound_root: &BoundRoot,
+        path: &VPath,
+        proof: &MutationProof,
+        tag: &UndoBackupTag,
+        hook: &mut (impl FnMut() + ?Sized),
+    ) -> Result<GuardedDeleteOutcome> {
+        let real = bound_root.resolve(path)?;
+        let mut no_hook = || {};
+        let before = capture_entry_state(&real, path, &mut no_hook)?;
+        if before.proof() != *proof {
+            return Ok(GuardedDeleteOutcome::Stale);
+        }
+        let prepared = self.prepare_stash(&real, path, tag)?;
+        let (paths, marker) = {
+            let _guard = self.lock_mutations()?;
+            bound_root.revalidate()?;
+            let current_real = bound_root.resolve(path)?;
+            let marker = self
+                .commit_prepared_stash_locked(&current_real, path, &prepared)?
+                .ok_or_else(|| VfsError::InvalidInput {
+                    message: format!(
+                        "{} already had an undo backup before guarded delete",
+                        path.display()
+                    ),
+                })?;
+            let paths = backup_paths(&current_real, path, tag)?;
+            (paths, marker)
+        };
+        let after = capture_entry_state(&paths.backup, path, hook)?;
+        if after.fingerprint != before.fingerprint {
+            return Err(VfsError::InvalidInput {
+                message: format!(
+                    "{} changed while guarded delete validated its quarantined entry",
+                    path.display()
+                ),
+            });
+        }
+        let Some(validated) = valid_marker_content(&paths, path) else {
+            return Err(VfsError::InvalidInput {
+                message: format!(
+                    "{} changed after guarded delete validated it",
+                    path.display()
+                ),
+            });
+        };
+        if validated.content != marker.content {
+            return Err(VfsError::InvalidInput {
+                message: format!("{} ownership changed during guarded delete", path.display()),
+            });
+        }
+        self.discard_backup_prevalidated(bound_root, path, tag)?;
+        Ok(GuardedDeleteOutcome::Deleted)
     }
 
     /// [`VfsProvider::list`] with an explicit liveness token threaded into
@@ -145,10 +1519,13 @@ impl LocalProvider {
         // on the path where 100k of them measurably cost ~44 ms (see
         // `classify_file_type`). Staging entries are normally absent, so
         // stat-ing the occasional one is the cheaper trade by far.
+        let ownership_dir = dir.clone();
         let entries = parallel_map(read_dir, entry_result_from_fs, self.stat_pool, liveness)
-            .filter(|item| {
-                item.as_ref()
-                    .map_or(true, |entry| !is_staging_name(entry.name.as_os_str()))
+            .filter(move |item| {
+                item.as_ref().map_or(true, |entry| {
+                    !is_staging_name(entry.name.as_os_str())
+                        && !is_owned_internal_path(&ownership_dir.join(entry.name.as_os_str()))
+                })
             });
         Ok(ListingStream::from_iter(entries))
     }
@@ -157,33 +1534,36 @@ impl LocalProvider {
     /// safe to pass directly to `std::fs` / platform trash calls regardless of
     /// path length.
     fn resolve(&self, path: &VPath) -> Result<PathBuf> {
-        let mut real = self.root.clone();
-        for segment in path.segments() {
-            if segment.as_os_str() == OsStr::new("..") {
-                return Err(VfsError::Other {
-                    message: format!("path traversal segment '..' rejected in {}", path.display()),
-                });
-            }
-            if is_staging_name(segment.as_os_str()) {
-                // Staging files are not on this VFS's surface: `list` omits
-                // them, so letting `metadata`, `read` or `delete` reach one
-                // would be the "hidden from `list` but visible to everything
-                // else" half-measure the atomic-publish contract rules out.
-                // `NotFound` rather than a distinct error because, as far as
-                // any caller of this provider can tell, there is nothing here.
-                return Err(VfsError::NotFound {
-                    path: path.display(),
-                });
-            }
-            real.push(segment.as_os_str());
-        }
-        resolve_fs_path(real).map_err(|err| VfsError::Io {
-            message: format!(
-                "failed to resolve filesystem path for {}: {err}",
-                path.display()
-            ),
-        })
+        resolve_from_root(&self.root, path)
     }
+}
+
+fn resolve_from_root(root: &Path, path: &VPath) -> Result<PathBuf> {
+    let mut real = root.to_path_buf();
+    for segment in path.segments() {
+        if segment.as_os_str() == OsStr::new("..") {
+            return Err(VfsError::Other {
+                message: format!("path traversal segment '..' rejected in {}", path.display()),
+            });
+        }
+        if is_staging_name(segment.as_os_str()) {
+            return Err(VfsError::NotFound {
+                path: path.display(),
+            });
+        }
+        real.push(segment.as_os_str());
+        if is_owned_internal_path(&real) {
+            return Err(VfsError::NotFound {
+                path: path.display(),
+            });
+        }
+    }
+    resolve_fs_path(real).map_err(|err| VfsError::Io {
+        message: format!(
+            "failed to resolve filesystem path for {}: {err}",
+            path.display()
+        ),
+    })
 }
 
 /// Finish resolving a joined root+segments path into the exact form handed
@@ -257,7 +1637,25 @@ impl VfsProvider for LocalProvider {
             // `local_fast_copy`. Advertised only where the OS path is
             // implemented (linux/macos/windows).
             fast_copy: cfg!(any(target_os = "linux", target_os = "macos", windows)),
+            // Linux strong paths stay bound to an accepted root descriptor
+            // through `/proc/self/fd`. macOS and Windows remain ordinary local
+            // providers but do not claim undo safety without that binding.
+            strong_mutation_proof: crate::local_undo::stable_identity_supported(),
+            undo_backup: crate::local_undo::stable_identity_supported()
+                && helm_platform::rename_no_replace_supported(),
         }
+    }
+
+    fn capabilities_at(&self, path: &VPath) -> Result<Capabilities> {
+        let mut capabilities = self.capabilities();
+        if capabilities.strong_mutation_proof {
+            let stable = self
+                .bind_root()
+                .is_ok_and(|root| root.strong_path_supported(path));
+            capabilities.strong_mutation_proof &= stable;
+            capabilities.undo_backup &= stable;
+        }
+        Ok(capabilities)
     }
 
     /// List `path`, resolving each entry's metadata across a small worker
@@ -317,7 +1715,8 @@ impl VfsProvider for LocalProvider {
     }
 
     fn write(&self, path: &VPath, opts: WriteOptions) -> Result<WriteHandle> {
-        let real = self.resolve(path)?;
+        let bound_root = self.bind_root()?;
+        let real = bound_root.resolve(path)?;
         if path.segments().is_empty() {
             return Err(VfsError::InvalidInput {
                 message: "cannot write over the provider root".to_owned(),
@@ -329,7 +1728,7 @@ impl VfsProvider for LocalProvider {
         let parent = real.parent().ok_or_else(|| VfsError::InvalidInput {
             message: format!("{} has no parent directory", path.display()),
         })?;
-        match fs::symlink_metadata(parent) {
+        match fs::metadata(parent) {
             Ok(meta) if meta.is_dir() => {}
             Ok(_) => {
                 return Err(VfsError::NotADirectory {
@@ -357,6 +1756,8 @@ impl VfsProvider for LocalProvider {
             real,
             path.clone(),
             opts.staging_tag.as_ref(),
+            Arc::clone(&self.mutation_lock),
+            bound_root,
         )?)))
     }
 
@@ -370,8 +1771,9 @@ impl VfsProvider for LocalProvider {
         if !self.capabilities().fast_copy {
             return crate::provider::unsupported("fast_copy");
         }
-        let source_os = self.resolve(source)?;
-        let dest_os = self.resolve(dest)?;
+        let bound_root = self.bind_root()?;
+        let source_os = bound_root.resolve(source)?;
+        let dest_os = bound_root.resolve(dest)?;
         if dest.segments().is_empty() {
             return Err(VfsError::InvalidInput {
                 message: "cannot fast-copy over the provider root".to_owned(),
@@ -385,7 +1787,15 @@ impl VfsProvider for LocalProvider {
                 path: source.display(),
             });
         }
-        crate::local_fast_copy::fast_copy_local(&source_os, &dest_os, dest, &opts, on_segment)
+        crate::local_fast_copy::fast_copy_local(
+            &source_os,
+            &dest_os,
+            dest,
+            &opts,
+            &self.mutation_lock,
+            &bound_root,
+            on_segment,
+        )
     }
 
     /// Removes any staging artefact left beside `dest` under `tag`.
@@ -398,12 +1808,80 @@ impl VfsProvider for LocalProvider {
     /// reach an artefact by naming one directly, only by naming the
     /// destination it belongs to.
     fn discard_incomplete(&self, dest: &VPath, tag: &StagingTag) -> Result<()> {
-        let real = self.resolve(dest)?;
+        let bound_root = self.bind_root()?;
+        let _guard = self.lock_mutations()?;
+        bound_root.revalidate()?;
+        let real = bound_root.resolve(dest)?;
         crate::local_write::discard_staged(&real, dest, tag)
     }
 
+    fn capture_mutation_proof(&self, path: &VPath) -> Result<MutationProof> {
+        let bound_root = self.bind_strong_path(path, "capture_mutation_proof", false, false)?;
+        let real = bound_root.resolve(path)?;
+        let proof = crate::local_undo::capture_mutation_proof(&real, path)?;
+        bound_root.require_strong_path(path, "capture_mutation_proof", false)?;
+        Ok(proof)
+    }
+
+    fn mutation_proof_matches(&self, path: &VPath, proof: &MutationProof) -> Result<bool> {
+        let bound_root = self.bind_strong_path(path, "mutation_proof_matches", false, false)?;
+        let real = bound_root.resolve(path)?;
+        let matches = crate::local_undo::mutation_proof_matches(&real, path, proof)?;
+        bound_root.require_strong_path(path, "mutation_proof_matches", false)?;
+        Ok(matches)
+    }
+
+    fn delete_if_proof_matches(
+        &self,
+        path: &VPath,
+        mode: DeleteMode,
+        proof: &MutationProof,
+        tag: &UndoBackupTag,
+    ) -> Result<GuardedDeleteOutcome> {
+        let bound_root = self.bind_strong_path(path, "delete_if_proof_matches", false, false)?;
+        if mode == DeleteMode::Recursive {
+            return Err(VfsError::Unsupported {
+                op: "delete_if_proof_matches_recursive",
+            });
+        }
+        if path.segments().is_empty() {
+            return Err(VfsError::InvalidInput {
+                message: "cannot delete the provider root".to_owned(),
+            });
+        }
+        let mut no_hook = || {};
+        self.delete_if_proof_matches_prevalidated(&bound_root, path, proof, tag, &mut no_hook)
+    }
+
+    fn stash_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> Result<()> {
+        let bound_root = self.bind_strong_path(dest, "stash_undo_backup", true, false)?;
+        let mut no_lock_hook = || {};
+        let mut no_post_move_hook = || {};
+        self.stash_backup_prevalidated(
+            &bound_root,
+            dest,
+            tag,
+            &mut no_lock_hook,
+            &mut no_post_move_hook,
+        )
+        .map(|_| ())
+    }
+
+    fn restore_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> Result<()> {
+        let bound_root = self.bind_strong_path(dest, "restore_undo_backup", true, true)?;
+        self.restore_backup_prevalidated(&bound_root, dest, tag)
+    }
+
+    fn discard_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> Result<()> {
+        let bound_root = self.bind_strong_path(dest, "discard_undo_backup", true, true)?;
+        self.discard_backup_prevalidated(&bound_root, dest, tag)
+    }
+
     fn mkdir(&self, path: &VPath) -> Result<()> {
-        let real = self.resolve(path)?;
+        let bound_root = self.bind_root()?;
+        let _guard = self.lock_mutations()?;
+        bound_root.revalidate()?;
+        let real = bound_root.resolve(path)?;
         if path.segments().is_empty() {
             return Err(VfsError::AlreadyExists {
                 path: path.display(),
@@ -415,7 +1893,7 @@ impl VfsProvider for LocalProvider {
         // on every OS — the conformance suite asserts the variant, not the
         // OS errno.
         if let Some(parent) = real.parent() {
-            match fs::symlink_metadata(parent) {
+            match fs::metadata(parent) {
                 Ok(meta) if !meta.is_dir() => {
                     return Err(VfsError::NotADirectory {
                         path: path.display(),
@@ -432,24 +1910,24 @@ impl VfsProvider for LocalProvider {
     }
 
     fn delete(&self, path: &VPath, mode: DeleteMode) -> Result<()> {
-        let real = self.resolve(path)?;
+        let bound_root = self.bind_root()?;
+        let _guard = self.lock_mutations()?;
+        bound_root.revalidate()?;
+        let real = bound_root.resolve(path)?;
         if path.segments().is_empty() {
             return Err(VfsError::InvalidInput {
                 message: "cannot delete the provider root".to_owned(),
             });
         }
-        let meta = fs::symlink_metadata(&real).map_err(|err| map_io_error(&err, path))?;
-        // A symlink is removed as a link, never followed — deleting a link to
-        // a directory must not delete the directory.
-        if meta.is_dir() {
-            match mode {
-                DeleteMode::Single => fs::remove_dir(&real),
-                DeleteMode::Recursive => fs::remove_dir_all(&real),
-            }
-        } else {
-            fs::remove_file(&real)
+        if mode == DeleteMode::Recursive && contains_owned_backup(&real, path)? {
+            return Err(VfsError::InvalidInput {
+                message: format!(
+                    "cannot recursively delete {} while it contains a private undo backup",
+                    path.display()
+                ),
+            });
         }
-        .map_err(|err| map_io_error(&err, path))
+        delete_resolved(&real, path, mode)
     }
 
     /// Move `from` to `to`, refusing an existing destination unless told.
@@ -469,8 +1947,11 @@ impl VfsProvider for LocalProvider {
     /// a caller never widens it further by doing its own `metadata`-then-
     /// `rename` across an IPC boundary.
     fn rename(&self, from: &VPath, to: &VPath, opts: RenameOptions) -> Result<()> {
-        let real_from = self.resolve(from)?;
-        let real_to = self.resolve(to)?;
+        let bound_root = self.bind_root()?;
+        let _guard = self.lock_mutations()?;
+        bound_root.revalidate()?;
+        let real_from = bound_root.resolve(from)?;
+        let real_to = bound_root.resolve(to)?;
         if from.segments().is_empty() || to.segments().is_empty() {
             return Err(VfsError::InvalidInput {
                 message: "cannot rename the provider root".to_owned(),
@@ -494,6 +1975,12 @@ impl VfsProvider for LocalProvider {
         }
         // `from` must exist, and the error must say so about `from`.
         fs::symlink_metadata(&real_from).map_err(|err| map_io_error(&err, from))?;
+
+        // Do not scan a directory tree here. A same-provider rename carries
+        // owned backup/marker pairs with their physical parent directory, so
+        // they remain private without descendant work. The operation/journal
+        // layer must undo or clean a later ancestor rename before addressing
+        // an earlier sibling backup, restoring its recorded path first.
 
         if let Ok(existing) = fs::symlink_metadata(&real_to) {
             // A directory destination is never replaced, even with
@@ -731,6 +2218,21 @@ fn parent_display(path: &VPath) -> String {
 fn is_descendant(from: &VPath, to: &VPath) -> bool {
     let (from, to) = (from.segments(), to.segments());
     to.len() > from.len() && to[..from.len()] == *from
+}
+
+fn delete_resolved(real: &Path, path: &VPath, mode: DeleteMode) -> Result<()> {
+    let meta = fs::symlink_metadata(real).map_err(|err| map_io_error(&err, path))?;
+    // A symlink is removed as a link, never followed — deleting a link to a
+    // directory must not delete the directory.
+    if meta.is_dir() {
+        match mode {
+            DeleteMode::Single => fs::remove_dir(real),
+            DeleteMode::Recursive => fs::remove_dir_all(real),
+        }
+    } else {
+        fs::remove_file(real)
+    }
+    .map_err(|err| map_io_error(&err, path))
 }
 
 /// Map an [`io::Error`] to the typed [`VfsError`] the trait names for it.

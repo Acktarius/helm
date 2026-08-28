@@ -88,6 +88,10 @@ impl ZipArchiveProvider {
     /// Rebuild the archive applying `edit`, then atomically replace the parent blob.
     fn rewrite(inner: &ZipInner, edit: ZipEdit<'_>) -> Result<()> {
         let old = Self::load_bytes(inner)?;
+        Self::rewrite_loaded(inner, old, edit)
+    }
+
+    fn rewrite_loaded(inner: &ZipInner, old: Vec<u8>, edit: ZipEdit<'_>) -> Result<()> {
         let mut src = Self::open_archive(old)?;
         let mut out = Cursor::new(Vec::new());
         {
@@ -138,6 +142,8 @@ impl VfsProvider for ZipArchiveProvider {
             watch: false,
             atomic_publish: true,
             fast_copy: false,
+            strong_mutation_proof: false,
+            undo_backup: false,
         }
     }
 
@@ -360,7 +366,6 @@ impl VfsProvider for ZipArchiveProvider {
                 path: from.display(),
             });
         }
-
         if to.segments().len() > 1 {
             let parent_key = Self::member_key(&VPath::from_segments(
                 to.segments()[..to.segments().len() - 1].to_vec(),

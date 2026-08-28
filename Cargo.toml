@@ -30,6 +30,7 @@ russh = "=0.60.2"
 russh-sftp = "=2.1.2"
 tokio = { version = "=1.52.1", default-features = false, features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
 rand = { version = "0.10", features = ["thread_rng"] }
+blake3 = "1.8"
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

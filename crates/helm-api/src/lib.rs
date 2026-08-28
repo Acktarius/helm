@@ -1451,6 +1451,34 @@ pub struct TabHistory {
 // would have to take a serde dependency to be queried, and `helm-ops` already
 // has one for its journal.
 
+/// Whether the workspace-global, single-step undo action can run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum UndoState {
+    /// No operation is available to undo, including a slot already spent.
+    Empty,
+    /// Another mutating job prevents undo from running now.
+    Busy,
+    /// The latest operation has a safe inverse and can be undone now.
+    Ready,
+    /// The latest operation cannot be safely undone in Helm.
+    Unavailable,
+}
+
+/// Bounded, frontend-neutral status for the workspace-global undo action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UndoInfo {
+    pub state: UndoState,
+    /// Job that owns the current undo descriptor, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_job_id: Option<JobId>,
+    /// Short source-operation label, such as `"copy"`, when a slot exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_label: Option<String>,
+    /// Short explanation shown when [`Self::state`] is not [`UndoState::Ready`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_reason: Option<String>,
+}
+
 /// What to do when a destination already exists.
 ///
 /// No `Default`: `ARCHITECTURE.md` §5.4 requires that a job never silently
@@ -1999,6 +2027,14 @@ pub enum ApiErrorKind {
     NothingChosen,
     /// The operation engine refused the request.
     Ops,
+    /// No global undo slot is armed, or the prior slot was already spent.
+    UndoEmpty,
+    /// Another mutating job prevents global undo from running now.
+    UndoBusy,
+    /// The latest operation has no complete safe inverse.
+    UndoUnsupported,
+    /// Filesystem state changed or collided with a recorded undo precondition.
+    UndoStaleState,
     /// Listing enumeration hit a first-batch or hard deadline.
     ListingTimeout,
     /// Connections TOML could not be parsed for the saved-connection schema.

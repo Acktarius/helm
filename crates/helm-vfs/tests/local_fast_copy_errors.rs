@@ -2,11 +2,12 @@
 
 #![allow(clippy::expect_used)]
 
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
+use std::thread;
 
 use helm_vfs::{
-    FastCopyOptions, LocalProvider, MountTable, MountedProvider, VPath, VfsError, VfsProvider,
-    WriteOptions,
+    FastCopyOptions, LocalProvider, MountTable, MountedProvider, UndoBackupTag, VPath, VfsError,
+    VfsName, VfsProvider, WriteOptions,
 };
 
 fn vp(path: &str) -> VPath {
@@ -178,4 +179,556 @@ fn fast_copy_rejects_invalid_destination_shapes_without_partial_output() {
         Err(VfsError::IsADirectory { .. })
     ));
     assert!(dir.path().join("destination-dir").is_dir());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fast_copy_cannot_publish_over_a_backup_owned_during_copy() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("source"), b"later fast-copy bytes").expect("source");
+    std::fs::write(dir.path().join("public"), b"original public bytes").expect("public file");
+    let provider = LocalProvider::new(dir.path().to_path_buf());
+    let public = vp("/public");
+    let backup_tag = UndoBackupTag::new("fast-copy-publication").expect("valid backup tag");
+
+    provider
+        .stash_undo_backup(&public, &backup_tag)
+        .expect("discover deterministic backup name");
+    let backup_name = std::fs::read_dir(dir.path())
+        .expect("read root")
+        .map(|entry| entry.expect("entry").file_name())
+        .find(|name| name.to_string_lossy().starts_with(".helm-undo-v1."))
+        .expect("backup name");
+    provider
+        .restore_undo_backup(&public, &backup_tag)
+        .expect("restore after name discovery");
+    let backup = VPath::from_segments(vec![VfsName::from(backup_name.clone())]);
+
+    let mut stashed = false;
+    let mut own_destination_before_publish = |_| {
+        if !stashed {
+            provider
+                .stash_undo_backup(&public, &backup_tag)
+                .expect("own destination during fast-copy");
+            stashed = true;
+        }
+        true
+    };
+    let result = provider.fast_copy(
+        &vp("/source"),
+        &backup,
+        FastCopyOptions::default(),
+        &mut own_destination_before_publish,
+    );
+
+    assert!(matches!(result, Err(VfsError::InvalidInput { .. })));
+    assert_eq!(
+        std::fs::read(dir.path().join(&backup_name)).expect("owned backup survives publication"),
+        b"original public bytes"
+    );
+    assert!(
+        std::fs::read_dir(dir.path())
+            .expect("read root after refusal")
+            .all(|entry| !entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".helm-staging.")),
+        "refused publication removes its staging file"
+    );
+    provider
+        .restore_undo_backup(&public, &backup_tag)
+        .expect("restore preserved backup");
+    assert_eq!(
+        std::fs::read(dir.path().join("public")).expect("restored public file"),
+        b"original public bytes"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn direct_root_fast_copy_publication_waits_for_root_alias_stash() {
+    assert_same_physical_root_fast_copy_publication_waits(true, false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn root_alias_fast_copy_publication_waits_for_direct_root_stash() {
+    assert_same_physical_root_fast_copy_publication_waits(false, false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn same_root_fast_copy_publication_waits_for_stash() {
+    assert_same_physical_root_fast_copy_publication_waits(true, true);
+}
+
+#[cfg(target_os = "linux")]
+fn assert_same_physical_root_fast_copy_publication_waits(
+    writer_is_direct: bool,
+    same_textual_root: bool,
+) {
+    #[derive(Debug, PartialEq, Eq)]
+    enum PublicationEvent {
+        Contended,
+        Finished,
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("source"), b"later fast-copy bytes").expect("source");
+    std::fs::write(dir.path().join("public"), b"original public bytes").expect("public");
+    let alias_parent = tempfile::tempdir().expect("alias parent");
+    let alias = if same_textual_root {
+        dir.path().to_path_buf()
+    } else {
+        let alias = alias_parent.path().join("same-root-alias");
+        std::os::unix::fs::symlink(dir.path(), &alias).expect("create root alias");
+        alias
+    };
+    let root = dir.path().to_path_buf();
+    let (provider_a, provider_b) = if writer_is_direct {
+        (
+            Arc::new(LocalProvider::new(root.clone())),
+            LocalProvider::new(alias),
+        )
+    } else {
+        (
+            Arc::new(LocalProvider::new(alias)),
+            LocalProvider::new(root),
+        )
+    };
+    let public = vp("/public");
+    let backup_tag = UndoBackupTag::new(if same_textual_root {
+        "same-root-fast-copy"
+    } else if writer_is_direct {
+        "direct-writer-fast-copy"
+    } else {
+        "alias-writer-fast-copy"
+    })
+    .expect("valid tag");
+
+    provider_b
+        .stash_undo_backup(&public, &backup_tag)
+        .expect("discover backup name");
+    let backup_name = std::fs::read_dir(dir.path())
+        .expect("read root")
+        .map(|entry| entry.expect("entry").file_name())
+        .find(|name| name.to_string_lossy().starts_with(".helm-undo-v1."))
+        .expect("backup name");
+    provider_b
+        .restore_undo_backup(&public, &backup_tag)
+        .expect("restore after name discovery");
+    let backup = VPath::from_segments(vec![VfsName::from(backup_name.clone())]);
+
+    let (locked_tx, locked_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let public_for_stash = public.clone();
+    let tag_for_stash = backup_tag.clone();
+    let stash_thread = thread::spawn(move || {
+        let mut while_root_lock_is_held = || {
+            locked_tx.send(()).expect("report held root lock");
+            release_rx.recv().expect("release root lock");
+        };
+        provider_b.stash_undo_backup_with_lock_test_hook(
+            &public_for_stash,
+            &tag_for_stash,
+            &mut while_root_lock_is_held,
+        )
+    });
+
+    let (event_tx, event_rx) = mpsc::channel();
+    let contention_tx = event_tx.clone();
+    provider_a.set_mutation_lock_contention_hook(Some(Box::new(move || {
+        contention_tx
+            .send(PublicationEvent::Contended)
+            .expect("report contention");
+    })));
+    let (staged_tx, staged_rx) = mpsc::channel();
+    let (publish_tx, publish_rx) = mpsc::channel();
+    let (result_tx, result_rx) = mpsc::channel();
+    let copy_provider = Arc::clone(&provider_a);
+    let copy_thread = thread::spawn(move || {
+        let mut paused = false;
+        let mut pause_after_staging = |_| {
+            if !paused {
+                staged_tx.send(()).expect("report staged copy");
+                publish_rx.recv().expect("publish staged copy");
+                paused = true;
+            }
+            true
+        };
+        let result = copy_provider.fast_copy(
+            &vp("/source"),
+            &backup,
+            FastCopyOptions::default(),
+            &mut pause_after_staging,
+        );
+        result_tx.send(result).expect("report fast-copy result");
+        event_tx
+            .send(PublicationEvent::Finished)
+            .expect("report finished publication");
+    });
+
+    locked_rx.recv().expect("provider B holds root lock");
+    staged_rx.recv().expect("provider A staged its copy");
+    publish_tx.send(()).expect("attempt publication");
+    let first_event = event_rx.recv().expect("publication event");
+    release_tx.send(()).expect("release provider B");
+
+    stash_thread
+        .join()
+        .expect("stash thread")
+        .expect("provider B owns backup");
+    copy_thread.join().expect("copy thread");
+    assert_eq!(
+        first_event,
+        PublicationEvent::Contended,
+        "publication must wait for the root lock before checking ownership"
+    );
+    assert!(matches!(
+        result_rx.recv().expect("fast-copy result"),
+        Err(VfsError::InvalidInput { .. })
+    ));
+    assert_eq!(
+        std::fs::read(dir.path().join(&backup_name)).expect("owned backup survives"),
+        b"original public bytes"
+    );
+    assert!(
+        std::fs::read_dir(dir.path())
+            .expect("read root after refusal")
+            .all(|entry| !entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".helm-staging.")),
+        "refused publication removes staging residue"
+    );
+    provider_a
+        .restore_undo_backup(&public, &backup_tag)
+        .expect("restore original bytes");
+    assert_eq!(
+        std::fs::read(dir.path().join("public")).expect("restored public"),
+        b"original public bytes"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn parent_root_fast_copy_publication_waits_for_child_root_stash() {
+    assert_overlapping_fast_copy_publication_waits(true, false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn child_root_fast_copy_publication_waits_for_parent_root_stash() {
+    assert_overlapping_fast_copy_publication_waits(false, false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sibling_symlink_view_fast_copy_publication_waits_for_direct_root_stash() {
+    assert_overlapping_fast_copy_publication_waits(true, true);
+}
+
+#[cfg(target_os = "linux")]
+fn assert_overlapping_fast_copy_publication_waits(
+    writer_is_parent: bool,
+    via_sibling_symlink: bool,
+) {
+    #[derive(Debug, PartialEq, Eq)]
+    enum PublicationEvent {
+        Contended,
+        Finished,
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (parent_root, child_root, parent_segment) = if via_sibling_symlink {
+        let first_root = dir.path().join("first");
+        let second_root = dir.path().join("second");
+        std::fs::create_dir(&first_root).expect("first sibling root");
+        std::fs::create_dir(&second_root).expect("second sibling root");
+        std::os::unix::fs::symlink(&second_root, first_root.join("into-second"))
+            .expect("descendant symlink into sibling root");
+        (first_root, second_root, "into-second")
+    } else {
+        let child_root = dir.path().join("child");
+        std::fs::create_dir(&child_root).expect("child root");
+        (dir.path().to_path_buf(), child_root, "child")
+    };
+    std::fs::write(child_root.join("source"), b"later nested fast-copy bytes").expect("source");
+    std::fs::write(child_root.join("public"), b"original nested bytes").expect("public");
+    let parent_public = vp(&format!("/{parent_segment}/public"));
+    let child_public = vp("/public");
+    let backup_tag = UndoBackupTag::new(if writer_is_parent && via_sibling_symlink {
+        "sibling-symlink-fast-copy"
+    } else if via_sibling_symlink {
+        "sibling-direct-fast-copy"
+    } else if writer_is_parent {
+        "nested-parent-fast-copy"
+    } else {
+        "nested-child-fast-copy"
+    })
+    .expect("valid tag");
+    let (writer_root, stasher_root, stasher_dest, writer_source) = if writer_is_parent {
+        (
+            parent_root.clone(),
+            child_root.clone(),
+            child_public.clone(),
+            vp(&format!("/{parent_segment}/source")),
+        )
+    } else {
+        (
+            child_root.clone(),
+            parent_root,
+            parent_public.clone(),
+            vp("/source"),
+        )
+    };
+    let writer = Arc::new(LocalProvider::new(writer_root));
+    let stasher = LocalProvider::new(stasher_root.clone());
+
+    stasher
+        .stash_undo_backup(&stasher_dest, &backup_tag)
+        .expect("discover nested backup name");
+    let backup_name = std::fs::read_dir(&child_root)
+        .expect("read child root")
+        .map(|entry| entry.expect("entry").file_name())
+        .find(|name| name.to_string_lossy().starts_with(".helm-undo-v1."))
+        .expect("backup name");
+    stasher
+        .restore_undo_backup(&stasher_dest, &backup_tag)
+        .expect("restore after name discovery");
+    let writer_backup = if writer_is_parent {
+        VPath::from_segments(vec![
+            VfsName::from(parent_segment),
+            VfsName::from(backup_name.clone()),
+        ])
+    } else {
+        VPath::from_segments(vec![VfsName::from(backup_name.clone())])
+    };
+
+    let (locked_tx, locked_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let dest_for_stash = stasher_dest.clone();
+    let tag_for_stash = backup_tag.clone();
+    let stash_thread = thread::spawn(move || {
+        let mut while_stasher_root_lock_is_held = || {
+            locked_tx.send(()).expect("report stasher root lock");
+            release_rx.recv().expect("release stasher root lock");
+        };
+        stasher.stash_undo_backup_with_lock_test_hook(
+            &dest_for_stash,
+            &tag_for_stash,
+            &mut while_stasher_root_lock_is_held,
+        )
+    });
+
+    let (event_tx, event_rx) = mpsc::channel();
+    let contention_tx = event_tx.clone();
+    writer.set_mutation_lock_contention_hook(Some(Box::new(move || {
+        contention_tx
+            .send(PublicationEvent::Contended)
+            .expect("report nested-root contention");
+    })));
+    let (staged_tx, staged_rx) = mpsc::channel();
+    let (publish_tx, publish_rx) = mpsc::channel();
+    let (result_tx, result_rx) = mpsc::channel();
+    let copy_provider = Arc::clone(&writer);
+    let copy_thread = thread::spawn(move || {
+        let mut paused = false;
+        let mut pause_after_staging = |_| {
+            if !paused {
+                staged_tx.send(()).expect("report staged copy");
+                publish_rx.recv().expect("publish staged copy");
+                paused = true;
+            }
+            true
+        };
+        let result = copy_provider.fast_copy(
+            &writer_source,
+            &writer_backup,
+            FastCopyOptions::default(),
+            &mut pause_after_staging,
+        );
+        result_tx.send(result).expect("report fast-copy result");
+        event_tx
+            .send(PublicationEvent::Finished)
+            .expect("report finished publication");
+    });
+
+    locked_rx.recv().expect("stasher holds hierarchy lock");
+    staged_rx.recv().expect("writer staged its copy");
+    publish_tx.send(()).expect("attempt nested publication");
+    let first_event = event_rx.recv().expect("publication event");
+    release_tx.send(()).expect("release stasher");
+
+    stash_thread
+        .join()
+        .expect("stash thread")
+        .expect("stasher owns nested backup");
+    copy_thread.join().expect("copy thread");
+    assert_eq!(
+        first_event,
+        PublicationEvent::Contended,
+        "overlapping parent and child roots must contend"
+    );
+    assert!(matches!(
+        result_rx.recv().expect("fast-copy result"),
+        Err(VfsError::InvalidInput { .. })
+    ));
+    assert_eq!(
+        std::fs::read(child_root.join(&backup_name)).expect("owned nested backup survives"),
+        b"original nested bytes"
+    );
+    assert!(
+        std::fs::read_dir(&child_root)
+            .expect("read child root after refusal")
+            .all(|entry| !entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".helm-staging.")),
+        "refused nested publication removes staging residue"
+    );
+    LocalProvider::new(stasher_root)
+        .restore_undo_backup(&stasher_dest, &backup_tag)
+        .expect("restore exact nested bytes");
+    assert_eq!(
+        std::fs::read(child_root.join("public")).expect("restored nested public"),
+        b"original nested bytes"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fast_copy_publication_refuses_when_bound_root_is_replaced_before_lock() {
+    let parent = tempfile::tempdir().expect("temporary parent");
+    let root = parent.path().join("provider-root");
+    let accepted_root = parent.path().join("accepted-root");
+    std::fs::create_dir(&root).expect("provider root");
+    std::fs::write(root.join("source"), b"descriptor-bound fast-copy bytes").expect("source bytes");
+    let provider = LocalProvider::new(root.clone());
+    let mut replaced = false;
+    let root_for_callback = root.clone();
+    let accepted_for_callback = accepted_root.clone();
+    let mut replace_after_staging = |_| {
+        if !replaced {
+            std::fs::rename(&root_for_callback, &accepted_for_callback)
+                .expect("relocate accepted root");
+            std::fs::create_dir(&root_for_callback).expect("install replacement root");
+            std::fs::write(root_for_callback.join("published"), b"replacement bytes")
+                .expect("replacement entry");
+            replaced = true;
+        }
+        true
+    };
+
+    assert!(matches!(
+        provider.fast_copy(
+            &vp("/source"),
+            &vp("/published"),
+            FastCopyOptions::default(),
+            &mut replace_after_staging,
+        ),
+        Err(VfsError::InvalidInput { .. })
+    ));
+
+    assert!(replaced, "copy callback must replace the textual root");
+    assert_eq!(
+        std::fs::read(root.join("published")).expect("replacement survives"),
+        b"replacement bytes"
+    );
+    assert!(!accepted_root.join("published").exists());
+    assert!(
+        std::fs::read_dir(&accepted_root)
+            .expect("accepted entries")
+            .all(|entry| !entry
+                .expect("accepted entry")
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".helm-staging.")),
+        "fast-copy publication removes descriptor-bound staging residue"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn child_fast_copy_refuses_when_parent_relocates_its_bound_root_first() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let child_root = dir.path().join("child");
+    let relocated_root = dir.path().join("relocated");
+    std::fs::create_dir(&child_root).expect("child root");
+    std::fs::write(child_root.join("source"), b"accepted fast-copy bytes").expect("child source");
+    std::fs::write(dir.path().join("holder"), b"parent lock holder").expect("holder entry");
+    let child = Arc::new(LocalProvider::new(child_root.clone()));
+    let parent = LocalProvider::new(dir.path().to_path_buf());
+    let (contended_tx, contended_rx) = mpsc::channel();
+    child.set_mutation_lock_contention_hook(Some(Box::new(move || {
+        contended_tx
+            .send(())
+            .expect("report fast-copy publication waiting");
+    })));
+    let (result_tx, result_rx) = mpsc::channel();
+    let mut child_thread = None;
+    let child_root_for_hook = child_root.clone();
+    let relocated_for_hook = relocated_root.clone();
+    let mut relocate_while_parent_lock_is_held = || {
+        let child_for_thread = Arc::clone(&child);
+        let result_tx = result_tx.clone();
+        child_thread = Some(thread::spawn(move || {
+            let result = child_for_thread.fast_copy(
+                &vp("/source"),
+                &vp("/published"),
+                FastCopyOptions::default(),
+                &mut |_| true,
+            );
+            result_tx.send(result).expect("report fast-copy result");
+        }));
+        contended_rx
+            .recv()
+            .expect("fast-copy publication bound and waiting");
+        std::fs::rename(&child_root_for_hook, &relocated_for_hook).expect("relocate child root");
+        std::fs::create_dir(&child_root_for_hook).expect("install replacement child root");
+        std::fs::write(child_root_for_hook.join("published"), b"replacement bytes")
+            .expect("replacement publication path");
+    };
+    let holder_tag = UndoBackupTag::new("parent-first-fast-holder").expect("valid tag");
+
+    parent
+        .stash_undo_backup_with_lock_test_hook(
+            &vp("/holder"),
+            &holder_tag,
+            &mut relocate_while_parent_lock_is_held,
+        )
+        .expect("parent completes its held mutation");
+    child_thread
+        .take()
+        .expect("fast-copy thread started")
+        .join()
+        .expect("fast-copy thread");
+
+    assert!(matches!(
+        result_rx.recv().expect("fast-copy result"),
+        Err(VfsError::InvalidInput { .. })
+    ));
+    assert_eq!(
+        std::fs::read(child_root.join("published")).expect("replacement survives"),
+        b"replacement bytes"
+    );
+    assert_eq!(
+        std::fs::read(relocated_root.join("source")).expect("accepted source survives"),
+        b"accepted fast-copy bytes"
+    );
+    assert!(
+        std::fs::read_dir(&relocated_root)
+            .expect("relocated entries")
+            .all(|entry| {
+                let name = entry.expect("relocated entry").file_name();
+                name != "published" && !name.to_string_lossy().starts_with(".helm-")
+            }),
+        "refused fast copy leaves no output or staging residue in the relocated root"
+    );
+    parent
+        .restore_undo_backup(&vp("/holder"), &holder_tag)
+        .expect("restore parent holder");
 }

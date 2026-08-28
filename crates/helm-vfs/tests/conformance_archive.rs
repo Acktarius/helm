@@ -147,10 +147,21 @@ fn tar_gz_under_test() -> ProviderUnderTest {
 /// Archives do not advertise `fast_copy` (F75); those two cases skip by
 /// capability. `watch: false` still does not produce runner skips (no case
 /// requires `Capability::Watch`); watch refusal is covered inside
-/// `capability_flags_are_obligations`.
+/// `capability_flags_are_obligations`. Proof and backup cases skip because an
+/// archive rewrite cannot conditionally publish against the exact blob read,
+/// so writable archives keep both undo capability flags false.
 const ARCHIVE_EXPECTED_SKIPS: &[&str] = &[
     "fast_copy_round_trip_is_byte_exact",
     "cancelled_fast_copy_leaves_no_destination_or_enumerable_temporary",
+    "same_size_file_edit_invalidates_a_mutation_proof",
+    "directory_child_set_mutation_invalidates_a_mutation_proof",
+    "guarded_delete_refuses_stale_state_and_preserves_changed_bytes",
+    "guarded_delete_with_a_matching_proof_removes_the_entry",
+    "guarded_recursive_directory_delete_is_refused",
+    "stashing_and_restoring_a_destination_is_private_and_byte_exact",
+    "occupied_restore_refuses_without_losing_either_entry",
+    "exact_tag_cleanup_preserves_another_backup_and_a_user_lookalike",
+    "ancestor_rename_carries_exact_backup_ownership",
 ];
 
 #[test]

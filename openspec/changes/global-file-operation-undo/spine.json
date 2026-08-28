@@ -1,0 +1,42 @@
+{
+  "change": "global-file-operation-undo",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "operation-undo + operation-engine + queue-persistence",
+      "library": "crates/helm-ops receipt, journal, planner, runner, and engine",
+      "runtimeOwner": "registered file.undo command submitting an Engine reverse job",
+      "writes": "durable undo journal records, exact provider backups, and reversed VFS effects",
+      "reads": "completed runner outcomes, mutation proofs, queue state, and undo receipts",
+      "uiConsumer": "Query::Undo; helm-cli undo; desktop activity row; helm-tui chord/message surface",
+      "evidence": "crates/helm-ops undo tests; apps/helm-cli/tests/undo.rs; openspec/changes/global-file-operation-undo/e2e.json"
+    },
+    {
+      "capability": "vfs-provider undo proofs and exact backups",
+      "library": "crates/helm-vfs provider contract plus local, SFTP, archive, and FakeVfs implementations",
+      "runtimeOwner": "helm-ops receipt capture, overwrite execution, reverse planning, and cleanup",
+      "writes": "journal-tagged sibling backup artifacts and provider mutation proofs",
+      "reads": "current provider entry identity/content state",
+      "uiConsumer": "global undo availability and stale-state reason through Query::Undo",
+      "evidence": "helm-vfs conformance/local/provider tests and helm-ops overwrite/stale regression tests"
+    },
+    {
+      "capability": "os-trash exact restore",
+      "library": "crates/helm-platform Trash port, OsTrash, and FakeTrash",
+      "runtimeOwner": "helm-ops Trash item execution and Trashed inverse execution",
+      "writes": "OS trash item and versioned exact restore receipt; restored original path on undo",
+      "reads": "platform trash enumeration/identity and original-path collision state",
+      "uiConsumer": "global undo ready/unavailable status and reverse-job errors",
+      "evidence": "helm-platform trash tests; helm-ops trash undo tests; CLI supported-trash product loop"
+    },
+    {
+      "capability": "frontend API, Ctrl+Z, and global desktop control",
+      "library": "crates/helm-api UndoInfo/errors; helm-core command/query/keymap; desktop Solid activity row",
+      "runtimeOwner": "Workspace Query::Undo and file.undo dispatch reached through core chord resolution and shared command gateway",
+      "writes": "one reverse job submission or a typed refusal with no filesystem mutation",
+      "reads": "engine global undo status and source job id",
+      "uiConsumer": "desktop undo arrow, command palette, multi-rename dialog, TUI, and CLI",
+      "evidence": "helm-api/core snapshots and command tests; desktop unit/Playwright undo tests; CLI/TUI product loops"
+    }
+  ]
+}

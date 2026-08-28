@@ -15,6 +15,7 @@ unrar = ["dep:unrar"]
 soak-diag = []
 
 [dependencies]
+serde = { workspace = true }
 notify = "8"
 thiserror = { workspace = true }
 helm-platform = { path = "../helm-platform" }
@@ -28,6 +29,7 @@ russh = { workspace = true }
 russh-sftp = { workspace = true }
 tokio = { workspace = true }
 rand = { workspace = true }
+blake3 = { workspace = true }
 
 # Platform fast-copy syscalls (`copy_file_range`, `FICLONE`, …). Unix only.
 [target.'cfg(unix)'.dependencies]

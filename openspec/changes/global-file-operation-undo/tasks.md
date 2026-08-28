@@ -1,11 +1,11 @@
 ## 1. Shared contracts and test doubles
 
-- [ ] 1.1 Add failing `helm-api` schema/snapshot tests for `UndoInfo`, undo states, source job labels, and typed empty/busy/unsupported/stale errors; then add the wire types.
-- [ ] 1.2 Add failing `helm-vfs` conformance tests for strong mutation proofs, same-size edits, exact undo-backup tags, hidden listings, and lookalike preservation; then extend `VfsProvider` and `FakeVfs`.
-- [ ] 1.3 Implement local-provider proof and journal-owned sibling-backup support, with real-disk regression tests that do not use wall-clock assertions.
-- [ ] 1.4 Implement SFTP/archive capability reporting and supported proof/backup paths without weakening unsupported providers to size/mtime guesses; cover each provider branch with narrow tests.
-- [ ] 1.5 Add failing `helm-platform` tests for restorable and non-restorable trash outcomes, exact receipt round-trip, stale receipt, twins, and occupied-original refusal; then extend `Trash` and `FakeTrash`.
-- [ ] 1.6 Implement exact Linux/Windows trash receipt restore through the existing `trash` crate and explicit non-restorable capability on unsupported backends, with the three-OS platform test matrix.
+- [x] 1.1 Add failing `helm-api` schema/snapshot tests for `UndoInfo`, undo states, source job labels, and typed empty/busy/unsupported/stale errors; then add the wire types.
+- [x] 1.2 Add failing `helm-vfs` conformance tests for strong mutation proofs, same-size edits, exact undo-backup tags, hidden listings, and lookalike preservation; then extend `VfsProvider` and `FakeVfs`.
+- [x] 1.3 Implement local-provider proof and journal-owned sibling-backup support, with real-disk regression tests that do not use wall-clock assertions.
+- [x] 1.4 Implement SFTP/archive capability reporting and supported proof/backup paths without weakening unsupported providers to size/mtime guesses; cover each provider branch with narrow tests.
+- [x] 1.5 Add failing `helm-platform` tests for restorable and non-restorable trash outcomes, exact receipt round-trip, stale receipt, twins, and occupied-original refusal; then extend `Trash` and `FakeTrash`.
+- [x] 1.6 Implement exact no-overwrite Linux trash receipt restore, explicit non-restorable Windows/macOS capability until a safe native restore exists, and the three-OS platform test matrix.
 
 ## 2. Durable undo journal
 

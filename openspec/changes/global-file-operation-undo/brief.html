@@ -1,0 +1,89 @@
+<!-- forge-brief-specs-hash:dacfe226dd2197d6 -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Global file-operation undo — operator brief</title>
+  <style>
+    body { margin: 0; background: #f7f7f8; color: #202124; font: 16px/1.55 system-ui, sans-serif; }
+    main { max-width: 48rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+    h1 { font-size: 2rem; line-height: 1.2; }
+    h2 { margin-top: 2rem; font-size: 1.25rem; }
+    code { padding: .1rem .3rem; background: #e9eaec; border-radius: 4px; }
+    li + li { margin-top: .35rem; }
+    pre.mermaid { overflow-x: auto; padding: 1rem; background: #fff; border: 1px solid #ddd; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>One safe undo for file operations</h1>
+
+    <h2>TL;DR</h2>
+    <p>Helm will gain one global undo step for completed file work, reached with
+      <code>Ctrl+Z</code>, the command palette, CLI, TUI, or a small desktop arrow.
+      Undo will refuse instead of deleting or replacing data that changed after
+      the original action.</p>
+
+    <h2>What you'll get</h2>
+    <ul>
+      <li>Undo for safe copy, move, rename, multi-rename, create, make-directory, pack, overwrite, and OS-trash results.</li>
+      <li>One durable undo slot shared by both panes and preserved across restart.</li>
+      <li>Exact restoration of overwritten destinations when Helm retained their provider-side backup.</li>
+      <li>Clear refusal when a copied result changed, an original path is occupied, trash cannot be identified exactly, or work is still running.</li>
+      <li>A counter-clockwise arrow beside global queue progress, outside either pane.</li>
+      <li>A headless <code>helm-cli undo</code> path proving the same core behavior as the desktop and TUI.</li>
+    </ul>
+
+    <h2>How it works</h2>
+    <p>Each completed operation records what actually changed and the safe inverse
+      for those effects. <code>file.undo</code> checks that the current paths still
+      match, then submits one ordinary reverse job through the durable queue. The
+      active pane never chooses what gets undone.</p>
+    <pre class="mermaid">
+flowchart LR
+  Action[Completed file job] --> Receipt[Durable undo receipt]
+  Receipt --> Status[Global undo status]
+  Status --> Entry[Ctrl+Z / icon / CLI / TUI]
+  Entry --> Check[Check proofs and collisions]
+  Check -->|safe| Reverse[Journaled reverse job]
+  Check -->|changed or unsupported| Refuse[Preserve data and explain]
+    </pre>
+
+    <h2>What changes for you</h2>
+    <ul>
+      <li><code>Ctrl+Z</code> becomes the shipped global file-undo shortcut.</li>
+      <li>The desktop gets one focusable undo arrow beside queue progress; its tooltip names the action or explains why it is unavailable.</li>
+      <li>Multi-rename uses the same global slot instead of private undo state.</li>
+      <li>Permanent delete remains permanent and creates an undo barrier rather than being skipped silently.</li>
+    </ul>
+
+    <h2>Risks and open questions</h2>
+    <ul>
+      <li>Not every provider or OS trash backend can supply a strong identity. Those operations complete normally but are marked non-undoable in Helm.</li>
+      <li>Provider-side overwrite backups use space until the slot is replaced or spent; cleanup is journaled and retried after restart.</li>
+      <li>A race can still occur after preflight. Provider calls must refuse stale data at the write boundary, and any completed inverse work stays checkpointed.</li>
+    </ul>
+
+    <h2>Out of scope</h2>
+    <ul>
+      <li>Multiple undo levels, redo, selective undo, or a history screen.</li>
+      <li>Undo for Shift+Delete, external-editor changes, or writes made outside Helm.</li>
+      <li>Forcing overwrite when an undo collides with newer user data.</li>
+    </ul>
+
+    <h2>Work overview</h2>
+    <ul>
+      <li>Shared API, VFS, and trash contracts — 6 tasks.</li>
+      <li>Durable receipts, recovery, and backup cleanup — 5 tasks.</li>
+      <li>Safe reverse-job execution across operation types — 8 tasks.</li>
+      <li>Core query, command, multi-rename, and keymap wiring — 5 tasks.</li>
+      <li>CLI and TUI product paths — 4 tasks.</li>
+      <li>Desktop status, icon, command route, and real-webview checks — 6 tasks.</li>
+      <li>Docs, scoped checks, full verification, and archive judgment — 5 tasks.</li>
+    </ul>
+  </main>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

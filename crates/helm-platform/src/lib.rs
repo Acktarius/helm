@@ -17,7 +17,10 @@
 //! Import through the module path (same style as drives):
 //!
 //! ```ignore
-//! use helm_platform::trash::{FakeTrash, OsTrash, Trash, TrashError};
+//! use helm_platform::trash::{
+//!     FakeTrash, OsTrash, Trash, TrashError, TrashMoveOutcome, TrashReceipt,
+//!     TrashRestoreError,
+//! };
 //! ```
 //!
 //! Production injects [`trash::OsTrash`]; tests inject [`trash::FakeTrash`].
@@ -85,8 +88,13 @@ pub mod drives;
 pub mod editor;
 pub mod opener;
 pub mod paths;
+mod rename_no_replace;
 pub mod terminal;
 pub mod trash;
+
+pub use rename_no_replace::{
+    rename as rename_no_replace, supported as rename_no_replace_supported,
+};
 
 /// Errors from platform (OS) integration.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]

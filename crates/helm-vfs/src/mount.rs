@@ -235,6 +235,8 @@ fn intersect_capabilities(
         watch: a.watch && b.watch,
         atomic_publish: a.atomic_publish && b.atomic_publish,
         fast_copy: a.fast_copy && b.fast_copy,
+        strong_mutation_proof: a.strong_mutation_proof && b.strong_mutation_proof,
+        undo_backup: a.undo_backup && b.undo_backup,
     }
 }
 
@@ -312,8 +314,7 @@ impl MountedProvider {
     /// Short read lock only for resolve — capability flags are read from the
     /// cloned provider `Arc` after the lock drops.
     pub fn capabilities_at(&self, path: &VPath) -> Result<crate::provider::Capabilities> {
-        let (provider, _) = self.resolve(path)?;
-        Ok(provider.capabilities())
+        <Self as VfsProvider>::capabilities_at(self, path)
     }
 
     /// Coarse identity of the provider serving `path`.
@@ -345,6 +346,19 @@ impl MountedProvider {
     fn route(&self, path: &VPath) -> Result<(Arc<dyn VfsProvider + Send + Sync>, VPath)> {
         self.resolve(path)
     }
+
+    fn route_if_supported(
+        &self,
+        path: &VPath,
+        op: &'static str,
+        supported: fn(crate::provider::Capabilities) -> bool,
+    ) -> Result<(Arc<dyn VfsProvider + Send + Sync>, VPath)> {
+        let (provider, relative) = self.route(path)?;
+        if !supported(provider.capabilities_at(&relative)?) {
+            return Err(VfsError::Unsupported { op });
+        }
+        Ok((provider, relative))
+    }
 }
 
 impl VfsProvider for MountedProvider {
@@ -369,6 +383,11 @@ impl VfsProvider for MountedProvider {
             caps = intersect_capabilities(caps, provider.capabilities());
         }
         caps
+    }
+
+    fn capabilities_at(&self, path: &VPath) -> Result<crate::provider::Capabilities> {
+        let (provider, relative) = self.resolve(path)?;
+        provider.capabilities_at(&relative)
     }
 
     fn list(
@@ -420,6 +439,64 @@ impl VfsProvider for MountedProvider {
             return crate::provider::unsupported("fast_copy");
         }
         from_provider.fast_copy(&from_relative, &to_relative, opts, on_segment)
+    }
+
+    fn capture_mutation_proof(&self, path: &VPath) -> Result<crate::provider::MutationProof> {
+        let (provider, relative) =
+            self.route_if_supported(path, "capture_mutation_proof", |caps| {
+                caps.strong_mutation_proof
+            })?;
+        provider.capture_mutation_proof(&relative)
+    }
+
+    fn mutation_proof_matches(
+        &self,
+        path: &VPath,
+        proof: &crate::provider::MutationProof,
+    ) -> Result<bool> {
+        let (provider, relative) =
+            self.route_if_supported(path, "mutation_proof_matches", |caps| {
+                caps.strong_mutation_proof
+            })?;
+        provider.mutation_proof_matches(&relative, proof)
+    }
+
+    fn delete_if_proof_matches(
+        &self,
+        path: &VPath,
+        mode: crate::provider::DeleteMode,
+        proof: &crate::provider::MutationProof,
+        tag: &crate::provider::UndoBackupTag,
+    ) -> Result<crate::provider::GuardedDeleteOutcome> {
+        let (provider, relative) =
+            self.route_if_supported(path, "delete_if_proof_matches", |caps| {
+                caps.strong_mutation_proof
+            })?;
+        provider.delete_if_proof_matches(&relative, mode, proof, tag)
+    }
+
+    fn stash_undo_backup(&self, dest: &VPath, tag: &crate::provider::UndoBackupTag) -> Result<()> {
+        let (provider, relative) =
+            self.route_if_supported(dest, "stash_undo_backup", |caps| caps.undo_backup)?;
+        provider.stash_undo_backup(&relative, tag)
+    }
+
+    fn restore_undo_backup(
+        &self,
+        dest: &VPath,
+        tag: &crate::provider::UndoBackupTag,
+    ) -> Result<()> {
+        let (provider, relative) = self.route(dest)?;
+        provider.restore_undo_backup(&relative, tag)
+    }
+
+    fn discard_undo_backup(
+        &self,
+        dest: &VPath,
+        tag: &crate::provider::UndoBackupTag,
+    ) -> Result<()> {
+        let (provider, relative) = self.route(dest)?;
+        provider.discard_undo_backup(&relative, tag)
     }
 
     fn mkdir(&self, path: &VPath) -> Result<()> {
@@ -505,6 +582,8 @@ mod tests {
             watch: true,
             atomic_publish: true,
             fast_copy: false,
+            strong_mutation_proof: false,
+            undo_backup: false,
         }
     }
 
@@ -522,6 +601,8 @@ mod tests {
             watch: false,
             atomic_publish: false,
             fast_copy: false,
+            strong_mutation_proof: false,
+            undo_backup: false,
         }
     }
 

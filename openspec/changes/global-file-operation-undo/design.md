@@ -88,7 +88,7 @@ When a newer action replaces the slot or undo succeeds, cleanup removes obsolete
 
 ### 6. Trash restoration is capability-based and exact
 
-The platform `Trash` port will return `Restorable(receipt)` or `MovedWithoutReceipt(reason)` for a successful move, and will accept the exact receipt for restore. Linux and Windows can use the `trash` crate's item id/list/restore surface. A backend that cannot identify and restore the exact item, including a platform limitation or an archive-member fallback, reports success for the trash action but makes the whole action honestly non-undoable in Helm. Manual recovery from the OS Trash remains possible.
+The platform `Trash` port will return `Restorable(receipt)` or `MovedWithoutReceipt(reason)` for a successful move, and will accept the exact receipt for restore. Linux uses the `trash` crate's exact item identity, but Helm performs the final restore with its own atomic no-replace move. The available Windows restore path checks for collisions separately and may overwrite a path created during that race, so Windows reports `MovedWithoutReceipt` until a safe native no-overwrite restore exists; macOS is likewise non-restorable. Any backend that cannot identify and restore the exact item, including a platform limitation or an archive-member fallback, reports success for the trash action but makes the whole action honestly non-undoable in Helm. Manual recovery from the OS Trash remains possible.
 
 Matching “the newest item with this filename” is not allowed. A receipt must carry the platform item identity and original path, and restore must refuse collisions. OS-specific representations stay private to `helm-platform`; the journal stores a versioned portable envelope.
 

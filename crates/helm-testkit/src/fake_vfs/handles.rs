@@ -8,7 +8,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use helm_vfs::{ReadSource, Result as VfsResult, VPath, VfsError, WriteSink};
+use helm_vfs::{
+    MutationProof, ReadSource, Result as VfsResult, VPath, VfsError, WritePublication, WriteSink,
+};
 
 use super::faults::{ChunkOutcome, FaultSchedule};
 use super::model::{FileBody, StageId, Tree};
@@ -107,6 +109,14 @@ impl StagedWriteSink {
             ),
         }
     }
+
+    fn publish(&mut self) -> VfsResult<MutationProof> {
+        if !self.live {
+            return Err(Self::spent());
+        }
+        self.live = false;
+        lock_or_recover(&self.tree).publish(self.stage, &self.dest)
+    }
 }
 
 impl WriteSink for StagedWriteSink {
@@ -143,11 +153,13 @@ impl WriteSink for StagedWriteSink {
     }
 
     fn finish(&mut self) -> VfsResult<()> {
-        if !self.live {
-            return Err(Self::spent());
-        }
-        self.live = false;
-        lock_or_recover(&self.tree).publish(self.stage, &self.dest)
+        self.publish().map(|_| ())
+    }
+
+    fn finish_with_proof(&mut self) -> VfsResult<WritePublication> {
+        Ok(WritePublication {
+            proof: Some(self.publish()?),
+        })
     }
 
     fn abandon(&mut self) {

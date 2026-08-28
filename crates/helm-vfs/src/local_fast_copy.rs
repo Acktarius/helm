@@ -10,6 +10,8 @@ use std::io;
 use std::path::Path;
 
 use crate::error::{Result, VfsError};
+use crate::local::{acquire_mutation_lock, BoundRoot, RootMutationLock};
+use crate::local_undo::is_owned_internal_path;
 use crate::local_write::{staging_basename, STAGING_PREFIX};
 use crate::provider::{FastCopyMechanism, FastCopyOptions, FastCopyProgress, FastCopyReport};
 use crate::vpath::VPath;
@@ -38,6 +40,8 @@ pub(crate) fn fast_copy_local(
     dest_os: &Path,
     dest_vpath: &VPath,
     opts: &FastCopyOptions,
+    mutation_lock: &RootMutationLock,
+    bound_root: &BoundRoot,
     on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
 ) -> Result<FastCopyReport> {
     let parent = dest_os.parent().ok_or_else(|| VfsError::InvalidInput {
@@ -47,7 +51,7 @@ pub(crate) fn fast_copy_local(
         ),
     })?;
 
-    match fs::symlink_metadata(parent) {
+    match fs::metadata(parent) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => {
             return Err(VfsError::NotADirectory {
@@ -86,7 +90,7 @@ pub(crate) fn fast_copy_local(
     let result = fast_copy_into_staging(source_os, &staging, dest_vpath, on_segment);
     match result {
         Ok(report) => {
-            publish_staged(&staging, dest_os, dest_vpath)?;
+            publish_staged(&staging, dest_os, dest_vpath, mutation_lock, bound_root)?;
             Ok(report)
         }
         Err(err) => {
@@ -96,7 +100,33 @@ pub(crate) fn fast_copy_local(
     }
 }
 
-fn publish_staged(staging: &Path, dest: &Path, dest_vpath: &VPath) -> Result<()> {
+fn publish_staged(
+    staging: &Path,
+    dest: &Path,
+    dest_vpath: &VPath,
+    mutation_lock: &RootMutationLock,
+    bound_root: &BoundRoot,
+) -> Result<()> {
+    let _guard = match acquire_mutation_lock(mutation_lock) {
+        Ok(guard) => guard,
+        Err(err) => {
+            let _ = fs::remove_file(staging);
+            return Err(err);
+        }
+    };
+    if let Err(err) = bound_root.revalidate() {
+        let _ = fs::remove_file(staging);
+        return Err(err);
+    }
+    if is_owned_internal_path(dest) {
+        let _ = fs::remove_file(staging);
+        return Err(VfsError::InvalidInput {
+            message: format!(
+                "cannot publish {} over a private undo backup",
+                dest_vpath.display()
+            ),
+        });
+    }
     if let Ok(meta) = fs::symlink_metadata(dest) {
         if meta.is_dir() {
             let _ = fs::remove_file(staging);
@@ -151,6 +181,8 @@ fn linux_fast_copy(
     on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
 ) -> Result<FastCopyReport> {
     let src = File::open(source_os).map_err(|err| map_io(err, source_os, "open source"))?;
+    #[cfg(debug_assertions)]
+    crate::local_undo::record_content_open();
     let src_meta = src
         .metadata()
         .map_err(|err| map_io(err, source_os, "stat source"))?;
@@ -177,6 +209,7 @@ fn linux_fast_copy(
         return Ok(FastCopyReport {
             bytes_copied: len,
             mechanism: FastCopyMechanism::Reflink,
+            proof: None,
         });
     }
 
@@ -188,6 +221,8 @@ fn linux_fast_copy(
     let mut offset_src: u64 = 0;
     let mut offset_dst: u64 = 0;
     while offset_dst < len {
+        #[cfg(debug_assertions)]
+        crate::local_undo::record_content_read();
         let want = (len - offset_dst).min(FAST_COPY_SEGMENT_BYTES);
         let copied = copy_file_range_loop(&src, &mut offset_src, &dst, &mut offset_dst, want)
             .map_err(|err| map_copy_file_range_err(err, source_os, staging, dest_vpath))?;
@@ -215,6 +250,7 @@ fn linux_fast_copy(
     Ok(FastCopyReport {
         bytes_copied: offset_dst,
         mechanism: FastCopyMechanism::CopyFileRange,
+        proof: None,
     })
 }
 
@@ -437,6 +473,7 @@ fn macos_fast_copy(
         return Ok(FastCopyReport {
             bytes_copied: len,
             mechanism: FastCopyMechanism::CloneFile,
+            proof: None,
         });
     };
 
@@ -446,6 +483,7 @@ fn macos_fast_copy(
     Ok(FastCopyReport {
         bytes_copied: len,
         mechanism,
+        proof: None,
     })
 }
 
@@ -463,6 +501,7 @@ fn windows_fast_copy(
     Ok(FastCopyReport {
         bytes_copied: len,
         mechanism: FastCopyMechanism::CopyFileEx,
+        proof: None,
     })
 }
 
@@ -557,6 +596,8 @@ mod tests {
             &dst,
             &dest_vpath,
             &FastCopyOptions::default(),
+            &RootMutationLock::new(dir.path().to_path_buf()),
+            &BoundRoot::open(dir.path()).expect("bound root"),
             &mut |_| {
                 ticks += 1;
                 true
@@ -596,6 +637,8 @@ mod tests {
             &dst,
             &dest_vpath,
             &FastCopyOptions::default(),
+            &RootMutationLock::new(dir.path().to_path_buf()),
+            &BoundRoot::open(dir.path()).expect("bound root"),
             &mut |_| {
                 calls.fetch_add(1, Ordering::SeqCst);
                 false
@@ -669,6 +712,8 @@ mod tests {
             &dst,
             &dest_vpath,
             &FastCopyOptions::default(),
+            &RootMutationLock::new(dir.path().to_path_buf()),
+            &BoundRoot::open(dir.path()).expect("bound root"),
             &mut |_| true,
         )
         .expect("fast copy on the forced CFR test path");
@@ -716,6 +761,8 @@ mod tests {
             &dst,
             &dest_vpath,
             &FastCopyOptions::default(),
+            &RootMutationLock::new(dir.path().to_path_buf()),
+            &BoundRoot::open(dir.path()).expect("bound root"),
             &mut |_| true,
         )
         .expect("fast copy");
@@ -744,6 +791,8 @@ mod tests {
             &FastCopyOptions {
                 staging_tag: Some(tag.clone()),
             },
+            &RootMutationLock::new(dir.path().to_path_buf()),
+            &BoundRoot::open(dir.path()).expect("bound root"),
             &mut |_| {
                 if let Ok(mut slot) = staging_seen.lock() {
                     if slot.is_none() {
@@ -785,6 +834,8 @@ mod tests {
             &FastCopyOptions {
                 staging_tag: Some(tag),
             },
+            &RootMutationLock::new(dir.path().to_path_buf()),
+            &BoundRoot::open(dir.path()).expect("bound root"),
             &mut |_| true,
         )
         .expect("tagged fast copy");

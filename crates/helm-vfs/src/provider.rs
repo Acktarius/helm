@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::Arc;
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
 /// Maximum number of watch events buffered in a [`WatchStream`] channel.
 ///
 /// F77: an unbounded `mpsc` retained every undrained event for the life of a
@@ -30,7 +32,10 @@ pub fn unsupported<T>(op: &'static str) -> Result<T> {
 ///
 /// # A flag is an obligation, not a hint
 ///
-/// Every flag is a two-way promise about the provider that reported it:
+/// Every flag is a two-way promise about the provider that reported it. For
+/// path-addressed operations, [`VfsProvider::capabilities_at`] is the
+/// authoritative report; [`VfsProvider::capabilities`] is the same report for
+/// ordinary single-backend providers and a conservative summary for routers.
 ///
 /// - **`true`** means the operation is implemented **and honours the contract
 ///   documented on [`VfsProvider`]** — not that a method body exists. A
@@ -74,6 +79,12 @@ pub struct Capabilities {
     /// writes. Default `false` — providers that do not implement the hook
     /// stay unaffected; the engine negotiates the generic chunk loop.
     pub fast_copy: bool,
+    /// Whether this provider can capture strong entry mutation proofs and
+    /// perform a proof check plus delete as one indivisible provider call.
+    pub strong_mutation_proof: bool,
+    /// Whether this provider can keep overwritten entries in private storage
+    /// addressed by an exact journal-owned [`UndoBackupTag`].
+    pub undo_backup: bool,
 }
 
 /// Options for [`VfsProvider::list`]. Phase 0 leaves this empty.
@@ -165,6 +176,121 @@ impl std::fmt::Display for StagingTag {
     }
 }
 
+/// A bounded, provider-defined token describing one entry state.
+///
+/// Callers may persist and return this value, but must not interpret it. The
+/// small scheme field lets a provider change how it produces the fixed-size
+/// token without accepting old tokens under new rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MutationProof {
+    scheme: u8,
+    token: [u8; 16],
+}
+
+/// Result of an atomic proof check plus conditional delete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardedDeleteOutcome {
+    /// The proof matched and the entry was deleted.
+    Deleted,
+    /// The proof did not match current state and the exact entry was restored
+    /// to its public path unchanged.
+    Stale,
+}
+
+impl MutationProof {
+    /// Provider token size in bytes. This fixed bound keeps journal records
+    /// independent of file or directory size.
+    pub const TOKEN_LEN: usize = 16;
+
+    /// Build a provider proof from its scheme and opaque token.
+    pub const fn new(scheme: u8, token: [u8; Self::TOKEN_LEN]) -> Self {
+        Self { scheme, token }
+    }
+
+    /// Scheme selected by the provider that created this proof.
+    pub const fn scheme(&self) -> u8 {
+        self.scheme
+    }
+}
+
+/// Journal-owned key for one private undo backup.
+///
+/// The exact accepted text is persisted. Invalid text is refused both here
+/// and during deserialization; it is never rewritten into another tag.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UndoBackupTag(String);
+
+impl UndoBackupTag {
+    /// Longest accepted tag, in bytes.
+    pub const MAX_LEN: usize = 64;
+
+    /// Build an exact backup tag.
+    ///
+    /// # Errors
+    ///
+    /// [`VfsError::InvalidInput`] when the tag is empty, too long, or contains
+    /// anything outside ASCII letters, digits, `-`, and `_`.
+    pub fn new(tag: impl Into<String>) -> Result<Self> {
+        let tag = tag.into();
+        if tag.is_empty() {
+            return Err(VfsError::InvalidInput {
+                message: "an undo backup tag must not be empty".to_owned(),
+            });
+        }
+        if tag.len() > Self::MAX_LEN {
+            return Err(VfsError::InvalidInput {
+                message: format!(
+                    "an undo backup tag must be at most {} bytes, got {}",
+                    Self::MAX_LEN,
+                    tag.len()
+                ),
+            });
+        }
+        if let Some(bad) = tag
+            .bytes()
+            .find(|b| !(b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_'))
+        {
+            return Err(VfsError::InvalidInput {
+                message: format!(
+                    "an undo backup tag accepts only ASCII letters, digits, '-' and '_'; \
+                     found byte {bad:#04x}"
+                ),
+            });
+        }
+        Ok(Self(tag))
+    }
+
+    /// The exact validated tag text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for UndoBackupTag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Serialize for UndoBackupTag {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for UndoBackupTag {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let tag = String::deserialize(deserializer)?;
+        Self::new(tag).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Options for [`VfsProvider::write`].
 ///
 /// `write` is create-or-replace with atomic publish (see
@@ -243,6 +369,22 @@ pub struct FastCopyReport {
     pub bytes_copied: u64,
     /// Which platform path produced the copy.
     pub mechanism: FastCopyMechanism,
+    /// Proof derived while publishing, when the fast path can produce one
+    /// without rereading the destination.
+    ///
+    /// `None` means a destructive undo is unavailable. Callers must not force
+    /// a second destination read merely to fill this field.
+    pub proof: Option<MutationProof>,
+}
+
+/// Result of publishing a streamed write.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WritePublication {
+    /// Proof derived from bytes already accepted by the sink, when available.
+    ///
+    /// `None` means a destructive undo is unavailable. Callers must not reread
+    /// the published destination merely to obtain one.
+    pub proof: Option<MutationProof>,
 }
 
 /// Options for [`VfsProvider::rename`].
@@ -403,10 +545,10 @@ impl Iterator for ListingStream {
 /// in-memory staging buffer and a real temp-file-plus-rename satisfy it
 /// equally.
 ///
-/// The three methods are the whole write lifecycle: accept bytes, then either
-/// **publish** ([`Self::finish`]) or **discard** ([`Self::abandon`]). There is
-/// no third outcome; a sink dropped without an explicit publish is discarded,
-/// which is what makes an interrupted copy safe by default.
+/// The lifecycle is: accept bytes, then either **publish**
+/// ([`Self::finish`] or [`Self::finish_with_proof`]) or **discard**
+/// ([`Self::abandon`]). A sink dropped without an explicit publish is
+/// discarded, which is what makes an interrupted copy safe by default.
 pub trait WriteSink: Send {
     /// Accept up to `buf.len()` bytes and report how many were taken.
     ///
@@ -430,6 +572,15 @@ pub trait WriteSink: Send {
     /// failure the destination MUST be left exactly as it was — the handle
     /// calls [`Self::abandon`] afterwards, so a sink need not unwind twice.
     fn finish(&mut self) -> Result<()>;
+
+    /// Publish and return any proof derived during the write itself.
+    ///
+    /// The default keeps existing sinks source-compatible: it calls
+    /// [`Self::finish`] and reports no proof.
+    fn finish_with_proof(&mut self) -> Result<WritePublication> {
+        self.finish()?;
+        Ok(WritePublication::default())
+    }
 
     /// Discard everything accepted so far without publishing anything.
     ///
@@ -631,13 +782,19 @@ impl WriteHandle {
     /// previous content intact" is not a promise a caller can waive by calling
     /// `finish` anyway. A caller that genuinely wants the bytes that landed
     /// writes them to a path it names itself.
-    pub fn finish(mut self) -> Result<()> {
+    pub fn finish(self) -> Result<()> {
+        self.finish_with_proof().map(|_| ())
+    }
+
+    /// Publish the accepted bytes and return a proof when the sink derived one
+    /// while bytes flowed through it.
+    pub fn finish_with_proof(mut self) -> Result<WritePublication> {
         if self.poisoned {
             // Returning here drops `self` with `published` still false, so
             // `Drop` abandons the sink: no staging slot is left behind.
             return Err(Self::poisoned_error());
         }
-        let published = self.sink.finish();
+        let published = self.sink.finish_with_proof();
         self.published = published.is_ok();
         published
     }
@@ -1299,6 +1456,72 @@ pub trait VfsProvider {
         unsupported("fast_copy")
     }
 
+    /// Capture a strong, bounded proof of the current file content or direct
+    /// directory child set at `path`.
+    ///
+    /// A provider must not advertise this capability when it can only compare
+    /// size or coarse modification time.
+    fn capture_mutation_proof(&self, path: &VPath) -> Result<MutationProof> {
+        let _ = path;
+        unsupported("capture_mutation_proof")
+    }
+
+    /// Compare `proof` with the current entry state at `path`.
+    ///
+    /// `Ok(false)` means the entry changed or disappeared. Unsupported proof
+    /// schemes also compare false rather than being accepted accidentally.
+    fn mutation_proof_matches(&self, path: &VPath, proof: &MutationProof) -> Result<bool> {
+        let _ = (path, proof);
+        unsupported("mutation_proof_matches")
+    }
+
+    /// Delete only if `proof` still matches, using the journal-owned `tag` for
+    /// any private quarantine needed to make comparison and deletion safe.
+    ///
+    /// A mismatch returns [`GuardedDeleteOutcome::Stale`] only after the exact
+    /// entry is back at `path`. If another entry occupies `path` before that
+    /// restore, the provider returns a typed collision/error and retains the
+    /// quarantined entry under `(path, tag)` for recovery.
+    ///
+    /// [`DeleteMode::Recursive`] must be refused: a direct-child proof cannot
+    /// authorize deletion of an entire subtree.
+    /// This method must not be implemented as a public
+    /// `mutation_proof_matches` call followed later by [`Self::delete`].
+    fn delete_if_proof_matches(
+        &self,
+        path: &VPath,
+        mode: DeleteMode,
+        proof: &MutationProof,
+        tag: &UndoBackupTag,
+    ) -> Result<GuardedDeleteOutcome> {
+        let _ = (path, mode, proof, tag);
+        unsupported("delete_if_proof_matches")
+    }
+
+    /// Move the public entry at `dest` into private undo-backup storage under
+    /// the exact `(dest, tag)` key.
+    fn stash_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> Result<()> {
+        let _ = (dest, tag);
+        unsupported("stash_undo_backup")
+    }
+
+    /// Restore the exact `(dest, tag)` backup only when `dest` is vacant.
+    ///
+    /// An occupied destination returns [`VfsError::AlreadyExists`] and keeps
+    /// both the public entry and private backup unchanged for a later retry.
+    fn restore_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> Result<()> {
+        let _ = (dest, tag);
+        unsupported("restore_undo_backup")
+    }
+
+    /// Discard the exact `(dest, tag)` backup, if present.
+    ///
+    /// This operation is idempotent and never examines public lookalike names.
+    fn discard_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> Result<()> {
+        let _ = (dest, tag);
+        unsupported("discard_undo_backup")
+    }
+
     /// Create **one** directory at `path`.
     ///
     /// Not recursive: the parent must already exist. A caller wanting
@@ -1437,8 +1660,25 @@ pub trait VfsProvider {
         unsupported("to_os_path")
     }
 
-    /// Declare which operations this provider supports.
+    /// Declare which operations this provider supports without selecting a
+    /// path.
+    ///
+    /// A single-backend provider reports its normal flags here. A provider
+    /// that routes paths to different backends returns a conservative
+    /// aggregate suitable for pathless UI and queries; callers deciding a
+    /// path-addressed operation use [`Self::capabilities_at`] instead.
     fn capabilities(&self) -> Capabilities;
+
+    /// Declare which operations the backend selected for `path` supports.
+    ///
+    /// This is authoritative for every operation addressed by `path`.
+    /// Single-backend providers inherit the default, which returns
+    /// [`Self::capabilities`]. Routing providers override it and may return a
+    /// typed resolution error such as [`VfsError::NoMount`].
+    fn capabilities_at(&self, path: &VPath) -> Result<Capabilities> {
+        let _ = path;
+        Ok(self.capabilities())
+    }
 }
 
 #[cfg(test)]

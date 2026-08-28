@@ -177,6 +177,8 @@ impl VfsProvider for RarArchiveProvider {
             watch: false,
             atomic_publish: false,
             fast_copy: false,
+            strong_mutation_proof: false,
+            undo_backup: false,
         }
     }
 

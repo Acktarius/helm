@@ -1,0 +1,1542 @@
+//! Strong local entry proofs and exact private undo-backup names.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use crate::error::{Result, VfsError};
+use crate::provider::{MutationProof, UndoBackupTag};
+use crate::vpath::VPath;
+
+const PROOF_SCHEME: u8 = 3;
+const BACKUP_PREFIX: &str = ".helm-undo-v1.";
+const MARKER_PREFIX: &str = ".helm-undo-owner-v1.";
+const DISCARD_QUARANTINE_PREFIX: &str = ".helm-staging.undo-discard.";
+const BACKUP_DIGEST_HEX_LEN: usize = MutationProof::TOKEN_LEN * 2;
+const MARKER_MAGIC: &[u8] = b"helm-local-undo-owner-v4\0";
+const CLEANUP_MAGIC: &[u8] = b"helm-local-undo-cleanup-v1\0";
+const CHEAP_IDENTITY_LEN: usize = 44;
+const STABLE_ENTRY_IDENTITY_LEN: usize = 20;
+const FULL_ENTRY_IDENTITY_LEN: usize = 60;
+
+#[cfg(debug_assertions)]
+thread_local! {
+    static PROOF_PATH_IO_COUNTS: std::cell::Cell<(usize, usize)> = const {
+        std::cell::Cell::new((0, 0))
+    };
+    static BACKUP_FINGERPRINT_COUNT: std::cell::Cell<usize> = const {
+        std::cell::Cell::new(0)
+    };
+    static LOCK_HELD_WORK_COUNTS: std::cell::Cell<(usize, usize, usize)> = const {
+        std::cell::Cell::new((0, 0, 0))
+    };
+    static RECURSIVE_WORK_COUNT: std::cell::Cell<usize> = const {
+        std::cell::Cell::new(0)
+    };
+    static RECOVERY_DIRECTORY_VISITS: std::cell::Cell<usize> = const {
+        std::cell::Cell::new(0)
+    };
+    static RECOVERY_BUDGET_OVERRIDE: std::cell::Cell<Option<usize>> = const {
+        std::cell::Cell::new(None)
+    };
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn reset_proof_io_test_counts() {
+    PROOF_PATH_IO_COUNTS.with(|counts| counts.set((0, 0)));
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn proof_io_test_counts() -> (usize, usize) {
+    PROOF_PATH_IO_COUNTS.with(std::cell::Cell::get)
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn reset_backup_fingerprint_test_count() {
+    BACKUP_FINGERPRINT_COUNT.with(|count| count.set(0));
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn backup_fingerprint_test_count() -> usize {
+    BACKUP_FINGERPRINT_COUNT.with(std::cell::Cell::get)
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn reset_lock_held_work_test_counts() {
+    LOCK_HELD_WORK_COUNTS.with(|counts| counts.set((0, 0, 0)));
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn lock_held_work_test_counts() -> (usize, usize, usize) {
+    LOCK_HELD_WORK_COUNTS.with(std::cell::Cell::get)
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn reset_recursive_work_test_count() {
+    RECURSIVE_WORK_COUNT.with(|count| count.set(0));
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn recursive_work_test_count() -> usize {
+    RECURSIVE_WORK_COUNT.with(std::cell::Cell::get)
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn reset_recovery_directory_visits() {
+    RECOVERY_DIRECTORY_VISITS.with(|count| count.set(0));
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn recovery_directory_visits() -> usize {
+    RECOVERY_DIRECTORY_VISITS.with(std::cell::Cell::get)
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn record_recovery_directory_visit() {
+    RECOVERY_DIRECTORY_VISITS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn set_recovery_budget_override(value: Option<usize>) {
+    RECOVERY_BUDGET_OVERRIDE.with(|budget| budget.set(value));
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn recovery_budget_override() -> Option<usize> {
+    RECOVERY_BUDGET_OVERRIDE.with(std::cell::Cell::get)
+}
+
+#[cfg(debug_assertions)]
+fn record_lock_held_work(opens: usize, reads: usize, recursive: usize) {
+    if !crate::local::mutation_lock_is_held() {
+        return;
+    }
+    LOCK_HELD_WORK_COUNTS.with(|counts| {
+        let current = counts.get();
+        counts.set((current.0 + opens, current.1 + reads, current.2 + recursive));
+    });
+}
+
+#[cfg(debug_assertions)]
+fn record_recursive_work() {
+    RECURSIVE_WORK_COUNT.with(|count| count.set(count.get() + 1));
+    record_lock_held_work(0, 0, 1);
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn record_content_open() {
+    PROOF_PATH_IO_COUNTS.with(|counts| {
+        let (opens, reads) = counts.get();
+        counts.set((opens + 1, reads));
+    });
+    record_lock_held_work(1, 0, 0);
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn record_content_read() {
+    PROOF_PATH_IO_COUNTS.with(|counts| {
+        let (opens, reads) = counts.get();
+        counts.set((opens, reads + 1));
+    });
+    record_lock_held_work(0, 1, 0);
+}
+
+pub(crate) const fn stable_identity_supported() -> bool {
+    cfg!(target_os = "linux")
+}
+
+pub(crate) struct EntryState {
+    /// Content/shape plus identity fields that survive a same-filesystem
+    /// rename. Persisted in the ownership marker.
+    pub(crate) fingerprint: [u8; 32],
+    proof_fingerprint: [u8; 32],
+}
+
+pub(crate) fn capture_mutation_proof(real: &Path, path: &VPath) -> Result<MutationProof> {
+    let mut no_hook = || {};
+    capture_entry_state(real, path, &mut no_hook).map(|state| state.proof())
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn capture_mutation_proof_with_test_hook(
+    real: &Path,
+    path: &VPath,
+    hook: &mut dyn FnMut(),
+) -> Result<MutationProof> {
+    capture_entry_state(real, path, hook).map(|state| state.proof())
+}
+
+pub(crate) fn capture_entry_state(
+    real: &Path,
+    path: &VPath,
+    hook: &mut (impl FnMut() + ?Sized),
+) -> Result<EntryState> {
+    if !stable_identity_supported() {
+        return Err(VfsError::Unsupported {
+            op: "capture_mutation_proof",
+        });
+    }
+    let before = fs::symlink_metadata(real).map_err(|err| map_io_error(&err, path))?;
+    let before_fingerprint = metadata_fingerprint(&before).ok_or(VfsError::Unsupported {
+        op: "capture_mutation_proof",
+    })?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"helm-local-stable-entry-v2\0");
+
+    if before.file_type().is_symlink() {
+        hasher.update(b"symlink\0");
+        let target = fs::read_link(real).map_err(|err| map_io_error(&err, path))?;
+        update_os_str(&mut hasher, target.as_os_str());
+    } else if before.is_file() {
+        hasher.update(b"file\0");
+        let mut file = fs::File::open(real).map_err(|err| map_io_error(&err, path))?;
+        #[cfg(debug_assertions)]
+        record_content_open();
+        let opened_before = file.metadata().map_err(|err| map_io_error(&err, path))?;
+        ensure_same_observation(path, &before_fingerprint, &opened_before)?;
+        let mut buffer = [0_u8; 64 * 1024];
+        let mut first_chunk = true;
+        loop {
+            let read = file
+                .read(&mut buffer)
+                .map_err(|err| map_io_error(&err, path))?;
+            if read == 0 {
+                break;
+            }
+            #[cfg(debug_assertions)]
+            record_content_read();
+            hasher.update(&buffer[..read]);
+            if first_chunk {
+                first_chunk = false;
+                hook();
+            }
+        }
+        let opened_after = file.metadata().map_err(|err| map_io_error(&err, path))?;
+        ensure_same_observation(path, &before_fingerprint, &opened_after)?;
+    } else if before.is_dir() {
+        hasher.update(b"directory\0");
+        let entries = fs::read_dir(real).map_err(|err| map_io_error(&err, path))?;
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|err| map_io_error(&err, path))?;
+            names.push(os_str_bytes(&entry.file_name()));
+        }
+        names.sort_unstable();
+        hasher.update(&(names.len() as u64).to_le_bytes());
+        for name in names {
+            hasher.update(&(name.len() as u64).to_le_bytes());
+            hasher.update(&name);
+        }
+    } else {
+        return Err(VfsError::Unsupported {
+            op: "capture_mutation_proof",
+        });
+    }
+
+    let after = fs::symlink_metadata(real).map_err(|err| map_io_error(&err, path))?;
+    ensure_same_observation(path, &before_fingerprint, &after)?;
+    let mut proof_hasher = hasher.clone();
+    before_fingerprint.update_stable_identity(&mut hasher);
+    before_fingerprint.update_full_identity(&mut proof_hasher);
+    Ok(EntryState {
+        fingerprint: *hasher.finalize().as_bytes(),
+        proof_fingerprint: *proof_hasher.finalize().as_bytes(),
+    })
+}
+
+pub(crate) fn file_proof_hasher() -> blake3::Hasher {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"helm-local-stable-entry-v2\0");
+    hasher.update(b"file\0");
+    hasher
+}
+
+pub(crate) fn streamed_file_proof(
+    mut hasher: blake3::Hasher,
+    metadata: &fs::Metadata,
+) -> Option<MutationProof> {
+    if !stable_identity_supported() {
+        return None;
+    }
+    let fingerprint = metadata_fingerprint(metadata)?;
+    fingerprint.update_full_identity(&mut hasher);
+    let finalized = hasher.finalize();
+    let mut token = [0_u8; MutationProof::TOKEN_LEN];
+    token.copy_from_slice(&finalized.as_bytes()[..MutationProof::TOKEN_LEN]);
+    Some(MutationProof::new(PROOF_SCHEME, token))
+}
+
+pub(crate) fn capture_marker_fingerprint(real: &Path, path: &VPath) -> Result<[u8; 32]> {
+    #[cfg(debug_assertions)]
+    BACKUP_FINGERPRINT_COUNT.with(|count| count.set(count.get() + 1));
+    let metadata = fs::symlink_metadata(real).map_err(|err| map_io_error(&err, path))?;
+    if !metadata.is_dir() {
+        let mut no_hook = || {};
+        return capture_entry_state(real, path, &mut no_hook).map(|state| state.fingerprint);
+    }
+    if !stable_identity_supported() {
+        return Err(VfsError::Unsupported {
+            op: "stash_undo_backup",
+        });
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"helm-local-recursive-backup-v2\0");
+    let mut relative = Vec::new();
+    hash_recursive_entry(real, &mut relative, path, &mut hasher)?;
+    Ok(*hasher.finalize().as_bytes())
+}
+
+fn hash_recursive_entry(
+    real: &Path,
+    relative: &mut Vec<Vec<u8>>,
+    path: &VPath,
+    hasher: &mut blake3::Hasher,
+) -> Result<()> {
+    #[cfg(debug_assertions)]
+    record_recursive_work();
+    let before = fs::symlink_metadata(real).map_err(|err| map_io_error(&err, path))?;
+    let before_fingerprint = metadata_fingerprint(&before).ok_or(VfsError::Unsupported {
+        op: "stash_undo_backup",
+    })?;
+    hasher.update(&(relative.len() as u64).to_le_bytes());
+    for segment in relative.iter() {
+        hasher.update(&(segment.len() as u64).to_le_bytes());
+        hasher.update(segment);
+    }
+
+    if before.file_type().is_symlink() {
+        hasher.update(b"symlink\0");
+        let target = fs::read_link(real).map_err(|err| map_io_error(&err, path))?;
+        update_os_str(hasher, target.as_os_str());
+    } else if before.is_file() {
+        hasher.update(b"file\0");
+        let mut file = fs::File::open(real).map_err(|err| map_io_error(&err, path))?;
+        #[cfg(debug_assertions)]
+        record_content_open();
+        let opened_before = file.metadata().map_err(|err| map_io_error(&err, path))?;
+        ensure_same_observation(path, &before_fingerprint, &opened_before)?;
+        let mut buffer = [0_u8; 64 * 1024];
+        loop {
+            let read = file
+                .read(&mut buffer)
+                .map_err(|err| map_io_error(&err, path))?;
+            if read == 0 {
+                break;
+            }
+            #[cfg(debug_assertions)]
+            record_content_read();
+            hasher.update(&buffer[..read]);
+        }
+        let opened_after = file.metadata().map_err(|err| map_io_error(&err, path))?;
+        ensure_same_observation(path, &before_fingerprint, &opened_after)?;
+    } else if before.is_dir() {
+        hasher.update(b"directory\0");
+        let mut children = Vec::new();
+        for entry in fs::read_dir(real).map_err(|err| map_io_error(&err, path))? {
+            let entry = entry.map_err(|err| map_io_error(&err, path))?;
+            children.push((os_str_bytes(&entry.file_name()), entry.path()));
+        }
+        children.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        hasher.update(&(children.len() as u64).to_le_bytes());
+        for (name, child) in children {
+            relative.push(name);
+            let child_result = hash_recursive_entry(&child, relative, path, hasher);
+            relative.pop();
+            child_result?;
+        }
+    } else {
+        return Err(VfsError::Unsupported {
+            op: "stash_undo_backup",
+        });
+    }
+
+    let after = fs::symlink_metadata(real).map_err(|err| map_io_error(&err, path))?;
+    ensure_same_observation(path, &before_fingerprint, &after)?;
+    before_fingerprint.update_stable_identity(hasher);
+    Ok(())
+}
+
+impl EntryState {
+    pub(crate) fn proof(&self) -> MutationProof {
+        let mut token = [0_u8; MutationProof::TOKEN_LEN];
+        token.copy_from_slice(&self.proof_fingerprint[..MutationProof::TOKEN_LEN]);
+        MutationProof::new(PROOF_SCHEME, token)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MetadataFingerprint {
+    device: u64,
+    inode: u64,
+    mode: u32,
+    length: u64,
+    mtime_seconds: i64,
+    mtime_nanoseconds: i64,
+    ctime_seconds: i64,
+    ctime_nanoseconds: i64,
+}
+
+impl MetadataFingerprint {
+    fn update_stable_identity(self, hasher: &mut blake3::Hasher) {
+        hasher.update(&self.device.to_le_bytes());
+        hasher.update(&self.inode.to_le_bytes());
+        hasher.update(&self.mode.to_le_bytes());
+        hasher.update(&self.length.to_le_bytes());
+        hasher.update(&self.mtime_seconds.to_le_bytes());
+        hasher.update(&self.mtime_nanoseconds.to_le_bytes());
+    }
+
+    fn update_full_identity(self, hasher: &mut blake3::Hasher) {
+        self.update_stable_identity(hasher);
+        hasher.update(&self.ctime_seconds.to_le_bytes());
+        hasher.update(&self.ctime_nanoseconds.to_le_bytes());
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn metadata_fingerprint(metadata: &fs::Metadata) -> Option<MetadataFingerprint> {
+    use std::os::unix::fs::MetadataExt;
+
+    Some(MetadataFingerprint {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        mode: metadata.mode(),
+        length: metadata.size(),
+        mtime_seconds: metadata.mtime(),
+        mtime_nanoseconds: metadata.mtime_nsec(),
+        ctime_seconds: metadata.ctime(),
+        ctime_nanoseconds: metadata.ctime_nsec(),
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn metadata_fingerprint(_metadata: &fs::Metadata) -> Option<MetadataFingerprint> {
+    None
+}
+
+fn ensure_same_observation(
+    path: &VPath,
+    expected: &MetadataFingerprint,
+    actual: &fs::Metadata,
+) -> Result<()> {
+    if metadata_fingerprint(actual).as_ref() == Some(expected) {
+        return Ok(());
+    }
+    Err(VfsError::InvalidInput {
+        message: format!("{} changed while its proof was captured", path.display()),
+    })
+}
+
+pub(crate) fn mutation_proof_matches(
+    real: &Path,
+    path: &VPath,
+    proof: &MutationProof,
+) -> Result<bool> {
+    let mut no_hook = || {};
+    mutation_proof_matches_with_hook(real, path, proof, &mut no_hook)
+}
+
+pub(crate) fn mutation_proof_matches_with_hook(
+    real: &Path,
+    path: &VPath,
+    proof: &MutationProof,
+    hook: &mut (impl FnMut() + ?Sized),
+) -> Result<bool> {
+    if proof.scheme() != PROOF_SCHEME {
+        return Ok(false);
+    }
+    match capture_entry_state(real, path, hook) {
+        Ok(current) => Ok(current.proof() == *proof),
+        Err(VfsError::NotFound { .. } | VfsError::NotADirectory { .. }) => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+pub(crate) struct BackupPaths {
+    pub(crate) backup: PathBuf,
+    pub(crate) marker: PathBuf,
+}
+
+pub(crate) fn backup_paths(
+    dest: &Path,
+    dest_vpath: &VPath,
+    tag: &UndoBackupTag,
+) -> Result<BackupPaths> {
+    let name = dest_vpath
+        .segments()
+        .last()
+        .ok_or_else(|| VfsError::InvalidInput {
+            message: "cannot use the provider root as an undo backup".to_owned(),
+        })?;
+    let parent = dest.parent().ok_or_else(|| VfsError::InvalidInput {
+        message: format!("{} has no parent directory", dest_vpath.display()),
+    })?;
+
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"helm-local-undo-backup-v1\0");
+    hasher.update(&(tag.as_str().len() as u64).to_le_bytes());
+    hasher.update(tag.as_str().as_bytes());
+    update_os_str(&mut hasher, name.as_os_str());
+    let digest = hasher.finalize();
+    let encoded = hex(&digest.as_bytes()[..MutationProof::TOKEN_LEN]);
+    let suffix = format!("{}.{encoded}", tag.as_str());
+    Ok(BackupPaths {
+        backup: parent.join(format!("{BACKUP_PREFIX}{suffix}")),
+        marker: parent.join(format!("{MARKER_PREFIX}{suffix}")),
+    })
+}
+
+pub(crate) fn is_owned_internal_path(path: &Path) -> bool {
+    let Some((kind, suffix)) = path.file_name().and_then(parse_internal_name) else {
+        return false;
+    };
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let backup = parent.join(format!("{BACKUP_PREFIX}{suffix}"));
+    let marker = parent.join(format!("{MARKER_PREFIX}{suffix}"));
+    let (candidate_backup, candidate_marker) = match kind {
+        InternalKind::Backup => (path, marker.as_path()),
+        InternalKind::Marker => (backup.as_path(), path),
+    };
+    if marker_matches_actual_pair(candidate_marker, candidate_backup, candidate_backup, suffix) {
+        return true;
+    }
+    kind == InternalKind::Marker
+        && discard_quarantine_path(candidate_backup).is_some_and(|quarantined_backup| {
+            marker_matches_actual_pair(
+                candidate_marker,
+                candidate_backup,
+                &quarantined_backup,
+                suffix,
+            )
+        })
+}
+
+pub(crate) fn discard_quarantine_path(path: &Path) -> Option<PathBuf> {
+    let parent = path.parent()?;
+    let basename = path.file_name()?.to_str()?;
+    Some(parent.join(format!("{DISCARD_QUARANTINE_PREFIX}{basename}")))
+}
+
+pub(crate) struct ValidatedMarker {
+    pub(crate) content: Vec<u8>,
+    pub(crate) cheap_identity: [u8; CHEAP_IDENTITY_LEN],
+}
+
+pub(crate) struct ValidatedCleanup {
+    pub(crate) content: Vec<u8>,
+    pub(crate) backup_present: bool,
+    root_identity: [u8; STABLE_ENTRY_IDENTITY_LEN],
+    manifest: Vec<CleanupManifestEntry>,
+}
+
+#[derive(Clone)]
+struct CleanupManifestEntry {
+    relative: Vec<Vec<u8>>,
+    kind: u8,
+    phase: u8,
+    identity: Vec<u8>,
+}
+
+const CLEANUP_KIND_DIRECTORY: u8 = 1;
+const CLEANUP_KIND_FILE: u8 = 2;
+const CLEANUP_KIND_SYMLINK: u8 = 3;
+const CLEANUP_PHASE_NOT_DIRECTORY: u8 = 0;
+const CLEANUP_PHASE_PENDING_CHILDREN: u8 = 1;
+const CLEANUP_PHASE_READY_TO_REMOVE: u8 = 2;
+
+pub(crate) fn valid_marker_content(paths: &BackupPaths, path: &VPath) -> Option<ValidatedMarker> {
+    valid_marker_content_at(paths, &paths.backup, &paths.marker, path)
+}
+
+pub(crate) fn valid_marker_content_at(
+    logical_paths: &BackupPaths,
+    actual_backup: &Path,
+    actual_marker: &Path,
+    path: &VPath,
+) -> Option<ValidatedMarker> {
+    let actual = fs::read(actual_marker).ok()?;
+    let record = parse_marker(&actual)?;
+    if !marker_record_matches_logical(&record, logical_paths, path) {
+        return None;
+    }
+    let fingerprint = capture_marker_fingerprint(actual_backup, path).ok()?;
+    if record.fingerprint != fingerprint {
+        return None;
+    }
+    let cheap_identity = cheap_entry_identity(actual_backup)?;
+    if record.cheap_identity != cheap_identity
+        || record.parent_identity != parent_directory_identity(actual_backup)?
+    {
+        return None;
+    }
+    Some(ValidatedMarker {
+        content: actual,
+        cheap_identity,
+    })
+}
+
+pub(crate) fn marker_parent_identity(validated: &ValidatedMarker) -> Option<[u8; 16]> {
+    parse_marker(&validated.content)?
+        .parent_identity
+        .try_into()
+        .ok()
+}
+
+pub(crate) fn physical_parent_identity(path: &Path) -> Option<[u8; 16]> {
+    parent_directory_identity(path)
+}
+
+pub(crate) fn publish_cleanup_marker(
+    logical_paths: &BackupPaths,
+    actual_backup: &Path,
+    actual_marker: &Path,
+    path: &VPath,
+    owner: &ValidatedMarker,
+) -> Result<ValidatedCleanup> {
+    let record = parse_marker(&owner.content).ok_or_else(|| VfsError::InvalidInput {
+        message: format!("invalid undo ownership state for {}", path.display()),
+    })?;
+    if !marker_record_matches_logical(&record, logical_paths, path)
+        || fs::read(actual_marker).ok().as_deref() != Some(owner.content.as_slice())
+    {
+        return Err(VfsError::InvalidInput {
+            message: format!("undo ownership changed for {}", path.display()),
+        });
+    }
+    let parent_identity =
+        parent_directory_identity(actual_backup).ok_or(VfsError::Unsupported {
+            op: "discard_undo_backup",
+        })?;
+    let entry_identity = stable_entry_identity(actual_backup).ok_or(VfsError::Unsupported {
+        op: "discard_undo_backup",
+    })?;
+    let manifest = capture_cleanup_manifest(actual_backup, path)?;
+    let basename =
+        actual_backup
+            .file_name()
+            .map(os_str_bytes)
+            .ok_or_else(|| VfsError::InvalidInput {
+                message: "undo quarantine has no basename".to_owned(),
+            })?;
+    let content = cleanup_marker_content(
+        &owner.content,
+        &basename,
+        &parent_identity,
+        &entry_identity,
+        &manifest,
+    );
+
+    let temp = cleanup_temp_path(actual_marker).ok_or_else(|| VfsError::InvalidInput {
+        message: "undo cleanup marker has no parent".to_owned(),
+    })?;
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+    {
+        Ok(mut file) => {
+            if let Err(err) = file.write_all(&content).and_then(|()| file.sync_all()) {
+                drop(file);
+                let _ = fs::remove_file(&temp);
+                return Err(map_io_error(&err, path));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            if fs::read(&temp).ok().as_deref() != Some(content.as_slice()) {
+                return Err(VfsError::AlreadyExists {
+                    path: path.display(),
+                });
+            }
+        }
+        Err(err) => return Err(map_io_error(&err, path)),
+    }
+    fs::rename(&temp, actual_marker).map_err(|err| map_io_error(&err, path))?;
+    if let Some(parent) = actual_marker.parent() {
+        fs::File::open(parent)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|err| map_io_error(&err, path))?;
+    }
+    Ok(ValidatedCleanup {
+        content,
+        backup_present: true,
+        root_identity: entry_identity,
+        manifest,
+    })
+}
+
+fn cleanup_marker_content(
+    owner: &[u8],
+    backup_basename: &[u8],
+    parent_identity: &[u8],
+    entry_identity: &[u8],
+    manifest: &[CleanupManifestEntry],
+) -> Vec<u8> {
+    let mut content = Vec::new();
+    content.extend_from_slice(CLEANUP_MAGIC);
+    push_field(&mut content, owner);
+    push_field(&mut content, backup_basename);
+    push_field(&mut content, parent_identity);
+    push_field(&mut content, entry_identity);
+    content.extend_from_slice(&(manifest.len() as u64).to_le_bytes());
+    for entry in manifest {
+        push_field(&mut content, &encode_path_identity(&entry.relative));
+        content.push(entry.kind);
+        content.push(entry.phase);
+        push_field(&mut content, &entry.identity);
+    }
+    content
+}
+
+fn rewrite_cleanup_marker(
+    marker: &Path,
+    path: &VPath,
+    cleanup: &mut ValidatedCleanup,
+) -> Result<()> {
+    let record = parse_cleanup(&cleanup.content).ok_or_else(|| cleanup_changed(path))?;
+    let next = cleanup_marker_content(
+        record.owner,
+        record.backup_basename,
+        record.parent_identity,
+        record.entry_identity,
+        &cleanup.manifest,
+    );
+    if fs::read(marker).ok().as_deref() != Some(cleanup.content.as_slice()) {
+        return Err(cleanup_changed(path));
+    }
+    let temp = cleanup_temp_path(marker).ok_or_else(|| VfsError::InvalidInput {
+        message: "undo cleanup marker has no parent".to_owned(),
+    })?;
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+    {
+        Ok(mut file) => {
+            if let Err(err) = file.write_all(&next).and_then(|()| file.sync_all()) {
+                drop(file);
+                let _ = fs::remove_file(&temp);
+                return Err(map_io_error(&err, path));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            if fs::read(&temp).ok().as_deref() != Some(next.as_slice()) {
+                return Err(cleanup_changed(path));
+            }
+        }
+        Err(err) => return Err(map_io_error(&err, path)),
+    }
+    if fs::read(marker).ok().as_deref() != Some(cleanup.content.as_slice()) {
+        return Err(cleanup_changed(path));
+    }
+    fs::rename(&temp, marker).map_err(|err| map_io_error(&err, path))?;
+    if let Some(parent) = marker.parent() {
+        fs::File::open(parent)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|err| map_io_error(&err, path))?;
+    }
+    cleanup.content = next;
+    Ok(())
+}
+
+pub(crate) fn valid_cleanup_marker(
+    logical_paths: &BackupPaths,
+    actual_backup: &Path,
+    actual_marker: &Path,
+    path: &VPath,
+) -> Option<ValidatedCleanup> {
+    let content = fs::read(actual_marker).ok()?;
+    let cleanup = parse_cleanup(&content)?;
+    let owner = parse_marker(cleanup.owner)?;
+    if !marker_record_matches_logical(&owner, logical_paths, path)
+        || cleanup.backup_basename != actual_backup.file_name().map(os_str_bytes)?
+        || cleanup.parent_identity != parent_directory_identity(actual_backup)?
+    {
+        return None;
+    }
+    let backup_present = match fs::symlink_metadata(actual_backup) {
+        Ok(_) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return None,
+    };
+    let root_identity = cleanup.entry_identity.try_into().ok()?;
+    let manifest = cleanup.manifest;
+    Some(ValidatedCleanup {
+        content,
+        backup_present,
+        root_identity,
+        manifest,
+    })
+}
+
+pub(crate) fn remove_validated_cleanup(
+    root: &Path,
+    marker: &Path,
+    path: &VPath,
+    cleanup: &mut ValidatedCleanup,
+    descendant_removed: &mut (impl FnMut() -> Result<()> + ?Sized),
+) -> Result<()> {
+    if !cleanup.backup_present {
+        return Ok(());
+    }
+    if stable_entry_identity(root) != Some(cleanup.root_identity) {
+        return Err(cleanup_changed(path));
+    }
+    let current = capture_cleanup_manifest(root, path)?;
+    for entry in &current {
+        let Some(expected) = cleanup
+            .manifest
+            .iter()
+            .find(|expected| expected.relative == entry.relative)
+        else {
+            return Err(cleanup_changed(path));
+        };
+        let entry_path = cleanup_entry_path(root, &entry.relative)?;
+        let metadata = fs::symlink_metadata(&entry_path).map_err(|err| map_io_error(&err, path))?;
+        if expected.kind != entry.kind || !cleanup_entry_matches(expected, &metadata) {
+            return Err(cleanup_changed(path));
+        }
+    }
+
+    let mut entries = cleanup.manifest.clone();
+    entries.retain(|entry| !entry.relative.is_empty());
+    entries.sort_by(|left, right| {
+        right
+            .relative
+            .len()
+            .cmp(&left.relative.len())
+            .then_with(|| right.relative.cmp(&left.relative))
+    });
+    let mut checkpointed = false;
+    for entry in &entries {
+        let entry_path = cleanup_entry_path(root, &entry.relative)?;
+        let metadata = match fs::symlink_metadata(&entry_path) {
+            Ok(metadata) => metadata,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(map_io_error(&err, path)),
+        };
+        if !cleanup_entry_matches(entry, &metadata) {
+            return Err(cleanup_changed(path));
+        }
+        if entry.kind == CLEANUP_KIND_DIRECTORY {
+            prepare_directory_removal(marker, &entry_path, path, cleanup, &entry.relative)?;
+            fs::remove_dir(&entry_path).map_err(|err| map_io_error(&err, path))?;
+        } else {
+            fs::remove_file(&entry_path).map_err(|err| map_io_error(&err, path))?;
+        }
+        if !checkpointed {
+            checkpointed = true;
+            descendant_removed()?;
+        }
+    }
+    let root_metadata = fs::symlink_metadata(root).map_err(|err| map_io_error(&err, path))?;
+    let Some(root_entry) = cleanup
+        .manifest
+        .iter()
+        .find(|entry| entry.relative.is_empty())
+        .cloned()
+    else {
+        return Err(cleanup_changed(path));
+    };
+    if stable_entry_identity(root) != Some(cleanup.root_identity)
+        || !cleanup_entry_matches(&root_entry, &root_metadata)
+    {
+        return Err(cleanup_changed(path));
+    }
+    if root_entry.kind == CLEANUP_KIND_DIRECTORY {
+        prepare_directory_removal(marker, root, path, cleanup, &[])?;
+        fs::remove_dir(root).map_err(|err| map_io_error(&err, path))
+    } else {
+        fs::remove_file(root).map_err(|err| map_io_error(&err, path))
+    }
+}
+
+fn capture_cleanup_manifest(root: &Path, path: &VPath) -> Result<Vec<CleanupManifestEntry>> {
+    let metadata = fs::symlink_metadata(root).map_err(|err| map_io_error(&err, path))?;
+    let (kind, phase, identity) =
+        cleanup_identity_for_metadata(&metadata).ok_or(VfsError::Unsupported {
+            op: "discard_undo_backup",
+        })?;
+    let mut manifest = vec![CleanupManifestEntry {
+        relative: Vec::new(),
+        kind,
+        phase,
+        identity,
+    }];
+    let mut relative = Vec::new();
+    if kind == CLEANUP_KIND_DIRECTORY {
+        capture_cleanup_directory(root, path, &mut relative, &mut manifest)?;
+    }
+    manifest.sort_by(|left, right| left.relative.cmp(&right.relative));
+    Ok(manifest)
+}
+
+fn capture_cleanup_directory(
+    directory: &Path,
+    path: &VPath,
+    relative: &mut Vec<Vec<u8>>,
+    manifest: &mut Vec<CleanupManifestEntry>,
+) -> Result<()> {
+    #[cfg(debug_assertions)]
+    record_recursive_work();
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(directory).map_err(|err| map_io_error(&err, path))? {
+        let entry = entry.map_err(|err| map_io_error(&err, path))?;
+        entries.push((os_str_bytes(&entry.file_name()), entry.path()));
+    }
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    for (name, entry_path) in entries {
+        let metadata = fs::symlink_metadata(&entry_path).map_err(|err| map_io_error(&err, path))?;
+        let (kind, phase, identity) =
+            cleanup_identity_for_metadata(&metadata).ok_or(VfsError::Unsupported {
+                op: "discard_undo_backup",
+            })?;
+        relative.push(name);
+        manifest.push(CleanupManifestEntry {
+            relative: relative.clone(),
+            kind,
+            phase,
+            identity,
+        });
+        if kind == CLEANUP_KIND_DIRECTORY {
+            capture_cleanup_directory(&entry_path, path, relative, manifest)?;
+        }
+        relative.pop();
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn cleanup_identity_for_metadata(metadata: &fs::Metadata) -> Option<(u8, u8, Vec<u8>)> {
+    use std::os::unix::fs::MetadataExt;
+
+    let kind = if metadata.is_dir() {
+        CLEANUP_KIND_DIRECTORY
+    } else if metadata.is_file() {
+        CLEANUP_KIND_FILE
+    } else if metadata.file_type().is_symlink() {
+        CLEANUP_KIND_SYMLINK
+    } else {
+        return None;
+    };
+    let mut stable = [0_u8; STABLE_ENTRY_IDENTITY_LEN];
+    stable[..8].copy_from_slice(&metadata.dev().to_le_bytes());
+    stable[8..16].copy_from_slice(&metadata.ino().to_le_bytes());
+    stable[16..].copy_from_slice(&metadata.mode().to_le_bytes());
+    if kind == CLEANUP_KIND_DIRECTORY {
+        return Some((kind, CLEANUP_PHASE_PENDING_CHILDREN, stable.to_vec()));
+    }
+    let mut cheap = [0_u8; CHEAP_IDENTITY_LEN];
+    cheap[..20].copy_from_slice(&stable);
+    cheap[20..28].copy_from_slice(&metadata.size().to_le_bytes());
+    cheap[28..36].copy_from_slice(&metadata.mtime().to_le_bytes());
+    cheap[36..44].copy_from_slice(&metadata.mtime_nsec().to_le_bytes());
+    Some((kind, CLEANUP_PHASE_NOT_DIRECTORY, cheap.to_vec()))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn full_entry_identity(metadata: &fs::Metadata) -> Option<Vec<u8>> {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut identity = [0_u8; FULL_ENTRY_IDENTITY_LEN];
+    identity[..8].copy_from_slice(&metadata.dev().to_le_bytes());
+    identity[8..16].copy_from_slice(&metadata.ino().to_le_bytes());
+    identity[16..20].copy_from_slice(&metadata.mode().to_le_bytes());
+    identity[20..28].copy_from_slice(&metadata.size().to_le_bytes());
+    identity[28..36].copy_from_slice(&metadata.mtime().to_le_bytes());
+    identity[36..44].copy_from_slice(&metadata.mtime_nsec().to_le_bytes());
+    identity[44..52].copy_from_slice(&metadata.ctime().to_le_bytes());
+    identity[52..60].copy_from_slice(&metadata.ctime_nsec().to_le_bytes());
+    Some(identity.to_vec())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn full_entry_identity(_metadata: &fs::Metadata) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn cleanup_identity_for_metadata(_metadata: &fs::Metadata) -> Option<(u8, u8, Vec<u8>)> {
+    None
+}
+
+fn cleanup_entry_matches(entry: &CleanupManifestEntry, metadata: &fs::Metadata) -> bool {
+    let Some((kind, _, pending_identity)) = cleanup_identity_for_metadata(metadata) else {
+        return false;
+    };
+    if kind != entry.kind {
+        return false;
+    }
+    if kind == CLEANUP_KIND_DIRECTORY && entry.phase == CLEANUP_PHASE_READY_TO_REMOVE {
+        return full_entry_identity(metadata).as_deref() == Some(entry.identity.as_slice());
+    }
+    entry.phase
+        == if kind == CLEANUP_KIND_DIRECTORY {
+            CLEANUP_PHASE_PENDING_CHILDREN
+        } else {
+            CLEANUP_PHASE_NOT_DIRECTORY
+        }
+        && pending_identity == entry.identity
+}
+
+fn prepare_directory_removal(
+    marker: &Path,
+    directory: &Path,
+    path: &VPath,
+    cleanup: &mut ValidatedCleanup,
+    relative: &[Vec<u8>],
+) -> Result<()> {
+    let mut children = fs::read_dir(directory).map_err(|err| map_io_error(&err, path))?;
+    match children.next() {
+        None => {}
+        Some(Ok(_)) => return Err(cleanup_changed(path)),
+        Some(Err(err)) => return Err(map_io_error(&err, path)),
+    }
+    let metadata = fs::symlink_metadata(directory).map_err(|err| map_io_error(&err, path))?;
+    let index = cleanup
+        .manifest
+        .iter()
+        .position(|entry| entry.relative == relative)
+        .ok_or_else(|| cleanup_changed(path))?;
+    if cleanup.manifest[index].phase == CLEANUP_PHASE_PENDING_CHILDREN {
+        cleanup.manifest[index].phase = CLEANUP_PHASE_READY_TO_REMOVE;
+        cleanup.manifest[index].identity =
+            full_entry_identity(&metadata).ok_or(VfsError::Unsupported {
+                op: "discard_undo_backup",
+            })?;
+        rewrite_cleanup_marker(marker, path, cleanup)?;
+    }
+    let current = fs::symlink_metadata(directory).map_err(|err| map_io_error(&err, path))?;
+    if !cleanup_entry_matches(&cleanup.manifest[index], &current) {
+        return Err(cleanup_changed(path));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn cleanup_entry_path(root: &Path, relative: &[Vec<u8>]) -> Result<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut path = root.to_path_buf();
+    for segment in relative {
+        path.push(std::ffi::OsString::from_vec(segment.clone()));
+    }
+    Ok(path)
+}
+
+#[cfg(not(unix))]
+fn cleanup_entry_path(_root: &Path, _relative: &[Vec<u8>]) -> Result<PathBuf> {
+    Err(VfsError::Unsupported {
+        op: "discard_undo_backup",
+    })
+}
+
+fn cleanup_changed(path: &VPath) -> VfsError {
+    VfsError::InvalidInput {
+        message: format!("undo cleanup contents changed for {}", path.display()),
+    }
+}
+
+pub(crate) fn validated_marker_is_unchanged(
+    paths: &BackupPaths,
+    validated: &ValidatedMarker,
+) -> bool {
+    validated_marker_at_is_unchanged(&paths.backup, &paths.marker, validated)
+}
+
+pub(crate) fn validated_marker_at_is_unchanged(
+    actual_backup: &Path,
+    actual_marker: &Path,
+    validated: &ValidatedMarker,
+) -> bool {
+    fs::read(actual_marker).is_ok_and(|actual| actual == validated.content)
+        && cheap_entry_identity(actual_backup) == Some(validated.cheap_identity)
+}
+
+pub(crate) struct MarkerPublication {
+    pub(crate) created: bool,
+    pub(crate) content: Vec<u8>,
+}
+
+pub(crate) fn create_or_validate_marker(
+    paths: &BackupPaths,
+    path: &VPath,
+    fingerprint: &[u8; 32],
+    cheap_identity: &[u8; CHEAP_IDENTITY_LEN],
+) -> Result<MarkerPublication> {
+    let expected =
+        marker_content(paths, path, fingerprint, cheap_identity).ok_or(VfsError::Unsupported {
+            op: "stash_undo_backup",
+        })?;
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&paths.marker)
+    {
+        Ok(mut marker) => {
+            if let Err(err) = marker.write_all(&expected).and_then(|()| marker.sync_all()) {
+                drop(marker);
+                let _ = fs::remove_file(&paths.marker);
+                return Err(map_io_error(&err, path));
+            }
+            Ok(MarkerPublication {
+                created: true,
+                content: expected,
+            })
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            if fs::read(&paths.marker).is_ok_and(|actual| actual == expected) {
+                Ok(MarkerPublication {
+                    created: false,
+                    content: expected,
+                })
+            } else {
+                Err(VfsError::AlreadyExists {
+                    path: path.display(),
+                })
+            }
+        }
+        Err(err) => Err(map_io_error(&err, path)),
+    }
+}
+
+pub(crate) fn remove_marker_if_unchanged(
+    marker: &Path,
+    path: &VPath,
+    expected: &[u8],
+) -> Result<()> {
+    if !fs::read(marker).is_ok_and(|actual| actual == expected) {
+        return Ok(());
+    }
+    match fs::remove_file(marker) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(map_io_error(&err, path)),
+    }
+}
+
+pub(crate) fn contains_owned_backup(root: &Path, path: &VPath) -> Result<bool> {
+    #[cfg(debug_assertions)]
+    record_recursive_work();
+    let metadata = fs::symlink_metadata(root).map_err(|err| map_io_error(&err, path))?;
+    if !metadata.is_dir() {
+        return Ok(false);
+    }
+    let entries = fs::read_dir(root).map_err(|err| map_io_error(&err, path))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| map_io_error(&err, path))?;
+        let entry_path = entry.path();
+        if is_owned_internal_path(&entry_path) {
+            return Ok(true);
+        }
+        let metadata = fs::symlink_metadata(&entry_path).map_err(|err| map_io_error(&err, path))?;
+        if metadata.is_dir() && contains_owned_backup(&entry_path, path)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InternalKind {
+    Backup,
+    Marker,
+}
+
+fn parse_internal_name(name: &OsStr) -> Option<(InternalKind, &str)> {
+    let name = name.to_str()?;
+    if !name.is_ascii() {
+        return None;
+    }
+    let (kind, suffix) = if let Some(suffix) = name.strip_prefix(BACKUP_PREFIX) {
+        (InternalKind::Backup, suffix)
+    } else if let Some(suffix) = name.strip_prefix(MARKER_PREFIX) {
+        (InternalKind::Marker, suffix)
+    } else {
+        return None;
+    };
+    let (tag, digest) = suffix.split_once('.')?;
+    let valid = !tag.is_empty()
+        && tag.len() <= UndoBackupTag::MAX_LEN
+        && tag
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        && digest.len() == BACKUP_DIGEST_HEX_LEN
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    valid.then_some((kind, suffix))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn parent_directory_identity(path: &Path) -> Option<[u8; 16]> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = fs::metadata(path.parent()?).ok()?;
+    let mut identity = [0_u8; 16];
+    identity[..8].copy_from_slice(&metadata.dev().to_le_bytes());
+    identity[8..].copy_from_slice(&metadata.ino().to_le_bytes());
+    Some(identity)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn parent_directory_identity(_path: &Path) -> Option<[u8; 16]> {
+    None
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn stable_entry_identity(path: &Path) -> Option<[u8; STABLE_ENTRY_IDENTITY_LEN]> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = fs::symlink_metadata(path).ok()?;
+    let mut identity = [0_u8; STABLE_ENTRY_IDENTITY_LEN];
+    identity[..8].copy_from_slice(&metadata.dev().to_le_bytes());
+    identity[8..16].copy_from_slice(&metadata.ino().to_le_bytes());
+    identity[16..].copy_from_slice(&metadata.mode().to_le_bytes());
+    Some(identity)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn stable_entry_identity(_path: &Path) -> Option<[u8; STABLE_ENTRY_IDENTITY_LEN]> {
+    None
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn cheap_entry_identity(path: &Path) -> Option<[u8; CHEAP_IDENTITY_LEN]> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = fs::symlink_metadata(path).ok()?;
+    let mut identity = [0_u8; CHEAP_IDENTITY_LEN];
+    identity[..8].copy_from_slice(&metadata.dev().to_le_bytes());
+    identity[8..16].copy_from_slice(&metadata.ino().to_le_bytes());
+    identity[16..20].copy_from_slice(&metadata.mode().to_le_bytes());
+    identity[20..28].copy_from_slice(&metadata.size().to_le_bytes());
+    identity[28..36].copy_from_slice(&metadata.mtime().to_le_bytes());
+    identity[36..44].copy_from_slice(&metadata.mtime_nsec().to_le_bytes());
+    Some(identity)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn cheap_entry_identity(_path: &Path) -> Option<[u8; CHEAP_IDENTITY_LEN]> {
+    None
+}
+
+fn marker_content(
+    paths: &BackupPaths,
+    dest: &VPath,
+    fingerprint: &[u8; 32],
+    cheap_identity: &[u8; CHEAP_IDENTITY_LEN],
+) -> Option<Vec<u8>> {
+    let destination = vpath_identity(dest);
+    let backup = backup_identity(dest, &paths.backup);
+    let parent_identity = parent_directory_identity(&paths.backup)?;
+    let basename = paths
+        .backup
+        .file_name()
+        .map(os_str_bytes)
+        .unwrap_or_default();
+    let mut content = Vec::with_capacity(
+        MARKER_MAGIC.len()
+            + destination.len()
+            + backup.len()
+            + parent_identity.len()
+            + cheap_identity.len()
+            + basename.len()
+            + 72,
+    );
+    content.extend_from_slice(MARKER_MAGIC);
+    push_field(&mut content, &destination);
+    push_field(&mut content, &backup);
+    push_field(&mut content, &parent_identity);
+    push_field(&mut content, cheap_identity);
+    push_field(&mut content, &basename);
+    content.extend_from_slice(fingerprint);
+    Some(content)
+}
+
+fn marker_matches_actual_pair(
+    marker: &Path,
+    logical_backup: &Path,
+    actual_backup: &Path,
+    suffix: &str,
+) -> bool {
+    let Ok(content) = fs::read(marker) else {
+        return false;
+    };
+    let Some(record) = parse_marker(&content) else {
+        return false;
+    };
+    let Some(logical_basename) = logical_backup.file_name().map(os_str_bytes) else {
+        return false;
+    };
+    if record.backup_basename != logical_basename {
+        return false;
+    }
+    let Some(actual_parent_identity) = parent_directory_identity(actual_backup) else {
+        return false;
+    };
+    if record.parent_identity != actual_parent_identity {
+        return false;
+    }
+    let Some(actual_cheap_identity) = cheap_entry_identity(actual_backup) else {
+        return false;
+    };
+    if record.cheap_identity != actual_cheap_identity {
+        return false;
+    }
+    let Some(destination_segments) = parse_path_identity(record.destination_identity) else {
+        return false;
+    };
+    let Some(backup_segments) = parse_path_identity(record.backup_identity) else {
+        return false;
+    };
+    if destination_segments.is_empty()
+        || backup_segments.len() != destination_segments.len()
+        || backup_segments[..backup_segments.len() - 1]
+            != destination_segments[..destination_segments.len() - 1]
+    {
+        return false;
+    }
+    let Some((tag, _digest)) = suffix.split_once('.') else {
+        return false;
+    };
+    if backup_basename(tag, destination_segments[destination_segments.len() - 1])
+        != logical_basename
+    {
+        return false;
+    }
+    true
+}
+
+struct MarkerRecord<'a> {
+    destination_identity: &'a [u8],
+    backup_identity: &'a [u8],
+    parent_identity: &'a [u8],
+    cheap_identity: &'a [u8],
+    backup_basename: &'a [u8],
+    fingerprint: &'a [u8],
+}
+
+fn parse_marker(content: &[u8]) -> Option<MarkerRecord<'_>> {
+    let mut remaining = content.strip_prefix(MARKER_MAGIC)?;
+    let destination_identity = take_field(&mut remaining)?;
+    let backup_identity = take_field(&mut remaining)?;
+    let parent_identity = take_field(&mut remaining)?;
+    if parent_identity.len() != 16 {
+        return None;
+    }
+    let cheap_identity = take_field(&mut remaining)?;
+    if cheap_identity.len() != CHEAP_IDENTITY_LEN {
+        return None;
+    }
+    let backup_basename = take_field(&mut remaining)?;
+    if remaining.len() != 32 {
+        return None;
+    }
+    Some(MarkerRecord {
+        destination_identity,
+        backup_identity,
+        parent_identity,
+        cheap_identity,
+        backup_basename,
+        fingerprint: remaining,
+    })
+}
+
+fn marker_record_matches_logical(
+    record: &MarkerRecord<'_>,
+    paths: &BackupPaths,
+    dest: &VPath,
+) -> bool {
+    record.destination_identity == vpath_identity(dest)
+        && record.backup_identity == backup_identity(dest, &paths.backup)
+        && paths
+            .backup
+            .file_name()
+            .map(os_str_bytes)
+            .is_some_and(|basename| record.backup_basename == basename)
+}
+
+struct CleanupRecord<'a> {
+    owner: &'a [u8],
+    backup_basename: &'a [u8],
+    parent_identity: &'a [u8],
+    entry_identity: &'a [u8],
+    manifest: Vec<CleanupManifestEntry>,
+}
+
+fn parse_cleanup(content: &[u8]) -> Option<CleanupRecord<'_>> {
+    let mut remaining = content.strip_prefix(CLEANUP_MAGIC)?;
+    let owner = take_field(&mut remaining)?;
+    let backup_basename = take_field(&mut remaining)?;
+    let parent_identity = take_field(&mut remaining)?;
+    let entry_identity = take_field(&mut remaining)?;
+    let count_bytes: [u8; 8] = remaining.get(..8)?.try_into().ok()?;
+    let count = usize::try_from(u64::from_le_bytes(count_bytes)).ok()?;
+    remaining = remaining.get(8..)?;
+    let mut manifest = Vec::with_capacity(count);
+    for _ in 0..count {
+        let relative = parse_path_identity(take_field(&mut remaining)?)?
+            .into_iter()
+            .map(<[u8]>::to_vec)
+            .collect();
+        let kind = *remaining.first()?;
+        remaining = remaining.get(1..)?;
+        let phase = *remaining.first()?;
+        remaining = remaining.get(1..)?;
+        let identity = take_field(&mut remaining)?.to_vec();
+        let valid_identity = (kind == CLEANUP_KIND_DIRECTORY
+            && ((phase == CLEANUP_PHASE_PENDING_CHILDREN
+                && identity.len() == STABLE_ENTRY_IDENTITY_LEN)
+                || (phase == CLEANUP_PHASE_READY_TO_REMOVE
+                    && identity.len() == FULL_ENTRY_IDENTITY_LEN)))
+            || ((kind == CLEANUP_KIND_FILE || kind == CLEANUP_KIND_SYMLINK)
+                && phase == CLEANUP_PHASE_NOT_DIRECTORY
+                && identity.len() == CHEAP_IDENTITY_LEN);
+        if !valid_identity {
+            return None;
+        }
+        manifest.push(CleanupManifestEntry {
+            relative,
+            kind,
+            phase,
+            identity,
+        });
+    }
+    if parent_identity.len() != 16
+        || entry_identity.len() != STABLE_ENTRY_IDENTITY_LEN
+        || !remaining.is_empty()
+    {
+        return None;
+    }
+    Some(CleanupRecord {
+        owner,
+        backup_basename,
+        parent_identity,
+        entry_identity,
+        manifest,
+    })
+}
+
+fn cleanup_temp_path(marker: &Path) -> Option<PathBuf> {
+    let parent = marker.parent()?;
+    let basename = marker.file_name()?.to_str()?;
+    Some(parent.join(format!(".helm-staging.undo-cleanup.{basename}")))
+}
+
+fn take_field<'a>(remaining: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let length_bytes: [u8; 8] = remaining.get(..8)?.try_into().ok()?;
+    let length = usize::try_from(u64::from_le_bytes(length_bytes)).ok()?;
+    let field = remaining.get(8..8usize.checked_add(length)?)?;
+    *remaining = remaining.get(8usize.checked_add(length)?..)?;
+    Some(field)
+}
+
+fn push_field(output: &mut Vec<u8>, value: &[u8]) {
+    output.extend_from_slice(&(value.len() as u64).to_le_bytes());
+    output.extend_from_slice(value);
+}
+
+fn vpath_identity(path: &VPath) -> Vec<u8> {
+    let segments: Vec<Vec<u8>> = path
+        .segments()
+        .iter()
+        .map(|segment| os_str_bytes(segment.as_os_str()))
+        .collect();
+    encode_path_identity(&segments)
+}
+
+fn backup_identity(dest: &VPath, backup: &Path) -> Vec<u8> {
+    let mut segments: Vec<Vec<u8>> = dest
+        .segments()
+        .iter()
+        .take(dest.segments().len().saturating_sub(1))
+        .map(|segment| os_str_bytes(segment.as_os_str()))
+        .collect();
+    if let Some(name) = backup.file_name() {
+        segments.push(os_str_bytes(name));
+    }
+    encode_path_identity(&segments)
+}
+
+fn encode_path_identity(segments: &[Vec<u8>]) -> Vec<u8> {
+    let mut encoded = Vec::new();
+    encoded.extend_from_slice(&(segments.len() as u64).to_le_bytes());
+    for segment in segments {
+        push_field(&mut encoded, segment);
+    }
+    encoded
+}
+
+fn parse_path_identity(mut encoded: &[u8]) -> Option<Vec<&[u8]>> {
+    let count_bytes: [u8; 8] = encoded.get(..8)?.try_into().ok()?;
+    let count = usize::try_from(u64::from_le_bytes(count_bytes)).ok()?;
+    encoded = encoded.get(8..)?;
+    let mut segments = Vec::with_capacity(count);
+    for _ in 0..count {
+        segments.push(take_field(&mut encoded)?);
+    }
+    encoded.is_empty().then_some(segments)
+}
+
+fn backup_basename(tag: &str, destination_basename: &[u8]) -> Vec<u8> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"helm-local-undo-backup-v1\0");
+    hasher.update(&(tag.len() as u64).to_le_bytes());
+    hasher.update(tag.as_bytes());
+    hasher.update(&(destination_basename.len() as u64).to_le_bytes());
+    hasher.update(destination_basename);
+    let digest = hasher.finalize();
+    format!(
+        "{BACKUP_PREFIX}{tag}.{}",
+        hex(&digest.as_bytes()[..MutationProof::TOKEN_LEN])
+    )
+    .into_bytes()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        encoded.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        encoded.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+    encoded
+}
+
+fn update_os_str(hasher: &mut blake3::Hasher, value: &OsStr) {
+    let bytes = os_str_bytes(value);
+    hasher.update(&(bytes.len() as u64).to_le_bytes());
+    hasher.update(&bytes);
+}
+
+#[cfg(unix)]
+fn os_str_bytes(value: &OsStr) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    value.as_bytes().to_vec()
+}
+
+#[cfg(windows)]
+fn os_str_bytes(value: &OsStr) -> Vec<u8> {
+    use std::os::windows::ffi::OsStrExt;
+    value
+        .encode_wide()
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>()
+}
+
+fn map_io_error(err: &std::io::Error, path: &VPath) -> VfsError {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => VfsError::NotFound {
+            path: path.display(),
+        },
+        std::io::ErrorKind::NotADirectory => VfsError::NotADirectory {
+            path: path.display(),
+        },
+        _ => VfsError::Io {
+            message: format!("{}: {err}", path.display()),
+        },
+    }
+}

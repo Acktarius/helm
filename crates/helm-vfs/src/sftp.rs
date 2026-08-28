@@ -156,6 +156,8 @@ impl VfsProvider for SftpProvider {
             watch: false,
             atomic_publish: true,
             fast_copy: false,
+            strong_mutation_proof: false,
+            undo_backup: false,
         }
     }
 
@@ -514,7 +516,6 @@ impl VfsProvider for SftpProvider {
                     .symlink_metadata(&remote_from)
                     .await
                     .map_err(|err| Self::map_sftp_err(err, from))?;
-
                 if let Some(parent) = parent_remote_path(&remote_to) {
                     let parent_attrs =
                         state
@@ -1013,20 +1014,17 @@ impl SftpWriteSink {
 
 impl WriteSink for SftpWriteSink {
     fn write_chunk(&mut self, buf: &[u8]) -> Result<usize> {
-        match self.write_chunk_once(buf) {
-            Ok(n) => {
-                self.offset = self.offset.saturating_add(n as u64);
-                Ok(n)
-            }
+        let accepted = match self.write_chunk_once(buf) {
+            Ok(n) => n,
             Err(err) if is_reconnectable(&err) => {
                 self.conn.reconnect_with_backoff()?;
                 self.reopen_staging_at_offset()?;
-                let n = self.write_chunk_once(buf)?;
-                self.offset = self.offset.saturating_add(n as u64);
-                Ok(n)
+                self.write_chunk_once(buf)?
             }
-            Err(err) => Err(err),
-        }
+            Err(err) => return Err(err),
+        };
+        self.offset = self.offset.saturating_add(accepted as u64);
+        Ok(accepted)
     }
 
     fn finish(&mut self) -> Result<()> {

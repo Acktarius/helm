@@ -10,6 +10,7 @@ mod error;
 mod list_pool;
 mod local;
 mod local_fast_copy;
+mod local_undo;
 mod local_write;
 mod mount;
 mod name;
@@ -33,10 +34,11 @@ pub use mount::{MountTable, MountedProvider};
 pub use name::VfsName;
 pub use provider::{
     unsupported, Capabilities, DeleteMode, DirEntry, FastCopyMechanism, FastCopyOptions,
-    FastCopyProgress, FastCopyReport, FileType, ListOptions, ListingStream, Metadata, ProviderKind,
-    ReadHandle, ReadSource, RenameOptions, StagingTag, TargetKind, TryRecvResult, VfsProvider,
-    WatchEvent, WatchEventKind, WatchGuard, WatchSender, WatchStream, WriteHandle, WriteOptions,
-    WriteSink, WATCH_CHANNEL_CAPACITY,
+    FastCopyProgress, FastCopyReport, FileType, GuardedDeleteOutcome, ListOptions, ListingStream,
+    Metadata, MutationProof, ProviderKind, ReadHandle, ReadSource, RenameOptions, StagingTag,
+    TargetKind, TryRecvResult, UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchGuard,
+    WatchSender, WatchStream, WriteHandle, WriteOptions, WritePublication, WriteSink,
+    WATCH_CHANNEL_CAPACITY,
 };
 pub use sftp::SftpProvider;
 pub use sftp_conn::{SftpConnectOptions, SftpConnection, SftpReconnectPolicy};
@@ -66,6 +68,8 @@ mod provider_tests {
         path: &VPath,
     ) -> Vec<(&'static str, bool, Result<()>)> {
         let caps = provider.capabilities();
+        let proof = MutationProof::new(0, [0; MutationProof::TOKEN_LEN]);
+        let backup_tag = UndoBackupTag::new("capability-check").expect("valid backup tag");
         vec![
             (
                 "list",
@@ -101,6 +105,38 @@ mod provider_tests {
                     .fast_copy(path, path, FastCopyOptions::default(), &mut continue_ok)
                     .map(|_| ())
             }),
+            (
+                "capture_mutation_proof",
+                caps.strong_mutation_proof,
+                provider.capture_mutation_proof(path).map(|_| ()),
+            ),
+            (
+                "mutation_proof_matches",
+                caps.strong_mutation_proof,
+                provider.mutation_proof_matches(path, &proof).map(|_| ()),
+            ),
+            (
+                "delete_if_proof_matches",
+                caps.strong_mutation_proof,
+                provider
+                    .delete_if_proof_matches(path, DeleteMode::Single, &proof, &backup_tag)
+                    .map(|_| ()),
+            ),
+            (
+                "stash_undo_backup",
+                caps.undo_backup,
+                provider.stash_undo_backup(path, &backup_tag),
+            ),
+            (
+                "restore_undo_backup",
+                caps.undo_backup,
+                provider.restore_undo_backup(path, &backup_tag),
+            ),
+            (
+                "discard_undo_backup",
+                caps.undo_backup,
+                provider.discard_undo_backup(path, &backup_tag),
+            ),
         ]
     }
 

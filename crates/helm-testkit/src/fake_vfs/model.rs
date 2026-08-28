@@ -26,8 +26,8 @@
 use std::collections::BTreeMap;
 
 use helm_vfs::{
-    DeleteMode, DirEntry, FileType, Metadata, ReadHandle, RenameOptions, Result as VfsResult,
-    StagingTag, VPath, VfsError, VfsName,
+    DeleteMode, DirEntry, FileType, GuardedDeleteOutcome, Metadata, MutationProof, ReadHandle,
+    RenameOptions, Result as VfsResult, StagingTag, UndoBackupTag, VPath, VfsError, VfsName,
 };
 
 use super::handles::FakeReadSource;
@@ -100,6 +100,7 @@ pub(crate) enum NodeKind {
 pub(crate) struct Node {
     pub(crate) kind: NodeKind,
     pub(crate) is_hidden: bool,
+    revision: u64,
 }
 
 impl Node {
@@ -107,6 +108,7 @@ impl Node {
         Self {
             kind: NodeKind::Dir,
             is_hidden,
+            revision: 0,
         }
     }
 
@@ -114,6 +116,7 @@ impl Node {
         Self {
             kind: NodeKind::File(body),
             is_hidden,
+            revision: 0,
         }
     }
 
@@ -161,16 +164,27 @@ pub(crate) struct Tree {
     /// until green and then ignored.
     staged: BTreeMap<StageId, Staged>,
     next_stage: u64,
+    /// Private journal-owned backups, unreachable from the public node map.
+    undo_backups: BTreeMap<(Key, UndoBackupTag), Vec<(Key, Node)>>,
+    /// Monotonic mutation revision. Never derived from wall time or metadata.
+    next_revision: u64,
 }
 
 impl Tree {
     /// Build a tree from an already-assembled node map, ensuring a root.
     pub(crate) fn new(mut nodes: BTreeMap<Key, Node>) -> Self {
         nodes.entry(Key::new()).or_insert_with(|| Node::dir(false));
+        let mut next_revision = 1;
+        for node in nodes.values_mut() {
+            node.revision = next_revision;
+            next_revision += 1;
+        }
         Self {
             nodes,
             staged: BTreeMap::new(),
             next_stage: 0,
+            undo_backups: BTreeMap::new(),
+            next_revision,
         }
     }
 
@@ -242,7 +256,10 @@ impl Tree {
             });
         }
         self.require_parent_dir(&key)?;
-        self.nodes.insert(key, Node::dir(false));
+        let mut node = Node::dir(false);
+        node.revision = self.fresh_revision();
+        self.nodes.insert(key.clone(), node);
+        self.bump_parent_revision(&key);
         Ok(())
     }
 
@@ -254,15 +271,28 @@ impl Tree {
                 message: "cannot delete the provider root".to_owned(),
             });
         }
-        let node = self.require(&key, path)?;
+        let node_is_dir = self.require(&key, path)?.is_dir();
 
-        if node.is_dir() && matches!(mode, DeleteMode::Single) && self.has_children(&key) {
+        if node_is_dir && self.contains_owned_undo_backup(&key) {
+            let action = match mode {
+                DeleteMode::Single => "delete",
+                DeleteMode::Recursive => "recursively delete",
+            };
+            return Err(VfsError::InvalidInput {
+                message: format!(
+                    "cannot {action} {} while it contains a private undo backup",
+                    path.display()
+                ),
+            });
+        }
+        if node_is_dir && matches!(mode, DeleteMode::Single) && self.has_children(&key) {
             return Err(VfsError::DirectoryNotEmpty {
                 path: path.display(),
             });
         }
 
         self.remove_subtree(&key);
+        self.bump_parent_revision(&key);
         Ok(())
     }
 
@@ -312,7 +342,7 @@ impl Tree {
             self.nodes.remove(&to_key);
         }
 
-        let moved: Vec<(Key, Node)> = self
+        let mut moved: Vec<(Key, Node)> = self
             .nodes
             .iter()
             .filter(|(key, _)| key.len() >= from_key.len() && key[..from_key.len()] == from_key[..])
@@ -323,7 +353,16 @@ impl Tree {
             })
             .collect();
         self.remove_subtree(&from_key);
+        if let Some((_, root)) = moved.iter_mut().find(|(key, _)| *key == to_key) {
+            root.revision = self.fresh_revision();
+        }
         self.nodes.extend(moved);
+        self.bump_parent_revision(&from_key);
+        let from_parent = from_key.split_last().map(|(_, parent)| parent);
+        let to_parent = to_key.split_last().map(|(_, parent)| parent);
+        if from_parent != to_parent {
+            self.bump_parent_revision(&to_key);
+        }
         Ok(())
     }
 
@@ -384,7 +423,7 @@ impl Tree {
     /// The slot is consumed whatever the outcome: a publish that fails
     /// validation leaves neither a destination nor a staged remnant, which is
     /// what "a failed write leaves the medium as it was" means here.
-    pub(crate) fn publish(&mut self, id: StageId, path: &VPath) -> VfsResult<()> {
+    pub(crate) fn publish(&mut self, id: StageId, path: &VPath) -> VfsResult<MutationProof> {
         let staged = self.staged.remove(&id).ok_or_else(|| VfsError::Other {
             message: "write handle completed twice".to_owned(),
         })?;
@@ -400,13 +439,141 @@ impl Tree {
         }
         self.require_parent_dir(&key)?;
 
+        let existed = self.nodes.contains_key(&key);
         let is_hidden = self
             .nodes
             .get(&key)
             .map_or_else(|| default_hidden(&key), |node| node.is_hidden);
-        self.nodes
-            .insert(key, Node::file(FileBody::Bytes(staged.bytes), is_hidden));
+        let mut node = Node::file(FileBody::Bytes(staged.bytes), is_hidden);
+        node.revision = self.fresh_revision();
+        let proof = proof_for_revision(node.revision, false);
+        self.nodes.insert(key.clone(), node);
+        if !existed {
+            self.bump_parent_revision(&key);
+        }
+        Ok(proof)
+    }
+
+    pub(crate) fn capture_mutation_proof(&self, path: &VPath) -> VfsResult<MutationProof> {
+        let node = self.require(path.segments(), path)?;
+        Ok(proof_for_revision(node.revision, node.is_dir()))
+    }
+
+    pub(crate) fn mutation_proof_matches(
+        &self,
+        path: &VPath,
+        proof: &MutationProof,
+    ) -> VfsResult<bool> {
+        let Ok(current) = self.capture_mutation_proof(path) else {
+            return Ok(false);
+        };
+        Ok(proof.scheme() == 1 && *proof == current)
+    }
+
+    pub(crate) fn delete_if_proof_matches(
+        &mut self,
+        path: &VPath,
+        mode: DeleteMode,
+        proof: &MutationProof,
+        tag: &UndoBackupTag,
+    ) -> VfsResult<GuardedDeleteOutcome> {
+        if mode == DeleteMode::Recursive {
+            return Err(VfsError::Unsupported {
+                op: "delete_if_proof_matches_recursive",
+            });
+        }
+        let key = path.segments().to_vec();
+        let node = self.require(&key, path)?;
+        if node.is_dir()
+            && self
+                .nodes
+                .keys()
+                .any(|candidate| candidate.len() > key.len() && candidate[..key.len()] == key[..])
+        {
+            return Err(VfsError::DirectoryNotEmpty {
+                path: path.display(),
+            });
+        }
+
+        self.stash_undo_backup(path, tag)?;
+        let backup_key = (key.clone(), tag.clone());
+        let current = self
+            .undo_backups
+            .get(&backup_key)
+            .and_then(|saved| saved.iter().find(|(saved_key, _)| *saved_key == key))
+            .map(|(_, saved)| proof_for_revision(saved.revision, saved.is_dir()));
+        if current.is_none_or(|current| proof.scheme() != 1 || current != *proof) {
+            self.restore_undo_backup(path, tag)?;
+            return Ok(GuardedDeleteOutcome::Stale);
+        }
+        self.discard_undo_backup(path, tag);
+        Ok(GuardedDeleteOutcome::Deleted)
+    }
+
+    pub(crate) fn stash_undo_backup(&mut self, dest: &VPath, tag: &UndoBackupTag) -> VfsResult<()> {
+        let key = dest.segments().to_vec();
+        if key.is_empty() {
+            return Err(VfsError::InvalidInput {
+                message: "cannot stash the provider root as an undo backup".to_owned(),
+            });
+        }
+        let dest_is_dir = self.require(&key, dest)?.is_dir();
+        if dest_is_dir && self.contains_owned_undo_backup(&key) {
+            return Err(VfsError::InvalidInput {
+                message: format!(
+                    "cannot stash {} while it contains a private undo backup",
+                    dest.display()
+                ),
+            });
+        }
+        let backup_key = (key.clone(), tag.clone());
+        if self.undo_backups.contains_key(&backup_key) {
+            return Err(VfsError::AlreadyExists {
+                path: dest.display(),
+            });
+        }
+        let saved = self
+            .nodes
+            .iter()
+            .filter(|(node_key, _)| node_key.len() >= key.len() && node_key[..key.len()] == key[..])
+            .map(|(node_key, node)| (node_key.clone(), node.clone()))
+            .collect();
+        self.remove_subtree(&key);
+        self.undo_backups.insert(backup_key, saved);
+        self.bump_parent_revision(&key);
         Ok(())
+    }
+
+    pub(crate) fn restore_undo_backup(
+        &mut self,
+        dest: &VPath,
+        tag: &UndoBackupTag,
+    ) -> VfsResult<()> {
+        let key = dest.segments().to_vec();
+        if self.nodes.contains_key(&key) {
+            return Err(VfsError::AlreadyExists {
+                path: dest.display(),
+            });
+        }
+        self.require_parent_dir(&key)?;
+        let backup_key = (key.clone(), tag.clone());
+        let mut saved =
+            self.undo_backups
+                .remove(&backup_key)
+                .ok_or_else(|| VfsError::NotFound {
+                    path: dest.display(),
+                })?;
+        if let Some((_, root)) = saved.iter_mut().find(|(saved_key, _)| *saved_key == key) {
+            root.revision = self.fresh_revision();
+        }
+        self.nodes.extend(saved);
+        self.bump_parent_revision(&key);
+        Ok(())
+    }
+
+    pub(crate) fn discard_undo_backup(&mut self, dest: &VPath, tag: &UndoBackupTag) {
+        self.undo_backups
+            .remove(&(dest.segments().to_vec(), tag.clone()));
     }
 
     /// Drop a staging slot without publishing anything.
@@ -441,10 +608,39 @@ impl Tree {
             .any(|other| other.len() > key.len() && other[..key.len()] == *key)
     }
 
+    fn contains_owned_undo_backup(&self, key: &[VfsName]) -> bool {
+        self.undo_backups
+            .keys()
+            .any(|(dest, _)| dest.len() > key.len() && dest[..key.len()] == *key)
+    }
+
     fn remove_subtree(&mut self, key: &[VfsName]) {
         self.nodes
             .retain(|other, _| !(other.len() >= key.len() && other[..key.len()] == *key));
     }
+
+    fn fresh_revision(&mut self) -> u64 {
+        let revision = self.next_revision;
+        self.next_revision += 1;
+        revision
+    }
+
+    fn bump_parent_revision(&mut self, key: &[VfsName]) {
+        let Some((_, parent)) = key.split_last() else {
+            return;
+        };
+        let revision = self.fresh_revision();
+        if let Some(node) = self.nodes.get_mut(parent) {
+            node.revision = revision;
+        }
+    }
+}
+
+fn proof_for_revision(revision: u64, is_dir: bool) -> MutationProof {
+    let mut token = [0; MutationProof::TOKEN_LEN];
+    token[..8].copy_from_slice(&revision.to_le_bytes());
+    token[8] = u8::from(is_dir);
+    MutationProof::new(1, token)
 }
 
 /// Whether a freshly created file at `key` counts as hidden.

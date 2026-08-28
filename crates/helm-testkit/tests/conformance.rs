@@ -27,10 +27,20 @@ use helm_testkit::conformance::{
 };
 use helm_testkit::FakeVfs;
 use helm_vfs::{
-    Capabilities, DeleteMode, ListOptions, ListingStream, Metadata, ReadHandle, RenameOptions,
-    Result as VfsResult, VPath, VfsError, VfsName, VfsProvider, WatchStream, WriteHandle,
-    WriteOptions, WriteSink,
+    Capabilities, DeleteMode, GuardedDeleteOutcome, ListOptions, ListingStream, Metadata,
+    MutationProof, ReadHandle, RenameOptions, Result as VfsResult, UndoBackupTag, VPath, VfsError,
+    VfsName, VfsProvider, WatchStream, WriteHandle, WriteOptions, WriteSink,
 };
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct ProofEnvelope {
+    proof: MutationProof,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct UndoTagEnvelope {
+    tag: UndoBackupTag,
+}
 
 /// The file the capability case plants one directory down.
 ///
@@ -58,6 +68,10 @@ macro_rules! delegate {
         fn capabilities(&self) -> Capabilities {
             self.0.capabilities()
         }
+        fn capabilities_at(&self, path: &VPath) -> VfsResult<Capabilities> {
+            self.0.capabilities_at(path)
+        }
+        delegate!(proof_backup);
     };
     (list) => {
         fn list(&self, path: &VPath, opts: ListOptions) -> VfsResult<ListingStream> {
@@ -97,6 +111,36 @@ macro_rules! delegate {
     (watch) => {
         fn watch(&self, path: &VPath) -> VfsResult<WatchStream> {
             self.0.watch(path)
+        }
+    };
+    (proof_backup) => {
+        fn capture_mutation_proof(&self, path: &VPath) -> VfsResult<MutationProof> {
+            self.0.capture_mutation_proof(path)
+        }
+        fn mutation_proof_matches(
+            &self,
+            path: &VPath,
+            proof: &MutationProof,
+        ) -> VfsResult<bool> {
+            self.0.mutation_proof_matches(path, proof)
+        }
+        fn delete_if_proof_matches(
+            &self,
+            path: &VPath,
+            mode: DeleteMode,
+            proof: &MutationProof,
+            tag: &UndoBackupTag,
+        ) -> VfsResult<GuardedDeleteOutcome> {
+            self.0.delete_if_proof_matches(path, mode, proof, tag)
+        }
+        fn stash_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> VfsResult<()> {
+            self.0.stash_undo_backup(dest, tag)
+        }
+        fn restore_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> VfsResult<()> {
+            self.0.restore_undo_backup(dest, tag)
+        }
+        fn discard_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> VfsResult<()> {
+            self.0.discard_undo_backup(dest, tag)
         }
     };
     ($($op:ident),+ $(,)?) => {
@@ -495,6 +539,7 @@ impl CorruptsWhatItRefusesToWatch {
 
 impl VfsProvider for CorruptsWhatItRefusesToWatch {
     delegate!(list, metadata, read, write, mkdir, delete, rename);
+    delegate!(proof_backup);
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
@@ -530,6 +575,7 @@ impl TruncatesWhatItRefusesToWatch {
 
 impl VfsProvider for TruncatesWhatItRefusesToWatch {
     delegate!(list, metadata, write, mkdir, delete, rename);
+    delegate!(proof_backup);
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
@@ -563,6 +609,7 @@ struct MisnamesTheOperationItRefuses(FakeVfs);
 
 impl VfsProvider for MisnamesTheOperationItRefuses {
     delegate!(list, metadata, read, write, mkdir, delete, rename);
+    delegate!(proof_backup);
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
@@ -777,6 +824,36 @@ fn fake_vfs_passes_every_case_except_fast_copy() {
 }
 
 #[test]
+fn mutation_proof_is_a_fixed_size_serializable_value() {
+    let envelope = ProofEnvelope {
+        proof: MutationProof::new(7, [0x5a; 16]),
+    };
+    let encoded = toml::to_string(&envelope).expect("serialize mutation proof");
+    let decoded: ProofEnvelope = toml::from_str(&encoded).expect("deserialize mutation proof");
+    assert_eq!(decoded.proof, envelope.proof);
+}
+
+#[test]
+fn undo_backup_tag_rejects_invalid_or_overlong_serialized_values() {
+    let valid = UndoTagEnvelope {
+        tag: UndoBackupTag::new("journal_exact-1").expect("valid undo tag"),
+    };
+    let encoded = toml::to_string(&valid).expect("serialize undo tag");
+    let decoded: UndoTagEnvelope = toml::from_str(&encoded).expect("deserialize undo tag");
+    assert_eq!(decoded.tag, valid.tag);
+
+    assert!(
+        toml::from_str::<UndoTagEnvelope>("tag = 'journal.bad'").is_err(),
+        "deserialization must not sanitize a forbidden byte"
+    );
+    let overlong = "x".repeat(UndoBackupTag::MAX_LEN + 1);
+    assert!(
+        toml::from_str::<UndoTagEnvelope>(&format!("tag = '{overlong}'")).is_err(),
+        "deserialization must enforce the same length bound as construction"
+    );
+}
+
+#[test]
 fn every_case_is_accounted_for_and_named_once() {
     let report = conformance::run(&fake_vfs());
     assert_eq!(
@@ -804,8 +881,8 @@ fn every_case_is_accounted_for_and_named_once() {
     requirements.dedup();
     assert_eq!(
         requirements.len(),
-        8,
-        "the case table must cite all eight vfs-write requirements, got {requirements:?}"
+        10,
+        "the case table must cite all ten covered requirements, got {requirements:?}"
     );
 }
 
@@ -822,15 +899,24 @@ fn a_provider_that_supports_nothing_refuses_everything_and_names_every_skip() {
 
     assert_eq!(
         report.passed_case_names(),
-        vec!["capability_flags_are_obligations"],
-        "only the capability case can assert anything about a provider that offers nothing\n{}",
+        vec![
+            "capability_flags_are_obligations",
+            "new_capability_methods_fail_closed_when_their_flags_are_false",
+        ],
+        "only the capability cases can assert anything about a provider that offers nothing\n{}",
         report.render()
     );
 
     let expected_skips: Vec<&str> = conformance::cases()
         .iter()
         .map(|case| case.name())
-        .filter(|name| *name != "capability_flags_are_obligations")
+        .filter(|name| {
+            ![
+                "capability_flags_are_obligations",
+                "new_capability_methods_fail_closed_when_their_flags_are_false",
+            ]
+            .contains(name)
+        })
         .collect();
     report.assert_conformant_with_skips(&expected_skips);
 
@@ -861,13 +947,18 @@ fn a_read_only_provider_skips_the_capability_case_naming_the_flag_it_stranded() 
     });
     let report = conformance::run(&under_test);
 
-    // Everything skips: the write-side cases for want of a flag, and the
-    // capability case for want of anything to point `read` at.
-    let every_case: Vec<&str> = conformance::cases()
+    // The default-method case passes; everything else skips for want of a
+    // capability or, for the main capability case, an entry to read.
+    assert_eq!(
+        report.passed_case_names(),
+        vec!["new_capability_methods_fail_closed_when_their_flags_are_false"]
+    );
+    let expected_skips: Vec<&str> = conformance::cases()
         .iter()
         .map(|case| case.name())
+        .filter(|name| *name != "new_capability_methods_fail_closed_when_their_flags_are_false")
         .collect();
-    report.assert_conformant_with_skips(&every_case);
+    report.assert_conformant_with_skips(&expected_skips);
 
     let reason = report
         .skips()
@@ -1406,6 +1497,11 @@ fn the_suite_catches_a_write_that_stores_the_right_length_and_the_wrong_bytes() 
             (
                 "a_tagged_write_publishes_exactly_what_an_untagged_one_would",
                 "a tagged write's content: got 9000 bytes, expected 9000, \
+                 first differing byte at offset 256",
+            ),
+            (
+                "stashing_and_restoring_a_destination_is_private_and_byte_exact",
+                "restored destination: got 257 bytes, expected 257, \
                  first differing byte at offset 256",
             ),
             (

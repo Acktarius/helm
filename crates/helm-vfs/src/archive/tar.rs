@@ -156,7 +156,11 @@ impl TarArchiveProvider {
     fn rewrite(inner: &TarInner, edit: TarEdit<'_>) -> Result<()> {
         let mut members = Self::load_members(inner)?;
         apply_edit(&mut members, edit)?;
-        let tar_bytes = build_tar(&members)?;
+        Self::publish_members(inner, &members)
+    }
+
+    fn publish_members(inner: &TarInner, members: &[TarMember]) -> Result<()> {
+        let tar_bytes = build_tar(members)?;
         let blob = Self::encode_publish_bytes(inner, &tar_bytes)?;
         Self::publish_bytes(inner, &blob)
     }
@@ -199,6 +203,8 @@ impl VfsProvider for TarArchiveProvider {
             watch: false,
             atomic_publish: true,
             fast_copy: false,
+            strong_mutation_proof: false,
+            undo_backup: false,
         }
     }
 
@@ -408,7 +414,6 @@ impl VfsProvider for TarArchiveProvider {
                 path: from.display(),
             });
         }
-
         if to.segments().len() > 1 {
             let parent_key = Self::member_key(&VPath::from_segments(
                 to.segments()[..to.segments().len() - 1].to_vec(),

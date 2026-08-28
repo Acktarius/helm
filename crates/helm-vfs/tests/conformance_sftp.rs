@@ -38,9 +38,20 @@ fn sftp_expectations() -> Expectations {
 /// `Capability::Watch`). Atomic-publish cases are **not** skipped because
 /// `SftpProvider` advertises `atomic_publish: true`. Fast-copy cases skip
 /// because SFTP does not advertise `fast_copy` (F75 — local-provider only).
+/// Proof and backup cases skip because SFTP has no mutation-time conditional
+/// primitive, so both undo capability flags remain false.
 const SFTP_EXPECTED_SKIPS: &[&str] = &[
     "fast_copy_round_trip_is_byte_exact",
     "cancelled_fast_copy_leaves_no_destination_or_enumerable_temporary",
+    "same_size_file_edit_invalidates_a_mutation_proof",
+    "directory_child_set_mutation_invalidates_a_mutation_proof",
+    "guarded_delete_refuses_stale_state_and_preserves_changed_bytes",
+    "guarded_delete_with_a_matching_proof_removes_the_entry",
+    "guarded_recursive_directory_delete_is_refused",
+    "stashing_and_restoring_a_destination_is_private_and_byte_exact",
+    "occupied_restore_refuses_without_losing_either_entry",
+    "exact_tag_cleanup_preserves_another_backup_and_a_user_lookalike",
+    "ancestor_rename_carries_exact_backup_ownership",
 ];
 
 fn sftp_under_test() -> ProviderUnderTest {

@@ -23,6 +23,7 @@ fn sftp_capabilities_advertise_write_mkdir_delete_rename_atomic_not_watch() {
     assert!(caps.list && caps.metadata && caps.read && caps.write);
     assert!(caps.mkdir && caps.delete && caps.rename);
     assert!(caps.atomic_publish);
+    assert!(!caps.strong_mutation_proof && !caps.undo_backup);
     assert!(!caps.watch);
 }
 
