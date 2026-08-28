@@ -93,6 +93,19 @@ fn assert_false_and_fail_closed(provider: &dyn VfsProvider) {
         })
     ));
     assert!(matches!(
+        provider.capture_relocation_identity(&path),
+        Err(VfsError::Unsupported {
+            op: "capture_relocation_identity"
+        })
+    ));
+    assert!(matches!(
+        provider.relocate_if_identity_matches(&path, &vp("/original.txt"), "unsupported", &tag,),
+        Err(VfsError::Unsupported {
+            op: "relocate_if_identity_matches"
+        })
+    ));
+    assert!(!provider.supports_guarded_relocation(&path, &vp("/original.txt")));
+    assert!(matches!(
         provider.stash_undo_backup(&path, &tag),
         Err(VfsError::Unsupported {
             op: "stash_undo_backup"
@@ -108,6 +121,18 @@ fn assert_false_and_fail_closed(provider: &dyn VfsProvider) {
         provider.discard_undo_backup(&path, &tag),
         Err(VfsError::Unsupported {
             op: "discard_undo_backup"
+        })
+    ));
+    assert!(matches!(
+        provider.undo_backup_exists(&path, &tag),
+        Err(VfsError::Unsupported {
+            op: "undo_backup_exists"
+        })
+    ));
+    assert!(matches!(
+        provider.restore_backup_if_proof_matches(&path, &tag, &proof, &tag),
+        Err(VfsError::Unsupported {
+            op: "restore_backup_if_proof_matches"
         })
     ));
     assert_eq!(read_all(provider, &path), bytes);

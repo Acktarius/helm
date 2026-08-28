@@ -366,6 +366,34 @@ fn rename_moves_a_file_with_its_content() {
 }
 
 #[test]
+fn relocation_identity_follows_a_renamed_entry_across_content_edits() {
+    let vfs = FakeVfs::builder()
+        .file_with_content("/before.txt", b"before".to_vec())
+        .build();
+    let before = vfs
+        .capture_relocation_identity(&vp("/before.txt"))
+        .expect("capture source identity");
+
+    vfs.rename(
+        &vp("/before.txt"),
+        &vp("/after.txt"),
+        RenameOptions::default(),
+    )
+    .expect("rename entry");
+    let mut writer = vfs
+        .write(&vp("/after.txt"), WriteOptions::default())
+        .expect("open content edit");
+    writer.write_all(b"changed content").expect("write edit");
+    writer.finish().expect("publish edit");
+
+    assert_eq!(
+        vfs.capture_relocation_identity(&vp("/after.txt"))
+            .expect("capture moved identity"),
+        before
+    );
+}
+
+#[test]
 fn ancestor_rename_carries_owned_backup_until_rename_back_restore() {
     let vfs = FakeVfs::builder()
         .dir("/")

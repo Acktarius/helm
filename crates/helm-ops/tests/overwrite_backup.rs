@@ -7,11 +7,13 @@ use std::sync::{Arc, Mutex};
 use helm_ops::{
     scan, BackupCheckpoint, BackupOwnership, BackupState, ConflictPolicy, Control, Engine,
     Executed, ItemContext, JobRequest, JobSpec, JobState, Journal, OverwriteBackupContext,
-    ProviderIdentity,
+    ProviderIdentity, UndoEffect,
 };
 use helm_platform::trash::FakeTrash;
 use helm_testkit::{FakeVfs, FaultRule, OpKind};
-use helm_vfs::{DeleteMode, UndoBackupTag, VPath, VfsError, VfsProvider};
+use helm_vfs::{
+    DeleteMode, MountTable, MountedProvider, UndoBackupTag, VPath, VfsError, VfsProvider,
+};
 
 fn path(value: &str) -> VPath {
     VPath::parse(value).expect("valid test path")
@@ -159,17 +161,16 @@ fn stash_failure_leaves_old_bytes_and_only_a_recorded_exact_ownership() {
 
     vfs.delete(&path("/destination/source.txt"), DeleteMode::Single)
         .expect("remove old public bytes for absence assertion");
-    assert!(matches!(
-        vfs.restore_undo_backup(
+    assert!(!vfs
+        .undo_backup_exists(
             backup.ownership.destination().path(),
             backup.ownership.tag(),
-        ),
-        Err(VfsError::NotFound { .. })
-    ));
+        )
+        .expect("query exact backup"));
 }
 
 #[test]
-fn publication_failure_leaves_old_bytes_in_the_exact_durably_stashed_backup() {
+fn publication_failure_restores_old_bytes_before_returning() {
     let directory = tempfile::tempdir().expect("tempdir");
     let journal_path = directory.path().join("queue.jsonl");
     let vfs = Arc::new(
@@ -205,21 +206,214 @@ fn publication_failure_leaves_old_bytes_in_the_exact_durably_stashed_backup() {
     assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
     drop(engine);
 
-    assert!(
-        vfs.metadata(&path("/destination/source.txt")).is_err(),
-        "failed publication must not put partial or new bytes at the destination"
+    assert_eq!(
+        read(&vfs, "/destination/source.txt"),
+        b"old bytes",
+        "failed publication must restore the exact old destination before returning"
     );
     let recovered = helm_ops::replay(&journal_path).expect("replay journal");
     assert_eq!(recovered.pending_backups.len(), 1);
     let backup = &recovered.pending_backups[0];
     assert_eq!(backup.state, BackupState::Stashed);
 
-    vfs.restore_undo_backup(
-        backup.ownership.destination().path(),
-        backup.ownership.tag(),
-    )
-    .expect("restore exact recorded backup");
+    assert!(!vfs
+        .undo_backup_exists(
+            backup.ownership.destination().path(),
+            backup.ownership.tag(),
+        )
+        .expect("query exact backup"));
+}
+
+#[test]
+fn publication_checkpoint_failure_guardedly_restores_old_bytes() {
+    let vfs = FakeVfs::builder()
+        .file_with_content("/source.txt", b"new bytes".to_vec())
+        .dir("/destination")
+        .file_with_content("/destination/source.txt", b"old bytes".to_vec())
+        .build();
+    let spec = JobSpec::new(
+        JobRequest::Copy {
+            sources: vec![path("/source.txt")],
+            destination: path("/destination"),
+        },
+        ConflictPolicy::Overwrite,
+    );
+    let plan = scan(&vfs, &spec).expect("scan overwrite");
+    let ownership = BackupOwnership::new(
+        helm_api::JobId::new(81),
+        0,
+        helm_ops::EffectPath::new(
+            ProviderIdentity::new("fake:backup-test-root"),
+            path("/destination/source.txt"),
+        ),
+        UndoBackupTag::new("checkpoint-fails").expect("valid tag"),
+    );
+    let checkpoint =
+        |kind: BackupCheckpoint, _ownership: &BackupOwnership| -> Result<(), VfsError> {
+            if kind == BackupCheckpoint::Published {
+                Err(VfsError::Io {
+                    message: "published checkpoint refused".to_owned(),
+                })
+            } else {
+                Ok(())
+            }
+        };
+    let trash = FakeTrash::new();
+    let outcome = helm_ops::execute(
+        &plan.items()[0],
+        &ItemContext {
+            provider: &vfs,
+            policy: ConflictPolicy::Overwrite,
+            control: Control::default(),
+            progress: None,
+            staging_tag: None,
+            on_copy_path: None,
+            force_generic_copy: false,
+            trash: &trash,
+            overwrite_backup: Some(OverwriteBackupContext {
+                ownership: ownership.clone(),
+                checkpoint: &checkpoint,
+            }),
+        },
+    );
+
+    assert!(matches!(outcome, Executed::Failed(VfsError::Io { .. })));
     assert_eq!(read(&vfs, "/destination/source.txt"), b"old bytes");
+    assert!(!vfs
+        .undo_backup_exists(ownership.destination().path(), ownership.tag())
+        .expect("query exact backup"));
+}
+
+#[test]
+fn failed_guarded_publication_rollback_emits_an_irreversible_barrier() {
+    let vfs = FakeVfs::builder()
+        .file_with_content("/source.txt", b"new bytes".to_vec())
+        .dir("/destination")
+        .file_with_content("/destination/source.txt", b"old bytes".to_vec())
+        .build();
+    vfs.schedule(
+        FaultRule::fail(
+            OpKind::RestoreBackupAfterStash,
+            VfsError::Io {
+                message: "guarded rollback interrupted".to_owned(),
+            },
+        )
+        .on_path(&path("/destination/source.txt")),
+    );
+    let spec = JobSpec::new(
+        JobRequest::Copy {
+            sources: vec![path("/source.txt")],
+            destination: path("/destination"),
+        },
+        ConflictPolicy::Overwrite,
+    );
+    let plan = scan(&vfs, &spec).expect("scan overwrite");
+    let ownership = BackupOwnership::new(
+        helm_api::JobId::new(83),
+        0,
+        helm_ops::EffectPath::new(
+            ProviderIdentity::new("fake:backup-test-root"),
+            path("/destination/source.txt"),
+        ),
+        UndoBackupTag::new("rollback-fails").expect("valid tag"),
+    );
+    let checkpoint =
+        |kind: BackupCheckpoint, _ownership: &BackupOwnership| -> Result<(), VfsError> {
+            if kind == BackupCheckpoint::Published {
+                Err(VfsError::Io {
+                    message: "published checkpoint refused".to_owned(),
+                })
+            } else {
+                Ok(())
+            }
+        };
+    let trash = FakeTrash::new();
+    let outcome = helm_ops::execute(
+        &plan.items()[0],
+        &ItemContext {
+            provider: &vfs,
+            policy: ConflictPolicy::Overwrite,
+            control: Control::default(),
+            progress: None,
+            staging_tag: None,
+            on_copy_path: None,
+            force_generic_copy: false,
+            trash: &trash,
+            overwrite_backup: Some(OverwriteBackupContext {
+                ownership,
+                checkpoint: &checkpoint,
+            }),
+        },
+    );
+
+    assert!(matches!(
+        outcome,
+        Executed::FailedWithMutations { mutations, .. }
+            if matches!(mutations.as_slice(), [helm_ops::ItemMutation::Irreversible { .. }])
+    ));
+    assert_eq!(read(&vfs, "/destination/source.txt"), b"new bytes");
+}
+
+#[test]
+fn pack_publication_failure_restores_old_archive_bytes() {
+    let vfs = FakeVfs::builder()
+        .file_with_content("/source.txt", b"member bytes".to_vec())
+        .dir("/destination")
+        .file_with_content("/destination/archive.zip", b"old archive bytes".to_vec())
+        .build();
+    vfs.schedule(
+        FaultRule::fail(
+            OpKind::Write,
+            VfsError::Io {
+                message: "archive publication refused".to_owned(),
+            },
+        )
+        .on_path(&path("/destination/archive.zip")),
+    );
+    let spec = JobSpec::new(
+        JobRequest::Pack {
+            sources: vec![path("/source.txt")],
+            destination: path("/destination/archive.zip"),
+        },
+        ConflictPolicy::Overwrite,
+    );
+    let plan = scan(&vfs, &spec).expect("scan pack overwrite");
+    let ownership = BackupOwnership::new(
+        helm_api::JobId::new(82),
+        0,
+        helm_ops::EffectPath::new(
+            ProviderIdentity::new("fake:backup-test-root"),
+            path("/destination/archive.zip"),
+        ),
+        UndoBackupTag::new("pack-publication-fails").expect("valid tag"),
+    );
+    let checkpoint =
+        |_kind: BackupCheckpoint, _ownership: &BackupOwnership| -> Result<(), VfsError> { Ok(()) };
+    let trash = FakeTrash::new();
+    let report = helm_ops::run_plan(
+        plan.items(),
+        &ItemContext {
+            provider: &vfs,
+            policy: ConflictPolicy::Overwrite,
+            control: Control::default(),
+            progress: None,
+            staging_tag: None,
+            on_copy_path: None,
+            force_generic_copy: false,
+            trash: &trash,
+            overwrite_backup: Some(OverwriteBackupContext {
+                ownership: ownership.clone(),
+                checkpoint: &checkpoint,
+            }),
+        },
+    );
+
+    assert_eq!(report.failures.len(), 1);
+    assert!(report.mutations.is_empty());
+    assert_eq!(read(&vfs, "/destination/archive.zip"), b"old archive bytes");
+    assert!(!vfs
+        .undo_backup_exists(ownership.destination().path(), ownership.tag())
+        .expect("query exact backup"));
 }
 
 #[test]
@@ -411,4 +605,103 @@ fn crash_after_publication_before_its_checkpoint_recovers_conservatively_as_stas
     )
     .expect("restore exact backup after conservative recovery");
     assert_eq!(read(&vfs, "/destination/source.txt"), b"old bytes");
+}
+
+#[test]
+fn cross_provider_move_fallback_publishes_before_source_delete_and_keeps_exact_prior_backup() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let journal_path = directory.path().join("queue.jsonl");
+    let source = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/item.txt", b"moving bytes".to_vec())
+            .build(),
+    );
+    let destination = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/item.txt", b"prior bytes".to_vec())
+            .build(),
+    );
+    let mut mounts = MountTable::new();
+    mounts.mount(path("/source"), Arc::clone(&source) as Arc<_>);
+    mounts.mount(path("/destination"), Arc::clone(&destination) as Arc<_>);
+    let provider = MountedProvider::new(mounts).as_provider();
+    let journal = Journal::open(&journal_path).expect("open journal");
+    let engine = Engine::open(Arc::clone(&provider), journal, |_| {})
+        .expect("open engine")
+        .with_provider_identity(ProviderIdentity::new("mounted:move-fallback"));
+
+    let job = engine
+        .submit(JobSpec::new(
+            JobRequest::Move {
+                sources: vec![path("/source/item.txt")],
+                destination: path("/destination"),
+            },
+            ConflictPolicy::Overwrite,
+        ))
+        .expect("submit cross-provider move");
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    drop(engine);
+
+    assert!(source.metadata(&path("/item.txt")).is_err());
+    assert_eq!(read(&destination, "/item.txt"), b"moving bytes");
+    let recovered = helm_ops::replay(&journal_path).expect("replay journal");
+    let backup = recovered
+        .pending_backups
+        .iter()
+        .find(|backup| backup.state == BackupState::Published)
+        .expect("published exact destination backup");
+    provider
+        .delete(backup.ownership.destination().path(), DeleteMode::Single)
+        .expect("vacate mounted destination");
+    provider
+        .restore_undo_backup(
+            backup.ownership.destination().path(),
+            backup.ownership.tag(),
+        )
+        .expect("restore exact mounted backup");
+    assert_eq!(read(&destination, "/item.txt"), b"prior bytes");
+}
+
+#[test]
+fn pack_overwrite_emits_replaced_only_after_exact_backup_publication() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let journal_path = directory.path().join("queue.jsonl");
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/member.txt", b"packed member".to_vec())
+            .file_with_content("/result.zip", b"prior archive bytes".to_vec())
+            .build(),
+    );
+    let journal = Journal::open(&journal_path).expect("open journal");
+    let engine = Engine::open(Arc::clone(&vfs) as Arc<_>, journal, |_| {})
+        .expect("open engine")
+        .with_provider_identity(ProviderIdentity::new("fake:pack-overwrite"));
+
+    let job = engine
+        .submit(JobSpec::new(
+            JobRequest::Pack {
+                sources: vec![path("/member.txt")],
+                destination: path("/result.zip"),
+            },
+            ConflictPolicy::Overwrite,
+        ))
+        .expect("submit pack overwrite");
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    let facts = engine.undo_facts(job).expect("pack undo facts");
+    let [UndoEffect::Replaced { backup, .. }] = facts.effects() else {
+        panic!("pack overwrite must emit one Replaced effect: {facts:?}");
+    };
+    let backup = backup.clone();
+    drop(engine);
+
+    let recovered = helm_ops::replay(&journal_path).expect("replay journal");
+    assert!(recovered
+        .pending_backups
+        .iter()
+        .any(|pending| { pending.state == BackupState::Published && pending.ownership == backup }));
+    vfs.delete(&path("/result.zip"), DeleteMode::Single)
+        .expect("vacate packed result");
+    vfs.restore_undo_backup(&path("/result.zip"), backup.tag())
+        .expect("restore exact prior archive");
+    assert_eq!(read(&vfs, "/result.zip"), b"prior archive bytes");
 }

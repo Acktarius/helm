@@ -38,14 +38,15 @@ mod error;
 mod job;
 mod journal;
 mod plan;
+mod reverse;
 mod runner;
 mod undo;
 
 pub use engine::{
-    BackupCleanupFailure, BackupCleanupFailureKind, Engine, FailureWindow, ItemFailure, JobEvent,
-    JobSummary, Progress,
+    BackupCleanupFailure, BackupCleanupFailureKind, Engine, EngineUndoDescriptor, EngineUndoStatus,
+    FailureWindow, ItemFailure, JobEvent, JobSummary, JobUndoFacts, Progress,
 };
-pub use error::{OpsError, Result};
+pub use error::{OpsError, Result, UndoSubmitError};
 pub use helm_api::{ConflictDecision, ConflictPolicy, ErrorPolicy, JobState};
 pub use job::{
     Collision, ItemAction, Job, JobRequest, JobSpec, ParkedConflict, Plan, PlanItem, ScanError,
@@ -54,9 +55,15 @@ pub use journal::{
     replay, BackupState, Journal, Recovered, RecoveredBackup, RecoveredJob, RecoveredUndo,
 };
 pub use plan::scan;
+pub use reverse::{
+    execute_reverse_item, execute_reverse_item_with_trash, plan_created_reversal, plan_reversal,
+    preflight_reverse_plan, preflight_reverse_plan_with_trash, ReverseExecutionMode,
+    ReverseItemOutcome, ReversePlan, ReversePlanError, ReversePlanItem, ReversePreflightError,
+    ReverseRefusal,
+};
 pub use runner::{
     execute, run_plan, BackupCheckpoint, Control, ControlState, CopyPathKind, Executed,
-    ItemContext, OverwriteBackupContext, RunReport, PROGRESS_STEP,
+    ItemContext, ItemMutation, OverwriteBackupContext, RunReport, PROGRESS_STEP,
 };
 pub use undo::{
     BackupOwnership, EffectPath, ProviderIdentity, RelocationIdentity, RelocationIdentityError,

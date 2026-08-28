@@ -17,14 +17,14 @@
 
 ## 3. Operation engine reversal
 
-- [ ] 3.1 Write runner regression tests that distinguish completed mutation, skip, refusal, and never-started items; then emit semantic receipt effects only for completed mutations.
-- [ ] 3.2 Implement created-file/directory reversal with proof checks, leaf-first removal, non-empty-directory refusal, and changed-output preservation tests.
-- [ ] 3.3 Implement move/rename/multi-rename relocation reversal with occupied-source preflight, provider refusal at mutation time, and tests that later edits travel back.
-- [ ] 3.4 Implement copy/move/pack overwrite backups and replacement reversal, including exact prior-byte restoration and rollback tests for failure between staged steps.
-- [ ] 3.5 Implement exact trash receipt reversal and non-restorable trash barriers, including archive/provider-delete fallback coverage.
-- [ ] 3.6 Implement global slot selection by submission sequence, active-queue gating, irreversible barriers, and partial/cancelled original-job rules with focused engine tests.
-- [ ] 3.7 Submit undo as one ordinary reverse job with progress, bounded errors, events, checkpoints, recovered resume, and no redo arming; add queue-level integration tests.
-- [ ] 3.8 Add work-count or benchmark checks showing fast rename stays O(1), streamed proof capture performs no second full read, and listing paths do not scan receipt history.
+- [x] 3.1 Write runner regression tests that distinguish completed mutation, skip, refusal, and never-started items; then emit semantic receipt effects only for completed mutations.
+- [x] 3.2 Implement created-file/directory reversal with proof checks, leaf-first removal, non-empty-directory refusal, and changed-output preservation tests.
+- [x] 3.3 Implement move/rename/multi-rename relocation reversal with occupied-source preflight, provider refusal at mutation time, and tests that later edits travel back.
+- [x] 3.4 Implement copy/move/pack overwrite backups and replacement reversal, including exact prior-byte restoration and rollback tests for failure between staged steps.
+- [x] 3.5 Implement exact trash receipt reversal and non-restorable trash barriers, including archive/provider-delete fallback coverage.
+- [x] 3.6 Implement global slot selection by submission sequence, active-queue gating, irreversible barriers, and partial/cancelled original-job rules with focused engine tests.
+- [x] 3.7 Submit undo as one ordinary reverse job with progress, bounded errors, events, checkpoints, recovered resume, and no redo arming; add queue-level integration tests.
+- [x] 3.8 Add work-count or benchmark checks showing fast rename stays O(1), streamed proof capture performs no second full read, and listing paths do not scan receipt history.
 
 ## 4. Core commands, query, and keymap
 

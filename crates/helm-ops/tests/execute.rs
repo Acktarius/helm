@@ -427,6 +427,12 @@ fn trash_of_zip_member_deletes_without_os_path() {
         report.is_clean(),
         "trash-in-archive must succeed without OS path, got {report:?}"
     );
+    assert!(matches!(
+        report.mutations.as_slice(),
+        [helm_ops::ItemMutation::Irreversible { reason }]
+            if reason.contains("permanently removed")
+                && reason.contains("no restorable trash path")
+    ));
     assert!(
         trash.moved_paths().is_empty(),
         "archive trash must not invoke the OS trash port"
@@ -788,7 +794,7 @@ fn a_single_item_can_be_executed_on_its_own() {
         &PlanItem::ensure_dir(vp("/dst/made")),
         &ctx(&vfs, ConflictPolicy::Fail, &trash),
     );
-    assert!(matches!(outcome, Executed::Done { bytes: 0 }));
+    assert!(matches!(outcome, Executed::Done { bytes: 0, .. }));
     assert!(exists(&vfs, "/dst/made"));
 }
 
@@ -825,7 +831,7 @@ fn a_copy_stages_under_the_tag_it_was_given() {
         &PlanItem::copy_file(vp("/src/a.txt"), vp("/dst/a.txt"), 120),
         &tagged,
     );
-    assert!(matches!(outcome, Executed::Done { bytes: 120 }));
+    assert!(matches!(outcome, Executed::Done { bytes: 120, .. }));
     assert_eq!(read(&vfs, "/dst/a.txt"), payload(120));
 }
 

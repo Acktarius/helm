@@ -25,9 +25,10 @@ use crate::local_undo::{
 use crate::local_write::{is_staging_name, LocalReadSource, StagedFile};
 use crate::name::VfsName;
 use crate::provider::{
-    Capabilities, DeleteMode, DirEntry, FileType, GuardedDeleteOutcome, ListOptions, ListingStream,
-    Metadata, MutationProof, ReadHandle, RenameOptions, StagingTag, TargetKind, UndoBackupTag,
-    VfsProvider, WatchEvent, WatchEventKind, WatchSender, WatchStream, WriteHandle, WriteOptions,
+    Capabilities, DeleteMode, DirEntry, FileType, GuardedBackupRestoreOutcome,
+    GuardedDeleteOutcome, GuardedRelocationOutcome, ListOptions, ListingStream, Metadata,
+    MutationProof, ReadHandle, RenameOptions, StagingTag, TargetKind, UndoBackupTag, VfsProvider,
+    WatchEvent, WatchEventKind, WatchSender, WatchStream, WriteHandle, WriteOptions,
 };
 use crate::vpath::VPath;
 
@@ -61,6 +62,13 @@ pub struct LocalProvider {
     /// checks inside this provider instance.
     mutation_lock: MutationLock,
 }
+
+#[cfg(target_os = "linux")]
+const RELOCATE_BEFORE_QUARANTINE: u8 = 0;
+#[cfg(target_os = "linux")]
+const RELOCATE_AFTER_QUARANTINE: u8 = 1;
+#[cfg(target_os = "linux")]
+const RELOCATE_BEFORE_PUBLISH: u8 = 2;
 
 pub(crate) struct RootMutationLock {
     thread_lock: Mutex<()>,
@@ -281,6 +289,112 @@ fn path_mount_id(path: &Path) -> Option<u64> {
         )
     };
     (result == 0 && status.stx_mask & libc::STATX_MNT_ID != 0).then_some(status.stx_mnt_id)
+}
+
+#[cfg(target_os = "linux")]
+const RELOCATION_XATTR: &[u8] = b"user.helm.relocation-v1\0";
+
+#[cfg(target_os = "linux")]
+fn relocation_xattr_path(path: &Path, vpath: &VPath) -> Result<std::ffi::CString> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    CString::new(path.as_os_str().as_bytes()).map_err(|_| VfsError::InvalidInput {
+        message: format!("{} contains an interior NUL byte", vpath.display()),
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn read_relocation_identity(path: &Path, vpath: &VPath) -> Result<Option<[u8; 16]>> {
+    let path = relocation_xattr_path(path, vpath)?;
+    let mut token = [0_u8; 16];
+    // SAFETY: both pointers reference live buffers of the stated lengths.
+    let read = unsafe {
+        libc::lgetxattr(
+            path.as_ptr(),
+            RELOCATION_XATTR.as_ptr().cast(),
+            token.as_mut_ptr().cast(),
+            token.len(),
+        )
+    };
+    if read == token.len() as isize {
+        return Ok(Some(token));
+    }
+    if read >= 0 {
+        return Err(VfsError::InvalidInput {
+            message: format!("{} has an invalid relocation identity", vpath.display()),
+        });
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ENODATA) {
+        return Ok(None);
+    }
+    if matches!(
+        error.raw_os_error(),
+        Some(libc::EOPNOTSUPP) | Some(libc::EPERM)
+    ) {
+        return Err(VfsError::Unsupported {
+            op: "capture_relocation_identity",
+        });
+    }
+    Err(map_io_error(&error, vpath))
+}
+
+#[cfg(target_os = "linux")]
+fn create_relocation_identity(path: &Path, vpath: &VPath) -> Result<[u8; 16]> {
+    use std::io::Read;
+
+    if let Some(token) = read_relocation_identity(path, vpath)? {
+        return Ok(token);
+    }
+    let mut token = [0_u8; 16];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut random| random.read_exact(&mut token))
+        .map_err(|error| VfsError::Io {
+            message: format!(
+                "cannot mint relocation identity for {}: {error}",
+                vpath.display()
+            ),
+        })?;
+    let c_path = relocation_xattr_path(path, vpath)?;
+    // SAFETY: both pointers reference live buffers of the stated lengths.
+    let result = unsafe {
+        libc::lsetxattr(
+            c_path.as_ptr(),
+            RELOCATION_XATTR.as_ptr().cast(),
+            token.as_ptr().cast(),
+            token.len(),
+            libc::XATTR_CREATE,
+        )
+    };
+    if result == 0 {
+        return Ok(token);
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::AlreadyExists {
+        return read_relocation_identity(path, vpath)?.ok_or_else(|| VfsError::InvalidInput {
+            message: format!("{} lost its relocation identity", vpath.display()),
+        });
+    }
+    if matches!(
+        error.raw_os_error(),
+        Some(libc::EOPNOTSUPP) | Some(libc::EPERM)
+    ) {
+        return Err(VfsError::Unsupported {
+            op: "capture_relocation_identity",
+        });
+    }
+    Err(map_io_error(&error, vpath))
+}
+
+#[cfg(target_os = "linux")]
+fn relocation_identity_text(token: [u8; 16]) -> String {
+    let mut encoded = String::with_capacity(32);
+    for byte in token {
+        use std::fmt::Write;
+        let _ = write!(encoded, "{byte:02x}");
+    }
+    format!("local-linux-xattr-v1:{encoded}")
 }
 
 impl BoundRoot {
@@ -750,6 +864,146 @@ impl LocalProvider {
             });
         }
         self.delete_if_proof_matches_prevalidated(&bound_root, path, proof, tag, hook)
+    }
+
+    #[cfg(all(debug_assertions, target_os = "linux"))]
+    #[doc(hidden)]
+    pub fn relocate_if_identity_matches_with_test_hook(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        identity: &str,
+        guard_tag: &UndoBackupTag,
+        hook: &mut dyn FnMut(u8) -> Result<()>,
+    ) -> Result<GuardedRelocationOutcome> {
+        self.relocate_if_identity_matches_impl(from, to, identity, guard_tag, hook)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn relocate_if_identity_matches_impl(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        identity: &str,
+        guard_tag: &UndoBackupTag,
+        hook: &mut (impl FnMut(u8) -> Result<()> + ?Sized),
+    ) -> Result<GuardedRelocationOutcome> {
+        let bound_root =
+            self.bind_strong_path(from, "relocate_if_identity_matches", false, false)?;
+        bound_root.require_strong_path(to, "relocate_if_identity_matches", false)?;
+        if from.segments().is_empty() || to.segments().is_empty() || is_descendant(from, to) {
+            return Err(VfsError::InvalidInput {
+                message: format!("cannot relocate {} to {}", from.display(), to.display()),
+            });
+        }
+        let _guard = self.lock_mutations()?;
+        bound_root.revalidate()?;
+        hook(RELOCATE_BEFORE_QUARANTINE)?;
+        bound_root.require_strong_path(from, "relocate_if_identity_matches", false)?;
+        bound_root.require_strong_path(to, "relocate_if_identity_matches", false)?;
+        let real_from = bound_root.resolve(from)?;
+        let real_to = bound_root.resolve(to)?;
+        let parent = real_from.parent().ok_or_else(|| VfsError::InvalidInput {
+            message: format!("{} has no parent directory", from.display()),
+        })?;
+        let quarantine = parent.join(format!(".helm-staging.relocation.{}", guard_tag.as_str()));
+        helm_platform::rename_no_replace(&real_from, &quarantine).map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                VfsError::AlreadyExists {
+                    path: from.display(),
+                }
+            } else {
+                map_io_error(&error, from)
+            }
+        })?;
+
+        if let Err(error) = hook(RELOCATE_AFTER_QUARANTINE) {
+            return Err(self.rollback_relocation_quarantine(
+                &quarantine,
+                &real_from,
+                from,
+                guard_tag,
+                error,
+            ));
+        }
+        let matches = match read_relocation_identity(&quarantine, from) {
+            Ok(current) => {
+                current.is_some_and(|current| relocation_identity_text(current) == identity)
+            }
+            Err(error) => {
+                return Err(self.rollback_relocation_quarantine(
+                    &quarantine,
+                    &real_from,
+                    from,
+                    guard_tag,
+                    error,
+                ));
+            }
+        };
+        if !matches {
+            return match helm_platform::rename_no_replace(&quarantine, &real_from) {
+                Ok(()) => Ok(GuardedRelocationOutcome::Stale),
+                Err(error) => Err(VfsError::Other {
+                    message: format!(
+                        "relocation identity mismatch for {}; recovery remains under exact guard tag {} ({error})",
+                        from.display(),
+                        guard_tag
+                    ),
+                }),
+            };
+        }
+        if let Err(error) = hook(RELOCATE_BEFORE_PUBLISH) {
+            return Err(self.rollback_relocation_quarantine(
+                &quarantine,
+                &real_from,
+                from,
+                guard_tag,
+                error,
+            ));
+        }
+        match helm_platform::rename_no_replace(&quarantine, &real_to) {
+            Ok(()) => Ok(GuardedRelocationOutcome::Relocated),
+            Err(error) => {
+                let mapped = if error.kind() == io::ErrorKind::AlreadyExists {
+                    VfsError::AlreadyExists { path: to.display() }
+                } else if error.kind() == io::ErrorKind::CrossesDevices {
+                    VfsError::CrossDevice {
+                        from: from.display(),
+                        to: to.display(),
+                    }
+                } else {
+                    map_io_error(&error, from)
+                };
+                Err(self.rollback_relocation_quarantine(
+                    &quarantine,
+                    &real_from,
+                    from,
+                    guard_tag,
+                    mapped,
+                ))
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn rollback_relocation_quarantine(
+        &self,
+        quarantine: &Path,
+        real_from: &Path,
+        from: &VPath,
+        guard_tag: &UndoBackupTag,
+        original: VfsError,
+    ) -> VfsError {
+        match helm_platform::rename_no_replace(quarantine, real_from) {
+            Ok(()) => original,
+            Err(rollback) => VfsError::Other {
+                message: format!(
+                    "guarded relocation of {} failed ({original}); rollback was blocked and the exact entry remains under guard tag {} ({rollback})",
+                    from.display(),
+                    guard_tag
+                ),
+            },
+        }
     }
 
     #[cfg(debug_assertions)]
@@ -1823,6 +2077,29 @@ impl VfsProvider for LocalProvider {
         Ok(proof)
     }
 
+    fn capture_relocation_identity(&self, path: &VPath) -> Result<String> {
+        #[cfg(target_os = "linux")]
+        {
+            let bound_root =
+                self.bind_strong_path(path, "capture_relocation_identity", false, false)?;
+            let _guard = self.lock_mutations()?;
+            bound_root.revalidate()?;
+            let identity = relocation_identity_text(create_relocation_identity(
+                &bound_root.resolve(path)?,
+                path,
+            )?);
+            bound_root.require_strong_path(path, "capture_relocation_identity", false)?;
+            Ok(identity)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = path;
+            Err(VfsError::Unsupported {
+                op: "capture_relocation_identity",
+            })
+        }
+    }
+
     fn mutation_proof_matches(&self, path: &VPath, proof: &MutationProof) -> Result<bool> {
         let bound_root = self.bind_strong_path(path, "mutation_proof_matches", false, false)?;
         let real = bound_root.resolve(path)?;
@@ -1853,6 +2130,49 @@ impl VfsProvider for LocalProvider {
         self.delete_if_proof_matches_prevalidated(&bound_root, path, proof, tag, &mut no_hook)
     }
 
+    fn relocate_if_identity_matches(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        identity: &str,
+        guard_tag: &UndoBackupTag,
+    ) -> Result<GuardedRelocationOutcome> {
+        #[cfg(target_os = "linux")]
+        {
+            let mut no_hook = |_| Ok(());
+            self.relocate_if_identity_matches_impl(from, to, identity, guard_tag, &mut no_hook)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (from, to, identity, guard_tag);
+            Err(VfsError::Unsupported {
+                op: "relocate_if_identity_matches",
+            })
+        }
+    }
+
+    fn supports_guarded_relocation(&self, from: &VPath, to: &VPath) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let Ok(bound_root) = self.bind_root() else {
+                return false;
+            };
+            helm_platform::rename_no_replace_supported()
+                && bound_root.strong_path_supported(from)
+                && bound_root.strong_path_supported(to)
+                && bound_root
+                    .resolve(from)
+                    .ok()
+                    .and_then(|path| read_relocation_identity(&path, from).ok().flatten())
+                    .is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (from, to);
+            false
+        }
+    }
+
     fn stash_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> Result<()> {
         let bound_root = self.bind_strong_path(dest, "stash_undo_backup", true, false)?;
         let mut no_lock_hook = || {};
@@ -1875,6 +2195,77 @@ impl VfsProvider for LocalProvider {
     fn discard_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> Result<()> {
         let bound_root = self.bind_strong_path(dest, "discard_undo_backup", true, true)?;
         self.discard_backup_prevalidated(&bound_root, dest, tag)
+    }
+
+    fn undo_backup_exists(&self, dest: &VPath, tag: &UndoBackupTag) -> Result<bool> {
+        let bound_root = self.bind_strong_path(dest, "undo_backup_exists", true, true)?;
+        let _guard = self.lock_mutations()?;
+        bound_root.revalidate()?;
+        bound_root.require_strong_path(dest, "undo_backup_exists", true)?;
+        Ok(self
+            .locate_backup_locked(&bound_root, dest, tag)?
+            .is_some_and(|located| matches!(located.position, DiscardPosition::Original(_))))
+    }
+
+    fn restore_backup_if_proof_matches(
+        &self,
+        dest: &VPath,
+        backup: &UndoBackupTag,
+        proof: &MutationProof,
+        rollback_tag: &UndoBackupTag,
+    ) -> Result<GuardedBackupRestoreOutcome> {
+        let bound_root =
+            self.bind_strong_path(dest, "restore_backup_if_proof_matches", true, true)?;
+        let real = bound_root.resolve(dest)?;
+        let mut no_hook = || {};
+        let before = match capture_entry_state(&real, dest, &mut no_hook) {
+            Ok(state) if state.proof() == *proof => state,
+            Ok(_) | Err(VfsError::NotFound { .. }) => {
+                return Ok(GuardedBackupRestoreOutcome::Stale)
+            }
+            Err(error) => return Err(error),
+        };
+        if !self.undo_backup_exists(dest, backup)? {
+            return Ok(GuardedBackupRestoreOutcome::BackupMissing);
+        }
+        let mut no_lock_hook = || {};
+        let mut no_post_move_hook = || {};
+        let rollback_paths = self.stash_backup_prevalidated(
+            &bound_root,
+            dest,
+            rollback_tag,
+            &mut no_lock_hook,
+            &mut no_post_move_hook,
+        )?;
+        let after = capture_entry_state(&rollback_paths.backup, dest, &mut no_hook);
+        let unchanged = after.is_ok_and(|state| state.fingerprint == before.fingerprint);
+        if !unchanged {
+            self.restore_backup_prevalidated(&bound_root, dest, rollback_tag)?;
+            return Ok(GuardedBackupRestoreOutcome::Stale);
+        }
+        match self.restore_backup_prevalidated(&bound_root, dest, backup) {
+            Ok(()) => {
+                self.discard_backup_prevalidated(&bound_root, dest, rollback_tag)?;
+                Ok(GuardedBackupRestoreOutcome::Restored)
+            }
+            Err(VfsError::NotFound { .. }) => {
+                self.restore_backup_prevalidated(&bound_root, dest, rollback_tag)?;
+                Ok(GuardedBackupRestoreOutcome::BackupMissing)
+            }
+            Err(error) => {
+                let rollback = self.restore_backup_prevalidated(&bound_root, dest, rollback_tag);
+                match rollback {
+                    Ok(()) => Err(error),
+                    Err(rollback_error) => Err(VfsError::Other {
+                        message: format!(
+                            "replacement restore failed for {} ({error}); current result remains under exact rollback tag {} ({rollback_error})",
+                            dest.display(),
+                            rollback_tag
+                        ),
+                    }),
+                }
+            }
+        }
     }
 
     fn mkdir(&self, path: &VPath) -> Result<()> {

@@ -487,6 +487,17 @@ pub trait Trash: Send + Sync {
             reason: "this trash backend does not support exact restore".to_string(),
         })
     }
+
+    /// Check whether an exact receipt is current and its original path is
+    /// vacant, without restoring or consuming the item.
+    ///
+    /// This is a preflight hint. [`Self::restore`] must repeat every guard at
+    /// its no-overwrite mutation boundary.
+    fn validate_restore(&self, _receipt: &TrashReceipt) -> Result<(), TrashRestoreError> {
+        Err(TrashRestoreError::UnsupportedReceipt {
+            reason: "this trash backend cannot validate exact restore receipts".to_string(),
+        })
+    }
 }
 
 /// Production trash backend for the desktop OSes Helm ships (Linux freedesktop
@@ -598,6 +609,29 @@ impl Trash for OsTrash {
             })
         }
     }
+
+    fn validate_restore(&self, receipt: &TrashReceipt) -> Result<(), TrashRestoreError> {
+        #[cfg(target_os = "linux")]
+        {
+            validate_native_receipt_with_policy(
+                receipt,
+                native_trash_undo_policy(std::env::consts::OS),
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = receipt;
+            let reason = match native_trash_undo_policy(std::env::consts::OS) {
+                NativeTrashUndoPolicy::ManualRecovery(reason) => reason,
+                NativeTrashUndoPolicy::ExactReceipt => {
+                    "this platform does not expose exact native trash restore"
+                }
+            };
+            Err(TrashRestoreError::UnsupportedReceipt {
+                reason: reason.to_string(),
+            })
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -607,6 +641,21 @@ fn restore_native_receipt_with_policy(
 ) -> Result<(), TrashRestoreError> {
     match policy {
         NativeTrashUndoPolicy::ExactReceipt => restore_native_receipt(receipt),
+        NativeTrashUndoPolicy::ManualRecovery(reason) => {
+            Err(TrashRestoreError::UnsupportedReceipt {
+                reason: reason.to_string(),
+            })
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn validate_native_receipt_with_policy(
+    receipt: &TrashReceipt,
+    policy: NativeTrashUndoPolicy,
+) -> Result<(), TrashRestoreError> {
+    match policy {
+        NativeTrashUndoPolicy::ExactReceipt => validate_native_receipt(receipt),
         NativeTrashUndoPolicy::ManualRecovery(reason) => {
             Err(TrashRestoreError::UnsupportedReceipt {
                 reason: reason.to_string(),
@@ -978,6 +1027,66 @@ fn restore_native_receipt(receipt: &TrashReceipt) -> Result<(), TrashRestoreErro
         || Ok(()),
         |path| fs::remove_file(path),
     )
+}
+
+#[cfg(target_os = "linux")]
+fn validate_native_receipt(receipt: &TrashReceipt) -> Result<(), TrashRestoreError> {
+    let native = match &receipt.backend {
+        ReceiptBackend::Native(native) => native,
+        ReceiptBackend::Fake { .. } => {
+            return Err(TrashRestoreError::UnsupportedReceipt {
+                reason: "receipt belongs to the fake trash backend".to_string(),
+            });
+        }
+        ReceiptBackend::Unsupported { backend, .. } => {
+            return Err(TrashRestoreError::UnsupportedReceipt {
+                reason: format!("receipt belongs to unsupported `{backend}` backend or platform"),
+            });
+        }
+    };
+    if native.platform != NativeTrashPlatform::current()
+        || receipt.original_path != native.original_path()
+    {
+        return Err(TrashRestoreError::UnsupportedReceipt {
+            reason: "native trash identity does not match its platform and original path"
+                .to_string(),
+        });
+    }
+    match fs::symlink_metadata(&receipt.original_path) {
+        Ok(_) => {
+            return Err(TrashRestoreError::Collision {
+                path: receipt.original_path.display().to_string(),
+            });
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(TrashRestoreError::Io {
+                path: receipt.original_path.display().to_string(),
+                reason: format!("could not inspect original path: {error}"),
+            });
+        }
+    }
+    let inventory = trash::os_limited::list()
+        .map_err(|error| map_native_restore_error(&receipt.original_path, error))?;
+    let item = select_native_restore_item(native, &inventory)?;
+    if item.original_path() != receipt.original_path {
+        return Err(TrashRestoreError::UnsupportedReceipt {
+            reason: "native trash item does not match the receipt original path".to_string(),
+        });
+    }
+    let paths = freedesktop_trash_paths(&item)?;
+    match fs::symlink_metadata(&paths.data) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(TrashRestoreError::MissingOrSpent {
+                path: receipt.original_path.display().to_string(),
+            })
+        }
+        Err(error) => Err(TrashRestoreError::Io {
+            path: receipt.original_path.display().to_string(),
+            reason: format!("could not inspect exact trash data: {error}"),
+        }),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1433,6 +1542,55 @@ impl Trash for FakeTrash {
             });
         }
         Self::restore_index(&mut guard, index)
+    }
+
+    fn validate_restore(&self, receipt: &TrashReceipt) -> Result<(), TrashRestoreError> {
+        let (backend_id, item_id) = match receipt.backend {
+            ReceiptBackend::Fake {
+                backend_id,
+                item_id,
+            } => (backend_id, item_id),
+            #[cfg(target_os = "linux")]
+            ReceiptBackend::Native(_) => {
+                return Err(TrashRestoreError::UnsupportedReceipt {
+                    reason: "receipt belongs to the native OS trash backend".to_string(),
+                });
+            }
+            ReceiptBackend::Unsupported { ref backend, .. } => {
+                return Err(TrashRestoreError::UnsupportedReceipt {
+                    reason: format!("receipt belongs to `{backend}` backend"),
+                });
+            }
+        };
+        if backend_id != self.backend_id {
+            return Err(TrashRestoreError::UnsupportedReceipt {
+                reason: "receipt belongs to a different FakeTrash backend".to_string(),
+            });
+        }
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(item) = guard.staged.iter().find(|item| item.item_id == item_id) else {
+            return Err(TrashRestoreError::MissingOrSpent {
+                path: receipt.original_path.display().to_string(),
+            });
+        };
+        if item.original_path != receipt.original_path {
+            return Err(TrashRestoreError::UnsupportedReceipt {
+                reason: "receipt identity does not match its original path".to_string(),
+            });
+        }
+        match fs::symlink_metadata(&item.original_path) {
+            Ok(_) => Err(TrashRestoreError::Collision {
+                path: item.original_path.display().to_string(),
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(TrashRestoreError::Io {
+                path: item.original_path.display().to_string(),
+                reason: format!("could not inspect original path: {error}"),
+            }),
+        }
     }
 }
 

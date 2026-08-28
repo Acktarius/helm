@@ -40,6 +40,7 @@ use crate::error::{OpsError, Result};
 use helm_api::{ConflictDecision, ConflictPolicy, ErrorPolicy, JobState};
 
 use crate::job::{ItemAction, JobRequest, PlanItem};
+use crate::reverse::ReversePlanItem;
 use crate::undo::{BackupOwnership, UndoReceipt, UndoUnavailable};
 
 /// Journal format version, written as the first record.
@@ -51,6 +52,7 @@ const FORMAT_VERSION: u32 = 2;
 const LEGACY_FORMAT_VERSION: u32 = 1;
 const UNDO_RECORD_VERSION: u16 = 1;
 const BACKUP_RECORD_VERSION: u16 = 1;
+const REVERSE_RECORD_VERSION: u16 = 1;
 
 /// A path as the journal stores it.
 ///
@@ -132,6 +134,12 @@ enum Record {
         bytes: u64,
         guarded: bool,
     },
+    /// One versioned inverse item in an engine-created reverse job.
+    ReverseItem {
+        version: u16,
+        job: u64,
+        item: ReversePlanItem,
+    },
     /// A job's plan is complete and it may start.
     Planned { job: u64 },
     /// About to execute an item. Written and **made durable before the write
@@ -150,6 +158,10 @@ enum Record {
         index: usize,
         outcome: ItemOutcome,
         bytes: u64,
+        #[serde(default)]
+        effects: Vec<crate::UndoEffect>,
+        #[serde(default)]
+        unavailable_reasons: Vec<String>,
     },
     /// A move that could not rename grew into these items.
     Expanded {
@@ -244,6 +256,13 @@ impl Record {
             _ => None,
         }
     }
+
+    fn reverse_version(&self) -> Option<u16> {
+        match self {
+            Self::ReverseItem { version, .. } => Some(*version),
+            _ => None,
+        }
+    }
 }
 
 /// How one item ended, for the journal's purposes.
@@ -297,6 +316,9 @@ enum RequestRecord {
         sources: Vec<PathRecord>,
         destination: PathRecord,
     },
+    Undo {
+        source_job: u64,
+    },
 }
 
 impl RequestRecord {
@@ -346,6 +368,9 @@ impl RequestRecord {
             } => Self::Pack {
                 sources: many(sources),
                 destination: PathRecord::of(destination),
+            },
+            JobRequest::Undo { source_job_id } => Self::Undo {
+                source_job: source_job_id.get(),
             },
         }
     }
@@ -397,6 +422,9 @@ impl RequestRecord {
                 sources: many(sources),
                 destination: destination.to_vpath(),
             },
+            Self::Undo { source_job } => JobRequest::Undo {
+                source_job_id: JobId::new(*source_job),
+            },
         }
     }
 
@@ -419,6 +447,7 @@ impl RequestRecord {
             Self::Rename { from, to } => from.exact && to.exact,
             Self::MultiRename { pairs } => pairs.iter().all(|(from, to)| from.exact && to.exact),
             Self::Mkdir { path } | Self::CreateFile { path } => path.exact,
+            Self::Undo { .. } => true,
         }
     }
 }
@@ -555,6 +584,32 @@ impl Journal {
         self.sync()
     }
 
+    /// Durably submit the complete versioned inverse plan as one queue job.
+    pub(crate) fn submitted_reverse(
+        &mut self,
+        job: JobId,
+        source_job: JobId,
+        items: &[ReversePlanItem],
+    ) -> Result<()> {
+        self.write_record(&Record::Submitted {
+            job: job.get(),
+            request: RequestRecord::Undo {
+                source_job: source_job.get(),
+            },
+            conflict: ConflictPolicy::Fail,
+            error: ErrorPolicy::Stop,
+        })?;
+        for item in items {
+            self.write_record(&Record::ReverseItem {
+                version: REVERSE_RECORD_VERSION,
+                job: job.get(),
+                item: item.clone(),
+            })?;
+        }
+        self.write_record(&Record::Planned { job: job.get() })?;
+        self.sync()
+    }
+
     /// Record the intent to write, **before** the write begins.
     pub(crate) fn starting(
         &mut self,
@@ -580,6 +635,8 @@ impl Journal {
         index: usize,
         outcome: ItemOutcome,
         bytes: u64,
+        effects: &[crate::UndoEffect],
+        unavailable_reasons: &[String],
     ) -> Result<()> {
         // Write without syncing: the next [`Self::starting`] or
         // [`Self::terminal`] fsync covers it. Losing a trailing Finished
@@ -590,6 +647,24 @@ impl Journal {
             index,
             outcome,
             bytes,
+            effects: effects.to_vec(),
+            unavailable_reasons: unavailable_reasons.to_vec(),
+        })
+    }
+
+    /// Durably checkpoint one inverse item before the next guard can run.
+    pub(crate) fn finished_reverse(&mut self, job: JobId, index: usize, done: bool) -> Result<()> {
+        self.append(&Record::Finished {
+            job: job.get(),
+            index,
+            outcome: if done {
+                ItemOutcome::Done
+            } else {
+                ItemOutcome::Failed
+            },
+            bytes: 0,
+            effects: Vec::new(),
+            unavailable_reasons: Vec::new(),
         })
     }
 
@@ -808,6 +883,12 @@ pub struct RecoveredJob {
     /// False when any path in this job could not be recorded faithfully. Such
     /// a job is not resumed; see [`PathRecord`].
     pub exact: bool,
+    /// Successful semantic effects recovered from durable item checkpoints.
+    pub undo_effects: Vec<crate::UndoEffect>,
+    /// Successful mutations that lacked a complete safe inverse.
+    pub undo_unavailable_reasons: Vec<String>,
+    /// Versioned inverse items for an engine-created undo job.
+    pub reverse_items: Vec<ReversePlanItem>,
 }
 
 /// Replay `path` into the queue it describes.
@@ -885,7 +966,9 @@ fn replay_with_format(path: &Path) -> Result<ReplayResult> {
         }
 
         if format_version != FORMAT_VERSION
-            && (record.undo_version().is_some() || record.backup_version().is_some())
+            && (record.undo_version().is_some()
+                || record.backup_version().is_some()
+                || record.reverse_version().is_some())
         {
             return Err(OpsError::Journal {
                 message: format!(
@@ -909,6 +992,16 @@ fn replay_with_format(path: &Path) -> Result<ReplayResult> {
                 return Err(OpsError::Journal {
                     message: format!(
                         "queue journal at {} contains backup record version {version}; this build understands {BACKUP_RECORD_VERSION}",
+                        path.display()
+                    ),
+                });
+            }
+        }
+        if let Some(version) = record.reverse_version() {
+            if version != REVERSE_RECORD_VERSION {
+                return Err(OpsError::Journal {
+                    message: format!(
+                        "queue journal at {} contains reverse-item record version {version}; this build understands {REVERSE_RECORD_VERSION}",
                         path.display()
                     ),
                 });
@@ -961,6 +1054,9 @@ fn fold(records: Vec<Record>) -> Recovered {
                         for_the_rest: None,
                         in_flight: Vec::new(),
                         exact,
+                        undo_effects: Vec::new(),
+                        undo_unavailable_reasons: Vec::new(),
+                        reverse_items: Vec::new(),
                     },
                 );
             }
@@ -981,6 +1077,11 @@ fn fold(records: Vec<Record>) -> Recovered {
                         .push(rebuild(action, source.as_ref(), &target, bytes, guarded));
                 }
             }
+            Record::ReverseItem { job, item, .. } => {
+                if let Some(entry) = jobs.get_mut(&job) {
+                    entry.reverse_items.push(item);
+                }
+            }
             Record::Planned { .. } => {}
             Record::Started {
                 job, tag, target, ..
@@ -997,6 +1098,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                 index,
                 outcome,
                 bytes,
+                effects,
+                unavailable_reasons,
             } => {
                 if let Some(entry) = jobs.get_mut(&job) {
                     // The item is no longer in flight: whatever it staged was
@@ -1006,6 +1109,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                     entry.cursor = index + 1;
                     entry.items_done += 1;
                     entry.bytes_done = entry.bytes_done.saturating_add(bytes);
+                    entry.undo_effects.extend(effects);
+                    entry.undo_unavailable_reasons.extend(unavailable_reasons);
                     match outcome {
                         ItemOutcome::Done => {}
                         ItemOutcome::Skipped => entry.skipped += 1,
@@ -1105,6 +1210,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                 reverse_job,
                 ..
             } => {
+                last_id = last_id.max(reverse_job);
                 if undo_sequence.is_none_or(|current| submission_sequence >= current) {
                     undo = match &undo {
                         RecoveredUndo::Ready(receipt)

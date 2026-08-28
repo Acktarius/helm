@@ -8,7 +8,10 @@ mod sniff;
 mod tar;
 mod zip;
 
-pub use pack::{member_names_for_sources, pack_and_publish, pack_kind_from_name, PackInput};
+pub use pack::{
+    member_names_for_sources, pack_and_publish, pack_and_publish_with_proof, pack_kind_from_name,
+    PackInput, PackPublication,
+};
 #[cfg(feature = "unrar")]
 pub use rar::RarArchiveProvider;
 pub use sevenz::SevenZArchiveProvider;

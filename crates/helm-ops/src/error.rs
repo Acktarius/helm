@@ -2,6 +2,29 @@
 
 use thiserror::Error;
 
+/// Typed reasons a global undo submission was not accepted.
+#[derive(Debug, Error)]
+pub enum UndoSubmitError {
+    #[error("there is no ready operation to undo")]
+    Empty,
+    #[error("file work is still active; wait for it to finish before undo")]
+    Busy,
+    #[error("the latest operation cannot be undone: {reason}")]
+    Unavailable { reason: String },
+    #[error("an undo submission is already being committed")]
+    Consuming,
+    #[error("the undo slot was already spent")]
+    Spent,
+    #[error("undo requires a durable queue journal")]
+    PersistenceUnavailable,
+    #[error("undo requires a stable provider identity")]
+    ProviderIdentityUnavailable,
+    #[error(transparent)]
+    Plan(#[from] crate::ReversePlanError),
+    #[error(transparent)]
+    Preflight(#[from] crate::ReversePreflightError),
+}
+
 /// Errors from the operation engine.
 #[derive(Debug, Error)]
 pub enum OpsError {
@@ -28,6 +51,10 @@ pub enum OpsError {
     /// The filesystem refused something the engine needed in order to plan.
     #[error(transparent)]
     Vfs(#[from] helm_vfs::VfsError),
+
+    /// Global undo was not safe or not available at submission time.
+    #[error(transparent)]
+    Undo(#[from] UndoSubmitError),
 }
 
 /// Result alias for operation-engine fallible paths.

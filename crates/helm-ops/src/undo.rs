@@ -12,13 +12,25 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub const UNDO_RECEIPT_VERSION: u16 = 1;
 
 /// Current serialized [`UndoEffect`] envelope version.
-pub const UNDO_EFFECT_VERSION: u16 = 1;
+pub const UNDO_EFFECT_VERSION: u16 = 2;
 
 /// Current serialized [`RelocationIdentity`] envelope version.
 pub const RELOCATION_IDENTITY_VERSION: u16 = 1;
 
 /// Maximum encoded provider token size retained in one relocation effect.
 pub const MAX_RELOCATION_IDENTITY_BYTES: usize = 512;
+
+#[cfg(debug_assertions)]
+thread_local! {
+    static EFFECT_HISTORY_VISITS: std::cell::Cell<usize> = const {
+        std::cell::Cell::new(0)
+    };
+}
+
+#[cfg(debug_assertions)]
+fn record_effect_history_visit(count: usize) {
+    EFFECT_HISTORY_VISITS.with(|visits| visits.set(visits.get().saturating_add(count)));
+}
 
 /// Stable, opaque identity for the provider that owns an effect path.
 ///
@@ -290,7 +302,7 @@ pub enum UndoEffect {
     /// A new result replaced an entry kept under one exact provider backup tag.
     Replaced {
         target: EffectPath,
-        backup: UndoBackupTag,
+        backup: BackupOwnership,
         proof: MutationProof,
     },
     /// The platform trash port moved one exact item and returned a portable receipt.
@@ -321,7 +333,7 @@ enum UndoEffectKindWire {
     },
     Replaced {
         target: EffectPath,
-        backup: UndoBackupTag,
+        backup: BackupOwnership,
         proof: MutationProof,
     },
     Trashed {
@@ -450,12 +462,28 @@ impl UndoReceipt {
 
     /// Successful effects in their recorded order.
     pub fn effects(&self) -> &[UndoEffect] {
+        #[cfg(debug_assertions)]
+        record_effect_history_visit(self.effects.len());
         &self.effects
     }
 
     /// Model-only reverse plan: later effects are unwound first.
     pub fn reverse_effects(&self) -> impl Iterator<Item = &UndoEffect> {
+        #[cfg(debug_assertions)]
+        record_effect_history_visit(self.effects.len());
         self.effects.iter().rev()
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn reset_effect_history_test_count() {
+        EFFECT_HISTORY_VISITS.with(|visits| visits.set(0));
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn effect_history_test_count() -> usize {
+        EFFECT_HISTORY_VISITS.with(std::cell::Cell::get)
     }
 }
 

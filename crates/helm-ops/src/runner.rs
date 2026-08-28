@@ -17,17 +17,18 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
-use helm_platform::trash::Trash;
+use helm_platform::trash::{Trash, TrashMoveOutcome, TrashReceipt};
 use helm_vfs::{
-    member_names_for_sources, pack_and_publish, pack_kind_from_name, DeleteMode, FastCopyOptions,
-    FastCopyProgress, FileType, PackInput, RenameOptions, StagingTag, VPath, VfsError, VfsProvider,
+    member_names_for_sources, pack_and_publish_with_proof, pack_kind_from_name, DeleteMode,
+    FastCopyOptions, FastCopyProgress, FileType, GuardedBackupRestoreOutcome, MutationProof,
+    PackInput, RenameOptions, StagingTag, UndoBackupTag, VPath, VfsError, VfsProvider,
     WriteOptions,
 };
 
 use helm_api::ConflictPolicy;
 
 use crate::job::{Collision, ItemAction, PlanItem};
-use crate::BackupOwnership;
+use crate::{BackupOwnership, RelocationIdentity};
 
 /// What a caller has asked a running job to do.
 ///
@@ -166,17 +167,106 @@ impl Control {
 const CHUNK: usize = 64 * 1024;
 
 /// What happened to one item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemMutation {
+    /// A new entry was published with a proof derived by its provider.
+    Created { target: VPath, proof: MutationProof },
+    /// One exact entry moved between provider paths.
+    Relocated {
+        from: VPath,
+        to: VPath,
+        identity: RelocationIdentity,
+    },
+    /// A published result replaced an entry held under the exact backup tag.
+    Replaced {
+        target: VPath,
+        backup: BackupOwnership,
+        proof: MutationProof,
+    },
+    /// The platform trash port returned an exact portable restore receipt.
+    Trashed {
+        original: VPath,
+        receipt: TrashReceipt,
+    },
+    /// Mutation completed, but no complete safe inverse was captured.
+    Irreversible { reason: String },
+}
+
+fn created_or_unavailable(
+    target: &VPath,
+    proof: Result<MutationProof, VfsError>,
+) -> Vec<ItemMutation> {
+    match proof {
+        Ok(proof) => vec![ItemMutation::Created {
+            target: target.clone(),
+            proof,
+        }],
+        Err(err) => vec![ItemMutation::Irreversible {
+            reason: format!(
+                "provider completed {} but did not return a strong mutation proof: {err}",
+                target.display()
+            ),
+        }],
+    }
+}
+
+fn published_mutation(
+    ctx: &ItemContext<'_>,
+    target: &VPath,
+    overwrite: bool,
+    proof: Option<MutationProof>,
+) -> Vec<ItemMutation> {
+    let Some(proof) = proof else {
+        return vec![ItemMutation::Irreversible {
+            reason: format!(
+                "provider published {} without a strong mutation proof",
+                target.display()
+            ),
+        }];
+    };
+    if !overwrite {
+        return vec![ItemMutation::Created {
+            target: target.clone(),
+            proof,
+        }];
+    }
+    match ctx.overwrite_backup.as_ref() {
+        Some(backup) => vec![ItemMutation::Replaced {
+            target: target.clone(),
+            backup: backup.ownership.clone(),
+            proof,
+        }],
+        None => vec![ItemMutation::Irreversible {
+            reason: format!(
+                "{} was overwritten without durable backup ownership",
+                target.display()
+            ),
+        }],
+    }
+}
+
+/// What happened to one item.
 #[derive(Debug)]
 pub enum Executed {
     /// The work was done. Carries the bytes actually moved, which for a copy
     /// is what the source turned out to hold rather than what the scan
     /// predicted.
-    Done { bytes: u64 },
+    Done {
+        bytes: u64,
+        mutations: Vec<ItemMutation>,
+    },
     /// Nothing was done, deliberately, because the policy said to leave the
     /// destination alone.
     Skipped,
     /// The work could not be done.
     Failed(VfsError),
+    /// The item failed after a filesystem mutation that cannot be proved
+    /// reversible. The failure is still an item failure, while the mutation
+    /// fact prevents an older undo slot from remaining usable.
+    FailedWithMutations {
+        error: VfsError,
+        mutations: Vec<ItemMutation>,
+    },
     /// A collision the policy did not settle. The caller parks the job and
     /// waits for a decision — the engine cannot ask, because there may be a
     /// socket between it and whoever could answer (ADR-0004).
@@ -260,6 +350,9 @@ pub enum CopyPathKind {
 
 /// Do one item's work.
 pub fn execute(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
+    if ctx.control.interrupted() {
+        return Executed::Interrupted;
+    }
     match item.action() {
         ItemAction::CreateDir => execute_create_dir(item, ctx),
         ItemAction::EnsureDir => execute_ensure_dir(item, ctx),
@@ -268,6 +361,12 @@ pub fn execute(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
         ItemAction::Remove => match ctx.provider.delete(item.target(), DeleteMode::Single) {
             Ok(()) => Executed::Done {
                 bytes: item.bytes(),
+                mutations: vec![ItemMutation::Irreversible {
+                    reason: format!(
+                        "{} was permanently deleted and has no inverse",
+                        item.target().display()
+                    ),
+                }],
             },
             Err(err) => Executed::Failed(err),
         },
@@ -298,6 +397,7 @@ pub(crate) fn execute_pack_members(items: &[PlanItem], ctx: &ItemContext<'_>) ->
         return Executed::Interrupted;
     }
     let mut target = items[0].target().clone();
+    let mut overwrite = false;
     for item in items {
         if item.action() != ItemAction::PackMember {
             return Executed::Failed(VfsError::InvalidInput {
@@ -313,7 +413,7 @@ pub(crate) fn execute_pack_members(items: &[PlanItem], ctx: &ItemContext<'_>) ->
 
     if let Some(found) = occupant(ctx.provider, &target) {
         match resolve(ctx, &target, found) {
-            Resolution::Proceed => {}
+            Resolution::Proceed => overwrite = true,
             Resolution::Skip => return Executed::Skipped,
             Resolution::Park(found) => return Executed::Parked(found),
             Resolution::Refuse => {
@@ -359,7 +459,15 @@ pub(crate) fn execute_pack_members(items: &[PlanItem], ctx: &ItemContext<'_>) ->
         .collect();
 
     let interrupt = || ctx.control.interrupted();
-    match pack_and_publish(
+    let stashed = if overwrite {
+        match stash_overwrite_backup(ctx, &target) {
+            Ok(stashed) => stashed,
+            Err(err) => return Executed::Failed(err),
+        }
+    } else {
+        false
+    };
+    match pack_and_publish_with_proof(
         ctx.provider,
         &inputs,
         &target,
@@ -370,9 +478,23 @@ pub(crate) fn execute_pack_members(items: &[PlanItem], ctx: &ItemContext<'_>) ->
             staging_tag: ctx.staging_tag.clone(),
         },
     ) {
-        Ok(bytes) => Executed::Done { bytes },
-        Err(err) if is_interrupt(&err) => Executed::Interrupted,
-        Err(err) => Executed::Failed(err),
+        Ok(publication) => {
+            if let Err(err) = record_backup_published(ctx, stashed) {
+                return rollback_published_overwrite(
+                    ctx,
+                    &target,
+                    stashed,
+                    publication.proof.as_ref(),
+                    err,
+                );
+            }
+            Executed::Done {
+                bytes: publication.source_bytes,
+                mutations: published_mutation(ctx, &target, overwrite, publication.proof),
+            }
+        }
+        Err(err) if is_interrupt(&err) => restore_after_failed_publish(ctx, &target, stashed, None),
+        Err(err) => restore_after_failed_publish(ctx, &target, stashed, Some(err)),
     }
 }
 
@@ -403,6 +525,7 @@ pub(crate) fn pack_batch_end(items: &[PlanItem], start: usize) -> usize {
 /// with Fail; the other arms keep the runner exhaustive.
 fn execute_create_file(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     let mut target = item.target().clone();
+    let mut overwrite = false;
 
     if let Some(found) = occupant(ctx.provider, &target) {
         let occupied_by_directory = matches!(found.existing, FileType::Dir);
@@ -425,27 +548,49 @@ fn execute_create_file(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                         path: target.display(),
                     });
                 }
+                overwrite = true;
                 // An existing file is replaced by a successful empty publish
                 // below — that is what Overwrite asked for.
             }
         }
     }
 
+    let stashed = if overwrite {
+        match stash_overwrite_backup(ctx, &target) {
+            Ok(stashed) => stashed,
+            Err(err) => return Executed::Failed(err),
+        }
+    } else {
+        false
+    };
     match publish_empty_file(ctx, &target) {
-        Ok(()) => Executed::Done { bytes: 0 },
+        Ok(proof) => {
+            if let Err(err) = record_backup_published(ctx, stashed) {
+                return Executed::Failed(err);
+            }
+            Executed::Done {
+                bytes: 0,
+                mutations: published_mutation(ctx, &target, overwrite, proof),
+            }
+        }
         Err(err) => Executed::Failed(err),
     }
 }
 
 /// Open a VFS write, write nothing, and finish — the atomic empty-file publish.
-fn publish_empty_file(ctx: &ItemContext<'_>, target: &VPath) -> Result<(), VfsError> {
+fn publish_empty_file(
+    ctx: &ItemContext<'_>,
+    target: &VPath,
+) -> Result<Option<MutationProof>, VfsError> {
     let writer = ctx.provider.write(
         target,
         WriteOptions {
             staging_tag: ctx.staging_tag.clone(),
         },
     )?;
-    writer.finish()
+    writer
+        .finish_with_proof()
+        .map(|publication| publication.proof)
 }
 
 /// Resolve trash via the OS trash port when the provider can map to a local
@@ -466,6 +611,12 @@ fn execute_trash(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
             return match ctx.provider.delete(item.target(), mode) {
                 Ok(()) => Executed::Done {
                     bytes: item.bytes(),
+                    mutations: vec![ItemMutation::Irreversible {
+                        reason: format!(
+                            "{} was permanently removed because this provider has no restorable trash path",
+                            item.target().display()
+                        ),
+                    }],
                 },
                 Err(err) => Executed::Failed(err),
             };
@@ -474,8 +625,16 @@ fn execute_trash(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     };
 
     match ctx.trash.move_to_trash(&os_path) {
-        Ok(_outcome) => Executed::Done {
+        Ok(TrashMoveOutcome::Restorable(receipt)) => Executed::Done {
             bytes: item.bytes(),
+            mutations: vec![ItemMutation::Trashed {
+                original: item.target().clone(),
+                receipt,
+            }],
+        },
+        Ok(TrashMoveOutcome::MovedWithoutReceipt { reason }) => Executed::Done {
+            bytes: item.bytes(),
+            mutations: vec![ItemMutation::Irreversible { reason }],
         },
         Err(err) => Executed::Failed(VfsError::Other {
             message: format!(
@@ -568,7 +727,13 @@ fn execute_create_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                 path: item.target().display(),
             }),
             Resolution::Beside(alternative) => match ctx.provider.mkdir(&alternative) {
-                Ok(()) => Executed::Done { bytes: 0 },
+                Ok(()) => Executed::Done {
+                    bytes: 0,
+                    mutations: created_or_unavailable(
+                        &alternative,
+                        ctx.provider.capture_mutation_proof(&alternative),
+                    ),
+                },
                 Err(err) => Executed::Failed(err),
             },
             Resolution::Proceed => {
@@ -591,14 +756,28 @@ fn execute_create_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                     .delete(item.target(), DeleteMode::Single)
                     .and_then(|()| ctx.provider.mkdir(item.target()))
                 {
-                    Ok(()) => Executed::Done { bytes: 0 },
+                    Ok(()) => Executed::Done {
+                        bytes: 0,
+                        mutations: vec![ItemMutation::Irreversible {
+                            reason: format!(
+                                "{} replaced an existing entry without a restorable backup",
+                                item.target().display()
+                            ),
+                        }],
+                    },
                     Err(err) => Executed::Failed(err),
                 }
             }
         };
     }
     match ctx.provider.mkdir(item.target()) {
-        Ok(()) => Executed::Done { bytes: 0 },
+        Ok(()) => Executed::Done {
+            bytes: 0,
+            mutations: created_or_unavailable(
+                item.target(),
+                ctx.provider.capture_mutation_proof(item.target()),
+            ),
+        },
         Err(err) => Executed::Failed(err),
     }
 }
@@ -609,7 +788,10 @@ fn execute_ensure_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
         // destroyed to reach it. Copying a tree into a destination that
         // already has that tree merges — every file inside still gets its own
         // collision check, so this tolerance costs no data.
-        Some(found) if matches!(found.existing, FileType::Dir) => Executed::Done { bytes: 0 },
+        Some(found) if matches!(found.existing, FileType::Dir) => Executed::Done {
+            bytes: 0,
+            mutations: Vec::new(),
+        },
         // A *file* in the way cannot be satisfied without destroying it, so it
         // goes through the policy like any other collision.
         Some(found) => match resolve(ctx, item.target(), found) {
@@ -619,7 +801,13 @@ fn execute_ensure_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                 path: item.target().display(),
             }),
             Resolution::Beside(alternative) => match ctx.provider.mkdir(&alternative) {
-                Ok(()) => Executed::Done { bytes: 0 },
+                Ok(()) => Executed::Done {
+                    bytes: 0,
+                    mutations: created_or_unavailable(
+                        &alternative,
+                        ctx.provider.capture_mutation_proof(&alternative),
+                    ),
+                },
                 Err(err) => Executed::Failed(err),
             },
             Resolution::Proceed => match ctx
@@ -627,12 +815,26 @@ fn execute_ensure_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                 .delete(item.target(), DeleteMode::Single)
                 .and_then(|()| ctx.provider.mkdir(item.target()))
             {
-                Ok(()) => Executed::Done { bytes: 0 },
+                Ok(()) => Executed::Done {
+                    bytes: 0,
+                    mutations: vec![ItemMutation::Irreversible {
+                        reason: format!(
+                            "{} replaced an existing entry without a restorable backup",
+                            item.target().display()
+                        ),
+                    }],
+                },
                 Err(err) => Executed::Failed(err),
             },
         },
         None => match ctx.provider.mkdir(item.target()) {
-            Ok(()) => Executed::Done { bytes: 0 },
+            Ok(()) => Executed::Done {
+                bytes: 0,
+                mutations: created_or_unavailable(
+                    item.target(),
+                    ctx.provider.capture_mutation_proof(item.target()),
+                ),
+            },
             Err(err) => Executed::Failed(err),
         },
     }
@@ -671,14 +873,120 @@ fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     };
 
     match copy_bytes(ctx, source, &target) {
-        Ok(bytes) => {
+        Ok((bytes, proof)) => {
             if let Err(err) = record_backup_published(ctx, stashed) {
-                return Executed::Failed(err);
+                return rollback_published_overwrite(ctx, &target, stashed, proof.as_ref(), err);
             }
-            Executed::Done { bytes }
+            let mutations = published_mutation(ctx, &target, overwrite, proof);
+            Executed::Done { bytes, mutations }
         }
-        Err(err) if is_interrupt(&err) => Executed::Interrupted,
-        Err(err) => Executed::Failed(err),
+        Err(err) if is_interrupt(&err) => restore_after_failed_publish(ctx, &target, stashed, None),
+        Err(err) => restore_after_failed_publish(ctx, &target, stashed, Some(err)),
+    }
+}
+
+fn restore_after_failed_publish(
+    ctx: &ItemContext<'_>,
+    target: &VPath,
+    stashed: bool,
+    error: Option<VfsError>,
+) -> Executed {
+    if !stashed {
+        return error.map_or(Executed::Interrupted, Executed::Failed);
+    }
+    let Some(backup) = ctx.overwrite_backup.as_ref() else {
+        return irreversible_failed_publish(
+            target,
+            error.unwrap_or_else(|| VfsError::Other {
+                message: "copy interrupted after losing its overwrite backup context".to_owned(),
+            }),
+        );
+    };
+    match ctx
+        .provider
+        .restore_undo_backup(target, backup.ownership.tag())
+    {
+        Ok(()) => error.map_or(Executed::Interrupted, Executed::Failed),
+        Err(rollback) => irreversible_failed_publish(
+            target,
+            VfsError::Other {
+                message: format!(
+                    "publication of {} failed and exact backup rollback also failed ({rollback})",
+                    target.display()
+                ),
+            },
+        ),
+    }
+}
+
+fn rollback_published_overwrite(
+    ctx: &ItemContext<'_>,
+    target: &VPath,
+    stashed: bool,
+    proof: Option<&MutationProof>,
+    checkpoint_error: VfsError,
+) -> Executed {
+    if !stashed {
+        return Executed::Failed(checkpoint_error);
+    }
+    let Some(backup) = ctx.overwrite_backup.as_ref() else {
+        return irreversible_failed_publish(target, checkpoint_error);
+    };
+    let Some(proof) = proof else {
+        return irreversible_failed_publish(target, checkpoint_error);
+    };
+    let rollback_tag = match UndoBackupTag::new(format!(
+        "publish-rollback-{}-{}",
+        backup.ownership.source_job_id().get(),
+        backup.ownership.item_index()
+    )) {
+        Ok(tag) => tag,
+        Err(error) => {
+            return irreversible_failed_publish(
+                target,
+                VfsError::Other {
+                    message: format!("could not name exact publication rollback: {error}"),
+                },
+            )
+        }
+    };
+    match ctx.provider.restore_backup_if_proof_matches(
+        target,
+        backup.ownership.tag(),
+        proof,
+        &rollback_tag,
+    ) {
+        Ok(GuardedBackupRestoreOutcome::Restored) => Executed::Failed(checkpoint_error),
+        Ok(outcome) => irreversible_failed_publish(
+            target,
+            VfsError::Other {
+                message: format!(
+                    "publication checkpoint for {} failed ({checkpoint_error}); guarded rollback refused ({outcome:?})",
+                    target.display()
+                ),
+            },
+        ),
+        Err(rollback) => irreversible_failed_publish(
+            target,
+            VfsError::Other {
+                message: format!(
+                    "publication checkpoint for {} failed ({checkpoint_error}); guarded rollback failed ({rollback})",
+                    target.display()
+                ),
+            },
+        ),
+    }
+}
+
+fn irreversible_failed_publish(target: &VPath, error: VfsError) -> Executed {
+    Executed::FailedWithMutations {
+        error,
+        mutations: vec![ItemMutation::Irreversible {
+            reason: format!(
+                "failed publication rollback for {} left filesystem state requiring recovery",
+                target.display()
+            ),
+        }],
     }
 }
 
@@ -719,7 +1027,11 @@ fn record_backup_published(ctx: &ItemContext<'_>, stashed: bool) -> Result<(), V
 /// Prefers the provider fast-copy hook when advertised (and not forced off);
 /// any typed fast-path fallback signal retries once via the generic chunk
 /// loop. Never materialises the file in memory.
-fn copy_bytes(ctx: &ItemContext<'_>, source: &VPath, target: &VPath) -> Result<u64, VfsError> {
+fn copy_bytes(
+    ctx: &ItemContext<'_>,
+    source: &VPath,
+    target: &VPath,
+) -> Result<(u64, Option<MutationProof>), VfsError> {
     let force_generic =
         ctx.force_generic_copy || std::env::var_os("HELM_COPY_FORCE_FALLBACK").is_some();
     // Do NOT gate on pathless `capabilities().fast_copy`: MountedProvider
@@ -761,7 +1073,7 @@ fn copy_bytes(ctx: &ItemContext<'_>, source: &VPath, target: &VPath) -> Result<u
                 if let Some(sink) = ctx.progress {
                     sink(report.bytes_copied);
                 }
-                return Ok(report.bytes_copied);
+                return Ok((report.bytes_copied, report.proof));
             }
             Err(_) if stop_for_control => return Err(INTERRUPTED),
             Err(err) if err.is_fast_copy_fallback() => {
@@ -793,7 +1105,7 @@ fn copy_bytes_generic(
     ctx: &ItemContext<'_>,
     source: &VPath,
     target: &VPath,
-) -> Result<u64, VfsError> {
+) -> Result<(u64, Option<MutationProof>), VfsError> {
     let mut reader = ctx.provider.read(source)?;
     let mut writer = ctx.provider.write(
         target,
@@ -830,8 +1142,8 @@ fn copy_bytes_generic(
     // Dropping `writer` on any `?` above abandons the staged content, leaving
     // the destination exactly as it was — the guarantee `WriteHandle` enforces
     // rather than something this loop has to remember.
-    writer.finish()?;
-    Ok(moved)
+    let publication = writer.finish_with_proof()?;
+    Ok((moved, publication.proof))
 }
 
 fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
@@ -842,6 +1154,16 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     };
     let mut target = item.target().clone();
     let mut overwrite = false;
+
+    if source == &target {
+        return match ctx.provider.metadata(source) {
+            Ok(_) => Executed::Done {
+                bytes: item.bytes(),
+                mutations: Vec::new(),
+            },
+            Err(err) => Executed::Failed(err),
+        };
+    }
 
     if let Some(found) = occupant(ctx.provider, &target) {
         // Directory onto directory is a **merge**, not a conflict, and it is
@@ -877,18 +1199,66 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
         }
     }
 
+    let stashed = if overwrite {
+        match stash_overwrite_backup(ctx, &target) {
+            Ok(stashed) => stashed,
+            Err(err) => return Executed::Failed(err),
+        }
+    } else {
+        false
+    };
+
     match ctx
         .provider
-        .rename(source, &target, RenameOptions { overwrite })
+        .rename_with_undo_facts(
+            source,
+            &target,
+            RenameOptions {
+                // A durably owned overwrite has already made the destination
+                // vacant. Without that support, preserve the existing move
+                // behavior but report it as irreversible below.
+                overwrite: overwrite && !stashed,
+            },
+        )
     {
-        Ok(()) => Executed::Done {
-            bytes: item.bytes(),
-        },
+        Ok(publication) => {
+            if let Err(err) = record_backup_published(ctx, stashed) {
+                return Executed::Failed(err);
+            }
+            let mut mutations = if overwrite {
+                published_mutation(ctx, &target, true, publication.proof)
+            } else {
+                Vec::new()
+            };
+            match publication
+                .identity
+                .and_then(|identity| RelocationIdentity::new(identity).ok())
+            {
+                Some(identity) => mutations.push(ItemMutation::Relocated {
+                    from: source.clone(),
+                    to: target,
+                    identity,
+                }),
+                None => mutations.push(ItemMutation::Irreversible {
+                    reason: format!(
+                        "provider relocated {} but did not return a stable entry identity",
+                        source.display()
+                    ),
+                }),
+            }
+            Executed::Done {
+                bytes: item.bytes(),
+                mutations,
+            }
+        }
         // The one rename failure that is not a failure. Expanded into a copy
         // and a delete, which is what a move across a boundary has always
         // been; the source is only removed once the copy has published, so an
         // interruption leaves the original intact.
         Err(VfsError::CrossDevice { .. }) => {
+            if let Err(error) = restore_failed_move_backup(ctx, &target, stashed) {
+                return Executed::Failed(error);
+            }
             match crate::plan::expand_move(ctx.provider, source, &target) {
                 Ok(items) => Executed::Expanded(items),
                 // `expand_move`'s only failure is a path it could not read, so
@@ -900,8 +1270,34 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                 }),
             }
         }
-        Err(err) => Executed::Failed(err),
+        Err(err) => match restore_failed_move_backup(ctx, &target, stashed) {
+            Ok(()) => Executed::Failed(err),
+            Err(rollback) => Executed::Failed(VfsError::Other {
+                message: format!(
+                    "move to {} failed ({err}); exact destination backup rollback also failed ({rollback})",
+                    target.display()
+                ),
+            }),
+        },
     }
+}
+
+fn restore_failed_move_backup(
+    ctx: &ItemContext<'_>,
+    target: &VPath,
+    stashed: bool,
+) -> Result<(), VfsError> {
+    if !stashed {
+        return Ok(());
+    }
+    let backup = ctx
+        .overwrite_backup
+        .as_ref()
+        .ok_or_else(|| VfsError::Other {
+            message: "stashed move backup lost its exact ownership context".to_owned(),
+        })?;
+    ctx.provider
+        .restore_undo_backup(target, backup.ownership.tag())
 }
 
 /// What running a whole plan produced.
@@ -917,6 +1313,8 @@ pub struct RunReport {
     pub failures: Vec<(VPath, VfsError)>,
     /// The collision that parked the run, if one did.
     pub parked: Option<(VPath, Collision)>,
+    /// Semantic mutations returned by completed items, in completion order.
+    pub mutations: Vec<ItemMutation>,
 }
 
 impl RunReport {
@@ -955,9 +1353,10 @@ pub fn run_plan(items: &[PlanItem], ctx: &ItemContext<'_>) -> RunReport {
             let end = pack_batch_end(&queue, index);
             let batch = &queue[index..end];
             match execute_pack_members(batch, ctx) {
-                Executed::Done { bytes } => {
+                Executed::Done { bytes, mutations } => {
                     report.done = report.done.saturating_add(batch.len() as u64);
                     report.bytes = report.bytes.saturating_add(bytes);
+                    report.mutations.extend(mutations);
                     index = end;
                 }
                 Executed::Skipped => {
@@ -966,6 +1365,11 @@ pub fn run_plan(items: &[PlanItem], ctx: &ItemContext<'_>) -> RunReport {
                 }
                 Executed::Failed(err) => {
                     report.failures.push((queue[index].target().clone(), err));
+                    index = end;
+                }
+                Executed::FailedWithMutations { error, mutations } => {
+                    report.failures.push((queue[index].target().clone(), error));
+                    report.mutations.extend(mutations);
                     index = end;
                 }
                 Executed::Parked(collision) => {
@@ -986,9 +1390,10 @@ pub fn run_plan(items: &[PlanItem], ctx: &ItemContext<'_>) -> RunReport {
             continue;
         }
         match execute(&queue[index], ctx) {
-            Executed::Done { bytes } => {
+            Executed::Done { bytes, mutations } => {
                 report.done += 1;
                 report.bytes = report.bytes.saturating_add(bytes);
+                report.mutations.extend(mutations);
                 index += 1;
             }
             Executed::Skipped => {
@@ -997,6 +1402,11 @@ pub fn run_plan(items: &[PlanItem], ctx: &ItemContext<'_>) -> RunReport {
             }
             Executed::Failed(err) => {
                 report.failures.push((queue[index].target().clone(), err));
+                index += 1;
+            }
+            Executed::FailedWithMutations { error, mutations } => {
+                report.failures.push((queue[index].target().clone(), error));
+                report.mutations.extend(mutations);
                 index += 1;
             }
             Executed::Parked(collision) => {

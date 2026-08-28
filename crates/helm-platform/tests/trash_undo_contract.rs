@@ -192,3 +192,22 @@ fn trait_object_supports_move_and_restore() {
         b"trait object bytes"
     );
 }
+
+#[test]
+fn validate_restore_checks_exact_current_identity_without_mutating() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("validate.txt");
+    let trash = FakeTrash::new();
+    let receipt = trash_file(&trash, &path, b"validate bytes");
+
+    trash
+        .validate_restore(&receipt)
+        .expect("exact current receipt validates");
+    assert!(!path.exists(), "validation must not restore the item");
+    fs::write(&path, b"occupant").expect("write occupant");
+    assert!(matches!(
+        trash.validate_restore(&receipt),
+        Err(TrashRestoreError::Collision { .. })
+    ));
+    assert_eq!(fs::read(&path).expect("read occupant"), b"occupant");
+}

@@ -449,6 +449,11 @@ impl VfsProvider for MountedProvider {
         provider.capture_mutation_proof(&relative)
     }
 
+    fn capture_relocation_identity(&self, path: &VPath) -> Result<String> {
+        let (provider, relative) = self.route(path)?;
+        provider.capture_relocation_identity(&relative)
+    }
+
     fn mutation_proof_matches(
         &self,
         path: &VPath,
@@ -499,6 +504,30 @@ impl VfsProvider for MountedProvider {
         provider.discard_undo_backup(&relative, tag)
     }
 
+    fn undo_backup_exists(
+        &self,
+        dest: &VPath,
+        tag: &crate::provider::UndoBackupTag,
+    ) -> Result<bool> {
+        let (provider, relative) =
+            self.route_if_supported(dest, "undo_backup_exists", |caps| caps.undo_backup)?;
+        provider.undo_backup_exists(&relative, tag)
+    }
+
+    fn restore_backup_if_proof_matches(
+        &self,
+        dest: &VPath,
+        backup: &crate::provider::UndoBackupTag,
+        proof: &crate::provider::MutationProof,
+        rollback_tag: &crate::provider::UndoBackupTag,
+    ) -> Result<crate::provider::GuardedBackupRestoreOutcome> {
+        let (provider, relative) =
+            self.route_if_supported(dest, "restore_backup_if_proof_matches", |caps| {
+                caps.undo_backup && caps.strong_mutation_proof
+            })?;
+        provider.restore_backup_if_proof_matches(&relative, backup, proof, rollback_tag)
+    }
+
     fn mkdir(&self, path: &VPath) -> Result<()> {
         let (provider, relative) = self.route(path)?;
         provider.mkdir(&relative)
@@ -513,15 +542,60 @@ impl VfsProvider for MountedProvider {
         let (from_provider, from_relative) = self.route(from)?;
         let (to_provider, to_relative) = self.route(to)?;
         if !Arc::ptr_eq(&from_provider, &to_provider) {
-            return Err(VfsError::Other {
-                message: format!(
-                    "cannot rename across mounts: {} → {}",
-                    from.display(),
-                    to.display()
-                ),
+            return Err(VfsError::CrossDevice {
+                from: from.display(),
+                to: to.display(),
             });
         }
         from_provider.rename(&from_relative, &to_relative, opts)
+    }
+
+    fn rename_with_undo_facts(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        opts: crate::provider::RenameOptions,
+    ) -> Result<crate::provider::RenamePublication> {
+        let (from_provider, from_relative) = self.route(from)?;
+        let (to_provider, to_relative) = self.route(to)?;
+        if !Arc::ptr_eq(&from_provider, &to_provider) {
+            return Err(VfsError::CrossDevice {
+                from: from.display(),
+                to: to.display(),
+            });
+        }
+        from_provider.rename_with_undo_facts(&from_relative, &to_relative, opts)
+    }
+
+    fn relocate_if_identity_matches(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        identity: &str,
+        guard_tag: &crate::provider::UndoBackupTag,
+    ) -> Result<crate::provider::GuardedRelocationOutcome> {
+        let (from_provider, from_relative) = self.route(from)?;
+        let (to_provider, to_relative) = self.route(to)?;
+        if !Arc::ptr_eq(&from_provider, &to_provider) {
+            return crate::provider::unsupported("relocate_if_identity_matches");
+        }
+        from_provider.relocate_if_identity_matches(
+            &from_relative,
+            &to_relative,
+            identity,
+            guard_tag,
+        )
+    }
+
+    fn supports_guarded_relocation(&self, from: &VPath, to: &VPath) -> bool {
+        let Ok((from_provider, from_relative)) = self.route(from) else {
+            return false;
+        };
+        let Ok((to_provider, to_relative)) = self.route(to) else {
+            return false;
+        };
+        Arc::ptr_eq(&from_provider, &to_provider)
+            && from_provider.supports_guarded_relocation(&from_relative, &to_relative)
     }
 
     fn watch(&self, path: &VPath) -> Result<crate::provider::WatchStream> {
@@ -865,7 +939,7 @@ mod tests {
     }
 
     #[test]
-    fn mounted_provider_refuses_a_rename_across_mounts() {
+    fn mounted_provider_reports_cross_device_for_a_rename_across_mounts() {
         let left = tempfile::tempdir().expect("left");
         let right = tempfile::tempdir().expect("right");
         std::fs::write(left.path().join("a.txt"), b"a").expect("write");
@@ -881,19 +955,15 @@ mod tests {
         );
         let mounted = MountedProvider::new(table);
 
-        match mounted.rename(
-            &vp("/L/a.txt"),
-            &vp("/R/a.txt"),
-            crate::provider::RenameOptions::default(),
-        ) {
-            Err(VfsError::Other { message }) => {
-                assert!(
-                    message.contains("across mounts"),
-                    "refusal must name the cross-mount rule, got {message}"
-                );
-            }
-            other => panic!("cross-mount rename must be refused, got {other:?}"),
-        }
+        assert!(matches!(
+            mounted.rename(
+                &vp("/L/a.txt"),
+                &vp("/R/a.txt"),
+                crate::provider::RenameOptions::default(),
+            ),
+            Err(VfsError::CrossDevice { from, to })
+                if from == "/L/a.txt" && to == "/R/a.txt"
+        ));
     }
 
     #[test]

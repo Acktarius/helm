@@ -51,9 +51,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use helm_vfs::{
-    Capabilities, DeleteMode, DirEntry, GuardedDeleteOutcome, ListOptions, ListingStream, Metadata,
-    MutationProof, ReadHandle, RenameOptions, Result as VfsResult, StagingTag, UndoBackupTag,
-    VPath, VfsProvider, WatchStream, WriteHandle, WriteOptions,
+    Capabilities, DeleteMode, DirEntry, GuardedBackupRestoreOutcome, GuardedDeleteOutcome,
+    GuardedRelocationOutcome, ListOptions, ListingStream, Metadata, MutationProof, ReadHandle,
+    RenameOptions, Result as VfsResult, StagingTag, UndoBackupTag, VPath, VfsProvider, WatchStream,
+    WriteHandle, WriteOptions,
 };
 
 pub use faults::{Fault, FaultReport, FaultRule, HangGate, OpKind};
@@ -344,6 +345,26 @@ impl VfsProvider for FakeVfs {
         lock_or_recover(&self.tree).capture_mutation_proof(path)
     }
 
+    fn capture_relocation_identity(&self, path: &VPath) -> VfsResult<String> {
+        lock_or_recover(&self.tree).capture_relocation_identity(path)
+    }
+
+    fn relocate_if_identity_matches(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        identity: &str,
+        guard_tag: &UndoBackupTag,
+    ) -> VfsResult<GuardedRelocationOutcome> {
+        let _ = guard_tag;
+        let mut tree = lock_or_recover(&self.tree);
+        tree.relocate_if_identity_matches(from, to, identity)
+    }
+
+    fn supports_guarded_relocation(&self, _from: &VPath, _to: &VPath) -> bool {
+        true
+    }
+
     fn mutation_proof_matches(&self, path: &VPath, proof: &MutationProof) -> VfsResult<bool> {
         lock_or_recover(&self.tree).mutation_proof_matches(path, proof)
     }
@@ -355,6 +376,7 @@ impl VfsProvider for FakeVfs {
         proof: &MutationProof,
         tag: &UndoBackupTag,
     ) -> VfsResult<GuardedDeleteOutcome> {
+        self.check(OpKind::Delete, path)?;
         lock_or_recover(&self.tree).delete_if_proof_matches(path, mode, proof, tag)
     }
 
@@ -373,6 +395,29 @@ impl VfsProvider for FakeVfs {
         Ok(())
     }
 
+    fn undo_backup_exists(&self, dest: &VPath, tag: &UndoBackupTag) -> VfsResult<bool> {
+        Ok(lock_or_recover(&self.tree).undo_backup_exists(dest, tag))
+    }
+
+    fn restore_backup_if_proof_matches(
+        &self,
+        dest: &VPath,
+        backup: &UndoBackupTag,
+        proof: &MutationProof,
+        rollback_tag: &UndoBackupTag,
+    ) -> VfsResult<GuardedBackupRestoreOutcome> {
+        let mut after_stash = || self.check(OpKind::RestoreBackupAfterStash, dest);
+        let mut after_publish = || self.check(OpKind::RestoreBackupAfterPublish, dest);
+        lock_or_recover(&self.tree).restore_backup_if_proof_matches(
+            dest,
+            backup,
+            proof,
+            rollback_tag,
+            &mut after_stash,
+            &mut after_publish,
+        )
+    }
+
     fn mkdir(&self, path: &VPath) -> VfsResult<()> {
         self.check(OpKind::Mkdir, path)?;
         lock_or_recover(&self.tree).mkdir(path)
@@ -386,6 +431,23 @@ impl VfsProvider for FakeVfs {
     fn rename(&self, from: &VPath, to: &VPath, opts: RenameOptions) -> VfsResult<()> {
         self.check(OpKind::Rename, from)?;
         lock_or_recover(&self.tree).rename(from, to, opts)
+    }
+
+    fn rename_with_undo_facts(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        opts: RenameOptions,
+    ) -> VfsResult<helm_vfs::RenamePublication> {
+        self.check(OpKind::Rename, from)?;
+        let mut tree = lock_or_recover(&self.tree);
+        let identity = tree.capture_relocation_identity(from)?;
+        tree.rename(from, to, opts)?;
+        let proof = tree.capture_mutation_proof(to)?;
+        Ok(helm_vfs::RenamePublication {
+            identity: Some(identity),
+            proof: Some(proof),
+        })
     }
 
     fn watch(&self, path: &VPath) -> VfsResult<WatchStream> {

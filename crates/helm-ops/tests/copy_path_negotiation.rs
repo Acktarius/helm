@@ -43,7 +43,7 @@ fn fake_vfs_copy_takes_generic_path() {
     };
     let item = PlanItem::copy_file(vp("/a.bin"), vp("/b.bin"), 7);
     match execute(&item, &ctx) {
-        Executed::Done { bytes } => assert_eq!(bytes, 7),
+        Executed::Done { bytes, .. } => assert_eq!(bytes, 7),
         other => panic!("expected Done, got {other:?}"),
     }
     assert_eq!(
@@ -81,7 +81,7 @@ fn local_provider_copy_takes_fast_path() {
     };
     let item = PlanItem::copy_file(vp("/a.bin"), vp("/b.bin"), 10);
     match execute(&item, &ctx) {
-        Executed::Done { bytes } => assert_eq!(bytes, 10),
+        Executed::Done { bytes, .. } => assert_eq!(bytes, 10),
         other => panic!("expected Done, got {other:?}"),
     }
     assert_eq!(
@@ -115,7 +115,7 @@ fn force_generic_flag_uses_generic_even_when_fast_advertised() {
     };
     let item = PlanItem::copy_file(vp("/a.bin"), vp("/b.bin"), 6);
     match execute(&item, &ctx) {
-        Executed::Done { bytes } => assert_eq!(bytes, 6),
+        Executed::Done { bytes, .. } => assert_eq!(bytes, 6),
         other => panic!("expected Done, got {other:?}"),
     }
     assert_eq!(
@@ -485,7 +485,7 @@ fn typed_fast_copy_fallback_runs_generic_once_and_records_fallback_after_fast() 
     };
     let item = PlanItem::copy_file(vp("/a.bin"), vp("/b.bin"), 16);
     match execute(&item, &ctx) {
-        Executed::Done { bytes } => assert_eq!(bytes, 16),
+        Executed::Done { bytes, .. } => assert_eq!(bytes, 16),
         other => panic!("expected Done via generic after fallback, got {other:?}"),
     }
     assert_eq!(*provider.fast_calls.lock().expect("lock"), 1);
@@ -527,7 +527,7 @@ fn cross_device_fast_copy_fallback_is_silent_and_singular() {
     };
     let item = PlanItem::copy_file(vp("/a.bin"), vp("/b.bin"), 13);
     match execute(&item, &ctx) {
-        Executed::Done { bytes } => assert_eq!(bytes, 13),
+        Executed::Done { bytes, .. } => assert_eq!(bytes, 13),
         other => panic!("expected Done via generic after CrossDevice, got {other:?}"),
     }
     assert_eq!(*provider.fast_calls.lock().expect("lock"), 1);

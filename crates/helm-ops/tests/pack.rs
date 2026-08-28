@@ -368,7 +368,7 @@ fn packing_a_single_pack_member_publishes_one_file_zip() {
         &item,
         &item_ctx(&*vfs, &trash, Control::default(), ConflictPolicy::Fail),
     ) {
-        helm_ops::Executed::Done { bytes } => assert_eq!(bytes, a_bytes.len() as u64),
+        helm_ops::Executed::Done { bytes, .. } => assert_eq!(bytes, a_bytes.len() as u64),
         other => panic!("single PackMember must publish, got {other:?}"),
     }
     let zip = ZipArchiveProvider::new(Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>, dest);

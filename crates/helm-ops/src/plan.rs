@@ -130,6 +130,11 @@ pub fn scan(provider: &dyn VfsProvider, spec: &JobSpec) -> Result<Plan> {
                 }
             }
         }
+        JobRequest::Undo { .. } => {
+            return Err(OpsError::InvalidRequest {
+                message: "undo jobs may only be created by Engine::submit_undo".to_owned(),
+            });
+        }
     }
 
     Ok(Plan::new(items, errors))

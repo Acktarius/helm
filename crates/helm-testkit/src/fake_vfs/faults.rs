@@ -90,6 +90,10 @@ pub enum OpKind {
     StashUndoBackup,
     /// Removing one exact journal-owned overwrite backup.
     DiscardUndoBackup,
+    /// Guarded replacement reversal after quarantining the current result.
+    RestoreBackupAfterStash,
+    /// Guarded replacement reversal after publishing the prior backup.
+    RestoreBackupAfterPublish,
     /// Keyed on the *source* path, which is the one that must exist.
     Rename,
 }
@@ -106,6 +110,8 @@ impl fmt::Display for OpKind {
             Self::Delete => "delete",
             Self::StashUndoBackup => "stash_undo_backup",
             Self::DiscardUndoBackup => "discard_undo_backup",
+            Self::RestoreBackupAfterStash => "restore_backup_after_stash",
+            Self::RestoreBackupAfterPublish => "restore_backup_after_publish",
             Self::Rename => "rename",
         };
         f.write_str(name)

@@ -29,13 +29,14 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use helm_api::JobId;
 use helm_ops::{
-    BackupOwnership, ConflictPolicy, EffectPath, Engine, JobRequest, JobSpec, Journal,
-    ProviderIdentity, RecoveredUndo, UndoEffect, UndoOrigin, UndoReceipt,
+    plan_reversal, BackupOwnership, ConflictPolicy, EffectPath, Engine, JobRequest, JobSpec,
+    Journal, ProviderIdentity, RecoveredUndo, UndoEffect, UndoOrigin, UndoReceipt,
 };
 use helm_vfs::{LocalProvider, MutationProof, UndoBackupTag, VPath, VfsError, VfsProvider};
 
@@ -100,21 +101,93 @@ fn crash_backup() -> BackupOwnership {
     )
 }
 
+fn record_reverse_submission(root: &Path, receipt: &UndoReceipt, reverse_job: JobId) {
+    use std::io::Write as _;
+
+    let plan = plan_reversal(receipt).expect("plan reverse crash fixture");
+    let mut journal = std::fs::OpenOptions::new()
+        .append(true)
+        .open(root.join("queue.jsonl"))
+        .expect("open journal for reverse submission");
+    let submitted = serde_json::json!({
+        "Submitted": {
+            "job": reverse_job.get(),
+            "request": { "Undo": { "source_job": receipt.source_job_id().get() } },
+            "conflict": "Fail",
+            "error": "Stop"
+        }
+    });
+    serde_json::to_writer(&mut journal, &submitted).expect("write reverse Submitted");
+    journal.write_all(b"\n").expect("terminate Submitted");
+    for item in plan.items() {
+        let record = serde_json::json!({
+            "ReverseItem": {
+                "version": 1,
+                "job": reverse_job.get(),
+                "item": item
+            }
+        });
+        serde_json::to_writer(&mut journal, &record).expect("write reverse item");
+        journal.write_all(b"\n").expect("terminate reverse item");
+    }
+    let planned = serde_json::json!({ "Planned": { "job": reverse_job.get() } });
+    serde_json::to_writer(&mut journal, &planned).expect("write reverse Planned");
+    journal.write_all(b"\n").expect("terminate Planned");
+    journal.sync_data().expect("sync reverse submission");
+}
+
 fn hold_at_undo_checkpoint(root: &Path, checkpoint: &str) {
     let receipt = crash_receipt();
     if checkpoint == INVERSE_ITEM {
-        let engine = open_engine(root);
-        let job = engine
-            .submit(JobSpec::new(
-                JobRequest::Copy {
-                    sources: vec![vp("/src/first.bin"), vp("/src/second.bin")],
-                    destination: vp("/dst"),
+        let identity = ProviderIdentity::new("crash:local");
+        let provider = Arc::new(LocalProvider::new(root.to_path_buf()));
+        std::fs::write(root.join("first.txt"), b"first").expect("write first");
+        std::fs::write(root.join("second.txt"), b"second-before-kill").expect("write second");
+        let inverse_receipt = UndoReceipt::new(
+            JobId::new(82),
+            UndoOrigin::Copy,
+            902,
+            vec![
+                UndoEffect::Created {
+                    target: EffectPath::new(identity.clone(), vp("/first.txt")),
+                    proof: provider
+                        .capture_mutation_proof(&vp("/first.txt"))
+                        .expect("first proof"),
                 },
-                ConflictPolicy::Ask,
-            ))
-            .expect("submit inverse-shaped checkpoint job");
-        engine.wait(job);
-        std::fs::write(root.join(CHECKPOINT_HELD), checkpoint).expect("write checkpoint marker");
+                UndoEffect::Created {
+                    target: EffectPath::new(identity.clone(), vp("/second.txt")),
+                    proof: provider
+                        .capture_mutation_proof(&vp("/second.txt"))
+                        .expect("second proof"),
+                },
+            ],
+        );
+        Journal::open(root.join("queue.jsonl"))
+            .expect("journal")
+            .record_undo_ready(&inverse_receipt)
+            .expect("record ready");
+
+        // submit_undo emits once when it publishes the reverse job. The next
+        // event follows the first durably synced inverse Finished record. Hold
+        // the worker in that callback so SIGKILL cannot race into item two.
+        let events = Arc::new(AtomicUsize::new(0));
+        let sink_events = Arc::clone(&events);
+        let marker = root.join(CHECKPOINT_HELD);
+        let engine = Engine::open_with_provider_identity(
+            provider as Arc<_>,
+            identity,
+            Journal::open(root.join("queue.jsonl")).expect("reopen journal"),
+            move |_| {
+                if sink_events.fetch_add(1, Ordering::SeqCst) == 1 {
+                    std::fs::write(&marker, INVERSE_ITEM).expect("write checkpoint marker");
+                    loop {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            },
+        )
+        .expect("open reverse engine");
+        let _reverse = engine.submit_undo().expect("submit actual reverse job");
         loop {
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -135,18 +208,7 @@ fn hold_at_undo_checkpoint(root: &Path, checkpoint: &str) {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
-        let engine = open_engine(root);
-        let submitted = engine
-            .submit(JobSpec::new(
-                JobRequest::Mkdir {
-                    path: vp("/reverse-submitted"),
-                },
-                ConflictPolicy::Fail,
-            ))
-            .expect("submit reverse-shaped job");
-        assert_eq!(submitted, reverse_job);
-        engine.wait(submitted);
-        drop(engine);
+        record_reverse_submission(root, &receipt, reverse_job);
         if checkpoint == REVERSE_SUBMITTED {
             std::fs::write(root.join(CHECKPOINT_HELD), checkpoint)
                 .expect("write checkpoint marker");
@@ -569,32 +631,47 @@ fn kill_after_spend_marker_recovers_spent() {
 fn kill_after_one_inverse_item_checkpoint_does_not_repeat_it() {
     let directory = tempfile::tempdir().expect("tempdir");
     let root = directory.path();
-    std::fs::create_dir(root.join("src")).expect("mkdir src");
-    std::fs::create_dir(root.join("dst")).expect("mkdir dst");
-    std::fs::write(root.join("src/first.bin"), b"first-before-kill").expect("write first");
-    std::fs::write(root.join("src/second.bin"), b"second").expect("write second");
-    std::fs::write(root.join("dst/second.bin"), b"collision").expect("write collision");
     kill_at_undo_checkpoint(root, INVERSE_ITEM);
 
-    std::fs::write(root.join("src/first.bin"), b"first-after-kill").expect("change source");
-    let engine = open_engine(root);
-    let recovered = engine.jobs().into_iter().next().expect("recovered job");
+    assert!(
+        !root.join("second.txt").exists(),
+        "first inverse ran before kill"
+    );
+    assert!(
+        root.join("first.txt").exists(),
+        "remaining inverse did not run"
+    );
+    std::fs::write(root.join("second.txt"), b"second-after-kill")
+        .expect("recreate checkpointed output");
+    let engine = Engine::open_with_provider_identity(
+        Arc::new(LocalProvider::new(root.to_path_buf())) as Arc<_>,
+        ProviderIdentity::new("crash:local"),
+        Journal::open(root.join("queue.jsonl")).expect("journal"),
+        |_| {},
+    )
+    .expect("reopen reverse engine");
+    let recovered = engine
+        .jobs()
+        .into_iter()
+        .find(|job| job.verb == "undo")
+        .expect("recovered reverse job");
     assert_eq!(recovered.progress.items_done, 1);
     assert!(recovered.awaiting_resume);
 
-    engine.resume_recovered();
+    engine
+        .resume_recovered_job(recovered.id)
+        .expect("resume remaining inverse work");
     engine.wait(recovered.id);
-    let parked = engine.job(recovered.id).expect("parked remaining job");
-    assert_eq!(parked.progress.items_done, 1);
+    let completed = engine.job(recovered.id).expect("completed reverse job");
+    assert_eq!(completed.progress.items_done, 2);
     assert_eq!(
-        std::fs::read(root.join("dst/first.bin")).expect("read first result"),
-        b"first-before-kill",
-        "the checkpointed item must not repeat after its source changes"
+        std::fs::read(root.join("second.txt")).expect("read recreated output"),
+        b"second-after-kill",
+        "the checkpointed inverse must not repeat after restart"
     );
-    assert_eq!(
-        std::fs::read(root.join("dst/second.bin")).expect("read collision"),
-        b"collision",
-        "remaining inverse-shaped work stays recovered and parked"
+    assert!(
+        !root.join("first.txt").exists(),
+        "remaining inverse completed"
     );
 }
 

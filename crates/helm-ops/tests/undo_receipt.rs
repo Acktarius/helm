@@ -4,8 +4,9 @@ use std::fs;
 
 use helm_api::JobId;
 use helm_ops::{
-    EffectPath, ProviderIdentity, RelocationIdentity, UndoEffect, UndoOrigin, UndoReceipt,
-    UndoUnavailable, MAX_RELOCATION_IDENTITY_BYTES, RELOCATION_IDENTITY_VERSION,
+    BackupOwnership, EffectPath, ProviderIdentity, RelocationIdentity, UndoEffect, UndoOrigin,
+    UndoReceipt, UndoUnavailable, MAX_RELOCATION_IDENTITY_BYTES, RELOCATION_IDENTITY_VERSION,
+    UNDO_EFFECT_VERSION,
 };
 use helm_platform::trash::{FakeTrash, Trash, TrashMoveOutcome, TrashReceipt};
 use helm_vfs::{MutationProof, UndoBackupTag, VPath};
@@ -28,7 +29,7 @@ fn relocation_identity(value: &str) -> RelocationIdentity {
 
 fn round_trip(effect: UndoEffect) {
     let encoded = serde_json::to_value(&effect).expect("serialize effect");
-    assert_eq!(encoded["version"], 1);
+    assert_eq!(encoded["version"], UNDO_EFFECT_VERSION);
     let decoded: UndoEffect = serde_json::from_value(encoded).expect("deserialize effect");
     assert_eq!(decoded, effect);
 }
@@ -84,9 +85,15 @@ fn relocation_identity_is_bounded_and_rejects_future_versions() {
 
 #[test]
 fn replaced_effect_round_trips_exact_backup_tag_and_result_proof() {
+    let target = location("archive:project", "/bundle.zip");
     round_trip(UndoEffect::Replaced {
-        target: location("archive:project", "/bundle.zip"),
-        backup: UndoBackupTag::new("job-42-item-7").expect("valid backup tag"),
+        target: target.clone(),
+        backup: BackupOwnership::new(
+            JobId::new(42),
+            7,
+            target,
+            UndoBackupTag::new("job-42-item-7").expect("valid backup tag"),
+        ),
         proof: proof(2),
     });
 }
@@ -181,7 +188,8 @@ fn receipt_and_effect_versions_fail_closed_independently() {
     );
 
     let mut future_effect = current;
-    future_effect["effects"][0]["version"] = serde_json::Value::from(2_u64);
+    future_effect["effects"][0]["version"] =
+        serde_json::Value::from(u64::from(UNDO_EFFECT_VERSION) + 1);
     let effect_error = serde_json::from_value::<UndoReceipt>(future_effect)
         .expect_err("unknown effect version must be rejected");
     assert!(

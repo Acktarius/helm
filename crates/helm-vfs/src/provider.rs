@@ -197,6 +197,25 @@ pub enum GuardedDeleteOutcome {
     Stale,
 }
 
+/// Result of an atomic identity check plus no-overwrite relocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardedRelocationOutcome {
+    Relocated,
+    /// The entry at the source path is not the recorded entry.
+    Stale,
+}
+
+/// Result of replacing a still-matching published result with one exact
+/// journal-owned backup inside a single provider operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardedBackupRestoreOutcome {
+    Restored,
+    /// The public result no longer matches the proof recorded at publication.
+    Stale,
+    /// The exact `(path, tag)` backup is not available for restoration.
+    BackupMissing,
+}
+
 impl MutationProof {
     /// Provider token size in bytes. This fixed bound keeps journal records
     /// independent of file or directory size.
@@ -403,6 +422,15 @@ pub struct RenameOptions {
     /// rationale, including why Helm does not inherit POSIX's silent
     /// clobbering.
     pub overwrite: bool,
+}
+
+/// Undo facts a provider can return as part of a successful rename.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RenamePublication {
+    /// Stable entry identity, when this provider can preserve one.
+    pub identity: Option<String>,
+    /// Result proof produced without a second full read, when available.
+    pub proof: Option<MutationProof>,
 }
 
 /// Delete semantics for [`VfsProvider::delete`].
@@ -1466,6 +1494,16 @@ pub trait VfsProvider {
         unsupported("capture_mutation_proof")
     }
 
+    /// Capture a bounded provider token that follows one entry across rename.
+    ///
+    /// The token must stay stable when the entry's content changes. Providers
+    /// that cannot preserve that identity return `Unsupported`; callers may
+    /// still perform the rename but must not claim a reversible relocation.
+    fn capture_relocation_identity(&self, path: &VPath) -> Result<String> {
+        let _ = path;
+        unsupported("capture_relocation_identity")
+    }
+
     /// Compare `proof` with the current entry state at `path`.
     ///
     /// `Ok(false)` means the entry changed or disappeared. Unsupported proof
@@ -1520,6 +1558,31 @@ pub trait VfsProvider {
     fn discard_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> Result<()> {
         let _ = (dest, tag);
         unsupported("discard_undo_backup")
+    }
+
+    /// Check whether the exact journal-owned backup is valid and restorable.
+    /// This is a preflight hint only; guarded restoration rechecks it.
+    fn undo_backup_exists(&self, dest: &VPath, tag: &UndoBackupTag) -> Result<bool> {
+        let _ = (dest, tag);
+        unsupported("undo_backup_exists")
+    }
+
+    /// Restore `backup` only if the current public result still matches
+    /// `proof`. `rollback_tag` names the exact recovery copy of the current
+    /// result while the old backup is being published.
+    ///
+    /// Implementations must recheck both facts at the mutation boundary and
+    /// must restore the current result, or retain it under `rollback_tag`, if
+    /// old-backup publication fails.
+    fn restore_backup_if_proof_matches(
+        &self,
+        dest: &VPath,
+        backup: &UndoBackupTag,
+        proof: &MutationProof,
+        rollback_tag: &UndoBackupTag,
+    ) -> Result<GuardedBackupRestoreOutcome> {
+        let _ = (dest, backup, proof, rollback_tag);
+        unsupported("restore_backup_if_proof_matches")
     }
 
     /// Create **one** directory at `path`.
@@ -1634,6 +1697,44 @@ pub trait VfsProvider {
     fn rename(&self, from: &VPath, to: &VPath, opts: RenameOptions) -> Result<()> {
         let _ = (from, to, opts);
         unsupported("rename")
+    }
+
+    /// Rename and return any provider-minted facts already available on that path.
+    fn rename_with_undo_facts(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        opts: RenameOptions,
+    ) -> Result<RenamePublication> {
+        let identity = self.capture_relocation_identity(from).ok();
+        self.rename(from, to, opts)?;
+        Ok(RenamePublication {
+            identity,
+            proof: None,
+        })
+    }
+
+    /// Move `from` to vacant `to` only when `from` still has `identity`.
+    ///
+    /// Implementations must recheck both conditions at the mutation boundary;
+    /// a caller-side identity check followed by ordinary `rename` is not this
+    /// contract. An occupied destination returns [`VfsError::AlreadyExists`]
+    /// and preserves both entries.
+    fn relocate_if_identity_matches(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        identity: &str,
+        guard_tag: &UndoBackupTag,
+    ) -> Result<GuardedRelocationOutcome> {
+        let _ = (from, to, identity, guard_tag);
+        unsupported("relocate_if_identity_matches")
+    }
+
+    /// Whether this exact source/destination pair supports guarded relocation.
+    fn supports_guarded_relocation(&self, from: &VPath, to: &VPath) -> bool {
+        let _ = (from, to);
+        false
     }
 
     /// Watch `path` for changes (optional capability).

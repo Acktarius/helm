@@ -74,6 +74,11 @@ pub enum JobRequest {
         sources: Vec<VPath>,
         destination: VPath,
     },
+    /// One engine-owned reverse job for a consumed undo receipt.
+    ///
+    /// Callers create this only through `Engine::submit_undo`; carrying the
+    /// source id makes the durable queue record self-describing.
+    Undo { source_job_id: JobId },
 }
 
 impl JobRequest {
@@ -89,6 +94,7 @@ impl JobRequest {
             Self::Mkdir { .. } => "mkdir",
             Self::CreateFile { .. } => "create-file",
             Self::Pack { .. } => "pack",
+            Self::Undo { .. } => "undo",
         }
     }
 }

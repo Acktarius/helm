@@ -24,10 +24,12 @@
 //! cannot be, which is a property of this model and not a proof about disks.
 
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use helm_vfs::{
-    DeleteMode, DirEntry, FileType, GuardedDeleteOutcome, Metadata, MutationProof, ReadHandle,
-    RenameOptions, Result as VfsResult, StagingTag, UndoBackupTag, VPath, VfsError, VfsName,
+    DeleteMode, DirEntry, FileType, GuardedBackupRestoreOutcome, GuardedDeleteOutcome,
+    GuardedRelocationOutcome, Metadata, MutationProof, ReadHandle, RenameOptions,
+    Result as VfsResult, StagingTag, UndoBackupTag, VPath, VfsError, VfsName,
 };
 
 use super::handles::FakeReadSource;
@@ -101,6 +103,7 @@ pub(crate) struct Node {
     pub(crate) kind: NodeKind,
     pub(crate) is_hidden: bool,
     revision: u64,
+    identity: u64,
 }
 
 impl Node {
@@ -109,6 +112,7 @@ impl Node {
             kind: NodeKind::Dir,
             is_hidden,
             revision: 0,
+            identity: 0,
         }
     }
 
@@ -117,6 +121,7 @@ impl Node {
             kind: NodeKind::File(body),
             is_hidden,
             revision: 0,
+            identity: 0,
         }
     }
 
@@ -177,6 +182,7 @@ impl Tree {
         let mut next_revision = 1;
         for node in nodes.values_mut() {
             node.revision = next_revision;
+            node.identity = next_revision;
             next_revision += 1;
         }
         Self {
@@ -257,7 +263,9 @@ impl Tree {
         }
         self.require_parent_dir(&key)?;
         let mut node = Node::dir(false);
-        node.revision = self.fresh_revision();
+        let identity = self.fresh_revision();
+        node.revision = identity;
+        node.identity = identity;
         self.nodes.insert(key.clone(), node);
         self.bump_parent_revision(&key);
         Ok(())
@@ -439,13 +447,15 @@ impl Tree {
         }
         self.require_parent_dir(&key)?;
 
-        let existed = self.nodes.contains_key(&key);
+        let existing_identity = self.nodes.get(&key).map(|node| node.identity);
+        let existed = existing_identity.is_some();
         let is_hidden = self
             .nodes
             .get(&key)
             .map_or_else(|| default_hidden(&key), |node| node.is_hidden);
         let mut node = Node::file(FileBody::Bytes(staged.bytes), is_hidden);
         node.revision = self.fresh_revision();
+        node.identity = existing_identity.unwrap_or(node.revision);
         let proof = proof_for_revision(node.revision, false);
         self.nodes.insert(key.clone(), node);
         if !existed {
@@ -455,8 +465,28 @@ impl Tree {
     }
 
     pub(crate) fn capture_mutation_proof(&self, path: &VPath) -> VfsResult<MutationProof> {
+        let key = path.segments();
+        let node = self.require(key, path)?;
+        Ok(self.proof_for_node(key, node))
+    }
+
+    pub(crate) fn capture_relocation_identity(&self, path: &VPath) -> VfsResult<String> {
         let node = self.require(path.segments(), path)?;
-        Ok(proof_for_revision(node.revision, node.is_dir()))
+        Ok(format!("fake-entry:{}", node.identity))
+    }
+
+    pub(crate) fn relocate_if_identity_matches(
+        &mut self,
+        from: &VPath,
+        to: &VPath,
+        identity: &str,
+    ) -> VfsResult<GuardedRelocationOutcome> {
+        let node = self.require(from.segments(), from)?;
+        if format!("fake-entry:{}", node.identity) != identity {
+            return Ok(GuardedRelocationOutcome::Stale);
+        }
+        self.rename(from, to, RenameOptions::default())?;
+        Ok(GuardedRelocationOutcome::Relocated)
     }
 
     pub(crate) fn mutation_proof_matches(
@@ -500,8 +530,7 @@ impl Tree {
         let current = self
             .undo_backups
             .get(&backup_key)
-            .and_then(|saved| saved.iter().find(|(saved_key, _)| *saved_key == key))
-            .map(|(_, saved)| proof_for_revision(saved.revision, saved.is_dir()));
+            .and_then(|saved| proof_for_saved_subtree(saved, &key));
         if current.is_none_or(|current| proof.scheme() != 1 || current != *proof) {
             self.restore_undo_backup(path, tag)?;
             return Ok(GuardedDeleteOutcome::Stale);
@@ -576,6 +605,65 @@ impl Tree {
             .remove(&(dest.segments().to_vec(), tag.clone()));
     }
 
+    pub(crate) fn undo_backup_exists(&self, dest: &VPath, tag: &UndoBackupTag) -> bool {
+        self.undo_backups
+            .contains_key(&(dest.segments().to_vec(), tag.clone()))
+    }
+
+    pub(crate) fn restore_backup_if_proof_matches(
+        &mut self,
+        dest: &VPath,
+        backup: &UndoBackupTag,
+        proof: &MutationProof,
+        rollback_tag: &UndoBackupTag,
+        after_stash: &mut dyn FnMut() -> VfsResult<()>,
+        after_publish: &mut dyn FnMut() -> VfsResult<()>,
+    ) -> VfsResult<GuardedBackupRestoreOutcome> {
+        if !self.mutation_proof_matches(dest, proof)? {
+            return Ok(GuardedBackupRestoreOutcome::Stale);
+        }
+        let key = dest.segments().to_vec();
+        let backup_key = (key.clone(), backup.clone());
+        if !self.undo_backups.contains_key(&backup_key) {
+            return Ok(GuardedBackupRestoreOutcome::BackupMissing);
+        }
+        let rollback_key = (key.clone(), rollback_tag.clone());
+        if self.undo_backups.contains_key(&rollback_key) {
+            return Err(VfsError::AlreadyExists {
+                path: dest.display(),
+            });
+        }
+        let current: Vec<_> = self
+            .nodes
+            .iter()
+            .filter(|(node_key, _)| node_key.len() >= key.len() && node_key[..key.len()] == key[..])
+            .map(|(node_key, node)| (node_key.clone(), node.clone()))
+            .collect();
+        self.remove_subtree(&key);
+        self.undo_backups.insert(rollback_key.clone(), current);
+        if let Err(error) = after_stash() {
+            if let Some(current) = self.undo_backups.remove(&rollback_key) {
+                self.nodes.extend(current);
+                self.bump_parent_revision(&key);
+            }
+            return Err(error);
+        }
+        let Some(mut prior) = self.undo_backups.remove(&backup_key) else {
+            if let Some(current) = self.undo_backups.remove(&rollback_key) {
+                self.nodes.extend(current);
+            }
+            return Ok(GuardedBackupRestoreOutcome::BackupMissing);
+        };
+        if let Some((_, root)) = prior.iter_mut().find(|(saved_key, _)| *saved_key == key) {
+            root.revision = self.fresh_revision();
+        }
+        self.nodes.extend(prior);
+        after_publish()?;
+        self.undo_backups.remove(&rollback_key);
+        self.bump_parent_revision(&key);
+        Ok(GuardedBackupRestoreOutcome::Restored)
+    }
+
     /// Drop a staging slot without publishing anything.
     pub(crate) fn discard(&mut self, id: StageId) {
         self.staged.remove(&id);
@@ -634,12 +722,61 @@ impl Tree {
             node.revision = revision;
         }
     }
+
+    fn proof_for_node(&self, key: &[VfsName], node: &Node) -> MutationProof {
+        if !node.is_dir() {
+            return proof_for_revision(node.revision, false);
+        }
+        directory_proof(
+            node.identity,
+            self.nodes
+                .iter()
+                .filter(|(candidate, _)| {
+                    candidate.len() == key.len() + 1 && candidate[..key.len()] == *key
+                })
+                .map(|(candidate, child)| (&candidate[key.len()], child.is_dir())),
+        )
+    }
 }
 
 fn proof_for_revision(revision: u64, is_dir: bool) -> MutationProof {
     let mut token = [0; MutationProof::TOKEN_LEN];
     token[..8].copy_from_slice(&revision.to_le_bytes());
     token[8] = u8::from(is_dir);
+    MutationProof::new(1, token)
+}
+
+fn proof_for_saved_subtree(saved: &[(Key, Node)], root: &[VfsName]) -> Option<MutationProof> {
+    let root_node = saved
+        .iter()
+        .find(|(candidate, _)| candidate.as_slice() == root)
+        .map(|(_, node)| node)?;
+    if !root_node.is_dir() {
+        return Some(proof_for_revision(root_node.revision, false));
+    }
+    Some(directory_proof(
+        root_node.identity,
+        saved
+            .iter()
+            .filter(|(candidate, _)| {
+                candidate.len() == root.len() + 1 && candidate[..root.len()] == *root
+            })
+            .map(|(candidate, child)| (&candidate[root.len()], child.is_dir())),
+    ))
+}
+
+fn directory_proof<'a>(
+    identity: u64,
+    children: impl Iterator<Item = (&'a VfsName, bool)>,
+) -> MutationProof {
+    let mut child_set = DefaultHasher::new();
+    for (name, is_dir) in children {
+        name.hash(&mut child_set);
+        is_dir.hash(&mut child_set);
+    }
+    let mut token = [0; MutationProof::TOKEN_LEN];
+    token[..8].copy_from_slice(&identity.to_le_bytes());
+    token[8..].copy_from_slice(&child_set.finish().to_le_bytes());
     MutationProof::new(1, token)
 }
 

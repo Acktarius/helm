@@ -38,13 +38,20 @@ use helm_vfs::{StagingTag, UndoBackupTag, VfsError, VfsProvider};
 use crate::error::{OpsError, Result};
 use helm_api::{ConflictDecision, ConflictPolicy, JobState};
 
-use crate::job::{JobSpec, PlanItem};
-use crate::journal::{BackupState, ItemOutcome, Journal, RecoveredBackup};
+use crate::job::{JobRequest, JobSpec, PlanItem};
+use crate::journal::{BackupState, ItemOutcome, Journal, RecoveredBackup, RecoveredUndo};
 use crate::runner::{
     execute, execute_pack_members, pack_batch_end, BackupCheckpoint, Control, ControlState,
-    Executed, ItemContext, OverwriteBackupContext,
+    Executed, ItemContext, ItemMutation, OverwriteBackupContext,
 };
-use crate::{BackupOwnership, EffectPath, ProviderIdentity};
+use crate::{
+    execute_reverse_item_with_trash, plan_reversal, preflight_reverse_plan_with_trash,
+    ReverseExecutionMode, ReverseItemOutcome, ReversePlanItem,
+};
+use crate::{
+    BackupOwnership, EffectPath, ProviderIdentity, UndoEffect, UndoOrigin, UndoReceipt,
+    UndoUnavailable,
+};
 
 /// Lock a mutex, recovering the inner value even if a prior panic poisoned it.
 ///
@@ -128,6 +135,54 @@ pub struct JobEvent {
     pub generation: u64,
 }
 
+/// Semantic undo facts captured from items that actually mutated storage.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JobUndoFacts {
+    effects: Vec<crate::UndoEffect>,
+    unavailable_reasons: Vec<String>,
+}
+
+/// Bounded, user-facing identity of the operation in the global undo slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineUndoDescriptor {
+    source_job_id: JobId,
+    origin: UndoOrigin,
+    submission_sequence: u64,
+}
+
+impl EngineUndoDescriptor {
+    pub fn source_job_id(self) -> JobId {
+        self.source_job_id
+    }
+
+    pub fn origin(self) -> UndoOrigin {
+        self.origin
+    }
+
+    pub fn submission_sequence(self) -> u64 {
+        self.submission_sequence
+    }
+}
+
+/// Current engine-owned global undo state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineUndoStatus {
+    Empty,
+    Busy,
+    Ready(EngineUndoDescriptor),
+    Unavailable(UndoUnavailable),
+}
+
+impl JobUndoFacts {
+    pub fn effects(&self) -> &[crate::UndoEffect] {
+        &self.effects
+    }
+
+    pub fn unavailable_reasons(&self) -> &[String] {
+        &self.unavailable_reasons
+    }
+}
+
 struct JobRecord {
     spec: JobSpec,
     items: Vec<PlanItem>,
@@ -159,12 +214,19 @@ struct JobRecord {
     /// show-and-wait and racing CLI/`ResumeRecovered` loops that arm ids one
     /// at a time while an earlier worker is already running.
     awaiting_resume: bool,
+    undo_facts: JobUndoFacts,
+    /// Present only for an engine-created undo job.
+    reverse_items: Option<Vec<ReversePlanItem>>,
 }
 
 impl JobRecord {
     /// Rebuild a record from what the journal remembered.
     fn recovered(job: crate::journal::RecoveredJob) -> Self {
-        let items_total = job.items.len() as u64;
+        let items_total = if job.reverse_items.is_empty() {
+            job.items.len() as u64
+        } else {
+            job.reverse_items.len() as u64
+        };
         let bytes_total = job
             .items
             .iter()
@@ -212,6 +274,11 @@ impl JobRecord {
             running: false,
             // Non-terminal recoveries wait for an explicit resume command.
             awaiting_resume: !state.is_terminal(),
+            undo_facts: JobUndoFacts {
+                effects: job.undo_effects,
+                unavailable_reasons: job.undo_unavailable_reasons,
+            },
+            reverse_items: (!job.reverse_items.is_empty()).then_some(job.reverse_items),
         }
     }
 
@@ -263,6 +330,10 @@ struct Shared {
     backup_cleanup_failures: Mutex<Vec<BackupCleanupFailure>>,
     /// Exact backup facts known from durable ownership checkpoints.
     known_backups: Mutex<Vec<RecoveredBackup>>,
+    /// Durable slot payload. Active jobs are overlaid as [`EngineUndoStatus::Busy`].
+    undo_slot: Mutex<RecoveredUndo>,
+    /// Serializes ordinary and undo submission through their active-state check.
+    submission_lock: Mutex<()>,
 }
 
 /// Write a record, and treat failure as fatal to the job it describes.
@@ -310,6 +381,251 @@ fn remember_backup_checkpoint(
                 }
             }
         }
+    }
+}
+
+fn bind_item_mutations(
+    provider_identity: Option<&ProviderIdentity>,
+    mutations: Vec<ItemMutation>,
+) -> JobUndoFacts {
+    let mut facts = JobUndoFacts::default();
+    for mutation in mutations {
+        let Some(identity) = provider_identity.cloned() else {
+            let path = match &mutation {
+                ItemMutation::Created { target, .. } | ItemMutation::Replaced { target, .. } => {
+                    target
+                }
+                ItemMutation::Relocated { to, .. } => to,
+                ItemMutation::Trashed { original, .. } => original,
+                ItemMutation::Irreversible { reason } => {
+                    facts.unavailable_reasons.push(reason.clone());
+                    continue;
+                }
+            };
+            facts.unavailable_reasons.push(format!(
+                "{} changed, but the engine has no stable provider identity",
+                path.display()
+            ));
+            continue;
+        };
+        let effect = match mutation {
+            ItemMutation::Created { target, proof } => crate::UndoEffect::Created {
+                target: EffectPath::new(identity, target),
+                proof,
+            },
+            ItemMutation::Relocated {
+                from,
+                to,
+                identity: relocation_identity,
+            } => crate::UndoEffect::Relocated {
+                from: EffectPath::new(identity.clone(), from),
+                to: EffectPath::new(identity, to),
+                identity: relocation_identity,
+            },
+            ItemMutation::Replaced {
+                target,
+                backup,
+                proof,
+            } => {
+                let target = EffectPath::new(identity, target);
+                if backup.destination() != &target {
+                    facts.unavailable_reasons.push(format!(
+                        "replacement backup ownership does not match {}",
+                        target.path().display()
+                    ));
+                    continue;
+                }
+                crate::UndoEffect::Replaced {
+                    target,
+                    backup,
+                    proof,
+                }
+            }
+            ItemMutation::Trashed { original, receipt } => crate::UndoEffect::Trashed {
+                original: EffectPath::new(identity, original),
+                receipt,
+            },
+            ItemMutation::Irreversible { reason } => {
+                facts.unavailable_reasons.push(reason);
+                continue;
+            }
+        };
+        facts.effects.push(effect);
+    }
+    facts
+}
+
+#[derive(Clone)]
+struct UndoCandidate {
+    source_job_id: JobId,
+    origin: UndoOrigin,
+    submission_sequence: u64,
+    facts: JobUndoFacts,
+}
+
+fn undo_origin(request: &crate::JobRequest) -> Option<UndoOrigin> {
+    match request {
+        crate::JobRequest::Copy { .. } => Some(UndoOrigin::Copy),
+        crate::JobRequest::Move { .. } => Some(UndoOrigin::Move),
+        crate::JobRequest::Delete { .. } => Some(UndoOrigin::PermanentDelete),
+        crate::JobRequest::Trash { .. } => Some(UndoOrigin::Trash),
+        crate::JobRequest::Rename { .. } => Some(UndoOrigin::Rename),
+        crate::JobRequest::MultiRename { .. } => Some(UndoOrigin::MultiRename),
+        crate::JobRequest::Mkdir { .. } => Some(UndoOrigin::Mkdir),
+        crate::JobRequest::CreateFile { .. } => Some(UndoOrigin::CreateFile),
+        crate::JobRequest::Pack { .. } => Some(UndoOrigin::Pack),
+        crate::JobRequest::Undo { .. } => None,
+    }
+}
+
+fn slot_sequence(slot: &RecoveredUndo) -> Option<u64> {
+    match slot {
+        RecoveredUndo::Empty => None,
+        RecoveredUndo::Ready(receipt)
+        | RecoveredUndo::Spent(receipt)
+        | RecoveredUndo::Consuming { receipt, .. } => Some(receipt.submission_sequence()),
+        RecoveredUndo::Unavailable(descriptor) => Some(descriptor.submission_sequence()),
+    }
+}
+
+fn terminal_candidate(shared: &Arc<Shared>, id: u64) -> Option<UndoCandidate> {
+    let jobs = lock(&shared.jobs);
+    let record = jobs.get(&id)?;
+    if matches!(record.spec.request, JobRequest::Undo { .. }) {
+        return None;
+    }
+    if !record.state.is_terminal()
+        || (record.undo_facts.effects.is_empty()
+            && record.undo_facts.unavailable_reasons.is_empty())
+    {
+        return None;
+    }
+    Some(UndoCandidate {
+        source_job_id: JobId::new(id),
+        origin: undo_origin(&record.spec.request)?,
+        // Job ids are allocated monotonically at durable submission and are
+        // therefore the queue's stable submission sequence.
+        submission_sequence: id,
+        facts: record.undo_facts.clone(),
+    })
+}
+
+fn receipt_backup_ownerships(shared: &Arc<Shared>, receipt: &UndoReceipt) -> Vec<BackupOwnership> {
+    let backups = lock(&shared.known_backups);
+    backups
+        .iter()
+        .filter(|backup| {
+            backup.ownership.source_job_id() == receipt.source_job_id()
+                && receipt.effects().iter().any(|effect| {
+                    matches!(
+                        effect,
+                        UndoEffect::Replaced { target, backup: effect_backup, .. }
+                            if backup.ownership.destination() == target
+                                && &backup.ownership == effect_backup
+                    )
+                })
+        })
+        .map(|backup| backup.ownership.clone())
+        .collect()
+}
+
+fn arm_terminal_job(shared: &Arc<Shared>, id: u64) {
+    let Some(candidate) = terminal_candidate(shared, id) else {
+        return;
+    };
+
+    let obsolete = {
+        let mut slot = lock(&shared.undo_slot);
+        if slot_sequence(&slot).is_some_and(|current| current >= candidate.submission_sequence) {
+            return;
+        }
+
+        let previous = match &*slot {
+            RecoveredUndo::Ready(receipt) => receipt_backup_ownerships(shared, receipt),
+            _ => Vec::new(),
+        };
+        let next = if candidate.facts.unavailable_reasons.is_empty() {
+            let receipt = UndoReceipt::new(
+                candidate.source_job_id,
+                candidate.origin,
+                candidate.submission_sequence,
+                candidate.facts.effects,
+            );
+            if journal_write(shared, |journal| journal.record_undo_ready(&receipt)).is_err() {
+                *slot = RecoveredUndo::Unavailable(UndoUnavailable::new(
+                    candidate.source_job_id,
+                    candidate.origin,
+                    candidate.submission_sequence,
+                    "the undo slot could not be made durable",
+                ));
+                return;
+            }
+            RecoveredUndo::Ready(receipt)
+        } else {
+            let reason = candidate
+                .facts
+                .unavailable_reasons
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "operation contains an irreversible change".to_owned());
+            let descriptor = UndoUnavailable::new(
+                candidate.source_job_id,
+                candidate.origin,
+                candidate.submission_sequence,
+                reason,
+            );
+            if journal_write(shared, |journal| {
+                journal.record_undo_unavailable(&descriptor)
+            })
+            .is_err()
+            {
+                *slot = RecoveredUndo::Unavailable(descriptor);
+                return;
+            }
+            RecoveredUndo::Unavailable(descriptor)
+        };
+        *slot = next;
+        previous
+    };
+
+    for ownership in obsolete {
+        let _ = schedule_backup_cleanup_shared(shared, ownership);
+    }
+}
+
+fn reverse_job_record(
+    receipt: &UndoReceipt,
+    items: Vec<ReversePlanItem>,
+    awaiting_resume: bool,
+) -> JobRecord {
+    JobRecord {
+        spec: JobSpec::new(
+            JobRequest::Undo {
+                source_job_id: receipt.source_job_id(),
+            },
+            ConflictPolicy::Fail,
+        )
+        .with_error_policy(helm_api::ErrorPolicy::Stop),
+        items: Vec::new(),
+        cursor: 0,
+        state: JobState::Queued,
+        control: Control::default(),
+        progress: Progress {
+            items_done: 0,
+            items_total: items.len() as u64,
+            bytes_done: 0,
+            bytes_total: 0,
+        },
+        failures: Vec::new(),
+        skipped: 0,
+        parked_on: None,
+        once: None,
+        for_the_rest: None,
+        generation: 1,
+        running: false,
+        awaiting_resume,
+        undo_facts: JobUndoFacts::default(),
+        reverse_items: Some(items),
     }
 }
 
@@ -368,6 +684,138 @@ impl BackupCleanupFailure {
     }
 }
 
+fn remember_backup_cleanup_failure(
+    shared: &Arc<Shared>,
+    ownership: &BackupOwnership,
+    kind: BackupCleanupFailureKind,
+    message: String,
+) {
+    let mut failures = lock(&shared.backup_cleanup_failures);
+    failures.retain(|failure| failure.ownership != *ownership);
+    failures.push(BackupCleanupFailure {
+        ownership: ownership.clone(),
+        kind,
+        message,
+    });
+}
+
+fn schedule_backup_cleanup_shared(shared: &Arc<Shared>, ownership: BackupOwnership) -> Result<()> {
+    journal_write(shared, |journal| {
+        journal.record_backup_cleanup_pending(&ownership)
+    })?;
+    {
+        let mut pending = lock(&shared.pending_backup_cleanups);
+        if !pending.contains(&ownership) {
+            pending.push(ownership.clone());
+        }
+    }
+    attempt_pending_backup_cleanup(shared, &ownership)
+}
+
+fn retire_replacement_backup(shared: &Arc<Shared>, ownership: BackupOwnership) {
+    let still_owned = lock(&shared.known_backups)
+        .iter()
+        .any(|pending| pending.ownership == ownership);
+    if !still_owned {
+        return;
+    }
+    if let Err(error) = schedule_backup_cleanup_shared(shared, ownership.clone()) {
+        let already_visible = lock(&shared.backup_cleanup_failures)
+            .iter()
+            .any(|failure| failure.ownership == ownership);
+        if !already_visible {
+            remember_backup_cleanup_failure(
+                shared,
+                &ownership,
+                BackupCleanupFailureKind::Journal,
+                error.to_string(),
+            );
+        }
+    }
+}
+
+fn attempt_pending_backup_cleanup(shared: &Arc<Shared>, ownership: &BackupOwnership) -> Result<()> {
+    let Some(provider_identity) = shared.provider_identity.as_ref() else {
+        let err = OpsError::InvalidRequest {
+            message: "stable provider identity is not configured; exact backup cleanup retained"
+                .to_owned(),
+        };
+        remember_backup_cleanup_failure(
+            shared,
+            ownership,
+            BackupCleanupFailureKind::ProviderIdentityUnconfigured,
+            err.to_string(),
+        );
+        return Err(err);
+    };
+    if ownership.destination().provider() != provider_identity {
+        let err = OpsError::InvalidRequest {
+            message: format!(
+                "backup cleanup provider {} does not match engine provider {}",
+                ownership.destination().provider().as_str(),
+                provider_identity.as_str()
+            ),
+        };
+        remember_backup_cleanup_failure(
+            shared,
+            ownership,
+            BackupCleanupFailureKind::ProviderIdentityMismatch,
+            err.to_string(),
+        );
+        return Err(err);
+    }
+    let recorded_mismatch = lock(&shared.known_backups)
+        .iter()
+        .find(|backup| {
+            backup.ownership.source_job_id() == ownership.source_job_id()
+                && backup.ownership.item_index() == ownership.item_index()
+        })
+        .is_some_and(|backup| backup.ownership != *ownership);
+    if recorded_mismatch {
+        let err = OpsError::InvalidRequest {
+            message: format!(
+                "backup cleanup path or tag does not match the owned backup for job {} item {}",
+                ownership.source_job_id().get(),
+                ownership.item_index()
+            ),
+        };
+        remember_backup_cleanup_failure(
+            shared,
+            ownership,
+            BackupCleanupFailureKind::OwnershipMismatch,
+            err.to_string(),
+        );
+        return Err(err);
+    }
+    if let Err(err) = shared
+        .provider
+        .discard_undo_backup(ownership.destination().path(), ownership.tag())
+    {
+        remember_backup_cleanup_failure(
+            shared,
+            ownership,
+            BackupCleanupFailureKind::Provider,
+            err.to_string(),
+        );
+        return Err(err.into());
+    }
+    if let Err(err) = journal_write(shared, |journal| {
+        journal.record_backup_cleanup_complete(ownership)
+    }) {
+        remember_backup_cleanup_failure(
+            shared,
+            ownership,
+            BackupCleanupFailureKind::Journal,
+            err.to_string(),
+        );
+        return Err(err);
+    }
+    lock(&shared.pending_backup_cleanups).retain(|pending| pending != ownership);
+    lock(&shared.backup_cleanup_failures).retain(|failure| failure.ownership != *ownership);
+    lock(&shared.known_backups).retain(|backup| backup.ownership != *ownership);
+    Ok(())
+}
+
 impl std::fmt::Debug for Engine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Engine")
@@ -399,6 +847,8 @@ impl Engine {
                 pending_backup_cleanups: Mutex::new(Vec::new()),
                 backup_cleanup_failures: Mutex::new(Vec::new()),
                 known_backups: Mutex::new(Vec::new()),
+                undo_slot: Mutex::new(RecoveredUndo::Empty),
+                submission_lock: Mutex::new(()),
             }),
         }
     }
@@ -472,9 +922,13 @@ impl Engine {
                 pending_backup_cleanups: Mutex::new(recovered.pending_backup_cleanups),
                 backup_cleanup_failures: Mutex::new(Vec::new()),
                 known_backups: Mutex::new(recovered.pending_backups),
+                undo_slot: Mutex::new(recovered.undo),
+                submission_lock: Mutex::new(()),
             }),
         };
+        engine.recover_consuming_undo()?;
         engine.retry_pending_backup_cleanups_once();
+        engine.retire_checkpointed_replacement_backups();
         Ok(engine)
     }
 
@@ -492,6 +946,26 @@ impl Engine {
             }
         }
         self.start_ready();
+    }
+
+    fn retire_checkpointed_replacement_backups(&self) {
+        let completed: Vec<BackupOwnership> = lock(&self.shared.jobs)
+            .values()
+            .filter_map(|record| {
+                record
+                    .reverse_items
+                    .as_ref()
+                    .map(|items| (items, record.cursor))
+            })
+            .flat_map(|(items, cursor)| items.iter().take(cursor))
+            .filter_map(|item| match item {
+                ReversePlanItem::RestoreReplaced { backup, .. } => Some(backup.clone()),
+                _ => None,
+            })
+            .collect();
+        for ownership in completed {
+            retire_replacement_backup(&self.shared, ownership);
+        }
     }
 
     /// Start one recovered job that reopened as [`JobState::Queued`].
@@ -554,6 +1028,36 @@ impl Engine {
         self
     }
 
+    fn recover_consuming_undo(&self) -> Result<()> {
+        let consuming = match &*lock(&self.shared.undo_slot) {
+            RecoveredUndo::Consuming {
+                receipt,
+                reverse_job,
+            } => Some((receipt.clone(), *reverse_job)),
+            _ => None,
+        };
+        let Some((receipt, reverse_job)) = consuming else {
+            return Ok(());
+        };
+
+        let exists = lock(&self.shared.jobs).contains_key(&reverse_job.get());
+        if !exists {
+            let plan = plan_reversal(&receipt).map_err(|error| OpsError::Journal {
+                message: format!("cannot reconstruct prepared undo job: {error}"),
+            })?;
+            journal_write(&self.shared, |journal| {
+                journal.submitted_reverse(reverse_job, receipt.source_job_id(), plan.items())
+            })?;
+            lock(&self.shared.jobs).insert(
+                reverse_job.get(),
+                reverse_job_record(&receipt, plan.items().to_vec(), true),
+            );
+        }
+        journal_write(&self.shared, |journal| journal.record_undo_spent(&receipt))?;
+        *lock(&self.shared.undo_slot) = RecoveredUndo::Spent(receipt);
+        Ok(())
+    }
+
     /// The VFS provider this engine routes jobs through.
     ///
     /// Frontends that attach an engine to a [`helm_core::Workspace`] must
@@ -563,19 +1067,110 @@ impl Engine {
         &self.shared.provider
     }
 
-    /// Journal and perform cleanup of one exact obsolete overwrite backup.
-    pub fn schedule_backup_cleanup(&self, ownership: BackupOwnership) -> Result<()> {
-        journal_write(&self.shared, |journal| {
-            journal.record_backup_cleanup_pending(&ownership)
-        })?;
+    /// Actual semantic effects captured from completed items of `job`.
+    pub fn undo_facts(&self, job: JobId) -> Option<JobUndoFacts> {
+        lock(&self.shared.jobs)
+            .get(&job.get())
+            .map(|record| record.undo_facts.clone())
+    }
+
+    /// Bounded global undo state. Any unfinished mutating job masks the slot as busy.
+    pub fn undo_status(&self) -> EngineUndoStatus {
+        if lock(&self.shared.jobs)
+            .values()
+            .any(|record| record.running || !record.state.is_terminal())
         {
-            let mut pending = lock(&self.shared.pending_backup_cleanups);
-            if !pending.contains(&ownership) {
-                pending.push(ownership.clone());
+            return EngineUndoStatus::Busy;
+        }
+        match &*lock(&self.shared.undo_slot) {
+            RecoveredUndo::Empty | RecoveredUndo::Spent(_) => EngineUndoStatus::Empty,
+            RecoveredUndo::Consuming { .. } => EngineUndoStatus::Busy,
+            RecoveredUndo::Ready(receipt) => EngineUndoStatus::Ready(EngineUndoDescriptor {
+                source_job_id: receipt.source_job_id(),
+                origin: receipt.origin(),
+                submission_sequence: receipt.submission_sequence(),
+            }),
+            RecoveredUndo::Unavailable(descriptor) => {
+                EngineUndoStatus::Unavailable(descriptor.clone())
             }
         }
+    }
 
-        self.attempt_pending_backup_cleanup(&ownership)
+    /// Consume the ready slot and submit its complete inverse as one durable queue job.
+    pub fn submit_undo(&self) -> Result<JobId> {
+        let _submission = lock(&self.shared.submission_lock);
+        if lock(&self.shared.jobs)
+            .values()
+            .any(|record| record.running || !record.state.is_terminal())
+        {
+            return Err(crate::UndoSubmitError::Busy.into());
+        }
+        if lock(&self.shared.journal).is_none() {
+            return Err(crate::UndoSubmitError::PersistenceUnavailable.into());
+        }
+        let provider_identity = self
+            .shared
+            .provider_identity
+            .as_ref()
+            .ok_or(crate::UndoSubmitError::ProviderIdentityUnavailable)?;
+
+        let mut slot = lock(&self.shared.undo_slot);
+        let receipt = match &*slot {
+            RecoveredUndo::Empty => return Err(crate::UndoSubmitError::Empty.into()),
+            RecoveredUndo::Ready(receipt) => receipt.clone(),
+            RecoveredUndo::Unavailable(descriptor) => {
+                return Err(crate::UndoSubmitError::Unavailable {
+                    reason: descriptor.reason().to_owned(),
+                }
+                .into());
+            }
+            RecoveredUndo::Consuming { .. } => {
+                return Err(crate::UndoSubmitError::Consuming.into());
+            }
+            RecoveredUndo::Spent(_) => return Err(crate::UndoSubmitError::Spent.into()),
+        };
+
+        let plan = plan_reversal(&receipt).map_err(crate::UndoSubmitError::from)?;
+        preflight_reverse_plan_with_trash(
+            &plan,
+            provider_identity,
+            &*self.shared.provider,
+            &*self.shared.trash,
+        )
+        .map_err(crate::UndoSubmitError::from)?;
+
+        let id = JobId::new(self.shared.next_id.fetch_add(1, Ordering::Relaxed));
+        journal_write(&self.shared, |journal| {
+            journal.record_undo_spend_prepared(&receipt, id)
+        })?;
+        *slot = RecoveredUndo::Consuming {
+            receipt: receipt.clone(),
+            reverse_job: id,
+        };
+
+        journal_write(&self.shared, |journal| {
+            journal.submitted_reverse(id, receipt.source_job_id(), plan.items())
+        })?;
+
+        let record = reverse_job_record(&receipt, plan.items().to_vec(), false);
+        lock(&self.shared.jobs).insert(id.get(), record);
+
+        if journal_write(&self.shared, |journal| journal.record_undo_spent(&receipt)).is_ok() {
+            *slot = RecoveredUndo::Spent(receipt);
+        }
+        drop(slot);
+
+        self.emit(JobEvent {
+            job: id,
+            generation: 1,
+        });
+        self.start_ready();
+        Ok(id)
+    }
+
+    /// Journal and perform cleanup of one exact obsolete overwrite backup.
+    pub fn schedule_backup_cleanup(&self, ownership: BackupOwnership) -> Result<()> {
+        schedule_backup_cleanup_shared(&self.shared, ownership)
     }
 
     /// Exact cleanup records that remain durable after a refusal or crash.
@@ -588,105 +1183,10 @@ impl Engine {
         lock(&self.shared.backup_cleanup_failures).clone()
     }
 
-    fn remember_backup_cleanup_failure(
-        &self,
-        ownership: &BackupOwnership,
-        kind: BackupCleanupFailureKind,
-        message: String,
-    ) {
-        let mut failures = lock(&self.shared.backup_cleanup_failures);
-        failures.retain(|failure| failure.ownership != *ownership);
-        failures.push(BackupCleanupFailure {
-            ownership: ownership.clone(),
-            kind,
-            message,
-        });
-    }
-
     fn retry_pending_backup_cleanups_once(&self) {
         for ownership in self.pending_backup_cleanups() {
-            let _ = self.attempt_pending_backup_cleanup(&ownership);
+            let _ = attempt_pending_backup_cleanup(&self.shared, &ownership);
         }
-    }
-
-    fn attempt_pending_backup_cleanup(&self, ownership: &BackupOwnership) -> Result<()> {
-        let Some(provider_identity) = self.shared.provider_identity.as_ref() else {
-            let err = OpsError::InvalidRequest {
-                message:
-                    "stable provider identity is not configured; exact backup cleanup retained"
-                        .to_owned(),
-            };
-            self.remember_backup_cleanup_failure(
-                ownership,
-                BackupCleanupFailureKind::ProviderIdentityUnconfigured,
-                err.to_string(),
-            );
-            return Err(err);
-        };
-        if ownership.destination().provider() != provider_identity {
-            let err = OpsError::InvalidRequest {
-                message: format!(
-                    "backup cleanup provider {} does not match engine provider {}",
-                    ownership.destination().provider().as_str(),
-                    provider_identity.as_str()
-                ),
-            };
-            self.remember_backup_cleanup_failure(
-                ownership,
-                BackupCleanupFailureKind::ProviderIdentityMismatch,
-                err.to_string(),
-            );
-            return Err(err);
-        }
-        let recorded_mismatch = lock(&self.shared.known_backups)
-            .iter()
-            .find(|backup| {
-                backup.ownership.source_job_id() == ownership.source_job_id()
-                    && backup.ownership.item_index() == ownership.item_index()
-            })
-            .is_some_and(|backup| backup.ownership != *ownership);
-        if recorded_mismatch {
-            let err = OpsError::InvalidRequest {
-                message: format!(
-                    "backup cleanup path or tag does not match the owned backup for job {} item {}",
-                    ownership.source_job_id().get(),
-                    ownership.item_index()
-                ),
-            };
-            self.remember_backup_cleanup_failure(
-                ownership,
-                BackupCleanupFailureKind::OwnershipMismatch,
-                err.to_string(),
-            );
-            return Err(err);
-        }
-        if let Err(err) = self
-            .shared
-            .provider
-            .discard_undo_backup(ownership.destination().path(), ownership.tag())
-        {
-            self.remember_backup_cleanup_failure(
-                ownership,
-                BackupCleanupFailureKind::Provider,
-                err.to_string(),
-            );
-            return Err(err.into());
-        }
-        if let Err(err) = journal_write(&self.shared, |journal| {
-            journal.record_backup_cleanup_complete(ownership)
-        }) {
-            self.remember_backup_cleanup_failure(
-                ownership,
-                BackupCleanupFailureKind::Journal,
-                err.to_string(),
-            );
-            return Err(err);
-        }
-        lock(&self.shared.pending_backup_cleanups).retain(|pending| pending != ownership);
-        lock(&self.shared.backup_cleanup_failures)
-            .retain(|failure| failure.ownership != *ownership);
-        lock(&self.shared.known_backups).retain(|backup| backup.ownership != *ownership);
-        Ok(())
     }
 
     /// Scan `spec` and queue it. Returns as soon as the job is accepted; the
@@ -697,6 +1197,7 @@ impl Engine {
     /// [`OpsError::InvalidRequest`] if the request cannot mean anything. The
     /// job is not queued and nothing was touched.
     pub fn submit(&self, spec: JobSpec) -> Result<JobId> {
+        let _submission = lock(&self.shared.submission_lock);
         let plan = crate::plan::scan(&*self.shared.provider, &spec)?;
         let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
 
@@ -730,6 +1231,8 @@ impl Engine {
             generation: 1,
             running: false,
             awaiting_resume: false,
+            undo_facts: JobUndoFacts::default(),
+            reverse_items: None,
         };
 
         journal_write(&self.shared, |journal| {
@@ -865,6 +1368,10 @@ impl Engine {
                     false
                 } else {
                     record.state = JobState::Cancelled;
+                    // Keep the job busy until its terminal facts have armed
+                    // the slot; no query may observe the older slot between
+                    // these two durable transitions.
+                    record.running = true;
                     true
                 }
             });
@@ -875,6 +1382,10 @@ impl Engine {
             }
         };
         if let Some(event) = event {
+            arm_terminal_job(&self.shared, id.get());
+            if let Some(record) = lock(&self.shared.jobs).get_mut(&id.get()) {
+                record.running = false;
+            }
             self.emit(event);
             self.shared.changed.notify_all();
             self.start_ready();
@@ -939,8 +1450,9 @@ impl Engine {
     pub fn wait(&self, id: JobId) -> Option<JobState> {
         let mut jobs = lock(&self.shared.jobs);
         loop {
-            let state = jobs.get(&id.get())?.state;
-            if state.is_terminal()
+            let record = jobs.get(&id.get())?;
+            let state = record.state;
+            if (state.is_terminal() && !record.running)
                 || state == JobState::AwaitingDecision
                 || state == JobState::Paused
             {
@@ -1066,6 +1578,13 @@ impl Drop for Engine {
 
 /// One job's worker.
 fn run_job(shared: Arc<Shared>, id: u64) {
+    if lock(&shared.jobs)
+        .get(&id)
+        .is_some_and(|record| record.reverse_items.is_some())
+    {
+        run_reverse_job(shared, id);
+        return;
+    }
     loop {
         // Take the next item and the control state together, then release the
         // lock: executing an item can take minutes, and holding the queue lock
@@ -1227,7 +1746,7 @@ fn run_job(shared: Arc<Shared>, id: u64) {
         // Fold the outcome back into the record. This is the checkpoint: the
         // item boundary, which is where the provider's atomic publish already
         // makes "done" a durable fact (ADR-0012).
-        let mut checkpoints: Vec<(usize, ItemOutcome, u64)> = Vec::new();
+        let mut checkpoints: Vec<(usize, ItemOutcome, u64, JobUndoFacts)> = Vec::new();
         let mut expanded: Option<Vec<PlanItem>> = None;
         let (event, stop) = {
             let mut jobs = lock(&shared.jobs);
@@ -1241,10 +1760,21 @@ fn run_job(shared: Arc<Shared>, id: u64) {
             // different file.
             record.once = None;
             match outcome {
-                Executed::Done { bytes } => {
-                    checkpoints.push((cursor, ItemOutcome::Done, bytes));
+                Executed::Done { bytes, mutations } => {
+                    let facts = bind_item_mutations(shared.provider_identity.as_ref(), mutations);
+                    record.undo_facts.effects.extend(facts.effects.clone());
+                    record
+                        .undo_facts
+                        .unavailable_reasons
+                        .extend(facts.unavailable_reasons.clone());
+                    checkpoints.push((cursor, ItemOutcome::Done, bytes, facts));
                     for offset in 1..batch_len {
-                        checkpoints.push((cursor + offset, ItemOutcome::Done, 0));
+                        checkpoints.push((
+                            cursor + offset,
+                            ItemOutcome::Done,
+                            0,
+                            JobUndoFacts::default(),
+                        ));
                     }
                     record.cursor = record.cursor.saturating_add(batch_len);
                     record.progress.items_done =
@@ -1259,7 +1789,12 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 }
                 Executed::Skipped => {
                     for offset in 0..batch_len {
-                        checkpoints.push((cursor + offset, ItemOutcome::Skipped, 0));
+                        checkpoints.push((
+                            cursor + offset,
+                            ItemOutcome::Skipped,
+                            0,
+                            JobUndoFacts::default(),
+                        ));
                     }
                     record.cursor = record.cursor.saturating_add(batch_len);
                     record.skipped = record.skipped.saturating_add(batch_len as u64);
@@ -1267,9 +1802,42 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                         record.progress.items_done.saturating_add(batch_len as u64);
                 }
                 Executed::Failed(error) => {
-                    checkpoints.push((cursor, ItemOutcome::Failed, 0));
+                    checkpoints.push((cursor, ItemOutcome::Failed, 0, JobUndoFacts::default()));
                     for offset in 1..batch_len {
-                        checkpoints.push((cursor + offset, ItemOutcome::Skipped, 0));
+                        checkpoints.push((
+                            cursor + offset,
+                            ItemOutcome::Skipped,
+                            0,
+                            JobUndoFacts::default(),
+                        ));
+                    }
+                    record.cursor = record.cursor.saturating_add(batch_len);
+                    record.progress.items_done =
+                        record.progress.items_done.saturating_add(batch_len as u64);
+                    record.failures.push(ItemFailure {
+                        path: item.target().display(),
+                        error,
+                    });
+                    if record.spec.error_policy == helm_api::ErrorPolicy::Stop {
+                        record.state = JobState::Failed;
+                        stop = true;
+                    }
+                }
+                Executed::FailedWithMutations { error, mutations } => {
+                    let facts = bind_item_mutations(shared.provider_identity.as_ref(), mutations);
+                    record.undo_facts.effects.extend(facts.effects.clone());
+                    record
+                        .undo_facts
+                        .unavailable_reasons
+                        .extend(facts.unavailable_reasons.clone());
+                    checkpoints.push((cursor, ItemOutcome::Failed, 0, facts));
+                    for offset in 1..batch_len {
+                        checkpoints.push((
+                            cursor + offset,
+                            ItemOutcome::Skipped,
+                            0,
+                            JobUndoFacts::default(),
+                        ));
                     }
                     record.cursor = record.cursor.saturating_add(batch_len);
                     record.progress.items_done =
@@ -1325,9 +1893,16 @@ fn run_job(shared: Arc<Shared>, id: u64) {
             (event, stop)
         };
 
-        for (index, outcome, bytes) in checkpoints {
+        for (index, outcome, bytes, facts) in checkpoints {
             if let Err(err) = journal_write(&shared, |journal| {
-                journal.finished(JobId::new(id), index, outcome, bytes)
+                journal.finished(
+                    JobId::new(id),
+                    index,
+                    outcome,
+                    bytes,
+                    &facts.effects,
+                    &facts.unavailable_reasons,
+                )
             }) {
                 fail_job(&shared, id, &err);
                 return;
@@ -1342,12 +1917,138 @@ fn run_job(shared: Arc<Shared>, id: u64) {
             }
         }
 
+        if stop {
+            mark_stopped(&shared, id);
+        }
         if let Some(event) = event {
             (shared.sink)(event);
         }
         shared.changed.notify_all();
         if stop {
+            return;
+        }
+    }
+}
+
+fn reverse_item_path(item: &ReversePlanItem) -> String {
+    match item {
+        ReversePlanItem::RemoveCreated { target, .. }
+        | ReversePlanItem::RestoreReplaced { target, .. } => target.path().display(),
+        ReversePlanItem::Relocate { source, .. } => source.path().display(),
+        ReversePlanItem::RestoreTrashed { original, .. } => original.path().display(),
+    }
+}
+
+fn reverse_failure(outcome: ReverseItemOutcome) -> Option<VfsError> {
+    match outcome {
+        ReverseItemOutcome::Removed
+        | ReverseItemOutcome::Relocated
+        | ReverseItemOutcome::ReplacementRestored
+        | ReverseItemOutcome::TrashRestored
+        | ReverseItemOutcome::AlreadyRemoved
+        | ReverseItemOutcome::AlreadyRelocated
+        | ReverseItemOutcome::AlreadyRestored
+        | ReverseItemOutcome::AlreadyTrashRestored => None,
+        ReverseItemOutcome::Refused(reason) => Some(VfsError::Other {
+            message: format!("undo refused: {reason:?}"),
+        }),
+        ReverseItemOutcome::Failed(error) => Some(error),
+        ReverseItemOutcome::TrashFailed(error) => Some(VfsError::Other {
+            message: error.to_string(),
+        }),
+    }
+}
+
+/// Execute a reverse plan through the same state, checkpoint and event surface as any job.
+fn run_reverse_job(shared: Arc<Shared>, id: u64) {
+    loop {
+        let item = {
+            let jobs = lock(&shared.jobs);
+            let Some(record) = jobs.get(&id) else {
+                return;
+            };
+            if record.control.state() != ControlState::Run {
+                None
+            } else {
+                record
+                    .reverse_items
+                    .as_ref()
+                    .and_then(|items| items.get(record.cursor))
+                    .cloned()
+            }
+        };
+        let Some(item) = item else {
+            finish(&shared, id);
+            return;
+        };
+
+        let outcome = match shared.provider_identity.as_ref() {
+            Some(provider_identity) => execute_reverse_item_with_trash(
+                &item,
+                provider_identity,
+                &*shared.provider,
+                &*shared.trash,
+                ReverseExecutionMode::Fresh,
+            ),
+            None => ReverseItemOutcome::Refused(crate::ReverseRefusal::ProviderIdentityMismatch),
+        };
+        let restored_backup = if matches!(
+            outcome,
+            ReverseItemOutcome::ReplacementRestored | ReverseItemOutcome::AlreadyRestored
+        ) {
+            match &item {
+                ReversePlanItem::RestoreReplaced { backup, .. } => Some(backup.clone()),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let failure = reverse_failure(outcome);
+        let path = reverse_item_path(&item);
+        let (event, stop) = {
+            let mut jobs = lock(&shared.jobs);
+            let Some(record) = jobs.get_mut(&id) else {
+                return;
+            };
+            record.cursor = record.cursor.saturating_add(1);
+            record.progress.items_done = record.progress.items_done.saturating_add(1);
+            let stop = if let Some(error) = failure.clone() {
+                record.failures.push(ItemFailure { path, error });
+                if record.spec.error_policy == helm_api::ErrorPolicy::Stop {
+                    record.state = JobState::Failed;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            (shared.touch(&mut jobs, id), stop)
+        };
+
+        if let Err(error) = journal_write(&shared, |journal| {
+            journal.finished_reverse(
+                JobId::new(id),
+                lock(&shared.jobs)
+                    .get(&id)
+                    .map_or(0, |record| record.cursor.saturating_sub(1)),
+                failure.is_none(),
+            )
+        }) {
+            fail_job(&shared, id, &error);
+            return;
+        }
+        if let Some(ownership) = restored_backup {
+            retire_replacement_backup(&shared, ownership);
+        }
+        if stop {
             mark_stopped(&shared, id);
+        }
+        if let Some(event) = event {
+            (shared.sink)(event);
+        }
+        shared.changed.notify_all();
+        if stop {
             return;
         }
     }
@@ -1422,10 +2123,18 @@ fn finish(shared: &Arc<Shared>, id: u64) {
         let Some(record) = jobs.get_mut(&id) else {
             return;
         };
-        record.running = false;
+        if !settled.is_terminal() {
+            record.running = false;
+        }
         record.state = settled;
         shared.touch(&mut jobs, id)
     };
+    if settled.is_terminal() {
+        arm_terminal_job(shared, id);
+        if let Some(record) = lock(&shared.jobs).get_mut(&id) {
+            record.running = false;
+        }
+    }
     if let Some(event) = event {
         (shared.sink)(event);
     }
@@ -1436,11 +2145,19 @@ fn finish(shared: &Arc<Shared>, id: u64) {
 /// The job stopped in a state the worker already set (parked, or failed under
 /// a stop-on-error policy).
 fn mark_stopped(shared: &Arc<Shared>, id: u64) {
-    {
-        let mut jobs = lock(&shared.jobs);
-        if let Some(record) = jobs.get_mut(&id) {
-            record.running = false;
-        }
+    let terminal = {
+        let jobs = lock(&shared.jobs);
+        jobs.get(&id)
+            .is_some_and(|record| record.state.is_terminal())
+    };
+    if terminal {
+        let _ = journal_write(shared, |journal| {
+            journal.terminal(JobId::new(id), JobState::Failed)
+        });
+        arm_terminal_job(shared, id);
+    }
+    if let Some(record) = lock(&shared.jobs).get_mut(&id) {
+        record.running = false;
     }
     shared.changed.notify_all();
     start_next(shared);

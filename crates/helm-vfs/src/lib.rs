@@ -24,9 +24,9 @@ mod vpath;
 #[cfg(feature = "unrar")]
 pub use archive::RarArchiveProvider;
 pub use archive::{
-    is_archive_extension, member_names_for_sources, pack_and_publish, pack_kind_from_name,
-    sniff_archive, ArchiveKind, PackInput, SevenZArchiveProvider, TarArchiveProvider,
-    ZipArchiveProvider,
+    is_archive_extension, member_names_for_sources, pack_and_publish, pack_and_publish_with_proof,
+    pack_kind_from_name, sniff_archive, ArchiveKind, PackInput, PackPublication,
+    SevenZArchiveProvider, TarArchiveProvider, ZipArchiveProvider,
 };
 pub use error::{Result, VfsError};
 pub use local::LocalProvider;
@@ -34,11 +34,11 @@ pub use mount::{MountTable, MountedProvider};
 pub use name::VfsName;
 pub use provider::{
     unsupported, Capabilities, DeleteMode, DirEntry, FastCopyMechanism, FastCopyOptions,
-    FastCopyProgress, FastCopyReport, FileType, GuardedDeleteOutcome, ListOptions, ListingStream,
-    Metadata, MutationProof, ProviderKind, ReadHandle, ReadSource, RenameOptions, StagingTag,
-    TargetKind, TryRecvResult, UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchGuard,
-    WatchSender, WatchStream, WriteHandle, WriteOptions, WritePublication, WriteSink,
-    WATCH_CHANNEL_CAPACITY,
+    FastCopyProgress, FastCopyReport, FileType, GuardedBackupRestoreOutcome, GuardedDeleteOutcome,
+    GuardedRelocationOutcome, ListOptions, ListingStream, Metadata, MutationProof, ProviderKind,
+    ReadHandle, ReadSource, RenameOptions, RenamePublication, StagingTag, TargetKind,
+    TryRecvResult, UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchGuard, WatchSender,
+    WatchStream, WriteHandle, WriteOptions, WritePublication, WriteSink, WATCH_CHANNEL_CAPACITY,
 };
 pub use sftp::SftpProvider;
 pub use sftp_conn::{SftpConnectOptions, SftpConnection, SftpReconnectPolicy};
@@ -136,6 +136,18 @@ mod provider_tests {
                 "discard_undo_backup",
                 caps.undo_backup,
                 provider.discard_undo_backup(path, &backup_tag),
+            ),
+            (
+                "undo_backup_exists",
+                caps.undo_backup,
+                provider.undo_backup_exists(path, &backup_tag).map(|_| ()),
+            ),
+            (
+                "restore_backup_if_proof_matches",
+                caps.undo_backup && caps.strong_mutation_proof,
+                provider
+                    .restore_backup_if_proof_matches(path, &backup_tag, &proof, &backup_tag)
+                    .map(|_| ()),
             ),
         ]
     }

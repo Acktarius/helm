@@ -9,7 +9,7 @@ use crate::error::{Result, VfsError};
 use crate::provider::{MutationProof, UndoBackupTag};
 use crate::vpath::VPath;
 
-const PROOF_SCHEME: u8 = 3;
+const PROOF_SCHEME: u8 = 4;
 const BACKUP_PREFIX: &str = ".helm-undo-v1.";
 const MARKER_PREFIX: &str = ".helm-undo-owner-v1.";
 const DISCARD_QUARANTINE_PREFIX: &str = ".helm-staging.undo-discard.";
@@ -238,7 +238,11 @@ pub(crate) fn capture_entry_state(
     ensure_same_observation(path, &before_fingerprint, &after)?;
     let mut proof_hasher = hasher.clone();
     before_fingerprint.update_stable_identity(&mut hasher);
-    before_fingerprint.update_full_identity(&mut proof_hasher);
+    if before.is_dir() {
+        before_fingerprint.update_directory_proof_identity(&mut proof_hasher);
+    } else {
+        before_fingerprint.update_full_identity(&mut proof_hasher);
+    }
     Ok(EntryState {
         fingerprint: *hasher.finalize().as_bytes(),
         proof_fingerprint: *proof_hasher.finalize().as_bytes(),
@@ -391,6 +395,12 @@ impl MetadataFingerprint {
         self.update_stable_identity(hasher);
         hasher.update(&self.ctime_seconds.to_le_bytes());
         hasher.update(&self.ctime_nanoseconds.to_le_bytes());
+    }
+
+    fn update_directory_proof_identity(self, hasher: &mut blake3::Hasher) {
+        hasher.update(&self.device.to_le_bytes());
+        hasher.update(&self.inode.to_le_bytes());
+        hasher.update(&self.mode.to_le_bytes());
     }
 }
 

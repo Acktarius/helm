@@ -98,6 +98,37 @@ pub fn pack_and_publish(
     progress: Option<&(dyn Fn(u64) + Sync)>,
     write_opts: WriteOptions,
 ) -> Result<u64> {
+    pack_and_publish_with_proof(
+        provider,
+        inputs,
+        destination,
+        kind,
+        interrupt,
+        progress,
+        write_opts,
+    )
+    .map(|publication| publication.source_bytes)
+}
+
+/// Result of packing and publishing one archive without rereading it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackPublication {
+    /// Total source-member bytes consumed.
+    pub source_bytes: u64,
+    /// Proof derived by the provider while the archive bytes were published.
+    pub proof: Option<crate::MutationProof>,
+}
+
+/// Pack and publish while retaining any proof produced by the write sink.
+pub fn pack_and_publish_with_proof(
+    provider: &dyn VfsProvider,
+    inputs: &[PackInput<'_>],
+    destination: &VPath,
+    kind: ArchiveKind,
+    interrupt: &dyn Fn() -> bool,
+    progress: Option<&(dyn Fn(u64) + Sync)>,
+    write_opts: WriteOptions,
+) -> Result<PackPublication> {
     if inputs.is_empty() {
         return Err(VfsError::InvalidInput {
             message: "pack requires at least one member".to_owned(),
@@ -150,8 +181,11 @@ pub fn pack_and_publish(
 
     let mut writer = provider.write(destination, write_opts)?;
     writer.write_all(&blob)?;
-    writer.finish()?;
-    Ok(total)
+    let publication = writer.finish_with_proof()?;
+    Ok(PackPublication {
+        source_bytes: total,
+        proof: publication.proof,
+    })
 }
 
 fn interrupted() -> VfsError {
