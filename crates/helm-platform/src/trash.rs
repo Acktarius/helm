@@ -1312,8 +1312,12 @@ impl FakeTrash {
         };
         let mut attempt = 0_u64;
         loop {
+            // Keep the fake's exact restore payload in Helm's reserved staging
+            // namespace. LocalProvider excludes this prefix from listings,
+            // watches and VFS path resolution, just like a real trash backend
+            // keeps its storage outside the browsed directory.
             let storage_dir = parent.join(format!(
-                ".helm-fake-trash-{:016x}-{item_id:016x}-{attempt:016x}",
+                ".helm-staging.fake-trash-{:016x}-{item_id:016x}-{attempt:016x}",
                 self.backend_id
             ));
             match fs::create_dir(&storage_dir) {
