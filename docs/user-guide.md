@@ -97,6 +97,7 @@ toggles (and on a directory, starts a size calculation); **Num+/−/\*** and
 | **Shift+F4** | Create a new empty file (create-only; does not open an editor) |
 | **F4** | Open in your external editor (Settings → Tools, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open`) |
 | **Alt+F5** | Pack selection into a zip/tar/tar.gz in the other pane |
+| **Ctrl+Z** | Undo the latest safely reversible file job, regardless of pane focus |
 
 Both delete confirmations can be turned off independently in Settings → General
 ("Ask before sending to the trash" / "Ask before a permanent (non-trash)
@@ -114,10 +115,39 @@ The whole opposite pane is the target: dropping on a child row does not target
 that child directory; same-pane, external, stale-tab, and stale-listing drops do
 no work. OS drag-out and drag-in are not supported by this in-app slice.
 
-Jobs run in a background **queue**: watch the progress strip, open the job panel
+Jobs run in a background **queue**: watch the global activity row, open the job panel
 for pause/resume/cancel, and resolve conflicts when Helm asks (overwrite / skip /
 rename / apply to all). After a crash, recovered jobs can be resumed — the queue
 is durable on disk.
+
+### Global undo
+
+**Ctrl+Z** and the counter-clockwise arrow at the right edge of the desktop's
+global activity row run the same `file.undo` command. The row sits above the
+function-key bar and outside both panes. Hover or focus the arrow to see the
+pending action, the shortcut, or the reason undo is unavailable.
+
+Undo is workspace-global, not pane-owned. It targets the latest completed
+file job by submission order even if you switch panes, tabs, or frontends after
+starting that job. Helm keeps one step: a newer mutating job replaces the older
+slot, and submitting its reverse job spends it. Undo waits while any file job is active
+and runs its reversal as an ordinary queue job with progress and errors.
+
+Helm can undo successful **copy, move, rename, multi-rename, create-empty-file,
+make-directory (`mkdir`), and pack** effects when the provider can prove the inverse is
+safe. Trash is undoable only when the OS/backend returns an exact restorable
+receipt. An overwrite can restore the exact previous entry from Helm's private
+journal-owned backup.
+
+Helm refuses instead of guessing. The control reports **Empty** when nothing
+remains, **Busy** while file work is active, and **Unavailable** for an
+unsupported provider/trash inverse or an irreversible action. Other common
+reasons are: a newer action replaced the slot; an undo was already spent; a
+copied or packed output changed; a move's original path is occupied; the
+provider cannot prove the result; or Trash cannot restore the exact item.
+Permanent delete and trash that fell back to provider delete are never
+recoverable in Helm. A refusal preserves the current files and does not offer a
+force-overwrite path.
 
 ## Archives
 
@@ -145,7 +175,8 @@ in and out with the normal F5/F6 path. `.rar` needs a build with the optional
   focuses the active pane filter, including while the Quick View search input
   is focused. Moving the cursor keeps the Quick View search draft but clears
   old marks/results and does not search the replacement file automatically.
-- **Ctrl+M** — multi-rename with live preview and a single undo step.
+- **Ctrl+M** — multi-rename with live preview; a completed apply can own the
+  same global **Ctrl+Z** undo step as every other file job.
 
 ## Connections and network locations
 

@@ -636,7 +636,7 @@ pub(crate) fn acquire_mutation_lock(lock: &RootMutationLock) -> Result<MutationG
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn lock_local_namespace(lock: &RootMutationLock) -> Result<fs::File> {
+fn lock_local_namespace(_lock: &RootMutationLock) -> Result<fs::File> {
     use std::os::fd::AsRawFd;
 
     // This deliberately serializes all short Helm local mutation sections.
@@ -661,7 +661,7 @@ fn lock_local_namespace(lock: &RootMutationLock) -> Result<fs::File> {
         match error.kind() {
             io::ErrorKind::Interrupted => continue,
             io::ErrorKind::WouldBlock => {
-                lock.report_contention();
+                _lock.report_contention();
                 break;
             }
             _ => return Err(namespace_lock_error(error)),

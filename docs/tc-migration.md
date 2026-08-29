@@ -52,7 +52,13 @@ rebind or the vanilla-TC preset where noted.
 | ----- | ----- | ------- | --- |
 | **Ctrl+F** | FTP connect | Focus the active pane's live quick filter | Modern “find in view” expectation; type to filter, then Esc to clear and return to the rows. Connections live in the palette / connection manager / hotlist |
 | **Ctrl+P** | Copy path to command line | **Command palette** | Discoverability backbone; `file.copy_path` exists as a palette command (no default chord until clipboard wiring is complete) |
+| **Ctrl+Z** | Edit file comment | **Undo latest safe file job** | Helm does not implement TC's `descript.ion` comment editor. The familiar OS undo chord instead runs one workspace-global, pane-independent undo step; it refuses changed paths, collisions, active work, and unsupported recovery rather than guessing |
 | **Alt+F4** | Exit (Windows) | Left to the OS | Window close is a platform convention |
+
+The same undo is available from the counter-clockwise arrow at the right edge
+of the desktop's global activity row, above the function-key bar and outside
+both panes. It covers copy, move, rename, multi-rename, create, mkdir, pack, and
+exactly restorable trash; permanent delete remains permanent.
 
 Everything else in the daily set above matches TC closely enough that your hands
 should land correctly. When in doubt: **Ctrl+P**, type the command name, read the

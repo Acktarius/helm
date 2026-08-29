@@ -9,19 +9,19 @@
     },
     {
       "name": "cli-global-undo-domain-loop",
-      "cmd": "bash openspec/changes/global-file-operation-undo/scripts/e2e-undo-cli.sh",
+      "cmd": "bash \"$(find openspec/changes -path '*global-file-operation-undo/scripts/e2e-undo-cli.sh' -print -quit)\"",
       "expect": "GLOBAL_UNDO_CLI_OK",
       "timeoutMs": 900000
     },
     {
       "name": "tui-ctrl-z-domain-loop",
-      "cmd": "bash openspec/changes/global-file-operation-undo/scripts/e2e-undo-tui.sh",
+      "cmd": "bash \"$(find openspec/changes -path '*global-file-operation-undo/scripts/e2e-undo-tui.sh' -print -quit)\"",
       "expect": "GLOBAL_UNDO_TUI_OK",
       "timeoutMs": 900000
     },
     {
       "name": "desktop-icon-domain-loop",
-      "cmd": "bash openspec/changes/global-file-operation-undo/scripts/e2e-undo-desktop.sh",
+      "cmd": "bash \"$(find openspec/changes -path '*global-file-operation-undo/scripts/e2e-undo-desktop.sh' -print -quit)\"",
       "expect": "GLOBAL_UNDO_DESKTOP_OK",
       "timeoutMs": 1200000
     }

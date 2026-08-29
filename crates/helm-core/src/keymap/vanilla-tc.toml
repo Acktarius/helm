@@ -1,7 +1,8 @@
-# `vanilla-tc` keymap preset (Task 2.3): restores Helm's two documented
-# deviations from Total Commander (`docs/ARCHITECTURE.md` §7.2) to their TC
-# meanings. Layered over `default.toml` via `compose`'s `preset` parameter —
-# this file is an overlay, not a full replacement map.
+# `vanilla-tc` keymap preset (Task 2.3): restores the documented deviations
+# for which Helm has the corresponding TC command. Layered over `default.toml`
+# via `compose`'s `preset` parameter — this file is an overlay, not a full
+# replacement map. `Ctrl+Z` remains `file.undo`: Helm has no TC file-comment
+# editor command to restore there.
 #
 #   - Ctrl+F -> connections.connect  (TC: connect to a saved remote)
 #   - Ctrl+P -> file.copy_path       (TC: copy path to command line)

@@ -52,8 +52,8 @@
 
 ## 7. Documentation and final verification
 
-- [ ] 7.1 Update the user guide, running guide, TC migration table, command/keymap references, and relevant scoped architecture text with global ownership, `Ctrl+Z`, icon location, supported actions, and refusal reasons.
-- [ ] 7.2 Run `cargo fmt --check` and package-scoped tests/clippy for `helm-api`, `helm-vfs`, `helm-platform`, `helm-ops`, `helm-core`, `helm-cli`, `helm-tui`, and `helm-desktop`; fix only regressions from this change.
-- [ ] 7.3 Run desktop frontend unit tests, typecheck/build, accessibility checks, and the scoped real-webview Playwright suite for undo.
+- [x] 7.1 Update the user guide, running guide, TC migration table, command/keymap references, and relevant scoped architecture text with global ownership, `Ctrl+Z`, icon location, supported actions, and refusal reasons.
+- [x] 7.2 Run `cargo fmt --check` and package-scoped tests/clippy for `helm-api`, `helm-vfs`, `helm-platform`, `helm-ops`, `helm-core`, `helm-cli`, `helm-tui`, and `helm-desktop`; fix only regressions from this change.
+- [x] 7.3 Run desktop frontend unit tests, typecheck/build, accessibility checks, and the scoped real-webview Playwright suite for undo.
 - [ ] 7.4 Run `cargo test --workspace`, workspace clippy with `-D warnings`, API snapshot review, three-OS CI/platform checks, and operation benchmark gates before claiming the cross-cutting change complete.
 - [ ] 7.5 Record the CLI and desktop product-loop outcomes in this change, archive only after every task passes, then run the required archive-to-ADR judgment for the new durable undo boundary.

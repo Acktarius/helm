@@ -7,7 +7,8 @@
 > **Status as of Phase 3½ (2026-07-31).** There is a window now, and it is a **file
 > manager**: it browses real directories, attaches an operation queue (default under the
 > platform data dir, or `HELM_QUEUE_DIR`), and dispatches `file.*` / job commands through
-> the same engine `helm-cli` uses — progress strip, job panel, and conflict card included.
+> the same engine `helm-cli` uses — global activity row, undo control, job panel, and
+> conflict card included.
 > `F8` / `Delete` trash via the OS recycle bin (asks for confirmation by
 > default, same as `Shift+Delete`); `Shift+Delete` deletes permanently.
 > `F4` opens the external editor (`file.edit`; attached `tools.editor`, `VISUAL`,
@@ -21,8 +22,9 @@
 > (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` with `--features unrar`).
 > **`helm-tui`** now has its V2-c shell foundation plus the shared viewer and connection
 > tools: responsive dual/active-pane browse, four semantic themes, live Ctrl+F filtering,
-> F5–F8 file ops, an always-visible queue strip, an F2 full-screen job panel, F3 full-screen
-> viewing, Ctrl+Q quick view, a Ctrl+P command palette, and a saved-connections manager — all
+> F5–F8 file ops, `Ctrl+Z` global undo, an always-visible queue strip, an F2 full-screen job
+> panel, F3 full-screen viewing, Ctrl+Q quick view, a Ctrl+P command palette, and a
+> saved-connections manager — all
 > through the same core paths as desktop.
 >
 > **`helm-cli` remains the complete headless client** for scripting and the product loop
@@ -50,8 +52,10 @@ cargo run --release -p helm-desktop -- /some/directory
 
 You should get dual-pane browse of real dirs, mouse and modifier selection, clickable tab
 labels with separate close controls, and a visible keyboard- and pointer-operable splitter,
-plus F5–F8 / Delete (trash) / Shift+Delete (permanent) / Shift+F4 (new empty file), the
-progress strip, job panel, and conflict UI. Queue and hotlist storage default to the platform
+plus F5–F8 / Delete (trash) / Shift+Delete (permanent) / Shift+F4 (new empty file),
+**Ctrl+Z** global undo, the activity row, job panel, and conflict UI. The undo arrow is at
+the activity row's right edge, above the function-key bar and outside both panes. Queue and
+hotlist storage default to the platform
 data dir; override them with `HELM_QUEUE_DIR` and `HELM_HOTLIST_FILE` (see
 `apps/helm-desktop/.env.example`).
 
@@ -67,6 +71,7 @@ cargo run --release -p helm-cli -- keymap resolve Shift+F4   # → file.create
 cargo run --release -p helm-cli -- new-file /tmp/demo/a.txt --wait
 cargo run --release -p helm-cli -- keymap resolve F8   # → file.trash
 cargo run --release -p helm-cli -- trash /path/to/file --wait
+cargo run --release -p helm-cli -- keymap resolve 'Ctrl+Z' # → file.undo
 ```
 
 Full CLI reference follows in the sections below.
@@ -109,6 +114,7 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli view <PATH> [--mode text\|hex\|image\|auto] [--offset N] [--len N]` | Internal viewer window (alias `viewer`); text lines, hex rows, or image meta. **Does not** honour `[viewer] default_mode` — see the note below the table |
 | `helm-cli edit <PATH>` | Open a local file in the external editor (`VISUAL`, `EDITOR`, then the supported platform default; does not wait for exit). **Does not** honour `[tools] editor` — see the note below the table |
 | `helm-cli multi-rename <PATH>…` | Apply multi-rename rules to paths sharing a parent (`file.multi_rename.apply`; see § Multi-rename) |
+| `helm-cli undo --queue DIR` | Query and execute the durable queue's latest safe global undo, wait for its reverse job, and exit non-zero on empty, busy, unsupported, stale, or failed reversal |
 | `helm-cli keymap resolve '<CHORD>' [--settings-store PATH] [--keymap-store PATH]` | Print the command a key chord is bound to, against the full composed map (shipped default → selected preset → `keymap.toml` overrides) |
 | `helm-cli keymap list [--query <q>] [--settings-store PATH] [--keymap-store PATH]` | List every registered command with its LIVE chords, generated from the keymap actually in effect — doubles as the keymap reference (identical rendering to `commands list`, but composed from an injectable store pair rather than always the platform default) |
 | `helm-cli keymap set <CHORD> <COMMAND> [--settings-store PATH] [--keymap-store PATH]` | Rebind `CHORD` to `COMMAND`, persisted to `keymap.toml`; succeeds and reports what it displaced if `CHORD` was already bound |
@@ -252,6 +258,7 @@ binary. It simulates a process that gave up partway, **not** an I/O error from t
 | `helm-cli queue pause \| resume \| cancel <JOB> --queue DIR` | Control one job |
 | `helm-cli queue resolve <JOB> --decision D [--all] --queue DIR` | Settle a parked collision |
 | `helm-cli queue recover [--resume] --queue DIR` | Report what a killed run left; `--resume` restarts it |
+| `helm-cli undo --queue DIR` | Query the queue-global undo slot, submit one reverse job when ready, wait, and report its domain result |
 
 `mkdir`, `new-file`, `delete`, `trash` and `rename` take `--queue`/`--wait` too. Every invocation
 that worked before still works and still behaves identically: without `--queue`, the job runs on
@@ -316,6 +323,48 @@ helm-cli copy …` is a race against an unknown disk, and on a fast one the kill
 every assertion about orphans is trivially true of a completed copy. Progress is announced in
 whole megabytes, so `N` lands at the same point of the same item on every machine. See
 `apps/helm-cli/tests/crash_recovery.rs`.
+
+### Global undo
+
+`file.undo` is one durable, workspace-global step. The latest completed
+mutating job by submission order owns it; pane focus, cursor, tab, and frontend
+do not select the action. A newer file job replaces the older descriptor, and
+a successful invocation spends it. While any file job is queued, running,
+parked, paused, or recovered, undo reports Busy instead of racing that work.
+
+Supported effects are copy, move, rename, multi-rename, create-file, mkdir,
+pack, and trash when the backend returns an exact restorable receipt. An
+overwrite can restore the exact previous entry from its journal-owned sibling
+backup. A partial or cancelled original job is ready only when every successful
+mutation has a complete safe inverse; skipped, refused, and never-started items
+add no reverse work.
+
+The command fails closed. It returns a typed, actionable error for an empty or
+spent slot, active work, an unsupported provider/trash inverse, a changed
+created output, an occupied move/restore source, a stale receipt, or reverse-job
+failure. Permanent delete and trash that fell back to provider delete are
+explicit unavailable barriers; `file.undo` never skips them to alter an older
+action. A stale/collision refusal leaves current filesystem bytes and paths
+untouched and has no force-overwrite mode.
+
+The headless product path needs a durable queue because an ephemeral one ends
+with its command:
+
+```bash
+mkdir -p /tmp/helm-undo-queue /tmp/helm-undo-demo/src /tmp/helm-undo-demo/dst
+printf 'original\n' > /tmp/helm-undo-demo/src/example.txt
+helm-cli copy --queue /tmp/helm-undo-queue --wait \
+  /tmp/helm-undo-demo/src/example.txt /tmp/helm-undo-demo/dst
+helm-cli undo --queue /tmp/helm-undo-queue
+# /tmp/helm-undo-demo/dst/example.txt is gone; the source is unchanged.
+```
+
+Desktop and TUI reach the same registered command through **Ctrl+Z**. Desktop
+also puts a quiet counter-clockwise arrow at the right edge of the global
+activity row, above the function-key bar and outside both panes. Its accessible
+label and hover/focus explanation name the ready action or the Empty, Busy, or
+Unavailable reason. The TUI reports the same query/error-derived state through
+its queue and message surfaces. Neither frontend owns an undo slot.
 
 ### Examples
 
@@ -421,6 +470,8 @@ helm-cli keymap resolve 'Ctrl+Z' --settings-store "$D/settings.toml" --keymap-st
 
 # Reset drops the override entirely — the chord falls back through preset/default
 helm-cli keymap reset --chord 'Ctrl+Z' --keymap-store "$D/keymap.toml"
+helm-cli keymap resolve 'Ctrl+Z' --settings-store "$D/settings.toml" --keymap-store "$D/keymap.toml"
+#   file.undo
 
 # Select a preset — vanilla-tc restores TC's Ctrl+F meaning
 helm-cli keymap preset vanilla-tc --settings-store "$D/settings.toml"
@@ -428,9 +479,9 @@ helm-cli keymap preset vanilla-tc --settings-store "$D/settings.toml"
 helm-cli keymap resolve 'Ctrl+F' --settings-store "$D/settings.toml" --keymap-store "$D/keymap.toml"
 #   connections.connect
 
-# The listing doubles as the generated keymap reference (Ctrl+Z is gone — reset above cleared it)
-helm-cli keymap list --query nav.parent --settings-store "$D/settings.toml" --keymap-store "$D/keymap.toml"
-#   nav.parent Backspace Ctrl+PgUp
+# The listing doubles as the generated keymap reference (reset restored the shipped Ctrl+Z)
+helm-cli keymap list --query undo --settings-store "$D/settings.toml" --keymap-store "$D/keymap.toml"
+#   file.undo Ctrl+Z
 
 rm -rf "$D"
 ```
@@ -1066,13 +1117,14 @@ the cursor entry when nothing is selected): literal search/replace on each
 basename, optional `[C]` counter in the replace template, optional case
 transform, and a live preview before apply. Apply validates the preview
 (no collision or invalid rows), submits **one** `MultiRename` op-queue job,
-and arms a **single-slot** undo; undo submits the reverse job once the apply
-job completed cleanly.
+and can arm the workspace's **global single-step** undo once the apply job
+finishes. It remains undoable only while that apply job still owns the global
+slot; a newer file action replaces it.
 
 Default keymap: **`Ctrl+M` → `file.multi_rename.preview`**. Command ids
 `file.multi_rename.preview` / `file.multi_rename.apply` /
-`file.multi_rename.undo` are palette-ready; desktop/TUI rename dialog chrome
-remains deferred post-MVP.
+`file.undo` are the primary paths. `file.multi_rename.undo` remains a
+compatibility alias and refuses rather than undoing a newer unrelated action.
 
 **Rules JSON** (preview and apply share the same shape):
 
@@ -1116,7 +1168,7 @@ search/replace and counter start/step/width `1`; `--case` defaults to `none`.
 exec select.pattern {"pattern":"*.txt"}
 exec file.multi_rename.preview {"search":".txt","replace":"-[C].txt","counter_start":1,"counter_width":1}
 exec file.multi_rename.apply {"search":".txt","replace":"-[C].txt","counter_start":1,"counter_width":1}
-exec file.multi_rename.undo
+exec file.undo
 ```
 
 Product loop:
@@ -1124,9 +1176,10 @@ Product loop:
 (`forge e2e run`).
 
 Status: **shipped** (preview module + MultiRename job + commands + Ctrl+M +
-`helm-cli multi-rename` + undo slot + fixture e2e). **Desktop multi-rename
-dialog (Phase 7-iii):** `Ctrl+M` opens live before→after preview with apply /
-single-slot undo; TUI chrome remains deferred.
+`helm-cli multi-rename` + global undo + fixture e2e). The desktop dialog
+compares its apply job with the current global source job: it offers Undo only
+while they match and explains when a newer action replaced it. TUI
+multi-rename dialog chrome remains deferred.
 
 ### SFTP remotes (Phase 5 Tier 2 browse + transfer + reconnect + credentials)
 
@@ -1359,7 +1412,7 @@ printf 'exec file.copy\n' | ./target/release/helm-cli workspace --root /tmp/helm
 
 ## 4. Every command available today
 
-84 commands. `helm-cli commands list` prints this live; the bindings come from the shipped
+`helm-cli commands list` prints the live registry; the bindings come from the shipped
 Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 
 | Command | Binding(s) | Notes |
@@ -1401,8 +1454,9 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.create` | `Shift+F4` | `{"name":"…"}`; empty file in the active pane (create-only; no editor) |
 | `file.edit` | `F4` | `{"path":"…"}?`; open a local OS path using attached `tools.editor`, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open` (cursor file if path omitted); remotes/archives refused |
 | `file.multi_rename.preview` | `Ctrl+M` | `{"search":"…","replace":"…","counter_start":N,"counter_step":N,"counter_width":N,"case":"none\|upper\|lower\|title"}` — live preview on chosen paths; no writes |
-| `file.multi_rename.apply` | — | Same rules as preview; one MultiRename job; arms single-slot undo |
-| `file.multi_rename.undo` | — | Reverse the last successful apply (one queued job) |
+| `file.multi_rename.apply` | — | Same rules as preview; one MultiRename job; may arm the workspace-global undo slot |
+| `file.undo` | `Ctrl+Z` | Undo the latest completed safe file job globally, independent of pane focus. Supports copy, move, rename/multi-rename, create, mkdir, pack, and exactly restorable trash; runs one ordinary reverse job. Refuses empty/spent, busy, unsupported, stale/changed, and colliding state without force-overwrite |
+| `file.multi_rename.undo` | — | Compatibility alias: delegates to global undo only while the current slot belongs to a multi-rename job; refuses a missing, replaced, busy, or spent slot and never undoes an unrelated action |
 | `file.trash` | `F8` / `Delete` | Move chosen paths to the OS trash (recoverable); refuses an unconfirmed call with a typed error naming the target(s) while `[safety] confirm_trash` is on (the default, governed independently of `confirm_permanent_delete`) — see the settings row above and §2's "`trash` asks too" note. A target that cannot resolve an OS path (archive members, most remotes) always asks and, once confirmed, is permanently deleted via the provider instead (ADR-0029) |
 | `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so; refuses an unconfirmed call with a typed error naming the target(s) while `[safety] confirm_permanent_delete` is on (the default) — see the settings row above and ADR-0058 |
 | `file.open_system` | — (document card button) | `{"path":"…"?}` — hand a local file to the OS default handler, detached (cursor file if `path` omitted); refuses without spawning for a non-OS-mapped path (remote/archive) or a missing target |
@@ -1555,9 +1609,11 @@ the other configuration diagnostics.
 - Live refresh: change a directory underneath and the panel updates without being asked
 - **File operations and the queue UI:** `F5`/`F6`/`Shift+F6`/`F7`/`Shift+F4`/`F8`/`Delete`/`Shift+Delete`
   submit through the attached engine; `F8`/`Delete` trash, `Shift+Delete` deletes permanently,
-  `Shift+F4` creates an empty file (`file.create`, Fail on collide). Progress strip, expandable
-  job panel (pause / resume / cancel / ResumeRecovered), and a focused conflict card for parked
-  jobs
+  `Shift+F4` creates an empty file (`file.create`, Fail on collide). One global activity row sits
+  outside both panes above the function-key bar: queue progress is on the left and a focusable
+  `Ctrl+Z` undo arrow is on the right. Its query-derived label/tooltip names the pending action or
+  why undo is unavailable. The expandable job panel (pause / resume / cancel / ResumeRecovered)
+  and focused conflict card cover the ordinary original and reverse jobs
 - **In-app drag and drop:** drag a rendered file or directory row to the opposite pane's current
   directory. Normal and Ctrl-modified drops copy; Shift-modified drops move, and Ctrl wins when
   both are held. An existing selection wins over the dragged row. When the selection is empty,
@@ -1712,7 +1768,7 @@ core commands, but does not yet provide a hotlist picker.
   filter and updates its bounded rows/count; Enter keeps it, while Esc clears it.
 - Terminal keymap variant layered on the TC map (`helm-core` `terminal.toml` — F2 resolves to
   the `queue.panel_open` entry point; F3–F8, Tab, Enter, and Backspace stay unchanged;
-  `Num +`/`Num −` are also bound to `+`/`-`)
+  `Num +`/`Num −` are also bound to `+`/`-`; `Ctrl+Z` reaches the same global `file.undo` command)
 - `Tab` switches panes; `F5`/`F6`/`F7`/`F8` submit copy/move/mkdir/trash through the attached
   engine (`ConflictPolicy::Ask`)
 - `F7` and `Shift+F6` open an inline **name prompt** on the status line (Enter confirms, Esc
@@ -1720,7 +1776,9 @@ core commands, but does not yet provide a hotlist picker.
 - Parked conflicts show a **conflict banner** (`o`/`s`/`r`/`f` or `1`–`4` to resolve, Esc to
   dismiss without resolving)
 - The queue strip is always visible and distinguishes unavailable, waiting, failed, active, and
-  idle states without pretending unknown progress is zero percent.
+  idle states without pretending unknown progress is zero percent. It also shows the bounded
+  global undo query state; `Ctrl+Z` submits one reverse job only when Ready, while Empty, Busy,
+  Unavailable, and stale refusals use the existing queue/message surfaces.
 - `F2` opens the full-screen Jobs panel after core resolves and executes `queue.panel_open`.
   Arrow/Page/Home/End keys navigate by stable job id; `p` pauses, resumes, or resumes recovered
   work as valid; `c` asks before cancellation; parked conflicts retain `o/s/r/f` and `1`–`4`.

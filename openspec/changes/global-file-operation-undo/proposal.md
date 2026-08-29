@@ -43,3 +43,17 @@ Helm can undo a multi-rename, but every other completed file operation is one-wa
 - `helm-api` adds snapshot-guarded undo query and error shapes; desktop, TUI, and CLI consumers must be updated together.
 - The desktop reuses the existing Phosphor icon set and activity-strip styling; no new UI or icon dependency is needed.
 - The operation journal schema changes and therefore needs backward-compatible recovery and crash tests. Provider paths that cannot supply a safe reversal remain usable, but report the completed action as non-undoable.
+
+## Product-loop evidence
+
+- CLI: `cargo test -p helm-cli --test undo` passed. The cases drive the durable queue through the CLI boundary and verify copy removal, move/rename restoration, create/mkdir/pack reversal, exact overwrite restoration, supported trash restore, restart recovery, and refusal preservation on disk.
+- TUI: `cargo test -p helm-tui ctrl_z` passed. The focused terminal cases send `Ctrl+Z` through core key resolution and verify ready, empty, busy, unavailable, and stale outcomes without TUI-owned undo state.
+- Desktop: the scoped real Tauri/WebKit Playwright run passed against the release binary built with `e2e-testing`. It verified the icon is outside both panes, Empty/Busy/Ready states, pointer and `Ctrl+Z` parity, copy removal, a visible reverse job, and byte-identical preservation after stale refusal.
+- Repeatable entry points are recorded in `e2e.json` and `scripts/e2e-undo-{cli,tui,desktop}.sh`.
+
+## Final verification
+
+- All eight affected Rust packages passed their package test and Clippy runs. Workspace Clippy passed with `-D warnings`; the undo work-count suite, Criterion listing smoke, and `helm-cli bench --check` with the CI multiplier all passed.
+- A clean sequential `cargo test --workspace` run passed, including the full CLI soak set. An earlier parallel run had one harness-only false failure while the desktop E2E build temporarily installed its ignored Playwright capability file; the isolated test also passed after cleanup.
+- The API schema snapshot passed with no pending snapshot files. The undo trash contract passed all nine tests on Linux. The manual CI workflow contains the same workspace/platform suite for Ubuntu, Windows, and macOS; its Windows/macOS runs still require a pushed ref and manual dispatch.
+- `cargo fmt --check` still reports formatting drift introduced by pre-existing commit `e479fe42` in TUI trash-confirmation and core settings tests. No file changed by global undo appears in that diff; scoped formatting and every changed-package Clippy run are clean.

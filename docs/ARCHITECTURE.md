@@ -233,6 +233,9 @@ File operations are jobs in a persistent queue, never blocking calls:
 - **Conflict policy is resolved up front where possible** (pre-scan) and interactively otherwise, with "apply to all" semantics; a job never silently overwrites.
 - Jobs survive frontend restarts (queue state is persisted); a crash mid-copy resumes or rolls back cleanly.
 - Operations go through VFS, so copying *out of* an archive *into* an SFTP mount (someday) is the same code path as disk-to-disk. Fast paths (e.g. same-filesystem rename, reflink/CoW copy on Btrfs/APFS/ReFS, kernel copy_file_range) are provider-negotiated optimizations under the same interface.
+- One durable, workspace-global undo slot belongs to the operation engine, never to a pane or frontend. The latest completed mutating job by submission sequence replaces it; active, parked, paused, or recovered work makes it Busy.
+- Undo receipts record only completed semantic effects for copy, move, rename, multi-rename, create-file, mkdir, pack, and exactly restorable trash. Permanent delete and every incomplete inverse are explicit unavailable barriers; undo never skips them to reach an older action.
+- `file.undo` preflights strong result proofs and collision guards, durably spends a Ready slot, and submits one ordinary reverse job. Changed output, occupied restore paths, stale receipts, and unsupported providers refuse without force-overwrite or damage to current data.
 
 ### 5.5 helm-platform
 
@@ -245,8 +248,8 @@ All OS-specific behavior lives behind portable traits here: drive/mount enumerat
 The contract between core and any frontend, defined as types in `helm-api`:
 
 - **Commands** — imperative, fire-and-forget-or-await: `execute(command_id, args)`. Everything a user can do is a named command in the registry (`panel.switch`, `file.copy`, `tab.new`, `nav.parent`, …). Keybindings, menus, and the command palette are all just different ways to invoke the same registry.
-- **Queries** — synchronous-feeling reads: `query_window`, `query_job_status`, `query_session`. Small, bounded payloads only.
-- **Events** — subscriptions: listing invalidations, job progress, pane state changes, toasts/errors.
+- **Queries** — synchronous-feeling reads: `query_window`, `query_job_status`, `query_session`, and one bounded global `UndoInfo` (`Empty`, `Busy`, `Ready`, or `Unavailable`). Small, bounded payloads only.
+- **Events** — subscriptions: listing invalidations, job progress, pane state changes, toasts/errors. `JobUpdated` invalidates both job and undo queries; consumers re-query and never derive undo state from the event payload.
 
 Rules:
 
@@ -346,6 +349,7 @@ therefore mechanically enforced rather than aspirational.
 | `Ctrl+A` | Select all |
 | `Alt+F7` | Find files |
 | `Ctrl+M` | Multi-rename tool |
+| `Ctrl+Z` | Undo the latest safely reversible file job globally |
 | `Alt+Enter` | Properties |
 | `Ctrl+Left/Right` | Open dir under cursor in other pane |
 
@@ -357,9 +361,10 @@ Per P3, deviations only where the TC binding no longer makes sense, each with ra
 |---|---|---|---|
 | `Ctrl+F` | FTP connect | Filter/find in current panel | Three decades of convention now say Ctrl+F = find. FTP-era default serves almost nobody; connections move to the command palette and hotlist. |
 | `Ctrl+P` | Copy path to command line | Command palette | The palette is Helm's discoverability backbone (VS Code convention). "Copy path" stays available as a palette command (`file.copy_path`), rebindable like any other command — it ships with no default chord pending a frontend that actually performs the clipboard write. |
+| `Ctrl+Z` | Edit file comment | Global file-operation undo | Helm does not implement TC's `descript.ion` comment editor. The familiar OS undo chord instead invokes `file.undo`, one pane-independent step guarded against active work, changed outputs, collisions, and unsupported recovery. |
 | `Alt+F4` | Exit (Windows) | Left to the OS | The OS owns window-close conventions per platform. |
 
-Everything is rebindable: keymaps are data files mapping chords → command IDs, with the TC-compatible map as the shipped default. A "vanilla TC" overlay that restores even the deviated bindings is a supported preset.
+Everything is rebindable: keymaps are data files mapping chords → command IDs, with the TC-compatible map as the shipped default. A "vanilla TC" overlay restores deviated bindings where Helm has the corresponding command (`Ctrl+F` and `Ctrl+P`). It cannot restore TC's `Ctrl+Z` file-comment editor because Helm does not implement file comments.
 
 **Terminal keymap variant.** Terminals cannot deliver every desktop chord (`Alt+F1` is often taken by the DE or terminal emulator, `Num +`/`Num −` may not exist, some emulators swallow `Ctrl+PgUp`). Because bindings are data resolved in core, `helm-tui` ships a keymap *variant* — same command IDs, terminal-safe alternates layered over the TC map (e.g. `Alt+F1` → also `Ctrl+D d`, `Num +` → also `+`) — following Midnight Commander conventions where they already match TC muscle memory. The variant reserves `F2` for the data-driven `queue.panel_open` entry point while the base map leaves `F2` unbound; the TUI now projects it as the full-screen job panel. F3–F8, Tab, Enter, and Backspace, the heart of the contract, work in every terminal.
 

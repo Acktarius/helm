@@ -115,12 +115,26 @@ Two consequences that shape everything above it, and are easy to get wrong:
   back `queued`, and its id stays redeemable. Treating the two as one made
   interrupted work permanently unfinishable.
 
+The operation layer also owns one **durable workspace-global undo slot**. The latest
+completed mutating job by submission sequence replaces it; panes, tabs,
+cursors, and frontends never own or select it. A safe undo durably consumes the
+slot and submits one ordinary reverse job, so progress, errors, checkpoints,
+recovery, and listing invalidation use the same queue path as the original job.
+
+Receipts describe completed semantic effects for copy, move, rename,
+multi-rename, create-file, mkdir, pack, and exactly restorable trash. They carry
+strong result proofs, exact relocation paths, journal-owned overwrite backups,
+or exact trash receipts as needed. Permanent delete and incomplete provider
+inverses are explicit barriers. Changed outputs, occupied restore paths, active
+work, stale receipts, and unsupported providers refuse without changing the
+current filesystem or skipping backward to an older action.
+
 Frontends reach all of this through `helm-api` — `SubmitJob`, `PauseJob`,
 `ResumeJob`, `CancelJob`, `ResolveConflict`, and the `Jobs`/`Job`/`JobErrors`
-queries — never by calling `helm-ops`. `helm-cli` drives the whole surface today
-(`copy`, `move`, `queue …`); `apps/helm-desktop` refuses every file operation at
-its bridge until the queue UI lands in Phase 3B, which is a structural refusal
-rather than a frontend that merely does not ask.
+queries, plus registered `file.undo` and bounded `Query::Undo` — never by
+calling `helm-ops`. Desktop, TUI, and `helm-cli undo --queue DIR` drive that
+same global state; `JobUpdated` is only an invalidation signal, so each frontend
+re-queries rather than deriving undo ownership from an event payload.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) §5.4, `helm-ops`, and
 [running-helm.md](running-helm.md) § The operation queue for the commands.
@@ -153,8 +167,9 @@ version skew) in the ADR.
 
 Default map is Total Commander–compatible (P3). Deviations are rare and tabulated in
 [ARCHITECTURE.md](ARCHITECTURE.md) §7.2. Keymaps are data; `helm-tui` uses a
-terminal-safe **variant** over the same command IDs. Command palette (`Ctrl+P`) is the
-discoverability backbone.
+terminal-safe **variant** over the same command IDs. `Ctrl+Z` resolves to the
+workspace-global `file.undo`; this is a documented deviation from TC's file-comment
+editor binding. Command palette (`Ctrl+P`) is the discoverability backbone.
 
 ---
 
