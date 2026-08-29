@@ -3,7 +3,7 @@
 use helm_api::{
     ApiError, ChordResolution, Command, ConflictDecision, EnumerationPhase, Event as ApiEvent,
     JobErrorWindow, JobId, JobInfo, JobState, PaneSide, Query, QueryResult, Row, TabSnapshot,
-    ThemeChoice, ViewResult, WindowResult, WorkspaceSnapshot,
+    ThemeChoice, UndoInfo, ViewResult, WindowResult, WorkspaceSnapshot,
 };
 use helm_core::{handle_command, handle_query, Chord};
 use ratatui::layout::Rect;
@@ -28,8 +28,8 @@ use crate::mode::{
 };
 use crate::palette::{project_palette, PaletteLayout, PaletteState};
 use crate::queue::{
-    aggregate_queue, can_cancel_job, conflict_job_command, primary_job_command, QueueKind,
-    QueueSummary,
+    aggregate_queue, can_cancel_job, conflict_job_command, primary_job_command, with_undo_status,
+    QueueKind, QueueSummary,
 };
 use crate::search::{
     project_search, SearchDrafts, SearchFocus, SearchProjectionState, SearchSelection,
@@ -234,6 +234,7 @@ struct QueryCounts {
     jobs: u32,
     job: u32,
     job_errors: u32,
+    undo: u32,
     workspace: u32,
     list_window: u32,
     view: u32,
@@ -780,7 +781,9 @@ impl App {
                 self.record_outcome(FeedOutcome::NeedsConfirmation { id: id.to_string() })
             }
             Err(err) => self.record_outcome(FeedOutcome::Failed {
-                message: if id.starts_with("view.") {
+                message: if id == "file.undo" {
+                    format_undo_error(&err)
+                } else if id.starts_with("view.") {
                     format_typed_api_error(&err)
                 } else {
                     format_api_error(&err)
@@ -2735,6 +2738,7 @@ impl App {
                 text: format!("[UNAVAILABLE] queue status: {}", format_api_error(&err)),
             },
         };
+        let queue = self.with_undo_query(queue);
         self.draw_queue_strip(frame, layout.progress, &theme, &queue);
         self.draw_status(frame, layout.status, &theme, settings_error.as_deref());
 
@@ -3389,6 +3393,7 @@ impl App {
                 text: format!("[UNAVAILABLE] queue status: {}", format_api_error(&err)),
             },
         };
+        let queue = self.with_undo_query(queue);
         self.draw_queue_strip(frame, layout.progress, theme, &queue);
         self.draw_status(frame, layout.status, theme, settings_error);
     }
@@ -3771,6 +3776,7 @@ impl App {
             self.shell.queue_error(),
             &self.queue_jobs,
         );
+        let queue = self.with_undo_query(queue);
         self.draw_queue_strip(frame, layout.progress, theme, &queue);
         self.draw_status(frame, layout.status, theme, settings_error);
     }
@@ -4206,6 +4212,29 @@ impl App {
         })
     }
 
+    fn query_undo(&self) -> Result<UndoInfo, ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.undo += 1);
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::Undo)? {
+                QueryResult::Undo(info) => Ok(info),
+                other => Err(api_internal(format!("expected Undo, got {other:?}"))),
+            }
+        })
+    }
+
+    fn with_undo_query(&self, summary: QueueSummary) -> QueueSummary {
+        match self.query_undo() {
+            Ok(info) => with_undo_status(summary, &info),
+            Err(err) => {
+                let mut summary = summary;
+                summary.text.push_str(" — Undo status unavailable: ");
+                summary.text.push_str(&format_typed_api_error(&err));
+                summary
+            }
+        }
+    }
+
     fn query_theme(&self) -> Result<ThemeChoice, ApiError> {
         self.shell.with_workspace(|ws, reg, km| {
             match handle_query(Some(ws), reg, km, Query::Settings)? {
@@ -4399,6 +4428,21 @@ fn format_api_error(err: &ApiError) -> String {
 
 fn format_typed_api_error(err: &ApiError) -> String {
     format!("{:?}: {}", err.kind, err.reason)
+}
+
+fn format_undo_error(err: &ApiError) -> String {
+    use helm_api::ApiErrorKind;
+
+    match err.kind {
+        ApiErrorKind::UndoEmpty => format!("Undo unavailable: {}", err.reason),
+        ApiErrorKind::UndoBusy => format!("Undo waiting: {}", err.reason),
+        ApiErrorKind::UndoUnsupported => format!("Undo unavailable: {}", err.reason),
+        ApiErrorKind::UndoStaleState => err.target.as_deref().map_or_else(
+            || format!("Undo refused: {}", err.reason),
+            |target| format!("Undo refused for {target}: {}", err.reason),
+        ),
+        _ => format_typed_api_error(err),
+    }
 }
 
 fn goto_error_text(error: GotoOffsetError) -> &'static str {
@@ -8795,6 +8839,59 @@ auto_reconnect = true
         }
     }
 
+    fn queried_jobs(app: &App) -> Vec<JobInfo> {
+        match app
+            .shell
+            .with_workspace(|ws, reg, km| handle_query(Some(ws), reg, km, Query::Jobs))
+            .expect("Jobs query")
+        {
+            QueryResult::Jobs(jobs) => jobs,
+            other => panic!("expected Jobs, got {other:?}"),
+        }
+    }
+
+    fn queried_undo(app: &App) -> UndoInfo {
+        match app
+            .shell
+            .with_workspace(|ws, reg, km| handle_query(Some(ws), reg, km, Query::Undo))
+            .expect("Undo query")
+        {
+            QueryResult::Undo(info) => info,
+            other => panic!("expected Undo, got {other:?}"),
+        }
+    }
+
+    fn wait_for_jobs(app: &App, count: usize) -> Vec<JobInfo> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let jobs = queried_jobs(app);
+            if jobs.len() == count {
+                return jobs;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("queue did not reach {count} jobs")
+    }
+
+    fn wait_for_undo_state(app: &App, state: helm_api::UndoState) -> UndoInfo {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let info = queried_undo(app);
+            if info.state == state {
+                return info;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("undo query did not reach {state:?}")
+    }
+
+    fn ctrl_z_key_event() -> crossterm::event::KeyEvent {
+        crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('z'),
+            crossterm::event::KeyModifiers::CONTROL,
+        )
+    }
+
     fn wait_for_job(app: &App, id: JobId, predicate: impl Fn(JobState) -> bool) -> JobInfo {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while std::time::Instant::now() < deadline {
@@ -10361,6 +10458,202 @@ auto_reconnect = true
         assert!(text.contains("[UNAVAILABLE]"));
         assert!(text.contains("queue.jsonl") || text.contains("queue journal"));
         assert!(!text.contains("[IDLE]"));
+    }
+
+    #[test]
+    fn ctrl_z_key_event_submits_one_visible_reverse_job_and_updates_live_undo_status() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let mut app = open_app(workspace.path());
+        let created = workspace.path().join("undo-me");
+
+        app.execute_command("file.mkdir", serde_json::json!({ "name": "undo-me" }))
+            .expect("submit mkdir");
+        let original = wait_for_jobs(&app, 1)[0].id;
+        assert_eq!(
+            wait_for_job(&app, original, JobState::is_terminal).state,
+            JobState::Completed
+        );
+        assert!(created.is_dir());
+
+        let ready = wait_for_undo_state(&app, helm_api::UndoState::Ready);
+        assert_eq!(ready.source_job_id, Some(original));
+        assert_eq!(ready.operation_label.as_deref(), Some("mkdir"));
+        let ready_text = buffer_text(&render_buffer(&mut app, 160, 24));
+        assert!(
+            ready_text.contains("Undo mkdir (Ctrl+Z)"),
+            "ready query must appear in the queue strip: {ready_text}"
+        );
+
+        app.reset_query_counts();
+        let invalidation_generation = queried_job(&app, original).generation.saturating_add(1);
+        assert!(app.handle_event(ApiEvent::JobUpdated {
+            job: original,
+            generation: invalidation_generation,
+        }));
+        render_buffer(&mut app, 160, 24);
+        assert_eq!(
+            app.query_counts().undo,
+            1,
+            "the redraw requested by JobUpdated must re-query undo instead of deriving it from the event"
+        );
+
+        assert_eq!(
+            app.handle_key(ctrl_z_key_event()),
+            FeedOutcome::Executed {
+                id: "file.undo".to_string()
+            }
+        );
+        let jobs = wait_for_jobs(&app, 2);
+        let reverse = jobs
+            .iter()
+            .find(|job| job.verb == "undo")
+            .expect("undo must be an ordinary visible queue job");
+        assert_eq!(
+            wait_for_job(&app, reverse.id, JobState::is_terminal).state,
+            JobState::Completed
+        );
+        assert!(
+            !created.exists(),
+            "the reverse job must remove the directory"
+        );
+        assert_eq!(
+            wait_for_undo_state(&app, helm_api::UndoState::Empty).state,
+            helm_api::UndoState::Empty
+        );
+        let spent_text = buffer_text(&render_buffer(&mut app, 160, 24));
+        assert!(spent_text.contains("Undo: Nothing to undo"));
+    }
+
+    #[test]
+    fn ctrl_z_empty_refusal_uses_typed_error_message_and_submits_nothing() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let mut app = open_app(workspace.path());
+
+        let outcome = app.handle_key(ctrl_z_key_event());
+        assert!(
+            matches!(
+                outcome,
+                FeedOutcome::Failed { ref message }
+                    if message.contains("Undo unavailable")
+                        && message.contains("no ready operation")
+            ),
+            "empty undo must be clear, got {outcome:?}"
+        );
+        assert!(queried_jobs(&app).is_empty());
+        let text = buffer_text(&render_buffer(&mut app, 160, 24));
+        assert!(text.contains("Undo: Nothing to undo"));
+        assert!(text.contains("Error: Undo unavailable"));
+    }
+
+    #[test]
+    fn ctrl_z_busy_refusal_and_query_status_use_the_active_queue() {
+        let root = tempfile::tempdir().expect("root");
+        let source = root.path().join("source");
+        let destination = root.path().join("destination");
+        std::fs::create_dir_all(&source).expect("source");
+        std::fs::create_dir_all(&destination).expect("destination");
+        std::fs::write(source.join("same.txt"), b"source").expect("source file");
+        std::fs::write(destination.join("same.txt"), b"destination").expect("destination file");
+        let mut app = open_app(root.path());
+        let active = submit_copy_job(&app, &source.join("same.txt"), &destination);
+        wait_for_job(&app, active, |state| state == JobState::AwaitingDecision);
+
+        assert_eq!(queried_undo(&app).state, helm_api::UndoState::Busy);
+        let outcome = app.handle_key(ctrl_z_key_event());
+        assert!(
+            matches!(
+                outcome,
+                FeedOutcome::Failed { ref message }
+                    if message.contains("Undo waiting") && message.contains("file work is still active")
+            ),
+            "busy undo must use its typed error, got {outcome:?}"
+        );
+        assert_eq!(queried_jobs(&app).len(), 1, "busy undo submits no job");
+        let text = buffer_text(&render_buffer(&mut app, 180, 24));
+        assert!(text.contains("Undo: Wait for active file operations"));
+
+        assert_eq!(
+            app.resolve_conflict(active, ConflictDecision::Skip),
+            FeedOutcome::ConflictResolved { job: active }
+        );
+        wait_for_job(&app, active, JobState::is_terminal);
+    }
+
+    #[test]
+    fn ctrl_z_unavailable_refusal_uses_query_reason_and_submits_nothing() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let victim = workspace.path().join("victim.txt");
+        std::fs::write(&victim, b"victim").expect("victim");
+        let mut app = open_app(workspace.path());
+        move_active_cursor_to_name(&mut app, "victim.txt");
+
+        app.execute_command(
+            "file.delete_permanent",
+            serde_json::json!({ "confirmed": true }),
+        )
+        .expect("submit permanent delete");
+        let deletion = wait_for_jobs(&app, 1)[0].id;
+        assert_eq!(
+            wait_for_job(&app, deletion, JobState::is_terminal).state,
+            JobState::Completed
+        );
+        let unavailable = wait_for_undo_state(&app, helm_api::UndoState::Unavailable);
+        assert_eq!(
+            unavailable.operation_label.as_deref(),
+            Some("permanent-delete")
+        );
+        let reason = unavailable
+            .disabled_reason
+            .as_deref()
+            .expect("unavailable reason");
+        assert!(reason.contains("permanently deleted"));
+        let text = buffer_text(&render_buffer(&mut app, 180, 24));
+        assert!(text.contains("Undo unavailable for permanent-delete"));
+
+        let outcome = app.handle_key(ctrl_z_key_event());
+        assert!(
+            matches!(
+                outcome,
+                FeedOutcome::Failed { ref message }
+                    if message.contains("Undo unavailable")
+                        && message.contains("permanently deleted")
+            ),
+            "unsupported undo must use its typed error, got {outcome:?}"
+        );
+        assert_eq!(queried_jobs(&app).len(), 1);
+        assert!(!victim.exists());
+    }
+
+    #[test]
+    fn ctrl_z_stale_refusal_names_and_preserves_the_changed_output() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let changed = workspace.path().join("changed.txt");
+        let mut app = open_app(workspace.path());
+        app.execute_command("file.create", serde_json::json!({ "name": "changed.txt" }))
+            .expect("submit create");
+        let original = wait_for_jobs(&app, 1)[0].id;
+        assert_eq!(
+            wait_for_job(&app, original, JobState::is_terminal).state,
+            JobState::Completed
+        );
+        wait_for_undo_state(&app, helm_api::UndoState::Ready);
+        std::fs::write(&changed, b"keep this edit").expect("change created output");
+
+        let outcome = app.handle_key(ctrl_z_key_event());
+        let target = changed.display().to_string();
+        assert!(
+            matches!(
+                outcome,
+                FeedOutcome::Failed { ref message }
+                    if message.contains("Undo refused for") && message.contains(&target)
+            ),
+            "stale undo must name its typed target, got {outcome:?}"
+        );
+        assert_eq!(queried_jobs(&app).len(), 1, "stale undo submits no job");
+        assert_eq!(
+            std::fs::read(&changed).expect("changed output remains"),
+            b"keep this edit"
+        );
     }
 
     #[test]

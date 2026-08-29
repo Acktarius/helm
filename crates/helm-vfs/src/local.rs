@@ -2041,6 +2041,12 @@ impl VfsProvider for LocalProvider {
         if !self.capabilities().fast_copy {
             return crate::provider::unsupported("fast_copy");
         }
+        if opts.require_proof {
+            return Err(VfsError::FastCopyFallback {
+                message: "local fast copy cannot derive a strong mutation proof while copying; use the proof-producing streaming path"
+                    .to_owned(),
+            });
+        }
         let bound_root = self.bind_root()?;
         let source_os = bound_root.resolve(source)?;
         let dest_os = bound_root.resolve(dest)?;

@@ -22,6 +22,48 @@ fn path(value: &str) -> VPath {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn durable_local_copy_earns_a_proof_and_can_be_undone() {
+    let root = tempfile::tempdir().expect("local root");
+    std::fs::write(root.path().join("source.txt"), b"copied bytes").expect("source");
+    std::fs::create_dir(root.path().join("destination")).expect("destination");
+    let provider = Arc::new(LocalProvider::new(root.path().to_path_buf()));
+    let identity = ProviderIdentity::new(
+        provider
+            .stable_undo_identity()
+            .expect("Linux local provider identity"),
+    );
+    let queue = tempfile::tempdir().expect("queue directory");
+    let engine = Engine::open_with_provider_identity(
+        Arc::clone(&provider) as Arc<_>,
+        identity,
+        Journal::open(queue.path().join("queue.jsonl")).expect("journal"),
+        |_| {},
+    )
+    .expect("engine");
+
+    let original = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![path("/source.txt")],
+                destination: path("/destination"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("copy submission");
+    assert_eq!(engine.wait(original), Some(JobState::Completed));
+    assert!(matches!(engine.undo_status(), EngineUndoStatus::Ready(_)));
+
+    let reverse = engine.submit_undo().expect("copy undo submission");
+    assert_eq!(engine.wait(reverse), Some(JobState::Completed));
+    assert!(!root.path().join("destination/source.txt").exists());
+    assert_eq!(
+        std::fs::read(root.path().join("source.txt")).expect("source remains"),
+        b"copied bytes"
+    );
+}
+
+#[test]
 fn spend_prepared_without_submission_reconstructs_exactly_one_reserved_reverse_job() {
     let directory = tempfile::tempdir().expect("journal directory");
     let journal_path = directory.path().join("queue.jsonl");

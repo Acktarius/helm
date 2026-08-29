@@ -96,8 +96,8 @@ use helm_core::ListingSession;
 use helm_core::{
     build_registry, candidate_from_service, default_keymap_with_user_overrides, handle_command,
     handle_query, locations_from_snapshot, to_api_event, AutoReconnectOptions, ConnectionKind,
-    ConnectionStore, DiscoveredKind, HotlistStore, Keymap, LocationKind, Registry, SavedConnection,
-    Workspace,
+    ConnectionStore, DiscoveredKind, EventSubscription, HotlistStore, Keymap, LocationKind,
+    Registry, SavedConnection, Workspace,
 };
 use helm_platform::credentials::{
     sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
@@ -125,6 +125,9 @@ pub enum CliError {
     Core(#[from] helm_core::CoreError),
     #[error("{0}")]
     Msg(String),
+    /// A typed refusal returned by the shared frontend API.
+    #[error("{0}")]
+    Api(#[from] CliApiError),
     /// A soak scenario (or `soak all`) reported SKIPPED: an unmet
     /// precondition (insufficient disk/inode headroom, an unavailable
     /// platform probe), never an assertion or budget violation — see
@@ -136,6 +139,40 @@ pub enum CliError {
     /// (feature-gated) `soak` module ever constructs one.
     #[error("{0}")]
     Skipped(String),
+}
+
+/// [`ApiError`] kept typed while using Helm's normal CLI rendering.
+#[derive(Debug)]
+pub struct CliApiError {
+    pub kind: ApiErrorKind,
+    pub target: Option<String>,
+    pub reason: String,
+    pub action: Option<String>,
+}
+
+impl fmt::Display for CliApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let api = ApiError {
+            kind: self.kind.clone(),
+            target: self.target.clone(),
+            reason: self.reason.clone(),
+            action: self.action.clone(),
+        };
+        f.write_str(&describe_api_error(&api))
+    }
+}
+
+impl std::error::Error for CliApiError {}
+
+impl From<ApiError> for CliApiError {
+    fn from(error: ApiError) -> Self {
+        Self {
+            kind: error.kind,
+            target: error.target,
+            reason: error.reason,
+            action: error.action,
+        }
+    }
 }
 
 /// Process exit code for [`CliError::Skipped`] — distinct from every other
@@ -626,6 +663,11 @@ pub enum Commands {
         #[command(subcommand)]
         action: QueueAction,
     },
+    /// Undo the latest reversible file job in a durable queue and wait.
+    Undo {
+        #[command(flatten)]
+        at: QueueLocation,
+    },
     /// List a bounded window of directory rows via the real core stack.
     Ls {
         /// OS path to list (real local-disk mode). Ignored for `--provider fake`.
@@ -870,6 +912,10 @@ Pane directives require the literal side `left` or `right`."
         /// mode opens an in-memory FakeVfs tree instead.
         #[arg(long)]
         root: PathBuf,
+        /// Durable operation queue directory. Omitted, the workspace uses a
+        /// temporary queue that is discarded when the process exits.
+        #[arg(long, value_name = "DIR")]
+        queue: Option<PathBuf>,
         /// JSON drive-fixture file injected as the workspace [`DriveCache`]
         /// probe (CI / product-loop without a real NAS). Omitted → native OS
         /// enumeration. See [`load_drives_fixture`].
@@ -1533,6 +1579,7 @@ fn run_main_inner() -> Result<(), CliError> {
         Commands::Soak { action } => run_soak(action),
         Commands::Workspace {
             root,
+            queue,
             drives_fixture,
             hang_list,
             sftp_host,
@@ -1571,8 +1618,9 @@ fn run_main_inner() -> Result<(), CliError> {
                 no_auto_reconnect,
                 fake_credentials,
             };
-            run_workspace(
+            run_workspace_with_queue(
                 &root,
+                queue.as_deref(),
                 drives_fixture.as_deref(),
                 hang_list.as_deref(),
                 &sftp,
@@ -1735,6 +1783,11 @@ fn run_main_inner() -> Result<(), CliError> {
         }
         Commands::Queue { action } => {
             let out = run_queue(action)?;
+            print!("{out}");
+            Ok(())
+        }
+        Commands::Undo { at } => {
+            let out = run_undo(&at.queue)?;
             print!("{out}");
             Ok(())
         }
@@ -4005,6 +4058,27 @@ pub fn run_workspace(
     connections: &WorkspaceConnectionsOptions,
     input: impl BufRead,
 ) -> Result<(), CliError> {
+    run_workspace_with_queue(
+        root,
+        None,
+        drives_fixture,
+        hang_list,
+        sftp,
+        connections,
+        input,
+    )
+}
+
+/// [`run_workspace`] with an optional durable operation queue.
+pub fn run_workspace_with_queue(
+    root: &Path,
+    queue: Option<&Path>,
+    drives_fixture: Option<&Path>,
+    hang_list: Option<&str>,
+    sftp: &SftpConnectDefaults,
+    connections: &WorkspaceConnectionsOptions,
+    input: impl BufRead,
+) -> Result<(), CliError> {
     // Bound BEFORE the workspace, and therefore dropped after it: locals drop
     // in reverse declaration order, and `ws` owns the `Arc<Engine>` whose
     // journal holds an open file inside this directory and whose `Drop` lets
@@ -4014,7 +4088,19 @@ pub fn run_workspace(
     // leaking a queue directory into `%TEMP%` on every invocation.
     // `QueueSession` orders its fields for the same reason (`ws` first,
     // `_ephemeral` last).
-    let queue_dir = ephemeral_queue_dir()?;
+    let ephemeral_queue = match queue {
+        Some(_) => None,
+        None => Some(ephemeral_queue_dir()?),
+    };
+    let queue_dir = match (queue, ephemeral_queue.as_ref()) {
+        (Some(queue), _) => queue,
+        (None, Some(queue)) => queue.path(),
+        (None, None) => {
+            return Err(CliError::Msg(
+                "workspace has neither a named nor temporary queue".to_owned(),
+            ))
+        }
+    };
     let drives = match drives_fixture {
         Some(path) => load_drives_fixture(path)?,
         None => DriveCache::native(),
@@ -4041,7 +4127,7 @@ pub fn run_workspace(
     if let Some(reason) = ws.session_load_error() {
         eprintln!("session restore: {reason}");
     }
-    let engine = open_engine(queue_dir.path(), &ws, None)?;
+    let engine = open_engine(queue_dir, &ws, None)?;
     ws.attach_engine(Arc::new(engine));
     wait_workspace_ready(&mut ws, &ctx)?;
     // The watermark [`settle_workspace_queue`] carries across directives, so a
@@ -5999,7 +6085,7 @@ impl QueueSession {
     /// Dispatch one command, exactly as a transport would.
     fn send(&mut self, cmd: Command) -> Result<Option<QueryResult>, CliError> {
         handle_command(&mut self.ws, &self.ctx.registry, cmd)
-            .map_err(|err| CliError::Msg(describe_api_error(&err)))
+            .map_err(|err| CliError::Api(err.into()))
     }
 
     /// Answer one query, exactly as a transport would.
@@ -6010,7 +6096,7 @@ impl QueueSession {
             &self.ctx.keymap,
             query,
         )
-        .map_err(|err| CliError::Msg(describe_api_error(&err)))
+        .map_err(|err| CliError::Api(err.into()))
     }
 
     /// One job's state, through `Query::Job`.
@@ -6020,6 +6106,48 @@ impl QueueSession {
             QueryResult::Job(None) => Err(CliError::Msg(format!("{id} vanished from the queue"))),
             other => unreachable!("Query::Job always answers with QueryResult::Job, got {other:?}"),
         }
+    }
+
+    /// Current bounded global undo status through [`Query::Undo`].
+    pub fn undo_status(&mut self) -> Result<helm_api::UndoInfo, CliError> {
+        match self.ask(Query::Undo)? {
+            QueryResult::Undo(info) => Ok(info),
+            other => {
+                unreachable!("Query::Undo always answers with QueryResult::Undo, got {other:?}")
+            }
+        }
+    }
+
+    /// Dispatch the registered `file.undo` command and return its ordinary
+    /// reverse-job id. Optionally wait for that job's domain outcome.
+    pub fn submit_undo(&mut self, wait: bool) -> Result<JobId, CliError> {
+        let events = wait.then(|| self.ws.subscribe());
+        let before: std::collections::BTreeSet<u64> = match self.ask(Query::Jobs)? {
+            QueryResult::Jobs(jobs) => jobs.into_iter().map(|job| job.id.get()).collect(),
+            other => {
+                unreachable!("Query::Jobs always answers with QueryResult::Jobs, got {other:?}")
+            }
+        };
+        self.send(Command::Execute {
+            id: "file.undo".into(),
+            args: serde_json::Value::Null,
+        })?;
+        let id = match self.ask(Query::Jobs)? {
+            QueryResult::Jobs(jobs) => jobs
+                .into_iter()
+                .find(|job| job.verb == "undo" && !before.contains(&job.id.get()))
+                .map(|job| job.id)
+                .ok_or_else(|| {
+                    CliError::Msg("file.undo succeeded without exposing its reverse job".to_owned())
+                })?,
+            other => {
+                unreachable!("Query::Jobs always answers with QueryResult::Jobs, got {other:?}")
+            }
+        };
+        if let Some(events) = events {
+            self.settle_with_events(id, events, true)?;
+        }
+        Ok(id)
     }
 
     /// Queue `submission` under `conflict`, and answer with the id the wire
@@ -6046,9 +6174,13 @@ impl QueueSession {
         conflict: ConflictPolicy,
         wait: bool,
     ) -> Result<JobId, CliError> {
+        // Subscribe before dispatch. A tiny job can finish between `submit`
+        // and `settle`; catching its final invalidation is what proves the
+        // durable undo slot/barrier has been armed before this process exits.
+        let events = wait.then(|| self.ws.subscribe());
         let id = self.submit(submission, conflict)?;
-        if wait {
-            self.settle(id)?;
+        if let Some(events) = events {
+            self.settle_with_events(id, events, true)?;
         }
         Ok(id)
     }
@@ -6064,7 +6196,17 @@ impl QueueSession {
     /// [`JobInfo::is_clean_outcome`] makes the argument in full. It still says how many
     /// were skipped, because a caller who cannot tell would report a full copy.
     pub fn settle(&mut self, id: JobId) -> Result<(), CliError> {
-        let info = self.wait_for_settled(id)?;
+        let events = self.ws.subscribe();
+        self.settle_with_events(id, events, false)
+    }
+
+    fn settle_with_events(
+        &mut self,
+        id: JobId,
+        events: EventSubscription,
+        require_final_event: bool,
+    ) -> Result<(), CliError> {
+        let info = self.wait_for_settled(id, events, require_final_event)?;
         if info.is_clean_outcome() {
             if info.skipped > 0 {
                 // Zero exit, but never silently: the caller asked for the
@@ -6114,6 +6256,13 @@ impl QueueSession {
     /// by the query, and one that settles after is announced to a subscription
     /// that already exists.
     ///
+    /// Fresh foreground submissions also wait for the terminal generation's
+    /// invalidation (or an authoritative non-busy undo query). The engine
+    /// publishes that invalidation only after the durable undo slot or barrier
+    /// is armed. Returning on the first terminal `Query::Job` alone leaves a
+    /// small process-exit race in which the file changed but its undo record
+    /// did not finish landing.
+    ///
     /// The subscription is pumped on a thread of its own because
     /// `EventSubscription::recv` has no timeout, and an unbounded block on an
     /// event that never comes is a hang rather than a wait. Forwarding it onto
@@ -6125,22 +6274,25 @@ impl QueueSession {
     /// `Engine::wait` exactly: terminal, `Paused`, and `AwaitingDecision` —
     /// the last two never settle without the caller doing something, and
     /// waiting forever on a job that is waiting for *you* is a hang.
-    fn wait_for_settled(&mut self, id: JobId) -> Result<JobInfo, CliError> {
-        let events = self.ws.subscribe();
+    fn wait_for_settled(
+        &mut self,
+        id: JobId,
+        events: EventSubscription,
+        require_final_event: bool,
+    ) -> Result<JobInfo, CliError> {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             while let Some(tagged) = events.recv() {
-                let ours = matches!(
-                    to_api_event(tagged),
-                    Some(Event::JobUpdated { job, .. }) if job == id
-                );
-                if ours && tx.send(()).is_err() {
-                    // Nobody is waiting any more.
-                    return;
+                if let Some(Event::JobUpdated { job, generation }) = to_api_event(tagged) {
+                    if job == id && tx.send(generation).is_err() {
+                        // Nobody is waiting any more.
+                        return;
+                    }
                 }
             }
         });
 
+        let mut finalized_generation = 0;
         loop {
             let info = self.job(id)?;
             if self
@@ -6159,15 +6311,21 @@ impl QueueSession {
                 // of the same item on every machine.
                 std::process::abort();
             }
-            if info.state.is_terminal()
-                || info.state == JobState::Paused
-                || info.state == JobState::AwaitingDecision
-            {
+            if info.state.is_terminal() {
+                let slot_finalized = !require_final_event
+                    || finalized_generation >= info.generation
+                    || self.undo_status()?.state != UndoState::Busy;
+                if slot_finalized {
+                    return Ok(info);
+                }
+            }
+            if info.state == JobState::Paused || info.state == JobState::AwaitingDecision {
                 return Ok(info);
             }
             match rx.recv_timeout(JOB_EVENT_BACKSTOP) {
                 // Woken by the job, or by the backstop: either way, re-read.
-                Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Ok(generation) => finalized_generation = finalized_generation.max(generation),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 // The pump is gone, so no event will ever arrive again. Keep
                 // re-reading at the backstop's pace rather than spinning: the
                 // job is still running even if nothing is announcing it.
@@ -6715,6 +6873,38 @@ pub fn run_rename_queued(
     let wait = queue.waits();
     let id = session.submit_rename(from, to, overwrite, wait)?;
     Ok(queued_line(id, wait))
+}
+
+/// Undo the latest reversible operation in a durable named queue.
+///
+/// Undo always waits: the queue has no daemon, so returning after submission
+/// would stop the only worker capable of finishing the reverse job.
+pub fn run_undo(queue: &Path) -> Result<String, CliError> {
+    let mut session = QueueSession::open(Some(queue))?;
+    let status = session.undo_status()?;
+    let report = match status.state {
+        UndoState::Ready => format!(
+            "undo operation={} source_job={}\n",
+            status
+                .operation_label
+                .as_deref()
+                .unwrap_or("file operation"),
+            status
+                .source_job_id
+                .map(|id| id.get().to_string())
+                .unwrap_or_else(|| "unknown".to_owned())
+        ),
+        _ => format!(
+            "undo state={:?} reason={}\n",
+            status.state,
+            status
+                .disabled_reason
+                .as_deref()
+                .unwrap_or("undo is not available")
+        ),
+    };
+    session.submit_undo(true)?;
+    Ok(report)
 }
 
 /// Run one `helm-cli queue` subcommand against the queue it names.

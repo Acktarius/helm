@@ -2,6 +2,7 @@
 
 #![allow(clippy::expect_used)]
 
+use std::fs;
 use std::sync::{mpsc, Arc};
 use std::thread;
 
@@ -9,6 +10,36 @@ use helm_vfs::{
     FastCopyOptions, LocalProvider, MountTable, MountedProvider, UndoBackupTag, VPath, VfsError,
     VfsName, VfsProvider, WriteOptions,
 };
+
+#[test]
+fn proof_required_fast_copy_falls_back_before_publishing_without_a_proof() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(dir.path().join("source.bin"), b"proof-required").expect("source");
+    let provider = LocalProvider::new(dir.path().to_path_buf());
+    let source = VPath::parse("/source.bin").expect("source path");
+    let destination = VPath::parse("/destination.bin").expect("destination path");
+
+    let error = provider
+        .fast_copy(
+            &source,
+            &destination,
+            FastCopyOptions {
+                staging_tag: None,
+                require_proof: true,
+            },
+            &mut |_| true,
+        )
+        .expect_err("fast path cannot promise a proof it did not derive");
+
+    assert!(
+        matches!(error, VfsError::FastCopyFallback { .. }),
+        "proof negotiation must request the generic path, got {error:?}"
+    );
+    assert!(
+        !dir.path().join("destination.bin").exists(),
+        "fallback must be negotiated before publication"
+    );
+}
 
 fn vp(path: &str) -> VPath {
     VPath::parse(path).expect("valid path")

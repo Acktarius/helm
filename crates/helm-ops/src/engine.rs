@@ -54,6 +54,15 @@ use crate::{
     UndoUnavailable,
 };
 
+/// Largest copy Helm will stream solely to derive a durable undo proof.
+///
+/// This is one generic-copy buffer. Small files keep useful copy undo without
+/// a meaningful throughput penalty; larger files keep the provider's native
+/// copy path and become an explicit undo barrier when that path cannot return
+/// a native proof. We never reread a large destination just to make it
+/// undoable.
+const UNDO_PROOF_STREAM_LIMIT_BYTES: u64 = 64 * 1024;
+
 /// Lock a mutex, recovering the inner value even if a prior panic poisoned it.
 ///
 /// The queue's own invariants do not depend on a panicking thread having
@@ -1734,6 +1743,12 @@ fn run_job(shared: Arc<Shared>, id: u64) {
         run_reverse_job(shared, id);
         return;
     }
+    // Stable for this worker. A dynamic mount-map change after this check is
+    // still caught when the receipt is armed/queried; re-hashing the whole
+    // provider identity for every copied item would turn a large copy into
+    // avoidable per-item mount work.
+    let durable_undo_provider =
+        lock(&shared.journal).is_some() && validated_provider_identity(&shared).is_ok();
     loop {
         // Take the next item and the control state together, then release the
         // lock: executing an item can take minutes, and holding the queue lock
@@ -1866,6 +1881,13 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 ownership,
                 checkpoint: &checkpoint,
             });
+            let require_copy_proof = item.action() == crate::ItemAction::CopyFile
+                && item.bytes() <= UNDO_PROOF_STREAM_LIMIT_BYTES
+                && durable_undo_provider
+                && shared
+                    .provider
+                    .capabilities_at(item.target())
+                    .is_ok_and(|capabilities| capabilities.strong_mutation_proof);
             let ctx = ItemContext {
                 provider: &*shared.provider,
                 policy,
@@ -1874,6 +1896,7 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 staging_tag: tag,
                 on_copy_path: None,
                 force_generic_copy: false,
+                require_copy_proof,
                 trash: &*shared.trash,
                 overwrite_backup,
             };
@@ -2307,8 +2330,16 @@ fn mark_stopped(shared: &Arc<Shared>, id: u64) {
         });
         arm_terminal_job(shared, id);
     }
-    if let Some(record) = lock(&shared.jobs).get_mut(&id) {
+    let event = {
+        let mut jobs = lock(&shared.jobs);
+        let Some(record) = jobs.get_mut(&id) else {
+            return;
+        };
         record.running = false;
+        terminal.then(|| shared.touch(&mut jobs, id)).flatten()
+    };
+    if let Some(event) = event {
+        (shared.sink)(event);
     }
     shared.changed.notify_all();
     start_next(shared);

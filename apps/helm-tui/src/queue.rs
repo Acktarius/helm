@@ -1,4 +1,4 @@
-use helm_api::{Command, ConflictDecision, JobInfo, JobState};
+use helm_api::{Command, ConflictDecision, JobInfo, JobState, UndoInfo, UndoState};
 
 pub(crate) fn primary_job_command(job: &JobInfo) -> Option<Command> {
     if job.awaiting_resume {
@@ -138,6 +138,39 @@ pub(crate) fn aggregate_queue(
     )
 }
 
+/// Add the authoritative global undo query to the existing queue strip.
+///
+/// The TUI keeps no undo slot of its own. Each rendered strip projects the
+/// current bounded [`UndoInfo`] returned by core.
+pub(crate) fn with_undo_status(mut summary: QueueSummary, undo: &UndoInfo) -> QueueSummary {
+    let text = match undo.state {
+        UndoState::Ready => format!(
+            "Undo {} (Ctrl+Z)",
+            undo.operation_label.as_deref().unwrap_or("file operation")
+        ),
+        UndoState::Unavailable => {
+            if summary.kind == QueueKind::Idle {
+                summary.kind = QueueKind::Waiting;
+            }
+            match (
+                undo.operation_label.as_deref(),
+                undo.disabled_reason.as_deref(),
+            ) {
+                (Some(label), Some(reason)) => format!("Undo unavailable for {label}: {reason}"),
+                (_, Some(reason)) => format!("Undo unavailable: {reason}"),
+                _ => "Undo unavailable".to_string(),
+            }
+        }
+        UndoState::Busy | UndoState::Empty => undo.disabled_reason.as_deref().map_or_else(
+            || "Undo unavailable".to_string(),
+            |reason| format!("Undo: {reason}"),
+        ),
+    };
+    summary.text.push_str(" — ");
+    summary.text.push_str(&text);
+    summary
+}
+
 fn summary(kind: QueueKind, text: String) -> QueueSummary {
     QueueSummary { kind, text }
 }
@@ -145,11 +178,13 @@ fn summary(kind: QueueKind, text: String) -> QueueSummary {
 #[cfg(test)]
 mod tests {
     use helm_api::{
-        Command, ConflictDecision, JobConflict, JobId, JobInfo, JobProgress, JobState, VPathRepr,
+        Command, ConflictDecision, JobConflict, JobId, JobInfo, JobProgress, JobState, UndoInfo,
+        UndoState, VPathRepr,
     };
 
     use super::{
-        aggregate_queue, can_cancel_job, conflict_job_command, primary_job_command, QueueKind,
+        aggregate_queue, can_cancel_job, conflict_job_command, primary_job_command,
+        with_undo_status, QueueKind,
     };
 
     fn job(id: u64, state: JobState, progress: JobProgress, failures: u64) -> JobInfo {
@@ -227,6 +262,61 @@ mod tests {
         assert_eq!(idle.kind, QueueKind::Idle);
         assert!(idle.text.contains("IDLE"));
         assert!(!idle.text.contains("100%"));
+    }
+
+    #[test]
+    fn undo_query_projects_all_states_without_frontend_owned_slot_logic() {
+        let base = || aggregate_queue(true, None, &[]);
+        let info = |state, label: Option<&str>, reason: Option<&str>| UndoInfo {
+            state,
+            source_job_id: None,
+            operation_label: label.map(str::to_owned),
+            disabled_reason: reason.map(str::to_owned),
+        };
+
+        let ready = with_undo_status(base(), &info(UndoState::Ready, Some("copy"), None));
+        assert!(ready.text.contains("Undo copy (Ctrl+Z)"));
+
+        let empty = with_undo_status(
+            base(),
+            &info(UndoState::Empty, None, Some("Nothing to undo")),
+        );
+        assert!(empty.text.contains("Undo: Nothing to undo"));
+
+        let busy = with_undo_status(
+            base(),
+            &info(
+                UndoState::Busy,
+                None,
+                Some("Wait for active file operations"),
+            ),
+        );
+        assert!(busy.text.contains("Wait for active file operations"));
+
+        let unavailable = with_undo_status(
+            base(),
+            &info(
+                UndoState::Unavailable,
+                Some("delete"),
+                Some("Permanent delete cannot be undone"),
+            ),
+        );
+        assert_eq!(unavailable.kind, QueueKind::Waiting);
+        assert!(unavailable
+            .text
+            .contains("Undo unavailable for delete: Permanent delete cannot be undone"));
+    }
+
+    #[test]
+    fn failed_reverse_job_uses_the_existing_queue_failure_surface() {
+        let mut reverse = job(30, JobState::Failed, JobProgress::default(), 1);
+        reverse.verb = "undo".to_string();
+
+        let summary = aggregate_queue(true, None, &[reverse]);
+
+        assert_eq!(summary.kind, QueueKind::Failure);
+        assert!(summary.text.contains("[FAILED]"));
+        assert!(summary.text.contains("1 job(s) with failures"));
     }
 
     #[test]

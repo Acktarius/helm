@@ -36,10 +36,10 @@
 
 ## 5. Headless and terminal product paths
 
-- [ ] 5.1 Add `helm-cli undo` status/execute/wait handling against the durable queue, with unit tests for ready, empty, busy, unsupported, stale, and failed reverse jobs.
-- [ ] 5.2 Add CLI product-loop tests for copy/remove, move-back, rename/multi-rename, create/mkdir, pack, exact overwrite restoration, supported trash restore, and restart-before-undo.
-- [ ] 5.3 Add discriminating CLI refusal loops for changed copied output, occupied move source, permanent delete, unsupported trash restore, and partial original completion; assert filesystem effects, not printed strings alone.
-- [ ] 5.4 Route `Ctrl+Z` through the TUI's core resolver and show query/error-derived status through existing message/queue surfaces, with terminal integration tests and no TUI-owned undo state.
+- [x] 5.1 Add `helm-cli undo` status/execute/wait handling against the durable queue, with unit tests for ready, empty, busy, unsupported, stale, and failed reverse jobs.
+- [x] 5.2 Add CLI product-loop tests for copy/remove, move-back, rename/multi-rename, create/mkdir, pack, exact overwrite restoration, supported trash restore, and restart-before-undo.
+- [x] 5.3 Add discriminating CLI refusal loops for changed copied output, occupied move source, permanent delete, unsupported trash restore, and partial original completion; assert filesystem effects, not printed strings alone.
+- [x] 5.4 Route `Ctrl+Z` through the TUI's core resolver and show query/error-derived status through existing message/queue surfaces, with terminal integration tests and no TUI-owned undo state.
 
 ## 6. Desktop global control
 

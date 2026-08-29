@@ -315,6 +315,10 @@ pub struct ItemContext<'a> {
     /// The `HELM_COPY_FORCE_FALLBACK` env var also forces this (product-loop /
     /// e2e); prefer this field in unit tests to avoid process-wide env races.
     pub force_generic_copy: bool,
+    /// Require copy publication to return a strong proof. The engine enables
+    /// this only for durable work whose live provider identity is valid and
+    /// whose target provider advertises strong proof support.
+    pub require_copy_proof: bool,
     /// Platform trash port for [`ItemAction::Trash`]. Production injects
     /// [`helm_platform::trash::OsTrash`]; tests inject
     /// [`helm_platform::trash::FakeTrash`].
@@ -1065,6 +1069,7 @@ fn copy_bytes(
             target,
             FastCopyOptions {
                 staging_tag: ctx.staging_tag.clone(),
+                require_proof: ctx.require_copy_proof,
             },
             &mut on_segment,
         ) {

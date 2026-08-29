@@ -351,6 +351,10 @@ pub struct FastCopyOptions {
     /// Label attached to the staged artefact for this copy; see
     /// [`WriteOptions::staging_tag`].
     pub staging_tag: Option<StagingTag>,
+    /// The caller needs a strong proof derived as part of publication.
+    /// Providers that cannot produce one must request generic fallback before
+    /// changing `dest`.
+    pub require_proof: bool,
 }
 
 /// Cumulative progress after one bounded segment of a [`VfsProvider::fast_copy`].
@@ -1473,6 +1477,11 @@ pub trait VfsProvider {
     ///
     /// See [`VfsError::is_fast_copy_fallback`]. All other variants remain hard
     /// item failures (not found, permission, …).
+    ///
+    /// When [`FastCopyOptions::require_proof`] is true, a successful report
+    /// must contain a strong proof derived during publication. A provider
+    /// that cannot do that must return a typed fallback before changing
+    /// `dest`, so the caller can use its proof-producing streaming path.
     ///
     /// The default implementation reports [`VfsError::Unsupported`] and
     /// changes nothing.

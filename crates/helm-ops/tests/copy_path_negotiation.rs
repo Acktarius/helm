@@ -2,9 +2,12 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-use helm_ops::{execute, ConflictPolicy, Control, CopyPathKind, Executed, ItemContext, PlanItem};
+use helm_ops::{
+    execute, ConflictPolicy, Control, CopyPathKind, Engine, EngineUndoStatus, Executed,
+    ItemContext, JobRequest, JobSpec, JobState, Journal, PlanItem, ProviderIdentity,
+};
 use helm_platform::trash::FakeTrash;
 use helm_testkit::{CopyPathTaken, FakeVfs, PathTakenLog};
 use helm_vfs::{LocalProvider, VPath, VfsError, VfsProvider};
@@ -39,6 +42,7 @@ fn fake_vfs_copy_takes_generic_path() {
         overwrite_backup: None,
         on_copy_path: Some(&sink),
         force_generic_copy: false,
+        require_copy_proof: false,
         trash: &trash,
     };
     let item = PlanItem::copy_file(vp("/a.bin"), vp("/b.bin"), 7);
@@ -77,6 +81,7 @@ fn local_provider_copy_takes_fast_path() {
         overwrite_backup: None,
         on_copy_path: Some(&sink),
         force_generic_copy: false,
+        require_copy_proof: false,
         trash: &trash,
     };
     let item = PlanItem::copy_file(vp("/a.bin"), vp("/b.bin"), 10);
@@ -92,6 +97,170 @@ fn local_provider_copy_takes_fast_path() {
         std::fs::read(dir.path().join("b.bin")).expect("read"),
         b"local-fast"
     );
+}
+
+struct ObservedFastProvider {
+    inner: LocalProvider,
+    proof_demands: Mutex<Vec<bool>>,
+    strong_proof: bool,
+}
+
+impl VfsProvider for ObservedFastProvider {
+    fn capabilities(&self) -> helm_vfs::Capabilities {
+        let mut capabilities = self.inner.capabilities();
+        capabilities.strong_mutation_proof = self.strong_proof;
+        if !self.strong_proof {
+            capabilities.undo_backup = false;
+        }
+        capabilities
+    }
+
+    fn list(
+        &self,
+        path: &VPath,
+        opts: helm_vfs::ListOptions,
+    ) -> helm_vfs::Result<helm_vfs::ListingStream> {
+        self.inner.list(path, opts)
+    }
+    fn metadata(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::Metadata> {
+        self.inner.metadata(path)
+    }
+    fn read(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::ReadHandle> {
+        self.inner.read(path)
+    }
+    fn write(
+        &self,
+        path: &VPath,
+        opts: helm_vfs::WriteOptions,
+    ) -> helm_vfs::Result<helm_vfs::WriteHandle> {
+        self.inner.write(path, opts)
+    }
+    fn mkdir(&self, path: &VPath) -> helm_vfs::Result<()> {
+        self.inner.mkdir(path)
+    }
+    fn delete(&self, path: &VPath, mode: helm_vfs::DeleteMode) -> helm_vfs::Result<()> {
+        self.inner.delete(path, mode)
+    }
+    fn rename(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        opts: helm_vfs::RenameOptions,
+    ) -> helm_vfs::Result<()> {
+        self.inner.rename(from, to, opts)
+    }
+    fn fast_copy(
+        &self,
+        source: &VPath,
+        dest: &VPath,
+        opts: helm_vfs::FastCopyOptions,
+        on_segment: &mut dyn FnMut(helm_vfs::FastCopyProgress) -> bool,
+    ) -> helm_vfs::Result<helm_vfs::FastCopyReport> {
+        self.proof_demands
+            .lock()
+            .expect("proof demand lock")
+            .push(opts.require_proof);
+        self.inner.fast_copy(source, dest, opts, on_segment)
+    }
+}
+
+#[test]
+fn durable_copy_without_strong_proof_support_keeps_fast_path_and_arms_barrier() {
+    let root = tempfile::tempdir().expect("local root");
+    std::fs::write(root.path().join("source.bin"), b"fast but not undoable").expect("source");
+    std::fs::create_dir(root.path().join("destination")).expect("destination");
+    let provider = Arc::new(ObservedFastProvider {
+        inner: LocalProvider::new(root.path().to_path_buf()),
+        proof_demands: Mutex::new(Vec::new()),
+        strong_proof: false,
+    });
+    let queue = tempfile::tempdir().expect("queue");
+    let engine = Engine::open_with_provider_identity(
+        Arc::clone(&provider) as Arc<_>,
+        ProviderIdentity::new("weak-proof-fast"),
+        Journal::open(queue.path().join("queue.jsonl")).expect("journal"),
+        |_| {},
+    )
+    .expect("engine");
+
+    let job = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![vp("/source.bin")],
+                destination: vp("/destination"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("copy");
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+
+    assert_eq!(
+        provider
+            .proof_demands
+            .lock()
+            .expect("proof demands")
+            .as_slice(),
+        &[false],
+        "a weak provider must not be forced off its normal fast path"
+    );
+    assert_eq!(
+        std::fs::read(root.path().join("destination/source.bin")).expect("output"),
+        b"fast but not undoable"
+    );
+    assert!(matches!(
+        engine.undo_status(),
+        EngineUndoStatus::Unavailable(_)
+    ));
+}
+
+#[test]
+fn large_durable_local_copy_keeps_native_path_and_arms_honest_barrier() {
+    let root = tempfile::tempdir().expect("local root");
+    let bytes = vec![0x5a; 64 * 1024 + 1];
+    std::fs::write(root.path().join("source.bin"), &bytes).expect("source");
+    std::fs::create_dir(root.path().join("destination")).expect("destination");
+    let provider = Arc::new(ObservedFastProvider {
+        inner: LocalProvider::new(root.path().to_path_buf()),
+        proof_demands: Mutex::new(Vec::new()),
+        strong_proof: true,
+    });
+    let queue = tempfile::tempdir().expect("queue");
+    let engine = Engine::open_with_provider_identity(
+        Arc::clone(&provider) as Arc<_>,
+        ProviderIdentity::new("strong-proof-fast"),
+        Journal::open(queue.path().join("queue.jsonl")).expect("journal"),
+        |_| {},
+    )
+    .expect("engine");
+
+    let job = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![vp("/source.bin")],
+                destination: vp("/destination"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("copy");
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+
+    assert_eq!(
+        provider
+            .proof_demands
+            .lock()
+            .expect("proof demands")
+            .as_slice(),
+        &[false],
+        "a large durable copy must keep the native provider path"
+    );
+    assert_eq!(
+        std::fs::read(root.path().join("destination/source.bin")).expect("output"),
+        bytes
+    );
+    assert!(matches!(
+        engine.undo_status(),
+        EngineUndoStatus::Unavailable(_)
+    ));
 }
 
 #[test]
@@ -111,6 +280,7 @@ fn force_generic_flag_uses_generic_even_when_fast_advertised() {
         overwrite_backup: None,
         on_copy_path: Some(&sink),
         force_generic_copy: true,
+        require_copy_proof: false,
         trash: &trash,
     };
     let item = PlanItem::copy_file(vp("/a.bin"), vp("/b.bin"), 6);
@@ -121,6 +291,47 @@ fn force_generic_flag_uses_generic_even_when_fast_advertised() {
     assert_eq!(
         kinds.lock().expect("lock").as_slice(),
         &[CopyPathKind::Generic]
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn proof_required_local_copy_negotiates_generic_streaming_before_publication() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("a.bin"), b"proof-producing stream").expect("source");
+    let provider = LocalProvider::new(dir.path().to_path_buf());
+    let trash = FakeTrash::default();
+    let kinds = Mutex::new(Vec::new());
+    let sink = |kind: CopyPathKind| kinds.lock().expect("copy kinds").push(kind);
+    let ctx = ItemContext {
+        provider: &provider,
+        policy: ConflictPolicy::Fail,
+        control: Control::default(),
+        progress: None,
+        staging_tag: Some(helm_vfs::StagingTag::new("durable-copy").expect("tag")),
+        overwrite_backup: None,
+        on_copy_path: Some(&sink),
+        force_generic_copy: false,
+        require_copy_proof: true,
+        trash: &trash,
+    };
+
+    let outcome = execute(&PlanItem::copy_file(vp("/a.bin"), vp("/b.bin"), 22), &ctx);
+
+    let Executed::Done { mutations, .. } = outcome else {
+        panic!("proof-producing copy must complete");
+    };
+    assert_eq!(
+        kinds.lock().expect("copy kinds").as_slice(),
+        &[CopyPathKind::FallbackAfterFast],
+        "local fast copy must negotiate fallback before the generic writer publishes"
+    );
+    assert!(
+        matches!(
+            mutations.as_slice(),
+            [helm_ops::ItemMutation::Created { .. }]
+        ),
+        "generic publication must return the strong proof used by undo"
     );
 }
 
@@ -165,6 +376,7 @@ fn local_fast_copy_cancel_stops_within_segment_bound_and_cleans_up() {
         overwrite_backup: None,
         on_copy_path: Some(&sink),
         force_generic_copy: false,
+        require_copy_proof: false,
         trash: &trash,
     };
     let item = PlanItem::copy_file(vp("/big.bin"), vp("/out.bin"), size);
@@ -236,6 +448,7 @@ fn local_fast_copy_pause_stops_at_segment_boundary() {
         overwrite_backup: None,
         on_copy_path: None,
         force_generic_copy: false,
+        require_copy_proof: false,
         trash: &trash,
     };
     let item = PlanItem::copy_file(vp("/big.bin"), vp("/out.bin"), size);
@@ -349,6 +562,7 @@ fn one_shot_fast_progress_observes_control_changed_by_progress_sink() {
             overwrite_backup: None,
             on_copy_path: None,
             force_generic_copy: false,
+            require_copy_proof: false,
             trash: &trash,
         };
         let item = PlanItem::copy_file(vp("/a.bin"), vp("/b.bin"), payload.len() as u64);
@@ -481,6 +695,7 @@ fn typed_fast_copy_fallback_runs_generic_once_and_records_fallback_after_fast() 
         overwrite_backup: None,
         on_copy_path: Some(&sink),
         force_generic_copy: false,
+        require_copy_proof: false,
         trash: &trash,
     };
     let item = PlanItem::copy_file(vp("/a.bin"), vp("/b.bin"), 16);
@@ -523,6 +738,7 @@ fn cross_device_fast_copy_fallback_is_silent_and_singular() {
         overwrite_backup: None,
         on_copy_path: Some(&sink),
         force_generic_copy: false,
+        require_copy_proof: false,
         trash: &trash,
     };
     let item = PlanItem::copy_file(vp("/a.bin"), vp("/b.bin"), 13);

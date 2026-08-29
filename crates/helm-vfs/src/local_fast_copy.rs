@@ -790,6 +790,7 @@ mod tests {
             &dest_vpath,
             &FastCopyOptions {
                 staging_tag: Some(tag.clone()),
+                require_proof: false,
             },
             &RootMutationLock::new(dir.path().to_path_buf()),
             &BoundRoot::open(dir.path()).expect("bound root"),
@@ -833,6 +834,7 @@ mod tests {
             &dest_vpath,
             &FastCopyOptions {
                 staging_tag: Some(tag),
+                require_proof: false,
             },
             &RootMutationLock::new(dir.path().to_path_buf()),
             &BoundRoot::open(dir.path()).expect("bound root"),
