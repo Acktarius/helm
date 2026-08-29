@@ -491,6 +491,10 @@ pub enum Query {
     /// Every job the queue holds, oldest first. Bounded by job count, never
     /// by the size of any job (ADR-0002) — see [`JobInfo`].
     Jobs,
+    /// Bounded workspace-global undo status. Contains only the source job,
+    /// operation label, state and disabled reason; never receipt effects or
+    /// pane ownership.
+    Undo,
     /// One job's state. `None` in the result when no such job exists.
     Job { job: JobId },
     /// A bounded window over one job's recorded failures.
@@ -604,6 +608,8 @@ pub enum QueryResult {
     Job(Option<JobInfo>),
     /// Answers [`Query::JobErrors`].
     JobErrors(JobErrorWindow),
+    /// Answers [`Query::Undo`].
+    Undo(UndoInfo),
     /// Answers [`Command::SubmitJob`], naming the job that was queued.
     ///
     /// A command that produces a value is unusual here, and deliberate: a
@@ -697,17 +703,19 @@ pub struct ConnectionInfo {
 
 /// Wire answer for [`Query::MultiRenamePreview`].
 ///
-/// Rows mirror core's last preview (source / destination / status). Undo
-/// flags report whether an apply has armed the single undo slot and whether
-/// that apply job has reached `Completed` (undo is only available then).
+/// Rows mirror core's last preview (source / destination / status). The apply
+/// id lets a dialog compare its operation with the workspace-global undo owner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MultiRenamePreviewResult {
     /// Last preview rows; empty when no preview has been computed yet.
     pub rows: Vec<MultiRenamePreviewRow>,
-    /// True once `file.multi_rename.apply` has armed the undo slot.
+    /// Last apply submitted by this workspace, retained only as bounded
+    /// observation metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apply_job_id: Option<JobId>,
+    /// True only while the global Ready slot belongs to `apply_job_id`.
     pub undo_slot_armed: bool,
-    /// True when the armed apply job's state is `Completed`. False when
-    /// unarmed, or armed but the job is still running / incomplete.
+    /// True when `apply_job_id` reached `Completed`.
     pub apply_job_completed: bool,
 }
 
@@ -3129,6 +3137,7 @@ mod tests {
                         destination: "readme.bak".into(),
                         status: MultiRenamePreviewStatus::Ok,
                     }],
+                    apply_job_id: Some(JobId::new(41)),
                     undo_slot_armed: false,
                     apply_job_completed: false,
                 },

@@ -1,12 +1,12 @@
-//! Multi-rename preview + single-slot undo on the workspace.
+//! Multi-rename preview + engine-owned undo on the workspace.
 //!
 //! Handlers in [`super::commands`] call into these methods. Preview stores
 //! the last computed rows for observation (handlers return `Result<()>`
-//! only). Apply arms a single undo slot with the apply job id and inverse
-//! pairs; undo checks clean completion then submits the reverse job.
+//! only). Apply remembers only its job id for preview ownership checks. The
+//! operation engine owns the semantic receipt and the only undo slot.
 
 use helm_api::JobId;
-use helm_ops::JobState;
+use helm_ops::{EngineUndoStatus, JobState, UndoOrigin};
 use helm_vfs::{ListOptions, VPath, VfsName};
 
 use crate::command::{CaseArg, MultiRenameArgs};
@@ -17,33 +17,33 @@ use crate::multi_rename::{
 
 use super::Workspace;
 
-/// Armed undo for one successful multi-rename apply (single slot).
-#[derive(Debug, Clone)]
-pub(crate) struct MultiRenameUndoSlot {
-    pub job_id: JobId,
-    pub inverse_pairs: Vec<(VPath, VPath)>,
-}
-
 impl Workspace {
     /// Last preview rows from `file.multi_rename.preview` / `apply`, if any.
     pub fn multi_rename_preview(&self) -> Option<&[PreviewRow]> {
         self.multi_rename_preview.as_deref()
     }
 
-    /// Undo availability for the wire preview query: `(slot_armed, apply_completed)`.
+    /// Apply ownership and undo availability for the wire preview query.
     ///
-    /// Armed once apply has stored the undo slot. `apply_completed` is true only
-    /// when that slot's apply job reports [`JobState::Completed`] — matching the
-    /// gate in [`Self::undo_multi_rename`].
-    pub fn multi_rename_undo_availability(&self) -> (bool, bool) {
-        let Some(slot) = self.multi_rename_undo.as_ref() else {
-            return (false, false);
+    /// The job id is observation metadata. `undo_slot_armed` is true only when
+    /// the engine's global Ready descriptor still belongs to that exact apply.
+    pub fn multi_rename_undo_availability(&self) -> (Option<JobId>, bool, bool) {
+        let Some(job_id) = self.last_multi_rename_apply_job else {
+            return (None, false, false);
         };
         let completed = self
             .engine()
-            .and_then(|engine| engine.job(slot.job_id))
+            .and_then(|engine| engine.job(job_id))
             .is_some_and(|summary| summary.state == JobState::Completed);
-        (true, completed)
+        let armed = self.engine().is_some_and(|engine| {
+            matches!(
+                engine.undo_status(),
+                EngineUndoStatus::Ready(descriptor)
+                    if descriptor.source_job_id() == job_id
+                        && descriptor.origin() == UndoOrigin::MultiRename
+            )
+        });
+        (Some(job_id), armed, completed)
     }
 
     /// Compute preview for the active selection + rules; store on the workspace.
@@ -69,7 +69,7 @@ impl Workspace {
         Ok(rows)
     }
 
-    /// Validate preview and submit one MultiRename job; arm the undo slot.
+    /// Validate preview and submit one ordinary MultiRename job.
     pub(crate) fn apply_multi_rename(&mut self, args: &MultiRenameArgs) -> Result<()> {
         let paths = self.chosen_paths()?;
         let rows = self.run_multi_rename_preview(args)?;
@@ -82,14 +82,12 @@ impl Workspace {
 
         let parent = self.active_tab_path();
         let mut pairs: Vec<(VPath, VPath)> = Vec::new();
-        let mut inverse: Vec<(VPath, VPath)> = Vec::new();
         for (path, row) in paths.iter().zip(rows.iter()) {
             if row.status == PreviewStatus::Unchanged {
                 continue;
             }
             let mut to = parent.clone();
             to.push(VfsName::from(row.destination.as_str()));
-            inverse.push((to.clone(), path.clone()));
             pairs.push((path.clone(), to));
         }
         if pairs.is_empty() {
@@ -100,36 +98,38 @@ impl Workspace {
             helm_ops::JobRequest::MultiRename { pairs },
             helm_ops::ConflictPolicy::Fail,
         )?;
-        self.multi_rename_undo = Some(MultiRenameUndoSlot {
-            job_id,
-            inverse_pairs: inverse,
-        });
+        self.last_multi_rename_apply_job = Some(job_id);
         Ok(())
     }
 
-    /// Submit the reverse MultiRename for the armed undo slot.
+    /// Compatibility alias for global undo while this multi-rename owns it.
     pub(crate) fn undo_multi_rename(&mut self) -> Result<()> {
-        let slot = self
-            .multi_rename_undo
-            .as_ref()
-            .ok_or(CoreError::MultiRenameNoUndo)?;
-        if slot.inverse_pairs.is_empty() {
-            return Err(CoreError::MultiRenameNoUndo);
+        let status = self.engine().ok_or(CoreError::NoEngine)?.undo_status();
+        match status {
+            EngineUndoStatus::Busy => Err(CoreError::UndoBusy),
+            EngineUndoStatus::Empty => Err(CoreError::MultiRenameNoUndo),
+            EngineUndoStatus::Ready(descriptor)
+                if descriptor.origin() == UndoOrigin::MultiRename
+                    && self
+                        .last_multi_rename_apply_job
+                        .is_none_or(|job_id| descriptor.source_job_id() == job_id) =>
+            {
+                self.submit_undo()
+            }
+            EngineUndoStatus::Unavailable(descriptor)
+                if descriptor.origin() == UndoOrigin::MultiRename
+                    && self
+                        .last_multi_rename_apply_job
+                        .is_none_or(|job_id| descriptor.source_job_id() == job_id) =>
+            {
+                Err(CoreError::UndoUnsupported(descriptor.reason().to_owned()))
+            }
+            EngineUndoStatus::Ready(_) | EngineUndoStatus::Unavailable(_) => {
+                Err(CoreError::UndoUnsupported(
+                    "the global undo slot belongs to a newer operation".into(),
+                ))
+            }
         }
-        let engine = self.engine().ok_or(CoreError::NoEngine)?;
-        let summary = engine
-            .job(slot.job_id)
-            .ok_or(CoreError::MultiRenameNoUndo)?;
-        if summary.state != JobState::Completed {
-            return Err(CoreError::MultiRenameApplyIncomplete);
-        }
-        let pairs = slot.inverse_pairs.clone();
-        self.submit_job_returning_id(
-            helm_ops::JobRequest::MultiRename { pairs },
-            helm_ops::ConflictPolicy::Fail,
-        )?;
-        self.multi_rename_undo = None;
-        Ok(())
     }
 
     fn sibling_basenames(&self) -> Result<Vec<String>> {

@@ -12,7 +12,10 @@ use helm_ops::{
 };
 use helm_platform::trash::{FakeTrash, Trash, TrashMoveOutcome};
 use helm_testkit::{FakeVfs, FaultRule, OpKind};
-use helm_vfs::{LocalProvider, UndoBackupTag, VPath, VfsError, VfsProvider, WriteOptions};
+use helm_vfs::{
+    LocalProvider, MountTable, MountedProvider, UndoBackupTag, VPath, VfsError, VfsProvider,
+    WriteOptions,
+};
 
 fn path(value: &str) -> VPath {
     VPath::parse(value).expect("valid test path")
@@ -104,6 +107,74 @@ fn replace_bytes(provider: &dyn VfsProvider, target: &VPath, bytes: &[u8]) {
         .expect("open replacement");
     writer.write_all(bytes).expect("write replacement");
     writer.finish().expect("publish replacement");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn changing_the_live_mount_map_disables_existing_and_new_undo() {
+    let queue = tempfile::tempdir().expect("queue directory");
+    let original_root = tempfile::tempdir().expect("original root");
+    let replacement_root = tempfile::tempdir().expect("replacement root");
+    let root = path("/");
+    let mut table = MountTable::new();
+    table.mount(
+        root.clone(),
+        Arc::new(LocalProvider::new(original_root.path().to_path_buf())),
+    );
+    let mounted = MountedProvider::new(table);
+    let identity = mounted
+        .stable_undo_identity()
+        .expect("Linux local mount has a stable identity");
+    let engine = Engine::open_with_provider_identity(
+        mounted.as_provider(),
+        ProviderIdentity::new(identity),
+        Journal::open(queue.path().join("queue.jsonl")).expect("open journal"),
+        |_| {},
+    )
+    .expect("open engine");
+
+    let original = engine
+        .submit(JobSpec::new(
+            JobRequest::CreateFile {
+                path: path("/created.txt"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit original create");
+    assert_eq!(engine.wait(original), Some(JobState::Completed));
+    assert!(matches!(engine.undo_status(), EngineUndoStatus::Ready(_)));
+
+    mounted.unmount(&root);
+    mounted.mount(
+        root,
+        Arc::new(LocalProvider::new(replacement_root.path().to_path_buf())),
+    );
+
+    let EngineUndoStatus::Unavailable(descriptor) = engine.undo_status() else {
+        panic!("changed mount ownership must disable undo");
+    };
+    assert!(descriptor.reason().contains("Storage locations changed"));
+    assert_undo_error(
+        engine.submit_undo().expect_err("undo must refuse"),
+        |error| matches!(error, UndoSubmitError::Unavailable { reason } if reason.contains("Storage locations changed")),
+    );
+    assert!(original_root.path().join("created.txt").is_file());
+    assert!(!replacement_root.path().join("created.txt").exists());
+
+    let newer = engine
+        .submit(JobSpec::new(
+            JobRequest::CreateFile {
+                path: path("/new.txt"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit create after mount change");
+    assert_eq!(engine.wait(newer), Some(JobState::Completed));
+    assert!(replacement_root.path().join("new.txt").is_file());
+    assert!(matches!(
+        engine.undo_status(),
+        EngineUndoStatus::Unavailable(_)
+    ));
 }
 
 #[test]
@@ -302,7 +373,7 @@ fn stale_whole_plan_preflight_submits_no_reverse_job_and_keeps_ready() {
         engine
             .submit_undo()
             .expect_err("stale preflight must refuse"),
-        |error| matches!(error, UndoSubmitError::Preflight(_)),
+        |error| matches!(error, UndoSubmitError::Preflight { .. }),
     );
     assert_eq!(engine.jobs().len(), 1);
     assert!(matches!(engine.undo_status(), EngineUndoStatus::Ready(_)));
@@ -371,7 +442,11 @@ fn one_mixed_receipt_runs_every_guarded_inverse_in_reverse_order() {
     let journal_dir = tempfile::tempdir().expect("journal directory");
     let journal_path = journal_dir.path().join("queue.jsonl");
     let provider = Arc::new(LocalProvider::new(root.path().to_path_buf()));
-    let provider_identity = ProviderIdentity::new("local:mixed-undo");
+    let provider_identity = ProviderIdentity::new(
+        provider
+            .stable_undo_identity()
+            .unwrap_or_else(|| "local:mixed-undo".to_owned()),
+    );
 
     std::fs::write(root.path().join("created.txt"), b"created").expect("seed created");
     let created_proof = provider

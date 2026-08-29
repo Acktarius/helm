@@ -80,23 +80,31 @@ const CLEANUP_PENDING: &str = "cleanup-pending";
 const CLEANUP_DISCARDED: &str = "cleanup-discarded";
 const CLEANUP_COMPLETE: &str = "cleanup-complete";
 
-fn crash_receipt() -> UndoReceipt {
+fn crash_provider_identity(root: &Path) -> ProviderIdentity {
+    ProviderIdentity::new(
+        LocalProvider::new(root.to_path_buf())
+            .stable_undo_identity()
+            .unwrap_or_else(|| "crash:local".to_owned()),
+    )
+}
+
+fn crash_receipt(root: &Path) -> UndoReceipt {
     UndoReceipt::new(
         JobId::new(81),
         UndoOrigin::Copy,
         901,
         vec![UndoEffect::Created {
-            target: EffectPath::new(ProviderIdentity::new("crash:local"), vp("/created.txt")),
+            target: EffectPath::new(crash_provider_identity(root), vp("/created.txt")),
             proof: MutationProof::new(1, [81; MutationProof::TOKEN_LEN]),
         }],
     )
 }
 
-fn crash_backup() -> BackupOwnership {
+fn crash_backup(root: &Path) -> BackupOwnership {
     BackupOwnership::new(
         JobId::new(81),
         0,
-        EffectPath::new(ProviderIdentity::new("crash:local"), vp("/owned.txt")),
+        EffectPath::new(crash_provider_identity(root), vp("/owned.txt")),
         UndoBackupTag::new("crash-exact-backup-tag").expect("valid backup tag"),
     )
 }
@@ -137,9 +145,9 @@ fn record_reverse_submission(root: &Path, receipt: &UndoReceipt, reverse_job: Jo
 }
 
 fn hold_at_undo_checkpoint(root: &Path, checkpoint: &str) {
-    let receipt = crash_receipt();
+    let receipt = crash_receipt(root);
     if checkpoint == INVERSE_ITEM {
-        let identity = ProviderIdentity::new("crash:local");
+        let identity = crash_provider_identity(root);
         let provider = Arc::new(LocalProvider::new(root.to_path_buf()));
         std::fs::write(root.join("first.txt"), b"first").expect("write first");
         std::fs::write(root.join("second.txt"), b"second-before-kill").expect("write second");
@@ -231,7 +239,7 @@ fn hold_at_undo_checkpoint(root: &Path, checkpoint: &str) {
         checkpoint,
         CLEANUP_PENDING | CLEANUP_DISCARDED | CLEANUP_COMPLETE
     ) {
-        let backup = crash_backup();
+        let backup = crash_backup(root);
         std::fs::write(root.join("owned.txt"), b"exact old bytes").expect("write old bytes");
         let provider = LocalProvider::new(root.to_path_buf());
         provider
@@ -269,7 +277,7 @@ fn hold_at_undo_checkpoint(root: &Path, checkpoint: &str) {
     let mut journal = Journal::open(root.join("queue.jsonl")).expect("journal");
     match checkpoint {
         RECEIPT_ONLY => {
-            let backup = crash_backup();
+            let backup = crash_backup(root);
             std::fs::write(root.join("owned.txt"), b"exact old bytes").expect("write old bytes");
             LocalProvider::new(root.to_path_buf())
                 .stash_undo_backup(backup.destination().path(), backup.tag())
@@ -554,7 +562,7 @@ fn kill_after_receipt_before_ready_recovers_empty_and_keeps_exact_backup() {
     assert_eq!(recovered.undo, RecoveredUndo::Empty);
     assert_eq!(recovered.pending_backups.len(), 1);
     let backup = &recovered.pending_backups[0];
-    assert_eq!(backup.ownership, crash_backup());
+    assert_eq!(backup.ownership, crash_backup(root));
     LocalProvider::new(root.to_path_buf())
         .restore_undo_backup(
             backup.ownership.destination().path(),
@@ -574,7 +582,7 @@ fn kill_after_ready_marker_recovers_the_exact_ready_receipt() {
     kill_at_undo_checkpoint(root, READY);
 
     let recovered = helm_ops::replay(root.join("queue.jsonl")).expect("replay ready checkpoint");
-    assert_eq!(recovered.undo, RecoveredUndo::Ready(crash_receipt()));
+    assert_eq!(recovered.undo, RecoveredUndo::Ready(crash_receipt(root)));
 }
 
 #[test]
@@ -591,7 +599,7 @@ fn kill_after_spend_preparation_before_reverse_submission_is_conservative() {
     assert_eq!(
         recovered.undo,
         RecoveredUndo::Consuming {
-            receipt: crash_receipt(),
+            receipt: crash_receipt(root),
             reverse_job: JobId::new(1),
         },
         "durable preparation must consume the ready offer before reverse submission"
@@ -610,7 +618,7 @@ fn kill_after_reverse_submission_before_spend_cannot_offer_ready_twice() {
     assert_eq!(
         recovered.undo,
         RecoveredUndo::Consuming {
-            receipt: crash_receipt(),
+            receipt: crash_receipt(root),
             reverse_job: JobId::new(1),
         }
     );
@@ -624,7 +632,7 @@ fn kill_after_spend_marker_recovers_spent() {
 
     let recovered = helm_ops::replay(root.join("queue.jsonl")).expect("replay spent checkpoint");
     assert_eq!(recovered.jobs.len(), 1);
-    assert_eq!(recovered.undo, RecoveredUndo::Spent(crash_receipt()));
+    assert_eq!(recovered.undo, RecoveredUndo::Spent(crash_receipt(root)));
 }
 
 #[test]
@@ -645,7 +653,7 @@ fn kill_after_one_inverse_item_checkpoint_does_not_repeat_it() {
         .expect("recreate checkpointed output");
     let engine = Engine::open_with_provider_identity(
         Arc::new(LocalProvider::new(root.to_path_buf())) as Arc<_>,
-        ProviderIdentity::new("crash:local"),
+        crash_provider_identity(root),
         Journal::open(root.join("queue.jsonl")).expect("journal"),
         |_| {},
     )
@@ -678,7 +686,7 @@ fn kill_after_one_inverse_item_checkpoint_does_not_repeat_it() {
 fn reopen_crash_cleanup(root: &Path) -> Engine {
     Engine::open_with_provider_identity(
         Arc::new(LocalProvider::new(root.to_path_buf())) as Arc<_>,
-        ProviderIdentity::new("crash:local"),
+        crash_provider_identity(root),
         Journal::open(root.join("queue.jsonl")).expect("journal"),
         |_| {},
     )
@@ -692,13 +700,15 @@ fn kill_after_cleanup_pending_retries_the_exact_discard() {
     kill_at_undo_checkpoint(root, CLEANUP_PENDING);
 
     let before = helm_ops::replay(root.join("queue.jsonl")).expect("replay cleanup pending");
-    assert_eq!(before.pending_backup_cleanups, vec![crash_backup()]);
+    assert_eq!(before.pending_backup_cleanups, vec![crash_backup(root)]);
     assert_eq!(before.pending_backups.len(), 1);
     let engine = reopen_crash_cleanup(root);
     assert!(engine.pending_backup_cleanups().is_empty());
     assert!(matches!(
-        LocalProvider::new(root.to_path_buf())
-            .restore_undo_backup(crash_backup().destination().path(), crash_backup().tag()),
+        LocalProvider::new(root.to_path_buf()).restore_undo_backup(
+            crash_backup(root).destination().path(),
+            crash_backup(root).tag(),
+        ),
         Err(VfsError::NotFound { .. })
     ));
     drop(engine);
@@ -714,10 +724,12 @@ fn kill_after_cleanup_discard_before_complete_retries_idempotently() {
     kill_at_undo_checkpoint(root, CLEANUP_DISCARDED);
 
     let before = helm_ops::replay(root.join("queue.jsonl")).expect("replay discarded cleanup");
-    assert_eq!(before.pending_backup_cleanups, vec![crash_backup()]);
+    assert_eq!(before.pending_backup_cleanups, vec![crash_backup(root)]);
     assert!(matches!(
-        LocalProvider::new(root.to_path_buf())
-            .restore_undo_backup(crash_backup().destination().path(), crash_backup().tag()),
+        LocalProvider::new(root.to_path_buf()).restore_undo_backup(
+            crash_backup(root).destination().path(),
+            crash_backup(root).tag(),
+        ),
         Err(VfsError::NotFound { .. })
     ));
     let engine = reopen_crash_cleanup(root);
@@ -738,8 +750,10 @@ fn kill_after_cleanup_complete_recovers_no_pending_work() {
     assert!(recovered.pending_backup_cleanups.is_empty());
     assert!(recovered.pending_backups.is_empty());
     assert!(matches!(
-        LocalProvider::new(root.to_path_buf())
-            .restore_undo_backup(crash_backup().destination().path(), crash_backup().tag()),
+        LocalProvider::new(root.to_path_buf()).restore_undo_backup(
+            crash_backup(root).destination().path(),
+            crash_backup(root).tag(),
+        ),
         Err(VfsError::NotFound { .. })
     ));
 }

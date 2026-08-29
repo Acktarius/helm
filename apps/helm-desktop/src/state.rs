@@ -590,8 +590,18 @@ fn attach_queue_engine(workspace: &mut Workspace, dir: &Path) -> Result<(), Stri
     let journal =
         helm_ops::Journal::open(dir.join("queue.jsonl")).map_err(|err| err.to_string())?;
     let provider = workspace.vfs_provider();
+    let provider_identity = provider.stable_undo_identity();
     let sink = workspace.job_event_sink();
-    let engine = helm_ops::Engine::open(provider, journal, sink).map_err(|err| err.to_string())?;
+    let engine = match provider_identity {
+        Some(identity) => helm_ops::Engine::open_with_provider_identity(
+            provider,
+            helm_ops::ProviderIdentity::new(identity),
+            journal,
+            sink,
+        ),
+        None => helm_ops::Engine::open(provider, journal, sink),
+    }
+    .map_err(|err| err.to_string())?;
     workspace.attach_engine(Arc::new(engine));
     Ok(())
 }

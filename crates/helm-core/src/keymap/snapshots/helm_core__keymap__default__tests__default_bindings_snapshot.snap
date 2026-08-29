@@ -19,6 +19,7 @@ file.pack -> Alt+F5
 file.rename -> Shift+F6
 file.trash -> Delete
 file.trash -> F8
+file.undo -> Ctrl+Z
 find.start -> Alt+F7
 hotlist.go -> Ctrl+D
 nav.enter -> Ctrl+PgDn

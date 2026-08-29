@@ -404,6 +404,36 @@ mod tests {
     }
 
     #[test]
+    fn user_rebind_of_shipped_ctrl_z_takes_precedence() {
+        let default = default_keymap().expect("shipped default loads");
+        let user = keymap_from(vec![("Ctrl+Z", "nav.parent")]);
+        let composed = compose(&default, None, None, &user);
+
+        assert_eq!(
+            resolve_one(&composed, "Ctrl+Z"),
+            Resolution::Command {
+                id: "nav.parent".into(),
+                args: serde_json::Value::Null,
+            }
+        );
+    }
+
+    #[test]
+    fn user_mask_of_shipped_ctrl_z_takes_precedence() {
+        let default = default_keymap().expect("shipped default loads");
+        assert_eq!(
+            command_id(&resolve_one(&default, "Ctrl+Z")),
+            "file.undo",
+            "fixture requires the shipped undo binding"
+        );
+        let sequence = super::super::chord::parse_chord_sequence("Ctrl+Z").expect("Ctrl+Z parses");
+        let user = Keymap::from_bindings(HashMap::new(), [sequence].into_iter().collect());
+        let composed = compose(&default, None, None, &user);
+
+        assert_eq!(resolve_one(&composed, "Ctrl+Z"), Resolution::Unbound);
+    }
+
+    #[test]
     fn user_override_beats_preset() {
         let (default, preset, _variant, user) = four_layer_fixture();
         let composed = compose(&default, Some(&preset), None, &user);

@@ -46,7 +46,8 @@ use crate::runner::{
 };
 use crate::{
     execute_reverse_item_with_trash, plan_reversal, preflight_reverse_plan_with_trash,
-    ReverseExecutionMode, ReverseItemOutcome, ReversePlanItem,
+    ReverseExecutionMode, ReverseItemOutcome, ReversePlan, ReversePlanItem, ReversePreflightError,
+    ReverseRefusal,
 };
 use crate::{
     BackupOwnership, EffectPath, ProviderIdentity, UndoEffect, UndoOrigin, UndoReceipt,
@@ -309,6 +310,12 @@ impl JobRecord {
 struct Shared {
     provider: Arc<dyn VfsProvider + Send + Sync>,
     provider_identity: Option<ProviderIdentity>,
+    /// Whether the provider minted an identity when this engine was opened.
+    ///
+    /// Such providers can change the storage namespace behind a shared
+    /// facade (for example, a mutable mount table), so every undo-sensitive
+    /// path must keep comparing the live token with the configured one.
+    require_live_provider_identity: bool,
     /// Platform trash port for [`crate::ItemAction::Trash`] items.
     trash: Arc<dyn Trash>,
     jobs: Mutex<BTreeMap<u64, JobRecord>>,
@@ -334,6 +341,43 @@ struct Shared {
     undo_slot: Mutex<RecoveredUndo>,
     /// Serializes ordinary and undo submission through their active-state check.
     submission_lock: Mutex<()>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderIdentityIssue {
+    Unconfigured,
+    Changed,
+}
+
+impl ProviderIdentityIssue {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Unconfigured => "Undo requires a stable storage identity",
+            Self::Changed => "Storage locations changed since this action",
+        }
+    }
+}
+
+/// Return the configured identity only while it still names the provider's
+/// live storage namespace.
+///
+/// Providers used by tests and third parties may receive an explicit identity
+/// without implementing `stable_undo_identity`; that remains supported. Once
+/// a provider has minted a live token, however, losing or changing it must
+/// fail closed because paths may now route to different storage.
+fn validated_provider_identity(
+    shared: &Shared,
+) -> std::result::Result<&ProviderIdentity, ProviderIdentityIssue> {
+    let configured = shared
+        .provider_identity
+        .as_ref()
+        .ok_or(ProviderIdentityIssue::Unconfigured)?;
+    match shared.provider.stable_undo_identity() {
+        Some(live) if live != configured.as_str() => Err(ProviderIdentityIssue::Changed),
+        Some(_) => Ok(configured),
+        None if shared.require_live_provider_identity => Err(ProviderIdentityIssue::Changed),
+        None => Ok(configured),
+    }
 }
 
 /// Write a record, and treat failure as fatal to the job it describes.
@@ -385,28 +429,31 @@ fn remember_backup_checkpoint(
 }
 
 fn bind_item_mutations(
-    provider_identity: Option<&ProviderIdentity>,
+    provider_identity: std::result::Result<&ProviderIdentity, ProviderIdentityIssue>,
     mutations: Vec<ItemMutation>,
 ) -> JobUndoFacts {
     let mut facts = JobUndoFacts::default();
     for mutation in mutations {
-        let Some(identity) = provider_identity.cloned() else {
-            let path = match &mutation {
-                ItemMutation::Created { target, .. } | ItemMutation::Replaced { target, .. } => {
-                    target
-                }
-                ItemMutation::Relocated { to, .. } => to,
-                ItemMutation::Trashed { original, .. } => original,
-                ItemMutation::Irreversible { reason } => {
-                    facts.unavailable_reasons.push(reason.clone());
-                    continue;
-                }
-            };
-            facts.unavailable_reasons.push(format!(
-                "{} changed, but the engine has no stable provider identity",
-                path.display()
-            ));
-            continue;
+        let identity = match provider_identity {
+            Ok(identity) => identity.clone(),
+            Err(issue) => {
+                let path = match &mutation {
+                    ItemMutation::Created { target, .. }
+                    | ItemMutation::Replaced { target, .. } => target,
+                    ItemMutation::Relocated { to, .. } => to,
+                    ItemMutation::Trashed { original, .. } => original,
+                    ItemMutation::Irreversible { reason } => {
+                        facts.unavailable_reasons.push(reason.clone());
+                        continue;
+                    }
+                };
+                facts.unavailable_reasons.push(format!(
+                    "{} changed, but {}",
+                    path.display(),
+                    issue.reason().to_lowercase()
+                ));
+                continue;
+            }
         };
         let effect = match mutation {
             ItemMutation::Created { target, proof } => crate::UndoEffect::Created {
@@ -629,6 +676,60 @@ fn reverse_job_record(
     }
 }
 
+/// Resolve a preflight item index back to the exact public path it guarded.
+fn reverse_preflight_target(
+    plan: &ReversePlan,
+    error: &ReversePreflightError,
+) -> Option<helm_vfs::VPath> {
+    let (item_index, refusal) = match error {
+        ReversePreflightError::Refused { item_index, reason } => (*item_index, Some(reason)),
+        ReversePreflightError::Failed { item_index, .. }
+        | ReversePreflightError::TrashFailed { item_index, .. } => (*item_index, None),
+    };
+    let item = plan.items().get(item_index)?;
+    let path = match item {
+        ReversePlanItem::RemoveCreated { target, .. }
+        | ReversePlanItem::RestoreReplaced { target, .. } => target.path(),
+        ReversePlanItem::Relocate {
+            source,
+            destination,
+            ..
+        } => {
+            if matches!(refusal, Some(ReverseRefusal::DestinationOccupied)) {
+                destination.path()
+            } else {
+                source.path()
+            }
+        }
+        ReversePlanItem::RestoreTrashed { original, .. } => original.path(),
+    };
+    Some(path.clone())
+}
+
+fn reverse_plan_matches_provider(plan: &ReversePlan, identity: &ProviderIdentity) -> bool {
+    plan.items().iter().all(|item| match item {
+        ReversePlanItem::RemoveCreated { target, .. } => target.provider() == identity,
+        ReversePlanItem::Relocate {
+            source,
+            destination,
+            ..
+        } => source.provider() == identity && destination.provider() == identity,
+        ReversePlanItem::RestoreReplaced { target, backup, .. } => {
+            target.provider() == identity && backup.destination().provider() == identity
+        }
+        ReversePlanItem::RestoreTrashed { original, .. } => original.provider() == identity,
+    })
+}
+
+fn unavailable_status(receipt: &UndoReceipt, reason: impl Into<String>) -> EngineUndoStatus {
+    EngineUndoStatus::Unavailable(UndoUnavailable::new(
+        receipt.source_job_id(),
+        receipt.origin(),
+        receipt.submission_sequence(),
+        reason,
+    ))
+}
+
 impl Shared {
     /// Bump a job's generation and tell the caller. Must be called with the
     /// jobs lock held; the sink runs after it is released.
@@ -735,18 +836,24 @@ fn retire_replacement_backup(shared: &Arc<Shared>, ownership: BackupOwnership) {
 }
 
 fn attempt_pending_backup_cleanup(shared: &Arc<Shared>, ownership: &BackupOwnership) -> Result<()> {
-    let Some(provider_identity) = shared.provider_identity.as_ref() else {
-        let err = OpsError::InvalidRequest {
-            message: "stable provider identity is not configured; exact backup cleanup retained"
-                .to_owned(),
-        };
-        remember_backup_cleanup_failure(
-            shared,
-            ownership,
-            BackupCleanupFailureKind::ProviderIdentityUnconfigured,
-            err.to_string(),
-        );
-        return Err(err);
+    let provider_identity = match validated_provider_identity(shared) {
+        Ok(identity) => identity,
+        Err(issue) => {
+            let err = OpsError::InvalidRequest {
+                message: format!("{}; exact backup cleanup retained", issue.reason()),
+            };
+            remember_backup_cleanup_failure(
+                shared,
+                ownership,
+                if issue == ProviderIdentityIssue::Unconfigured {
+                    BackupCleanupFailureKind::ProviderIdentityUnconfigured
+                } else {
+                    BackupCleanupFailureKind::ProviderIdentityMismatch
+                },
+                err.to_string(),
+            );
+            return Err(err);
+        }
     };
     if ownership.destination().provider() != provider_identity {
         let err = OpsError::InvalidRequest {
@@ -833,10 +940,12 @@ impl Engine {
         provider: Arc<dyn VfsProvider + Send + Sync>,
         sink: impl Fn(JobEvent) + Send + Sync + 'static,
     ) -> Self {
+        let require_live_provider_identity = provider.stable_undo_identity().is_some();
         Self {
             shared: Arc::new(Shared {
                 provider,
                 provider_identity: None,
+                require_live_provider_identity,
                 trash: Arc::new(OsTrash::new()),
                 jobs: Mutex::new(BTreeMap::new()),
                 changed: Condvar::new(),
@@ -893,6 +1002,7 @@ impl Engine {
         mut journal: Journal,
         sink: impl Fn(JobEvent) + Send + Sync + 'static,
     ) -> Result<Self> {
+        let require_live_provider_identity = provider.stable_undo_identity().is_some();
         let recovered = journal.take_recovered();
 
         let mut jobs = BTreeMap::new();
@@ -912,6 +1022,7 @@ impl Engine {
             shared: Arc::new(Shared {
                 provider,
                 provider_identity,
+                require_live_provider_identity,
                 trash: Arc::new(OsTrash::new()),
                 jobs: Mutex::new(jobs),
                 changed: Condvar::new(),
@@ -1082,17 +1193,40 @@ impl Engine {
         {
             return EngineUndoStatus::Busy;
         }
-        match &*lock(&self.shared.undo_slot) {
+        let slot = lock(&self.shared.undo_slot).clone();
+        match slot {
             RecoveredUndo::Empty | RecoveredUndo::Spent(_) => EngineUndoStatus::Empty,
             RecoveredUndo::Consuming { .. } => EngineUndoStatus::Busy,
-            RecoveredUndo::Ready(receipt) => EngineUndoStatus::Ready(EngineUndoDescriptor {
-                source_job_id: receipt.source_job_id(),
-                origin: receipt.origin(),
-                submission_sequence: receipt.submission_sequence(),
-            }),
-            RecoveredUndo::Unavailable(descriptor) => {
-                EngineUndoStatus::Unavailable(descriptor.clone())
+            RecoveredUndo::Ready(receipt) => {
+                if lock(&self.shared.journal).is_none() {
+                    return unavailable_status(&receipt, "Undo requires a durable queue");
+                }
+                let provider_identity = match validated_provider_identity(&self.shared) {
+                    Ok(identity) => identity,
+                    Err(issue) => return unavailable_status(&receipt, issue.reason()),
+                };
+                let plan = match plan_reversal(&receipt) {
+                    Ok(plan) => plan,
+                    Err(error) => {
+                        return unavailable_status(
+                            &receipt,
+                            format!("Undo plan is not supported: {error}"),
+                        )
+                    }
+                };
+                if !reverse_plan_matches_provider(&plan, provider_identity) {
+                    return unavailable_status(
+                        &receipt,
+                        "Undo record belongs to a different storage provider",
+                    );
+                }
+                EngineUndoStatus::Ready(EngineUndoDescriptor {
+                    source_job_id: receipt.source_job_id(),
+                    origin: receipt.origin(),
+                    submission_sequence: receipt.submission_sequence(),
+                })
             }
+            RecoveredUndo::Unavailable(descriptor) => EngineUndoStatus::Unavailable(descriptor),
         }
     }
 
@@ -1108,11 +1242,15 @@ impl Engine {
         if lock(&self.shared.journal).is_none() {
             return Err(crate::UndoSubmitError::PersistenceUnavailable.into());
         }
-        let provider_identity = self
-            .shared
-            .provider_identity
-            .as_ref()
-            .ok_or(crate::UndoSubmitError::ProviderIdentityUnavailable)?;
+        let provider_identity = validated_provider_identity(&self.shared).map_err(|issue| {
+            if issue == ProviderIdentityIssue::Unconfigured {
+                crate::UndoSubmitError::ProviderIdentityUnavailable
+            } else {
+                crate::UndoSubmitError::Unavailable {
+                    reason: issue.reason().to_owned(),
+                }
+            }
+        })?;
 
         let mut slot = lock(&self.shared.undo_slot);
         let receipt = match &*slot {
@@ -1131,13 +1269,24 @@ impl Engine {
         };
 
         let plan = plan_reversal(&receipt).map_err(crate::UndoSubmitError::from)?;
-        preflight_reverse_plan_with_trash(
+        if !reverse_plan_matches_provider(&plan, provider_identity) {
+            return Err(crate::UndoSubmitError::Unavailable {
+                reason: "Undo record belongs to a different storage provider".to_owned(),
+            }
+            .into());
+        }
+        if let Err(source) = preflight_reverse_plan_with_trash(
             &plan,
             provider_identity,
             &*self.shared.provider,
             &*self.shared.trash,
-        )
-        .map_err(crate::UndoSubmitError::from)?;
+        ) {
+            return Err(crate::UndoSubmitError::Preflight {
+                target: reverse_preflight_target(&plan, &source),
+                source,
+            }
+            .into());
+        }
 
         let id = JobId::new(self.shared.next_id.fetch_add(1, Ordering::Relaxed));
         journal_write(&self.shared, |journal| {
@@ -1678,9 +1827,9 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                     }
                 }
             };
-            let backup_ownership = if let (true, Some(provider_identity)) = (
+            let backup_ownership = if let (true, Ok(provider_identity)) = (
                 lock(&shared.journal).is_some(),
-                shared.provider_identity.clone(),
+                validated_provider_identity(&shared).cloned(),
             ) {
                 let backup_tag = match UndoBackupTag::new(format!("j{id}-i{cursor}")) {
                     Ok(tag) => tag,
@@ -1761,7 +1910,8 @@ fn run_job(shared: Arc<Shared>, id: u64) {
             record.once = None;
             match outcome {
                 Executed::Done { bytes, mutations } => {
-                    let facts = bind_item_mutations(shared.provider_identity.as_ref(), mutations);
+                    let facts =
+                        bind_item_mutations(validated_provider_identity(&shared), mutations);
                     record.undo_facts.effects.extend(facts.effects.clone());
                     record
                         .undo_facts
@@ -1824,7 +1974,8 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                     }
                 }
                 Executed::FailedWithMutations { error, mutations } => {
-                    let facts = bind_item_mutations(shared.provider_identity.as_ref(), mutations);
+                    let facts =
+                        bind_item_mutations(validated_provider_identity(&shared), mutations);
                     record.undo_facts.effects.extend(facts.effects.clone());
                     record
                         .undo_facts
@@ -1982,15 +2133,15 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
             return;
         };
 
-        let outcome = match shared.provider_identity.as_ref() {
-            Some(provider_identity) => execute_reverse_item_with_trash(
+        let outcome = match validated_provider_identity(&shared) {
+            Ok(provider_identity) => execute_reverse_item_with_trash(
                 &item,
                 provider_identity,
                 &*shared.provider,
                 &*shared.trash,
                 ReverseExecutionMode::Fresh,
             ),
-            None => ReverseItemOutcome::Refused(crate::ReverseRefusal::ProviderIdentityMismatch),
+            Err(_) => ReverseItemOutcome::Refused(crate::ReverseRefusal::ProviderIdentityMismatch),
         };
         let restored_backup = if matches!(
             outcome,

@@ -302,8 +302,8 @@ pub struct Workspace {
     system_opener: Arc<dyn helm_platform::opener::SystemOpener>,
     /// Last multi-rename preview rows (`file.multi_rename.preview` / apply).
     multi_rename_preview: Option<Vec<crate::PreviewRow>>,
-    /// Single-slot multi-rename undo armed by a successful apply submit.
-    multi_rename_undo: Option<multi_rename::MultiRenameUndoSlot>,
+    /// Last apply job, used only to compare preview ownership with global undo.
+    last_multi_rename_apply_job: Option<helm_api::JobId>,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -517,7 +517,7 @@ impl Workspace {
             terminal_launcher: terminal::default_terminal_launcher(),
             system_opener: open_system::default_system_opener(),
             multi_rename_preview: None,
-            multi_rename_undo: None,
+            last_multi_rename_apply_job: None,
         })
     }
 

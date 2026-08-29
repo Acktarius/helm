@@ -46,6 +46,20 @@ mod tests {
         default_keymap().expect("shipped default.toml must load without error");
     }
 
+    /// operation-undo: the shipped shortcut resolves through core to the
+    /// one registered global file-operation undo command.
+    #[test]
+    fn ctrl_z_resolves_exactly_to_global_file_undo() {
+        let keymap = default_keymap().expect("load");
+        assert_eq!(
+            resolve_one(&keymap, "Ctrl+Z"),
+            Resolution::Command {
+                id: "file.undo".into(),
+                args: serde_json::Value::Null,
+            }
+        );
+    }
+
     /// keymap spec, "TC navigation bindings resolve" scenario.
     #[test]
     fn tc_navigation_bindings_resolve() {

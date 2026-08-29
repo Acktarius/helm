@@ -85,9 +85,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use helm_api::{
     ApiError, ApiErrorKind, ChordResolution, Command, ConflictDecision, ConflictPolicy,
     ConnectionInfo, EnumerationPhase, Event, JobId, JobInfo, JobState, JobSubmission, PaneSide,
-    Query, QueryResult, SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabId, VPathRepr,
-    ViewHexWindow, ViewImageFormat, ViewImageInfo, ViewPayload, ViewResult, ViewSearchDirection,
-    ViewSearchPhase, ViewSearchState, ViewTextWindow, WindowResult,
+    Query, QueryResult, SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabId, UndoState,
+    VPathRepr, ViewHexWindow, ViewImageFormat, ViewImageInfo, ViewPayload, ViewResult,
+    ViewSearchDirection, ViewSearchPhase, ViewSearchState, ViewTextWindow, WindowResult,
 };
 #[cfg(feature = "dev-fixtures")]
 use helm_core::list_window;
@@ -3554,7 +3554,17 @@ fn settle_workspace_queue(
     let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
     let jobs = loop {
         let jobs = workspace_jobs(ws, ctx)?;
-        if jobs.iter().all(job_has_settled) {
+        let undo_busy = match handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Undo)
+            .map_err(|e| CliError::Msg(describe_api_error(&e)))?
+        {
+            QueryResult::Undo(info) => info.state == UndoState::Busy,
+            other => {
+                unreachable!("Query::Undo always answers with QueryResult::Undo, got {other:?}")
+            }
+        };
+        let all_settled = jobs.iter().all(job_has_settled);
+        let all_terminal = jobs.iter().all(|info| info.state.is_terminal());
+        if all_settled && (!all_terminal || !undo_busy) {
             break jobs;
         }
         if Instant::now() >= deadline {
@@ -5708,11 +5718,20 @@ fn open_engine(
     let journal = helm_ops::Journal::open(dir.join("queue.jsonl"))
         .map_err(|err| CliError::Msg(err.to_string()))?;
     let provider = workspace.vfs_provider();
+    let provider_identity = provider.stable_undo_identity();
     let sink = workspace.job_event_sink();
     // Default trash is OsTrash inside Engine::open; tests inject FakeTrash via
     // `QueueSession::open_with_trash` so 4.2 can settle without a real bin.
-    let engine = helm_ops::Engine::open(provider, journal, sink)
-        .map_err(|err| CliError::Msg(err.to_string()))?;
+    let engine = match provider_identity {
+        Some(identity) => helm_ops::Engine::open_with_provider_identity(
+            provider,
+            helm_ops::ProviderIdentity::new(identity),
+            journal,
+            sink,
+        ),
+        None => helm_ops::Engine::open(provider, journal, sink),
+    }
+    .map_err(|err| CliError::Msg(err.to_string()))?;
     Ok(match trash {
         Some(trash) => engine.with_trash(trash),
         None => engine,

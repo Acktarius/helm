@@ -33,6 +33,39 @@ fn ready_job(engine: &Engine) -> helm_api::JobId {
 }
 
 #[test]
+fn reopening_under_a_different_provider_identity_is_unavailable() {
+    let directory = tempfile::tempdir().expect("journal directory");
+    let journal_path = directory.path().join("queue.jsonl");
+    let vfs = Arc::new(FakeVfs::builder().build());
+    let engine = durable_engine(&vfs, Journal::open(&journal_path).expect("open journal"));
+    let job = engine
+        .submit(JobSpec::new(
+            JobRequest::CreateFile {
+                path: path("/created.txt"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit create");
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    assert!(matches!(engine.undo_status(), EngineUndoStatus::Ready(_)));
+    drop(engine);
+
+    let reopened = Engine::open_with_provider_identity(
+        Arc::clone(&vfs) as Arc<_>,
+        ProviderIdentity::new("fake:different-provider"),
+        Journal::open(&journal_path).expect("reopen journal"),
+        |_| {},
+    )
+    .expect("reopen engine");
+    let EngineUndoStatus::Unavailable(descriptor) = reopened.undo_status() else {
+        panic!("a receipt from another provider must not be ready");
+    };
+    assert_eq!(descriptor.source_job_id(), job);
+    assert!(descriptor.reason().contains("different storage provider"));
+    assert!(vfs.metadata(&path("/created.txt")).is_ok());
+}
+
+#[test]
 fn completed_with_errors_arms_only_its_successful_effects_and_survives_restart() {
     let directory = tempfile::tempdir().expect("journal directory");
     let journal_path = directory.path().join("queue.jsonl");
@@ -71,6 +104,7 @@ fn completed_with_errors_arms_only_its_successful_effects_and_survives_restart()
 
 #[test]
 fn zero_mutation_and_parked_jobs_do_not_replace_the_older_slot() {
+    let directory = tempfile::tempdir().expect("journal directory");
     let vfs = Arc::new(
         FakeVfs::builder()
             .file_with_content("/source.txt", b"source".to_vec())
@@ -78,8 +112,10 @@ fn zero_mutation_and_parked_jobs_do_not_replace_the_older_slot() {
             .file_with_content("/out/source.txt", b"occupied".to_vec())
             .build(),
     );
-    let engine = Engine::new(Arc::clone(&vfs) as Arc<_>, |_| {})
-        .with_provider_identity(ProviderIdentity::new("fake:undo-slot"));
+    let engine = durable_engine(
+        &vfs,
+        Journal::open(directory.path().join("queue.jsonl")).expect("open journal"),
+    );
     let older = engine
         .submit(JobSpec::new(
             JobRequest::CreateFile {
@@ -128,6 +164,7 @@ fn zero_mutation_and_parked_jobs_do_not_replace_the_older_slot() {
 
 #[test]
 fn a_cancelled_job_with_one_completed_item_arms_that_subset() {
+    let directory = tempfile::tempdir().expect("journal directory");
     let vfs = Arc::new(
         FakeVfs::builder()
             .file_with_content("/first.txt", b"first".to_vec())
@@ -136,8 +173,10 @@ fn a_cancelled_job_with_one_completed_item_arms_that_subset() {
             .file_with_content("/out/second.txt", b"occupied".to_vec())
             .build(),
     );
-    let engine = Engine::new(Arc::clone(&vfs) as Arc<_>, |_| {})
-        .with_provider_identity(ProviderIdentity::new("fake:undo-slot"));
+    let engine = durable_engine(
+        &vfs,
+        Journal::open(directory.path().join("queue.jsonl")).expect("open journal"),
+    );
     let job = engine
         .submit(JobSpec::new(
             JobRequest::Copy {

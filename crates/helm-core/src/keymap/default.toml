@@ -257,6 +257,12 @@ command = "select.all"
 # unrecognised key name, so a binding using it would fail to load rather than
 # fail loudly.
 
+# Workspace-global undo. Frontends forward this chord to core; the operation
+# engine decides whether the latest completed file job can be reversed.
+[[binding]]
+chord = "Ctrl+Z"
+command = "file.undo"
+
 [[binding]]
 chord = "F3"
 command = "view.open"

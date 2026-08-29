@@ -196,6 +196,23 @@ pub enum CoreError {
     /// The operation engine refused the request.
     #[error("operation engine: {0}")]
     Ops(String),
+    /// No global undo slot is armed, or the prior slot was already spent.
+    #[error("there is no ready operation to undo")]
+    UndoEmpty,
+    /// Another mutating job prevents global undo from running now.
+    #[error("file work is still active; wait for it to finish before undo")]
+    UndoBusy,
+    /// The latest operation has no complete safe inverse.
+    #[error("undo is unavailable: {0}")]
+    UndoUnsupported(String),
+    /// Filesystem state changed or collided with a recorded undo precondition.
+    #[error("undo refused because filesystem state changed: {reason}")]
+    UndoStaleState {
+        /// Affected path when the provider or trash port supplied one.
+        target: Option<String>,
+        /// Typed preflight refusal rendered for a person.
+        reason: String,
+    },
     /// Listing enumeration hit a deadline (first-batch or hard abort) before
     /// finishing — see [`crate::ListingDeadlinePolicy`].
     #[error("listing timed out before enumeration finished")]
@@ -739,6 +756,26 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some("select an entry, or move the cursor onto one"),
         ),
         CoreError::Ops(_) => (Kind::Ops, None, None),
+        CoreError::UndoEmpty => (
+            Kind::UndoEmpty,
+            None,
+            Some("complete a reversible file operation first"),
+        ),
+        CoreError::UndoBusy => (
+            Kind::UndoBusy,
+            None,
+            Some("wait for active file operations to finish"),
+        ),
+        CoreError::UndoUnsupported(_) => (
+            Kind::UndoUnsupported,
+            None,
+            Some("recover the item manually or complete another reversible operation"),
+        ),
+        CoreError::UndoStaleState { target, .. } => (
+            Kind::UndoStaleState,
+            target.clone(),
+            Some("resolve the changed or occupied path, then retry if it is still safe"),
+        ),
         CoreError::NoEngine => (
             Kind::NoEngine,
             None,
@@ -952,7 +989,7 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
 
 /// Best-effort target extraction from a [`VfsError`] — the failing path when
 /// the variant carries one, else `None`.
-fn vfs_target(err: &VfsError) -> Option<String> {
+pub(crate) fn vfs_target(err: &VfsError) -> Option<String> {
     match err {
         VfsError::NotFound { path }
         | VfsError::NoMount { path }
@@ -1054,8 +1091,7 @@ mod tests {
             "trash wording must not claim permanence, got: {message}"
         );
         assert_ne!(
-            message,
-            "permanent delete of `/left/beta.txt` requires confirmation",
+            message, "permanent delete of `/left/beta.txt` requires confirmation",
             "the Trash wording must differ from PermanentDelete's"
         );
         let api_err: helm_api::ApiError = err.into();

@@ -444,6 +444,34 @@ expression: rendered
           ]
         },
         {
+          "description": "No global undo slot is armed, or the prior slot was already spent.",
+          "type": "string",
+          "enum": [
+            "UndoEmpty"
+          ]
+        },
+        {
+          "description": "Another mutating job prevents global undo from running now.",
+          "type": "string",
+          "enum": [
+            "UndoBusy"
+          ]
+        },
+        {
+          "description": "The latest operation has no complete safe inverse.",
+          "type": "string",
+          "enum": [
+            "UndoUnsupported"
+          ]
+        },
+        {
+          "description": "Filesystem state changed or collided with a recorded undo precondition.",
+          "type": "string",
+          "enum": [
+            "UndoStaleState"
+          ]
+        },
+        {
           "description": "Listing enumeration hit a first-batch or hard deadline.",
           "type": "string",
           "enum": [
@@ -2196,7 +2224,7 @@ expression: rendered
       ]
     },
     "MultiRenamePreviewResult": {
-      "description": "Wire answer for [`Query::MultiRenamePreview`].\n\nRows mirror core's last preview (source / destination / status). Undo flags report whether an apply has armed the single undo slot and whether that apply job has reached `Completed` (undo is only available then).",
+      "description": "Wire answer for [`Query::MultiRenamePreview`].\n\nRows mirror core's last preview (source / destination / status). The apply id lets a dialog compare its operation with the workspace-global undo owner.",
       "type": "object",
       "required": [
         "apply_job_completed",
@@ -2205,8 +2233,17 @@ expression: rendered
       ],
       "properties": {
         "apply_job_completed": {
-          "description": "True when the armed apply job's state is `Completed`. False when unarmed, or armed but the job is still running / incomplete.",
+          "description": "True when `apply_job_id` reached `Completed`.",
           "type": "boolean"
+        },
+        "apply_job_id": {
+          "description": "Last apply submitted by this workspace, retained only as bounded observation metadata.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
         },
         "rows": {
           "description": "Last preview rows; empty when no preview has been computed yet.",
@@ -2216,7 +2253,7 @@ expression: rendered
           }
         },
         "undo_slot_armed": {
-          "description": "True once `file.multi_rename.apply` has armed the undo slot.",
+          "description": "True only while the global Ready slot belongs to `apply_job_id`.",
           "type": "boolean"
         }
       }
@@ -2568,6 +2605,13 @@ expression: rendered
           ]
         },
         {
+          "description": "Bounded workspace-global undo status. Contains only the source job, operation label, state and disabled reason; never receipt effects or pane ownership.",
+          "type": "string",
+          "enum": [
+            "Undo"
+          ]
+        },
+        {
           "description": "One job's state. `None` in the result when no such job exists.",
           "type": "object",
           "required": [
@@ -2910,6 +2954,19 @@ expression: rendered
           "properties": {
             "JobErrors": {
               "$ref": "#/definitions/JobErrorWindow"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::Undo`].",
+          "type": "object",
+          "required": [
+            "Undo"
+          ],
+          "properties": {
+            "Undo": {
+              "$ref": "#/definitions/UndoInfo"
             }
           },
           "additionalProperties": false
@@ -3435,6 +3492,74 @@ expression: rendered
           "$ref": "#/definitions/ThemeChoice"
         }
       }
+    },
+    "UndoInfo": {
+      "description": "Bounded, frontend-neutral status for the workspace-global undo action.",
+      "type": "object",
+      "required": [
+        "state"
+      ],
+      "properties": {
+        "disabled_reason": {
+          "description": "Short explanation shown when [`Self::state`] is not [`UndoState::Ready`].",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "operation_label": {
+          "description": "Short source-operation label, such as `\"copy\"`, when a slot exists.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_job_id": {
+          "description": "Job that owns the current undo descriptor, when there is one.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "state": {
+          "$ref": "#/definitions/UndoState"
+        }
+      }
+    },
+    "UndoState": {
+      "description": "Whether the workspace-global, single-step undo action can run.",
+      "oneOf": [
+        {
+          "description": "No operation is available to undo, including a slot already spent.",
+          "type": "string",
+          "enum": [
+            "Empty"
+          ]
+        },
+        {
+          "description": "Another mutating job prevents undo from running now.",
+          "type": "string",
+          "enum": [
+            "Busy"
+          ]
+        },
+        {
+          "description": "The latest operation has a safe inverse and can be undone now.",
+          "type": "string",
+          "enum": [
+            "Ready"
+          ]
+        },
+        {
+          "description": "The latest operation cannot be safely undone in Helm.",
+          "type": "string",
+          "enum": [
+            "Unavailable"
+          ]
+        }
+      ]
     },
     "ViewGotoLineArgs": {
       "description": "Arguments for `view.goto_line`; `line` is one-based.",

@@ -68,8 +68,8 @@ use helm_api::{
     ConnectionInfo, ConnectionKind as ApiConnectionKind, Event, HotlistEntry, JobConflict,
     JobError, JobErrorWindow, JobInfo, JobProgress, JobSubmission, LocationInfo,
     LocationKind as ApiLocationKind, PaneSide, PaneSnapshot, Query, QueryResult,
-    SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabHistory, TabSnapshot, VPathRepr,
-    WorkspaceSnapshot,
+    SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabHistory, TabSnapshot, UndoInfo,
+    UndoState, VPathRepr, WorkspaceSnapshot,
 };
 use helm_vfs::{FileType, VPath};
 
@@ -597,7 +597,7 @@ fn engine(workspace: &Workspace) -> Result<&std::sync::Arc<helm_ops::Engine>> {
 
 /// An engine refusal, as this crate's error.
 ///
-/// Two arms, not one. A [`helm_ops::OpsError::Vfs`] is a *filesystem* failure
+/// Typed branches, not one string conversion. A [`helm_ops::OpsError::Vfs`] is a *filesystem* failure
 /// that happened to be noticed by the queue, and it stays one: unwrapped into
 /// [`CoreError::Vfs`], it reaches the wire as `ApiErrorKind::Vfs` carrying the
 /// failing path in `target`, exactly like every other VFS failure — where
@@ -606,9 +606,10 @@ fn engine(workspace: &Workspace) -> Result<&std::sync::Arc<helm_ops::Engine>> {
 /// crate's error policy forbids ("map them faithfully, do not collapse
 /// everything into one stringly variant" — see [`crate::error`]'s `classify`).
 ///
-/// Everything else — [`helm_ops::OpsError::InvalidRequest`],
-/// [`helm_ops::OpsError::Journal`] — is about the queue rather than about a
-/// path, and becomes [`CoreError::Ops`] with the engine's own message.
+/// Undo submission errors keep their empty/busy/unsupported/stale class; the
+/// remaining variants — [`helm_ops::OpsError::InvalidRequest`] and
+/// [`helm_ops::OpsError::Journal`] — are about the queue rather than a path,
+/// and become [`CoreError::Ops`] with the engine's own message.
 /// `CoreError` cannot simply hold the `OpsError`: it is `Clone + PartialEq`
 /// and `OpsError` is neither.
 ///
@@ -620,7 +621,73 @@ fn engine(workspace: &Workspace) -> Result<&std::sync::Arc<helm_ops::Engine>> {
 pub(crate) fn from_ops(err: helm_ops::OpsError) -> CoreError {
     match err {
         helm_ops::OpsError::Vfs(inner) => CoreError::Vfs(inner),
+        helm_ops::OpsError::Undo(inner) => from_undo_submit(inner),
         other => CoreError::Ops(other.to_string()),
+    }
+}
+
+fn from_undo_submit(err: helm_ops::UndoSubmitError) -> CoreError {
+    match err {
+        helm_ops::UndoSubmitError::Empty | helm_ops::UndoSubmitError::Spent => CoreError::UndoEmpty,
+        helm_ops::UndoSubmitError::Busy | helm_ops::UndoSubmitError::Consuming => {
+            CoreError::UndoBusy
+        }
+        helm_ops::UndoSubmitError::Unavailable { reason } => CoreError::UndoUnsupported(reason),
+        helm_ops::UndoSubmitError::PersistenceUnavailable
+        | helm_ops::UndoSubmitError::ProviderIdentityUnavailable => {
+            CoreError::UndoUnsupported(err.to_string())
+        }
+        helm_ops::UndoSubmitError::Plan(inner) => CoreError::UndoUnsupported(inner.to_string()),
+        helm_ops::UndoSubmitError::Preflight { target, source } => {
+            from_reverse_preflight(target, source)
+        }
+    }
+}
+
+fn from_reverse_preflight(
+    target: Option<VPath>,
+    err: helm_ops::ReversePreflightError,
+) -> CoreError {
+    match err {
+        helm_ops::ReversePreflightError::Refused { reason, .. }
+            if matches!(
+                reason,
+                helm_ops::ReverseRefusal::ProviderIdentityMismatch
+                    | helm_ops::ReverseRefusal::Unsupported
+            ) =>
+        {
+            CoreError::UndoUnsupported(format!("reverse preflight refused: {reason:?}"))
+        }
+        helm_ops::ReversePreflightError::Refused { reason, .. } => CoreError::UndoStaleState {
+            target: target.map(|path| path.to_string()),
+            reason: format!("reverse preflight refused: {reason:?}"),
+        },
+        helm_ops::ReversePreflightError::Failed { error, .. } => {
+            if matches!(error, helm_vfs::VfsError::Unsupported { .. }) {
+                CoreError::UndoUnsupported(error.to_string())
+            } else {
+                CoreError::UndoStaleState {
+                    target: crate::error::vfs_target(&error)
+                        .or_else(|| target.map(|path| path.to_string())),
+                    reason: error.to_string(),
+                }
+            }
+        }
+        helm_ops::ReversePreflightError::TrashFailed { error, .. } => match error {
+            helm_platform::trash::TrashRestoreError::UnsupportedReceipt { .. } => {
+                CoreError::UndoUnsupported(error.to_string())
+            }
+            helm_platform::trash::TrashRestoreError::Collision { ref path }
+            | helm_platform::trash::TrashRestoreError::MissingOrSpent { ref path }
+            | helm_platform::trash::TrashRestoreError::Ambiguous { ref path }
+            | helm_platform::trash::TrashRestoreError::Refused { ref path, .. }
+            | helm_platform::trash::TrashRestoreError::Io { ref path, .. } => {
+                CoreError::UndoStaleState {
+                    target: Some(path.clone()),
+                    reason: error.to_string(),
+                }
+            }
+        },
     }
 }
 
@@ -686,6 +753,10 @@ fn handle_query_core(
             Ok(QueryResult::Jobs(
                 engine.jobs().iter().map(to_api_job_info).collect(),
             ))
+        }
+        Query::Undo => {
+            let engine = engine(workspace.ok_or(CoreError::NoWorkspace)?)?;
+            Ok(QueryResult::Undo(to_api_undo_info(engine.undo_status())))
         }
         Query::Job { job } => {
             let engine = engine(workspace.ok_or(CoreError::NoWorkspace)?)?;
@@ -1064,7 +1135,7 @@ fn to_api_view_image_format(format: crate::viewer::ImageFormat) -> helm_api::Vie
 }
 
 /// Build [`helm_api::MultiRenamePreviewResult`] from the workspace's last
-/// preview rows and undo slot / apply-job gate.
+/// preview rows and global undo / apply-job ownership.
 fn multi_rename_preview_result(workspace: &Workspace) -> helm_api::MultiRenamePreviewResult {
     let rows = workspace
         .multi_rename_preview()
@@ -1076,9 +1147,11 @@ fn multi_rename_preview_result(workspace: &Workspace) -> helm_api::MultiRenamePr
             status: to_api_multi_rename_preview_status(row.status),
         })
         .collect();
-    let (undo_slot_armed, apply_job_completed) = workspace.multi_rename_undo_availability();
+    let (apply_job_id, undo_slot_armed, apply_job_completed) =
+        workspace.multi_rename_undo_availability();
     helm_api::MultiRenamePreviewResult {
         rows,
+        apply_job_id,
         undo_slot_armed,
         apply_job_completed,
     }
@@ -1585,6 +1658,36 @@ fn to_api_job_info(summary: &helm_ops::JobSummary) -> JobInfo {
         skipped: summary.skipped,
         parked_on: summary.parked_on.as_ref().map(to_api_job_conflict),
         awaiting_resume: summary.awaiting_resume,
+    }
+}
+
+/// Project the engine-owned global undo slot onto its bounded wire shape.
+fn to_api_undo_info(status: helm_ops::EngineUndoStatus) -> UndoInfo {
+    match status {
+        helm_ops::EngineUndoStatus::Empty => UndoInfo {
+            state: UndoState::Empty,
+            source_job_id: None,
+            operation_label: None,
+            disabled_reason: Some("Nothing to undo".to_owned()),
+        },
+        helm_ops::EngineUndoStatus::Busy => UndoInfo {
+            state: UndoState::Busy,
+            source_job_id: None,
+            operation_label: None,
+            disabled_reason: Some("Wait for active file operations".to_owned()),
+        },
+        helm_ops::EngineUndoStatus::Ready(descriptor) => UndoInfo {
+            state: UndoState::Ready,
+            source_job_id: Some(descriptor.source_job_id()),
+            operation_label: Some(descriptor.origin().operation_label().to_owned()),
+            disabled_reason: None,
+        },
+        helm_ops::EngineUndoStatus::Unavailable(descriptor) => UndoInfo {
+            state: UndoState::Unavailable,
+            source_job_id: Some(descriptor.source_job_id()),
+            operation_label: Some(descriptor.origin().operation_label().to_owned()),
+            disabled_reason: Some(descriptor.reason().to_owned()),
+        },
     }
 }
 
@@ -3812,7 +3915,9 @@ mod dispatch_tests {
         }
     }
 
-    fn multi_rename_panel(vfs: Arc<FakeVfs>) -> (Workspace, Registry<Workspace>, Keymap) {
+    fn multi_rename_panel(
+        vfs: Arc<FakeVfs>,
+    ) -> (Workspace, Registry<Workspace>, Keymap, tempfile::TempDir) {
         use helm_vfs::VfsProvider;
 
         let provider = Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>;
@@ -3821,11 +3926,18 @@ mod dispatch_tests {
         let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
         wait_complete(ws.column(PaneSide::Left).active().session());
         wait_complete(ws.column(PaneSide::Right).active().session());
-        let engine = helm_ops::Engine::new(provider, ws.job_event_sink());
+        let journal_dir = tempfile::tempdir().expect("journal directory");
+        let engine = helm_ops::Engine::open_with_provider_identity(
+            provider,
+            helm_ops::ProviderIdentity::new("fake:multi-rename-preview"),
+            helm_ops::Journal::open(journal_dir.path().join("queue.jsonl")).expect("journal opens"),
+            ws.job_event_sink(),
+        )
+        .expect("engine opens");
         ws.attach_engine(Arc::new(engine));
         let registry = build_registry().expect("registry must build");
         let keymap = test_keymap();
-        (ws, registry, keymap)
+        (ws, registry, keymap, journal_dir)
     }
 
     fn select_txt(ws: &mut Workspace, registry: &Registry<Workspace>) {
@@ -3853,6 +3965,7 @@ mod dispatch_tests {
                 .expect("unarmed MultiRenamePreview must succeed with empty data"),
         );
         assert!(preview.rows.is_empty(), "no preview yet → empty rows");
+        assert_eq!(preview.apply_job_id, None);
         assert!(!preview.undo_slot_armed);
         assert!(!preview.apply_job_completed);
     }
@@ -3884,7 +3997,7 @@ mod dispatch_tests {
             ),
         ];
 
-        let (mut ws, registry, keymap) = multi_rename_panel(vfs);
+        let (mut ws, registry, keymap, _journal_dir) = multi_rename_panel(vfs);
         select_txt(&mut ws, &registry);
         handle_command(
             &mut ws,
@@ -3907,11 +4020,12 @@ mod dispatch_tests {
             assert_eq!(row.destination, *dst);
             assert_eq!(row.status, *status);
         }
+        assert_eq!(preview.apply_job_id, None);
         assert!(!preview.undo_slot_armed, "preview alone does not arm undo");
         assert!(!preview.apply_job_completed);
     }
 
-    /// frontend-api: apply submitted but job incomplete → armed, not completed.
+    /// frontend-api: an active apply reports its id but global undo stays Busy.
     #[test]
     fn query_multi_rename_preview_armed_incomplete_while_apply_hangs() {
         use helm_testkit::{FaultRule, OpKind};
@@ -3934,7 +4048,14 @@ mod dispatch_tests {
         let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
         wait_complete(ws.column(PaneSide::Left).active().session());
         wait_complete(ws.column(PaneSide::Right).active().session());
-        let engine = helm_ops::Engine::new(provider, ws.job_event_sink());
+        let journal_dir = tempfile::tempdir().expect("journal directory");
+        let engine = helm_ops::Engine::open_with_provider_identity(
+            provider,
+            helm_ops::ProviderIdentity::new("fake:multi-rename-preview-hung"),
+            helm_ops::Journal::open(journal_dir.path().join("queue.jsonl")).expect("journal opens"),
+            ws.job_event_sink(),
+        )
+        .expect("engine opens");
         ws.attach_engine(Arc::new(engine));
         let registry = build_registry().expect("registry must build");
         let keymap = test_keymap();
@@ -3960,8 +4081,12 @@ mod dispatch_tests {
                 .expect("MultiRenamePreview mid-apply must answer"),
         );
         assert!(
-            preview.undo_slot_armed,
-            "apply submit arms the undo slot immediately"
+            !preview.undo_slot_armed,
+            "active file work makes global undo Busy"
+        );
+        assert!(
+            preview.apply_job_id.is_some(),
+            "apply id must be observable"
         );
         assert!(
             !preview.apply_job_completed,
@@ -4004,7 +4129,7 @@ mod dispatch_tests {
                 .file_with_content("/left/beta.txt", b"b".to_vec())
                 .build(),
         );
-        let (mut ws, registry, keymap) = multi_rename_panel(vfs);
+        let (mut ws, registry, keymap, _journal_dir) = multi_rename_panel(vfs);
         select_txt(&mut ws, &registry);
         handle_command(
             &mut ws,
@@ -4017,25 +4142,23 @@ mod dispatch_tests {
         .expect("apply");
 
         let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let jobs =
-                match handle_query(Some(&mut ws), &registry, &keymap, Query::Jobs).expect("jobs") {
-                    QueryResult::Jobs(j) => j,
-                    other => panic!("expected Jobs, got {other:?}"),
-                };
-            if jobs
-                .iter()
-                .any(|j| j.verb == "multi-rename" && j.state == helm_api::JobState::Completed)
-            {
-                break;
+        let preview = loop {
+            let preview = expect_multi_rename_preview(
+                handle_query(Some(&mut ws), &registry, &keymap, Query::MultiRenamePreview)
+                    .expect("MultiRenamePreview after completed apply"),
+            );
+            if preview.undo_slot_armed {
+                break preview;
             }
-            assert!(Instant::now() < deadline, "apply never completed");
+            assert!(
+                Instant::now() < deadline,
+                "completed apply never became the global Ready owner"
+            );
             std::thread::yield_now();
-        }
-
-        let preview = expect_multi_rename_preview(
-            handle_query(Some(&mut ws), &registry, &keymap, Query::MultiRenamePreview)
-                .expect("MultiRenamePreview after completed apply"),
+        };
+        assert!(
+            preview.apply_job_id.is_some(),
+            "apply id must survive completion"
         );
         assert!(preview.undo_slot_armed);
         assert!(
@@ -4434,6 +4557,49 @@ mod dispatch_tests {
         let wire = ApiError::from(queue);
         assert_eq!(wire.kind, ApiErrorKind::Ops);
         assert!(wire.reason.contains("at least one source"));
+    }
+
+    #[test]
+    fn undo_submission_variants_map_without_parsing_display_text() {
+        let consuming = ApiError::from(from_ops(helm_ops::UndoSubmitError::Consuming.into()));
+        assert_eq!(consuming.kind, ApiErrorKind::UndoBusy);
+
+        let no_journal = ApiError::from(from_ops(
+            helm_ops::UndoSubmitError::PersistenceUnavailable.into(),
+        ));
+        assert_eq!(no_journal.kind, ApiErrorKind::UndoUnsupported);
+        let unsupported_plan = ApiError::from(from_ops(
+            helm_ops::UndoSubmitError::Plan(helm_ops::ReversePlanError::UnsupportedEffect {
+                effect_index: 2,
+            })
+            .into(),
+        ));
+        assert_eq!(unsupported_plan.kind, ApiErrorKind::UndoUnsupported);
+
+        let changed = ApiError::from(from_ops(
+            helm_ops::UndoSubmitError::Preflight {
+                target: Some(vp("/changed.txt")),
+                source: helm_ops::ReversePreflightError::Refused {
+                    item_index: 0,
+                    reason: helm_ops::ReverseRefusal::Stale,
+                },
+            }
+            .into(),
+        ));
+        assert_eq!(changed.kind, ApiErrorKind::UndoStaleState);
+        assert_eq!(changed.target.as_deref(), Some("/changed.txt"));
+
+        let unsupported_guard = ApiError::from(from_ops(
+            helm_ops::UndoSubmitError::Preflight {
+                target: Some(vp("/remote.txt")),
+                source: helm_ops::ReversePreflightError::Refused {
+                    item_index: 0,
+                    reason: helm_ops::ReverseRefusal::Unsupported,
+                },
+            }
+            .into(),
+        ));
+        assert_eq!(unsupported_guard.kind, ApiErrorKind::UndoUnsupported);
     }
 
     #[test]

@@ -454,6 +454,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             Some("Shift+Delete"),
         ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("file.undo"),
+            "Undo File Operation",
+            Category::File,
+            Some("Ctrl+Z"),
+        ),
         CommandMeta::new::<MultiRenameArgs>(
             CommandId::new("file.multi_rename.preview"),
             "Multi-Rename Preview",
@@ -825,6 +831,7 @@ mod tests {
             "file.create",
             "file.delete_permanent",
             "file.trash",
+            "file.undo",
             "file.multi_rename.preview",
             "file.multi_rename.apply",
             "file.multi_rename.undo",
@@ -834,6 +841,24 @@ mod tests {
                 "missing required command id `{expected}`"
             );
         }
+    }
+
+    #[test]
+    fn global_file_undo_is_discoverable_with_ctrl_z_and_no_args() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|meta| meta.id.as_str() == "file.undo")
+            .expect("file.undo must be registered");
+
+        assert_eq!(meta.title, "Undo File Operation");
+        assert_eq!(meta.category, Category::File);
+        assert_eq!(meta.default_binding, Some("Ctrl+Z"));
+        assert_eq!(
+            meta.args_schema,
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>()
+        );
     }
 
     /// command-registry: `file.create` is discoverable with NameArgs (non-empty

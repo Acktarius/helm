@@ -28,11 +28,11 @@
 
 ## 4. Core commands, query, and keymap
 
-- [ ] 4.1 Add failing `helm-core` tests for bounded `Query::Undo`, job-event invalidation, and empty/busy/ready/unavailable projections; then wire the engine state through the workspace/API boundary.
-- [ ] 4.2 Register `file.undo`, route it to one reverse submission, and add typed command tests for every refusal class.
-- [ ] 4.3 Replace the workspace private multi-rename slot with global receipt ownership; keep `file.multi_rename.undo` as a type-safe multi-rename-only alias and update multi-rename tests.
-- [ ] 4.4 Bind `Ctrl+Z` in the shipped TOML keymap, update registry/default-binding snapshots deliberately, and test user rebind/mask precedence plus terminal delivery.
-- [ ] 4.5 Regenerate and review frontend API schema/snapshots and every Rust/TypeScript consumer affected by the new query and error variants.
+- [x] 4.1 Add failing `helm-core` tests for bounded `Query::Undo`, job-event invalidation, and empty/busy/ready/unavailable projections; then wire the engine state through the workspace/API boundary.
+- [x] 4.2 Register `file.undo`, route it to one reverse submission, and add typed command tests for every refusal class.
+- [x] 4.3 Replace the workspace private multi-rename slot with global receipt ownership; keep `file.multi_rename.undo` as a type-safe multi-rename-only alias and update multi-rename tests.
+- [x] 4.4 Bind `Ctrl+Z` in the shipped TOML keymap, update registry/default-binding snapshots deliberately, and test user rebind/mask precedence plus terminal delivery.
+- [x] 4.5 Regenerate and review frontend API schema/snapshots and every Rust/TypeScript consumer affected by the new query and error variants.
 
 ## 5. Headless and terminal product paths
 

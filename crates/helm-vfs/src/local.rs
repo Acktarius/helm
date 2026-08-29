@@ -1869,6 +1869,22 @@ fn resolve_fs_path(real: PathBuf) -> io::Result<PathBuf> {
 }
 
 impl VfsProvider for LocalProvider {
+    fn stable_undo_identity(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        {
+            let bound = BoundRoot::open(&self.root).ok()?;
+            let identity = bound.accepted_directory;
+            Some(format!(
+                "local-linux-v1:{:016x}:{:016x}:{:08x}",
+                identity.device, identity.inode, identity.mode
+            ))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+
     fn kind(&self) -> crate::ProviderKind {
         crate::ProviderKind::Local
     }

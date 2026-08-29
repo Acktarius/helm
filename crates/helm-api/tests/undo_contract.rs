@@ -1,4 +1,4 @@
-use helm_api::{ApiError, ApiErrorKind, JobId, UndoInfo, UndoState};
+use helm_api::{ApiError, ApiErrorKind, Command, JobId, Query, QueryResult, UndoInfo, UndoState};
 use schemars::schema_for;
 use serde_json::{json, Value};
 
@@ -74,6 +74,53 @@ fn undo_info_round_trips_as_bounded_frontend_neutral_metadata() {
     assert!(!properties.contains_key("pane"));
     assert!(!properties.contains_key("effects"));
     assert!(!properties.contains_key("receipt"));
+}
+
+#[test]
+fn undo_query_and_result_round_trip_through_the_socket_shape() {
+    let query = Query::Undo;
+    let encoded_query = serde_json::to_value(&query).expect("undo query serializes");
+    assert_eq!(encoded_query, json!("Undo"));
+    assert_eq!(
+        serde_json::from_value::<Query>(encoded_query).expect("undo query deserializes"),
+        query
+    );
+
+    let result = QueryResult::Undo(UndoInfo {
+        state: UndoState::Ready,
+        source_job_id: Some(JobId::new(7)),
+        operation_label: Some("copy".into()),
+        disabled_reason: None,
+    });
+    let encoded_result = serde_json::to_value(&result).expect("undo result serializes");
+    assert!(encoded_result.pointer("/Undo/receipt").is_none());
+    assert!(encoded_result.pointer("/Undo/effects").is_none());
+    assert_eq!(
+        serde_json::from_value::<QueryResult>(encoded_result).expect("undo result deserializes"),
+        result
+    );
+
+    let query_schema = serde_json::to_value(schema_for!(Query)).expect("query schema serializes");
+    let result_schema =
+        serde_json::to_value(schema_for!(QueryResult)).expect("result schema serializes");
+    assert!(collect_string_enum_values(&query_schema).contains(&"Undo"));
+    assert!(result_schema.to_string().contains("UndoInfo"));
+}
+
+#[test]
+fn global_undo_uses_the_stable_no_argument_execute_shape() {
+    let command = Command::Execute {
+        id: "file.undo".to_owned(),
+        args: Value::Null,
+    };
+
+    let encoded = serde_json::to_value(&command).expect("undo command serializes");
+    assert_eq!(encoded.pointer("/Execute/id"), Some(&json!("file.undo")));
+    assert_eq!(encoded.pointer("/Execute/args"), Some(&Value::Null));
+    assert_eq!(
+        serde_json::from_value::<Command>(encoded).expect("undo command deserializes"),
+        command
+    );
 }
 
 #[test]

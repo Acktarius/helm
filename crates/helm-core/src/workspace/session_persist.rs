@@ -300,7 +300,7 @@ impl Workspace {
             terminal_launcher: super::terminal::default_terminal_launcher(),
             system_opener: super::open_system::default_system_opener(),
             multi_rename_preview: None,
-            multi_rename_undo: None,
+            last_multi_rename_apply_job: None,
         };
         ws.apply_pending_session_rebinds();
         Ok(ws)

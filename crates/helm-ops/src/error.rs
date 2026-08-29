@@ -21,8 +21,13 @@ pub enum UndoSubmitError {
     ProviderIdentityUnavailable,
     #[error(transparent)]
     Plan(#[from] crate::ReversePlanError),
-    #[error(transparent)]
-    Preflight(#[from] crate::ReversePreflightError),
+    #[error("{source}")]
+    Preflight {
+        /// Exact affected path from the reverse plan item, when present.
+        target: Option<helm_vfs::VPath>,
+        #[source]
+        source: crate::ReversePreflightError,
+    },
 }
 
 /// Errors from the operation engine.

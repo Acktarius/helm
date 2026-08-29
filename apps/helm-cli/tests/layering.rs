@@ -77,10 +77,10 @@ const HANDS_ON: &str = "resolves a provider and hands it on";
 ///
 /// "Names one" is the exact scope, and [`PROVIDER_HANDOFF`] argues for it:
 /// functions that merely receive a provider from a resolver listed here and
-/// forward it — `run_bench` — are deliberately absent. `open_engine` is
-/// deliberately absent too: since Phase 4 it takes [`Workspace::vfs_provider`]
-/// (no `MountedProvider` construction in the CLI), so the scanner no longer
-/// sees provider reach there.
+/// forward it — `run_bench` — are deliberately absent. `open_engine` is the
+/// one hand-off that also asks the mounted provider for its stable undo
+/// identity before giving both to the operation engine; it does not perform a
+/// file mutation or inspect an entry.
 ///
 /// The reason each entry is here is on the line above it. A reason that has
 /// stopped being true is a bug in this list, not a detail.
@@ -99,6 +99,10 @@ const ALLOWED: &[(&str, &str)] = &[
     // dispatch, and this is the frame that hands it over (`dev-fixtures`
     // only).
     ("lib.rs::measure_bench_sample", HANDS_ON),
+    // Engine construction asks the mounted provider for its real, stable undo
+    // identity. This is ownership metadata for the journal hand-off, not a
+    // file operation; an unavailable identity keeps undo fail-closed.
+    ("lib.rs::open_engine", CALLS),
     // Task 1.4 regression guard: calls `engine.provider().metadata` after a
     // post-open mount to prove the shared mount table (not a production
     // command path).

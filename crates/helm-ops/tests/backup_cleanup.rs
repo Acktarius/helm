@@ -536,15 +536,6 @@ fn local_cleanup_removes_the_exact_hidden_backup_and_preserves_a_public_lookalik
     let queue_directory = tempfile::tempdir().expect("queue tempdir");
     let root = tempfile::tempdir().expect("provider tempdir");
     let journal_path = queue_directory.path().join("queue.jsonl");
-    let exact = BackupOwnership::new(
-        helm_api::JobId::new(92),
-        0,
-        EffectPath::new(
-            ProviderIdentity::new("mounted:cleanup-root"),
-            path("/local/report.txt"),
-        ),
-        UndoBackupTag::new("local-cleanup-exact-tag").expect("valid tag"),
-    );
     let lookalike_name = ".helm-undo-v1.user-lookalike";
     std::fs::write(root.path().join("report.txt"), b"old local bytes").expect("write destination");
     std::fs::write(root.path().join(lookalike_name), b"user lookalike bytes")
@@ -555,6 +546,17 @@ fn local_cleanup_removes_the_exact_hidden_backup_and_preserves_a_public_lookalik
         Arc::new(LocalProvider::new(root.path().to_path_buf())),
     );
     let provider = MountedProvider::new(mounts).as_provider();
+    let provider_identity = ProviderIdentity::new(
+        provider
+            .stable_undo_identity()
+            .expect("mounted Linux local provider has a stable identity"),
+    );
+    let exact = BackupOwnership::new(
+        helm_api::JobId::new(92),
+        0,
+        EffectPath::new(provider_identity.clone(), path("/local/report.txt")),
+        UndoBackupTag::new("local-cleanup-exact-tag").expect("valid tag"),
+    );
     provider
         .stash_undo_backup(exact.destination().path(), exact.tag())
         .expect("stash local backup");
@@ -570,7 +572,7 @@ fn local_cleanup_removes_the_exact_hidden_backup_and_preserves_a_public_lookalik
     };
     let engine = Engine::open_with_provider_identity(
         Arc::clone(&provider),
-        ProviderIdentity::new("mounted:cleanup-root"),
+        provider_identity,
         journal,
         |_| {},
     )

@@ -236,7 +236,13 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                 })
                 .map(|target| target.display())
                 .collect();
-            let target = || targets.iter().map(VPath::display).collect::<Vec<_>>().join(", ");
+            let target = || {
+                targets
+                    .iter()
+                    .map(VPath::display)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
             if !args.confirmed && !permanent_subset.is_empty() {
                 return Err(CoreError::ConfirmationRequired {
                     target: target(),
@@ -306,6 +312,8 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("file.multi_rename.apply"),
         |ws, args: MultiRenameArgs| ws.apply_multi_rename(&args),
     )?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("file.undo"), |ws, NoArgs| ws.submit_undo())?;
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("file.multi_rename.undo"), |ws, NoArgs| {
             ws.undo_multi_rename()
@@ -843,7 +851,7 @@ impl Workspace {
     }
 
     /// Like [`Self::submit_job_with_policy`], but returns the queued job id
-    /// (multi-rename apply needs it to arm the undo slot).
+    /// (multi-rename apply keeps it as bounded preview ownership metadata).
     pub(crate) fn submit_job_returning_id(
         &mut self,
         request: helm_ops::JobRequest,
@@ -861,6 +869,15 @@ impl Workspace {
         let engine = self.engine().ok_or(CoreError::NoEngine)?;
         engine
             .resume_recovered_job(job)
+            .map_err(crate::dispatch::from_ops)
+    }
+
+    /// Consume the engine-owned global undo slot and queue its reverse job.
+    pub(crate) fn submit_undo(&mut self) -> Result<()> {
+        let engine = self.engine().ok_or(CoreError::NoEngine)?;
+        engine
+            .submit_undo()
+            .map(|_| ())
             .map_err(crate::dispatch::from_ops)
     }
 

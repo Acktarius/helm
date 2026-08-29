@@ -77,6 +77,18 @@ mod tests {
             );
         }
 
+        #[test]
+        fn terminal_variant_preserves_ctrl_z_global_undo() {
+            let keymap = default_keymap_with_terminal().expect("load");
+            assert_eq!(
+                resolve_one(&keymap, "Ctrl+Z"),
+                Resolution::Command {
+                    id: "file.undo".into(),
+                    args: serde_json::Value::Null,
+                }
+            );
+        }
+
         /// keymap spec: variant adds an alternate without removing the base chord.
         #[test]
         fn terminal_variant_adds_alternate_without_removing_base_chord() {

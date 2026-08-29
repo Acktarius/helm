@@ -219,6 +219,35 @@ fn is_segment_prefix(prefix: &[crate::name::VfsName], segments: &[crate::name::V
     prefix.len() <= segments.len() && prefix == &segments[..prefix.len()]
 }
 
+fn encode_vpath(path: &VPath) -> Vec<u8> {
+    let mut encoded = Vec::new();
+    for segment in path.segments() {
+        let bytes = encode_os_str(segment.as_os_str());
+        encoded.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        encoded.extend_from_slice(&bytes);
+    }
+    encoded
+}
+
+fn encode_os_str(value: &std::ffi::OsStr) -> Vec<u8> {
+    value.as_encoded_bytes().to_vec()
+}
+
+fn hash_field(hasher: &mut blake3::Hasher, field: &[u8]) {
+    hasher.update(&(field.len() as u64).to_le_bytes());
+    hasher.update(field);
+}
+
+fn provider_kind_label(kind: crate::ProviderKind) -> &'static str {
+    match kind {
+        crate::ProviderKind::Unknown => "unknown",
+        crate::ProviderKind::Local => "local",
+        crate::ProviderKind::Sftp => "sftp",
+        crate::ProviderKind::Archive => "archive",
+        crate::ProviderKind::Virtual => "virtual",
+    }
+}
+
 /// Conservative merge: a flag is true only when both sides report true.
 fn intersect_capabilities(
     a: crate::provider::Capabilities,
@@ -327,6 +356,44 @@ impl MountedProvider {
         Ok(provider.kind())
     }
 
+    fn mounted_undo_identity(&self) -> Option<String> {
+        let mut mounts = self.with_table(|table| {
+            table
+                .mounts
+                .iter()
+                .map(|mount| {
+                    let capabilities = mount.provider.capabilities();
+                    let identity = mount.provider.stable_undo_identity();
+                    (
+                        encode_vpath(&mount.at),
+                        capabilities.strong_mutation_proof || capabilities.undo_backup,
+                        provider_kind_label(mount.provider.kind()),
+                        identity,
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+        mounts.sort_by(|left, right| left.0.cmp(&right.0));
+        if mounts.is_empty() || mounts.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return None;
+        }
+
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"helm-mounted-undo-provider-v1");
+        for (path, requires_identity, kind, identity) in mounts {
+            if requires_identity && identity.is_none() {
+                return None;
+            }
+            hash_field(&mut hasher, &path);
+            hash_field(&mut hasher, kind.as_bytes());
+            hash_field(
+                &mut hasher,
+                identity.as_deref().unwrap_or("unavailable").as_bytes(),
+            );
+        }
+        Some(format!("mounted-v1:{}", hasher.finalize().to_hex()))
+    }
+
     fn with_table<R>(&self, f: impl FnOnce(&MountTable) -> R) -> R {
         let guard = self
             .table
@@ -362,6 +429,10 @@ impl MountedProvider {
 }
 
 impl VfsProvider for MountedProvider {
+    fn stable_undo_identity(&self) -> Option<String> {
+        self.mounted_undo_identity()
+    }
+
     fn capabilities(&self) -> crate::provider::Capabilities {
         // Conservative aggregate: never claim a flag any registered mount lacks.
         // Clone provider Arcs under a short read lock, then query flags after
@@ -936,6 +1007,65 @@ mod tests {
             Err(VfsError::NoMount { .. }) => {}
             other => panic!("unmounted drive letter must be NoMount, got {other:?}"),
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn mounted_undo_identity_is_stable_for_the_same_physical_mount_map() {
+        let left = tempfile::tempdir().expect("left");
+        let right = tempfile::tempdir().expect("right");
+
+        let mut first = MountTable::new();
+        first.mount(
+            vp("/L"),
+            Arc::new(LocalProvider::new(left.path().to_path_buf())),
+        );
+        first.mount(
+            vp("/R"),
+            Arc::new(LocalProvider::new(right.path().to_path_buf())),
+        );
+        let mut reordered = MountTable::new();
+        reordered.mount(
+            vp("/R"),
+            Arc::new(LocalProvider::new(right.path().to_path_buf())),
+        );
+        reordered.mount(
+            vp("/L"),
+            Arc::new(LocalProvider::new(left.path().to_path_buf())),
+        );
+
+        assert_eq!(
+            MountedProvider::new(first).stable_undo_identity(),
+            MountedProvider::new(reordered).stable_undo_identity()
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn mounted_undo_identity_distinguishes_physical_roots() {
+        let left = tempfile::tempdir().expect("left");
+        let right = tempfile::tempdir().expect("right");
+        let mounted = |root: &std::path::Path| {
+            let mut table = MountTable::new();
+            table.mount(vp("/"), Arc::new(LocalProvider::new(root.to_path_buf())));
+            MountedProvider::new(table)
+                .stable_undo_identity()
+                .expect("Linux local root has a stable identity")
+        };
+
+        assert_ne!(mounted(left.path()), mounted(right.path()));
+    }
+
+    #[test]
+    fn mounted_undo_identity_refuses_a_strong_unidentified_provider() {
+        let capabilities = Capabilities {
+            strong_mutation_proof: true,
+            ..Capabilities::default()
+        };
+        let mut table = MountTable::new();
+        table.mount(vp("/"), stub_caps(capabilities));
+
+        assert_eq!(MountedProvider::new(table).stable_undo_identity(), None);
     }
 
     #[test]

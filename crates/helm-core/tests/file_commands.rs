@@ -1404,6 +1404,7 @@ fn no_file_operation_command_lacks_an_implementation() {
         "file.create",
         "file.delete_permanent",
         "file.trash",
+        "file.undo",
     ] {
         assert!(
             ids.iter().any(|id| id == expected),
@@ -1440,6 +1441,15 @@ fn no_file_operation_command_lacks_an_implementation() {
         } else {
             dispatch_with_registered_args(&mut panel, id, &name)
         };
+        if id == "file.undo" {
+            let error = outcome.expect_err("the non-durable fixture cannot submit undo");
+            assert_eq!(error.kind, ApiErrorKind::UndoUnsupported);
+            assert!(
+                panel.settle().is_empty(),
+                "a refused undo must not queue work"
+            );
+            continue;
+        }
         if let Err(err) = outcome {
             panic!(
                 "`{id}` is registered as a file operation but did not dispatch: \

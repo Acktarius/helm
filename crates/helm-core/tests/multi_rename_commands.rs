@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 
 use helm_api::{
     ApiError, ApiErrorKind, Command, JobInfo, JobState, PaneSide, Query, QueryResult, TabId,
-    WindowResult,
+    UndoInfo, UndoState, WindowResult,
 };
 use helm_core::{
     build_registry, default_keymap, handle_command, handle_query, Chord, Keymap, PreviewStatus,
     Registry, Resolution, Workspace,
 };
-use helm_testkit::FakeVfs;
+use helm_testkit::{FakeVfs, FaultRule, OpKind};
 use helm_vfs::{ListOptions, MountTable, VPath, VfsProvider};
 use serde_json::{json, Value};
 
@@ -71,17 +71,39 @@ struct Panel {
     registry: Registry<Workspace>,
     keymap: Keymap,
     vfs: Arc<FakeVfs>,
+    _journal_dir: tempfile::TempDir,
 }
 
 impl Panel {
     fn open() -> Self {
+        Self::open_with_identity(true)
+    }
+
+    fn open_without_provider_identity() -> Self {
+        Self::open_with_identity(false)
+    }
+
+    fn open_with_identity(configured: bool) -> Self {
         let vfs = tree();
         let provider = Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>;
         let mut table = MountTable::new();
         table.mount(VPath::from_segments(Vec::new()), Arc::clone(&provider));
 
         let mut ws = Workspace::new(table, vp(LEFT), vp(RIGHT)).expect("workspace must open");
-        let engine = helm_ops::Engine::new(provider, ws.job_event_sink());
+        let journal_dir = tempfile::tempdir().expect("journal directory");
+        let journal =
+            helm_ops::Journal::open(journal_dir.path().join("queue.jsonl")).expect("journal opens");
+        let engine = if configured {
+            helm_ops::Engine::open_with_provider_identity(
+                provider,
+                helm_ops::ProviderIdentity::new("fake:multi-rename-command"),
+                journal,
+                ws.job_event_sink(),
+            )
+        } else {
+            helm_ops::Engine::open(provider, journal, ws.job_event_sink())
+        }
+        .expect("engine opens");
         ws.attach_engine(Arc::new(engine));
 
         let mut panel = Self {
@@ -89,6 +111,7 @@ impl Panel {
             registry: build_registry().expect("registry must build"),
             keymap: default_keymap().expect("shipped default keymap must load"),
             vfs,
+            _journal_dir: journal_dir,
         };
         panel.wait_listed();
         panel
@@ -162,6 +185,17 @@ impl Panel {
         }
     }
 
+    fn undo_info(&mut self) -> UndoInfo {
+        match self.ask(Query::Undo) {
+            QueryResult::Undo(info) => info,
+            other => panic!("expected QueryResult::Undo, got {other:?}"),
+        }
+    }
+
+    fn undo_state(&mut self) -> UndoState {
+        self.undo_info().state
+    }
+
     fn settle(&mut self) -> Vec<JobInfo> {
         until("every queued job to stop moving on its own", || {
             self.jobs().iter().all(settled)
@@ -205,6 +239,9 @@ fn apply_renames_selection_as_one_multi_rename_job() {
         .exec("file.multi_rename.apply", sr_args(".txt", ".bak"))
         .expect("apply must dispatch");
     panel.one_completed_job("multi-rename");
+    until("global multi-rename receipt to become ready", || {
+        panel.undo_state() == UndoState::Ready
+    });
 
     assert_eq!(
         names(&panel.vfs, LEFT),
@@ -213,9 +250,9 @@ fn apply_renames_selection_as_one_multi_rename_job() {
     );
 }
 
-/// Undo after a clean apply restores original basenames.
+/// Global undo after a clean apply restores original basenames.
 #[test]
-fn multi_rename_undo_restores_original_names() {
+fn global_undo_restores_multi_rename_original_names() {
     let mut panel = Panel::open();
     panel.select("*.txt");
 
@@ -223,23 +260,19 @@ fn multi_rename_undo_restores_original_names() {
         .exec("file.multi_rename.apply", sr_args(".txt", ".bak"))
         .expect("apply");
     panel.one_completed_job("multi-rename");
+    until("global multi-rename receipt to become ready", || {
+        panel.undo_state() == UndoState::Ready
+    });
 
     panel
-        .exec("file.multi_rename.undo", Value::Null)
+        .exec("file.undo", Value::Null)
         .expect("undo must dispatch");
-    // Two multi-rename jobs: apply + undo. Wait for the latest to complete.
+    // One ordinary apply plus one ordinary engine-owned reverse job.
     until("undo multi-rename to complete", || {
         panel
             .jobs()
             .iter()
-            .filter(|j| j.verb == "multi-rename")
-            .count()
-            == 2
-            && panel
-                .jobs()
-                .iter()
-                .filter(|j| j.verb == "multi-rename")
-                .all(|j| j.state == JobState::Completed)
+            .any(|job| job.verb == "undo" && job.state == JobState::Completed)
     });
 
     assert_eq!(
@@ -247,6 +280,137 @@ fn multi_rename_undo_restores_original_names() {
         set(&["alpha.txt", "beta.txt", "gamma.log"]),
         "undo must restore the original basenames"
     );
+}
+
+/// The compatibility alias submits the same engine-owned reverse job when the
+/// global slot still belongs to this multi-rename apply.
+#[test]
+fn multi_rename_undo_alias_uses_matching_global_slot() {
+    let mut panel = Panel::open();
+    panel.select("*.txt");
+
+    panel
+        .exec("file.multi_rename.apply", sr_args(".txt", ".bak"))
+        .expect("apply");
+    let apply = panel.one_completed_job("multi-rename");
+    until("global multi-rename receipt to become ready", || {
+        let undo = panel.undo_info();
+        undo.state == UndoState::Ready && undo.source_job_id == Some(apply.id)
+    });
+
+    panel
+        .exec("file.multi_rename.undo", Value::Null)
+        .expect("matching alias must dispatch global undo");
+    panel.one_completed_job("undo");
+
+    assert_eq!(
+        names(&panel.vfs, LEFT),
+        set(&["alpha.txt", "beta.txt", "gamma.log"]),
+        "the alias must restore names through the engine reverse job"
+    );
+
+    let jobs_before = panel.jobs().len();
+    let spent = panel
+        .exec("file.multi_rename.undo", Value::Null)
+        .expect_err("a spent global slot must not submit another reverse job");
+    assert_eq!(spent.kind, ApiErrorKind::MultiRenameNoUndo);
+    assert_eq!(panel.jobs().len(), jobs_before);
+}
+
+/// A newer operation owns the one global slot. The compatibility alias must
+/// not reach around it to a private multi-rename inverse.
+#[test]
+fn newer_create_blocks_multi_rename_alias_without_undoing_either_operation() {
+    let mut panel = Panel::open();
+    panel.select("*.txt");
+
+    panel
+        .exec("file.multi_rename.apply", sr_args(".txt", ".bak"))
+        .expect("apply");
+    let apply = panel.one_completed_job("multi-rename");
+    until("multi-rename receipt to become ready", || {
+        panel.undo_info().source_job_id == Some(apply.id)
+    });
+
+    panel
+        .exec("file.create", json!({ "name": "newer.txt" }))
+        .expect("newer create must dispatch");
+    let newer = panel.one_completed_job("create-file");
+    until("newer operation to own the global slot", || {
+        let undo = panel.undo_info();
+        undo.state == UndoState::Ready && undo.source_job_id == Some(newer.id)
+    });
+    let jobs_before = panel.jobs().len();
+
+    let err = panel
+        .exec("file.multi_rename.undo", Value::Null)
+        .expect_err("alias must refuse a non-multi-rename global owner");
+    assert_eq!(err.kind, ApiErrorKind::UndoUnsupported, "got {err:?}");
+    assert_eq!(
+        panel.jobs().len(),
+        jobs_before,
+        "refusal must queue nothing"
+    );
+    assert_eq!(
+        names(&panel.vfs, LEFT),
+        set(&["alpha.bak", "beta.bak", "gamma.log", "newer.txt"]),
+        "neither the older rename nor the newer create may be undone"
+    );
+}
+
+/// An active mutating job masks the global slot. The alias must preserve that
+/// Busy state instead of consulting old multi-rename metadata.
+#[test]
+fn active_job_makes_multi_rename_alias_typed_busy() {
+    let mut panel = Panel::open();
+    panel.select("*.txt");
+    panel
+        .exec("file.multi_rename.apply", sr_args(".txt", ".bak"))
+        .expect("apply");
+    panel.one_completed_job("multi-rename");
+    until("multi-rename receipt to become ready", || {
+        panel.undo_state() == UndoState::Ready
+    });
+
+    let (rule, gate) = FaultRule::hang(OpKind::Write);
+    panel.vfs.schedule(rule.on_path(&vp("/left/blocked.txt")));
+    panel
+        .exec("file.create", json!({ "name": "blocked.txt" }))
+        .expect("create must queue");
+    assert!(
+        gate.wait_until_entered(Duration::from_secs(5)),
+        "create must reach the write boundary"
+    );
+
+    let err = panel
+        .exec("file.multi_rename.undo", Value::Null)
+        .expect_err("alias must refuse while file work is active");
+    assert_eq!(err.kind, ApiErrorKind::UndoBusy, "got {err:?}");
+    assert!(!panel.jobs().iter().any(|job| job.verb == "undo"));
+
+    gate.release();
+    panel.one_completed_job("create-file");
+}
+
+/// Without the stable provider identity required by semantic relocation
+/// receipts, the matching operation is visible but cannot be claimed safe.
+#[test]
+fn unavailable_multi_rename_alias_is_typed_unsupported() {
+    let mut panel = Panel::open_without_provider_identity();
+    panel.select("*.txt");
+    panel
+        .exec("file.multi_rename.apply", sr_args(".txt", ".bak"))
+        .expect("apply");
+    panel.one_completed_job("multi-rename");
+    until("multi-rename barrier to become visible", || {
+        panel.undo_state() == UndoState::Unavailable
+    });
+
+    let err = panel
+        .exec("file.multi_rename.undo", Value::Null)
+        .expect_err("unsafe multi-rename inverse must fail closed");
+    assert_eq!(err.kind, ApiErrorKind::UndoUnsupported, "got {err:?}");
+    assert!(!panel.jobs().iter().any(|job| job.verb == "undo"));
 }
 
 /// Preview computes rows and must not write.

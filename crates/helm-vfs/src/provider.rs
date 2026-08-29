@@ -1316,6 +1316,17 @@ pub enum ProviderKind {
 /// `false` obliges the operation to return [`VfsError::Unsupported`] having
 /// changed nothing.
 pub trait VfsProvider {
+    /// Return a stable, provider-owned identity for durable undo records.
+    ///
+    /// The token must identify the same storage namespace across process
+    /// restarts and must change when a path could resolve to different
+    /// storage. Providers that cannot make that promise return `None`; an
+    /// operation engine must then leave strong undo disabled rather than
+    /// inventing a shared identity.
+    fn stable_undo_identity(&self) -> Option<String> {
+        None
+    }
+
     /// Return this provider's coarse storage-layer identity.
     ///
     /// The default preserves source compatibility for existing and third-party

@@ -117,6 +117,21 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_z_key_event_reaches_core_global_undo_resolution() {
+        let chord = chord_from_key(key(KeyCode::Char('z'), KeyModifiers::CONTROL))
+            .expect("Ctrl+Z must translate to a core chord");
+        let keymap = helm_core::default_keymap_with_terminal().expect("terminal keymap loads");
+
+        assert_eq!(
+            keymap.resolver().feed(chord),
+            helm_core::Resolution::Command {
+                id: "file.undo".into(),
+                args: serde_json::Value::Null,
+            }
+        );
+    }
+
+    #[test]
     fn unknown_key_is_ignored() {
         assert!(chord_from_key(key(KeyCode::Null, KeyModifiers::NONE)).is_none());
     }
