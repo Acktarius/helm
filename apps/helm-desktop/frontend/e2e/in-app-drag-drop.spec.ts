@@ -65,11 +65,11 @@ test.describe("in-app drag and drop in packaged WebKit", () => {
       });
     };
     const openJobPanel = async () => {
-      await page.locator(".progress-strip").click();
+      await page.locator(".activity-row__progress").click();
       await expect(page.locator("#job-panel")).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
     };
     const closeJobPanel = async () => {
-      await page.locator(".progress-strip").click();
+      await page.locator(".activity-row__progress").click();
       await expect(page.locator("#job-panel")).toHaveCount(0, { timeout: ASSERT_TIMEOUT_MS });
     };
     const visibleJobIds = async () => {

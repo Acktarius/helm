@@ -52,7 +52,9 @@ export async function reportMultiRenameResult(
     namesAfterApply: observed.namesAfterApply,
     namesAfterUndo: observed.namesAfterUndo,
     applyJobCompleted: observed.applyJobCompleted,
-    undoSlotSpent: observed.undoSlotSpent,
+    globalUndoOwnedApply: observed.globalUndoOwnedApply,
+    undoJobCompleted: observed.undoJobCompleted,
+    globalUndoSpent: observed.globalUndoSpent,
   }).catch((err: unknown) => {
     console.error("could not deliver the multi-rename autorun result", err);
   });

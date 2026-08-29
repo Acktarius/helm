@@ -428,84 +428,84 @@
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1639,
+      "line": 1642,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1650,
+      "line": 1653,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1668,
+      "line": 1671,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1718,
+      "line": 1750,
+      "column": 28
+    },
+    {
+      "file": "main.tsx",
+      "imported": "execute",
+      "local": "execute",
+      "line": 1836,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1784,
+      "line": 1899,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1847,
+      "line": 1999,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1947,
-      "column": 13
-    },
-    {
-      "file": "main.tsx",
-      "imported": "execute",
-      "local": "execute",
-      "line": 2051,
+      "line": 2103,
       "column": 11
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2266,
+      "line": 2318,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2283,
+      "line": 2335,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2309,
+      "line": 2361,
       "column": 15
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2444,
+      "line": 2496,
       "column": 13
     },
     {
@@ -717,7 +717,7 @@
       "file": "main.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 1843,
+      "line": 1895,
       "column": 61
     },
     {
@@ -731,21 +731,21 @@
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2099,
+      "line": 2151,
       "column": 7
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2114,
+      "line": 2166,
       "column": 7
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2233,
+      "line": 2285,
       "column": 5
     },
     {
@@ -773,8 +773,8 @@
       "file": "overlays/MultiRenameOverlay.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 45,
-      "column": 62
+      "line": 52,
+      "column": 7
     },
     {
       "file": "overlays/QuickViewPane.tsx",

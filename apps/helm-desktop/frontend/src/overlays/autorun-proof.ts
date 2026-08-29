@@ -301,11 +301,12 @@ export interface MultiRenameAutorunObservation {
   namesAfterUndo: string[] | null;
   /** True when Jobs reported the apply multi-rename job Completed. */
   applyJobCompleted: boolean;
-  /**
-   * True when a fresh MultiRenamePreview after undo reports the undo slot
-   * spent (`undo_slot_armed === false`).
-   */
-  undoSlotSpent: boolean;
+  /** True when Query::Undo reported Ready for that exact apply job id. */
+  globalUndoOwnedApply: boolean;
+  /** True when the ordinary `undo` job reached Completed. */
+  undoJobCompleted: boolean;
+  /** True when a fresh Query::Undo after completion reported Empty. */
+  globalUndoSpent: boolean;
   /** Expected renamed basenames (from the seed fixture constants). */
   expectedRenamed: readonly string[];
   /** Expected original basenames restored after undo. */
@@ -319,12 +320,19 @@ export interface MultiRenameAutorunObservation {
  * - `namesAfterApply` contains every expected renamed name and none of the
  *   originals (discriminating: a no-op apply leaves originals).
  * - `namesAfterUndo` contains every original and none of the renamed names.
- * - `undoSlotSpent` — undo cleared the armed slot.
+ * - global `Query::Undo` named that exact apply job before `file.undo`.
+ * - the shared command produced a completed ordinary undo job.
+ * - a fresh global query reported the one-shot slot spent.
  */
 export function multiRenameAutorunSucceeded(
   observed: MultiRenameAutorunObservation,
 ): boolean {
-  if (!observed.applyJobCompleted || !observed.undoSlotSpent) {
+  if (
+    !observed.applyJobCompleted ||
+    !observed.globalUndoOwnedApply ||
+    !observed.undoJobCompleted ||
+    !observed.globalUndoSpent
+  ) {
     return false;
   }
   if (observed.namesAfterApply == null || observed.namesAfterUndo == null) {

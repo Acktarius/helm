@@ -43,12 +43,12 @@
 
 ## 6. Desktop global control
 
-- [ ] 6.1 Add frontend API/store tests for undo query invalidation on `JobUpdated` and for all four status states; then load global undo state without deriving it from event payloads.
-- [ ] 6.2 Vendor the regular Phosphor `ArrowCounterClockwise` glyph through Helm's existing generator and license path, without hand-editing the generated icon module.
-- [ ] 6.3 Refactor queue progress into one global activity row and add the right-edge undo icon button using existing tokens, responsive layout, focus-visible styling, `aria-disabled`, accessible labels, and hover/focus explanation tests.
-- [ ] 6.4 Route icon activation through the shared `file.undo` command path and prove unavailable states dispatch nothing while ready state produces a visible reverse job.
-- [ ] 6.5 Update the multi-rename dialog to compare global source job id with its apply job, dispatch `file.undo`, and explain when a newer action replaced it; update unit and autorun coverage.
-- [ ] 6.6 Add real Tauri/Playwright product loops for icon placement outside both panes, keyboard/pointer parity, ready/busy/empty states, copy undo side effect, and stale refusal preservation.
+- [x] 6.1 Add frontend API/store tests for undo query invalidation on `JobUpdated` and for all four status states; then load global undo state without deriving it from event payloads.
+- [x] 6.2 Vendor the regular Phosphor `ArrowCounterClockwise` glyph through Helm's existing generator and license path, without hand-editing the generated icon module.
+- [x] 6.3 Refactor queue progress into one global activity row and add the right-edge undo icon button using existing tokens, responsive layout, focus-visible styling, `aria-disabled`, accessible labels, and hover/focus explanation tests.
+- [x] 6.4 Route icon activation through the shared `file.undo` command path and prove unavailable states dispatch nothing while ready state produces a visible reverse job.
+- [x] 6.5 Update the multi-rename dialog to compare global source job id with its apply job, dispatch `file.undo`, and explain when a newer action replaced it; update unit and autorun coverage.
+- [x] 6.6 Add real Tauri/Playwright product loops for icon placement outside both panes, keyboard/pointer parity, ready/busy/empty states, copy undo side effect, and stale refusal preservation.
 
 ## 7. Documentation and final verification
 

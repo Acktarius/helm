@@ -25,6 +25,53 @@ function job(id: number, state: JobInfo["state"] = "Running"): JobInfo {
 }
 
 describe("createQueueStore control dispatch", () => {
+  it("dispatches global undo only when authoritative status is Ready and refreshes the visible job", async () => {
+    const reverse = { ...job(18, "Running"), verb: "undo" };
+    const sent: Command[] = [];
+    let afterDispatch = false;
+    const store = createQueueStore({
+      query: async (q: Query): Promise<QueryResult> => {
+        if (q === "Undo") {
+          return afterDispatch
+            ? { Undo: { state: "Empty", disabled_reason: "Nothing to undo" } }
+            : { Undo: { state: "Ready", source_job_id: 7, operation_label: "copy" } };
+        }
+        if (q === "Jobs") return { Jobs: afterDispatch ? [reverse] : [] };
+        throw new Error(`unexpected ${JSON.stringify(q)}`);
+      },
+      dispatch: async (command) => {
+        sent.push(command);
+        afterDispatch = true;
+        return null;
+      },
+    });
+
+    await store.refreshUndo();
+    expect(await store.runUndo()).toBe(true);
+
+    expect(sent).toEqual([{ Execute: { id: "file.undo" } }]);
+    expect(store.jobs()).toEqual([reverse]);
+    expect(store.undo()?.state).toBe("Empty");
+  });
+
+  it.each(["Empty", "Busy", "Unavailable"] as const)(
+    "%s global undo status dispatches nothing",
+    async (state) => {
+      const dispatch = vi.fn(async () => null);
+      const store = createQueueStore({
+        query: async (q: Query): Promise<QueryResult> => {
+          expect(q).toBe("Undo");
+          return { Undo: { state, disabled_reason: `${state} reason` } };
+        },
+        dispatch,
+      });
+
+      await store.refreshUndo();
+      expect(await store.runUndo()).toBe(false);
+      expect(dispatch).not.toHaveBeenCalled();
+    },
+  );
+
   it("dispatches PauseJob / ResumeJob / ResumeRecovered / CancelJob by state", async () => {
     const sent: Command[] = [];
     const store = createQueueStore({

@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { JobErrorWindow, JobInfo, Query, QueryResult } from "../generated/api";
+import type {
+  JobErrorWindow,
+  JobInfo,
+  Query,
+  QueryResult,
+  UndoInfo,
+} from "../generated/api";
 import { createQueueStore } from "./store";
 
 function progress() {
@@ -21,7 +27,40 @@ function job(id: number, state: JobInfo["state"] = "Running"): JobInfo {
   };
 }
 
+const undoStates: [string, UndoInfo][] = [
+  ["Empty", { state: "Empty", disabled_reason: "Nothing to undo" }],
+  ["Busy", { state: "Busy", disabled_reason: "Wait for file work to finish" }],
+  ["Ready", { state: "Ready", source_job_id: 41, operation_label: "copy" }],
+  [
+    "Unavailable",
+    {
+      state: "Unavailable",
+      source_job_id: 42,
+      operation_label: "permanent delete",
+      disabled_reason: "Permanent delete cannot be undone",
+    },
+  ],
+];
+
 describe("createQueueStore", () => {
+  it.each(undoStates)(
+    "loads the authoritative %s undo state from Query::Undo",
+    async (_name, info) => {
+      const runQuery = vi.fn(async (q: Query): Promise<QueryResult> => {
+        expect(q).toBe("Undo");
+        return { Undo: info };
+      });
+
+      const store = createQueueStore({ query: runQuery });
+      expect(store.undo()).toBeUndefined();
+
+      await store.refreshUndo();
+
+      expect(store.undo()).toEqual(info);
+      expect(runQuery).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("loads Jobs from the query surface and stores them", async () => {
     const listed = [job(1), job(2, "Completed")];
     const runQuery = vi.fn(async (q: Query): Promise<QueryResult> => {
@@ -75,6 +114,7 @@ describe("createQueueStore", () => {
       if (q === "Jobs") return { Jobs: listed };
       if (typeof q === "object" && "Job" in q) return { Job: one };
       if (typeof q === "object" && "JobErrors" in q) return { JobErrors: errors };
+      if (q === "Undo") return { Undo: { state: "Busy", disabled_reason: "Working" } };
       throw new Error(`unexpected query ${JSON.stringify(q)}`);
     });
 
@@ -86,16 +126,55 @@ describe("createQueueStore", () => {
     await store.onJobUpdated(3);
 
     const kinds = runQuery.mock.calls.map(([q]) =>
-      q === "Jobs" ? "Jobs" : typeof q === "object" && "Job" in q ? "Job" : "JobErrors",
+      q === "Jobs"
+        ? "Jobs"
+        : q === "Undo"
+          ? "Undo"
+          : typeof q === "object" && "Job" in q
+            ? "Job"
+            : "JobErrors",
     );
     expect(kinds).toContain("Jobs");
     expect(kinds).toContain("Job");
     expect(kinds).toContain("JobErrors");
+    expect(kinds).toContain("Undo");
+  });
+
+  it("onJobUpdated re-queries undo instead of deriving it from the event address", async () => {
+    const before: UndoInfo = {
+      state: "Busy",
+      source_job_id: 17,
+      operation_label: "copy",
+      disabled_reason: "Wait for file work to finish",
+    };
+    const after: UndoInfo = {
+      state: "Ready",
+      source_job_id: 17,
+      operation_label: "copy",
+    };
+    let authoritative = before;
+    const runQuery = vi.fn(async (q: Query): Promise<QueryResult> => {
+      if (q === "Undo") return { Undo: authoritative };
+      if (q === "Jobs") return { Jobs: [job(17, "Completed")] };
+      if (typeof q === "object" && "Job" in q) return { Job: job(17, "Completed") };
+      throw new Error(`unexpected query ${JSON.stringify(q)}`);
+    });
+
+    const store = createQueueStore({ query: runQuery });
+    await store.refreshUndo();
+    expect(store.undo()).toEqual(before);
+
+    authoritative = after;
+    await store.onJobUpdated(17);
+
+    expect(store.undo()).toEqual(after);
+    expect(runQuery.mock.calls.filter(([q]) => q === "Undo")).toHaveLength(2);
   });
 
   it("onJobUpdated does not refresh JobErrors when failures are not visible", async () => {
     const runQuery = vi.fn(async (q: Query): Promise<QueryResult> => {
       if (q === "Jobs") return { Jobs: [] };
+      if (q === "Undo") return { Undo: { state: "Empty", disabled_reason: "Nothing to undo" } };
       if (typeof q === "object" && "Job" in q) return { Job: null };
       throw new Error(`JobErrors must not be queried: ${JSON.stringify(q)}`);
     });

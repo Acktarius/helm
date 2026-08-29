@@ -8,6 +8,7 @@ import type {
   MultiRenamePreviewRow,
   Query,
   QueryResult,
+  UndoInfo,
 } from "../generated/api";
 import {
   applyDisabledReason,
@@ -36,8 +37,36 @@ function previewResult(
 ): MultiRenamePreviewResult {
   return {
     rows: overrides.rows ?? [],
+    apply_job_id: overrides.apply_job_id ?? null,
     undo_slot_armed: overrides.undo_slot_armed ?? false,
     apply_job_completed: overrides.apply_job_completed ?? false,
+  };
+}
+
+function undoInfo(
+  state: UndoInfo["state"],
+  sourceJobId: number | null = null,
+  disabledReason: string | null = null,
+): UndoInfo {
+  return {
+    state,
+    source_job_id: sourceJobId,
+    operation_label: sourceJobId == null ? null : "multi-rename",
+    disabled_reason: disabledReason,
+  };
+}
+
+function globalUndo(initial: UndoInfo | undefined = undoInfo("Empty")) {
+  let current = initial;
+  return {
+    undo: () => current,
+    refreshUndo: vi.fn(async () => {
+      if (current == null) throw new Error("undo query has not landed");
+      return current;
+    }),
+    set: (next: UndoInfo) => {
+      current = next;
+    },
   };
 }
 
@@ -101,15 +130,38 @@ describe("apply gating", () => {
 });
 
 describe("undo gating", () => {
-  it("enables undo only when the slot is armed and the apply job completed", () => {
-    expect(canUndo(false, false)).toBe(false);
-    expect(canUndo(true, false)).toBe(false);
-    expect(canUndo(false, true)).toBe(false);
-    expect(canUndo(true, true)).toBe(true);
+  it("enables undo only when global Ready belongs to the completed apply job", () => {
+    const mine = undoInfo("Ready", 41);
+    expect(canUndo(undefined, 41, true)).toBe(false);
+    expect(canUndo(mine, null, true)).toBe(false);
+    expect(canUndo(mine, 41, false)).toBe(false);
+    expect(canUndo(mine, 41, true)).toBe(true);
 
-    expect(undoDisabledReason(false, false)).toMatch(/no undo/i);
-    expect(undoDisabledReason(true, false)).toMatch(/complet/i);
-    expect(undoDisabledReason(true, true)).toBeNull();
+    expect(undoDisabledReason(undefined, null, false)).toMatch(/apply/i);
+    expect(undoDisabledReason(mine, 41, false)).toMatch(/complet/i);
+    expect(undoDisabledReason(mine, 41, true)).toBeNull();
+  });
+
+  it("explains that a newer global action replaced this dialog's undo", () => {
+    const newerCopy = {
+      ...undoInfo("Ready", 42),
+      operation_label: "copy",
+    };
+    expect(canUndo(newerCopy, 41, true)).toBe(false);
+    expect(undoDisabledReason(newerCopy, 41, true)).toMatch(
+      /newer file action replaced/i,
+    );
+  });
+
+  it("uses the authoritative global disabled reason", () => {
+    const unavailable = undoInfo(
+      "Unavailable",
+      41,
+      "Provider cannot safely reverse this rename",
+    );
+    expect(undoDisabledReason(unavailable, 41, true)).toBe(
+      "Provider cannot safely reverse this rename",
+    );
   });
 });
 
@@ -167,7 +219,11 @@ describe("createMultiRenameController", () => {
       return null;
     });
 
-    const ctrl = createMultiRenameController({ query: runQuery, dispatch });
+    const ctrl = createMultiRenameController({
+      query: runQuery,
+      dispatch,
+      ...globalUndo(),
+    });
     ctrl.setOpen(true);
     ctrl.setRules({ search: ".txt", replace: ".bak" });
     await ctrl.preview();
@@ -215,7 +271,11 @@ describe("createMultiRenameController", () => {
     });
     const dispatch = vi.fn(async (): Promise<QueryResult | null> => null);
 
-    const ctrl = createMultiRenameController({ query: runQuery, dispatch });
+    const ctrl = createMultiRenameController({
+      query: runQuery,
+      dispatch,
+      ...globalUndo(),
+    });
     ctrl.setOpen(true);
     await ctrl.preview();
     expect(ctrl.snapshot().rows).toEqual(first);
@@ -230,15 +290,14 @@ describe("createMultiRenameController", () => {
   it("apply dispatches apply with current rules then re-queries preview + jobs", async () => {
     const beforeApply = previewResult({
       rows: [row("a.txt", "a.bak", "ok")],
-      undo_slot_armed: false,
       apply_job_completed: false,
     });
     const afterApply = previewResult({
       rows: [row("a.txt", "a.bak", "ok")],
-      undo_slot_armed: true,
+      apply_job_id: 9,
       apply_job_completed: false,
     });
-    expect(beforeApply.undo_slot_armed).not.toBe(afterApply.undo_slot_armed);
+    expect(beforeApply.apply_job_id).not.toBe(afterApply.apply_job_id);
 
     let previewCalls = 0;
     const commands: Command[] = [];
@@ -258,12 +317,23 @@ describe("createMultiRenameController", () => {
       return null;
     });
 
-    const ctrl = createMultiRenameController({ query: runQuery, dispatch });
+    const global = globalUndo(
+      undoInfo("Busy", null, "File work is still running"),
+    );
+    const ctrl = createMultiRenameController({
+      query: runQuery,
+      dispatch,
+      ...global,
+    });
     ctrl.setRules({ search: ".txt", replace: ".bak" });
     await ctrl.preview();
-    expect(canUndo(ctrl.snapshot().undoSlotArmed, ctrl.snapshot().applyJobCompleted)).toBe(
-      false,
-    );
+    expect(
+      canUndo(
+        ctrl.undoInfo(),
+        ctrl.snapshot().applyJobId,
+        ctrl.snapshot().applyJobCompleted,
+      ),
+    ).toBe(false);
 
     await ctrl.apply();
     const applyCmd = commands.find(
@@ -283,56 +353,81 @@ describe("createMultiRenameController", () => {
         },
       },
     });
-    expect(ctrl.snapshot().undoSlotArmed).toBe(true);
+    expect(ctrl.snapshot().applyJobId).toBe(9);
     expect(ctrl.snapshot().applyJobCompleted).toBe(false);
     expect(ctrl.snapshot().jobs.some((j) => j.verb === "multi-rename")).toBe(true);
-    expect(canUndo(ctrl.snapshot().undoSlotArmed, ctrl.snapshot().applyJobCompleted)).toBe(
-      false,
-    );
-    expect(undoDisabledReason(true, false)).toMatch(/complet/i);
+    expect(
+      canUndo(
+        ctrl.undoInfo(),
+        ctrl.snapshot().applyJobId,
+        ctrl.snapshot().applyJobCompleted,
+      ),
+    ).toBe(false);
+    expect(undoDisabledReason(ctrl.undoInfo(), 9, false)).toMatch(/complet/i);
+    expect(global.refreshUndo).toHaveBeenCalledTimes(1);
   });
 
-  it("undo dispatches file.multi_rename.undo when the slot is ready", async () => {
-    const armed = previewResult({
+  it("undo dispatches shared file.undo only when global status belongs to the apply", async () => {
+    const applied = previewResult({
       rows: [row("a.bak", "a.bak", "unchanged")],
-      undo_slot_armed: true,
+      apply_job_id: 41,
       apply_job_completed: true,
     });
-    const spent = previewResult({
-      rows: [row("a.bak", "a.bak", "unchanged")],
-      undo_slot_armed: false,
-      apply_job_completed: false,
-    });
-    expect(armed.undo_slot_armed).not.toBe(spent.undo_slot_armed);
 
-    let previewCalls = 0;
     const commands: Command[] = [];
     const runQuery = vi.fn(async (q: Query): Promise<QueryResult> => {
       if (q === "Jobs") return { Jobs: [] };
-      previewCalls += 1;
-      return { MultiRenamePreview: previewCalls <= 1 ? armed : spent };
+      return { MultiRenamePreview: applied };
     });
+    const global = globalUndo(undoInfo("Ready", 41));
     const dispatch = vi.fn(async (c: Command): Promise<QueryResult | null> => {
       commands.push(c);
+      if (
+        typeof c !== "string" &&
+        "Execute" in c &&
+        c.Execute.id === "file.undo"
+      ) {
+        global.set(undoInfo("Busy", null, "Undo is running"));
+      }
       return null;
     });
 
-    const ctrl = createMultiRenameController({ query: runQuery, dispatch });
-    // Seed from a query without re-dispatching preview (armed after apply).
+    const ctrl = createMultiRenameController({
+      query: runQuery,
+      dispatch,
+      ...global,
+    });
     await ctrl.refresh();
-    expect(canUndo(ctrl.snapshot().undoSlotArmed, ctrl.snapshot().applyJobCompleted)).toBe(
-      true,
-    );
+    expect(canUndo(ctrl.undoInfo(), ctrl.snapshot().applyJobId, true)).toBe(true);
 
     await ctrl.undo();
     // No `args` key — the command takes NoArgs and serde refuses `{}`.
-    expect(commands).toEqual([
-      { Execute: { id: "file.multi_rename.undo" } },
-    ]);
-    expect(ctrl.snapshot().undoSlotArmed).toBe(false);
-    expect(canUndo(ctrl.snapshot().undoSlotArmed, ctrl.snapshot().applyJobCompleted)).toBe(
-      false,
-    );
+    expect(commands).toEqual([{ Execute: { id: "file.undo" } }]);
+    expect(ctrl.snapshot().applyJobId).toBe(41);
+    expect(canUndo(ctrl.undoInfo(), ctrl.snapshot().applyJobId, true)).toBe(false);
+  });
+
+  it("never dispatches when a newer file action owns global undo", async () => {
+    const applied = previewResult({
+      rows: [row("a.bak", "a.bak", "unchanged")],
+      apply_job_id: 41,
+      apply_job_completed: true,
+    });
+    const dispatch = vi.fn(async (): Promise<QueryResult | null> => null);
+    const ctrl = createMultiRenameController({
+      query: vi.fn(async (q: Query): Promise<QueryResult> =>
+        q === "Jobs" ? { Jobs: [] } : { MultiRenamePreview: applied },
+      ),
+      dispatch,
+      ...globalUndo({
+        ...undoInfo("Ready", 42),
+        operation_label: "copy",
+      }),
+    });
+    await ctrl.refresh();
+
+    await expect(ctrl.undo()).rejects.toThrow(/newer file action replaced/i);
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
   it("refuses apply while any row is collision/invalid without dispatching", async () => {
@@ -348,7 +443,11 @@ describe("createMultiRenameController", () => {
       MultiRenamePreview: dirty,
     }));
 
-    const ctrl = createMultiRenameController({ query: runQuery, dispatch });
+    const ctrl = createMultiRenameController({
+      query: runQuery,
+      dispatch,
+      ...globalUndo(),
+    });
     await ctrl.preview();
     expect(canApply(ctrl.snapshot().rows)).toBe(false);
 

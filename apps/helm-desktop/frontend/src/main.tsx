@@ -129,7 +129,7 @@ import {
 import { focusQuickFilter } from "./panel/quickFilterFocus";
 import { ConflictCard } from "./queue/ConflictCard";
 import { JobPanel } from "./queue/JobPanel";
-import { ProgressStrip } from "./queue/ProgressStrip";
+import { ActivityRow } from "./queue/ActivityRow";
 import { createQueueStore } from "./queue/store";
 import { applyDensity, applyTheme } from "./theme";
 import {
@@ -1566,14 +1566,15 @@ function App(props: AppProps) {
    * Sequence:
    * 1. Wait for workspace; select both seed files via `select.pattern`.
    * 2. `execute("file.multi_rename.preview", rules)` + overlay routing.
-   * 3. `execute("file.multi_rename.apply", rules)`; poll Jobs until Completed.
+   * 3. `execute("file.multi_rename.apply", rules)`; track its exact job id.
    * 4. Fresh ListWindow must list renamed basenames (not originals).
-   * 5. `execute("file.multi_rename.undo")`; poll Jobs; fresh ListWindow restores
-   *    originals; MultiRenamePreview undo slot spent.
+   * 5. Query global Undo and require Ready for that apply id.
+   * 6. `execute("file.undo")`; poll the ordinary undo job; fresh ListWindow
+   *    restores originals and a fresh global Undo query reports Empty.
    */
   async function runMultiRenameAutorun(): Promise<void> {
     const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-    const deadline = performance.now() + 60_000;
+    let deadline = performance.now() + 60_000;
     const rules = {
       search: MULTI_RENAME_AUTORUN_SEARCH,
       replace: MULTI_RENAME_AUTORUN_REPLACE,
@@ -1582,7 +1583,9 @@ function App(props: AppProps) {
       namesAfterApply: null,
       namesAfterUndo: null,
       applyJobCompleted: false,
-      undoSlotSpent: false,
+      globalUndoOwnedApply: false,
+      undoJobCompleted: false,
+      globalUndoSpent: false,
       expectedRenamed: [
         MULTI_RENAME_AUTORUN_RENAMED_A,
         MULTI_RENAME_AUTORUN_RENAMED_B,
@@ -1673,17 +1676,25 @@ function App(props: AppProps) {
       return;
     }
 
+    let applyJobId: number | null = null;
+    deadline = performance.now() + 60_000;
     while (performance.now() < deadline) {
       try {
-        const result = await query("Jobs");
-        if ("Jobs" in result) {
-          const mine = result.Jobs.filter((j) => j.verb === "multi-rename");
-          if (mine.some((j) => j.state === "Completed")) {
+        const preview = await query("MultiRenamePreview");
+        if ("MultiRenamePreview" in preview) {
+          applyJobId = preview.MultiRenamePreview.apply_job_id ?? null;
+        }
+        if (applyJobId != null) {
+          const result = await query({ Job: { job: applyJobId } });
+          if ("Job" in result && result.Job?.state === "Completed") {
             observed.applyJobCompleted = true;
             break;
           }
-          if (mine.some((j) => j.state === "Failed" || j.state === "Cancelled")) {
-            console.error("multi-rename autorun: apply job failed", mine);
+          if (
+            "Job" in result &&
+            (result.Job?.state === "Failed" || result.Job?.state === "Cancelled")
+          ) {
+            console.error("multi-rename autorun: apply job failed", result.Job);
             await fail();
             return;
           }
@@ -1693,8 +1704,8 @@ function App(props: AppProps) {
       }
       await sleep(50);
     }
-    if (!observed.applyJobCompleted) {
-      console.error("multi-rename autorun: apply job never completed");
+    if (!observed.applyJobCompleted || applyJobId == null) {
+      console.error("multi-rename autorun: exact apply job never completed");
       await fail();
       return;
     }
@@ -1715,25 +1726,65 @@ function App(props: AppProps) {
     }
 
     try {
-      await execute("file.multi_rename.undo");
-      handleExecutedCommand("file.multi_rename.undo");
+      const undo = await query("Undo");
+      observed.globalUndoOwnedApply =
+        "Undo" in undo &&
+        undo.Undo.state === "Ready" &&
+        undo.Undo.source_job_id === applyJobId;
+      if (!observed.globalUndoOwnedApply) {
+        console.error(
+          "multi-rename autorun: global undo does not belong to apply job",
+          undo,
+        );
+        await fail();
+        return;
+      }
     } catch (err) {
-      console.error("multi-rename autorun: undo failed", err);
+      console.error("multi-rename autorun: global Undo query failed", err);
       await fail();
       return;
     }
 
-    // Wait for undo job to settle (another multi-rename Completed after apply).
-    let undoSettled = false;
+    let undoJobId: number | null = null;
+    try {
+      const result = await execute("file.undo");
+      handleExecutedCommand("file.undo");
+      if (result != null && "JobQueued" in result) {
+        undoJobId = result.JobQueued;
+      }
+    } catch (err) {
+      console.error("multi-rename autorun: shared file.undo failed", err);
+      await fail();
+      return;
+    }
+
+    // The reverse is one ordinary queue job with verb `undo`.
+    deadline = performance.now() + 60_000;
     while (performance.now() < deadline) {
       try {
-        const result = await query("Jobs");
-        if ("Jobs" in result) {
-          const mine = result.Jobs.filter((j) => j.verb === "multi-rename");
-          const completed = mine.filter((j) => j.state === "Completed");
-          if (completed.length >= 2) {
-            undoSettled = true;
+        if (undoJobId == null) {
+          const jobs = await query("Jobs");
+          if ("Jobs" in jobs) {
+            undoJobId =
+              [...jobs.Jobs]
+                .reverse()
+                .find((job) => job.verb === "undo" && job.id > applyJobId)?.id ??
+              null;
+          }
+        }
+        if (undoJobId != null) {
+          const result = await query({ Job: { job: undoJobId } });
+          if ("Job" in result && result.Job?.state === "Completed") {
+            observed.undoJobCompleted = true;
             break;
+          }
+          if (
+            "Job" in result &&
+            (result.Job?.state === "Failed" || result.Job?.state === "Cancelled")
+          ) {
+            console.error("multi-rename autorun: undo job failed", result.Job);
+            await fail();
+            return;
           }
         }
       } catch (err) {
@@ -1741,9 +1792,10 @@ function App(props: AppProps) {
       }
       await sleep(50);
     }
-    if (!undoSettled) {
-      // Soft: listing restore is the domain proof; still try listing.
-      console.warn("multi-rename autorun: undo job settle ambiguous; checking listing");
+    if (!observed.undoJobCompleted) {
+      console.error("multi-rename autorun: ordinary undo job never completed");
+      await fail();
+      return;
     }
 
     await sleep(100);
@@ -1762,12 +1814,12 @@ function App(props: AppProps) {
     }
 
     try {
-      const preview = await query("MultiRenamePreview");
-      if ("MultiRenamePreview" in preview) {
-        observed.undoSlotSpent = !preview.MultiRenamePreview.undo_slot_armed;
+      const undo = await query("Undo");
+      if ("Undo" in undo) {
+        observed.globalUndoSpent = undo.Undo.state === "Empty";
       }
     } catch (err) {
-      console.error("multi-rename autorun: MultiRenamePreview after undo failed", err);
+      console.error("multi-rename autorun: global Undo after reverse failed", err);
     }
 
     await reportMultiRenameResult(observed);
@@ -2685,7 +2737,7 @@ function App(props: AppProps) {
       requestListingWorkspaceRefresh();
     });
 
-    // JobUpdated invalidates job queries only — never listings on its own.
+    // JobUpdated invalidates job and global undo queries — never listings on its own.
     void onJobUpdated((job) => {
       recordEvent();
       void queue.onJobUpdated(job);
@@ -2693,6 +2745,9 @@ function App(props: AppProps) {
 
     void queue.refreshJobs().catch(() => {
       // Engine may be absent in some test fixtures; strip stays idle.
+    });
+    void queue.refreshUndo().catch(() => {
+      // Engine may be absent in some test fixtures; undo stays in its loading state.
     });
   });
 
@@ -2915,6 +2970,8 @@ function App(props: AppProps) {
       <Show when={multiRenameOpen()}>
         <MultiRenameOverlay
           resumeOnMount
+          undo={queue.undo}
+          refreshUndo={queue.refreshUndo}
           onClose={() => closeMultiRenameOverlay()}
         />
       </Show>
@@ -2936,12 +2993,18 @@ function App(props: AppProps) {
           void queue.runJobAction(job, action);
         }}
       />
-      <ProgressStrip
+      <ActivityRow
         jobs={queue.jobs()}
         panelOpen={queue.panelOpen()}
+        undo={queue.undo()}
         onTogglePanel={() => {
           if (queue.panelOpen()) queue.closePanel();
           else queue.openPanel();
+        }}
+        onUndo={() => {
+          void queue.runUndo().catch((err) => {
+            setMessage(err instanceof Error ? err.message : String(err));
+          });
         }}
       />
       <Show when={!fnBarHidden()}>

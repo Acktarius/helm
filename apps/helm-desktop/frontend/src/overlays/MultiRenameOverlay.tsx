@@ -15,6 +15,7 @@ import {
 
 import { query } from "../api";
 import { dispatch } from "../coreCommandGateway";
+import type { UndoInfo } from "../generated/api";
 import { closeShellDialog } from "./dialog";
 import {
   applyDisabledReason,
@@ -31,6 +32,9 @@ import {
 
 export interface MultiRenameOverlayProps {
   onClose: () => void;
+  /** Workspace-global undo state from the shared queue store. */
+  undo: Accessor<UndoInfo | undefined>;
+  refreshUndo: () => Promise<UndoInfo>;
   /** Injected controller (tests / parent). When omitted, builds via factory. */
   controller?: MultiRenameController;
   /**
@@ -42,7 +46,13 @@ export interface MultiRenameOverlayProps {
 
 export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
   const controller =
-    props.controller ?? createMultiRenameController({ query, dispatch });
+    props.controller ??
+    createMultiRenameController({
+      query,
+      dispatch,
+      undo: props.undo,
+      refreshUndo: props.refreshUndo,
+    });
 
   const [tick, setTick] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
@@ -148,11 +158,20 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
       while (performance.now() < deadline) {
         await controller.refresh();
         setTick((n) => n + 1);
-        if (!controller.snapshot().undoSlotArmed) break;
+        const current = controller.snapshot();
+        if (
+          !canUndo(
+            controller.undoInfo(),
+            current.applyJobId,
+            current.applyJobCompleted,
+          )
+        ) {
+          break;
+        }
         await new Promise((r) => setTimeout(r, 50));
       }
     } catch (err) {
-      console.error("file.multi_rename.undo failed", err);
+      console.error("file.undo failed from multi-rename", err);
       setTick((n) => n + 1);
     } finally {
       setBusy(false);
@@ -175,10 +194,18 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
   const rules = () => snap().rules;
   const applyReason = () => applyDisabledReason(snap().rows);
   const undoReason = () =>
-    undoDisabledReason(snap().undoSlotArmed, snap().applyJobCompleted);
+    undoDisabledReason(
+      controller.undoInfo(),
+      snap().applyJobId,
+      snap().applyJobCompleted,
+    );
   const applyEnabled = () => canApply(snap().rows) && !busy();
   const undoEnabled = () =>
-    canUndo(snap().undoSlotArmed, snap().applyJobCompleted) && !busy();
+    canUndo(
+      controller.undoInfo(),
+      snap().applyJobId,
+      snap().applyJobCompleted,
+    ) && !busy();
   const jobLabel = () => multiRenameJobLabel(snap().jobs);
 
   return (

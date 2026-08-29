@@ -919,8 +919,8 @@ pub(crate) fn multi_rename_autorun_requested() -> bool {
 }
 
 /// Receive what the frontend's multi-rename autorun observed — names after
-/// apply/undo from fresh listings, apply job completed, undo slot spent —
-/// print the machine-readable token, and exit.
+/// apply/undo from fresh listings, exact global undo ownership, and ordinary
+/// reverse-job completion — print the machine-readable token, and exit.
 ///
 /// `ok` is decided by the frontend (`multiRenameAutorunSucceeded` in
 /// `frontend/src/overlays/autorun-proof.ts`, unit-tested there); this module
@@ -931,7 +931,9 @@ pub(crate) fn report_multi_rename_result(
     names_after_apply: Option<Vec<String>>,
     names_after_undo: Option<Vec<String>>,
     apply_job_completed: bool,
-    undo_slot_spent: bool,
+    global_undo_owned_apply: bool,
+    undo_job_completed: bool,
+    global_undo_spent: bool,
 ) {
     let after_apply = names_after_apply
         .as_ref()
@@ -944,15 +946,17 @@ pub(crate) fn report_multi_rename_result(
     if ok {
         println!(
             "{MULTI_RENAME_UI_OK} after_apply={after_apply} after_undo={after_undo} \
-             apply_done={apply_job_completed} undo_spent={undo_slot_spent}"
+             apply_done={apply_job_completed} undo_owned={global_undo_owned_apply} \
+             undo_done={undo_job_completed} undo_spent={global_undo_spent}"
         );
     } else {
         eprintln!(
             "helm-desktop multi-rename autorun: multi-rename was not driven to a proven change \
              (after_apply={after_apply}, after_undo={after_undo}, \
-             apply_done={apply_job_completed}, undo_spent={undo_slot_spent}) — the overlay may \
-             never have opened, apply may not have renamed via a fresh listing, or undo may \
-             not have restored originals"
+             apply_done={apply_job_completed}, undo_owned={global_undo_owned_apply}, \
+             undo_done={undo_job_completed}, undo_spent={global_undo_spent}) — the overlay may \
+             never have opened, global undo may not have belonged to this apply, or the shared \
+             undo job may not have restored originals"
         );
     }
     use std::io::Write;

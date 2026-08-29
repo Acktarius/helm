@@ -1,6 +1,6 @@
 /**
  * Pure multi-rename dialog controller — rule state → preview dispatch →
- * `Query::MultiRenamePreview` re-query, apply/undo gating, Jobs progress.
+ * `Query::MultiRenamePreview` re-query, global undo gating, Jobs progress.
  * No DOM; overlay chrome is MultiRenameOverlay.tsx (task 5.2).
  */
 import type {
@@ -11,6 +11,7 @@ import type {
   MultiRenamePreviewStatus,
   Query,
   QueryResult,
+  UndoInfo,
 } from "../generated/api";
 
 export type MultiRenameCase = "none" | "upper" | "lower" | "title";
@@ -27,7 +28,7 @@ export interface MultiRenameRulesState {
 export interface MultiRenameSnapshot {
   rules: MultiRenameRulesState;
   rows: MultiRenamePreviewRow[];
-  undoSlotArmed: boolean;
+  applyJobId: number | null;
   applyJobCompleted: boolean;
   jobs: JobInfo[];
   loading: boolean;
@@ -48,6 +49,8 @@ export interface MultiRenameController {
   refresh: () => Promise<void>;
   apply: () => Promise<void>;
   undo: () => Promise<void>;
+  /** Current workspace-global undo status from the shared queue store. */
+  undoInfo: () => UndoInfo | undefined;
   /** Re-query Jobs only (progress strip / footer). */
   refreshJobs: () => Promise<void>;
 }
@@ -88,22 +91,50 @@ export function applyDisabledReason(
   return null;
 }
 
-export function canUndo(armed: boolean, applyJobCompleted: boolean): boolean {
-  return armed && applyJobCompleted;
+export function canUndo(
+  undo: UndoInfo | undefined,
+  applyJobId: number | null,
+  applyJobCompleted: boolean,
+): boolean {
+  return (
+    applyJobCompleted &&
+    applyJobId != null &&
+    undo?.state === "Ready" &&
+    undo.source_job_id === applyJobId
+  );
 }
 
 /** Honest disabled copy for Undo; null when enabled. */
 export function undoDisabledReason(
-  armed: boolean,
+  undo: UndoInfo | undefined,
+  applyJobId: number | null,
   applyJobCompleted: boolean,
 ): string | null {
-  if (!armed) {
-    return "No undo slot — apply a rename first";
+  if (applyJobId == null) {
+    return "Apply a rename first";
   }
   if (!applyJobCompleted) {
     return "Undo available when the apply job completes";
   }
-  return null;
+  if (undo == null) {
+    return "Checking global undo availability…";
+  }
+  if (undo.source_job_id != null && undo.source_job_id !== applyJobId) {
+    return "A newer file action replaced this multi-rename undo";
+  }
+  if (undo.state === "Ready" && undo.source_job_id === applyJobId) {
+    return null;
+  }
+  if (undo.disabled_reason) {
+    return undo.disabled_reason;
+  }
+  if (undo.state === "Busy") {
+    return "Undo available when current file work finishes";
+  }
+  if (undo.state === "Unavailable") {
+    return "This multi-rename cannot be undone safely";
+  }
+  return "This multi-rename undo has already been used";
 }
 
 /** Token-backed status class for a preview row (distinct per status). */
@@ -141,7 +172,7 @@ function emptySnapshot(
   return {
     rules: { ...rules },
     rows: [],
-    undoSlotArmed: false,
+    applyJobId: null,
     applyJobCompleted: false,
     jobs: [],
     loading: false,
@@ -164,7 +195,7 @@ function applyPreviewResult(
   return {
     rules: { ...rules },
     rows: [...preview.rows],
-    undoSlotArmed: preview.undo_slot_armed,
+    applyJobId: preview.apply_job_id ?? null,
     applyJobCompleted: preview.apply_job_completed,
     jobs: [...jobs],
     loading: false,
@@ -179,6 +210,8 @@ function applyPreviewResult(
 export function createMultiRenameController(deps: {
   query: MultiRenameQueryFn;
   dispatch: MultiRenameDispatchFn;
+  undo: () => UndoInfo | undefined;
+  refreshUndo: () => Promise<UndoInfo>;
 }): MultiRenameController {
   let state = emptySnapshot();
   let fetchGeneration = 0;
@@ -240,7 +273,7 @@ export function createMultiRenameController(deps: {
   async function refresh(): Promise<void> {
     state = { ...state, open: true, loading: true, error: null };
     await fetchPreview({ loading: false });
-    await refreshJobs();
+    await Promise.all([refreshJobs(), deps.refreshUndo()]);
   }
 
   async function apply(): Promise<void> {
@@ -257,13 +290,14 @@ export function createMultiRenameController(deps: {
       },
     });
     await fetchPreview({ loading: false });
-    await refreshJobs();
+    await Promise.all([refreshJobs(), deps.refreshUndo()]);
   }
 
   async function undo(): Promise<void> {
-    if (!canUndo(state.undoSlotArmed, state.applyJobCompleted)) {
+    const undo = deps.undo();
+    if (!canUndo(undo, state.applyJobId, state.applyJobCompleted)) {
       throw new Error(
-        undoDisabledReason(state.undoSlotArmed, state.applyJobCompleted) ??
+        undoDisabledReason(undo, state.applyJobId, state.applyJobCompleted) ??
           "Undo unavailable",
       );
     }
@@ -272,10 +306,10 @@ export function createMultiRenameController(deps: {
     // refuses `{}` ("invalid type: map, expected unit struct NoArgs") — with
     // args present the Undo button dispatched an error on every click.
     await deps.dispatch({
-      Execute: { id: "file.multi_rename.undo" },
+      Execute: { id: "file.undo" },
     });
     await fetchPreview({ loading: false });
-    await refreshJobs();
+    await Promise.all([refreshJobs(), deps.refreshUndo()]);
   }
 
   return {
@@ -295,6 +329,7 @@ export function createMultiRenameController(deps: {
     refresh,
     apply,
     undo,
+    undoInfo: deps.undo,
     refreshJobs,
   };
 }

@@ -396,7 +396,9 @@ describe("multiRenameAutorunSucceeded", () => {
     namesAfterApply: [...renamed, "unrelated.log"],
     namesAfterUndo: [...originals, "unrelated.log"],
     applyJobCompleted: true,
-    undoSlotSpent: true,
+    globalUndoOwnedApply: true,
+    undoJobCompleted: true,
+    globalUndoSpent: true,
     expectedRenamed: renamed,
     expectedOriginals: originals,
   };
@@ -432,9 +434,21 @@ describe("multiRenameAutorunSucceeded", () => {
     ).toBe(false);
   });
 
-  it("fails when the undo slot remained armed", () => {
+  it("fails when global undo did not belong to the apply job", () => {
     expect(
-      multiRenameAutorunSucceeded({ ...observed, undoSlotSpent: false }),
+      multiRenameAutorunSucceeded({ ...observed, globalUndoOwnedApply: false }),
+    ).toBe(false);
+  });
+
+  it("fails when the shared reverse job did not complete", () => {
+    expect(
+      multiRenameAutorunSucceeded({ ...observed, undoJobCompleted: false }),
+    ).toBe(false);
+  });
+
+  it("fails when the global undo slot was not spent", () => {
+    expect(
+      multiRenameAutorunSucceeded({ ...observed, globalUndoSpent: false }),
     ).toBe(false);
   });
 });

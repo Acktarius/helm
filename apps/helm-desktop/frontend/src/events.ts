@@ -92,8 +92,9 @@ export async function onListingInvalidated(
 /**
  * Call `onInvalidated` with the job id of every `JobUpdated` that arrives.
  *
- * Only the job id crosses — never generation or progress. Progress is
- * re-queried by the queue store so a missed event remains recoverable.
+ * Only the job id crosses — never generation, progress, or undo state. Jobs
+ * and global undo status are re-queried by the queue store so a missed event
+ * remains recoverable.
  */
 export async function onJobUpdated(
   onInvalidated: (job: number) => void,

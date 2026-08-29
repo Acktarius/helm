@@ -1270,38 +1270,52 @@ body {
   box-shadow: inset 0 2px 0 var(--accent);
 }
 
-/* ---- queue progress strip ---- */
+/* ---- global activity row ---- */
 
-.progress-strip {
+.activity-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  margin: 0;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-raised);
+}
+
+.activity-row__progress {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   margin: 0;
   padding: var(--space-2) var(--space-3);
   border: 0;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--surface-raised);
+  background: transparent;
   color: var(--text-secondary);
   font: inherit;
   font-size: var(--text-xs);
   text-align: left;
   cursor: pointer;
-  transition: color var(--motion-fast) var(--ease-out);
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
 }
 
-.progress-strip:hover {
+.activity-row__progress:hover,
+.activity-row__progress:focus-visible {
+  background: var(--surface-hover);
   color: var(--text-primary);
 }
 
-.progress-strip--idle {
+.activity-row__progress--idle {
   color: var(--text-secondary);
 }
 
-.progress-strip--open {
-  border-bottom-color: var(--accent);
+.activity-row__progress--open {
+  box-shadow: inset 0 -1px 0 var(--accent);
 }
 
+.activity-row__track,
 .progress-strip__track,
 .locations-menu__space-track {
   position: relative;
@@ -1313,6 +1327,7 @@ body {
   background: var(--surface-sunken);
 }
 
+.activity-row__bar,
 .progress-strip__bar,
 .locations-menu__space-fill {
   display: block;
@@ -1335,6 +1350,7 @@ body {
    i.e. resting at the left edge of the track, inside it and visible.
    Verified against the WAAPI's `fill: 'none'` semantics (same model CSS
    animations use), not assumed. */
+.activity-row__bar--indeterminate,
 .progress-strip__bar--indeterminate {
   width: 40%;
   animation: progress-strip-indeterminate 1.2s ease-in-out infinite;
@@ -1349,9 +1365,99 @@ body {
   }
 }
 
-.progress-strip__label {
+.activity-row__label {
   flex-shrink: 0;
+  max-width: 40vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.activity-row__undo-control {
+  position: relative;
+  align-self: stretch;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: stretch;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.activity-row__undo-button {
+  display: grid;
+  place-items: center;
+  min-width: 2.25rem;
+  margin: 0;
+  padding: var(--space-2);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: help;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+
+.activity-row__undo-button:hover,
+.activity-row__undo-button:focus-visible {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.activity-row__undo-button--ready {
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.activity-row__undo-button--ready:active {
+  background: var(--surface-sunken);
+}
+
+.activity-row__undo-button svg {
+  width: var(--row-icon);
+  height: var(--row-icon);
+}
+
+.activity-row__undo-tooltip {
+  position: absolute;
+  right: var(--space-1);
+  bottom: calc(100% + var(--space-1));
+  z-index: 1;
+  width: max-content;
+  max-width: min(24rem, calc(100vw - 2 * var(--space-2)));
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  line-height: var(--line-tight);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.activity-row__undo-control:hover .activity-row__undo-tooltip,
+.activity-row__undo-control:focus-within .activity-row__undo-tooltip {
+  visibility: visible;
+  opacity: 1;
+}
+
+@media (max-width: 30rem) {
+  .activity-row__progress {
+    gap: var(--space-2);
+    padding-inline: var(--space-2);
+  }
+
+  .activity-row__track {
+    min-width: var(--space-8);
+  }
+
+  .activity-row__label {
+    max-width: 8rem;
+  }
 }
 
 /* ---- shared control vocabulary ----
