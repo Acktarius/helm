@@ -3,9 +3,56 @@
  */
 import { query } from "../api";
 import { execute } from "../coreCommandGateway";
-import type { LocationInfo, QueryResult } from "../generated/api";
+import type {
+  DiscoveredLocationCandidate,
+  DiscoveredLocations,
+  LocationInfo,
+  QueryResult,
+} from "../generated/api";
 import type { ExecutedPane } from "../keys/resolver";
-import { composeLocationStrip, type LocationStripItem } from "../panel/paneLocations";
+import {
+  composeLocationStrip,
+  locationRowAriaLabel,
+  type LocationStripItem,
+} from "../panel/paneLocations";
+import type { ConnectionFormPrefill } from "./connections";
+
+export interface DiscoveredLocationMenuItem {
+  source: "discovered";
+  locationId: string;
+  label: string;
+  host: string;
+  port: number;
+  serviceType: string;
+  candidate: DiscoveredLocationCandidate;
+  action: "sftp-prefill" | "open-smb" | "inert-smb";
+  actionCopy: "Set up SFTP" | "Open mounted share" | "Mount with OS";
+}
+
+export type LocationMenuItem = LocationStripItem | DiscoveredLocationMenuItem;
+
+export function isDiscoveredLocationItem(
+  item: LocationMenuItem,
+): item is DiscoveredLocationMenuItem {
+  return "source" in item && item.source === "discovered";
+}
+
+export type LocationActivation =
+  | {
+      kind: "command";
+      commandId: "locations.open" | "connections.connect";
+    }
+  | {
+      kind: "connection-prefill";
+      prefill: ConnectionFormPrefill;
+    }
+  | null;
+
+export interface LocationMenuFlowSink {
+  onBase: (items: LocationStripItem[]) => void;
+  onDiscoveryState: (state: "browsing") => void;
+  onDiscovered: (snapshot: DiscoveredLocations) => void;
+}
 
 /** Load the workspace Locations registry merged with saved connections. */
 export async function loadLocationMenu(): Promise<LocationStripItem[]> {
@@ -18,6 +65,22 @@ export async function loadLocationMenu(): Promise<LocationStripItem[]> {
     throw new Error(`expected a Connections result, got ${Object.keys(connectionsResult)[0]}`);
   }
   return composeLocationStrip(locationsResult.Locations, connectionsResult.Connections);
+}
+
+/** Publish base rows first, then run the bounded command → query discovery spine. */
+export async function loadLocationMenuFlow(
+  sink: LocationMenuFlowSink,
+  loadBase: () => Promise<LocationStripItem[]> = loadLocationMenu,
+): Promise<void> {
+  const base = await loadBase();
+  sink.onBase(base);
+  sink.onDiscoveryState("browsing");
+  await execute("locations.discover", {});
+  const result: QueryResult = await query("DiscoveredLocations");
+  if (!("DiscoveredLocations" in result)) {
+    throw new Error(`expected a DiscoveredLocations result, got ${Object.keys(result)[0]}`);
+  }
+  sink.onDiscovered(result.DiscoveredLocations);
 }
 
 /** Raw Locations query — the locations-menu autorun picks from uncomposed info. */
@@ -48,30 +111,148 @@ export function clampLocationsIndex(index: number, count: number): number {
 }
 
 /** Case-insensitive type-ahead over label (and root for mounted locations). */
-export function filterLocationItems(items: readonly LocationStripItem[], needle: string): LocationStripItem[] {
+export function filterLocationItems(items: readonly LocationMenuItem[], needle: string): LocationMenuItem[] {
   const query_ = needle.trim().toLowerCase();
   if (query_ === "") return [...items];
-  return items.filter((item) =>
-    item.label.toLowerCase().includes(query_)
-    || (item.action === "open" && item.root?.toLowerCase().includes(query_)));
+  return items.filter((item) => {
+    if (isDiscoveredLocationItem(item)) {
+      return [
+        item.label,
+        item.candidate.instance_name,
+        item.host,
+        item.serviceType,
+        String(item.port),
+      ].some((value) => value.toLowerCase().includes(query_));
+    }
+    return item.label.toLowerCase().includes(query_)
+      || (item.action === "open" && item.root.toLowerCase().includes(query_));
+  });
 }
 
 export interface LocationMenuSection {
   title: string;
-  items: LocationStripItem[];
+  items: LocationMenuItem[];
 }
 
-const SECTION_ORDER = ["System", "Local", "Network", "Remote", "Connections"] as const;
+const SECTION_ORDER = ["System", "Local", "Network", "Remote", "Connections", "Discovered"] as const;
 
 /** Group menu items into stable, non-empty sections. */
-export function groupLocationItems(items: readonly LocationStripItem[]): LocationMenuSection[] {
+export function groupLocationItems(items: readonly LocationMenuItem[]): LocationMenuSection[] {
   const sections: LocationMenuSection[] = [];
   for (const title of SECTION_ORDER) {
-    const sectionItems = items.filter((item) =>
-      item.action === "open" ? item.kind === title : title === "Connections");
+    const sectionItems = items.filter((item) => {
+      if (isDiscoveredLocationItem(item)) return title === "Discovered";
+      if (title === "Discovered") return false;
+      return item.action === "open" ? item.kind === title : title === "Connections";
+    });
     if (sectionItems.length > 0) sections.push({ title, items: sectionItems });
   }
   return sections;
+}
+
+/** Convert non-secret discovery transport records into menu rows. */
+export function toDiscoveredLocationItems(
+  candidates: readonly DiscoveredLocationCandidate[],
+): DiscoveredLocationMenuItem[] {
+  return candidates.map((candidate) => {
+    const action = candidate.kind === "sftp"
+      ? "sftp-prefill" as const
+      : candidate.location_id != null
+        ? "open-smb" as const
+        : "inert-smb" as const;
+    const actionCopy = action === "sftp-prefill"
+      ? "Set up SFTP" as const
+      : action === "open-smb"
+        ? "Open mounted share" as const
+        : "Mount with OS" as const;
+    return {
+      source: "discovered",
+      locationId: candidate.location_id
+        ?? `discovered:${candidate.kind}:${candidate.host}:${candidate.port}:${candidate.instance_name}`,
+      label: candidate.instance_name,
+      host: candidate.host,
+      port: candidate.port,
+      serviceType: candidate.service_type,
+      candidate,
+      action,
+      actionCopy,
+    };
+  });
+}
+
+/** Accessible copy includes the endpoint facts that filtering exposes. */
+export function locationMenuItemAriaLabel(item: LocationMenuItem): string {
+  if (!isDiscoveredLocationItem(item)) return locationRowAriaLabel(item);
+  return `${item.label}: ${item.host}:${item.port}; ${item.serviceType}; ${item.actionCopy}`;
+}
+
+/** Execute a real row action, return a typed form handoff, or keep an inert row inert. */
+export async function activateLocationItem(
+  item: LocationMenuItem,
+  pane: ExecutedPane,
+): Promise<LocationActivation> {
+  if (isDiscoveredLocationItem(item)) {
+    if (item.action === "sftp-prefill") {
+      return {
+        kind: "connection-prefill",
+        prefill: {
+          nickname: item.candidate.instance_name,
+          host: item.candidate.host,
+          port: item.candidate.port,
+          username: "",
+          remote_root: "/",
+          auto_reconnect: false,
+          kind: "sftp",
+        },
+      };
+    }
+    if (item.action === "inert-smb") return null;
+    const locationId = item.candidate.location_id;
+    if (locationId == null) return null;
+    await openLocation(locationId, pane);
+    return { kind: "command", commandId: "locations.open" };
+  }
+  if (item.action === "none") return null;
+  if (item.action === "open") {
+    await openLocation(item.locationIdForOpen, pane);
+    return { kind: "command", commandId: "locations.open" };
+  }
+  await connectLocation(item.nickname, pane);
+  return { kind: "command", commandId: "connections.connect" };
+}
+
+export interface LocationsOverlayKeyEvent {
+  key: string;
+  preventDefault: () => void;
+  stopPropagation: () => void;
+}
+
+export interface LocationsOverlayKeyActions {
+  cancel: () => void;
+  confirm: () => void;
+  moveDown: () => void;
+  moveUp: () => void;
+}
+
+/** Keep all owned key events away from workspace chords without blocking typing. */
+export function handleLocationsOverlayKey(
+  event: LocationsOverlayKeyEvent,
+  actions: LocationsOverlayKeyActions,
+): void {
+  event.stopPropagation();
+  if (event.key === "Escape") {
+    event.preventDefault();
+    actions.cancel();
+  } else if (event.key === "ArrowDown") {
+    event.preventDefault();
+    actions.moveDown();
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    actions.moveUp();
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    actions.confirm();
+  }
 }
 
 /** The command a row confirm dispatches, or null for a connected no-op row. */

@@ -2889,6 +2889,18 @@ body {
   font-size: var(--text-sm);
 }
 
+.locations-menu__discovered {
+  margin-top: var(--space-1);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.locations-menu__status {
+  margin: 0;
+  padding: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
 .locations-menu__busy {
   margin: 0;
   padding: var(--space-1) var(--space-2);

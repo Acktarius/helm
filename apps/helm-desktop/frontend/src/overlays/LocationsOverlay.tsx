@@ -8,8 +8,9 @@
  * one pane, not a workspace-blocking dialog. Esc and click-outside dismiss;
  * the single `onClose` path tells confirm from cancel via `confirmed`.
  */
-import { createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
+import type { DiscoveredLocations } from "../generated/api";
 import { PHOSPHOR_VIEWBOX } from "../icons/phosphor";
 import type { ExecutedPane } from "../keys/resolver";
 import {
@@ -21,14 +22,20 @@ import {
 import { paneDriveMenuTestId } from "../panel/paneTestIds";
 import { closeShellDialog } from "./dialog";
 import {
+  activateLocationItem,
   clampLocationsIndex,
-  confirmCommand,
-  connectLocation,
   filterLocationItems,
   groupLocationItems,
+  handleLocationsOverlayKey,
+  isDiscoveredLocationItem,
   loadLocationMenu,
-  openLocation,
+  loadLocationMenuFlow,
+  locationMenuItemAriaLabel,
+  toDiscoveredLocationItems,
+  type LocationActivation,
+  type LocationMenuItem,
 } from "./locations";
+import type { ConnectionFormPrefill } from "./connections";
 
 export interface LocationsOverlayProps {
   /** Pane the drive-menu button / chord targeted. */
@@ -37,12 +44,9 @@ export interface LocationsOverlayProps {
   onLoaded: () => void;
   /** After a successful open/connect — parent closes + refetches workspace. */
   onConfirm: (commandId: "locations.open" | "connections.connect") => void;
+  /** A discovered SFTP service opens a new, unsaved connection form. */
+  onConnectionPrefill: (prefill: ConnectionFormPrefill) => void;
   onCancel: () => void;
-}
-
-/** Right-aligned row state: the action, or the connected fact. */
-function actionCopy(item: LocationStripItem): string {
-  return item.actionCopy;
 }
 
 type MountedLocationItem = Extract<LocationStripItem, { action: "open" }>;
@@ -84,21 +88,33 @@ function MountedLocationDetails(props: { location: MountedLocationItem }) {
 }
 
 export function LocationsOverlay(props: LocationsOverlayProps) {
-  const [entries] = createResource(async () => {
-    const loaded = await loadLocationMenu();
-    props.onLoaded();
-    return loaded;
-  });
+  const [entries, setEntries] = createSignal<LocationStripItem[] | null>(null);
+  const [discovery, setDiscovery] = createSignal<DiscoveredLocations>({ candidates: [], errors: [] });
+  const discoveredItems = createMemo(() => toDiscoveredLocationItems(discovery().candidates));
+  const [discoveryState, setDiscoveryState] = createSignal<"idle" | "browsing" | "complete" | "error">("idle");
+  const [loadError, setLoadError] = createSignal<string | null>(null);
+  const [discoveryError, setDiscoveryError] = createSignal<string | null>(null);
   const [needle, setNeedle] = createSignal("");
   const [selected, setSelected] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   let dialogRef: HTMLDialogElement | undefined;
   /** Set before `.close()` so the single `onClose` path can tell confirm from cancel. */
-  let confirmed: "locations.open" | "connections.connect" | null = null;
+  let confirmed: LocationActivation = null;
 
-  function list(): LocationStripItem[] {
-    return filterLocationItems(entries() ?? [], needle());
+  function list(): LocationMenuItem[] {
+    return filterLocationItems([
+      ...(entries() ?? []),
+      ...discoveredItems(),
+    ], needle());
+  }
+
+  function baseSections() {
+    return groupLocationItems(list()).filter((section) => section.title !== "Discovered");
+  }
+
+  function discoveredList() {
+    return list().filter(isDiscoveredLocationItem);
   }
 
   function highlight(): number {
@@ -109,15 +125,18 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
     closeShellDialog(dialogRef);
   }
 
-  async function pick(item: LocationStripItem) {
-    const command = confirmCommand(item);
-    if (command == null) return;
+  async function pick(item: LocationMenuItem) {
+    if (isDiscoveredLocationItem(item) && item.action === "inert-smb") return;
+    if (!isDiscoveredLocationItem(item) && item.action === "none") return;
     setBusy(true);
     setError(null);
     try {
-      if (item.action === "open") await openLocation(item.locationIdForOpen, props.pane);
-      else if (item.action === "connect") await connectLocation(item.nickname, props.pane);
-      confirmed = command;
+      const outcome = await activateLocationItem(item, props.pane);
+      if (outcome == null) {
+        setBusy(false);
+        return;
+      }
+      confirmed = outcome;
       requestClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -132,37 +151,50 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
   }
 
   function onDialogClose() {
-    const command = confirmed;
+    const outcome = confirmed;
     confirmed = null;
-    if (command != null) props.onConfirm(command);
+    if (outcome?.kind === "command") props.onConfirm(outcome.commandId);
+    else if (outcome?.kind === "connection-prefill") props.onConnectionPrefill(outcome.prefill);
     else props.onCancel();
   }
 
   function onKeyDown(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      requestClose();
-      return;
-    }
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      setSelected(clampLocationsIndex(highlight() + 1, list().length));
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      setSelected(clampLocationsIndex(highlight() - 1, list().length));
-      return;
-    }
-    if (event.key === "Enter") {
-      event.preventDefault();
-      event.stopPropagation();
-      confirmSelected();
-    }
+    handleLocationsOverlayKey(event, {
+      cancel: requestClose,
+      confirm: confirmSelected,
+      moveDown: () => setSelected(clampLocationsIndex(highlight() + 1, list().length)),
+      moveUp: () => setSelected(clampLocationsIndex(highlight() - 1, list().length)),
+    });
   }
 
   onMount(() => {
+    let alive = true;
+    void loadLocationMenuFlow({
+      onBase: (loaded) => {
+        if (!alive) return;
+        setEntries(loaded);
+      },
+      onDiscoveryState: (state) => {
+        if (alive) setDiscoveryState(state);
+      },
+      onDiscovered: (snapshot) => {
+        if (!alive) return;
+        setDiscovery(snapshot);
+        setDiscoveryState("complete");
+      },
+    }, async () => {
+      const loaded = await loadLocationMenu();
+      props.onLoaded();
+      return loaded;
+    }).catch((err: unknown) => {
+      if (!alive) return;
+      const message = err instanceof Error ? err.message : String(err);
+      if (entries() == null) setLoadError(message);
+      else {
+        setDiscoveryError(message);
+        setDiscoveryState("error");
+      }
+    });
     // Non-modal: anchored to the invoking pane's chrome, not screen-centered.
     dialogRef?.show();
     const anchor = document.querySelector(`[data-testid="${paneDriveMenuTestId(props.pane)}"]`);
@@ -184,7 +216,10 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
       }
     };
     document.addEventListener("pointerdown", onPointerDown, true);
-    onCleanup(() => document.removeEventListener("pointerdown", onPointerDown, true));
+    onCleanup(() => {
+      alive = false;
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    });
   });
 
   return (
@@ -210,65 +245,120 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
         />
       </div>
       <div class="locations-menu__body">
-        <Show when={entries.error} fallback={
-          <Show when={entries()} fallback={<p class="locations-menu__empty">Loading…</p>}>
-            <Show
-              when={list().length > 0}
-              fallback={<p class="locations-menu__empty">No locations match.</p>}
-            >
-              <ul class="locations-menu__list" role="listbox">
-                <For each={groupLocationItems(list())}>
-                  {(section) => (
-                    <>
-                      <li class="locations-menu__section" role="presentation">{section.title}</li>
-                      <For each={section.items}>
-                        {(item) => {
-                          const index = () => list().indexOf(item);
-                          return (
-                            <li
-                              class="locations-menu__row"
-                              classList={{
-                                "locations-menu__row--active": index() === highlight(),
-                                "locations-menu__row--inert": item.action === "none",
-                              }}
-                              role="option"
-                              aria-selected={index() === highlight()}
-                              aria-label={locationRowAriaLabel(item)}
-                              onClick={() => {
-                                setSelected(index());
-                                void pick(item);
-                              }}
-                            >
-                              <Show
-                                when={item.action === "open" ? item : null}
-                                fallback={
-                                  <span class="locations-menu__row-main">
-                                    <span class="locations-menu__row-title">{item.label}</span>
-                                  </span>
-                                }
-                              >
-                                {(location) => <MountedLocationDetails location={location()} />}
-                              </Show>
-                              <Show when={item.availability !== "Available"}>
-                                <span class="locations-menu__row-availability">{item.availabilityCopy}</span>
-                              </Show>
-                              <span class="locations-menu__row-action">{actionCopy(item)}</span>
-                            </li>
-                          );
+        <Show when={loadError()}>
+          {(text) => <p class="locations-menu__error" role="alert">{text()}</p>}
+        </Show>
+        <Show when={entries()} fallback={
+          <Show when={loadError() == null}>
+            <p class="locations-menu__empty">Loading locations…</p>
+          </Show>
+        }>
+          <ul class="locations-menu__list" role="listbox" aria-label="Mounted and saved locations">
+            <For each={baseSections()}>
+              {(section) => (
+                <>
+                  <li class="locations-menu__section" role="presentation">{section.title}</li>
+                  <For each={section.items}>
+                    {(menuItem) => {
+                      const item = menuItem as LocationStripItem;
+                      const index = () => list().indexOf(item);
+                      return (
+                        <li
+                          class="locations-menu__row"
+                          classList={{
+                            "locations-menu__row--active": index() === highlight(),
+                            "locations-menu__row--inert": item.action === "none",
+                          }}
+                          role="option"
+                          aria-selected={index() === highlight()}
+                          aria-label={locationRowAriaLabel(item)}
+                          onClick={() => {
+                            setSelected(index());
+                            void pick(item);
+                          }}
+                        >
+                          <Show
+                            when={item.action === "open" ? item : null}
+                            fallback={
+                              <span class="locations-menu__row-main">
+                                <span class="locations-menu__row-title">{item.label}</span>
+                              </span>
+                            }
+                          >
+                            {(location) => <MountedLocationDetails location={location() as MountedLocationItem} />}
+                          </Show>
+                          <Show when={"availability" in item && item.availability !== "Available"}>
+                            <span class="locations-menu__row-availability">
+                              {"availabilityCopy" in item ? item.availabilityCopy : ""}
+                            </span>
+                          </Show>
+                          <span class="locations-menu__row-action">{item.actionCopy}</span>
+                        </li>
+                      );
+                    }}
+                  </For>
+                </>
+              )}
+            </For>
+          </ul>
+
+          <section class="locations-menu__discovered" aria-label="Discovered locations">
+            <h3 class="locations-menu__section">Discovered</h3>
+            <Show when={discoveryState() === "browsing"}>
+              <p class="locations-menu__status" role="status">Browsing for network services…</p>
+            </Show>
+            <Show when={discoveryError()}>
+              {(text) => <p class="locations-menu__error" role="alert">Discovery failed: {text()}</p>}
+            </Show>
+            <For each={discovery().errors}>
+              {(partial) => (
+                <p class="locations-menu__error" role="alert">
+                  Could not browse {partial.service_type}: {partial.reason}
+                </p>
+              )}
+            </For>
+            <Show when={discoveredList().length > 0} fallback={
+              <Show when={discoveryState() === "complete" && discovery().errors.length === 0}>
+                <p class="locations-menu__status" role="status">
+                  {discovery().candidates.length > 0
+                    ? "No discovered services match."
+                    : "No discovered services found."}
+                </p>
+              </Show>
+            }>
+              <ul class="locations-menu__list" role="listbox" aria-label="Discovered services">
+                <For each={discoveredList()}>
+                  {(item) => {
+                    const index = () => list().indexOf(item);
+                    return (
+                      <li
+                        class="locations-menu__row"
+                        classList={{
+                          "locations-menu__row--active": index() === highlight(),
+                          "locations-menu__row--inert": item.action === "inert-smb",
                         }}
-                      </For>
-                    </>
-                  )}
+                        role="option"
+                        aria-selected={index() === highlight()}
+                        aria-disabled={item.action === "inert-smb"}
+                        aria-label={locationMenuItemAriaLabel(item)}
+                        onClick={() => {
+                          setSelected(index());
+                          void pick(item);
+                        }}
+                      >
+                        <span class="locations-menu__row-main">
+                          <span class="locations-menu__row-title">{item.label}</span>
+                          <span class="locations-menu__row-id">{item.host}:{item.port}</span>
+                          <span class="locations-menu__capacity">{item.serviceType}</span>
+                        </span>
+                        <span class="locations-menu__row-action">{item.actionCopy}</span>
+                      </li>
+                    );
+                  }}
                 </For>
               </ul>
             </Show>
-          </Show>
-        }>
-          {(err) => (
-            <p class="locations-menu__error" role="alert">
-              {err() instanceof Error ? err().message : String(err())}
-            </p>
-          )}
+          </section>
         </Show>
         <Show when={error()}>
           {(text) => <p class="locations-menu__error" role="alert">{text()}</p>}

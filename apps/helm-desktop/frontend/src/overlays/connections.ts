@@ -78,6 +78,18 @@ export interface ConnectionsController {
   disconnect: (nickname: string) => Promise<void>;
 }
 
+/** Secret-free values handed from a discovered SFTP service to a new form. */
+export type ConnectionFormPrefill = ConnectionFormState;
+
+/** Start from the create defaults so an older edit cannot leak into a discovery handoff. */
+export function applyConnectionPrefill(
+  controller: ConnectionsController,
+  prefill: ConnectionFormPrefill,
+): void {
+  controller.clearForm();
+  controller.setForm(prefill);
+}
+
 export function defaultConnectionForm(): ConnectionFormState {
   return {
     nickname: "",

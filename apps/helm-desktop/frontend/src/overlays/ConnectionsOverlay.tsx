@@ -17,8 +17,10 @@ import { query } from "../api";
 import { dispatch } from "../coreCommandGateway";
 import { closeShellDialog } from "./dialog";
 import {
+  applyConnectionPrefill,
   canAcceptHostKey,
   createConnectionsController,
+  type ConnectionFormPrefill,
   type ConnectionsController,
   type ConnectionsSnapshot,
 } from "./connections";
@@ -33,6 +35,9 @@ export interface ConnectionsOverlayProps {
     | "locations.disconnect") => void;
   /** Injected controller (tests / parent). When omitted, builds via factory. */
   controller?: ConnectionsController;
+  /** One-shot, secret-free values from a discovered SFTP candidate. */
+  prefill?: ConnectionFormPrefill | null;
+  onPrefillConsumed?: () => void;
   /** When true, mount refreshes the list from Query::Connections. */
   resumeOnMount?: boolean;
 }
@@ -40,6 +45,11 @@ export interface ConnectionsOverlayProps {
 export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
   const controller =
     props.controller ?? createConnectionsController({ query, dispatch });
+  const initialPrefill = props.prefill;
+  if (initialPrefill != null) {
+    applyConnectionPrefill(controller, initialPrefill);
+    queueMicrotask(() => props.onPrefillConsumed?.());
+  }
 
   const [tick, setTick] = createSignal(0);
   const [busy, setBusy] = createSignal(false);

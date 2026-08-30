@@ -12,7 +12,7 @@
 
 ## 4. Desktop discovered-location flow
 
-- [ ] 4.1 Test-first: load mounted/saved rows before discovery, render the last Discovered section with bounded partial-error state and expanded filtering, route SFTP to a prefilled unsaved connection form, correlated SMB to `locations.open`, and unmounted SMB to an honest inert row; verify controller/orchestration/accessibility behavior.
+- [x] 4.1 Test-first: load mounted/saved rows before discovery, render the last Discovered section with bounded partial-error state and expanded filtering, route SFTP to a prefilled unsaved connection form, correlated SMB to `locations.open`, and unmounted SMB to an honest inert row; verify controller/orchestration/accessibility behavior.
 
 ## 5. Product loop and documentation
 

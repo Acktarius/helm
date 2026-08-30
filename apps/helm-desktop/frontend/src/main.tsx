@@ -92,6 +92,7 @@ import {
   createConnectionsController,
   dismissConnections,
   sftpLocationId,
+  type ConnectionFormPrefill,
 } from "./overlays/connections";
 import { ConnectionsOverlay } from "./overlays/ConnectionsOverlay";
 import {
@@ -573,6 +574,7 @@ function App(props: AppProps) {
   // Connection manager (phase-7-iii). Palette-opened via connections.manager_open;
   // no default chord (V2 D12).
   const [connectionsOpen, setConnectionsOpen] = createSignal(false);
+  const [connectionPrefill, setConnectionPrefill] = createSignal<ConnectionFormPrefill | null>(null);
   // Ctrl+Q quick-view (first-class-file-preview): enablement is CORE
   // workspace state, read from the snapshot — no local flag to drift or be
   // lost on restart. The shell keeps only a reload revision the inactive
@@ -2937,6 +2939,11 @@ function App(props: AppProps) {
             setLocationsOpen(false);
             handleExecutedCommand(commandId);
           }}
+          onConnectionPrefill={(prefill) => {
+            setLocationsOpen(false);
+            setConnectionPrefill(prefill);
+            setConnectionsOpen(true);
+          }}
           onCancel={() => setLocationsOpen(false)}
         />
       </Show>
@@ -2978,6 +2985,8 @@ function App(props: AppProps) {
       <Show when={connectionsOpen()}>
         <ConnectionsOverlay
           resumeOnMount
+          prefill={connectionPrefill()}
+          onPrefillConsumed={() => setConnectionPrefill(null)}
           onMutation={(id) =>
             handleExecutedCommand(id, undefined, { refresh: false })
           }
