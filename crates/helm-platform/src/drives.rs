@@ -27,6 +27,17 @@ pub enum VolumeKind {
     Network,
 }
 
+/// Cached result of inspecting an enumerated drive root for access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DriveAccess {
+    /// Metadata and directory inspection both succeeded.
+    Reachable,
+    /// Inspection deterministically proved that the root cannot be accessed.
+    Unavailable,
+    /// No conclusive cached inspection result exists.
+    Unknown,
+}
+
 /// One enumerated drive or mount.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriveEntry {
@@ -36,6 +47,8 @@ pub struct DriveEntry {
     pub label: String,
     /// Coarse classification of the volume.
     pub kind: VolumeKind,
+    /// Cached access inspection result; reading it performs no filesystem I/O.
+    pub access: DriveAccess,
     /// Total filesystem capacity in bytes, when the native query succeeded.
     pub total_bytes: Option<u64>,
     /// Bytes available to the current caller, when the native query succeeded.
@@ -172,43 +185,114 @@ impl DriveCache {
 /// (`std::fs::metadata` then `std::fs::read_dir`), turning the result into a
 /// typed outcome instead of a boolean presence check:
 ///
-/// - Queryable and listable (`metadata` + `read_dir` Ok): `Some(Ok(entry))`.
+/// - Queryable and listable (`metadata` + `read_dir` Ok): retained Reachable.
 /// - Genuinely absent (`Err` with [`std::io::ErrorKind::NotFound`]) — e.g.
-///   an unassigned Windows drive letter: `None`, not an error, nothing to
-///   report.
-/// - Present but unqueryable or not listable (any other `Err` — permission
-///   denied, a disconnected mapped network drive, root-only EFI/vfat that
-///   `stat`s but cannot be listed, …): `Some(Err(..))`, reported as
-///   [`PlatformError::DriveUnavailable`] rather than silently dropped.
+///   an unassigned Windows drive letter: no entry and no error.
+/// - A deterministic access failure retains network entries as Unavailable
+///   with [`PlatformError::DriveUnavailable`].
+/// - A transient or otherwise inconclusive network failure retains the entry
+///   as Unknown with [`PlatformError::DriveInspectionInconclusive`].
 ///
 /// Both native probes below route their per-candidate check through this
 /// one function so "not found", "found but broken", and "found but not
 /// listable" can never be conflated — and Ok entries always satisfy the
 /// platform-drives listability contract.
-fn inspect_candidate(
-    root: PathBuf,
-    label: String,
-    kind: VolumeKind,
-) -> Option<std::result::Result<DriveEntry, PlatformError>> {
-    match std::fs::metadata(&root) {
-        Ok(_) => match std::fs::read_dir(&root) {
-            Ok(_) => Some(Ok(DriveEntry {
-                root,
-                label,
-                kind,
-                total_bytes: None,
-                available_bytes: None,
-            })),
-            Err(err) => Some(Err(PlatformError::DriveUnavailable {
-                root: root.display().to_string(),
-                reason: err.to_string(),
-            })),
-        },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(err) => Some(Err(PlatformError::DriveUnavailable {
-            root: root.display().to_string(),
-            reason: err.to_string(),
-        })),
+#[derive(Debug)]
+struct CandidateInspection {
+    entry: Option<DriveEntry>,
+    error: Option<PlatformError>,
+}
+
+fn is_deterministic_access_failure(kind: std::io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::HostUnreachable
+            | std::io::ErrorKind::NetworkUnreachable
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::NotConnected
+            | std::io::ErrorKind::NetworkDown
+            | std::io::ErrorKind::StaleNetworkFileHandle
+    )
+}
+
+fn inspect_candidate_with<F>(mut entry: DriveEntry, inspect: F) -> CandidateInspection
+where
+    F: FnOnce(&std::path::Path) -> std::io::Result<()>,
+{
+    match inspect(&entry.root) {
+        Ok(()) => {
+            entry.access = DriveAccess::Reachable;
+            CandidateInspection {
+                entry: Some(entry),
+                error: None,
+            }
+        }
+        Err(err)
+            if err.kind() == std::io::ErrorKind::NotFound && entry.kind != VolumeKind::Network =>
+        {
+            CandidateInspection {
+                entry: None,
+                error: None,
+            }
+        }
+        Err(err) => {
+            let root = entry.root.display().to_string();
+            let reason = err.to_string();
+            if entry.kind == VolumeKind::Network {
+                let (access, error) = if err.kind() == std::io::ErrorKind::NotFound
+                    || is_deterministic_access_failure(err.kind())
+                {
+                    (
+                        DriveAccess::Unavailable,
+                        PlatformError::DriveUnavailable { root, reason },
+                    )
+                } else {
+                    (
+                        DriveAccess::Unknown,
+                        PlatformError::DriveInspectionInconclusive { root, reason },
+                    )
+                };
+                entry.access = access;
+                entry.total_bytes = None;
+                entry.available_bytes = None;
+                CandidateInspection {
+                    entry: Some(entry),
+                    error: Some(error),
+                }
+            } else {
+                CandidateInspection {
+                    entry: None,
+                    error: Some(PlatformError::DriveUnavailable { root, reason }),
+                }
+            }
+        }
+    }
+}
+
+fn inspect_candidate(root: PathBuf, label: String, kind: VolumeKind) -> CandidateInspection {
+    let entry = DriveEntry {
+        root,
+        label,
+        kind,
+        access: DriveAccess::Unknown,
+        total_bytes: None,
+        available_bytes: None,
+    };
+    inspect_candidate_with(entry, |root| {
+        std::fs::metadata(root)?;
+        std::fs::read_dir(root)?;
+        Ok(())
+    })
+}
+
+fn push_inspection(snapshot: &mut DriveSnapshot, inspection: CandidateInspection) {
+    if let Some(entry) = inspection.entry {
+        snapshot.entries.push(entry);
+    }
+    if let Some(error) = inspection.error {
+        snapshot.errors.push(error);
     }
 }
 
@@ -240,6 +324,21 @@ where
     }
 }
 
+fn push_inspection_with_capacity<F>(
+    snapshot: &mut DriveSnapshot,
+    mut inspection: CandidateInspection,
+    query: F,
+) where
+    F: FnOnce(&std::path::Path) -> std::result::Result<(u64, u64), String>,
+{
+    if let Some(entry) = inspection.entry.as_mut() {
+        if entry.access == DriveAccess::Reachable {
+            decorate_capacity(entry, &mut snapshot.errors, query);
+        }
+    }
+    push_inspection(snapshot, inspection);
+}
+
 #[cfg(unix)]
 fn unix_capacity(root: &std::path::Path) -> std::result::Result<(u64, u64), String> {
     use std::os::unix::ffi::OsStrExt;
@@ -260,11 +359,6 @@ fn unix_capacity(root: &std::path::Path) -> std::result::Result<(u64, u64), Stri
         capacity_bytes(u128::from(stats.f_blocks), fragment_size),
         capacity_bytes(u128::from(stats.f_bavail), fragment_size),
     ))
-}
-
-#[cfg(unix)]
-fn decorate_unix_capacity(entry: &mut DriveEntry, errors: &mut Vec<PlatformError>) {
-    decorate_capacity(entry, errors, unix_capacity);
 }
 
 /// Pseudo / ephemeral filesystem types omitted from ordinary locations.
@@ -391,6 +485,7 @@ fn linux_drives_from_proc_mounts(contents: &str) -> Vec<DriveEntry> {
             root: PathBuf::from(mount_point),
             label,
             kind,
+            access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
         });
@@ -479,6 +574,7 @@ fn macos_drives_from_mount_output(contents: &str) -> Vec<DriveEntry> {
             root: PathBuf::from(mount_point),
             label,
             kind,
+            access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
         });
@@ -491,57 +587,43 @@ fn macos_drives_from_mount_output(contents: &str) -> Vec<DriveEntry> {
 /// platform mount table cannot be read.
 #[cfg(unix)]
 fn probe_unix_root_only() -> DriveSnapshot {
-    let mut entries = Vec::new();
-    let mut errors = Vec::new();
-    match inspect_candidate(PathBuf::from("/"), "/".to_string(), VolumeKind::System) {
-        Some(Ok(mut entry)) => {
-            decorate_unix_capacity(&mut entry, &mut errors);
-            entries.push(entry);
-        }
-        Some(Err(err)) => errors.push(err),
-        None => {}
-    }
-    DriveSnapshot { entries, errors }
+    let mut snapshot = DriveSnapshot::default();
+    let inspection = inspect_candidate(PathBuf::from("/"), "/".to_string(), VolumeKind::System);
+    push_inspection_with_capacity(&mut snapshot, inspection, unix_capacity);
+    snapshot
 }
 
 /// Ensure `/` is present in a Unix multi-mount snapshot when the path exists.
 #[cfg(unix)]
-fn ensure_unix_system_root(entries: &mut Vec<DriveEntry>, errors: &mut Vec<PlatformError>) {
-    if entries.iter().any(|e| e.root.as_os_str() == "/")
-        || errors.iter().any(|e| match e {
+fn ensure_unix_system_root(snapshot: &mut DriveSnapshot) {
+    if snapshot.entries.iter().any(|e| e.root.as_os_str() == "/")
+        || snapshot.errors.iter().any(|e| match e {
             PlatformError::DriveUnavailable { root, .. } => root == "/",
             _ => false,
         })
     {
         return;
     }
-    match inspect_candidate(PathBuf::from("/"), "/".to_string(), VolumeKind::System) {
-        Some(Ok(mut entry)) => {
-            decorate_unix_capacity(&mut entry, errors);
-            entries.insert(0, entry);
+    let old_len = snapshot.entries.len();
+    let inspection = inspect_candidate(PathBuf::from("/"), "/".to_string(), VolumeKind::System);
+    push_inspection_with_capacity(snapshot, inspection, unix_capacity);
+    if snapshot.entries.len() > old_len {
+        if let Some(entry) = snapshot.entries.pop() {
+            snapshot.entries.insert(0, entry);
         }
-        Some(Err(err)) => errors.push(err),
-        None => {}
     }
 }
 
 /// Inspect parsed mount entries and build a snapshot.
 #[cfg(unix)]
 fn snapshot_from_parsed_mounts(parsed: Vec<DriveEntry>) -> DriveSnapshot {
-    let mut entries = Vec::new();
-    let mut errors = Vec::new();
+    let mut snapshot = DriveSnapshot::default();
     for entry in parsed {
-        match inspect_candidate(entry.root, entry.label, entry.kind) {
-            Some(Ok(mut ok)) => {
-                decorate_unix_capacity(&mut ok, &mut errors);
-                entries.push(ok);
-            }
-            Some(Err(err)) => errors.push(err),
-            None => {}
-        }
+        let inspection = inspect_candidate(entry.root, entry.label, entry.kind);
+        push_inspection_with_capacity(&mut snapshot, inspection, unix_capacity);
     }
-    ensure_unix_system_root(&mut entries, &mut errors);
-    DriveSnapshot { entries, errors }
+    ensure_unix_system_root(&mut snapshot);
+    snapshot
 }
 
 /// Default [`DriveProbe`] on Unix.
@@ -681,6 +763,7 @@ fn windows_drives_from_probe_rows(
             root: PathBuf::from(row.root),
             label: row.label.to_string(),
             kind,
+            access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
         });
@@ -762,8 +845,7 @@ struct WindowsDriveProbe;
 impl DriveProbe for WindowsDriveProbe {
     fn probe(&self) -> DriveSnapshot {
         let system_drive = std::env::var("SystemDrive").ok();
-        let mut entries = Vec::new();
-        let mut errors = Vec::new();
+        let mut snapshot = DriveSnapshot::default();
         for letter in b'A'..=b'Z' {
             let letter = letter as char;
             let drive_root = format!("{letter}:\\");
@@ -774,16 +856,10 @@ impl DriveProbe for WindowsDriveProbe {
             else {
                 continue;
             };
-            match inspect_candidate(PathBuf::from(&drive_root), label, kind) {
-                Some(Ok(mut entry)) => {
-                    decorate_capacity(&mut entry, &mut errors, windows_capacity);
-                    entries.push(entry);
-                }
-                Some(Err(err)) => errors.push(err),
-                None => {}
-            }
+            let inspection = inspect_candidate(PathBuf::from(&drive_root), label, kind);
+            push_inspection_with_capacity(&mut snapshot, inspection, windows_capacity);
         }
-        DriveSnapshot { entries, errors }
+        snapshot
     }
 }
 
@@ -799,9 +875,108 @@ mod tests {
             root: PathBuf::from(root),
             label: root.to_string(),
             kind,
+            access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
         }
+    }
+
+    #[test]
+    fn deterministic_network_access_failure_retains_entry_error_and_sibling() {
+        let healthy = sample_entry("/mnt/healthy", VolumeKind::Network);
+        let unavailable = sample_entry("/mnt/offline", VolumeKind::Network);
+        let expected_error = PlatformError::DriveUnavailable {
+            root: unavailable.root.display().to_string(),
+            reason: "fixture access denied".to_owned(),
+        };
+
+        let healthy_inspection = inspect_candidate_with(healthy.clone(), |_| Ok(()));
+        let failed_inspection = inspect_candidate_with(unavailable.clone(), |_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "fixture access denied",
+            ))
+        });
+        let mut snapshot = DriveSnapshot::default();
+        push_inspection(&mut snapshot, healthy_inspection);
+        push_inspection(&mut snapshot, failed_inspection);
+
+        assert_eq!(snapshot.entries.len(), 2, "failed network row was dropped");
+        let retained = snapshot
+            .entries
+            .iter()
+            .find(|entry| entry.root == unavailable.root)
+            .expect("unavailable network row must remain in the snapshot");
+        assert_eq!(retained.access, DriveAccess::Unavailable);
+        assert_eq!(retained.total_bytes, None);
+        assert_eq!(retained.available_bytes, None);
+        assert_eq!(snapshot.errors, vec![expected_error]);
+
+        let sibling = snapshot
+            .entries
+            .iter()
+            .find(|entry| entry.root == healthy.root)
+            .expect("healthy sibling must remain in the snapshot");
+        assert_eq!(sibling.access, DriveAccess::Reachable);
+    }
+
+    #[test]
+    fn inconclusive_network_access_failure_retains_unknown_entry() {
+        let candidate = sample_entry("/mnt/transient", VolumeKind::Network);
+        let inspection = inspect_candidate_with(candidate.clone(), |_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "fixture interrupted",
+            ))
+        });
+        let mut snapshot = DriveSnapshot::default();
+        push_inspection(&mut snapshot, inspection);
+
+        let retained = snapshot
+            .entries
+            .first()
+            .expect("inconclusive network row must remain visible");
+        assert_eq!(retained.root, candidate.root);
+        assert_eq!(retained.access, DriveAccess::Unknown);
+        assert_eq!(retained.total_bytes, None);
+        assert_eq!(retained.available_bytes, None);
+        assert!(matches!(
+            snapshot.errors.as_slice(),
+            [PlatformError::DriveInspectionInconclusive { root, reason }]
+                if root == &candidate.root.display().to_string()
+                    && reason == "fixture interrupted"
+        ));
+    }
+
+    #[test]
+    fn network_not_found_is_unavailable_while_local_not_found_disappears() {
+        let network = sample_entry("/mnt/disconnected", VolumeKind::Network);
+        let local = sample_entry("Q:\\", VolumeKind::Local);
+        let not_found = |_: &Path| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "fixture root missing",
+            ))
+        };
+
+        let network_inspection = inspect_candidate_with(network.clone(), not_found);
+        let local_inspection = inspect_candidate_with(local, not_found);
+        let mut snapshot = DriveSnapshot::default();
+        push_inspection(&mut snapshot, network_inspection);
+        push_inspection(&mut snapshot, local_inspection);
+
+        assert_eq!(snapshot.entries.len(), 1);
+        let retained = &snapshot.entries[0];
+        assert_eq!(retained.root, network.root);
+        assert_eq!(retained.access, DriveAccess::Unavailable);
+        assert_eq!(retained.total_bytes, None);
+        assert_eq!(retained.available_bytes, None);
+        assert!(matches!(
+            snapshot.errors.as_slice(),
+            [PlatformError::DriveUnavailable { root, reason }]
+                if root == &network.root.display().to_string()
+                    && reason == "fixture root missing"
+        ));
     }
 
     /// Counting fake: the injectable seam the design calls for. Records how
@@ -899,6 +1074,7 @@ mod tests {
                 root: PathBuf::from("/mnt/archive"),
                 label: "archive".to_string(),
                 kind: VolumeKind::Network,
+                access: DriveAccess::Reachable,
                 total_bytes: Some(32 * 1024),
                 available_bytes: Some(11 * 1024),
             }],
@@ -974,6 +1150,7 @@ mod tests {
             root: PathBuf::from("/mnt/data"),
             label: "data".to_string(),
             kind: VolumeKind::Local,
+            access: DriveAccess::Reachable,
             total_bytes: Some(8 * 1024),
             available_bytes: Some(3 * 1024),
         };
@@ -984,6 +1161,7 @@ mod tests {
             root: PathBuf::from("/mnt/unknown"),
             label: "unknown".to_string(),
             kind: VolumeKind::Network,
+            access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
         };
@@ -1237,7 +1415,7 @@ mod tests {
         let missing = PathBuf::from("/definitely/does/not/exist/helm-platform-test-fixture");
         let outcome = inspect_candidate(missing, "missing".to_string(), VolumeKind::Local);
         assert!(
-            outcome.is_none(),
+            outcome.entry.is_none() && outcome.error.is_none(),
             "a genuinely absent candidate must not be reported at all, success or error"
         );
     }
@@ -1253,12 +1431,13 @@ mod tests {
             "sample".to_string(),
             VolumeKind::Local,
         );
-        match outcome {
-            Some(Ok(entry)) => {
+        match (outcome.entry, outcome.error) {
+            (Some(entry), None) => {
                 assert_eq!(entry.root, dir.path());
                 assert_eq!(entry.kind, VolumeKind::Local);
+                assert_eq!(entry.access, DriveAccess::Reachable);
             }
-            other => panic!("expected Some(Ok(entry)) for a real path, got {other:?}"),
+            other => panic!("expected a reachable entry for a real path, got {other:?}"),
         }
     }
 
@@ -1297,8 +1476,8 @@ mod tests {
         std::fs::set_permissions(dir.path(), Permissions::from_mode(0o700))
             .expect("restore permissions for cleanup");
 
-        match outcome {
-            Some(Err(err)) => match err {
+        match (outcome.entry, outcome.error) {
+            (None, Some(err)) => match err {
                 PlatformError::DriveUnavailable { root, reason } => {
                     assert_eq!(root, child.display().to_string());
                     assert!(
@@ -1308,7 +1487,7 @@ mod tests {
                 }
                 other => panic!("expected DriveUnavailable, got {other:?}"),
             },
-            Some(Ok(_)) => {
+            (Some(_), None) => {
                 // metadata() succeeded through a 0o000 directory — this
                 // environment bypasses directory permission checks (e.g.
                 // running as root). Can't exercise the failure path here;
@@ -1328,9 +1507,10 @@ mod tests {
                      (permission bypass, e.g. root) — cannot exercise this path here"
                 );
             }
-            None => panic!(
+            (None, None) => panic!(
                 "a permission-denied candidate must not be treated as merely absent (NotFound)"
             ),
+            other => panic!("unexpected inspection outcome: {other:?}"),
         }
     }
 
@@ -1358,8 +1538,8 @@ mod tests {
 
         let outcome = inspect_candidate(file.clone(), "file".to_string(), VolumeKind::Local);
 
-        match outcome {
-            Some(Err(err)) => match err {
+        match (outcome.entry, outcome.error) {
+            (None, Some(err)) => match err {
                 PlatformError::DriveUnavailable { root, reason } => {
                     assert_eq!(root, file.display().to_string());
                     assert!(
@@ -1369,10 +1549,13 @@ mod tests {
                 }
                 other => panic!("expected DriveUnavailable, got {other:?}"),
             },
-            Some(Ok(_)) => {
+            (Some(_), None) => {
                 panic!("a metadata-ok but non-listable path must not become an Ok DriveEntry")
             }
-            None => panic!("a non-listable but existing root must not be treated as merely absent"),
+            (None, None) => {
+                panic!("a non-listable but existing root must not be treated as merely absent")
+            }
+            other => panic!("unexpected inspection outcome: {other:?}"),
         }
     }
 

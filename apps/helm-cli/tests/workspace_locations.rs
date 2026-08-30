@@ -107,7 +107,11 @@ fn fixture_tree() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
 #[test]
 fn query_locations_lists_injected_fixture_ids_and_labels() {
     let (_dir, home, nas, fixture) = fixture_tree();
-    let output = run_workspace_script(&home, &fixture, "query locations\n");
+    let output = run_workspace_script(
+        &home,
+        &fixture,
+        "exec locations.list {\"refresh\":false}\nquery locations\n",
+    );
     assert!(
         output.status.success(),
         "stderr:\n{}",
@@ -138,7 +142,11 @@ fn locations_open_moves_pane_path_to_injected_network_root() {
     let (_dir, home, nas, fixture) = fixture_tree();
     let nas_disp = nas.to_string_lossy().into_owned();
 
-    let list = run_workspace_script(&home, &fixture, "query locations\n");
+    let list = run_workspace_script(
+        &home,
+        &fixture,
+        "exec locations.list {\"refresh\":false}\nquery locations\n",
+    );
     assert!(
         list.status.success(),
         "stderr:\n{}",

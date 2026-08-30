@@ -103,7 +103,9 @@ use helm_platform::credentials::{
     sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
 };
 use helm_platform::discovery::{DiscoveryProbe, FakeDiscovery, MdnsDiscoveryProbe};
-use helm_platform::drives::{DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind};
+use helm_platform::drives::{
+    DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
+};
 use helm_vfs::{MountTable, VPath, VfsError, VfsName, VfsProvider, WriteOptions};
 use thiserror::Error;
 
@@ -2279,9 +2281,12 @@ impl DriveProbe for FixtureDriveProbe {
 /// Load a JSON drives fixture into a [`DriveCache`].
 ///
 /// Expected shape: a JSON array of objects with `root` (string path),
-/// `label` (string), `kind` (`system` | `local` | `network`), and optional
-/// unsigned `total_bytes` / `available_bytes`. Used by `helm-cli workspace
-/// --drives-fixture` so product-loop / CI never needs a real NAS mount.
+/// `label` (string), `kind` (`system` | `local` | `network`), optional typed
+/// `access` (`reachable` | `unavailable` | `unknown`, default `unknown`), and
+/// optional unsigned `total_bytes` / `available_bytes`. `unavailable`
+/// requires `access_error`; `unknown` may include one to represent an
+/// inconclusive inspection. Used by `helm-cli workspace --drives-fixture`
+/// so product-loop / CI never needs a real NAS mount.
 fn load_drives_fixture(path: &Path) -> Result<DriveCache, CliError> {
     let text = std::fs::read_to_string(path).map_err(|e| {
         CliError::Msg(format!(
@@ -2302,6 +2307,7 @@ fn load_drives_fixture(path: &Path) -> Result<DriveCache, CliError> {
         ))
     })?;
     let mut entries = Vec::with_capacity(arr.len());
+    let mut errors = Vec::new();
     for (i, item) in arr.iter().enumerate() {
         let obj = item.as_object().ok_or_else(|| {
             CliError::Msg(format!(
@@ -2339,6 +2345,71 @@ fn load_drives_fixture(path: &Path) -> Result<DriveCache, CliError> {
                 )));
             }
         };
+        let access_str = match obj.get("access") {
+            Some(value) => value.as_str().ok_or_else(|| {
+                CliError::Msg(format!(
+                    "drives fixture {}: entry {i} `access` must be a string",
+                    path.display()
+                ))
+            })?,
+            None => "unknown",
+        };
+        let access = match access_str {
+            "reachable" => DriveAccess::Reachable,
+            "unavailable" => DriveAccess::Unavailable,
+            "unknown" => DriveAccess::Unknown,
+            other => {
+                return Err(CliError::Msg(format!(
+                    "drives fixture {}: entry {i} unknown access `{other}` \
+                     (expected reachable|unavailable|unknown)",
+                    path.display()
+                )));
+            }
+        };
+        let access_error = match obj.get("access_error") {
+            Some(value) => Some(value.as_str().ok_or_else(|| {
+                CliError::Msg(format!(
+                    "drives fixture {}: entry {i} `access_error` must be a string",
+                    path.display()
+                ))
+            })?),
+            None => None,
+        };
+        match (access, access_error) {
+            (DriveAccess::Reachable, Some(_)) => {
+                return Err(CliError::Msg(format!(
+                    "drives fixture {}: entry {i} reachable access cannot have `access_error`",
+                    path.display()
+                )));
+            }
+            (DriveAccess::Unavailable, Some(reason)) => {
+                errors.push(helm_platform::PlatformError::DriveUnavailable {
+                    root: root.to_owned(),
+                    reason: reason.to_owned(),
+                });
+            }
+            (DriveAccess::Unavailable, None) => {
+                return Err(CliError::Msg(format!(
+                    "drives fixture {}: entry {i} unavailable access requires string `access_error`",
+                    path.display()
+                )));
+            }
+            (DriveAccess::Unknown, Some(reason)) => {
+                errors.push(helm_platform::PlatformError::DriveInspectionInconclusive {
+                    root: root.to_owned(),
+                    reason: reason.to_owned(),
+                });
+            }
+            (DriveAccess::Unknown | DriveAccess::Reachable, None) => {}
+        }
+        if access == DriveAccess::Unavailable
+            && (obj.contains_key("total_bytes") || obj.contains_key("available_bytes"))
+        {
+            return Err(CliError::Msg(format!(
+                "drives fixture {}: entry {i} unavailable access cannot include capacity fields",
+                path.display()
+            )));
+        }
         let total_bytes = fixture_optional_u64(obj, "total_bytes", path, i)?;
         let available_bytes = fixture_optional_u64(obj, "available_bytes", path, i)?;
         if total_bytes.is_some() != available_bytes.is_some() {
@@ -2351,15 +2422,13 @@ fn load_drives_fixture(path: &Path) -> Result<DriveCache, CliError> {
             root: PathBuf::from(root),
             label: label.to_owned(),
             kind,
+            access,
             total_bytes,
             available_bytes,
         });
     }
     Ok(DriveCache::new(Box::new(FixtureDriveProbe {
-        snapshot: DriveSnapshot {
-            entries,
-            errors: Vec::new(),
-        },
+        snapshot: DriveSnapshot { entries, errors },
     })))
 }
 
@@ -6971,6 +7040,112 @@ pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_drive_fixture_distinguishes_unavailable_and_unknown_location_rows() {
+        use helm_api::{LocationAvailability, LocationInfo};
+
+        let root = tempfile::tempdir().expect("workspace root");
+        let fixture_dir = tempfile::tempdir().expect("drive fixture dir");
+        let fixture_path = fixture_dir.path().join("drives.json");
+        let reachable_root = root.path().join("reachable-share");
+        let unavailable_root = root.path().join("unavailable-share");
+        let unknown_root = root.path().join("unknown-share");
+        let fixture = serde_json::json!([
+            {
+                "root": reachable_root,
+                "label": "reachable",
+                "kind": "network",
+                "access": "reachable"
+            },
+            {
+                "root": unavailable_root,
+                "label": "unavailable",
+                "kind": "network",
+                "access": "unavailable",
+                "access_error": "fixture access denied"
+            },
+            {
+                "root": unknown_root,
+                "label": "unknown",
+                "kind": "network",
+                "access": "unknown"
+            }
+        ]);
+        std::fs::write(
+            &fixture_path,
+            serde_json::to_vec(&fixture).expect("serialize fixture"),
+        )
+        .expect("write drive fixture");
+
+        let drives = load_drives_fixture(&fixture_path).expect("load typed drive fixture");
+        let (mut ws, ctx) = open_workspace_pair_with_drives(root.path(), drives, None)
+            .expect("open fixture workspace");
+        handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::Execute {
+                id: "locations.list".into(),
+                args: serde_json::json!({"refresh": false}),
+            },
+        )
+        .expect("registered locations.list must hydrate the fixture cache");
+        let rendered = format_locations(&mut ws, &ctx).expect("format locations query");
+        let infos: Vec<LocationInfo> = rendered
+            .lines()
+            .map(|line| {
+                serde_json::from_str(
+                    line.strip_prefix("location: ")
+                        .expect("location record prefix"),
+                )
+                .expect("location JSON")
+            })
+            .collect();
+        let availability = |label: &str| {
+            infos
+                .iter()
+                .find(|info| info.label == label)
+                .unwrap_or_else(|| panic!("missing fixture location {label}: {infos:?}"))
+                .availability
+        };
+        assert_eq!(availability("reachable"), LocationAvailability::Available);
+        assert_eq!(
+            availability("unavailable"),
+            LocationAvailability::Unavailable
+        );
+        assert_eq!(availability("unknown"), LocationAvailability::Unknown);
+    }
+
+    #[test]
+    fn typed_drive_fixture_rejects_capacity_on_unavailable_entry() {
+        let fixture_dir = tempfile::tempdir().expect("drive fixture dir");
+        let fixture_path = fixture_dir.path().join("drives.json");
+        let fixture = serde_json::json!([{
+            "root": "/mnt/impossible",
+            "label": "impossible",
+            "kind": "network",
+            "access": "unavailable",
+            "access_error": "fixture disconnected",
+            "total_bytes": 8192,
+            "available_bytes": 2048
+        }]);
+        std::fs::write(
+            &fixture_path,
+            serde_json::to_vec(&fixture).expect("serialize fixture"),
+        )
+        .expect("write drive fixture");
+
+        let error = match load_drives_fixture(&fixture_path) {
+            Ok(_) => panic!("unavailable fixture row must reject capacity fields"),
+            Err(error) => error,
+        };
+        let message = error.to_string();
+        assert!(
+            message.contains("unavailable"),
+            "unexpected error: {message}"
+        );
+        assert!(message.contains("capacity"), "unexpected error: {message}");
+    }
 
     #[test]
     fn workspace_query_parses_discovered_locations_as_a_no_pane_query() {

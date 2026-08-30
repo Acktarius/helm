@@ -46,7 +46,9 @@ mod tests {
     use std::sync::{mpsc, Arc, Condvar, Mutex};
 
     use helm_api::{Query, QueryResult};
-    use helm_platform::drives::{DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind};
+    use helm_platform::drives::{
+        DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
+    };
     use tauri::Manager;
 
     struct ProbeGate {
@@ -140,6 +142,7 @@ mod tests {
                 root: canonical,
                 label: "gated fixture".to_owned(),
                 kind: VolumeKind::System,
+                access: DriveAccess::Reachable,
                 total_bytes: Some(4_096),
                 available_bytes: Some(1_024),
             }],
@@ -207,6 +210,7 @@ mod tests {
                 root: canonical,
                 label: "command fixture".to_owned(),
                 kind: VolumeKind::System,
+                access: DriveAccess::Reachable,
                 total_bytes: Some(8_192),
                 available_bytes: Some(2_048),
             }],

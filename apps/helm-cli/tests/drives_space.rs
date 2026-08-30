@@ -54,7 +54,7 @@ fn run_workspace_locations(root: &Path, fixture: &Path) -> Output {
         .stdin
         .take()
         .expect("stdin")
-        .write_all(b"query locations\n")
+        .write_all(b"exec locations.list {\"refresh\":false}\nquery locations\n")
         .expect("write query");
     child.wait_with_output().expect("workspace output")
 }

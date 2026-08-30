@@ -265,7 +265,7 @@ fn correlate_smb_network_location(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use helm_platform::drives::DriveSnapshot;
+    use helm_platform::drives::{DriveAccess, DriveSnapshot};
     use helm_platform::PlatformError;
     use std::path::PathBuf;
 
@@ -274,6 +274,7 @@ mod tests {
             root: PathBuf::from(root),
             label: label.to_owned(),
             kind,
+            access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
         }
@@ -287,6 +288,7 @@ mod tests {
             root: PathBuf::from("/mnt/data"),
             label: "data".to_owned(),
             kind: VolumeKind::Local,
+            access: DriveAccess::Reachable,
             total_bytes: Some(total_bytes),
             available_bytes: Some(available_bytes),
         };

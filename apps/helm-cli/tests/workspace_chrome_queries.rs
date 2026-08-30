@@ -193,7 +193,7 @@ fn structured_records_escape_free_form_text_and_parse_as_json() {
     fs::write(root.join("ordinary row.txt"), b"x").expect("row");
     let output = fresh_workspace(
         &root,
-        "exec nav.quick_filter {\"pattern\":\"line\\tfilter\"}\nquery pane-chrome left\nquery window left\nquery locations\nquery connections\n",
+        "exec nav.quick_filter {\"pattern\":\"line\\tfilter\"}\nquery pane-chrome left\nquery window left\nexec locations.list {\"refresh\":false}\nquery locations\nquery connections\n",
         |command, stores| {
             let drives = stores.join("drives.json");
             fs::write(
@@ -377,7 +377,7 @@ fn pane_chrome_reports_longest_mounted_capacity_in_binary_product_loop() {
 
     let output = fresh_workspace(
         &pane_path,
-        "query pane-chrome left\nquery locations\nquery pane-chrome left\n",
+        "query pane-chrome left\nexec locations.list {\"refresh\":false}\nquery locations\nquery pane-chrome left\n",
         |command, stores| {
             let drives = stores.join("drives.json");
             fs::write(&drives, serde_json::to_vec(&fixture).expect("drives JSON"))
@@ -501,7 +501,7 @@ fn locations_and_disconnected_connections_report_exact_safe_dtos() {
     let secret = "review-secret-must-not-leak";
     let output = fresh_workspace(
         root.path(),
-        "query locations\nquery connections\n",
+        "exec locations.list {\"refresh\":false}\nquery locations\nquery connections\n",
         |command, stores| {
             let drives = stores.join("drives.json");
             fs::write(

@@ -124,6 +124,17 @@ pub enum PlatformError {
         reason: String,
     },
 
+    /// A drive root inspection failed without proving current unavailability.
+    ///
+    /// The network entry remains in the snapshot with cached access Unknown.
+    #[error("drive {root} access inspection was inconclusive: {reason}")]
+    DriveInspectionInconclusive {
+        /// Display form of the candidate mount root that was inspected.
+        root: String,
+        /// Human-readable reason from the inconclusive inspection failure.
+        reason: String,
+    },
+
     /// A listable drive/mount could not report its filesystem capacity.
     ///
     /// The drive remains in the snapshot with unknown capacity; this error

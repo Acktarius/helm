@@ -1475,18 +1475,18 @@ fn hotlist_snapshot(workspace: &Workspace) -> Vec<HotlistEntry> {
 }
 
 /// Build the [`LocationInfo`] list for `Query::Locations` — bounded by
-/// location count (ADR-0002), answering from [`Workspace::list_locations`]
-/// without refreshing (a caller that needs a fresh probe can `locations.list`
-/// with `refresh: true` first).
+/// location count (ADR-0002), answering only from the already-hydrated drive
+/// cache. A caller that needs hydration or a fresh probe uses the registered
+/// `locations.list` command first.
 fn locations_snapshot(workspace: &Workspace) -> Vec<LocationInfo> {
     workspace
-        .list_locations(false)
+        .cached_locations_with_access()
         .into_iter()
-        .map(|loc| LocationInfo {
+        .map(|(loc, cached_access)| LocationInfo {
             id: loc.id,
             label: loc.label,
             kind: to_api_location_kind(loc.kind),
-            availability: crate::location_availability(loc.kind),
+            availability: crate::location_availability(loc.kind, cached_access),
             total_bytes: loc.total_bytes,
             available_bytes: loc.available_bytes,
             root: match VPath::from_os_path(&loc.root) {
@@ -2705,7 +2705,7 @@ mod dispatch_tests {
     #[test]
     fn query_locations_reports_injected_drive_roots() {
         use helm_platform::drives::{
-            DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
+            DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
         };
         use std::path::PathBuf;
         use std::sync::Mutex;
@@ -2724,6 +2724,7 @@ mod dispatch_tests {
                 root: PathBuf::from("/"),
                 label: "/".to_owned(),
                 kind: VolumeKind::System,
+                access: DriveAccess::Unknown,
                 total_bytes: Some(8 * 1024 * 1024),
                 available_bytes: Some(2 * 1024 * 1024),
             },
@@ -2731,6 +2732,7 @@ mod dispatch_tests {
                 root: PathBuf::from("/mnt/data"),
                 label: "data".to_owned(),
                 kind: VolumeKind::Local,
+                access: DriveAccess::Unknown,
                 total_bytes: None,
                 available_bytes: None,
             },
@@ -2738,6 +2740,7 @@ mod dispatch_tests {
                 root: PathBuf::from("/mnt/nas"),
                 label: "nas".to_owned(),
                 kind: VolumeKind::Network,
+                access: DriveAccess::Unknown,
                 total_bytes: None,
                 available_bytes: None,
             },
@@ -2797,7 +2800,12 @@ mod dispatch_tests {
                 crate::LocationKind::Remote => helm_api::LocationKind::Remote,
             };
             assert_eq!(info.kind, expected_kind);
-            let expected_availability = crate::location_availability(loc.kind);
+            let cached_access = fixture_entries
+                .iter()
+                .find(|entry| entry.root == loc.root)
+                .expect("location must come from fixture entry")
+                .access;
+            let expected_availability = crate::location_availability(loc.kind, cached_access);
             assert_eq!(info.availability, expected_availability);
         }
         assert!(
@@ -2832,6 +2840,98 @@ mod dispatch_tests {
         );
     }
 
+    #[test]
+    fn query_locations_never_probes_cold_or_hydrated_drive_cache() {
+        use helm_platform::drives::{
+            DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
+        };
+        use std::path::PathBuf;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingProbe {
+            calls: Arc<AtomicUsize>,
+            snapshot: DriveSnapshot,
+        }
+
+        impl DriveProbe for CountingProbe {
+            fn probe(&self) -> DriveSnapshot {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.snapshot.clone()
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let fixture_entry = DriveEntry {
+            root: PathBuf::from("/mnt/cached"),
+            label: "cached".to_owned(),
+            kind: VolumeKind::Network,
+            access: DriveAccess::Reachable,
+            total_bytes: None,
+            available_bytes: None,
+        };
+        let probe = CountingProbe {
+            calls: Arc::clone(&calls),
+            snapshot: DriveSnapshot {
+                entries: vec![fixture_entry.clone()],
+                errors: Vec::new(),
+            },
+        };
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/mnt")
+            .dir("/mnt/cached")
+            .build();
+        let mut ws = Workspace::new_with_drives(
+            mounts(vfs),
+            vp("/"),
+            vp("/"),
+            DriveCache::new(Box::new(probe)),
+        )
+        .expect("workspace must open");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(ws.column(PaneSide::Right).active().session());
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        for _ in 0..3 {
+            let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Locations)
+                .expect("cold locations query must succeed");
+            assert_eq!(result, QueryResult::Locations(Vec::new()));
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "cold and repeated queries must never invoke the drive probe"
+        );
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "locations.list".into(),
+                args: serde_json::json!({"refresh": false}),
+            },
+        )
+        .expect("registered locations.list must hydrate the drive cache");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        for _ in 0..3 {
+            let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Locations)
+                .expect("hydrated locations query must succeed");
+            let infos = match result {
+                QueryResult::Locations(infos) => infos,
+                other => panic!("expected locations result, got {other:?}"),
+            };
+            assert_eq!(infos.len(), 1);
+            assert_eq!(infos[0].label, fixture_entry.label);
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "queries after explicit hydration must only read the cached snapshot"
+        );
+    }
+
     /// frontend-api "Saved connections are readable": two saved connections,
     /// credential for only one, one connected via the SFTP fixture — query
     /// lists both with the right flags and never leaks the secret.
@@ -2844,7 +2944,7 @@ mod dispatch_tests {
             sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
         };
         use helm_platform::drives::{
-            DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
+            DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
         };
         use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
         use std::path::PathBuf;
@@ -2895,6 +2995,7 @@ mod dispatch_tests {
                     root: PathBuf::from("/"),
                     label: "/".to_owned(),
                     kind: VolumeKind::System,
+                    access: DriveAccess::Unknown,
                     total_bytes: None,
                     available_bytes: None,
                 }],

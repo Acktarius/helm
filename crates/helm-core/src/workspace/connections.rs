@@ -139,7 +139,9 @@ mod tests {
     use helm_platform::credentials::{
         sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
     };
-    use helm_platform::drives::{DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind};
+    use helm_platform::drives::{
+        DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
+    };
     use helm_testkit::FakeVfs;
     use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
     use helm_vfs::{MountTable, VPath};
@@ -172,6 +174,7 @@ mod tests {
             root: PathBuf::from(root),
             label: label.to_owned(),
             kind,
+            access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
         }

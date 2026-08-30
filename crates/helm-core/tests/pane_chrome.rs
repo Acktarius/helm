@@ -10,7 +10,9 @@ use helm_api::{
     TabId,
 };
 use helm_core::{CoreError, PaneSide, SortDirection, SortKey, Workspace};
-use helm_platform::drives::{DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind};
+use helm_platform::drives::{
+    DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
+};
 use helm_testkit::FakeVfs;
 use helm_vfs::{LocalProvider, MountTable, VPath, VfsProvider};
 
@@ -171,6 +173,7 @@ fn pane_chrome_cold_cache_does_not_probe_locations() {
                 root,
                 label: "Would require a probe".into(),
                 kind: VolumeKind::Local,
+                access: DriveAccess::Reachable,
                 total_bytes: Some(known_capacity.0),
                 available_bytes: Some(known_capacity.1),
             }],
@@ -212,6 +215,7 @@ fn pane_chrome_non_local_provider_ignores_overlapping_known_capacity_without_pro
                 root: "/overlap".into(),
                 label: "Overlapping known location".into(),
                 kind: VolumeKind::Network,
+                access: DriveAccess::Reachable,
                 total_bytes: Some(overlapping_capacity.0),
                 available_bytes: Some(overlapping_capacity.1),
             }],
@@ -258,6 +262,7 @@ fn pane_chrome_reports_longest_mounted_capacity_without_refresh() {
                     root: root.clone(),
                     label: "Local root".into(),
                     kind: VolumeKind::Local,
+                    access: DriveAccess::Reachable,
                     total_bytes: Some(root_capacity.0),
                     available_bytes: Some(root_capacity.1),
                 },
@@ -265,6 +270,7 @@ fn pane_chrome_reports_longest_mounted_capacity_without_refresh() {
                     root: nested.clone(),
                     label: "Network refinement".into(),
                     kind: VolumeKind::Network,
+                    access: DriveAccess::Reachable,
                     total_bytes: Some(nested_capacity.0),
                     available_bytes: Some(nested_capacity.1),
                 },
@@ -319,6 +325,7 @@ fn pane_chrome_omits_capacity_when_longest_match_is_unknown() {
                     root: root.clone(),
                     label: "Known root".into(),
                     kind: VolumeKind::Local,
+                    access: DriveAccess::Reachable,
                     total_bytes: Some(known_root_capacity.0),
                     available_bytes: Some(known_root_capacity.1),
                 },
@@ -326,6 +333,7 @@ fn pane_chrome_omits_capacity_when_longest_match_is_unknown() {
                     root: nested.clone(),
                     label: "Unknown nested".into(),
                     kind: VolumeKind::Local,
+                    access: DriveAccess::Unknown,
                     total_bytes: None,
                     available_bytes: None,
                 },

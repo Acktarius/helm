@@ -30,7 +30,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use helm_platform::drives::{DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind};
+use helm_platform::drives::{
+    DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
+};
 use helm_platform::PlatformError;
 use helm_vfs::{ListOptions, MountTable, MountedProvider, VPath, VfsError};
 
@@ -50,6 +52,7 @@ impl DriveProbe for CountingProbe {
                 root: self.root.clone(),
                 label: self.label.clone(),
                 kind: VolumeKind::System,
+                access: DriveAccess::Reachable,
                 total_bytes: None,
                 available_bytes: None,
             }],
@@ -154,6 +157,7 @@ fn malformed_drive_entry_is_skipped_instead_of_mounted() {
             root,
             label,
             kind: VolumeKind::Local,
+            access: DriveAccess::Reachable,
             total_bytes: None,
             available_bytes: None,
         }],
@@ -190,6 +194,7 @@ fn from_drive_snapshot_mounts_come_from_the_snapshot_not_a_hardcoded_real_os_pat
             root: dir.path().to_path_buf(),
             label: entry_label,
             kind: VolumeKind::Local,
+            access: DriveAccess::Reachable,
             total_bytes: None,
             available_bytes: None,
         }],
@@ -227,6 +232,7 @@ fn unix_multi_mount_snapshot_keeps_root_covering_ordinary_paths() {
                 root: PathBuf::from("/"),
                 label: "/".into(),
                 kind: VolumeKind::System,
+                access: DriveAccess::Reachable,
                 total_bytes: None,
                 available_bytes: None,
             },
@@ -234,6 +240,7 @@ fn unix_multi_mount_snapshot_keeps_root_covering_ordinary_paths() {
                 root: PathBuf::from("/mnt/nas"),
                 label: "nas".into(),
                 kind: VolumeKind::Network,
+                access: DriveAccess::Reachable,
                 total_bytes: None,
                 available_bytes: None,
             },

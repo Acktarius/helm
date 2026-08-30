@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use helm_platform::discovery::DiscoveryError;
-use helm_platform::drives::DriveCache;
+use helm_platform::drives::{DriveAccess, DriveCache};
 use helm_vfs::{SftpConnectOptions, SftpProvider, VPath, VfsProvider};
 
 use crate::command::PaneSide;
@@ -49,15 +49,56 @@ impl Workspace {
     /// otherwise reuses the cached snapshot (probing on first access).
     /// Connected remotes are always included (they are not OS-probed).
     pub fn list_locations(&self, refresh: bool) -> Vec<Location> {
+        self.list_locations_with_access(refresh)
+            .into_iter()
+            .map(|(location, _)| location)
+            .collect()
+    }
+
+    /// List Locations together with their cached drive access fact.
+    ///
+    /// This is the pure input used by `Query::Locations`; reading the cache
+    /// after its first hydration performs no filesystem inspection.
+    pub(crate) fn list_locations_with_access(&self, refresh: bool) -> Vec<(Location, DriveAccess)> {
         let snapshot = if refresh {
             self.drives.refresh()
         } else {
             self.drives.read()
         };
-        let mut locs = locations_from_snapshot(&snapshot);
+        let mut locs: Vec<_> = snapshot
+            .entries
+            .iter()
+            .map(|entry| (Location::from_drive_entry(entry), entry.access))
+            .collect();
         let mut remotes: Vec<Location> = self.remote_locations.values().cloned().collect();
         remotes.sort_by(|a, b| a.id.cmp(&b.id));
-        locs.extend(remotes);
+        locs.extend(
+            remotes
+                .into_iter()
+                .map(|location| (location, DriveAccess::Reachable)),
+        );
+        locs
+    }
+
+    /// Map only cached drive access facts plus connected remotes.
+    ///
+    /// Unlike [`Self::list_locations_with_access`], this never hydrates a
+    /// cold drive cache and is therefore safe for read-only queries.
+    pub(crate) fn cached_locations_with_access(&self) -> Vec<(Location, DriveAccess)> {
+        let mut locs = self.drives.read_cached().map_or_else(Vec::new, |snapshot| {
+            snapshot
+                .entries
+                .iter()
+                .map(|entry| (Location::from_drive_entry(entry), entry.access))
+                .collect()
+        });
+        let mut remotes: Vec<Location> = self.remote_locations.values().cloned().collect();
+        remotes.sort_by(|a, b| a.id.cmp(&b.id));
+        locs.extend(
+            remotes
+                .into_iter()
+                .map(|location| (location, DriveAccess::Reachable)),
+        );
         locs
     }
 
@@ -288,7 +329,7 @@ mod tests {
     use crate::error::CoreError;
     use crate::locations::LocationKind;
     use crate::workspace::commands::build_registry;
-    use helm_platform::drives::{DriveEntry, DriveProbe, DriveSnapshot, VolumeKind};
+    use helm_platform::drives::{DriveAccess, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind};
     use helm_testkit::FakeVfs;
     use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
     use helm_vfs::{MountTable, SftpConnectOptions, VPath};
@@ -321,6 +362,7 @@ mod tests {
             root: PathBuf::from(root),
             label: label.to_owned(),
             kind,
+            access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
         }

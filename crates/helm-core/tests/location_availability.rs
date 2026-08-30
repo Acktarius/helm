@@ -2,25 +2,27 @@ use helm_api::LocationAvailability;
 use helm_core::{
     connection_availability, location_availability, sftp_location_id, Location, LocationKind,
 };
+use helm_platform::drives::DriveAccess;
 
 #[test]
 fn cached_location_classification_projects_without_status_capabilities() {
-    let pure_boundary: fn(LocationKind) -> LocationAvailability = location_availability;
+    let pure_boundary: fn(LocationKind, DriveAccess) -> LocationAvailability =
+        location_availability;
 
     assert_eq!(
-        pure_boundary(LocationKind::System),
+        pure_boundary(LocationKind::System, DriveAccess::Unknown),
         LocationAvailability::Available
     );
     assert_eq!(
-        pure_boundary(LocationKind::Local),
+        pure_boundary(LocationKind::Local, DriveAccess::Unknown),
         LocationAvailability::Available
     );
     assert_eq!(
-        pure_boundary(LocationKind::Remote),
+        pure_boundary(LocationKind::Remote, DriveAccess::Unknown),
         LocationAvailability::Available
     );
     assert_eq!(
-        pure_boundary(LocationKind::Network),
+        pure_boundary(LocationKind::Network, DriveAccess::Unknown),
         LocationAvailability::Unknown
     );
 }

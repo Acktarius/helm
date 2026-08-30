@@ -4,7 +4,7 @@
 
 ## 2. Cached network availability
 
-- [ ] 2.1 Test-first: preserve deterministically inaccessible network mounts and typed errors in `DriveSnapshot`, map cached reachable/unavailable/inconclusive facts through the pure core availability projection, and verify platform/core/CLI behavior without timing assertions.
+- [x] 2.1 Test-first: preserve deterministically inaccessible network mounts and typed errors in `DriveSnapshot`, map cached reachable/unavailable/inconclusive facts through the pure core availability projection, and verify platform/core/CLI behavior without timing assertions.
 
 ## 3. Remote pane identity
 

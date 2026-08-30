@@ -82,7 +82,7 @@ fn run_workspace_locations(root: &Path, drives_fixture: &Path) -> Output {
         .stdin
         .take()
         .expect("stdin must be piped")
-        .write_all(b"query locations\n")
+        .write_all(b"exec locations.list {\"refresh\":false}\nquery locations\n")
         .expect("write script");
     child
         .wait_with_output()
