@@ -155,6 +155,27 @@
       "column": 9
     },
     {
+      "file": "networking-autorun.ts",
+      "local": "invoke",
+      "command": "networking_autorun_fixture",
+      "line": 57,
+      "column": 10
+    },
+    {
+      "file": "networking-autorun.ts",
+      "local": "invoke",
+      "command": "networking_autorun_requested",
+      "line": 50,
+      "column": 18
+    },
+    {
+      "file": "networking-autorun.ts",
+      "local": "invoke",
+      "command": "report_networking_result",
+      "line": 64,
+      "column": 9
+    },
+    {
       "file": "overlays-autorun.ts",
       "local": "invoke",
       "command": "overlays_autorun_requested",
@@ -365,182 +386,189 @@
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1120,
+      "line": 1134,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1130,
+      "line": 1144,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1164,
+      "line": 1178,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1308,
+      "line": 1322,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1318,
+      "line": 1332,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1353,
+      "line": 1367,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1378,
+      "line": 1392,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1451,
+      "line": 1465,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1519,
+      "line": 1533,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1644,
+      "line": 1658,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1655,
+      "line": 1669,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1673,
+      "line": 1687,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1752,
+      "line": 1766,
       "column": 28
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1838,
+      "line": 1852,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1901,
+      "line": 1908,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2001,
+      "line": 2032,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2105,
+      "line": 2132,
+      "column": 13
+    },
+    {
+      "file": "main.tsx",
+      "imported": "execute",
+      "local": "execute",
+      "line": 2250,
       "column": 11
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2320,
+      "line": 2465,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2337,
+      "line": 2482,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2363,
+      "line": 2508,
       "column": 15
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2498,
+      "line": 2643,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 752,
+      "line": 766,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 775,
+      "line": 789,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 848,
+      "line": 862,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 953,
+      "line": 967,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "transfer",
       "local": "coreCommands.transfer",
-      "line": 525,
+      "line": 539,
       "column": 27
     },
     {
@@ -710,56 +738,56 @@
       "file": "main.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 445,
+      "line": 459,
       "column": 33
     },
     {
       "file": "main.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 525,
+      "line": 539,
       "column": 27
     },
     {
       "file": "main.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 1897,
+      "line": 2028,
       "column": 61
     },
     {
       "file": "main.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 644,
+      "line": 658,
       "column": 43
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2153,
+      "line": 2298,
       "column": 7
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2168,
+      "line": 2313,
       "column": 7
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2287,
+      "line": 2432,
       "column": 5
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 639,
+      "line": 653,
       "column": 51
     },
     {

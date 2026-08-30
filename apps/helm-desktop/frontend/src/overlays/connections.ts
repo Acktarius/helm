@@ -372,6 +372,20 @@ export function createConnectionsController(deps: {
           },
         },
       });
+      // The direct command is the one route allowed to carry the one-shot
+      // password and store it. Re-enter through the saved command once that
+      // succeeds so core replaces the deterministic mount with the saved
+      // nickname as its Location label; otherwise PaneChrome falls back to
+      // `user@host` for every first-time saved connection.
+      await deps.dispatch({
+        Execute: {
+          id: "connections.connect",
+          args: {
+            nickname: pending.nickname,
+            ...hostKeyArgs(acceptNew),
+          },
+        },
+      });
       pendingConnect = null;
       state = { ...state, hostKeyPrompt: null, passwordPrompt: null };
       await fetchList({ loading: false });

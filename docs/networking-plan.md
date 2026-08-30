@@ -1,6 +1,6 @@
 # Networking plan — discovery, connections, and remote-pane UX
 
-- **Status**: Proposal (not committed scope)
+- **Status**: Slices 1–3 shipped; later slices remain proposals
 - **Date**: 2026-08-30
 - **Area**: `helm-platform` discovery/drives · `helm-core` locations/connections ·
   `helm-desktop` drive menu + pane chrome
@@ -8,17 +8,18 @@
   ADR-0040, ADR-0056, ADR-0076 · [roadmap.md](roadmap.md) R12 ·
   [user-guide.md](user-guide.md) § Connections and network locations
 
-This document records where Helm's networking stands today, the gaps that block a
-good "find and use a NAS" experience, and a proposed sequence for closing them.
-It proposes; it does not commit. Items that change a recorded decision are called
-out explicitly and need an ADR before code.
+This document records where Helm's networking stands today and the proposed later
+slices. Slices 1–3 now ship: visible one-shot discovery, truthful remote pane identity,
+and cached network availability. Items that change a recorded decision remain proposals
+and need an ADR before code.
 
 ---
 
 ## 1. Where networking stands today
 
-Two separate paths that never meet: SFTP is a real in-app provider, SMB/NFS is an
-OS concern, and discovery exists but only the CLI can reach it.
+SFTP is a real in-app provider. SMB/NFS remains an OS mount concern. The desktop
+Locations menu now joins those paths with one-shot discovery without changing who owns
+the mount.
 
 ### 1.1 SFTP — full in-app provider
 
@@ -48,7 +49,7 @@ through `LocalProvider`.
 Consequence in the product today: the user mounts the share outside Helm, then
 opens it from **Alt+F1/F2**. There is no in-app "connect to `\\nas\share`".
 
-### 1.3 Discovery — implemented, headless-only
+### 1.3 Discovery — headless and desktop
 
 `crates/helm-platform/src/discovery.rs` performs a **one-shot** mDNS/DNS-SD browse
 via `mdns-sd` (pinned `=0.19.1`) behind a portable `DiscoveryProbe` trait, with
@@ -62,9 +63,16 @@ service types:
 `DiscoveredLocationCandidate`. Per ADR-0039, **candidates are not Locations** —
 discover never auto-registers anything.
 
-The command `locations.discover` is registered in
-`crates/helm-core/src/workspace/commands.rs:485`. **No frontend dispatches it.**
-Only `helm-cli discover` (`apps/helm-cli/src/lib.rs:5281`) does.
+Alt+F1/F2 renders mounted and saved rows first, then runs `locations.discover` and
+reads the bounded `Query::DiscoveredLocations` cache. Successful SMB/SFTP candidates
+remain visible beside typed partial browse errors. This is one-shot discovery each
+time the menu opens, not a background or continuous browser. `helm-cli discover`
+remains the headless path.
+
+An SFTP candidate opens the existing connection form with nickname, host, and port
+prefilled; it does not fill credentials or save anything. A correlated SMB candidate
+opens its already-mounted Network Location. An unmounted SMB candidate is inert and
+says **Mount with OS**.
 
 ### 1.4 Where remote-ness shows in the UI
 
@@ -74,23 +82,27 @@ pane header (`FilePanel.tsx:560`) with a per-kind Phosphor glyph
 (`panel/paneLocations.ts`). The Alt+F1/F2 drive menu groups rows into
 System / Local / Network / Remote / Connections (`overlays/locations.ts:64`).
 
+Network and SFTP chips now use a remote-family accent. Core labels a saved SFTP mount
+with its nickname and a direct mount with `user@host` (including a non-default port),
+including below nested remote paths. The frontend selects the accent from provider kind;
+it does not compose remote identity.
+
 ---
 
 ## 2. Gaps
 
 | # | Gap | Evidence |
 | - | --- | -------- |
-| G1 | Discovery has no GUI. The command exists and only the CLI calls it. | `workspace/commands.rs:485` vs. no frontend reference |
-| G2 | An SFTP pane's chip reads the literal string `"SFTP"` — not *which* server. Two remote panes are indistinguishable. | `provider_identity.rs:33` returns a constant fallback |
-| G3 | Network locations are hardcoded to `LocationAvailability::Unknown` — never probed. A dead mapped drive looks the same as a healthy NAS. | `crates/helm-core/src/availability.rs:13` |
-| G4 | The provider chip shares muted breadcrumb styling — no accent, easy to miss. `panel__find-badge` already proves the loud-chip pattern in the same header. | `styles/base.css:671` vs. `panel__find-badge` |
+| G1 | Resolved in slice 1: desktop Locations runs one-shot discovery and renders a Discovered section. | `LocationsOverlay.tsx`, `locations.ts` |
+| G2 | Resolved in slice 2: SFTP pane chrome uses a saved nickname or direct server identity. | `provider_identity.rs`, `workspace/connections.rs` |
+| G3 | Resolved in slice 3: cached drive inspection maps Network rows to Available, Unavailable, or Unknown. | `availability.rs`, `drives.rs` |
+| G4 | Resolved in slice 2: Network/SFTP chips have remote-family accents. | `styles/base.css`, `FilePanel.tsx` |
 | G5 | One-shot browse cannot back a live UI: a NAS that wakes 3 s after the menu opens never appears. | ADR-0039 "continuous browse — deferred" |
 | G6 | Only two service types browsed; plain Windows shares often do not advertise over mDNS at all. | `discovery.rs` `SERVICE_TYPE_*` |
 | G7 | `auto_reconnect` is stored but session restore drops remote tabs to a local root. | `connections.rs` field vs. [user-guide.md](user-guide.md) § Honest limits |
 
-G2, G3, and G4 are correctness-of-perception problems: the pane does not clearly
-say what it is pointed at. That is the highest-risk gap here — it is the "which
-pane am I deleting from" hazard.
+G5–G7 remain later work. In particular, a one-shot result is not continuous status,
+and `auto_reconnect` still does not restore remote tabs.
 
 ---
 
@@ -153,13 +165,12 @@ discovered rows stream in with a spinner on that section header only.
 
 ---
 
-## 4. Proposal — UX for using network drives and servers
+## 4. Shipped UX and later mount work
 
 ### 4.1 Where they are visible
 
-The Alt+F1/F2 drive menu is already the right home. Add one section,
-**Discovered**, always last and visually lighter, with every row labelled by what
-Enter will do:
+The Alt+F1/F2 drive menu now appends **Discovered** after mounted and saved rows.
+Every row says what Enter will do:
 
 ```
 Network
@@ -169,14 +180,13 @@ Remote
 Connections
   > work-box                      Disconnected               Connect
 Discovered  (browsing...)
-  > Synology DS920+  _smb._tcp    192.0.2.20               Mount...
-  > pi.local         _sftp-ssh    192.0.2.40:22            Connect...
+  > office-nas       _smb._tcp    nas.local:445              Open mounted share
+  > new-nas          _smb._tcp    new.local:445              Mount with OS
+  > pi.local         _sftp-ssh    pi.local:22                 Set up SFTP
 ```
 
-The ellipsis carries real meaning: `Open` navigates immediately, `Connect...` and
-`Mount...` open a prefilled dialog. `LocationStripItem` already models
-`action: "open" | "connect" | "none"` — this adds a fourth variant plus a
-`"mount"` action, and `confirmCommand` gains the matching branches.
+Mounted SMB opens immediately. SFTP opens an unsaved prefilled connection form.
+Unmounted SMB is informational; assisted mounting remains a later slice.
 
 ### 4.2 Connecting from a discovered host
 
@@ -184,8 +194,8 @@ Enter on an SFTP candidate opens the connection form prefilled with host, port,
 and a nickname derived from the DNS-SD instance name. The user supplies username
 and password, nothing else.
 
-On success, **offer** "Save this connection" — do not persist silently.
-Discovery finding a box on the LAN is not consent to store it.
+The form follows the existing explicit Save action. Discovery finding a box on the
+LAN is not consent to store it, so no record or credentials are created automatically.
 
 ### 4.3 Mounting a discovered SMB share
 
@@ -209,35 +219,27 @@ The connection manager form remains canonical. Add a URL/UNC bar above it that
 parses `sftp://user@host:2222/path` and `\\server\share` into a filled form.
 Power users type; everyone else picks a row from Discovered.
 
-### 4.5 Two honesty fixes while in here
+### 4.5 Availability shipped; reconnect remains later
 
-- **Probe network-location reachability** instead of hardcoding `Unknown` (G3):
-  a cheap `metadata`/`statfs` under the existing listing deadline, cached, so a
-  disconnected mapped drive reads "Unavailable". Keep `Unknown` as the honest
-  answer when the probe itself is inconclusive — the user guide's
-  "availability unknown is not the same as offline" contract still holds.
+- Native drive enumeration now caches access inspection. A successful Network
+  inspection projects **Available**, a deterministic access failure projects
+  **Unavailable** while retaining the row and typed error, and absent or inconclusive
+  evidence stays **Unknown**. Queries never probe the mount again.
 - **Honour `auto_reconnect` on session restore** (G7), replacing today's silent
   fallback to a local root. Failure must be visible, not a silent redirect.
 
 ---
 
-## 5. Proposal — a networked pane says so at a glance
+## 5. Shipped pane identity and later status work
 
 The information is already correct; it is just quiet. Three changes, cheapest
 first.
 
-**5.1 Accent the provider chip for non-local panes.** `panel__find-badge` already
-proves the pattern in the same header row. Apply accent treatment when
-`provider_kind` is `Network` or `Sftp` (later `Webdav`), with a distinct hue per
-remote family and today's muted styling retained for `Local`/`System`. One CSS
-rule keyed on the existing `data-icon` attribute.
+**5.1 Shipped: accent the provider chip for non-local panes.** Network and SFTP
+share one remote-family accent; Local/System keep the muted treatment.
 
-**5.2 Name the actual server** (fixes G2). Return the connection nickname — or
-`user@host` — instead of the constant `"SFTP"`. The SFTP mount already knows its
-host, port, and remote root; thread that into `ProviderIdentity` rather than
-falling through to `fallback(ApiProviderKind::Sftp, "SFTP")`. Label stays
-core-owned per the existing split (core owns the string, the frontend owns only
-the icon).
+**5.2 Shipped: name the actual server.** Saved mounts use the connection nickname;
+direct mounts use `user@host` and include a non-default port. Label stays core-owned.
 
 **5.3 Tint the pane edge.** A 2px top border on the pane in the remote accent
 colour reads peripherally, from across the room, in a way a chip does not. The
@@ -253,16 +255,17 @@ ADR-0036; none of it is surfaced today.
 
 | Order | Slice | Size | Blocks on |
 | ----- | ----- | ---- | --------- |
-| 1 | Wire `locations.discover` into the drive menu (Discovered section, §4.1) | Medium, mostly frontend | Nothing — backend is done |
-| 2 | Accent chip + real server name in pane chrome (§5.1, §5.2) | Small | Nothing |
-| 3 | Network-location availability probing (§4.5) | Small–medium | Nothing |
+| 1 | Wire `locations.discover` into the drive menu (Discovered section, §4.1) | **Shipped** | — |
+| 2 | Accent chip + real server name in pane chrome (§5.1, §5.2) | **Shipped** | — |
+| 3 | Cached network-location availability (§4.5) | **Shipped** | — |
 | 4 | Continuous browse + `LocationsChanged` events (§3.3) | Medium | New ADR superseding ADR-0039 |
 | 5 | Extra service types + WS-Discovery probe (§3.1, §3.2) | Medium | Slice 4 (a live list makes them worth having) |
 | 6 | Assisted-mount dialog (§4.3) | Small | Decision on the ADR-0038 boundary |
 | 7 | `auto_reconnect` on session restore (§4.5) | Medium | Nothing; interacts with slice 3 |
 
-Slices 1–3 need no decision reversals and deliver the visible product win.
-Slices 4 and 6 change recorded decisions and want ADRs written first.
+Slices 1–3 are shipped. Continuous discovery, assisted SMB mount, session reconnect,
+and remote reconnect/status chrome remain later slices. Slices 4 and 6 change recorded
+decisions and want ADRs written first.
 
 ---
 

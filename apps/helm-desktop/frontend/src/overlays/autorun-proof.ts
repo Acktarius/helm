@@ -369,6 +369,12 @@ export interface ConnectionsAutorunObservation {
   credentialPresent: boolean;
   /** True when a fresh ListWindow through the connected remote saw the marker. */
   remoteListingOk: boolean;
+  /** Provider kind from a fresh PaneChrome query below the mounted remote. */
+  paneKind: string | null;
+  /** Core-owned provider label from that same PaneChrome query. */
+  paneLabel: string | null;
+  /** Saved nickname supplied by the deterministic fixture. */
+  expectedPaneLabel: string;
   disconnected: boolean;
   deleted: boolean;
   /** True when mismatch surfaced as a refusal (no accept affordance). */
@@ -390,6 +396,9 @@ export function connectionsAutorunSucceeded(
     observed.connected &&
     observed.credentialPresent &&
     observed.remoteListingOk &&
+    observed.paneKind === "Sftp" &&
+    observed.expectedPaneLabel.length > 0 &&
+    observed.paneLabel === observed.expectedPaneLabel &&
     observed.disconnected &&
     observed.deleted &&
     observed.mismatchRefused

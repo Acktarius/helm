@@ -100,6 +100,12 @@ import {
   loadConnectionsAutorunFixture,
   reportConnectionsResult,
 } from "./connections-autorun";
+import {
+  loadNetworkingAutorunFixture,
+  networkingAutorunRequested,
+  reportNetworkingResult,
+  type NetworkingAutorunObservation,
+} from "./networking-autorun";
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { FilePanel } from "./panel/FilePanel";
 import { runPaneCapacityHydration } from "./panel/paneCapacity";
@@ -154,7 +160,13 @@ import {
   reportConfigUiResult,
   resolvedCommandForChord,
 } from "./config-ui-autorun";
-import { loadLocations, openLocation } from "./overlays/locations";
+import {
+  activateLocationItem,
+  loadLocationMenuFlow,
+  loadLocations,
+  openLocation,
+  toDiscoveredLocationItems,
+} from "./overlays/locations";
 import { overlaysAutorunRequested, reportOverlaysResult } from "./overlays-autorun";
 import {
   locationsMenuAutorunRequested,
@@ -190,6 +202,8 @@ import {
   reportMultiRenameResult,
 } from "./multirename-autorun";
 import type {
+  DiscoveredLocations,
+  LocationInfo,
   PaneSnapshot,
   PaneSide,
   QueryResult,
@@ -1859,6 +1873,119 @@ function App(props: AppProps) {
 
 
   /**
+   * Deterministic networking product loop: open the real Locations route,
+   * run its production base → discover command → cached query flow, activate
+   * the correlated SMB candidate through the same helper as a row click, and
+   * re-read Workspace and Locations for the domain results.
+   */
+  async function runNetworkingAutorun(): Promise<void> {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const deadline = performance.now() + 120_000;
+    let fixture;
+    try {
+      fixture = await loadNetworkingAutorunFixture();
+    } catch (error) {
+      console.error("networking autorun: fixture unavailable", error);
+      return;
+    }
+    const observed: NetworkingAutorunObservation = {
+      discoveryCount: 0,
+      smbHost: null,
+      smbLocationId: null,
+      sftpHost: null,
+      partialErrorService: null,
+      reachableAvailability: null,
+      unavailableAvailability: null,
+      actionCommand: null,
+      beforePath: "",
+      actionPath: "",
+    };
+    const finish = async () => reportNetworkingResult(observed, fixture);
+
+    try {
+      const before = await loadWorkspace();
+      observed.beforePath = activePanePath(before, "left") ?? "";
+      await execute("panel.drive_menu", { pane: "left" });
+      handleExecutedCommand("panel.drive_menu", "left");
+    } catch (error) {
+      console.error("networking autorun: locations route failed", error);
+      await finish();
+      return;
+    }
+    while (!locationsOpen() && performance.now() < deadline) await sleep(50);
+    if (!locationsOpen()) {
+      console.error("networking autorun: locations overlay never opened");
+      await finish();
+      return;
+    }
+
+    let discovery: DiscoveredLocations = { candidates: [], errors: [] };
+    try {
+      await loadLocationMenuFlow({
+        onBase: () => {},
+        onDiscoveryState: () => {},
+        onDiscovered: (snapshot) => { discovery = snapshot; },
+      });
+    } catch (error) {
+      console.error("networking autorun: command → cached query flow failed", error);
+      await finish();
+      return;
+    }
+    observed.discoveryCount = discovery.candidates.length;
+    const smb = discovery.candidates.find(
+      (candidate) => candidate.kind === "smb" && candidate.host === fixture.smbHost,
+    );
+    const sftp = discovery.candidates.find(
+      (candidate) => candidate.kind === "sftp" && candidate.host === fixture.sftpHost,
+    );
+    observed.smbHost = smb?.host ?? null;
+    observed.smbLocationId = smb?.location_id ?? null;
+    observed.sftpHost = sftp?.host ?? null;
+    observed.partialErrorService = discovery.errors.find(
+      (error) => error.service_type === fixture.partialErrorService,
+    )?.service_type ?? null;
+
+    let locations: LocationInfo[] = [];
+    try {
+      locations = await loadLocations();
+      observed.reachableAvailability = locations.find(
+        (location) => location.label === fixture.reachableLabel,
+      )?.availability ?? null;
+      observed.unavailableAvailability = locations.find(
+        (location) => location.label === fixture.unavailableLabel,
+      )?.availability ?? null;
+    } catch (error) {
+      console.error("networking autorun: fresh Locations query failed", error);
+      await finish();
+      return;
+    }
+
+    const smbItem = toDiscoveredLocationItems(discovery.candidates).find(
+      (item) => item.action === "open-smb" && item.candidate.host === fixture.smbHost,
+    );
+    if (smbItem == null) {
+      console.error("networking autorun: actionable correlated SMB row missing");
+      await finish();
+      return;
+    }
+    try {
+      const outcome = await activateLocationItem(smbItem, "left");
+      if (outcome?.kind === "command" && outcome.commandId === "locations.open") {
+        observed.actionCommand = "locations.open";
+      }
+      setLocationsOpen(false);
+      await refetch();
+      const after = await loadWorkspace();
+      observed.actionPath = activePanePath(after, "left") ?? "";
+    } catch (error) {
+      console.error("networking autorun: discovered SMB action failed", error);
+    }
+
+    await finish();
+  }
+
+
+  /**
    * HELM_UI_AUTORUN=connections product loop (task 6.4):
    * 1. Open manager via connections.manager_open.
    * 2. Save fixture connection; fresh Query::Connections shows it.
@@ -1876,6 +2003,9 @@ function App(props: AppProps) {
       connected: false,
       credentialPresent: false,
       remoteListingOk: false,
+      paneKind: null,
+      paneLabel: null,
+      expectedPaneLabel: "",
       disconnected: false,
       deleted: false,
       mismatchRefused: false,
@@ -1893,6 +2023,7 @@ function App(props: AppProps) {
       await fail();
       return;
     }
+    observed.expectedPaneLabel = fixture.nickname;
 
     const controller = createConnectionsController({ query, dispatch });
     controller.setKnownHostsPath(fixture.knownHostsPath);
@@ -2033,6 +2164,20 @@ function App(props: AppProps) {
       return;
     }
     observed.remoteListingOk = true;
+
+    try {
+      const ws = await loadWorkspace();
+      const chromeResult = await query({ PaneChrome: { tab: ws.left.active_tab } });
+      if (!('PaneChrome' in chromeResult)) {
+        throw new Error(`expected PaneChrome, got ${Object.keys(chromeResult)[0]}`);
+      }
+      observed.paneKind = chromeResult.PaneChrome.provider_kind;
+      observed.paneLabel = chromeResult.PaneChrome.provider_label;
+    } catch (error) {
+      console.error("connections autorun: PaneChrome label query failed", error);
+      await fail();
+      return;
+    }
 
     try {
       await controller.disconnect(fixture.nickname);
@@ -2680,6 +2825,13 @@ function App(props: AppProps) {
     void connectionsAutorunRequested().then((wanted) => {
       if (!wanted) return;
       void runConnectionsAutorun();
+    });
+
+    // Networking-visible-discovery: deterministic drive/discovery fixtures,
+    // cached query facts, and the real correlated SMB action helper.
+    void networkingAutorunRequested().then((wanted) => {
+      if (!wanted) return;
+      void runNetworkingAutorun();
     });
 
     void contextMenuAutorunRequested().then((wanted) => {

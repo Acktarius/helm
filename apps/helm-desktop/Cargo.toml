@@ -25,6 +25,7 @@ helm-platform = { path = "../../crates/helm-platform" }
 helm-vfs = { path = "../../crates/helm-vfs" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+tempfile = "3"
 thiserror = { workspace = true }
 
 [features]
@@ -35,7 +36,6 @@ e2e-testing = ["dep:tauri-plugin-playwright"]
 [dev-dependencies]
 helm-testkit = { path = "../../crates/helm-testkit" }
 tauri = { version = "2", features = ["test"] }
-tempfile = "3"
 
 # No `[profile.release]` here: cargo ignores profiles in non-root packages and
 # says so. The acceptance run does need an optimised build — a debug webview

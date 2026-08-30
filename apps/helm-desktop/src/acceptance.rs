@@ -141,6 +141,10 @@ pub(crate) const MULTI_RENAME_UI_OK: &str = "MULTI_RENAME_UI_OK";
 /// verified via fresh queries, and host-key-mismatch refusal observed.
 pub(crate) const CONNECTIONS_UI_OK: &str = "CONNECTIONS_UI_OK";
 
+/// Machine-readable token for the deterministic discovery, cached drive
+/// availability, and correlated SMB action loop.
+pub(crate) const NETWORKING_UI_OK: &str = "NETWORKING_UI_OK";
+
 /// Machine-readable success token for `HELM_UI_AUTORUN=context-menu`.
 pub(crate) const CONTEXT_MENU_OK: &str = "CONTEXT_MENU_OK";
 
@@ -257,6 +261,9 @@ pub(crate) enum AutorunMode {
     /// → disconnect → delete, plus host-key-mismatch refusal, before printing
     /// [`CONNECTIONS_UI_OK`].
     Connections,
+    /// Networking-visible-discovery product loop: deterministic drive and
+    /// discovery fixtures, a real correlated SMB action, and fresh queries.
+    Networking,
     /// Context menu product loop: target a fixture row that is not the core
     /// cursor, publish through the production menu orchestration, then View it.
     ContextMenu,
@@ -345,6 +352,7 @@ pub(crate) fn autorun_mode() -> AutorunMode {
         Ok(value) if value == "find" => AutorunMode::Find,
         Ok(value) if value == "multi-rename" => AutorunMode::MultiRename,
         Ok(value) if value == "connections" => AutorunMode::Connections,
+        Ok(value) if value == "networking" => AutorunMode::Networking,
         Ok(value) if value == "context-menu" => AutorunMode::ContextMenu,
         _ => AutorunMode::Off,
     }
@@ -1081,6 +1089,11 @@ pub(crate) fn spawn_watchdog() {
                  error of its own.",
                 report_deadline()
             );
+            if matches!(autorun_mode(), AutorunMode::Connections) {
+                if let Err(reason) = crate::connections_autorun::cleanup_fixture_workdir() {
+                    eprintln!("acceptance: connections autorun cleanup failed: {reason}");
+                }
+            }
             std::process::exit(1);
         })
         .map(|_| ())

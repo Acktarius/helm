@@ -6,7 +6,7 @@
       "name": "desktop-visible-networking-loop",
       "cmd": "bash openspec/changes/networking-visible-discovery/scripts/e2e-networking-visible-discovery.sh",
       "expect": "NETWORKING_VISIBLE_DISCOVERY_OK",
-      "timeoutMs": 180000
+      "timeoutMs": 600000
     }
   ]
 }

@@ -40,6 +40,7 @@ mod error;
 mod events;
 pub mod hotlist_file;
 pub mod keymap_file;
+mod networking_autorun;
 pub mod queue_dir;
 mod queue_loop;
 pub mod session_file;
@@ -82,9 +83,16 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
     let mode = acceptance::autorun_mode();
     // Connections autorun must prepare the SFTP fixture + isolated store
     // *before* ShellState::open attaches them.
-    if matches!(mode, acceptance::AutorunMode::Connections) {
-        connections_autorun::prepare_before_shell_open().map_err(ShellError::Startup)?;
-    }
+    let _connections_cleanup = if matches!(mode, acceptance::AutorunMode::Connections) {
+        Some(connections_autorun::prepare_before_shell_open().map_err(ShellError::Startup)?)
+    } else {
+        None
+    };
+    let networking = if matches!(mode, acceptance::AutorunMode::Networking) {
+        Some(networking_autorun::prepare_before_shell_open(&root).map_err(ShellError::Startup)?)
+    } else {
+        None
+    };
     // Surface fixtures must land *before* ShellState::open so the initial
     // listing already contains them. Seeding in `.setup` (after open) races
     // the watch/rescan path and makes autoruns time out looking for files
@@ -98,7 +106,14 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
         acceptance::AutorunMode::ContextMenu => acceptance::seed_context_menu_fixture(&root),
         _ => {}
     }
-    let state = ShellState::open(&root)?;
+    let state = match networking {
+        Some(injection) => ShellState::open_with_drives_and_discovery(
+            &root,
+            injection.drives,
+            injection.discovery,
+        )?,
+        None => ShellState::open(&root)?,
+    };
 
     let builder = tauri::Builder::default()
         .manage(state)
@@ -162,7 +177,8 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
                 | acceptance::AutorunMode::QuickView
                 | acceptance::AutorunMode::Find
                 | acceptance::AutorunMode::MultiRename
-                | acceptance::AutorunMode::Connections => {
+                | acceptance::AutorunMode::Connections
+                | acceptance::AutorunMode::Networking => {
                     // Fixtures seeded before ShellState::open (above). Frontend
                     // drives the product loop and reports via the matching
                     // `report_*_result` command.
@@ -205,7 +221,10 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             acceptance::report_context_menu_result,
             connections_autorun::connections_autorun_requested,
             connections_autorun::connections_autorun_fixture,
-            connections_autorun::report_connections_result
+            connections_autorun::report_connections_result,
+            networking_autorun::networking_autorun_requested,
+            networking_autorun::networking_autorun_fixture,
+            networking_autorun::report_networking_result
         ]);
 
     // Playwright control server — only compiled in for e2e/CI builds.

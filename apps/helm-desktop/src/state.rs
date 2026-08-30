@@ -17,6 +17,7 @@ use helm_core::{
     build_registry, default_keymap_with_user_overrides, EventSubscription, Keymap, KeymapSources,
     Registry, SettingsStore, UserKeymapStore, Workspace,
 };
+use helm_platform::discovery::DiscoveryProbe;
 use helm_platform::drives::DriveCache;
 use helm_vfs::{MountTable, VPath};
 
@@ -163,6 +164,24 @@ impl ShellState {
     /// Kept crate-visible only for the deterministic desktop hydration test;
     /// production always enters through [`Self::open`] with the native cache.
     pub(crate) fn open_with_drives(root: &Path, drives: DriveCache) -> Result<Self, ShellError> {
+        Self::open_with_injections(root, drives, None)
+    }
+
+    /// Open with deterministic drive and discovery probes. Acceptance-only:
+    /// normal startup still enters through [`Self::open`].
+    pub(crate) fn open_with_drives_and_discovery(
+        root: &Path,
+        drives: DriveCache,
+        discovery: Arc<dyn DiscoveryProbe>,
+    ) -> Result<Self, ShellError> {
+        Self::open_with_injections(root, drives, Some(discovery))
+    }
+
+    fn open_with_injections(
+        root: &Path,
+        drives: DriveCache,
+        discovery: Option<Arc<dyn DiscoveryProbe>>,
+    ) -> Result<Self, ShellError> {
         let canonical = std::fs::canonicalize(root)
             .map_err(|err| ShellError::Startup(format!("{}: {err}", root.display())))?;
         let vpath = VPath::from_os_path(&canonical)
@@ -222,6 +241,10 @@ impl ShellState {
                 (ws, Some(reason), None)
             }
         };
+
+        if let Some(discovery) = discovery {
+            workspace.set_discovery_probe(discovery);
+        }
 
         // One attach point after all workspace-construction branches have
         // converged. This covers restored sessions, fresh sessions, and the

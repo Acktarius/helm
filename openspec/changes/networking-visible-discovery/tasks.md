@@ -16,4 +16,4 @@
 
 ## 5. Product loop and documentation
 
-- [ ] 5.1 Extend the existing desktop locations-menu acceptance rig with deterministic discovery and unavailable-drive fixtures; prove command → cache → query → actionable UI plus remote label/availability outcomes through a green `forge e2e run`, then update networking/user/operator docs and record test evidence.
+- [x] 5.1 Extend the existing desktop locations-menu acceptance rig with deterministic discovery and unavailable-drive fixtures; prove command → cache → query → actionable UI plus remote label/availability outcomes through a green `forge e2e run`, then update networking/user/operator docs and record test evidence.

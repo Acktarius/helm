@@ -613,14 +613,17 @@ OS drives and network mounts are **Locations**. Product path:
 3. `query path left` — assert the pane path; `query window left` — assert listing contents.
 
 Desktop Alt+F1/F2 runs `panel.drive_menu` (UI entry-point no-op), opens the locations
-overlay from `Query::Locations`, and navigates with `locations.open`. Headless
+overlay from `Query::Locations`, then runs one-shot `locations.discover` and reads
+`Query::DiscoveredLocations`. Correlated SMB candidates route through
+`locations.open`; SFTP candidates prefill the unsaved connection form; unmounted SMB
+rows say **Mount with OS** and are inert. Headless
 `exec panel.drive_menu` succeeds with no UI; product path for navigation remains
 `query locations` + `locations.open`.
 
-Location availability is cached reachability, separate from what the control
-can do. `Unknown` means Helm has no current reachability fact; it does not mean
-offline. Mounted Locations open directly, while a saved disconnected connection
-offers Connect instead.
+Location availability is cached reachability, separate from what the control can do.
+`Available` means cached inspection succeeded, `Unavailable` means deterministic
+network access failure, and `Unknown` means no conclusive cached fact; it does not
+mean offline. The query path performs no new filesystem probe.
 
 Operator verify without a workspace session:
 
@@ -708,12 +711,12 @@ Fixture JSON shape (`FakeDiscovery`):
 (`mdns-sd` via `helm-platform`). Default browse timeout is 2000 ms
 (`--timeout-ms`).
 
-**What to do with results:**
+**What the desktop does with results:**
 
-- **SFTP discoveries** — feed `locations.connect` (host/port from the printed
-  line; credentials via env / keychain as in § SFTP below).
-- **SMB discoveries** — OS-mount hints only (ADR-0038): mount the share with
-  the OS, then open the resulting `LocationKind::Network` Location. Optional
+- **SFTP discoveries** — open the existing form with nickname, host, and port
+  prefilled. Username/password stay empty and nothing is saved automatically.
+- **SMB discoveries** — open an already-correlated OS-mounted Network Location.
+  Otherwise the row says **Mount with OS** and performs no command. Optional
   `--drives-fixture` (same JSON as `workspace --drives-fixture`) lets discover
   correlate an SMB advertisement with an already-mounted network Location id
   when host/port match.
@@ -722,8 +725,19 @@ Discover alone does **not** register Locations — `query locations` before and
 after discover must be unchanged. Product loop:
 `openspec/changes/archive/2026-08-01-phase-5-mdns-discovery/scripts/e2e-mdns-discovery.sh`.
 
-Status: **shipped** (platform probe + FakeDiscovery + CLI fixture path + native
-browse).
+Status: **shipped** (platform probe + FakeDiscovery + CLI and desktop one-shot paths).
+Continuous discovery and assisted SMB mounting remain later slices.
+
+Deterministic desktop product loop (real binary, no multicast or NAS):
+
+```bash
+bash openspec/changes/networking-visible-discovery/scripts/e2e-networking-visible-discovery.sh
+```
+
+The script asserts discovery command → bounded cache → query, partial errors beside
+SMB/SFTP successes, correlated SMB navigation, cached Available/Unavailable siblings,
+and a saved SFTP `PaneChrome` label before printing
+`NETWORKING_VISIBLE_DISCOVERY_OK`.
 
 ### Saved connections (Phase 5 — connection manager CLI/core)
 
@@ -1185,6 +1199,10 @@ multi-rename dialog chrome remains deferred.
 
 In-app SFTP connections are **Locations** with `kind=remote` (mount roots under
 `/remote/sftp/{host}/{port}/{user}…`). Product path against a fixture (no internet):
+
+Pane chrome is core-owned: a saved connection uses its nickname; a direct connection
+uses `user@host` and includes a non-default port. Network/SFTP chips use remote accents.
+Live reconnect/status text remains later work.
 
 1. Start the embedded server: `helm-cli sftp-fixture` prints
    `SFTP_FIXTURE host=… port=… user=… password=… marker=remote-marker.txt` and

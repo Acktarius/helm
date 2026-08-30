@@ -399,6 +399,15 @@ describe("createConnectionsController", () => {
         },
       },
     });
+    expect(h.commands.at(-1)).toEqual({
+      Execute: {
+        id: "connections.connect",
+        args: {
+          nickname: "cold",
+          accept_new_host_key: false,
+        },
+      },
+    });
     expect(c.snapshot().passwordPrompt).toBeNull();
     const cold = c.snapshot().connections.find((e) => e.nickname === "cold");
     expect(cold?.connected).toBe(true);
