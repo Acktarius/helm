@@ -22,6 +22,7 @@ Paths are relative to the repo root unless noted.
 | MVP implementation plan | [MVP-PLAN.md](MVP-PLAN.md) | Phase scope, exit criteria, what’s in/out of MVP |
 | V2 plan (GUI excellence) | [V2-PLAN.md](V2-PLAN.md) | Post-MVP release: scope, slices V2-a…d, decision record D1–D13, R9 hardware gate |
 | Post-V2 roadmap assessment | [roadmap.md](roadmap.md) | Proposed V3+ candidates vs TC/competition, tiered R1–R15, sequencing proposal (not committed scope) |
+| Networking plan (proposal) | [networking-plan.md](networking-plan.md) | LAN discovery, connections, and remote-pane UX — current state, gaps G1–G7, proposed slices (not committed scope) |
 
 ## Architecture decisions (ADRs)
 
