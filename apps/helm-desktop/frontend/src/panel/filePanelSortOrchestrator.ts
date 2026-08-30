@@ -1,6 +1,6 @@
 import type { AddressedOutcome, CoreCommandGateway } from "../coreCommandGateway";
 import type { PaneChromeSnapshot, PaneSide, SortKey, WindowResult, WorkspaceSnapshot } from "../generated/api";
-import { fetchPaneChrome, fetchPanelProjection, fetchPanelWindow, navigatePaneBreadcrumb, sortPaneByHeader, type CoreQuery } from "./paneChromeController";
+import { fetchPaneChrome, fetchPanelProjection, fetchPanelWindow, navigatePaneBreadcrumb, refreshPane, sortPaneByHeader, type CoreQuery } from "./paneChromeController";
 import type { WindowRequest } from "./window";
 
 export interface PanelProjection {
@@ -187,6 +187,21 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
           publish: (projection) => publish(seq, tab, request, projection),
         }, target);
       } catch (error) { fail(seq, tab, error); }
+    },
+
+    async refresh(request: WindowRequest): Promise<AddressedOutcome | "failed"> {
+      const seq = ++sequence;
+      const tab = options.tab();
+      try {
+        return await refreshPane(options.commandGateway, {
+          pane: options.pane(), tab, refreshWorkspace: options.refreshWorkspace,
+          refetch: () => fetchPanelProjection(options.queryCore, tab, request),
+          publish: (projection) => publish(seq, tab, request, projection),
+        });
+      } catch (error) {
+        fail(seq, tab, error);
+        return "failed";
+      }
     },
 
     /** Optional cached-capacity refresh: merge chrome without touching listing state. */

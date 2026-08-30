@@ -63,6 +63,10 @@ test.describe("live pane chrome in the real WebKit product", () => {
       const breadcrumbs = pane.getByTestId(`pane-${side}-breadcrumbs`);
       await expect(pane.locator(`[data-testid="pane-${side}-breadcrumbs"] [aria-current="location"]`)).toHaveCount(1);
       await expect(breadcrumbs).toHaveAttribute("aria-label", `${paneLabel} location`);
+      const refresh = pane.getByTestId(`pane-${side}-refresh`);
+      await expect(refresh).toBeVisible();
+      await expect(refresh).toHaveAttribute("aria-label", `Refresh ${side} pane (Ctrl+R)`);
+      await expect(refresh).toHaveAttribute("title", "Refresh pane (Ctrl+R)");
       await expect(pane.locator(`input[type="search"][aria-label="${paneLabel} quick filter"]`)).toBeVisible();
       await expect(pane.locator('[role="status"][aria-live="polite"]')).toHaveCount(1);
       const listbox = pane.getByTestId(`pane-${side}-rows`);
@@ -116,6 +120,7 @@ test.describe("live pane chrome in the real WebKit product", () => {
       '[data-testid="pane-right-sort-name"]',
       '[data-testid="pane-right-breadcrumbs"] button[aria-current="location"]',
       '[data-testid="pane-right-drive-menu"]',
+      '[data-testid="pane-right-refresh"]',
       '[data-testid="pane-right-quick-filter"]',
     ]) {
       const state = (await page.evaluate(`(() => {
@@ -138,7 +143,46 @@ test.describe("live pane chrome in the real WebKit product", () => {
 
     const activeSide = await page.getAttribute('.pane[data-active="true"]', "data-side");
     expect(activeSide).toMatch(/^(left|right)$/);
-    const side = activeSide as "left" | "right";
+    const inactiveSide = activeSide === "left" ? "right" : "left";
+    const preservedSide = activeSide as "left" | "right";
+    const refreshedPane = page.getByTestId(`pane-${inactiveSide}`);
+    const preservedPane = page.getByTestId(`pane-${preservedSide}`);
+    const toggleFirstRow = (side: "left" | "right") => page.evaluate(`(() => {
+      const row = document.querySelector('[data-testid="pane-${side}-rows"] .row');
+      if (!(row instanceof HTMLElement)) throw new Error('${side} pane first row missing');
+      row.dispatchEvent(new MouseEvent('click', {
+        bubbles: true, cancelable: true, button: 0, ctrlKey: true,
+      }));
+    })()`);
+    await toggleFirstRow(inactiveSide);
+    await expect(refreshedPane.locator(".row--selected")).toHaveCount(1, {
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+    await toggleFirstRow(preservedSide);
+    await expect(preservedPane.locator(".row--selected")).toHaveCount(1, {
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+    await expect(refreshedPane).toHaveAttribute("data-active", "false", {
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+    const inactivePath = await page
+      .getByTestId(`pane-${inactiveSide}-breadcrumbs`)
+      .locator('button[aria-current="location"]')
+      .getAttribute("data-target");
+    await page.getByTestId(`pane-${inactiveSide}-refresh`).click();
+    await expect(refreshedPane).toHaveAttribute("data-active", "true", {
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+    await expect(refreshedPane.locator(".row--selected")).toHaveCount(0, {
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+    await expect(preservedPane.locator(".row--selected")).toHaveCount(1, {
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+    await expect(
+      page.getByTestId(`pane-${inactiveSide}-breadcrumbs`).locator('button[aria-current="location"]'),
+    ).toHaveAttribute("data-target", inactivePath ?? "", { timeout: ASSERT_TIMEOUT_MS });
+    const side = inactiveSide;
     const pane = page.getByTestId(`pane-${side}`);
     const rows = pane.getByTestId(`pane-${side}-rows`).locator(".row");
     const rowNames = async () => page.allTextContents(`[data-testid="pane-${side}-rows"] .row__name`);

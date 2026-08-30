@@ -31,3 +31,8 @@ export function paneBreadcrumbTestId(side: PaneSide, index: number): string {
 export function paneDriveMenuTestId(side: PaneSide): string {
   return `pane-${side}-drive-menu`;
 }
+
+/** Refresh button for one pane's active tab. */
+export function paneRefreshTestId(side: PaneSide): string {
+  return `pane-${side}-refresh`;
+}

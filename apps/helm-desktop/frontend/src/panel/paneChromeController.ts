@@ -109,3 +109,13 @@ export function sortPaneByHeader(
 export function navigatePaneBreadcrumb(gateway: CoreCommandGateway, intent: PaneChromeActionIntent, target: string): Promise<AddressedOutcome> {
   return addressedProjection(gateway, intent, { Navigate: { path: target } });
 }
+
+/** Re-open one pane's exact active tab without relying on current focus. */
+export function refreshPane(
+  gateway: CoreCommandGateway,
+  intent: PaneChromeActionIntent,
+): Promise<AddressedOutcome> {
+  return addressedProjection(gateway, intent, {
+    Execute: { id: "nav.refresh" },
+  });
+}

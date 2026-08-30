@@ -1,19 +1,36 @@
 import { describe, expect, it } from "vitest";
 import { CoreCommandGateway } from "../coreCommandGateway";
-import type { WorkspaceSnapshot } from "../generated/api";
+import type { PaneChromeSnapshot, WindowResult, WorkspaceSnapshot } from "../generated/api";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((yes) => { resolve = yes; });
   return { promise, resolve };
 }
-import { clearQuickFilterOnEscape } from "./paneChromeController";
+import { clearQuickFilterOnEscape, refreshPane } from "./paneChromeController";
 
 const workspace = {
   active_side: "left",
   left: { side: "left", active_tab: 1, tabs: [] },
   right: { side: "right", active_tab: 2, tabs: [] },
 } as WorkspaceSnapshot;
+const refreshedChrome: PaneChromeSnapshot = {
+  breadcrumbs: [],
+  path: "/right",
+  provider_kind: "Virtual",
+  provider_label: "Fixture",
+  sort_key: "Name",
+  sort_direction: "Asc",
+};
+const refreshedWindow: WindowResult = {
+  complete: true,
+  cursor_index: null,
+  enumeration_phase: "Complete",
+  generation: 2,
+  listing_error: null,
+  rows: [],
+  total: 0,
+};
 
 describe("quick-filter Escape planner", () => {
   it("clears through an addressed sequence and focuses rows only after refreshed publication", async () => {
@@ -79,4 +96,31 @@ describe("quick-filter Escape planner", () => {
     expect(secondTrace).toEqual(["publish", "focus"]);
   });
 
+});
+
+describe("pane refresh planner", () => {
+  it("activates the exact right tab, refreshes it, and publishes its fresh projection", async () => {
+    const trace: string[] = [];
+    const gateway = new CoreCommandGateway(async (command) => {
+      if (typeof command !== "string" && "Execute" in command) {
+        trace.push(command.Execute.id);
+      }
+      return null;
+    });
+    const rightWorkspace = { ...workspace, active_side: "right" } as WorkspaceSnapshot;
+
+    const outcome = await refreshPane(gateway, {
+      pane: "right",
+      tab: 2,
+      refreshWorkspace: async () => { trace.push("workspace"); return rightWorkspace; },
+      refetch: async () => {
+        trace.push("refetch");
+        return { tab: 2, chrome: refreshedChrome, window: refreshedWindow };
+      },
+      publish: () => trace.push("publish"),
+    });
+
+    expect(outcome).toBe("published");
+    expect(trace).toEqual(["tab.activate", "workspace", "nav.refresh", "refetch", "publish"]);
+  });
 });

@@ -26,6 +26,7 @@ const ROLES = {
   noTab: "no-tab.svg",
   emptyQueue: "empty-queue.svg",
   arrowCounterClockwise: "arrow-counter-clockwise.svg",
+  arrowClockwise: "arrow-clockwise.svg",
   driveMenu: "drive-menu.svg",
   provUnknown: "prov-unknown.svg",
   provSystem: "prov-system.svg",

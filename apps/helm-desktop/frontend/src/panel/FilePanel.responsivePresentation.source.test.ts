@@ -25,7 +25,7 @@ describe("FilePanel responsive presentation contract", () => {
     expect(styles).toMatch(/\.pane\s*\{[^}]*container-type:\s*inline-size;/s);
     expect(styles).toContain("@container file-pane (max-width:");
     expect(styles).not.toMatch(/@media[^\{]*max-width[^\{]*\{[^}]*\.panel__/s);
-    for (const selector of [".panel__sort", ".panel__breadcrumbs", ".panel__drive-menu", ".panel__filter"]) {
+    for (const selector of [".panel__sort", ".panel__breadcrumbs", ".panel__drive-menu", ".panel__refresh", ".panel__filter"]) {
       expect(styles).not.toMatch(new RegExp(`${selector.replace(".", "\\.")}\\s*\\{[^}]*display:\\s*none`, "s"));
     }
   });
@@ -38,6 +38,10 @@ describe("FilePanel responsive presentation contract", () => {
     expect(panel).not.toContain("aria-sort");
     expect(panel).toContain('aria-label={`${paneLabel()} location`}');
     expect(panel).toContain('aria-current={index() === snapshot().breadcrumbs.length - 1 ? "location" : undefined}');
+    expect(panel).toContain('aria-label={`Refresh ${paneLabel().toLowerCase()} (Ctrl+R)`}');
+    expect(panel).toContain('title="Refresh pane (Ctrl+R)"');
+    expect(panel).toContain('onClick={() => void refreshCurrentPane()}');
+    expect(panel).toContain("phosphorPaths.arrowClockwise");
     expect(panel).toContain('aria-label={`${paneLabel()} quick filter`}');
     expect(panel.match(/role="status"/g)).toHaveLength(1);
     expect(panel).toContain('aria-live="polite"');

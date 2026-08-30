@@ -218,7 +218,7 @@ Each rendered tab label SHALL be an actionable native control that dispatches di
 - **THEN** that tab closes without first changing the active tab or active pane
 
 ### Requirement: Panel chrome renders core-owned sort and path state
-Each file panel SHALL preserve its existing virtualized list/listbox semantics and render a native sort-button group labelled for that pane with Name, Size, and Modified buttons. Every button SHALL expose `aria-pressed`, an accessible label naming key and current direction, and a visible direction indicator; `aria-sort` MUST NOT be used. Breadcrumbs SHALL be labelled pane-specific `nav` landmarks built from `PaneChromeSnapshot`, with the current crumb carrying `aria-current="location"`. Directly below the breadcrumb row and above quick filter, each pane SHALL render a compact fixed-height capacity strip from the same live `PaneChromeSnapshot`, outside the virtualized listing rows. The desktop SHALL start one drive-cache hydration after mounting without holding its workspace lock during native probing, show a pending state until that request settles, and then trigger the existing chrome-only refresh for both panes. Header actions dispatch registered `view.sort {key}` and breadcrumb actions dispatch typed navigation through the workspace-wide `CoreCommandGateway`. Extension sort SHALL remain visibly represented on Name.
+Each file panel SHALL preserve its existing virtualized list/listbox semantics and render a native sort-button group labelled for that pane with Name, Size, and Modified buttons. Every button SHALL expose `aria-pressed`, an accessible label naming key and current direction, and a visible direction indicator; `aria-sort` MUST NOT be used. Breadcrumbs SHALL be labelled pane-specific `nav` landmarks built from `PaneChromeSnapshot`, with the current crumb carrying `aria-current="location"`. The breadcrumb row SHALL end with a pane-labelled clockwise refresh button that names the existing `Ctrl+R` shortcut. Activating either pane's button SHALL address that pane's exact active tab through the workspace-wide `CoreCommandGateway`, dispatch registered `nav.refresh`, and publish only that pane's fresh bounded chrome and listing projection; it MUST NOT depend on which pane was focused before activation. Directly below the breadcrumb row and above quick filter, each pane SHALL render a compact fixed-height capacity strip from the same live `PaneChromeSnapshot`, outside the virtualized listing rows. The desktop SHALL start one drive-cache hydration after mounting without holding its workspace lock during native probing, show a pending state until that request settles, and then trigger the existing chrome-only refresh for both panes. Header actions dispatch registered `view.sort {key}` and breadcrumb actions dispatch typed navigation through the gateway. Extension sort SHALL remain visibly represented on Name.
 
 #### Scenario: Header toggles core sort with valid semantics
 - **WHEN** a user activates a visible sort button
@@ -227,6 +227,10 @@ Each file panel SHALL preserve its existing virtualized list/listbox semantics a
 #### Scenario: Breadcrumb is typed and current location is identified
 - **WHEN** a user inspects and activates a parent breadcrumb
 - **THEN** the pane-labelled navigation has one current-location crumb and dispatches that parent's typed target
+
+#### Scenario: Either pane can refresh its own view
+- **WHEN** the user activates the refresh button in the inactive pane
+- **THEN** the desktop activates that pane's exact current tab, dispatches `nav.refresh`, and publishes its fresh bounded view without refreshing the other pane or adding a history entry
 
 #### Scenario: Known capacity is glanceable and accessible
 - **WHEN** a pane snapshot contains a nonzero total and available byte pair

@@ -32,7 +32,7 @@ import { HELM_DRAG_MIME, type DragSource } from "./dragDrop";
 import { createStatusController, filterMatchStatus } from "./quickFilter";
 import { registerQuickFilter } from "./quickFilterFocus";
 import { panelEmptyCopy, panelState, panelStatus } from "./panelState";
-import { paneBreadcrumbTestId, paneDriveMenuTestId, paneRowsTestId, paneSortTestId } from "./paneTestIds";
+import { paneBreadcrumbTestId, paneDriveMenuTestId, paneRefreshTestId, paneRowsTestId, paneSortTestId } from "./paneTestIds";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { paneCapacityPresentation } from "./paneCapacity";
 import { providerGlyph, providerPresentation } from "./paneLocations";
@@ -489,6 +489,11 @@ export function FilePanel(props: FilePanelProps) {
     await sortOrchestrator.navigate(target, request);
   }
 
+  async function refreshCurrentPane() {
+    const request = held() ?? windowFor(currentViewport(), listingTotal());
+    await sortOrchestrator.refresh(request);
+  }
+
   function openKeyboardContextMenu(event: KeyboardEvent) {
     if (event.key !== "F10" || !event.shiftKey || scroller == null) return;
     event.preventDefault();
@@ -590,6 +595,18 @@ export function FilePanel(props: FilePanelProps) {
                 </>
               }</For>
             </nav>
+            <button
+              type="button"
+              class="panel__refresh"
+              data-testid={paneRefreshTestId(props.side)}
+              aria-label={`Refresh ${paneLabel().toLowerCase()} (Ctrl+R)`}
+              title="Refresh pane (Ctrl+R)"
+              onClick={() => void refreshCurrentPane()}
+            >
+              <svg class="panel__refresh-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                <path d={phosphorPaths.arrowClockwise} />
+              </svg>
+            </button>
           </div>;
         }}
       </Show>
