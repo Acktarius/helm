@@ -676,6 +676,10 @@ body {
   min-width: 0;
 }
 
+.panel__provider--accent {
+  color: var(--accent);
+}
+
 .panel__provider-icon,
 .panel__drive-menu-icon,
 .panel__refresh-icon {

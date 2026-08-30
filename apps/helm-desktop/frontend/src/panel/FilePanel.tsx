@@ -35,7 +35,7 @@ import { panelEmptyCopy, panelState, panelStatus } from "./panelState";
 import { paneBreadcrumbTestId, paneDriveMenuTestId, paneRefreshTestId, paneRowsTestId, paneSortTestId } from "./paneTestIds";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { paneCapacityPresentation } from "./paneCapacity";
-import { providerGlyph, providerPresentation } from "./paneLocations";
+import { providerChipClass, providerGlyph, providerPresentation } from "./paneLocations";
 import { paneSortHeaders } from "./sortHeaders";
 import { createTabBoundPanelProjection } from "./tabBoundPanelProjection";
 import type { PointerModifiers } from "./pointerRoute";
@@ -557,7 +557,7 @@ export function FilePanel(props: FilePanelProps) {
                 <path d={phosphorPaths.driveMenu} />
               </svg>
             </button>
-            <div class="panel__provider" data-testid={`pane-${props.side}-provider`}>
+            <div class={providerChipClass(snapshot().provider_kind)} data-testid={`pane-${props.side}-provider`}>
               <svg class="panel__provider-icon" data-icon={provider().icon} viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
                 <For each={providerGlyph(snapshot().provider_kind).paths}>{(path) => <path d={path} />}</For>
               </svg>

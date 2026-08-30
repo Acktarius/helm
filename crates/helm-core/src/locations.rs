@@ -65,10 +65,27 @@ impl Location {
     /// Id and mount root are deterministic for the same
     /// `user@host:port` + normalized remote start path.
     pub fn sftp(username: &str, host: &str, port: u16, remote_root: &str) -> Self {
+        let label = if port == 22 {
+            format!("{username}@{host}")
+        } else {
+            format!("{username}@{host}:{port}")
+        };
+        Self::sftp_with_label(username, host, port, remote_root, label)
+    }
+
+    /// Build the same deterministic SFTP Location with a caller-owned saved
+    /// connection label.
+    pub(crate) fn sftp_with_label(
+        username: &str,
+        host: &str,
+        port: u16,
+        remote_root: &str,
+        label: String,
+    ) -> Self {
         let remote_root = normalize_remote_root(remote_root);
         Self {
             id: sftp_location_id(username, host, port, &remote_root),
-            label: format!("{username}@{host}:{port}"),
+            label,
             kind: LocationKind::Remote,
             root: sftp_mount_root(username, host, port, &remote_root),
             total_bytes: None,

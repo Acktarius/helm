@@ -56,10 +56,10 @@ impl Workspace {
         // Location mapping and label refinement therefore run lock-free with
         // respect to VFS routing.
         let base_kind = self.mounts.provider_kind_at(&path)?;
-        let locations = if base_kind == VfsProviderKind::Local {
-            self.cached_drive_locations()
-        } else {
-            Vec::new()
+        let locations = match base_kind {
+            VfsProviderKind::Local => self.cached_drive_locations(),
+            VfsProviderKind::Sftp => self.remote_locations.values().cloned().collect(),
+            _ => Vec::new(),
         };
         let provider = provider_identity(base_kind, &path, &locations);
 

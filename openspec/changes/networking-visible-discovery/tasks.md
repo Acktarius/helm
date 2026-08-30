@@ -8,7 +8,7 @@
 
 ## 3. Remote pane identity
 
-- [ ] 3.1 Test-first: retain saved nicknames on mounted SFTP Locations, refine pane chrome from the longest remote mount, add Network/Sftp provider-chip accents, and verify direct/saved/nested identities plus shipped-theme presentation.
+- [x] 3.1 Test-first: retain saved nicknames on mounted SFTP Locations, refine pane chrome from the longest remote mount, add Network/Sftp provider-chip accents, and verify direct/saved/nested identities plus shipped-theme presentation.
 
 ## 4. Desktop discovered-location flow
 

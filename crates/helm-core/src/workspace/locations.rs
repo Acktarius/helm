@@ -176,8 +176,20 @@ impl Workspace {
     /// Same as [`Self::connect_sftp`].
     pub fn connect_sftp_with(
         &mut self,
+        opts: SftpConnectOptions,
+        store_password: bool,
+    ) -> Result<String> {
+        self.connect_sftp_labelled(opts, store_password, None)
+    }
+
+    /// Shared direct/saved SFTP connect path. A saved nickname changes only
+    /// the mounted Location label; connection identity and credentials still
+    /// come from `opts`.
+    pub(super) fn connect_sftp_labelled(
+        &mut self,
         mut opts: SftpConnectOptions,
         store_password: bool,
+        label: Option<String>,
     ) -> Result<String> {
         use helm_platform::credentials::{sftp_account, SFTP_SERVICE};
 
@@ -202,7 +214,16 @@ impl Workspace {
             None
         };
 
-        let location = Location::sftp(&opts.username, &opts.host, opts.port, &opts.remote_root);
+        let location = match label {
+            Some(label) => Location::sftp_with_label(
+                &opts.username,
+                &opts.host,
+                opts.port,
+                &opts.remote_root,
+                label,
+            ),
+            None => Location::sftp(&opts.username, &opts.host, opts.port, &opts.remote_root),
+        };
         let id = location.id.clone();
         let provider = SftpProvider::connect(opts).map_err(CoreError::Vfs)?;
         self.register_remote(location, Arc::new(provider))?;

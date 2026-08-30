@@ -1,4 +1,4 @@
-//! Provider identity conversion and typed local-location refinement.
+//! Provider identity conversion and typed mounted-location refinement.
 
 use helm_api::{PaneCapacity, ProviderKind as ApiProviderKind};
 use helm_vfs::{ProviderKind as VfsProviderKind, VPath};
@@ -16,8 +16,8 @@ pub struct ProviderIdentity {
     pub capacity: Option<PaneCapacity>,
 }
 
-/// Convert storage-layer identity and, for local storage only, refine it using
-/// the longest matching typed Location root.
+/// Convert storage-layer identity and refine local/SFTP storage using the
+/// longest matching typed Location root.
 ///
 /// Non-local providers never become System or Network, even if their logical
 /// paths happen to overlap a Location root. Malformed/non-VFS Location roots
@@ -30,10 +30,32 @@ pub fn provider_identity(
     match base {
         VfsProviderKind::Unknown => fallback(ApiProviderKind::Unknown, "Unknown"),
         VfsProviderKind::Local => local_identity(path, locations),
-        VfsProviderKind::Sftp => fallback(ApiProviderKind::Sftp, "SFTP"),
+        VfsProviderKind::Sftp => remote_identity(path, locations),
         VfsProviderKind::Archive => fallback(ApiProviderKind::Archive, "Archive"),
         VfsProviderKind::Virtual => fallback(ApiProviderKind::Virtual, "Virtual"),
         _ => fallback(ApiProviderKind::Unknown, "Unknown"),
+    }
+}
+
+fn remote_identity(path: &VPath, locations: &[Location]) -> ProviderIdentity {
+    let matching = locations
+        .iter()
+        .filter(|location| location.kind == LocationKind::Remote)
+        .filter_map(|location| {
+            let root = VPath::from_os_path(&location.root).ok()?;
+            is_segment_prefix(root.segments(), path.segments())
+                .then_some((root.segments().len(), location))
+        })
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, location)| location);
+
+    match matching {
+        Some(location) => ProviderIdentity {
+            kind: ApiProviderKind::Sftp,
+            label: location.label.clone(),
+            capacity: None,
+        },
+        None => fallback(ApiProviderKind::Sftp, "SFTP"),
     }
 }
 

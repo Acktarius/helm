@@ -37,6 +37,13 @@ export function providerPresentation(kind: ProviderKind, coreLabel: string) {
   return { icon: providerIcons[kind], label: coreLabel };
 }
 
+/** Network-backed providers share one accent; identity text stays core-owned. */
+export function providerChipClass(kind: ProviderKind): string {
+  return kind === "Network" || kind === "Sftp"
+    ? "panel__provider panel__provider--accent"
+    : "panel__provider";
+}
+
 export function availabilityCopy(value: LocationAvailability): string {
   switch (value) {
     case "Available": return "Available";

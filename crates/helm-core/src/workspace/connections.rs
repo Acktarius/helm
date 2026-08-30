@@ -72,8 +72,9 @@ impl Workspace {
         store.delete(nickname)
     }
 
-    /// Resolve `nickname` → saved params and mount via [`Self::connect_sftp`]
-    /// with an empty password so the keychain / FakeCredentialStore resolves.
+    /// Resolve `nickname` → saved params and mount with that nickname as the
+    /// Location label. The empty password lets the keychain /
+    /// FakeCredentialStore resolve the credential.
     ///
     /// # Errors
     /// [`CoreError::ConnectionsNotFound`] for unknown nicknames (or no store);
@@ -86,16 +87,20 @@ impl Workspace {
         match saved.kind {
             ConnectionKind::Sftp => {}
         }
-        self.connect_sftp(SftpConnectOptions {
-            host: saved.host,
-            port: saved.port,
-            username: saved.username,
-            password: String::new(),
-            remote_root: saved.remote_root.unwrap_or_else(|| "/".to_owned()),
-            insecure_accept_any_host_key: opts.insecure_accept_any_host_key,
-            accept_new_host_key: opts.accept_new_host_key,
-            known_hosts_path: opts.known_hosts_path.clone(),
-        })
+        self.connect_sftp_labelled(
+            SftpConnectOptions {
+                host: saved.host,
+                port: saved.port,
+                username: saved.username,
+                password: String::new(),
+                remote_root: saved.remote_root.unwrap_or_else(|| "/".to_owned()),
+                insecure_accept_any_host_key: opts.insecure_accept_any_host_key,
+                accept_new_host_key: opts.accept_new_host_key,
+                known_hosts_path: opts.known_hosts_path.clone(),
+            },
+            false,
+            Some(saved.nickname),
+        )
     }
 
     /// Best-effort connect for every saved entry with `auto_reconnect = true`.
