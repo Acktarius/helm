@@ -270,7 +270,7 @@ fn root_identity(metadata: &fs::Metadata) -> RootIdentity {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn path_mount_id(path: &Path) -> Option<u64> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
@@ -289,6 +289,14 @@ fn path_mount_id(path: &Path) -> Option<u64> {
         )
     };
     (result == 0 && status.stx_mask & libc::STATX_MNT_ID != 0).then_some(status.stx_mnt_id)
+}
+
+/// musl's `libc` crate does not expose `statx` / `STATX_MNT_ID`. Without a
+/// mount id the relocation probe stays on device+inode only (the
+/// `accepted_mount_id.is_some()` guard already treats this as unsupported).
+#[cfg(all(target_os = "linux", not(target_env = "gnu")))]
+fn path_mount_id(_path: &Path) -> Option<u64> {
+    None
 }
 
 #[cfg(target_os = "linux")]
@@ -2843,6 +2851,21 @@ mod tests {
              rather than ignoring this."
         );
         eprintln!("skipping {test_name}: {reason}");
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn path_mount_id_reports_a_value_on_glibc() {
+        assert!(
+            path_mount_id(Path::new("/")).is_some(),
+            "glibc hosts with Linux 5.8+ should report STATX_MNT_ID for /"
+        );
+    }
+
+    #[cfg(all(target_os = "linux", not(target_env = "gnu")))]
+    #[test]
+    fn path_mount_id_is_unavailable_on_musl() {
+        assert_eq!(path_mount_id(Path::new("/")), None);
     }
 
     #[test]
