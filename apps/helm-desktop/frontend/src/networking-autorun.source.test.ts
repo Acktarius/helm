@@ -13,6 +13,8 @@ describe("networking desktop autorun wiring", () => {
     expect(main).toContain("networkingAutorunRequested");
     expect(main).toContain("runNetworkingAutorun");
     expect(main).toContain("reportNetworkingResult");
+    expect(main).toContain("onBase: (items) =>");
+    expect(main).not.toContain("onBase: () => {}");
     expect(shell).toContain("networking_autorun_requested");
     expect(shell).toContain("report_networking_result");
     expect(acceptance).toContain('value == "networking"');

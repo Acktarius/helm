@@ -56,6 +56,7 @@ export interface LocationMenuFlowSink {
 
 /** Load the workspace Locations registry merged with saved connections. */
 export async function loadLocationMenu(): Promise<LocationStripItem[]> {
+  await execute("locations.list", { refresh: false });
   const locationsResult: QueryResult = await query("Locations");
   const connectionsResult: QueryResult = await query("Connections");
   if (!("Locations" in locationsResult)) {

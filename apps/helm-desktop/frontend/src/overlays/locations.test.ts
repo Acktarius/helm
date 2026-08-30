@@ -29,6 +29,14 @@ beforeEach(() => {
   executeMock.mockResolvedValue(undefined);
 });
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((accept) => {
+    resolve = accept;
+  });
+  return { promise, resolve };
+}
+
 describe("loadLocations", () => {
   it("returns entries from Query::Locations", async () => {
     const fixture: LocationInfo[] = [
@@ -127,13 +135,22 @@ const connection = (overrides: Partial<ConnectionInfo>): ConnectionInfo => ({
 });
 
 describe("loadLocationMenu", () => {
-  it("merges the Locations registry with saved connections", async () => {
+  it("hydrates the drive cache before publishing mounted and saved rows", async () => {
+    const hydration = deferred<void>();
+    executeMock.mockReturnValueOnce(hydration.promise);
     queryMock.mockResolvedValueOnce({ Locations: [location({})] });
     queryMock.mockResolvedValueOnce({
       Connections: [connection({}), connection({ location_id: "conn-nas", nickname: "NAS", connected: true, availability: "Available" })],
     });
 
-    const menu = await loadLocationMenu();
+    const loading = loadLocationMenu();
+    await vi.waitFor(() => {
+      expect(executeMock).toHaveBeenCalledWith("locations.list", { refresh: false });
+    });
+    expect(queryMock).not.toHaveBeenCalled();
+
+    hydration.resolve();
+    const menu = await loading;
 
     expect(queryMock).toHaveBeenNthCalledWith(1, "Locations");
     expect(queryMock).toHaveBeenNthCalledWith(2, "Connections");

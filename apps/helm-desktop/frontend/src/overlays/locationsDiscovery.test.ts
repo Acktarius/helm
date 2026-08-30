@@ -93,7 +93,9 @@ describe("locations discovery loading", () => {
     queryMock
       .mockResolvedValueOnce({ Locations: mounted })
       .mockResolvedValueOnce({ Connections: saved });
-    executeMock.mockReturnValueOnce(discovery.promise);
+    executeMock
+      .mockResolvedValueOnce(null)
+      .mockReturnValueOnce(discovery.promise);
     const published: Array<{ kind: string; value: unknown }> = [];
 
     const loading = loadLocationMenuFlow({
@@ -105,6 +107,8 @@ describe("locations discovery loading", () => {
       expect(executeMock).toHaveBeenCalledWith("locations.discover", {});
     });
 
+    expect(executeMock).toHaveBeenNthCalledWith(1, "locations.list", { refresh: false });
+    expect(executeMock).toHaveBeenNthCalledWith(2, "locations.discover", {});
     expect(published.map((entry) => entry.kind)).toEqual(["base", "state"]);
     expect((published[0]!.value as Array<{ label: string }>).map((item) => item.label)).toEqual([
       ...mounted.map((item) => item.label),

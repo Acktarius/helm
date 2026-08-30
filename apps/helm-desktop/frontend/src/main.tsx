@@ -203,7 +203,6 @@ import {
 } from "./multirename-autorun";
 import type {
   DiscoveredLocations,
-  LocationInfo,
   PaneSnapshot,
   PaneSide,
   QueryResult,
@@ -1922,7 +1921,14 @@ function App(props: AppProps) {
     let discovery: DiscoveredLocations = { candidates: [], errors: [] };
     try {
       await loadLocationMenuFlow({
-        onBase: () => {},
+        onBase: (items) => {
+          observed.reachableAvailability = items.find(
+            (item) => item.label === fixture.reachableLabel,
+          )?.availability ?? null;
+          observed.unavailableAvailability = items.find(
+            (item) => item.label === fixture.unavailableLabel,
+          )?.availability ?? null;
+        },
         onDiscoveryState: () => {},
         onDiscovered: (snapshot) => { discovery = snapshot; },
       });
@@ -1944,21 +1950,6 @@ function App(props: AppProps) {
     observed.partialErrorService = discovery.errors.find(
       (error) => error.service_type === fixture.partialErrorService,
     )?.service_type ?? null;
-
-    let locations: LocationInfo[] = [];
-    try {
-      locations = await loadLocations();
-      observed.reachableAvailability = locations.find(
-        (location) => location.label === fixture.reachableLabel,
-      )?.availability ?? null;
-      observed.unavailableAvailability = locations.find(
-        (location) => location.label === fixture.unavailableLabel,
-      )?.availability ?? null;
-    } catch (error) {
-      console.error("networking autorun: fresh Locations query failed", error);
-      await finish();
-      return;
-    }
 
     const smbItem = toDiscoveredLocationItems(discovery.candidates).find(
       (item) => item.action === "open-smb" && item.candidate.host === fixture.smbHost,
