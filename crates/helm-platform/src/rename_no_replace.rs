@@ -33,16 +33,20 @@ fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
 fn platform_rename(source: &Path, destination: &Path) -> io::Result<()> {
     let source = c_path(source)?;
     let destination = c_path(destination)?;
+    // Direct syscall: rustc's bundled musl (used for static helm-tui) does
+    // not export a `renameat2` libc symbol even though the `libc` crate
+    // declares one. `SYS_renameat2` is the kernel interface on every Linux.
     // SAFETY: both pointers come from live `CString`s and remain valid for
     // the call. `AT_FDCWD` makes both paths relative to the current process,
     // exactly as `std::fs::rename` would resolve relative inputs.
     let result = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            source.as_ptr(),
-            libc::AT_FDCWD,
-            destination.as_ptr(),
-            libc::RENAME_NOREPLACE,
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD as libc::c_long,
+            source.as_ptr() as libc::c_long,
+            libc::AT_FDCWD as libc::c_long,
+            destination.as_ptr() as libc::c_long,
+            libc::RENAME_NOREPLACE as libc::c_long,
         )
     };
     if result == 0 {
