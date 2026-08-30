@@ -12392,7 +12392,10 @@ auto_reconnect = true
             "the refusal must park behind the confirm prompt, got {:?}",
             app.mode()
         );
-        assert!(target.exists(), "nothing may be trashed before confirmation");
+        assert!(
+            target.exists(),
+            "nothing may be trashed before confirmation"
+        );
 
         // Chords are ignored while the prompt owns input — no chord path
         // ever carries `{"confirmed": true}`.
@@ -12403,7 +12406,10 @@ auto_reconnect = true
 
         // The status line asks to trash without claiming permanence.
         let text = buffer_text(&render_buffer(&mut app, 120, 24));
-        assert!(text.contains("Trash"), "status line must ask to trash, got: {text}");
+        assert!(
+            text.contains("Trash"),
+            "status line must ask to trash, got: {text}"
+        );
         assert!(
             !text.to_lowercase().contains("permanent"),
             "trash wording must not claim permanence, got: {text}"

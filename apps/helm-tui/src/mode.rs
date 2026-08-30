@@ -195,8 +195,7 @@ mod mode_tests {
     fn confirm_trash_prompt_surfaces_cores_permanent_subset_reason_verbatim() {
         let reason = "`/left/archive.zip/inner.txt` cannot go to the OS trash and would be \
                        permanently deleted; confirmation is required";
-        let prompt =
-            confirm_trash_prompt("/left/beta.txt, /left/archive.zip/inner.txt", reason);
+        let prompt = confirm_trash_prompt("/left/beta.txt, /left/archive.zip/inner.txt", reason);
         assert!(
             prompt.contains(reason),
             "must surface core's reason verbatim, got: {prompt}"

@@ -1297,10 +1297,10 @@ mod tests {
     /// lacks `confirm_trash` loads it as `true`".
     #[test]
     fn confirm_trash_absent_defaults_true_and_round_trips_independently() {
-        let (_dir, store) = store_with(
-            "version = 1\n[safety]\nconfirm_permanent_delete = false\n",
-        );
-        let absent = store.load().expect("legacy [safety] without confirm_trash loads");
+        let (_dir, store) = store_with("version = 1\n[safety]\nconfirm_permanent_delete = false\n");
+        let absent = store
+            .load()
+            .expect("legacy [safety] without confirm_trash loads");
         assert!(
             absent.safety.confirm_trash,
             "absent confirm_trash takes its own default (true), independent of \
