@@ -57,3 +57,8 @@ Helm can undo a multi-rename, but every other completed file operation is one-wa
 - A clean sequential `cargo test --workspace` run passed, including the full CLI soak set. An earlier parallel run had one harness-only false failure while the desktop E2E build temporarily installed its ignored Playwright capability file; the isolated test also passed after cleanup.
 - The API schema snapshot passed with no pending snapshot files. The undo trash contract passed all nine tests on Linux. The manual CI workflow contains the same workspace/platform suite for Ubuntu, Windows, and macOS; its Windows/macOS runs still require a pushed ref and manual dispatch.
 - `cargo fmt --check` still reports formatting drift introduced by pre-existing commit `e479fe42` in TUI trash-confirmation and core settings tests. No file changed by global undo appears in that diff; scoped formatting and every changed-package Clippy run are clean.
+
+## Decision record
+
+This change is recorded as ADR-0084
+(`docs/adr/0084-global-undo-is-one-durable-operation-slot.md`).

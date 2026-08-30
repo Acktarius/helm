@@ -29,15 +29,21 @@ is a courtesy, not the enforcement.
 - **THEN** the apply command is dispatched, the job's progress is visible, and a fresh listing query shows the renamed entries when it completes
 
 ### Requirement: Undo is offered honestly
-The dialog SHALL enable Undo only when the queried undo status reports an armed slot
-whose apply job has completed, and Undo SHALL dispatch `file.multi_rename.undo`. After a
+The dialog SHALL enable Undo only when the global undo query reports a ready
+slot whose source job id matches the dialog's completed apply job. The action
+SHALL dispatch `file.undo`. If another action replaced the slot, the dialog
+SHALL disable Undo and explain that a newer action replaced it. After a
 successful undo the dialog SHALL reflect that the slot is spent.
 
 #### Scenario: Undo before completion is unavailable
 - **WHEN** an apply job is still running
 - **THEN** Undo is disabled and the dialog explains it becomes available when the job completes
 
-#### Scenario: Single-shot undo
-- **WHEN** the user activates Undo after a completed apply
-- **THEN** the undo command is dispatched, a fresh listing query shows the original names, and Undo is disabled thereafter
+#### Scenario: Single-shot global undo
+- **WHEN** the dialog's completed apply owns the global slot and the user activates Undo
+- **THEN** `file.undo` is dispatched, a fresh listing query shows the original names, and Undo is disabled thereafter
+
+#### Scenario: Dialog never undoes a newer action
+- **WHEN** another file job replaces the dialog's apply job in the global slot
+- **THEN** the dialog disables its Undo control and dispatches no command from that control
 
