@@ -1,6 +1,6 @@
 [package]
 name = "helm-tui"
-version = "2.1.1"
+version = "2.2.0"
 edition = "2021"
 description = "Helm TUI shell: ratatui over the headless core"
 

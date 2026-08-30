@@ -2220,7 +2220,7 @@ dependencies = [
 
 [[package]]
 name = "helm-cli"
-version = "2.1.1"
+version = "2.2.0"
 dependencies = [
  "clap",
  "helm-api",
@@ -2263,7 +2263,7 @@ dependencies = [
 
 [[package]]
 name = "helm-desktop"
-version = "2.1.1"
+version = "2.2.0"
 dependencies = [
  "helm-api",
  "helm-core",
@@ -2323,7 +2323,7 @@ dependencies = [
 
 [[package]]
 name = "helm-tui"
-version = "2.1.1"
+version = "2.2.0"
 dependencies = [
  "crossterm",
  "helm-api",

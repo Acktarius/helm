@@ -1,6 +1,6 @@
 [package]
 name = "helm-desktop"
-version = "2.1.1"
+version = "2.2.0"
 edition = "2021"
 description = "Helm desktop shell: a Tauri window over the headless core"
 
