@@ -45,3 +45,8 @@ provider identity, the public `helm-api` query schema, `helm-cli` query exposure
 and the Tauri/SolidJS Locations and connection overlays. Generated TypeScript and
 API snapshots change deliberately. No new dependency, service type, background
 browse task, credential policy, SMB provider, or mount command is introduced.
+
+## Decision record
+
+This change is recorded as ADR-0085
+(`docs/adr/0085-network-state-is-command-written-and-query-read.md`).

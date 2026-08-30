@@ -88,3 +88,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0082 | Viewer focus is frontend state; document kinds are answer fields, not modes | Accepted | 2026-08-25 |
 | 0083 | F4 editor resolution uses platform fallbacks | Accepted | 2026-08-25 |
 | 0084 | Global undo is one durable operation slot | Accepted | 2026-08-30 |
+| 0085 | Network state is command-written and query-read | Accepted | 2026-08-30 |
