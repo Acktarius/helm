@@ -627,6 +627,7 @@ impl App {
 
     fn open_locations_picker(&mut self, args: serde_json::Value) -> Result<(), ApiError> {
         self.dispatch_execute("panel.drive_menu", args.clone())?;
+        self.dispatch_execute("locations.list", serde_json::json!({ "refresh": false }))?;
         let pane = serde_json::from_value::<helm_core::PaneArgs>(args)
             .map_err(|error| api_internal(format!("invalid panel.drive_menu args: {error}")))?
             .pane;

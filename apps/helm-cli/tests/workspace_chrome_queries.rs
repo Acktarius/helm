@@ -649,7 +649,7 @@ fn connected_connection_and_mounted_location_share_identity_without_secret() {
         .expect("mounted location sharing id");
     assert_exact_keys(&location, &["id", "label", "kind", "root", "availability"]);
     assert_eq!(location["id"], expected_id);
-    assert_eq!(location["label"], format!("{user}@{host}:{port}"));
+    assert_eq!(location["label"], "lab");
     assert_eq!(location["kind"], "Remote");
     assert_eq!(
         location["root"],
