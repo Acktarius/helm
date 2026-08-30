@@ -28,13 +28,19 @@ use super::Workspace;
 
 /// Result of [`Workspace::discover_services`]: mapped candidates plus any
 /// typed browse errors from the probe (successes are never dropped).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DiscoverServicesResult {
     /// Product-facing connect / mount candidates.
     pub candidates: Vec<DiscoveredLocationCandidate>,
     /// Per-type (or daemon) browse failures from the probe.
     pub errors: Vec<DiscoveryError>,
 }
+
+/// Maximum number of candidates retained from one discovery browse.
+pub const MAX_DISCOVERED_LOCATIONS: usize = 128;
+
+/// Maximum number of typed partial errors retained beside candidates.
+pub const MAX_DISCOVERY_ERRORS: usize = 128;
 
 impl Workspace {
     /// List browsable locations from the drive cache plus connected remotes.
@@ -197,22 +203,81 @@ impl Workspace {
     /// Does **not** register Locations. SMB may include a network Location id
     /// when label/host correlation succeeds; SFTP is always a connect target
     /// (no auth, no credential storage).
-    pub fn discover_services(&self, timeout_ms: u64) -> DiscoverServicesResult {
+    pub fn discover_services(&mut self, timeout_ms: u64) -> DiscoverServicesResult {
         let snapshot = self.discovery.browse(Duration::from_millis(timeout_ms));
         let network: Vec<Location> = self
             .list_locations(false)
             .into_iter()
             .filter(|l| l.kind == LocationKind::Network)
             .collect();
-        let candidates = snapshot
+        let mut candidates: Vec<_> = snapshot
             .services
             .iter()
             .filter_map(|svc| candidate_from_service(svc, &network))
             .collect();
-        DiscoverServicesResult {
-            candidates,
-            errors: snapshot.errors,
-        }
+        candidates.sort_by(candidate_order);
+        candidates.dedup_by(|left, right| candidate_key(left) == candidate_key(right));
+        candidates.truncate(MAX_DISCOVERED_LOCATIONS);
+
+        let mut errors = snapshot.errors;
+        errors.sort_by(|left, right| discovery_error_key(left).cmp(&discovery_error_key(right)));
+        errors.dedup();
+        errors.truncate(MAX_DISCOVERY_ERRORS);
+
+        let result = DiscoverServicesResult { candidates, errors };
+        self.discovered_locations = result.clone();
+        result
+    }
+
+    /// Read the latest discovery result without calling the probe.
+    pub fn discovered_locations(&self) -> &DiscoverServicesResult {
+        &self.discovered_locations
+    }
+}
+
+fn normalized_discovery_host(host: &str) -> String {
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn discovered_kind_order(kind: crate::locations::DiscoveredKind) -> u8 {
+    match kind {
+        crate::locations::DiscoveredKind::Smb => 0,
+        crate::locations::DiscoveredKind::Sftp => 1,
+    }
+}
+
+fn candidate_key(candidate: &DiscoveredLocationCandidate) -> (u8, String, u16, &str) {
+    (
+        discovered_kind_order(candidate.kind),
+        normalized_discovery_host(&candidate.host),
+        candidate.port,
+        candidate.instance_name.as_str(),
+    )
+}
+
+fn candidate_order(
+    left: &DiscoveredLocationCandidate,
+    right: &DiscoveredLocationCandidate,
+) -> std::cmp::Ordering {
+    left.instance_name
+        .cmp(&right.instance_name)
+        .then_with(|| discovered_kind_order(left.kind).cmp(&discovered_kind_order(right.kind)))
+        .then_with(|| {
+            normalized_discovery_host(&left.host).cmp(&normalized_discovery_host(&right.host))
+        })
+        .then_with(|| left.port.cmp(&right.port))
+        .then_with(|| left.service_type.cmp(&right.service_type))
+        .then_with(|| left.host.cmp(&right.host))
+        .then_with(|| left.location_id.cmp(&right.location_id))
+        .then_with(|| left.hint.cmp(&right.hint))
+}
+
+fn discovery_error_key(error: &DiscoveryError) -> (&str, &str) {
+    match error {
+        DiscoveryError::BrowseFailed {
+            service_type,
+            reason,
+        } => (service_type, reason),
     }
 }
 

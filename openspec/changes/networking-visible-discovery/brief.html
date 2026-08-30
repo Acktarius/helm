@@ -1,0 +1,75 @@
+<!-- forge-brief-specs-hash:fe4796b7c9a8b7d9 -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Visible networking in Helm</title>
+  <style>
+    :root { color-scheme: light; font-family: ui-sans-serif, system-ui, sans-serif; color: #18212f; background: #f5f7fa; }
+    body { margin: 0; }
+    main { max-width: 48rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+    h1 { margin: 0 0 .4rem; font-size: 2rem; }
+    h2 { margin-top: 2rem; border-bottom: 1px solid #d8dee8; padding-bottom: .35rem; }
+    p, li { line-height: 1.55; }
+    .lede { color: #445266; font-size: 1.08rem; }
+    code { background: #e9edf3; border-radius: .25rem; padding: .1rem .3rem; }
+    .note { border-left: .3rem solid #3768d9; background: #eaf0ff; padding: .8rem 1rem; }
+    pre.mermaid { background: white; border: 1px solid #d8dee8; border-radius: .5rem; padding: 1rem; overflow: auto; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({startOnLoad:true});</script>
+</head>
+<body><main>
+  <h1>Visible networking in Helm</h1>
+  <p class="lede">The Alt+F1/F2 menu will show LAN-discovered SFTP and SMB targets without hiding mounted drives while the network browse runs. Remote panes will name their server, and known disconnected network mounts will say so.</p>
+
+  <h2>TL;DR</h2>
+  <p>Helm already has mDNS discovery, SFTP, and OS-mounted network drives, but those pieces do not meet in the desktop. This change joins them through core-owned data and keeps every action honest.</p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>A final <strong>Discovered</strong> section in the Locations menu.</li>
+    <li>SFTP discoveries open the existing connection form with host and port filled in.</li>
+    <li>Mounted SMB discoveries open immediately; unmounted SMB says <em>Mount with OS</em>.</li>
+    <li>SFTP pane chips show a saved nickname or <code>user@host</code>, not the generic word “SFTP”.</li>
+    <li>Network/SFTP chips use an accent, and cached dead mounts show <em>Unavailable</em>.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>Mounted drives and saved connections render first. The existing discovery command then writes a small, deduplicated snapshot in core; a new bounded query reads it. The desktop appends those results without registering a Location, saving a host, or handling credentials itself.</p>
+  <pre class="mermaid">flowchart LR
+    P[helm-platform mDNS probe] --> C[locations.discover]
+    C --> S[bounded Workspace snapshot]
+    S --> Q[DiscoveredLocations query]
+    Q --> M[Alt+F1/F2 menu]
+    M -->|SFTP| F[prefilled connection form]
+    M -->|mounted SMB| O[locations.open]
+    D[DriveCache inspection] --> A[cached availability]
+    A --> M
+    R[Mounted remote Location] --> H[PaneChrome label]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <p>No new command or setup step is required. Open the existing Locations menu. Local rows appear immediately; discovered rows arrive under their own browsing indicator. Direct connection and OS-mount workflows stay available.</p>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>The one-shot browse still runs synchronously inside core for a short timeout. Moving it to continuous background ownership is a later ADR-led slice.</li>
+    <li>An inaccessible network mount will remain visible instead of disappearing. Opening it still reports the ordinary filesystem error.</li>
+    <li>All decisions needed for this slice are closed; later networking-plan questions remain deferred.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <p>No in-app SMB mounting, continuous discovery, WS-Discovery, extra service types, WebDAV/FTP provider, session auto-reconnect, pane-edge tint, or remote latency display.</p>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Observable discovery contract — 1 task.</li>
+    <li>Cached network availability — 1 task.</li>
+    <li>Remote pane identity — 1 task.</li>
+    <li>Desktop discovered-location flow — 1 task.</li>
+    <li>Product loop and docs — 1 task.</li>
+  </ul>
+  <p class="note">The public API addition is additive and snapshot-guarded. Discovery candidates contain no passwords or keychain data.</p>
+</main></body></html>

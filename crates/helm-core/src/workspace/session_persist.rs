@@ -284,6 +284,7 @@ impl Workspace {
             remote_locations: std::collections::HashMap::new(),
             credentials: Arc::new(helm_platform::credentials::OsKeychain),
             discovery: Arc::new(helm_platform::discovery::MdnsDiscoveryProbe::new()),
+            discovered_locations: super::locations::DiscoverServicesResult::default(),
             connection_store: None,
             settings_store: None,
             user_keymap_store: None,

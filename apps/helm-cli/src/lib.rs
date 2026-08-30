@@ -3363,6 +3363,10 @@ enum Directive {
     /// (ids/labels/kinds/roots/availability/raw capacity). Does **not** go through
     /// `locations.list`'s command handler, which discards the `Vec`.
     QueryLocations,
+    /// `query discovered-locations`: print the latest cached candidates and
+    /// typed partial errors via [`Query::DiscoveredLocations`]. This read
+    /// never starts another discovery browse.
+    QueryDiscoveredLocations,
     /// `query pane-chrome <pane>`: resolve the pane's opaque active tab and
     /// print its bounded core-owned chrome (never rows or total).
     QueryPaneChrome { pane: PaneSide },
@@ -3469,7 +3473,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             let mut it = rest.splitn(2, char::is_whitespace);
             let sub = it.next().unwrap_or("");
             match sub {
-                "locations" | "connections" | "hotlist" => {
+                "locations" | "discovered-locations" | "connections" | "hotlist" => {
                     if !it.next().unwrap_or("").trim().is_empty() {
                         return Err(CliError::Msg(format!(
                             "query {sub} takes no pane (got trailing tokens)"
@@ -3477,6 +3481,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     }
                     Ok(match sub {
                         "locations" => Directive::QueryLocations,
+                        "discovered-locations" => Directive::QueryDiscoveredLocations,
                         "connections" => Directive::QueryConnections,
                         "hotlist" => Directive::QueryHotlist,
                         _ => unreachable!("matched a no-pane query"),
@@ -3536,7 +3541,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `window`, `pane-chrome`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `connections`, `hotlist`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
+                    "unknown query `{other}` (expected `window`, `pane-chrome`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `discovered-locations`, `connections`, `hotlist`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
@@ -3936,6 +3941,35 @@ fn format_locations(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String,
     Ok(out)
 }
 
+/// Latest cached discovery snapshot through the same bounded wire query used
+/// by frontends. Candidate and error records coexist on partial failure.
+fn format_discovered_locations(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+) -> Result<String, CliError> {
+    let result = handle_query(
+        Some(ws),
+        &ctx.registry,
+        &ctx.keymap,
+        Query::DiscoveredLocations,
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let snapshot = match result {
+        QueryResult::DiscoveredLocations(snapshot) => snapshot,
+        other => unreachable!(
+            "Query::DiscoveredLocations always answers with QueryResult::DiscoveredLocations, got {other:?}"
+        ),
+    };
+    let mut out = String::new();
+    for candidate in &snapshot.candidates {
+        out.push_str(&json_record("discovered-location", candidate)?);
+    }
+    for error in &snapshot.errors {
+        out.push_str(&json_record("discovery-error", error)?);
+    }
+    Ok(out)
+}
+
 /// Print one Location line (e.g. after `connections connect`). Field values
 /// are space-free by convention in fixtures; roots may still contain spaces
 /// and are therefore last.
@@ -4260,6 +4294,9 @@ pub fn run_workspace_with_queue(
             }
             Directive::QueryLocations => {
                 print!("{}", format_locations(&mut ws, &ctx)?);
+            }
+            Directive::QueryDiscoveredLocations => {
+                print!("{}", format_discovered_locations(&mut ws, &ctx)?);
             }
             Directive::QueryConnections => {
                 print!("{}", format_connections(&mut ws, &ctx)?);
@@ -6934,6 +6971,18 @@ pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_query_parses_discovered_locations_as_a_no_pane_query() {
+        assert_eq!(
+            parse_directive("query discovered-locations").expect("query must parse"),
+            Directive::QueryDiscoveredLocations
+        );
+        assert!(
+            parse_directive("query discovered-locations left").is_err(),
+            "the workspace-scoped query must not accept a pane"
+        );
+    }
 
     /// Task 10.7, asserted where the decision is actually made: at the parse
     /// layer, on the real `clap` command, with the flag genuinely absent.

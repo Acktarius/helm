@@ -1,0 +1,33 @@
+{
+  "change": "networking-visible-discovery",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "mdns-discovery + frontend-api cached discovery",
+      "library": "crates/helm-platform/src/discovery.rs + crates/helm-core/src/workspace/locations.rs",
+      "runtimeOwner": "registered locations.discover command",
+      "writes": "Workspace bounded discovered-locations snapshot",
+      "reads": "Query::DiscoveredLocations",
+      "uiConsumer": "desktop LocationsOverlay Discovered section",
+      "evidence": "openspec/changes/networking-visible-discovery/scripts/e2e-networking-visible-discovery.sh"
+    },
+    {
+      "capability": "platform-drives + locations cached availability",
+      "library": "crates/helm-platform/src/drives.rs + crates/helm-core/src/availability.rs",
+      "runtimeOwner": "native DriveCache hydration/read lifecycle",
+      "writes": "cached DriveSnapshot network entries and typed availability errors",
+      "reads": "Query::Locations availability projection",
+      "uiConsumer": "desktop LocationsOverlay availability copy",
+      "evidence": "openspec/changes/networking-visible-discovery/scripts/e2e-networking-visible-discovery.sh"
+    },
+    {
+      "capability": "locations + file-panel remote provider identity",
+      "library": "crates/helm-core/src/provider_identity.rs",
+      "runtimeOwner": "connections.connect/locations.connect and Query::PaneChrome",
+      "writes": "mounted remote Location label",
+      "reads": "PaneChromeSnapshot provider kind and label",
+      "uiConsumer": "desktop FilePanel provider chip",
+      "evidence": "openspec/changes/networking-visible-discovery/scripts/e2e-networking-visible-discovery.sh"
+    }
+  ]
+}

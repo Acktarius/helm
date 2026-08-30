@@ -1,0 +1,12 @@
+{
+  "change": "networking-visible-discovery",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "desktop-visible-networking-loop",
+      "cmd": "bash openspec/changes/networking-visible-discovery/scripts/e2e-networking-visible-discovery.sh",
+      "expect": "NETWORKING_VISIBLE_DISCOVERY_OK",
+      "timeoutMs": 180000
+    }
+  ]
+}

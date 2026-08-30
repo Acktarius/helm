@@ -65,8 +65,10 @@
 
 use helm_api::{
     ApiError, Category as ApiCategory, ChordResolution as ApiChordResolution, Command, CommandInfo,
-    ConnectionInfo, ConnectionKind as ApiConnectionKind, Event, HotlistEntry, JobConflict,
-    JobError, JobErrorWindow, JobInfo, JobProgress, JobSubmission, LocationInfo,
+    ConnectionInfo, ConnectionKind as ApiConnectionKind, DiscoveredKind as ApiDiscoveredKind,
+    DiscoveredLocationCandidate as ApiDiscoveredLocationCandidate, DiscoveredLocations,
+    DiscoveryError as ApiDiscoveryError, Event, HotlistEntry, JobConflict, JobError,
+    JobErrorWindow, JobInfo, JobProgress, JobSubmission, LocationInfo,
     LocationKind as ApiLocationKind, PaneSide, PaneSnapshot, Query, QueryResult,
     SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabHistory, TabSnapshot, UndoInfo,
     UndoState, VPathRepr, WorkspaceSnapshot,
@@ -791,6 +793,12 @@ fn handle_query_core(
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::Locations(locations_snapshot(workspace)))
         }
+        Query::DiscoveredLocations => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::DiscoveredLocations(
+                discovered_locations_snapshot(workspace),
+            ))
+        }
         Query::TabHistory => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::TabHistory(tab_history_snapshot(workspace)))
@@ -1487,6 +1495,43 @@ fn locations_snapshot(workspace: &Workspace) -> Vec<LocationInfo> {
             },
         })
         .collect()
+}
+
+/// Map the latest workspace-owned discovery cache to transport-neutral DTOs.
+/// This reads only [`Workspace::discovered_locations`] and never calls a probe.
+fn discovered_locations_snapshot(workspace: &Workspace) -> DiscoveredLocations {
+    let snapshot = workspace.discovered_locations();
+    DiscoveredLocations {
+        candidates: snapshot
+            .candidates
+            .iter()
+            .map(|candidate| ApiDiscoveredLocationCandidate {
+                instance_name: candidate.instance_name.clone(),
+                service_type: candidate.service_type.clone(),
+                host: candidate.host.clone(),
+                port: candidate.port,
+                kind: match candidate.kind {
+                    crate::DiscoveredKind::Smb => ApiDiscoveredKind::Smb,
+                    crate::DiscoveredKind::Sftp => ApiDiscoveredKind::Sftp,
+                },
+                location_id: candidate.location_id.clone(),
+                hint: candidate.hint.clone(),
+            })
+            .collect(),
+        errors: snapshot
+            .errors
+            .iter()
+            .map(|error| match error {
+                helm_platform::discovery::DiscoveryError::BrowseFailed {
+                    service_type,
+                    reason,
+                } => ApiDiscoveryError {
+                    service_type: service_type.clone(),
+                    reason: reason.clone(),
+                },
+            })
+            .collect(),
+    }
 }
 
 fn to_api_location_kind(kind: crate::LocationKind) -> ApiLocationKind {

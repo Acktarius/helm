@@ -92,7 +92,7 @@ pub use viewer::{
 pub use workspace::{
     commands::build_registry, AutoReconnectOptions, AutoReconnectReport, DiscoverServicesResult,
     EventBus, EventSubscription, History, Hotlist, HotlistEntry, PaneColumn, Tab, TabId,
-    TaggedEvent, Workspace, WorkspaceEvent,
+    TaggedEvent, Workspace, WorkspaceEvent, MAX_DISCOVERED_LOCATIONS, MAX_DISCOVERY_ERRORS,
 };
 
 #[cfg(test)]

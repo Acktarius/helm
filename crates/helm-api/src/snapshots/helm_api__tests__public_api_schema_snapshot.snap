@@ -21,6 +21,7 @@ expression: rendered
     "query_result_commands",
     "query_result_connections",
     "query_result_cursor_path",
+    "query_result_discovered_locations",
     "query_result_find",
     "query_result_hotlist",
     "query_result_job",
@@ -82,6 +83,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_cursor_path": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_discovered_locations": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_find": {
@@ -1499,6 +1503,92 @@ expression: rendered
         "utf8-lossy"
       ]
     },
+    "DiscoveredKind": {
+      "description": "SMB/SFTP classification for one LAN discovery candidate.",
+      "type": "string",
+      "enum": [
+        "smb",
+        "sftp"
+      ]
+    },
+    "DiscoveredLocationCandidate": {
+      "description": "One non-secret service candidate returned by [`Query::DiscoveredLocations`]. Candidates are hints only; discovery does not register them as Locations.",
+      "type": "object",
+      "required": [
+        "hint",
+        "host",
+        "instance_name",
+        "kind",
+        "port",
+        "service_type"
+      ],
+      "properties": {
+        "hint": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "instance_name": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/DiscoveredKind"
+        },
+        "location_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "service_type": {
+          "type": "string"
+        }
+      }
+    },
+    "DiscoveredLocations": {
+      "description": "Latest bounded result written by `locations.discover` and read by [`Query::DiscoveredLocations`].",
+      "type": "object",
+      "required": [
+        "candidates",
+        "errors"
+      ],
+      "properties": {
+        "candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DiscoveredLocationCandidate"
+          }
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DiscoveryError"
+          }
+        }
+      }
+    },
+    "DiscoveryError": {
+      "description": "One typed partial browse failure. Successful candidates remain available beside these errors in the same [`DiscoveredLocations`] snapshot.",
+      "type": "object",
+      "required": [
+        "reason",
+        "service_type"
+      ],
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "service_type": {
+          "type": "string"
+        }
+      }
+    },
     "EnumerationPhase": {
       "description": "Lifecycle of a tab's provider enumeration — wire mirror of core's listing-deadline phase.\n\nQueryable via [`WindowResult::enumeration_phase`] so a remote frontend can show a spinner (Slow) or error (Failed) without in-process access to `ListingSession` (ADR-0004). Prefer this over [`WindowResult::complete`] alone: Failed also sets `complete = true`, so `complete` cannot distinguish a successful empty directory from a timed-out listing.",
       "oneOf": [
@@ -2567,6 +2657,13 @@ expression: rendered
           ]
         },
         {
+          "description": "The latest bounded LAN discovery snapshot published by the registered `locations.discover` command. Reading this query never starts a browse and never registers a Location.\n\nRequires a live workspace and answers with [`ApiErrorKind::NoWorkspace`] when dispatched with none.",
+          "type": "string",
+          "enum": [
+            "DiscoveredLocations"
+          ]
+        },
+        {
           "description": "The active tab of the active pane's directory history as bounded back/forward path lists — see [`TabHistory`]. Paths only, never directory listings (ADR-0002).\n\nRequires a live workspace — `helm_core::dispatch::handle_query` answers this (and `ListWindow`/`Workspace`/`Hotlist`) with `ApiErrorKind::NoWorkspace` when dispatched with none.",
           "type": "string",
           "enum": [
@@ -2879,6 +2976,19 @@ expression: rendered
               "items": {
                 "$ref": "#/definitions/LocationInfo"
               }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::DiscoveredLocations`].",
+          "type": "object",
+          "required": [
+            "DiscoveredLocations"
+          ],
+          "properties": {
+            "DiscoveredLocations": {
+              "$ref": "#/definitions/DiscoveredLocations"
             }
           },
           "additionalProperties": false

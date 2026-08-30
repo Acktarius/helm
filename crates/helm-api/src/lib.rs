@@ -464,6 +464,13 @@ pub enum Query {
     /// answers this (and `ListWindow`/`Workspace`/`Hotlist`) with
     /// `ApiErrorKind::NoWorkspace` when dispatched with none.
     Locations,
+    /// The latest bounded LAN discovery snapshot published by the registered
+    /// `locations.discover` command. Reading this query never starts a browse
+    /// and never registers a Location.
+    ///
+    /// Requires a live workspace and answers with
+    /// [`ApiErrorKind::NoWorkspace`] when dispatched with none.
+    DiscoveredLocations,
     /// The active tab of the active pane's directory history as bounded
     /// back/forward path lists — see [`TabHistory`]. Paths only, never
     /// directory listings (ADR-0002).
@@ -598,6 +605,8 @@ pub enum QueryResult {
     Hotlist(Vec<HotlistEntry>),
     /// Answers [`Query::Locations`].
     Locations(Vec<LocationInfo>),
+    /// Answers [`Query::DiscoveredLocations`].
+    DiscoveredLocations(DiscoveredLocations),
     /// Answers [`Query::TabHistory`].
     TabHistory(TabHistory),
     /// Answers [`Query::ResolveChord`].
@@ -1434,6 +1443,44 @@ pub struct LocationInfo {
     pub available_bytes: Option<u64>,
 }
 
+/// SMB/SFTP classification for one LAN discovery candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum DiscoveredKind {
+    Smb,
+    Sftp,
+}
+
+/// One non-secret service candidate returned by [`Query::DiscoveredLocations`].
+/// Candidates are hints only; discovery does not register them as Locations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DiscoveredLocationCandidate {
+    pub instance_name: String,
+    pub service_type: String,
+    pub host: String,
+    pub port: u16,
+    pub kind: DiscoveredKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_id: Option<String>,
+    pub hint: String,
+}
+
+/// One typed partial browse failure. Successful candidates remain available
+/// beside these errors in the same [`DiscoveredLocations`] snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DiscoveryError {
+    pub service_type: String,
+    pub reason: String,
+}
+
+/// Latest bounded result written by `locations.discover` and read by
+/// [`Query::DiscoveredLocations`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DiscoveredLocations {
+    pub candidates: Vec<DiscoveredLocationCandidate>,
+    pub errors: Vec<DiscoveryError>,
+}
+
 /// Bounded back/forward directory history for the active tab of the active
 /// pane — answers [`Query::TabHistory`].
 ///
@@ -2179,6 +2226,7 @@ pub struct PublicApiSurface {
     pub query_result_commands: QueryResult,
     pub query_result_hotlist: QueryResult,
     pub query_result_locations: QueryResult,
+    pub query_result_discovered_locations: QueryResult,
     pub query_result_tab_history: QueryResult,
     pub query_result_chord_resolution: QueryResult,
     pub query_result_jobs: QueryResult,
@@ -2951,6 +2999,23 @@ mod tests {
                 total_bytes: Some(8 * 1024 * 1024),
                 available_bytes: Some(2 * 1024 * 1024),
             }]),
+            query_result_discovered_locations: QueryResult::DiscoveredLocations(
+                DiscoveredLocations {
+                    candidates: vec![DiscoveredLocationCandidate {
+                        instance_name: "dev-box".into(),
+                        service_type: "_sftp-ssh._tcp.local.".into(),
+                        host: "dev-box.local.".into(),
+                        port: 22,
+                        kind: DiscoveredKind::Sftp,
+                        location_id: None,
+                        hint: "Connect with SFTP".into(),
+                    }],
+                    errors: vec![DiscoveryError {
+                        service_type: "_smb._tcp.local.".into(),
+                        reason: "browse refused".into(),
+                    }],
+                },
+            ),
             query_result_tab_history: QueryResult::TabHistory(TabHistory {
                 back: vec![VPathRepr::from("/a"), VPathRepr::from("/b")],
                 forward: vec![VPathRepr::from("/c")],

@@ -484,7 +484,7 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<LocationsDiscoverArgs, _>(
         CommandId::new("locations.discover"),
         |ws, args: LocationsDiscoverArgs| {
-            let _ = ws.discover_services(args.timeout_ms);
+            ws.discover_services(args.timeout_ms);
             Ok(())
         },
     )?;
