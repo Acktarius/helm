@@ -178,8 +178,8 @@ fn read_store_file(path: &Path) -> Result<Option<String>> {
 }
 
 fn parse_connections_toml(source: &str) -> Result<Vec<SavedConnection>> {
-    let doc: RawConnectionsDoc =
-        toml::from_str(source).map_err(|e| CoreError::ConnectionsSyntax(e.to_string()))?;
+    let doc: RawConnectionsDoc = toml::from_str(source)
+        .map_err(|error| CoreError::ConnectionsSyntax(safe_parse_error(source, &error)))?;
 
     let mut seen = HashSet::with_capacity(doc.connection.len());
     let mut out = Vec::with_capacity(doc.connection.len());
@@ -204,6 +204,35 @@ fn parse_connections_toml(source: &str) -> Result<Vec<SavedConnection>> {
     }
 
     Ok(out)
+}
+
+/// Keep parser diagnostics useful without echoing the source line. TOML's
+/// default Display includes the full offending line, which can expose a
+/// hand-written forbidden `password = "..."` value through startup reports.
+fn safe_parse_error(source: &str, error: &toml::de::Error) -> String {
+    let Some(span) = error.span() else {
+        return "invalid connections document".to_owned();
+    };
+    let prefix = &source[..span.start.min(source.len())];
+    let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let column = prefix
+        .rsplit_once('\n')
+        .map_or(prefix.len(), |(_, tail)| tail.len())
+        + 1;
+    let field = source
+        .lines()
+        .nth(line.saturating_sub(1))
+        .and_then(|line| line.split_once('=').map(|(key, _)| key.trim()))
+        .filter(|key| {
+            !key.is_empty()
+                && key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+        });
+    match field {
+        Some(field) => format!("invalid field `{field}` at line {line}, column {column}"),
+        None => format!("invalid connections document at line {line}, column {column}"),
+    }
 }
 
 fn write_connections_toml(path: &Path, entries: &[SavedConnection]) -> Result<()> {
@@ -319,6 +348,15 @@ password = "secret"
         assert!(
             matches!(err, CoreError::ConnectionsSyntax(_)),
             "expected ConnectionsSyntax for unknown password field, got {err:?}"
+        );
+        let rendered = format!("{err:?} {err}");
+        assert!(
+            rendered.contains("password"),
+            "reason should name the field"
+        );
+        assert!(
+            !rendered.contains("secret"),
+            "parser diagnostics must not echo forbidden credential values: {rendered}"
         );
     }
 

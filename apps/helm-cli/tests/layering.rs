@@ -94,6 +94,13 @@ const ALLOWED: &[(&str, &str)] = &[
     // pair, asks `LocalProvider::fast_copy` which mechanism this host used
     // so the JSONL report can name FICLONE vs copy_file_range vs fallback.
     ("copy_tree.rs::probe_fast_copy_mechanism", CALLS),
+    // Slice 7 regression test: starts the embedded SFTP provider and hands
+    // it to the real staged CLI workspace-open path. Production still
+    // reaches the provider only through Workspace.
+    (
+        "lib.rs::cli_startup_reconnects_before_restoring_a_remote_tab",
+        HANDS_ON,
+    ),
     // Names `VfsProvider` in its signature: `bench` measures the listing
     // engine's raw cost against a bare `ListingSession`, deliberately below
     // dispatch, and this is the frame that hands it over (`dev-fixtures`
@@ -110,9 +117,6 @@ const ALLOWED: &[(&str, &str)] = &[
         "lib.rs::open_engine_sees_mounts_registered_on_workspace",
         CALLS,
     ),
-    // Session-restore open path: same MountTable hand-off as
-    // `open_workspace_pair_with_drives`, then `Workspace::open_from_session`.
-    ("lib.rs::open_workspace_from_session", HANDS_ON),
     // Builds the `MountTable` a `Workspace` needs; the workspace, not this
     // function, decides what is ever read. (Native + fixture DriveCache
     // variants share this helper.)

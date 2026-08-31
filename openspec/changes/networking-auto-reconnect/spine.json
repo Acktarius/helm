@@ -1,0 +1,42 @@
+{
+  "change": "networking-auto-reconnect",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "connection-manager / reconnect-before-restore",
+      "library": "crates/helm-core/src/workspace/connections.rs",
+      "runtimeOwner": "helm-cli workspace and helm-desktop ShellState startup",
+      "writes": "registered SFTP Locations plus bounded auto-reconnect failures",
+      "reads": "connections.toml, injected credential store, and reconnect options",
+      "uiConsumer": "restored panes, CLI stderr, and desktop startup diagnostics",
+      "evidence": "core staged-startup tests and fixture-backed CLI product loop"
+    },
+    {
+      "capability": "workspace-session / provider-safe remote restore",
+      "library": "crates/helm-core/src/workspace/session_persist.rs",
+      "runtimeOwner": "Workspace mutating session restore after mount registration",
+      "writes": "restored tab columns or bounded safe-root fallback issues",
+      "reads": "session.toml, safe root, MountTable, and registered remote Locations",
+      "uiConsumer": "helm-cli workspace and helm-desktop panes",
+      "evidence": "core collision/refusal tests and CLI success/failure product loop"
+    },
+    {
+      "capability": "desktop-shell / visible remote restore failure",
+      "library": "apps/helm-desktop/src/state.rs and bridge.rs",
+      "runtimeOwner": "ShellState open and bridge-local config_diagnostics",
+      "writes": "connectionsError startup diagnostic",
+      "reads": "core reconnect and session restore reports",
+      "uiConsumer": "desktop statusbar and General diagnostics section",
+      "evidence": "desktop Rust forwarding tests and frontend diagnostics tests"
+    },
+    {
+      "capability": "headless product loop / restored SFTP tab",
+      "library": "networking-auto-reconnect acceptance script",
+      "runtimeOwner": "release helm-cli workspace binary against embedded SFTP fixture",
+      "writes": "NETWORKING_AUTO_RECONNECT_OK verdict",
+      "reads": "real session and connection stores, fake credentials, and remote listing",
+      "uiConsumer": "N/A",
+      "evidence": "openspec/changes/networking-auto-reconnect/scripts/e2e-networking-auto-reconnect.sh and Forge e2e results"
+    }
+  ]
+}

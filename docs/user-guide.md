@@ -217,8 +217,11 @@ An SFTP pane chip uses the saved nickname, or `user@host[:port]` for a direct
 connection. Network and SFTP chips use a remote accent. Desktop discovery repeats one
 bounded DNS-SD + IPv4 local-link WS-Discovery probe; `helm-cli discover` performs one
 probe and exits. `helm-cli smb-assist HOST SHARE` previews the same validated handoff;
-`--open` explicitly starts the OS handler. Automatic session reconnect and live
-reconnect/status indicators are later work.
+`--open` explicitly starts the OS handler. Automatic remote-tab restore is being
+implemented in Slice 7: enabled saved SFTP connections reconnect before tabs restore,
+and a failed remote tab returns visibly to the safe local root instead of opening a
+same-shaped local `/remote/sftp` path. This is not shipped yet. Live reconnect/status
+indicators remain later work.
 
 ## Settings and keymap
 
@@ -248,8 +251,9 @@ same values are scriptable as `viewer.wrap_f3` and
 ## Honest limits (MVP)
 
 - Installers may be **unsigned** until signing secrets are configured ([packaging.md](packaging.md)).
-- Session restore brings back panes, tabs, cursor, and view options; **remote
-  tabs do not auto-reconnect** — they fall back to a safe local root.
+- Session restore brings back panes, tabs, cursor, and view options. Slice 7 automatic
+  remote-tab reconnect is in progress, not shipped in current builds; until it lands,
+  remote tabs can still fall back to a safe local root.
 - No internal editor (F4 is external only); no FTP client mode; no directory sync
   tool; cloud object storage is out of scope.
 - Scrolling a 100k listing at a hard 60 fps gate still needs real GPU hardware

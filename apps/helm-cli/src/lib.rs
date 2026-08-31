@@ -2220,28 +2220,34 @@ fn open_workspace_pair_with_drives(
     Ok((ws, ctx))
 }
 
-/// Open via [`Workspace::open_from_session_with_drives`] when a session file
-/// exists so prior state restores; a missing file opens both panes on
-/// `os_path` (the safe local root) and attaches the store — matching the
-/// session-store "missing → defaults on safe root" contract without landing
-/// on VFS `/` from [`Session::default`].
+/// Build the safe local workspace, attach connection and credential stores,
+/// reconnect enabled remotes, and only then restore saved tabs.
 fn open_workspace_from_session(
     os_path: &Path,
     drives: DriveCache,
     store: helm_core::SessionStore,
     settings: Option<&helm_core::SettingsStore>,
-) -> Result<(Workspace, DispatchContext), CliError> {
-    if !store.path().is_file() {
-        let (mut ws, ctx) = open_workspace_pair_with_drives(os_path, drives, settings)?;
-        ws.set_session_store(store);
-        return Ok((ws, ctx));
+    sftp: &SftpConnectDefaults,
+    connections: &WorkspaceConnectionsOptions,
+) -> Result<
+    (
+        Workspace,
+        DispatchContext,
+        helm_core::WorkspaceRestoreReport,
+    ),
+    CliError,
+> {
+    let safe_root = canonicalize_to_vpath(os_path)?;
+    let (mut ws, ctx) = open_workspace_pair_with_drives(os_path, drives, settings)?;
+    apply_workspace_connections(&mut ws, sftp, connections)?;
+    let reconnect_options =
+        (!connections.no_auto_reconnect).then(|| auto_reconnect_opts_from_sftp(sftp));
+    let report =
+        ws.restore_session_with_auto_reconnect(store, safe_root, reconnect_options.as_ref())?;
+    if let Some(reason) = ws.session_load_error() {
+        eprintln!("session restore: {reason}");
     }
-    let vpath = canonicalize_to_vpath(os_path)?;
-    let mounts = MountTable::platform_local();
-    let ws = Workspace::open_from_session_with_drives(mounts, store, vpath, drives)
-        .map_err(CliError::from)?;
-    let ctx = DispatchContext::with_stores(settings, None)?;
-    Ok((ws, ctx))
+    Ok((ws, ctx, report))
 }
 
 /// FakeVfs tree with one hung subdirectory (`dev-fixtures` product loop).
@@ -4261,22 +4267,39 @@ pub fn run_workspace_with_queue(
     // it rather than from the platform default path (group-2 review,
     // REJECT-1).
     let settings_store = settings_store_from_flag(connections.settings_store.clone())?;
-    let (mut ws, ctx) = match hang_list {
+    let (mut ws, ctx, restore_report) = match hang_list {
         Some(name) => {
             let (mut ws, ctx) =
                 open_workspace_pair_with_hang_list(name, drives, Some(&settings_store))?;
             ws.set_session_store(session_store);
-            (ws, ctx)
+            apply_workspace_connections(&mut ws, sftp, connections)?;
+            let auto_reconnect = if connections.no_auto_reconnect {
+                Default::default()
+            } else {
+                ws.run_auto_reconnect(&auto_reconnect_opts_from_sftp(sftp))
+            };
+            (
+                ws,
+                ctx,
+                helm_core::WorkspaceRestoreReport {
+                    auto_reconnect,
+                    tab_failures: Vec::new(),
+                },
+            )
         }
-        None => open_workspace_from_session(root, drives, session_store, Some(&settings_store))?,
+        None => open_workspace_from_session(
+            root,
+            drives,
+            session_store,
+            Some(&settings_store),
+            sftp,
+            connections,
+        )?,
     };
+    report_workspace_restore(&restore_report);
     let hotlist_store = hotlist_store_from_flag(connections.hotlist_store.clone())?;
     ws.attach_hotlist_store(hotlist_store)
         .map_err(hotlist_cli_error)?;
-    apply_workspace_connections(&mut ws, sftp, connections)?;
-    if let Some(reason) = ws.session_load_error() {
-        eprintln!("session restore: {reason}");
-    }
     let engine = open_engine(queue_dir, &ws, None)?;
     ws.attach_engine(Arc::new(engine));
     wait_workspace_ready(&mut ws, &ctx)?;
@@ -4487,13 +4510,12 @@ pub fn run_workspace_with_queue(
 }
 
 /// Attach connections store / settings store / fake credentials and
-/// optionally auto-reconnect.
+/// leave auto-reconnect to the caller so it can order it before restore.
 ///
 /// Always attaches both stores: `--connections-store PATH` /
 /// `--settings-store PATH` when set, otherwise [`ConnectionStore::open_default`]
 /// (missing file → empty list) / [`helm_core::SettingsStore::open_default`]
-/// (missing file → defaults). `--no-auto-reconnect` still skips
-/// [`Workspace::run_auto_reconnect`].
+/// (missing file → defaults).
 fn apply_workspace_connections(
     ws: &mut Workspace,
     sftp: &SftpConnectDefaults,
@@ -4510,18 +4532,16 @@ fn apply_workspace_connections(
     ws.set_settings_store(settings_store_from_flag(
         connections.settings_store.clone(),
     )?);
-    // Session store is attached at open (`open_from_session` / hang-list
-    // path). Do not re-attach here.
-    if !connections.no_auto_reconnect {
-        let report = ws.run_auto_reconnect(&auto_reconnect_opts_from_sftp(sftp));
-        for (nickname, err) in &report.failures {
-            eprintln!("auto-reconnect failed nickname={nickname}: {err}");
-        }
-        for nickname in &report.connected_nicknames {
-            println!("auto-reconnect: nickname={nickname}");
-        }
-    }
     Ok(())
+}
+
+fn report_workspace_restore(report: &helm_core::WorkspaceRestoreReport) {
+    for nickname in &report.auto_reconnect.connected_nicknames {
+        println!("auto-reconnect: nickname={nickname}");
+    }
+    for message in report.failure_messages() {
+        eprintln!("{message}");
+    }
 }
 
 fn auto_reconnect_opts_from_sftp(sftp: &SftpConnectDefaults) -> AutoReconnectOptions {
@@ -7649,6 +7669,17 @@ mod tests {
         }
     }
 
+    fn no_auto_workspace_connections() -> WorkspaceConnectionsOptions {
+        WorkspaceConnectionsOptions {
+            connections_store: None,
+            settings_store: None,
+            session_store: None,
+            hotlist_store: None,
+            no_auto_reconnect: true,
+            fake_credentials: false,
+        }
+    }
+
     /// When `--connections-store` is omitted, workspace still attaches
     /// `data_dir()/connections.toml` so list/save/exec and auto-reconnect work
     /// on the default product path (missing file → empty store).
@@ -7999,9 +8030,15 @@ mod tests {
         let expected = helm_core::session_default_path().expect("data_dir");
         assert_eq!(store.path(), expected.as_path());
 
-        let (ws, _) =
-            open_workspace_from_session(fixture.path(), DriveCache::native(), store, None)
-                .expect("open");
+        let (ws, _, _) = open_workspace_from_session(
+            fixture.path(),
+            DriveCache::native(),
+            store,
+            None,
+            &empty_sftp_defaults(),
+            &no_auto_workspace_connections(),
+        )
+        .expect("open");
         let attached = ws
             .session_store()
             .expect("default session store must be attached at open");
@@ -8017,11 +8054,107 @@ mod tests {
         let custom = store_dir.path().join("custom-session.toml");
         let store = session_store_from_flag(Some(custom.clone())).expect("store");
 
-        let (ws, _) =
-            open_workspace_from_session(fixture.path(), DriveCache::native(), store, None)
-                .expect("open");
+        let (ws, _, _) = open_workspace_from_session(
+            fixture.path(),
+            DriveCache::native(),
+            store,
+            None,
+            &empty_sftp_defaults(),
+            &no_auto_workspace_connections(),
+        )
+        .expect("open");
         let attached = ws.session_store().expect("session store attached");
         assert_eq!(attached.path(), custom.as_path());
+    }
+
+    #[test]
+    fn cli_startup_reconnects_before_restoring_a_remote_tab() {
+        use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+
+        let server = FixtureServer::start(&[("team", FixtureNode::Dir(&[]))]);
+        let local = tempfile::tempdir().expect("local root");
+        let stores = tempfile::tempdir().expect("stores");
+        let connections_path = stores.path().join("connections.toml");
+        ConnectionStore::at(&connections_path)
+            .save(SavedConnection {
+                nickname: "CLI Vault".to_owned(),
+                kind: ConnectionKind::Sftp,
+                host: server.addr().ip().to_string(),
+                port: server.addr().port(),
+                username: FIXTURE_USER.to_owned(),
+                remote_root: Some("/".to_owned()),
+                auto_reconnect: true,
+            })
+            .expect("save connection");
+        let remote_path = helm_core::sftp_mount_root(
+            FIXTURE_USER,
+            &server.addr().ip().to_string(),
+            server.addr().port(),
+            "/",
+        )
+        .join("team");
+        let session_store = helm_core::SessionStore::at(stores.path().join("session.toml"));
+        session_store
+            .save(&helm_core::Session {
+                active_side: PaneSide::Left,
+                quick_view_enabled: false,
+                left: helm_core::PaneSession {
+                    active_tab: 0,
+                    tabs: vec![helm_core::TabSession {
+                        path: remote_path.to_string_lossy().into_owned(),
+                        ..helm_core::TabSession::default()
+                    }],
+                },
+                right: helm_core::PaneSession {
+                    active_tab: 0,
+                    tabs: vec![helm_core::TabSession::default()],
+                },
+            })
+            .expect("save session");
+        let sftp = SftpConnectDefaults {
+            host: Some(server.addr().ip().to_string()),
+            port: Some(server.addr().port()),
+            username: Some(FIXTURE_USER.to_owned()),
+            password: Some(RedactedString::from_str(FIXTURE_PASS).expect("password")),
+            remote_root: Some("/".to_owned()),
+            insecure_accept_any_host_key: true,
+            accept_new_host_key: false,
+            store_password: false,
+            known_hosts_path: None,
+        };
+        let options = WorkspaceConnectionsOptions {
+            connections_store: Some(connections_path),
+            settings_store: Some(stores.path().join("settings.toml")),
+            session_store: Some(session_store.path().to_path_buf()),
+            hotlist_store: Some(stores.path().join("hotlist.toml")),
+            no_auto_reconnect: false,
+            fake_credentials: true,
+        };
+
+        let (ws, _, report) = open_workspace_from_session(
+            local.path(),
+            DriveCache::native(),
+            session_store,
+            None,
+            &sftp,
+            &options,
+        )
+        .expect("staged CLI startup");
+
+        assert_eq!(report.auto_reconnect.connected_nicknames, ["CLI Vault"]);
+        assert!(report.tab_failures.is_empty());
+        let tab = ws.column(PaneSide::Left).active();
+        assert_eq!(tab.path().display(), remote_path.to_string_lossy());
+        assert!(
+            ws.list_locations(false).iter().any(|location| {
+                location.kind == LocationKind::Remote
+                    && tab
+                        .path()
+                        .display()
+                        .starts_with(location.root.to_string_lossy().as_ref())
+            }),
+            "restored tab must belong to a registered remote Location"
+        );
     }
 
     /// SessionFlush without a store is a typed refusal (frontend-api spec).
@@ -8194,9 +8327,15 @@ mod tests {
 
         // Reopen through the CLI session-open path (`open_from_session`).
         let store = helm_core::SessionStore::at(&session_path);
-        let (mut ws, ctx) =
-            open_workspace_from_session(fixture.path(), DriveCache::native(), store, None)
-                .expect("reopen");
+        let (mut ws, ctx, _) = open_workspace_from_session(
+            fixture.path(),
+            DriveCache::native(),
+            store,
+            None,
+            &empty_sftp_defaults(),
+            &no_auto_workspace_connections(),
+        )
+        .expect("reopen");
         wait_workspace_ready(&mut ws, &ctx).expect("ready after reopen");
 
         let after = match handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, Query::Session)

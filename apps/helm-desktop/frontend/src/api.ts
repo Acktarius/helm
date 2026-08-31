@@ -55,6 +55,7 @@ export interface ConfigDiagnostics {
   queueError: string | null;
   settingsError: string | null;
   sessionError: string | null;
+  connectionsError: string | null;
   keymapError: string | null;
   hotlistError: string | null;
   discoveryError: string | null;

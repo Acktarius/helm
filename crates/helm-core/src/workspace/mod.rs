@@ -89,6 +89,7 @@ pub use locations::{
     MAX_DISCOVERED_LOCATIONS, MAX_DISCOVERY_ERRORS,
 };
 pub use pane::PaneColumn;
+pub use session_persist::{SessionTabRestoreFailure, WorkspaceRestoreReport};
 pub use tab::{Tab, TabId};
 
 use std::collections::HashMap;
@@ -138,6 +139,17 @@ fn open_session(
     clock: &Arc<dyn Clock>,
 ) -> Result<ListingSession> {
     let (provider, relative) = mounts.resolve(path)?;
+    open_resolved_session(provider, relative, clock)
+}
+
+/// Open a listing through a provider already selected by one mount-table
+/// resolution. Remote restore uses this after checking the provider kind so
+/// the check and open cannot resolve through different mounts.
+fn open_resolved_session(
+    provider: Arc<dyn helm_vfs::VfsProvider + Send + Sync>,
+    relative: VPath,
+    clock: &Arc<dyn Clock>,
+) -> Result<ListingSession> {
     // Fail closed for missing / non-directory targets *before* replacing a
     // tab session. `ListingSession::open*` no longer waits on `list`, so
     // this cheap metadata probe restores navigate's "open fails → tab

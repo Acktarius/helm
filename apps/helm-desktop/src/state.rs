@@ -81,6 +81,9 @@ pub struct ShellState {
     /// Forwarded through the [`Self::session_error`] accessor alongside the
     /// field of the same name — see that field's doc comment.
     session_load_error: Option<String>,
+    /// Non-fatal saved-connection, auto-reconnect, or remote-tab restore
+    /// failure collected during staged startup.
+    connections_error: Option<String>,
     /// Actionable reason the user's keymap.toml overrides layer, or the
     /// keymap-file resolution itself, failed.
     ///
@@ -228,42 +231,61 @@ impl ShellState {
         let resolved_settings = resolve_settings_store();
         let settings_store = resolved_settings.as_ref().ok().cloned();
 
-        let (mut workspace, session_error, session_load_error) = match resolve_session_store() {
+        let mut workspace = Workspace::new_with_drives_and_settings(
+            MountTable::platform_local(),
+            vpath.clone(),
+            vpath.clone(),
+            drives,
+            settings_store.clone(),
+        )
+        .map_err(|err| ShellError::Startup(err.to_string()))?;
+
+        let settings_resolve_error = resolved_settings.as_ref().err().cloned();
+        if let Some(store) = settings_store.clone() {
+            workspace.set_settings_store(store);
+        }
+
+        let mut connection_reasons = Vec::new();
+        match resolve_connections_store() {
+            Ok(store) => workspace.set_connection_store(store),
+            Err(reason) => connection_reasons.push(reason),
+        }
+
+        // Autorun / CI: inject an empty fake keychain so first-time
+        // password → store_password does not need Secret Service. This must
+        // happen before auto-reconnect reads credentials.
+        if std::env::var("HELM_FAKE_CREDENTIALS").ok().as_deref() == Some("1")
+            || std::env::var("HELM_FAKE_CREDENTIALS").ok().as_deref() == Some("true")
+        {
+            use helm_platform::credentials::FakeCredentialStore;
+            workspace.set_credential_store(Arc::new(FakeCredentialStore::new()));
+        }
+
+        let auto_reconnect =
+            workspace.run_auto_reconnect(&helm_core::AutoReconnectOptions::default());
+        let (session_error, session_load_error, tab_failures) = match resolve_session_store() {
             Ok(store) => {
-                if store.path().is_file() {
-                    let ws = Workspace::open_from_session_with_drives(
-                        MountTable::platform_local(),
-                        store,
-                        vpath.clone(),
-                        drives.clone(),
-                    )
+                let report = workspace
+                    .restore_session_with_auto_reconnect(store, vpath.clone(), None)
                     .map_err(|err| ShellError::Startup(err.to_string()))?;
-                    let load_err = ws.session_load_error().map(str::to_owned);
-                    (ws, None, load_err)
-                } else {
-                    let mut ws = Workspace::new_with_drives_and_settings(
-                        MountTable::platform_local(),
-                        vpath.clone(),
-                        vpath.clone(),
-                        drives.clone(),
-                        settings_store.clone(),
-                    )
-                    .map_err(|err| ShellError::Startup(err.to_string()))?;
-                    ws.set_session_store(store);
-                    (ws, None, None)
-                }
+                let load_error = workspace.session_load_error().map(str::to_owned);
+                (None, load_error, report.tab_failures)
             }
-            Err(reason) => {
-                let ws = Workspace::new_with_drives_and_settings(
-                    MountTable::platform_local(),
-                    vpath.clone(),
-                    vpath.clone(),
-                    drives,
-                    settings_store.clone(),
-                )
-                .map_err(|err| ShellError::Startup(err.to_string()))?;
-                (ws, Some(reason), None)
+            Err(reason) => (Some(reason), None, Vec::new()),
+        };
+        connection_reasons.extend(
+            helm_core::WorkspaceRestoreReport {
+                auto_reconnect,
+                tab_failures,
             }
+            .failure_messages(),
+        );
+        let connections_error = if connection_reasons.is_empty() {
+            None
+        } else {
+            let joined = connection_reasons.join("; ");
+            eprintln!("helm-desktop: connections: {joined}");
+            Some(joined)
         };
 
         if let Some(discovery) = discovery {
@@ -298,44 +320,6 @@ impl ShellState {
             },
             Err(reason) => (None, Some(reason)),
         };
-
-        // Still attach here too — needed for the `open_from_session` branch
-        // above (which was not given a store at construction), and a
-        // harmless idempotent re-set for the other two branches (no
-        // retroactive tab mutation: `set_settings_store` is a plain field
-        // assignment).
-        //
-        // Only the *resolve*-time failure lives in this binding. A
-        // settings.toml that resolves but fails to *parse* surfaces below,
-        // once `composed.errors` is partitioned — this is one of the two
-        // ways `settings_error` can end up populated.
-        let settings_resolve_error = match resolved_settings {
-            Ok(store) => {
-                workspace.set_settings_store(store);
-                None
-            }
-            Err(reason) => Some(reason),
-        };
-
-        // Connections store — same resolve/attach shape as settings. Missing
-        // file → empty list on Query::Connections; malformed → typed error
-        // (never a silent empty list in the overlay).
-        match resolve_connections_store() {
-            Ok(store) => workspace.set_connection_store(store),
-            Err(_reason) => {
-                // Non-fatal: navigation still starts; connection mutations
-                // fail closed with "no connection store configured".
-            }
-        }
-
-        // Autorun / CI: inject an empty fake keychain so first-time
-        // password → store_password does not need Secret Service.
-        if std::env::var("HELM_FAKE_CREDENTIALS").ok().as_deref() == Some("1")
-            || std::env::var("HELM_FAKE_CREDENTIALS").ok().as_deref() == Some("true")
-        {
-            use helm_platform::credentials::FakeCredentialStore;
-            workspace.set_credential_store(Arc::new(FakeCredentialStore::new()));
-        }
 
         // Compose from the stores THIS shell resolved — `HELM_SETTINGS_FILE`
         // / `HELM_KEYMAP_FILE` when set — not from the platform default
@@ -439,6 +423,7 @@ impl ShellState {
             settings_error,
             session_error,
             session_load_error,
+            connections_error,
             keymap_error,
             discovery_error,
             keymap_settings_store: settings_store,
@@ -495,6 +480,11 @@ impl ShellState {
     /// unsupported version). Missing file is not recorded here.
     pub fn session_load_error(&self) -> Option<&str> {
         self.session_load_error.as_deref()
+    }
+
+    /// Non-fatal saved-connection or remote-session startup failure.
+    pub fn connections_error(&self) -> Option<&str> {
+        self.connections_error.as_deref()
     }
 
     /// Whether the shell claims file / job commands are available.
@@ -821,6 +811,37 @@ mod tests {
 
         assert_eq!(state.discovery_error(), Some(reason));
         assert_eq!(diagnostics.discovery_error.as_deref(), Some(reason));
+    }
+
+    #[test]
+    fn malformed_connections_are_visible_without_aborting_startup() {
+        let _guard = helm_testkit::env::env_lock();
+        let root = tempfile::tempdir().expect("workspace tempdir");
+        let stores = tempfile::tempdir().expect("store tempdir");
+        let _pinned = crate::test_support::pin_stores_in(stores.path());
+        let connections_path = stores.path().join("connections.toml");
+        let _connections = helm_testkit::env::scoped_var(
+            crate::connections_file::CONNECTIONS_FILE_ENV,
+            Some(connections_path.as_os_str()),
+        );
+        std::fs::write(&connections_path, "not valid connections TOML = [")
+            .expect("write malformed connections");
+
+        let state = ShellState::open_with_injections(
+            root.path(),
+            DriveCache::new(Box::new(EmptyDriveProbe)),
+            Some(Arc::new(helm_platform::discovery::FakeDiscovery::new())),
+            ContinuousDiscoveryOptions::default(),
+            |_workspace, _options| Ok(()),
+        )
+        .expect("connection failure must not abort the desktop");
+        let diagnostics = crate::bridge::ConfigDiagnostics::from_shell(&state);
+
+        let reason = state
+            .connections_error()
+            .expect("connection reason must remain available");
+        assert!(reason.contains("could not be parsed"), "reason={reason}");
+        assert_eq!(diagnostics.connections_error.as_deref(), Some(reason));
     }
 
     /// Open a shell on `dir` with every store path the caller did not choose

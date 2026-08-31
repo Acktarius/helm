@@ -14,19 +14,72 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use helm_vfs::{MountTable, MountedProvider, VPath};
+use helm_vfs::{MountTable, MountedProvider, ProviderKind, VPath, VfsName};
 
 use crate::clock::{Clock, SystemClock};
 use crate::command::PaneSide;
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use crate::session_store::{PaneSession, Session, SessionError, SessionStore, TabSession};
 
 use super::pane::PaneColumn;
 use super::tab::{Tab, TabId};
-use super::{open_session, Workspace};
+use super::{
+    open_resolved_session, open_session, AutoReconnectOptions, AutoReconnectReport, EventBus,
+    Workspace,
+};
 
 /// Debounce window before a dirty session is written (~400 ms per design).
 pub const SESSION_DEBOUNCE: Duration = Duration::from_millis(400);
+
+/// One saved remote tab that could not be restored through its provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionTabRestoreFailure {
+    /// Pane containing the saved tab.
+    pub pane: PaneSide,
+    /// Zero-based tab index within the pane.
+    pub tab_index: usize,
+    /// Saved virtual path that was refused or could not be opened.
+    pub saved_path: String,
+    /// Secret-free reason suitable for a startup diagnostic.
+    pub reason: String,
+}
+
+/// Non-fatal connection and remote-tab issues from staged workspace restore.
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceRestoreReport {
+    /// Saved connections attempted before tabs were restored.
+    pub auto_reconnect: AutoReconnectReport,
+    /// Remote tabs that fell back to the caller's safe local root.
+    pub tab_failures: Vec<SessionTabRestoreFailure>,
+}
+
+impl WorkspaceRestoreReport {
+    /// Render one compact diagnostic per failure, in reconnect-then-pane
+    /// order. The count is bounded by saved connections plus saved tabs.
+    #[must_use]
+    pub fn failure_messages(&self) -> Vec<String> {
+        let mut messages =
+            Vec::with_capacity(self.auto_reconnect.failures.len() + self.tab_failures.len());
+        messages.extend(
+            self.auto_reconnect
+                .failures
+                .iter()
+                .map(|(nickname, reason)| {
+                    format!("auto-reconnect failed nickname={nickname}: {reason}")
+                }),
+        );
+        messages.extend(self.tab_failures.iter().map(|failure| {
+            format!(
+                "remote session restore failed pane={} tab={} path={}: {}",
+                super::side_label(failure.pane),
+                failure.tab_index,
+                failure.saved_path,
+                failure.reason
+            )
+        }));
+        messages
+    }
+}
 
 /// Shared writer state so a debounce thread can save without `&mut Workspace`.
 pub(super) struct SessionWriter {
@@ -187,86 +240,15 @@ impl Workspace {
         let bus = super::events::EventBus::new();
         let mut next_tab_id = 0u64;
 
-        let mut open_restored_tab = |side: PaneSide, tab_session: &TabSession| -> Result<Tab> {
-            // `None` when the saved path could not be parsed. That is a
-            // fallback every bit as much as a failed open is, and it is the
-            // subtler one: the safe root is substituted here, BEFORE any open
-            // is attempted, so the open then succeeds and the resulting path
-            // equals `preferred`. Carry "did the saved path parse" forward
-            // rather than comparing paths afterwards — see the rebind guard
-            // below.
-            let saved_path = parse_tab_path(&tab_session.path);
-            let saved_path_parsed = saved_path.is_some();
-            let preferred = saved_path.unwrap_or_else(|| safe_root.clone());
-            let (path, session, opened_saved_path) = match open_session(&mounts, &preferred, &clock)
-            {
-                Ok(session) => (preferred, session, saved_path_parsed),
-                Err(_) => {
-                    let session = open_session(&mounts, &safe_root, &clock)?;
-                    (safe_root.clone(), session, false)
-                }
-            };
-            let id = TabId::new(next_tab_id);
-            next_tab_id += 1;
-            bus.spawn_pump(side, id, session.events());
-            let mut tab = Tab::new(id, path, session);
-            tab.seed_history(
-                parse_history_stack(&tab_session.history_back),
-                parse_history_stack(&tab_session.history_forward),
-            );
-            // workspace-session spec: rebind the saved basenames ONLY on a tab
-            // that opened the directory they were saved for. `cursor_name` and
-            // `selected_names` identify entries *within one directory*; a tab
-            // that fell back to the safe root is showing a different listing,
-            // where a name that happens to match belongs to an unrelated file.
-            // Applying them there puts the cursor on that file at launch —
-            // exactly when muscle memory fires and `Shift+Del` acts on whatever
-            // the cursor names (finding F66). Discarding leaves the tab with no
-            // cursor and an empty selection, which is what a freshly opened tab
-            // has.
-            //
-            // The condition is "the saved path PARSED AND OPENED", not
-            // `path == preferred`: an unparseable path resolves to the safe
-            // root before any open, so it opens exactly what it preferred and
-            // a path comparison would wave it through.
-            if opened_saved_path {
-                tab.set_pending_rebind(
-                    tab_session.cursor_name.clone(),
-                    tab_session.selected_names.clone(),
-                );
-            }
-            // workspace-session / session-store spec: apply the SAVED view
-            // (never the configured `[panel]` default — that only ever
-            // applies to a tab being created, via
-            // `apply_configured_panel_defaults`, which this closure does not
-            // call and has no `Settings` in scope to call it with). A fresh
-            // `ListingSession` already starts at the table's own default
-            // (Name/Asc, hidden excluded), so each setter only fires when
-            // the restored value differs, matching the no-op-avoiding
-            // pattern `apply_configured_panel_defaults` uses.
-            let restored_sort = (
-                crate::dispatch::to_core_sort_key(tab_session.sort_key),
-                crate::dispatch::to_core_sort_direction(tab_session.sort_direction),
-            );
-            if restored_sort
-                != (
-                    crate::listing::SortKey::Name,
-                    crate::listing::SortDirection::Asc,
-                )
-            {
-                tab.session().set_sort(restored_sort.0, restored_sort.1);
-            }
-            if tab_session.show_hidden {
-                tab.session().set_show_hidden(true);
-            }
-            Ok(tab)
-        };
-
-        let left_tabs = open_pane_tabs(PaneSide::Left, &snapshot.left, &mut open_restored_tab)?;
-        let right_tabs = open_pane_tabs(PaneSide::Right, &snapshot.right, &mut open_restored_tab)?;
-
-        let left = PaneColumn::from_tabs(PaneSide::Left, left_tabs, snapshot.left.active_tab);
-        let right = PaneColumn::from_tabs(PaneSide::Right, right_tabs, snapshot.right.active_tab);
+        let (left, right, _) = restore_panes(
+            &mounts,
+            &bus,
+            &clock,
+            &std::collections::HashMap::new(),
+            &safe_root,
+            &snapshot,
+            &mut next_tab_id,
+        )?;
 
         let mut ws = Self {
             left,
@@ -306,6 +288,70 @@ impl Workspace {
         };
         ws.apply_pending_session_rebinds();
         Ok(ws)
+    }
+
+    /// Reconnect saved remotes, then replace this workspace's panes from a
+    /// session snapshot. Configuration stores and providers must be attached
+    /// before this method is called.
+    ///
+    /// Remote restore failures are non-fatal: the affected tab opens at
+    /// `safe_root`, drops its saved cursor/selection, and is included in the
+    /// returned report. Paths under `/remote/sftp` are never allowed to fall
+    /// through to a local provider.
+    ///
+    /// When the session file is absent, this attaches the store and preserves
+    /// the workspace's existing panes. Startup callers must therefore create
+    /// those panes at `safe_root` first; preserving them also keeps configured
+    /// defaults already applied during initial construction.
+    ///
+    /// # Errors
+    /// Whatever opening `safe_root` returns.
+    pub fn restore_session_with_auto_reconnect(
+        &mut self,
+        store: SessionStore,
+        safe_root: VPath,
+        auto_reconnect: Option<&AutoReconnectOptions>,
+    ) -> Result<WorkspaceRestoreReport> {
+        let auto_reconnect = auto_reconnect
+            .map(|options| self.run_auto_reconnect(options))
+            .unwrap_or_default();
+        if !store.path().is_file() {
+            self.set_session_store(store);
+            self.session_load_error = None;
+            return Ok(WorkspaceRestoreReport {
+                auto_reconnect,
+                tab_failures: Vec::new(),
+            });
+        }
+        let (snapshot, load_error) = match store.load() {
+            Ok(session) => (session, None),
+            Err(err) => (session_at_path(&safe_root), Some(err.to_string())),
+        };
+        let (left, right, tab_failures) = restore_panes(
+            &self.mounts,
+            &self.bus,
+            &self.clock,
+            &self.remote_locations,
+            &safe_root,
+            &snapshot,
+            &mut self.next_tab_id,
+        )?;
+
+        self.left = left;
+        self.right = right;
+        self.active_side = snapshot.active_side;
+        self.quick_view_enabled = snapshot.quick_view_enabled;
+        self.quick_view_session = None;
+        self.size_jobs.clear();
+        self.session_writer = Some(Arc::new(SessionWriter::new(store)));
+        self.session_dirty = false;
+        self.session_load_error = load_error;
+        self.apply_pending_session_rebinds();
+
+        Ok(WorkspaceRestoreReport {
+            auto_reconnect,
+            tab_failures,
+        })
     }
 
     /// Capture the current workspace as a v1 [`Session`] snapshot (paths as
@@ -404,21 +450,164 @@ impl Drop for Workspace {
     }
 }
 
-fn open_pane_tabs<F>(side: PaneSide, pane: &PaneSession, open_tab: &mut F) -> Result<Vec<Tab>>
-where
-    F: FnMut(PaneSide, &TabSession) -> Result<Tab>,
-{
-    let default_tab = TabSession::default();
-    let tabs = if pane.tabs.is_empty() {
-        std::slice::from_ref(&default_tab)
-    } else {
-        pane.tabs.as_slice()
+#[allow(clippy::too_many_arguments)]
+fn restore_panes(
+    mounts: &MountedProvider,
+    bus: &EventBus,
+    clock: &Arc<dyn Clock>,
+    remote_locations: &std::collections::HashMap<String, crate::Location>,
+    safe_root: &VPath,
+    snapshot: &Session,
+    next_tab_id: &mut u64,
+) -> Result<(PaneColumn, PaneColumn, Vec<SessionTabRestoreFailure>)> {
+    let mut failures = Vec::new();
+    let mut open_pane = |side: PaneSide, pane: &PaneSession| -> Result<PaneColumn> {
+        let default_tab = TabSession::default();
+        let tabs = if pane.tabs.is_empty() {
+            std::slice::from_ref(&default_tab)
+        } else {
+            pane.tabs.as_slice()
+        };
+        let mut restored = Vec::with_capacity(tabs.len());
+        for (tab_index, tab_session) in tabs.iter().enumerate() {
+            let (tab, failure) = open_restored_tab(
+                mounts,
+                bus,
+                clock,
+                remote_locations,
+                safe_root,
+                side,
+                tab_session,
+                next_tab_id,
+            )?;
+            if let Some(reason) = failure {
+                failures.push(SessionTabRestoreFailure {
+                    pane: side,
+                    tab_index,
+                    saved_path: tab_session.path.clone(),
+                    reason,
+                });
+            }
+            restored.push(tab);
+        }
+        Ok(PaneColumn::from_tabs(side, restored, pane.active_tab))
     };
-    let mut out = Vec::with_capacity(tabs.len());
-    for tab_session in tabs {
-        out.push(open_tab(side, tab_session)?);
+
+    let left = open_pane(PaneSide::Left, &snapshot.left)?;
+    let right = open_pane(PaneSide::Right, &snapshot.right)?;
+    Ok((left, right, failures))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_restored_tab(
+    mounts: &MountedProvider,
+    bus: &EventBus,
+    clock: &Arc<dyn Clock>,
+    remote_locations: &std::collections::HashMap<String, crate::Location>,
+    safe_root: &VPath,
+    side: PaneSide,
+    tab_session: &TabSession,
+    next_tab_id: &mut u64,
+) -> Result<(Tab, Option<String>)> {
+    // `None` when the saved path could not be parsed. That is a fallback
+    // every bit as much as a failed open is. Carry "did the saved path
+    // parse" forward rather than comparing paths afterwards so cursor and
+    // selection cannot bind against the safe root by accident.
+    let saved_path = parse_tab_path(&tab_session.path);
+    let saved_path_parsed = saved_path.is_some();
+    let preferred = saved_path.unwrap_or_else(|| safe_root.clone());
+    let is_reserved_remote = is_reserved_sftp_path(&preferred);
+    let registered_remote = remote_locations
+        .values()
+        .filter_map(|location| VPath::from_os_path(&location.root).ok())
+        .any(|root| path_has_prefix(&preferred, &root));
+
+    let (path, session, opened_saved_path, failure) = if is_reserved_remote && !registered_remote {
+        (
+            safe_root.clone(),
+            open_session(mounts, safe_root, clock)?,
+            false,
+            Some("no registered remote provider covers the saved SFTP path".to_owned()),
+        )
+    } else {
+        let opened = if is_reserved_remote {
+            open_sftp_session(mounts, &preferred, clock)
+        } else {
+            open_session(mounts, &preferred, clock)
+        };
+        match opened {
+            Ok(session) => (preferred, session, saved_path_parsed, None),
+            Err(err) => {
+                let failure = is_reserved_remote.then(|| {
+                    format!("registered remote provider could not open the saved path: {err}")
+                });
+                (
+                    safe_root.clone(),
+                    open_session(mounts, safe_root, clock)?,
+                    false,
+                    failure,
+                )
+            }
+        }
+    };
+
+    let id = TabId::new(*next_tab_id);
+    *next_tab_id += 1;
+    bus.spawn_pump(side, id, session.events());
+    let mut tab = Tab::new(id, path, session);
+    tab.seed_history(
+        parse_history_stack(&tab_session.history_back),
+        parse_history_stack(&tab_session.history_forward),
+    );
+    if opened_saved_path {
+        tab.set_pending_rebind(
+            tab_session.cursor_name.clone(),
+            tab_session.selected_names.clone(),
+        );
     }
-    Ok(out)
+
+    let restored_sort = (
+        crate::dispatch::to_core_sort_key(tab_session.sort_key),
+        crate::dispatch::to_core_sort_direction(tab_session.sort_direction),
+    );
+    if restored_sort
+        != (
+            crate::listing::SortKey::Name,
+            crate::listing::SortDirection::Asc,
+        )
+    {
+        tab.session().set_sort(restored_sort.0, restored_sort.1);
+    }
+    if tab_session.show_hidden {
+        tab.session().set_show_hidden(true);
+    }
+    Ok((tab, failure))
+}
+
+fn open_sftp_session(
+    mounts: &MountedProvider,
+    path: &VPath,
+    clock: &Arc<dyn Clock>,
+) -> Result<crate::ListingSession> {
+    let (provider, relative) = mounts.resolve(path)?;
+    if provider.kind() != ProviderKind::Sftp {
+        return Err(CoreError::Vfs(helm_vfs::VfsError::Other {
+            message: format!(
+                "saved SFTP path resolved through {:?} instead of an SFTP provider",
+                provider.kind()
+            ),
+        }));
+    }
+    open_resolved_session(provider, relative, clock)
+}
+
+fn is_reserved_sftp_path(path: &VPath) -> bool {
+    path.segments()
+        .starts_with(&[VfsName::from("remote"), VfsName::from("sftp")])
+}
+
+fn path_has_prefix(path: &VPath, prefix: &VPath) -> bool {
+    path.segments().starts_with(prefix.segments())
 }
 
 /// Dual-pane snapshot with one tab per side at `path` (corrupt-store seed).

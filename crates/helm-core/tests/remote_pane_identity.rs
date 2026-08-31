@@ -4,14 +4,15 @@ use std::sync::Arc;
 
 use helm_api::{ProviderKind, Query, QueryResult};
 use helm_core::{
-    build_registry, default_keymap, handle_query, sftp_location_id, AutoReconnectOptions,
-    ConnectionKind, ConnectionStore, Location, LocationKind, PaneSide, SavedConnection, Workspace,
+    build_registry, default_keymap, handle_query, sftp_location_id, sftp_mount_root,
+    AutoReconnectOptions, ConnectionKind, ConnectionStore, Location, LocationKind, PaneSession,
+    PaneSide, SavedConnection, Session, SessionStore, TabSession, Workspace,
 };
 use helm_platform::credentials::{
     sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
 };
 use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
-use helm_vfs::{LocalProvider, MountTable, SftpConnectOptions, VPath, VfsProvider};
+use helm_vfs::{LocalProvider, MountTable, SftpConnectOptions, VPath, VfsName, VfsProvider};
 
 fn local_workspace() -> (tempfile::TempDir, Workspace) {
     let local = tempfile::tempdir().expect("local tempdir");
@@ -215,4 +216,367 @@ fn pane_chrome_query_uses_the_longest_mounted_sftp_location_below_its_root() {
     assert_eq!(chrome.path.as_str(), child_path.display());
     assert_eq!(chrome.provider_kind, ProviderKind::Sftp);
     assert_eq!(chrome.provider_label, nickname);
+}
+
+#[test]
+fn auto_reconnect_mounts_before_session_restore_opens_the_remote_tab() {
+    let server = FixtureServer::start(&[(
+        "team",
+        FixtureNode::Dir(&[("remote-marker.txt", FixtureNode::File(b"remote"))]),
+    )]);
+    let (_local, mut workspace) = local_workspace();
+    let nickname = "Restored Vault";
+    let saved = saved_connection(nickname, &server, "/", true);
+    let _connections_directory = seed_saved_connection(&mut workspace, &server, saved);
+    let session_directory = tempfile::tempdir().expect("session store tempdir");
+    let session_store = SessionStore::at(session_directory.path().join("session.toml"));
+    let remote_root = sftp_mount_root(
+        FIXTURE_USER,
+        &server.addr().ip().to_string(),
+        server.addr().port(),
+        "/",
+    );
+    let remote_path = remote_root.join("team");
+    session_store
+        .save(&Session {
+            active_side: PaneSide::Left,
+            quick_view_enabled: false,
+            left: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    path: remote_path.display().to_string(),
+                    ..TabSession::default()
+                }],
+            },
+            right: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession::default()],
+            },
+        })
+        .expect("save remote session");
+
+    let report = workspace
+        .restore_session_with_auto_reconnect(
+            session_store,
+            VPath::root(),
+            Some(&AutoReconnectOptions {
+                insecure_accept_any_host_key: true,
+                ..AutoReconnectOptions::default()
+            }),
+        )
+        .expect("staged restore");
+
+    assert_eq!(report.auto_reconnect.connected_nicknames, vec![nickname]);
+    assert!(report.auto_reconnect.failures.is_empty());
+    assert!(report.tab_failures.is_empty());
+    let tab = workspace.column(PaneSide::Left).active();
+    assert_eq!(
+        tab.path(),
+        &VPath::from_os_path(&remote_path).expect("remote VPath")
+    );
+    assert_eq!(
+        workspace
+            .mounted_provider()
+            .provider_kind_at(tab.path())
+            .expect("provider kind"),
+        helm_vfs::ProviderKind::Sftp
+    );
+}
+
+#[test]
+fn missing_sftp_mount_refuses_a_same_shaped_local_path_and_reports_the_fallback() {
+    let (local, mut workspace) = local_workspace();
+    let collision = local.path().join("remote/sftp/host.test/22/alice/team");
+    std::fs::create_dir_all(&collision).expect("create local collision");
+    std::fs::write(collision.join("decoy.txt"), b"local").expect("write local decoy");
+    let session_directory = tempfile::tempdir().expect("session store tempdir");
+    let session_store = SessionStore::at(session_directory.path().join("session.toml"));
+    session_store
+        .save(&Session {
+            active_side: PaneSide::Left,
+            quick_view_enabled: false,
+            left: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    path: "/remote/sftp/host.test/22/alice/team".to_owned(),
+                    cursor_name: Some("decoy.txt".to_owned()),
+                    selected_names: vec!["decoy.txt".to_owned()],
+                    ..TabSession::default()
+                }],
+            },
+            right: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession::default()],
+            },
+        })
+        .expect("save collision session");
+
+    let report = workspace
+        .restore_session_with_auto_reconnect(session_store, VPath::root(), None)
+        .expect("failed remote restore stays non-fatal");
+
+    assert!(report.auto_reconnect.connected_nicknames.is_empty());
+    assert!(report.auto_reconnect.failures.is_empty());
+    assert_eq!(report.tab_failures.len(), 1);
+    assert_eq!(
+        report.tab_failures[0].saved_path,
+        "/remote/sftp/host.test/22/alice/team"
+    );
+    assert!(report.tab_failures[0]
+        .reason
+        .contains("no registered remote"));
+    let tab = workspace.column(PaneSide::Left).active();
+    assert_eq!(tab.path(), &VPath::root());
+    assert!(tab.cursor().is_none());
+    assert!(tab.selection().is_empty());
+}
+
+#[test]
+fn failed_auto_reconnect_report_is_bounded_non_fatal_and_secret_free() {
+    let server = FixtureServer::start(&[("team", FixtureNode::Dir(&[]))]);
+    let (_local, mut workspace) = local_workspace();
+    let nickname = "Offline Vault";
+    let saved = saved_connection(nickname, &server, "/", true);
+    let connection_directory = tempfile::tempdir().expect("connection store tempdir");
+    let connection_store =
+        ConnectionStore::at(connection_directory.path().join("connections.toml"));
+    connection_store.save(saved).expect("save connection");
+    workspace.set_connection_store(connection_store);
+    let credentials = Arc::new(FakeCredentialStore::new());
+    let secret = "do-not-leak-this-password";
+    credentials
+        .set(
+            SFTP_SERVICE,
+            &sftp_account(
+                FIXTURE_USER,
+                &server.addr().ip().to_string(),
+                server.addr().port(),
+            ),
+            secret,
+        )
+        .expect("seed rejected fixture credential");
+    workspace.set_credential_store(credentials);
+
+    let session_directory = tempfile::tempdir().expect("session store tempdir");
+    let session_store = SessionStore::at(session_directory.path().join("session.toml"));
+    session_store
+        .save(&Session {
+            active_side: PaneSide::Left,
+            quick_view_enabled: false,
+            left: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    path: sftp_mount_root(
+                        FIXTURE_USER,
+                        &server.addr().ip().to_string(),
+                        server.addr().port(),
+                        "/",
+                    )
+                    .join("team")
+                    .to_string_lossy()
+                    .into_owned(),
+                    ..TabSession::default()
+                }],
+            },
+            right: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession::default()],
+            },
+        })
+        .expect("save remote session");
+
+    let report = workspace
+        .restore_session_with_auto_reconnect(
+            session_store,
+            VPath::root(),
+            Some(&AutoReconnectOptions {
+                insecure_accept_any_host_key: true,
+                ..AutoReconnectOptions::default()
+            }),
+        )
+        .expect("failed reconnect remains non-fatal");
+    let messages = report.failure_messages();
+
+    assert_eq!(report.auto_reconnect.failures.len(), 1);
+    assert_eq!(report.tab_failures.len(), 1);
+    assert_eq!(messages.len(), 2, "one message per bounded failure");
+    assert!(messages.iter().any(|message| message.contains(nickname)));
+    assert!(messages.iter().all(|message| !message.contains(secret)));
+    assert_eq!(
+        workspace.column(PaneSide::Left).active().path(),
+        &VPath::root()
+    );
+}
+
+#[test]
+fn registered_but_unmounted_sftp_path_cannot_fall_through_to_local_data() {
+    let server = FixtureServer::start(&[("team", FixtureNode::Dir(&[]))]);
+    let (local, mut workspace) = local_workspace();
+    let saved = saved_connection("Stale Vault", &server, "/", false);
+    let _connections_directory = seed_saved_connection(&mut workspace, &server, saved);
+    workspace
+        .connect_saved(
+            "Stale Vault",
+            &AutoReconnectOptions {
+                insecure_accept_any_host_key: true,
+                ..AutoReconnectOptions::default()
+            },
+        )
+        .expect("register remote");
+    let remote_root = VPath::from_os_path(
+        &workspace
+            .list_locations(false)
+            .into_iter()
+            .find(|location| location.label == "Stale Vault")
+            .expect("registered location")
+            .root,
+    )
+    .expect("remote root");
+    let mut remote_path = remote_root.clone();
+    remote_path.push(VfsName::from("team"));
+    let collision = local.path().join(
+        remote_path
+            .segments()
+            .iter()
+            .map(|segment| segment.as_os_str())
+            .collect::<std::path::PathBuf>(),
+    );
+    std::fs::create_dir_all(&collision).expect("create local collision");
+    std::fs::write(collision.join("decoy.txt"), b"local").expect("write decoy");
+    workspace.mounted_provider().unmount(&remote_root);
+
+    let session_directory = tempfile::tempdir().expect("session store tempdir");
+    let session_store = SessionStore::at(session_directory.path().join("session.toml"));
+    session_store
+        .save(&Session {
+            active_side: PaneSide::Left,
+            quick_view_enabled: false,
+            left: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    path: remote_path.display(),
+                    cursor_name: Some("decoy.txt".to_owned()),
+                    selected_names: vec!["decoy.txt".to_owned()],
+                    ..TabSession::default()
+                }],
+            },
+            right: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession::default()],
+            },
+        })
+        .expect("save session");
+
+    let report = workspace
+        .restore_session_with_auto_reconnect(session_store, VPath::root(), None)
+        .expect("stale remote falls back safely");
+
+    assert_eq!(report.tab_failures.len(), 1);
+    let tab = workspace.column(PaneSide::Left).active();
+    assert_eq!(tab.path(), &VPath::root());
+    assert!(tab.cursor().is_none());
+    assert!(tab.selection().is_empty());
+}
+
+#[test]
+fn nested_local_mount_cannot_shadow_a_registered_sftp_provider() {
+    let server = FixtureServer::start(&[("team", FixtureNode::Dir(&[]))]);
+    let (_local, mut workspace) = local_workspace();
+    let saved = saved_connection("Shadowed Vault", &server, "/", false);
+    let _connections_directory = seed_saved_connection(&mut workspace, &server, saved);
+    workspace
+        .connect_saved(
+            "Shadowed Vault",
+            &AutoReconnectOptions {
+                insecure_accept_any_host_key: true,
+                ..AutoReconnectOptions::default()
+            },
+        )
+        .expect("register remote");
+    let remote_root = VPath::from_os_path(
+        &workspace
+            .list_locations(false)
+            .into_iter()
+            .find(|location| location.label == "Shadowed Vault")
+            .expect("registered location")
+            .root,
+    )
+    .expect("remote root");
+    let mut remote_path = remote_root.clone();
+    remote_path.push(VfsName::from("team"));
+    let shadow = tempfile::tempdir().expect("shadow provider root");
+    std::fs::write(shadow.path().join("decoy.txt"), b"local shadow").expect("write shadow");
+    workspace.mounted_provider().mount(
+        remote_path.clone(),
+        Arc::new(LocalProvider::new(shadow.path().to_path_buf())),
+    );
+
+    let session_directory = tempfile::tempdir().expect("session store tempdir");
+    let session_store = SessionStore::at(session_directory.path().join("session.toml"));
+    session_store
+        .save(&Session {
+            active_side: PaneSide::Left,
+            quick_view_enabled: false,
+            left: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    path: remote_path.display(),
+                    cursor_name: Some("decoy.txt".to_owned()),
+                    selected_names: vec!["decoy.txt".to_owned()],
+                    ..TabSession::default()
+                }],
+            },
+            right: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession::default()],
+            },
+        })
+        .expect("save session");
+
+    let report = workspace
+        .restore_session_with_auto_reconnect(session_store, VPath::root(), None)
+        .expect("shadowed remote falls back safely");
+
+    assert_eq!(report.tab_failures.len(), 1);
+    let tab = workspace.column(PaneSide::Left).active();
+    assert_eq!(tab.path(), &VPath::root());
+    assert!(tab.cursor().is_none());
+    assert!(tab.selection().is_empty());
+}
+
+#[test]
+fn malformed_connection_report_never_echoes_a_forbidden_password_value() {
+    let (_local, mut workspace) = local_workspace();
+    let stores = tempfile::tempdir().expect("stores");
+    let connections = ConnectionStore::at(stores.path().join("connections.toml"));
+    let secret = "DO_NOT_ECHO_SECRET";
+    std::fs::write(
+        connections.path(),
+        format!(
+            "[[connection]]\nnickname = \"bad\"\nkind = \"sftp\"\nhost = \"host.test\"\nport = 22\nusername = \"alice\"\npassword = \"{secret}\"\nauto_reconnect = true\n"
+        ),
+    )
+    .expect("write malformed connection store");
+    workspace.set_connection_store(connections);
+    let session_store = SessionStore::at(stores.path().join("missing-session.toml"));
+
+    let report = workspace
+        .restore_session_with_auto_reconnect(
+            session_store,
+            VPath::root(),
+            Some(&AutoReconnectOptions::default()),
+        )
+        .expect("malformed connections remain non-fatal");
+
+    assert_eq!(report.auto_reconnect.failures.len(), 1);
+    let raw = &report.auto_reconnect.failures[0].1;
+    let debug = format!("{report:?}");
+    let messages = report.failure_messages().join("\n");
+    assert!(raw.contains("password"), "reason should name the field");
+    for rendered in [raw.as_str(), debug.as_str(), messages.as_str()] {
+        assert!(
+            !rendered.contains(secret),
+            "startup report leaked credential value: {rendered}"
+        );
+    }
 }

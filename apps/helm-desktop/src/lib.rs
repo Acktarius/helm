@@ -34,7 +34,7 @@ mod acceptance;
 mod bridge;
 mod capacity;
 mod connections_autorun;
-mod connections_file;
+pub mod connections_file;
 mod e2e_bridge;
 mod error;
 mod events;

@@ -1,7 +1,7 @@
 /**
  * Config-load diagnostics, made visible (task 6.3).
  *
- * The shell reports queue, settings, session, keymap, hotlist, and discovery
+ * The shell reports queue, settings, session, connections, keymap, hotlist, and discovery
  * startup failures on its own bridge surface (`bridge.rs`'s
  * `ConfigDiagnostics`). Nothing
  * read it, so a malformed `settings.toml` or `keymap.toml` still opened a
@@ -18,8 +18,9 @@
  * So these follow the precedent the shell already set for the *one* config
  * failure that was reachable — the queue error, which `main.tsx` reads at
  * mount and renders in the statusbar as `Queue: <reason>`. The same treatment
- * for the other startup facts (`Settings:`, `Session:`, `Keymap:`, `Hotlist:`,
- * `Discovery:`) puts the reason in front of the user at startup, and the General section then lists all six
+ * for the other startup facts (`Settings:`, `Session:`, `Connections:`,
+ * `Keymap:`, `Hotlist:`, `Discovery:`) puts the reason in front of the user at
+ * startup, and the General section then lists all seven
  * in one place for someone who *is* looking.
  *
  * `statusbarConfigProblems` exists for exactly one reason: `queue_error` is
@@ -40,6 +41,7 @@ export const CONFIG_STORE_IDS = [
   "queue",
   "settings",
   "session",
+  "connections",
   "keymap",
   "hotlist",
   "discovery",
@@ -62,6 +64,7 @@ const LABELS: Record<ConfigStoreId, string> = {
   queue: "Queue",
   settings: "Settings",
   session: "Session",
+  connections: "Connections",
   keymap: "Keymap",
   hotlist: "Hotlist",
   discovery: "Discovery",
@@ -73,6 +76,7 @@ const READERS: Record<ConfigStoreId, (d: ConfigDiagnostics) => string | null> = 
   queue: (d) => d.queueError,
   settings: (d) => d.settingsError,
   session: (d) => d.sessionError,
+  connections: (d) => d.connectionsError,
   keymap: (d) => d.keymapError,
   hotlist: (d) => d.hotlistError,
   discovery: (d) => d.discoveryError,

@@ -94,6 +94,8 @@ pub struct ConfigDiagnostics {
     /// not be resolved, or `session.toml` resolved but was corrupt or an
     /// unsupported schema version.
     pub session_error: Option<String>,
+    /// Actionable saved-connection, reconnect, or remote-tab restore reason.
+    pub connections_error: Option<String>,
     /// Actionable reason the user's keymap.toml overrides layer, or the
     /// keymap-file resolution itself, failed. Never a settings.toml
     /// failure — that lands on [`Self::settings_error`] instead, even though
@@ -121,6 +123,7 @@ impl ConfigDiagnostics {
             queue_error: state.queue_error().map(str::to_owned),
             settings_error: state.settings_error().map(str::to_owned),
             session_error: state.session_error().map(str::to_owned),
+            connections_error: state.connections_error().map(str::to_owned),
             keymap_error: state.keymap_error().map(str::to_owned),
             hotlist_error: state.hotlist_error().map(str::to_owned),
             discovery_error: state.discovery_error().map(str::to_owned),
@@ -475,6 +478,7 @@ mod tests {
             queue_error: None,
             settings_error: None,
             session_error: None,
+            connections_error: None,
             keymap_error: None,
             hotlist_error: Some("hotlist file is malformed".to_owned()),
             discovery_error: None,

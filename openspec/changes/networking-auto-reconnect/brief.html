@@ -1,0 +1,32 @@
+<!-- forge-brief-specs-hash:37d130ee9b3f193d -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Helm Slice 7 — Session auto-reconnect</title>
+  <style>
+    :root { color-scheme: dark; font-family: Inter, ui-sans-serif, system-ui, sans-serif; background: #0f1115; color: #edf1f7; }
+    body { max-width: 920px; margin: auto; padding: 48px 28px; line-height: 1.55; }
+    h1 { font-size: 3rem; line-height: 1.05; } h2 { margin-top: 36px; color: #9ed0ff; }
+    p, li { color: #cbd4df; } .flow { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+    .card { border: 1px solid #344050; border-radius: 12px; background: #171b22; padding: 16px; }
+    strong, code { color: #b9e6ff; } .rule { border-left: 4px solid #70b7ff; background: #151d27; padding: 16px; }
+    @media (max-width: 700px) { .flow { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <h1>Session auto-reconnect</h1>
+  <p>Saved SFTP tabs reconnect through their real provider before Helm restores the session.</p>
+  <h2>Startup order</h2>
+  <div class="flow">
+    <div class="card"><strong>1. Open safely</strong><br>Start both panes at the known local root and attach the configured stores.</div>
+    <div class="card"><strong>2. Reconnect</strong><br>Use the existing keychain-backed path for every saved connection that opted in.</div>
+    <div class="card"><strong>3. Restore</strong><br>Open saved remote tabs only after their live SFTP mount is registered.</div>
+  </div>
+  <h2>Fail closed, explain why</h2>
+  <div class="rule">A saved path below <code>/remote/sftp</code> never falls through to a same-shaped local directory. Helm uses the safe root and shows the reconnect or restore reason.</div>
+  <h2>Acceptance</h2>
+  <p>A real <code>helm-cli workspace</code> run against the embedded SFTP fixture must restore the remote marker without an explicit connect command. The failure path must keep local data untouched and print a non-secret reason.</p>
+</body>
+</html>

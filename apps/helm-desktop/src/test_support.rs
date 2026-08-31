@@ -1,8 +1,8 @@
 //! Store-path isolation for this crate's own unit tests.
 //!
-//! `ShellState::open` resolves five ambient paths from the environment and
+//! `ShellState::open` resolves six ambient paths from the environment and
 //! falls back to the *platform data directory* for each one that is unset:
-//! session, settings, keymap, hotlist and queue. A unit test that pins only some of
+//! connections, session, settings, keymap, hotlist and queue. A unit test that pins only some of
 //! them still reaches the developer's real `~/.local/share/helm` for the rest
 //! — which is how the lib suite came to create and delete a write probe in the
 //! user's real queue directory, and to replay their real `queue.jsonl`, on
@@ -19,6 +19,7 @@ use std::path::Path;
 
 use helm_testkit::env::{scoped_var, ScopedVar};
 
+use crate::connections_file::CONNECTIONS_FILE_ENV;
 use crate::hotlist_file::HOTLIST_FILE_ENV;
 use crate::keymap_file::KEYMAP_FILE_ENV;
 use crate::queue_dir::QUEUE_DIR_ENV;
@@ -27,8 +28,9 @@ use crate::settings_file::SETTINGS_FILE_ENV;
 
 /// Every store path `ShellState::open` reads, and where it lives under a
 /// pinned directory.
-fn store_paths(dir: &Path) -> [(&'static str, std::path::PathBuf); 5] {
+fn store_paths(dir: &Path) -> [(&'static str, std::path::PathBuf); 6] {
     [
+        (CONNECTIONS_FILE_ENV, dir.join("connections.toml")),
         (SESSION_FILE_ENV, dir.join("session.toml")),
         (SETTINGS_FILE_ENV, dir.join("settings.toml")),
         (KEYMAP_FILE_ENV, dir.join("keymap.toml")),
@@ -45,7 +47,7 @@ fn store_paths(dir: &Path) -> [(&'static str, std::path::PathBuf); 5] {
 #[must_use]
 pub(crate) struct PinnedStores(#[allow(dead_code)] Vec<ScopedVar>);
 
-/// Point all five store paths inside `dir`, whatever they were set to.
+/// Point all six store paths inside `dir`, whatever they were set to.
 ///
 /// Call while holding `helm_testkit::env::env_lock`.
 pub(crate) fn pin_stores_in(dir: &Path) -> PinnedStores {
