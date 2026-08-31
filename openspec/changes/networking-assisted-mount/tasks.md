@@ -5,9 +5,9 @@
 
 ## 2. Platform and core
 
-- [ ] 2.1 Add test-first SMB host/share validation, URL encoding, and platform command planning in `helm-platform`.
-- [ ] 2.2 Extend the injected system opener with test-first URL recording/refusal and detached production launch.
-- [ ] 2.3 Wire the assistance query and `locations.open_smb_assist` command through core with typed validation/open failures.
+- [x] 2.1 Add test-first SMB host/share validation, URL encoding, and platform command planning in `helm-platform`.
+- [x] 2.2 Extend the injected system opener with test-first URL recording/refusal and detached production launch.
+- [x] 2.3 Wire the assistance query and `locations.open_smb_assist` command through core with typed validation/open failures.
 
 ## 3. Product surfaces
 

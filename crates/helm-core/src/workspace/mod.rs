@@ -42,8 +42,9 @@
 //!   [`helm_platform::editor::EditorLauncher`].
 //! - [`terminal`] — external terminal open (`shell.open_terminal`) via
 //!   injectable [`helm_platform::terminal::TerminalLauncher`].
-//! - [`open_system`] — OS default handler open (`file.open_system`) via
-//!   injectable [`helm_platform::opener::SystemOpener`].
+//! - [`open_system`] — OS default handler opens (`file.open_system` and
+//!   `locations.open_smb_assist`) via injectable
+//!   [`helm_platform::opener::SystemOpener`].
 //! - [`quick_view`] — quick-view overlay (`view.quick_toggle` + sync /
 //!   window queries), independent of the F3 [`view`] session.
 //! - [`session_persist`] — open/restore from [`crate::SessionStore`],

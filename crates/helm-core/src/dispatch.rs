@@ -70,8 +70,8 @@ use helm_api::{
     DiscoveryError as ApiDiscoveryError, Event, HotlistEntry, JobConflict, JobError,
     JobErrorWindow, JobInfo, JobProgress, JobSubmission, LocationInfo,
     LocationKind as ApiLocationKind, PaneSide, PaneSnapshot, Query, QueryResult,
-    SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabHistory, TabSnapshot, UndoInfo,
-    UndoState, VPathRepr, WorkspaceSnapshot,
+    SmbMountAssistance, SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabHistory,
+    TabSnapshot, UndoInfo, UndoState, VPathRepr, WorkspaceSnapshot,
 };
 use helm_vfs::{FileType, VPath};
 
@@ -799,9 +799,18 @@ fn handle_query_core(
                 discovered_locations_snapshot(workspace),
             ))
         }
-        Query::SmbMountAssistance(_) => Err(CoreError::CommandNotWired(
-            "Query::SmbMountAssistance".to_owned(),
-        )),
+        Query::SmbMountAssistance(request) => {
+            let plan = helm_platform::smb_mount::plan_smb_mount(&request.host, &request.share)
+                .map_err(|err| CoreError::InvalidArguments {
+                    id: "Query::SmbMountAssistance".to_owned(),
+                    message: err.to_string(),
+                })?;
+            Ok(QueryResult::SmbMountAssistance(SmbMountAssistance {
+                os: plan.os,
+                url: plan.url,
+                command: plan.command,
+            }))
+        }
         Query::TabHistory => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::TabHistory(tab_history_snapshot(workspace)))

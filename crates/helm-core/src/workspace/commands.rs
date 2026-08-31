@@ -111,9 +111,9 @@ use crate::command::{
     ConnectionsSaveArgs, CursorToArgs, DeletePermanentArgs, FileEditArgs, FileOpenSystemArgs,
     FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs,
     LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
-    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, Registry,
-    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, TrashArgs,
-    ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs,
+    LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
+    Registry, SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs,
+    TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs,
     ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 use crate::connections::{ConnectionKind, SavedConnection};
@@ -456,6 +456,10 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<LocationsOpenArgs, _>(
         CommandId::new("locations.open"),
         |ws, args: LocationsOpenArgs| ws.open_location(&args.id, args.pane),
+    )?;
+    registry.attach_handler::<LocationsOpenSmbAssistArgs, _>(
+        CommandId::new("locations.open_smb_assist"),
+        |ws, args: LocationsOpenSmbAssistArgs| ws.open_smb_assist(&args.host, &args.share),
     )?;
     registry.attach_handler::<LocationsConnectArgs, _>(
         CommandId::new("locations.connect"),

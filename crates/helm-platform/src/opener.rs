@@ -1,23 +1,22 @@
 //! Portable "open with the OS default handler" port (`file.open_system`).
 //!
-//! `helm-platform` owns OS process spawn for handing a local path to the
-//! platform's default handler — the `xdg-open` family. Callers (core
-//! `file.open_system`) go through [`SystemOpener`] and never call
-//! `std::process` directly.
+//! `helm-platform` owns OS process spawn for handing a local path or URL to
+//! the platform's default handler — the `xdg-open` family. Callers go
+//! through [`SystemOpener`] and never call `std::process` directly.
 //!
 //! # Backends
 //!
 //! | Type | Role |
 //! | ---- | ---- |
 //! | [`OsSystemOpener`] | Production — detached `Command::spawn` of the platform opener |
-//! | [`FakeOpener`] | Tests — records opened paths; can refuse |
+//! | [`FakeOpener`] | Tests — records or refuses paths and URLs independently |
 //!
 //! # Platform openers
 //!
 //! There is no environment override (unlike [`crate::editor`] /
 //! [`crate::terminal`]) — the opener program is the platform's own default
 //! handler, fixed per OS (the binary may still be missing at spawn time —
-//! that surfaces as [`OpenerError::Spawn`]):
+//! that surfaces as a typed [`OpenerError`]):
 //!
 //! | OS | Opener |
 //! | -- | ------ |
@@ -30,6 +29,7 @@
 //! `helm_platform::opener::…` imports — same module-path style as
 //! [`crate::editor`].
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -65,6 +65,22 @@ pub enum OpenerError {
         /// Human-readable reason for the refusal.
         reason: String,
     },
+
+    /// No platform default opener is defined for URL handoffs on this target.
+    #[error("no system URL opener is available for `{url}`: {hint}")]
+    UrlNotConfigured { url: String, hint: String },
+
+    /// The OS refused to spawn the opener process for a URL.
+    #[error("cannot spawn system opener `{opener}` for URL `{url}`: {reason}")]
+    UrlSpawn {
+        opener: String,
+        url: String,
+        reason: String,
+    },
+
+    /// The launcher refused a URL without recording a successful open.
+    #[error("system-open URL launch refused for `{url}`: {reason}")]
+    UrlRefused { url: String, reason: String },
 }
 
 /// Injectable seam for handing a local OS path to the platform's default
@@ -84,6 +100,10 @@ pub trait SystemOpener: Send + Sync {
     /// Typed [`OpenerError`] variants for spawn failure, refusal, or an
     /// unsupported build target.
     fn open(&self, path: &Path) -> Result<(), OpenerError>;
+
+    /// Start the platform opener as a detached child with `url` as one exact
+    /// argument. Success reports only that the handler started.
+    fn open_url(&self, url: &str) -> Result<(), OpenerError>;
 }
 
 /// Production system opener: detached `std::process::Command` spawn of the
@@ -113,6 +133,20 @@ impl SystemOpener for OsSystemOpener {
             reason: err.to_string(),
         })
     }
+
+    fn open_url(&self, url: &str) -> Result<(), OpenerError> {
+        let mut cmd = url_opener_command(url).ok_or_else(|| OpenerError::UrlNotConfigured {
+            url: url.to_owned(),
+            hint: "no system URL opener is defined for this platform".to_owned(),
+        })?;
+        cmd.spawn()
+            .map(|_| ())
+            .map_err(|err| OpenerError::UrlSpawn {
+                opener: opener_program_name().to_owned(),
+                url: url.to_owned(),
+                reason: err.to_string(),
+            })
+    }
 }
 
 /// Build the platform opener [`Command`] for `path`, or `None` on a build
@@ -120,16 +154,24 @@ impl SystemOpener for OsSystemOpener {
 /// [`Command::arg`] call (never shell-joined), so paths containing spaces
 /// survive as one argument.
 fn opener_command(path: &Path) -> Option<Command> {
+    opener_command_arg(path.as_os_str())
+}
+
+fn url_opener_command(url: &str) -> Option<Command> {
+    opener_command_arg(OsStr::new(url))
+}
+
+fn opener_command_arg(target: &OsStr) -> Option<Command> {
     #[cfg(target_os = "linux")]
     {
         let mut cmd = Command::new("xdg-open");
-        cmd.arg(path);
+        cmd.arg(target);
         Some(cmd)
     }
     #[cfg(target_os = "macos")]
     {
         let mut cmd = Command::new("open");
-        cmd.arg(path);
+        cmd.arg(target);
         Some(cmd)
     }
     #[cfg(target_os = "windows")]
@@ -137,12 +179,12 @@ fn opener_command(path: &Path) -> Option<Command> {
         let mut cmd = Command::new("cmd");
         // `cmd /C start "" <path>` — the empty title argument keeps `start`
         // from mistaking a quoted path for the window title.
-        cmd.arg("/C").arg("start").arg("").arg(path);
+        cmd.arg("/C").arg("start").arg("").arg(target);
         Some(cmd)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
-        let _ = path;
+        let _ = target;
         None
     }
 }
@@ -180,6 +222,10 @@ struct FakeOpenerState {
     opened: Vec<PathBuf>,
     /// Paths that return [`OpenerError::Refused`] without recording.
     refuse: Vec<PathBuf>,
+    /// Successfully opened URLs, in call order.
+    opened_urls: Vec<String>,
+    /// URLs that return [`OpenerError::UrlRefused`] without recording.
+    refuse_urls: Vec<String>,
 }
 
 impl FakeOpener {
@@ -207,6 +253,24 @@ impl FakeOpener {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.opened.clone()
     }
+
+    /// Configure `url` to be refused without affecting path opens.
+    pub fn refuse_url(&self, url: impl Into<String>) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.refuse_urls.push(url.into());
+    }
+
+    /// URLs from successful opens, in call order.
+    pub fn opened_urls(&self) -> Vec<String> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.opened_urls.clone()
+    }
 }
 
 impl SystemOpener for FakeOpener {
@@ -224,6 +288,21 @@ impl SystemOpener for FakeOpener {
         }
 
         guard.opened.push(path.to_path_buf());
+        Ok(())
+    }
+
+    fn open_url(&self, url: &str) -> Result<(), OpenerError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.refuse_urls.iter().any(|refused| refused == url) {
+            return Err(OpenerError::UrlRefused {
+                url: url.to_owned(),
+                reason: "FakeOpener configured to refuse this URL".to_owned(),
+            });
+        }
+        guard.opened_urls.push(url.to_owned());
         Ok(())
     }
 }
@@ -288,6 +367,27 @@ mod tests {
         assert_eq!(fake.opened(), vec![a, b]);
     }
 
+    #[test]
+    fn fake_opener_records_and_refuses_urls_separately_from_paths() {
+        let fake = FakeOpener::new();
+        let path = PathBuf::from("/tmp/report.pdf");
+        let accepted = "smb://nas.local/Public";
+        let refused = "smb://nas.local/Private";
+
+        fake.refuse_url(refused);
+        fake.open(&path).expect("path remains accepted");
+        fake.open_url(accepted)
+            .expect("unconfigured URL is accepted");
+        let error = fake.open_url(refused).expect_err("configured URL refusal");
+
+        assert!(matches!(
+            error,
+            OpenerError::UrlRefused { url, .. } if url == refused
+        ));
+        assert_eq!(fake.opened(), vec![path]);
+        assert_eq!(fake.opened_urls(), vec![accepted.to_owned()]);
+    }
+
     /// Compile-time + runtime proof that [`SystemOpener`] is object-safe and
     /// `Send + Sync`, via a tiny refuse-all double.
     #[test]
@@ -299,6 +399,13 @@ mod tests {
                 Err(OpenerError::Refused {
                     path: path.display().to_string(),
                     reason: "test double refuses all opens".to_string(),
+                })
+            }
+
+            fn open_url(&self, url: &str) -> Result<(), OpenerError> {
+                Err(OpenerError::UrlRefused {
+                    url: url.to_owned(),
+                    reason: "test double refuses all opens".to_owned(),
                 })
             }
         }
@@ -335,5 +442,17 @@ mod tests {
             args.iter().any(|a| a == "/tmp/my folder/my file.pdf"),
             "the path must appear as a single whole argument, got {args:?}"
         );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn opener_command_keeps_smb_url_as_one_argument() {
+        let url = "smb://nas.local/Team%20Files";
+        let cmd = url_opener_command(url).expect("this platform has a documented opener");
+        let matching: Vec<_> = cmd
+            .get_args()
+            .filter(|arg| arg.to_string_lossy() == url)
+            .collect();
+        assert_eq!(matching.len(), 1, "URL must be one exact argv value");
     }
 }

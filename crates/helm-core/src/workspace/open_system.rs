@@ -1,8 +1,9 @@
-//! Open with the OS default handler (`file.open_system`) on [`Workspace`].
+//! Open local paths and validated SMB URLs with the OS default handler.
 
 use std::sync::Arc;
 
 use helm_platform::opener::{OpenerError, OsSystemOpener, SystemOpener};
+use helm_platform::smb_mount::plan_smb_mount;
 use helm_vfs::{VPath, VfsError};
 
 use crate::error::{CoreError, Result};
@@ -50,6 +51,20 @@ impl Workspace {
 
         self.system_opener
             .open(&os_path)
+            .map_err(map_open_system_launch)
+    }
+
+    /// Validate an SMB endpoint and hand its canonical URL to the OS.
+    ///
+    /// The command accepts only `host` and `share`; the trusted platform
+    /// planner constructs the URL here immediately before it is opened.
+    pub fn open_smb_assist(&mut self, host: &str, share: &str) -> Result<()> {
+        let plan = plan_smb_mount(host, share).map_err(|err| CoreError::InvalidArguments {
+            id: "locations.open_smb_assist".to_owned(),
+            message: err.to_string(),
+        })?;
+        self.system_opener
+            .open_url(&plan.url)
             .map_err(map_open_system_launch)
     }
 }

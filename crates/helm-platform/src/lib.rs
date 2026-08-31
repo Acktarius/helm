@@ -90,6 +90,7 @@ pub mod editor;
 pub mod opener;
 pub mod paths;
 mod rename_no_replace;
+pub mod smb_mount;
 pub mod terminal;
 pub mod trash;
 

@@ -1,0 +1,146 @@
+#![allow(clippy::expect_used, clippy::panic)]
+
+use std::sync::Arc;
+
+use helm_api::{ApiErrorKind, Query, QueryResult, SmbMountAssistanceRequest};
+use helm_core::{build_registry, default_keymap, handle_query, Workspace};
+use helm_platform::opener::{FakeOpener, SystemOpener};
+use helm_platform::smb_mount::plan_smb_mount;
+use helm_testkit::FakeVfs;
+use helm_vfs::{MountTable, VPath};
+use serde_json::json;
+
+fn workspace() -> Workspace {
+    let vfs = FakeVfs::builder().dir("/").build();
+    let mut mounts = MountTable::new();
+    mounts.mount(VPath::from_segments(Vec::new()), Arc::new(vfs));
+    Workspace::new(
+        mounts,
+        VPath::parse("/").expect("left root"),
+        VPath::parse("/").expect("right root"),
+    )
+    .expect("workspace")
+}
+
+#[test]
+fn query_returns_the_platform_plan_without_requiring_workspace_state() {
+    let registry = build_registry().expect("registry");
+    let keymap = default_keymap().expect("keymap");
+    let result = handle_query(
+        None,
+        &registry,
+        &keymap,
+        Query::SmbMountAssistance(SmbMountAssistanceRequest {
+            host: "nas.local".into(),
+            share: "Team Files".into(),
+        }),
+    )
+    .expect("pure assistance query");
+    let QueryResult::SmbMountAssistance(actual) = result else {
+        panic!("expected SMB assistance result");
+    };
+    let expected = plan_smb_mount("nas.local", "Team Files").expect("platform plan");
+    assert_eq!(actual.os, expected.os);
+    assert_eq!(actual.url, expected.url);
+    assert_eq!(actual.command, expected.command);
+}
+
+#[test]
+fn invalid_query_endpoint_is_a_typed_error() {
+    let registry = build_registry().expect("registry");
+    let keymap = default_keymap().expect("keymap");
+    let error = handle_query(
+        None,
+        &registry,
+        &keymap,
+        Query::SmbMountAssistance(SmbMountAssistanceRequest {
+            host: "user@nas.local".into(),
+            share: "Public".into(),
+        }),
+    )
+    .expect_err("host delimiter must be refused");
+    assert_eq!(error.kind, ApiErrorKind::InvalidArguments);
+    assert!(error.reason.contains("SMB host"));
+}
+
+#[test]
+fn registered_command_rebuilds_and_opens_only_the_validated_url() {
+    let mut ws = workspace();
+    let fake = Arc::new(FakeOpener::new());
+    ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
+    let registry = build_registry().expect("registry");
+
+    registry
+        .dispatch(
+            &mut ws,
+            "locations.open_smb_assist",
+            json!({"host": "nas.local", "share": "Team Files"}),
+        )
+        .expect("registered assistance command");
+
+    assert_eq!(
+        fake.opened_urls(),
+        vec!["smb://nas.local/Team%20Files".to_owned()]
+    );
+    assert!(fake.opened().is_empty(), "URL must not use the path port");
+}
+
+#[test]
+fn command_rejects_invalid_or_arbitrary_url_input_before_the_opener() {
+    let mut ws = workspace();
+    let fake = Arc::new(FakeOpener::new());
+    ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
+    let registry = build_registry().expect("registry");
+
+    let invalid = registry
+        .dispatch(
+            &mut ws,
+            "locations.open_smb_assist",
+            json!({"host": "nas.local", "share": "../Private"}),
+        )
+        .expect_err("invalid share");
+    assert!(matches!(
+        invalid,
+        helm_core::CoreError::InvalidArguments { ref id, .. }
+            if id == "locations.open_smb_assist"
+    ));
+
+    let arbitrary = registry
+        .dispatch(
+            &mut ws,
+            "locations.open_smb_assist",
+            json!({
+                "host": "nas.local",
+                "share": "Public",
+                "url": "file:///tmp/not-allowed"
+            }),
+        )
+        .expect_err("unknown URL field");
+    assert!(matches!(
+        arbitrary,
+        helm_core::CoreError::InvalidArguments { ref id, .. }
+            if id == "locations.open_smb_assist"
+    ));
+    assert!(fake.opened_urls().is_empty());
+}
+
+#[test]
+fn url_opener_refusal_maps_to_typed_api_error_without_a_false_open() {
+    let mut ws = workspace();
+    let fake = Arc::new(FakeOpener::new());
+    fake.refuse_url("smb://nas.local/Public");
+    ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
+    let registry = build_registry().expect("registry");
+
+    let core_error = registry
+        .dispatch(
+            &mut ws,
+            "locations.open_smb_assist",
+            json!({"host": "nas.local", "share": "Public"}),
+        )
+        .expect_err("fake refusal");
+    let api_error: helm_api::ApiError = core_error.into();
+    assert_eq!(api_error.kind, ApiErrorKind::SystemOpenLaunch);
+    assert!(api_error.reason.contains("URL launch refused"));
+    assert!(fake.opened_urls().is_empty());
+}
