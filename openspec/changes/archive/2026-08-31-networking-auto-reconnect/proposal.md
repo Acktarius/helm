@@ -40,3 +40,8 @@ workspace construction and fixture proof, `helm-desktop` startup/bridge diagnost
 the diagnostics frontend, session and networking docs, and relevant OpenSpec/ADR
 records. It changes no TOML schema, dependency, public command/query shape, SFTP
 transport retry policy, or credential boundary.
+
+## Decision record
+
+This change is recorded as ADR-0091
+(`docs/adr/0091-reconnect-before-remote-session-restore.md`).

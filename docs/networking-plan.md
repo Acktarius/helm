@@ -120,7 +120,7 @@ it does not compose remote identity.
 | G4 | Resolved in slice 2: Network/SFTP chips have remote-family accents. | `styles/base.css`, `FilePanel.tsx` |
 | G5 | Resolved in slice 4: a workspace-owned worker keeps the bounded discovery cache live and invalidates open menus. | ADR-0086, `workspace/locations.rs` |
 | G6 | Resolved in slice 5: eight DNS-SD types and bounded Publication Services WS-Discovery share one composite probe. | ADR-0089, `discovery.rs` |
-| G7 | Resolved in Slice 7: reconnect saved SFTP Locations before session restore and refuse local resolution below reserved `/remote/sftp`. | ADR-0091, `networking-auto-reconnect` |
+| G7 | Resolved in Slice 7: reconnect saved SFTP Locations before session restore and refuse local resolution below reserved `/remote/sftp`. | ADR-0091, `openspec/changes/archive/2026-08-31-networking-auto-reconnect/` |
 
 Startup remains best-effort: reconnect and remote-tab failures fall back to the safe
 local root and are visible without exposing credentials. Continuous LAN discovery

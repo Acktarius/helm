@@ -4,7 +4,7 @@
   "steps": [
     {
       "name": "cli-session-auto-reconnect-loop",
-      "cmd": "bash openspec/changes/networking-auto-reconnect/scripts/e2e-networking-auto-reconnect.sh",
+      "cmd": "bash openspec/changes/archive/2026-08-31-networking-auto-reconnect/scripts/e2e-networking-auto-reconnect.sh",
       "expect": "NETWORKING_AUTO_RECONNECT_OK .*restored=true .*remote=true .*failure_visible=true .*collision_refused=true",
       "timeoutMs": 600000
     }

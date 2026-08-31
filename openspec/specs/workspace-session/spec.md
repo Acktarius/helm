@@ -320,6 +320,13 @@ rather than resolve them against the directory it did open. The names identify e
 directory; resolving them against a different listing can put the cursor on an unrelated file that
 happens to share a name, which a destructive command dispatched at launch would then act on.
 
+A saved path below the core-owned `/remote/sftp` namespace SHALL be treated as a
+remote-provider path. Restore MUST open it only when a currently registered remote
+Location covers that path by whole segments. If no matching remote is registered or
+the remote open fails, the tab SHALL fall back to the safe root, MUST NOT open a local
+directory at the same VPath, and SHALL add a bounded, secret-free issue to the restore
+report.
+
 #### Scenario: Restored tabs and active side
 
 - **WHEN** a snapshot with left tabs `/a` and `/b` (active `/b`), right tab
@@ -352,8 +359,18 @@ happens to share a name, which a destructive command dispatched at launch would 
   open succeeds, and that root contains an entry whose name matches the saved cursor name
 - **THEN** the restored tab has no cursor and an empty selection
 
-Note that an *absent* path does not reach this case: the store substitutes its default tab path while
-loading, so the tab opens that instead and never falls back. The parse guard is what this scenario
+#### Scenario: Missing SFTP mount cannot collide with local data
+
+- **WHEN** a saved tab path is below `/remote/sftp`, no registered remote Location covers it, and the local provider contains the same path and basename
+- **THEN** restore uses the safe root, applies no saved cursor or selection, and reports the remote fallback instead of opening the local collision
+
+#### Scenario: Registered SFTP mount restores the saved tab
+
+- **WHEN** a saved tab path is below a registered remote Location root and that remote directory opens
+- **THEN** restore keeps the saved path and its listing comes from the registered remote provider
+
+Note that an *absent* path does not reach the unparseable case: the store substitutes its default tab path while
+loading, so the tab opens that instead and never falls back. The parse guard is what that scenario
 exercises.
 
 ### Requirement: Workspace captures, debounces, and flushes session state

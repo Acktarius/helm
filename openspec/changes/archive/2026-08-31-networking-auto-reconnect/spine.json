@@ -36,7 +36,7 @@
       "writes": "NETWORKING_AUTO_RECONNECT_OK verdict",
       "reads": "real session and connection stores, fake credentials, and remote listing",
       "uiConsumer": "N/A",
-      "evidence": "openspec/changes/networking-auto-reconnect/scripts/e2e-networking-auto-reconnect.sh and Forge e2e results"
+      "evidence": "openspec/changes/archive/2026-08-31-networking-auto-reconnect/scripts/e2e-networking-auto-reconnect.sh and Forge e2e results"
     }
   ]
 }

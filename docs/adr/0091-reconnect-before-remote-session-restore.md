@@ -3,8 +3,8 @@
 - **Status**: Accepted
 - **Date**: 2026-08-31
 - **Area**: helm-core / session restore / saved SFTP connections
-- **Related**: openspec/changes/networking-auto-reconnect/, ADR-0040, ADR-0053,
-  ADR-0054
+- **Related**: openspec/changes/archive/2026-08-31-networking-auto-reconnect/,
+  ADR-0040, ADR-0053, ADR-0054
 
 ## Context
 
@@ -73,7 +73,8 @@ startup diagnostics. Passwords and keychain values never enter the report.
 
 ## References
 
-- Change: `openspec/changes/networking-auto-reconnect/`
-- Design: `openspec/changes/networking-auto-reconnect/design.md`
-- Connection delta: `openspec/changes/networking-auto-reconnect/specs/connection-manager/spec.md`
-- Session delta: `openspec/changes/networking-auto-reconnect/specs/workspace-session/spec.md`
+- Archive: `openspec/changes/archive/2026-08-31-networking-auto-reconnect/`
+- Design: `openspec/changes/archive/2026-08-31-networking-auto-reconnect/design.md`
+- Canonical connection spec: `openspec/specs/connection-manager/spec.md`
+- Canonical session spec: `openspec/specs/workspace-session/spec.md`
+- Canonical desktop shell spec: `openspec/specs/desktop-shell/spec.md`
