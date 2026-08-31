@@ -13,7 +13,9 @@ use helm_core::{
 };
 use helm_platform::discovery::{
     DiscoveredService, DiscoveryError, DiscoveryProbe, DiscoverySnapshot, FakeDiscovery,
-    SERVICE_TYPE_SFTP_SSH, SERVICE_TYPE_SMB,
+    SERVICE_TYPE_AFP, SERVICE_TYPE_DEVICE_INFO, SERVICE_TYPE_FTP, SERVICE_TYPE_NFS,
+    SERVICE_TYPE_SFTP_SSH, SERVICE_TYPE_SMB, SERVICE_TYPE_WEBDAV, SERVICE_TYPE_WEBDAVS,
+    SERVICE_TYPE_WSD_COMPUTER,
 };
 use helm_testkit::FakeVfs;
 use helm_vfs::{MountTable, VPath};
@@ -44,6 +46,25 @@ fn service(
         host,
         port,
         txt: HashMap::new(),
+    }
+}
+
+fn service_with_txt(
+    instance_name: &str,
+    service_type: &str,
+    host: &str,
+    port: u16,
+    txt: &[(&str, &str)],
+) -> DiscoveredService {
+    DiscoveredService {
+        instance_name: instance_name.into(),
+        service_type: service_type.into(),
+        host: host.into(),
+        port,
+        txt: txt
+            .iter()
+            .map(|(key, value)| ((*key).into(), (*value).into()))
+            .collect(),
     }
 }
 
@@ -177,6 +198,118 @@ fn advisory_discovery_kinds_cross_the_real_query_dispatch_mapping() {
             "dispatch must expose no secret fields: {fields:?}"
         );
     }
+}
+
+#[test]
+fn broader_services_map_and_device_info_enriches_only_the_exact_machine_host() {
+    let services = vec![
+        service_with_txt("nas", SERVICE_TYPE_AFP, "NAS.Local.", 548, &[]),
+        service_with_txt("archive", SERVICE_TYPE_NFS, "archive.local.", 2049, &[]),
+        service_with_txt("Docs", SERVICE_TYPE_WEBDAV, "docs.local.", 80, &[]),
+        service_with_txt(
+            "Secure Docs",
+            SERVICE_TYPE_WEBDAVS,
+            "secure.local.",
+            443,
+            &[],
+        ),
+        service_with_txt("Transfers", SERVICE_TYPE_FTP, "ftp.local.", 21, &[]),
+        service_with_txt(
+            "Windows computer",
+            SERVICE_TYPE_WSD_COMPUTER,
+            "192.0.2.19",
+            445,
+            &[("provenance", "ws-discovery")],
+        ),
+        service_with_txt("Build Box", SERVICE_TYPE_SFTP_SSH, "build.local.", 22, &[]),
+        service_with_txt(
+            "nas-device",
+            SERVICE_TYPE_DEVICE_INFO,
+            "nas.local",
+            9,
+            &[("model", "  Synology DS920+  ")],
+        ),
+        service_with_txt(
+            "archive-device",
+            SERVICE_TYPE_DEVICE_INFO,
+            "ARCHIVE.LOCAL.",
+            9,
+            &[("model", ""), ("vendor", "Acme Storage")],
+        ),
+        service_with_txt(
+            "descriptive-label",
+            SERVICE_TYPE_DEVICE_INFO,
+            "DOCS.LOCAL.",
+            9,
+            &[("model", "Should not replace Docs")],
+        ),
+        service_with_txt(
+            "near-match",
+            SERVICE_TYPE_DEVICE_INFO,
+            "docs-2.local.",
+            9,
+            &[("model", "Wrong host")],
+        ),
+        service_with_txt(
+            "unmatched",
+            SERVICE_TYPE_DEVICE_INFO,
+            "orphan.local.",
+            9,
+            &[("model", "Must not become a row")],
+        ),
+    ];
+    let mut ws = workspace();
+    ws.set_discovery_probe(Arc::new(FakeDiscovery::with_services(services)));
+    let registry = build_registry().expect("registry");
+    let keymap = default_keymap().expect("keymap");
+
+    registry
+        .dispatch(&mut ws, "locations.discover", json!({"timeout_ms": 1}))
+        .expect("broader discovery");
+    let result = handle_query(
+        Some(&mut ws),
+        &registry,
+        &keymap,
+        Query::DiscoveredLocations,
+    )
+    .expect("query broader discovery");
+    let QueryResult::DiscoveredLocations(snapshot) = result else {
+        panic!("expected QueryResult::DiscoveredLocations");
+    };
+
+    assert_eq!(snapshot.candidates.len(), 7, "device-info is metadata only");
+    assert_eq!(
+        snapshot
+            .candidates
+            .iter()
+            .map(|candidate| (candidate.instance_name.as_str(), candidate.kind))
+            .collect::<Vec<_>>(),
+        vec![
+            ("Acme Storage", DiscoveredKind::OsMount),
+            ("Build Box", DiscoveredKind::Sftp),
+            ("Docs", DiscoveredKind::External),
+            ("Secure Docs", DiscoveredKind::External),
+            ("Synology DS920+", DiscoveredKind::OsMount),
+            ("Transfers", DiscoveredKind::External),
+            ("Windows computer", DiscoveredKind::OsMount),
+        ]
+    );
+    assert!(snapshot.candidates.iter().all(|candidate| {
+        candidate.location_id.is_none()
+            && candidate.service_type != SERVICE_TYPE_DEVICE_INFO
+            && candidate.instance_name != "Wrong host"
+            && candidate.instance_name != "Should not replace Docs"
+            && candidate.instance_name != "Must not become a row"
+    }));
+    assert_eq!(
+        snapshot
+            .candidates
+            .iter()
+            .find(|candidate| candidate.service_type == SERVICE_TYPE_WEBDAV)
+            .map(|candidate| candidate.instance_name.as_str()),
+        Some("Docs"),
+        "a descriptive label must survive both same-host and near-host metadata"
+    );
 }
 
 #[test]

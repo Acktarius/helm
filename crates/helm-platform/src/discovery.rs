@@ -1,18 +1,20 @@
 //! LAN service discovery behind a portable trait.
 //!
 //! `helm-platform` is the only crate allowed multicast / `#[cfg(target_os)]`
-//! branching for DNS-SD. Callers go through [`DiscoveryProbe`] and never open
-//! sockets themselves. Each browse is one-shot and bounded; core may repeat it
-//! in a workspace-owned worker while `helm-cli discover` calls it once.
+//! branching for LAN discovery. Callers go through [`DiscoveryProbe`] and never
+//! open sockets themselves. Each browse is one-shot and bounded; core may repeat
+//! it in a workspace-owned worker while `helm-cli discover` calls it once.
 //!
 //! # Backends
 //!
 //! | Type | Role |
 //! | ---- | ---- |
-//! | [`MdnsDiscoveryProbe`] | Production — one-shot browse via [`mdns_sd`] |
+//! | [`LanDiscoveryProbe`] | Production — concurrent DNS-SD + WS-Discovery composite |
+//! | [`MdnsDiscoveryProbe`] | DNS-SD child — eight service types via [`mdns_sd`] |
+//! | [`WsDiscoveryProbe`] | WS-Discovery child — Publication Services computers |
 //! | [`FakeDiscovery`] | Tests / CI — fixture-backed; never opens network sockets |
 //!
-//! Inject either behind `dyn DiscoveryProbe`. Prefer
+//! Inject the production composite or a fake behind `dyn DiscoveryProbe`. Prefer
 //! `helm_platform::discovery::…` imports — same module-path style as
 //! [`crate::drives`] / [`crate::trash`].
 
@@ -69,13 +71,13 @@ const MDNS_SERVICE_TYPES: [&str; 8] = [
     SERVICE_TYPE_DEVICE_INFO,
 ];
 
-/// Failures from a discovery browse (per service type or daemon setup).
+/// Failures from a discovery browse (per service type, protocol, or setup).
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum DiscoveryError {
-    /// Browsing one DNS-SD service type failed; other types may still succeed.
+    /// Browsing one service type or protocol failed; other work may still succeed.
     #[error("discovery browse failed for `{service_type}`: {reason}")]
     BrowseFailed {
-        /// DNS-SD service type that failed (e.g. [`SERVICE_TYPE_SMB`]).
+        /// Service/protocol identifier that failed (e.g. [`SERVICE_TYPE_SMB`]).
         service_type: String,
         /// Human-readable reason (must not include secrets).
         reason: String,
@@ -88,15 +90,15 @@ pub type Result<T> = std::result::Result<T, DiscoveryError>;
 /// One resolved LAN service instance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredService {
-    /// Human-facing instance name (DNS-SD instance label).
+    /// Human-facing DNS-SD instance name or synthetic WS-Discovery label.
     pub instance_name: String,
-    /// Full DNS-SD type including domain (e.g. [`SERVICE_TYPE_SMB`]).
+    /// DNS-SD type or synthetic protocol identifier (e.g. [`SERVICE_TYPE_SMB`]).
     pub service_type: String,
     /// Hostname or address usable for connect / mount hints.
     pub host: String,
     /// Service port.
     pub port: u16,
-    /// Optional non-secret TXT key/value pairs (never treat as credentials).
+    /// Optional non-secret discovery metadata (never treat as credentials).
     pub txt: HashMap<String, String>,
 }
 
@@ -112,11 +114,11 @@ pub struct DiscoverySnapshot {
     pub errors: Vec<DiscoveryError>,
 }
 
-/// Injectable seam for LAN DNS-SD discovery.
+/// Injectable seam for one bounded LAN discovery snapshot.
 ///
-/// Production: [`MdnsDiscoveryProbe`]. Tests / CI: [`FakeDiscovery`].
+/// Production: [`LanDiscoveryProbe`]. Tests / CI: [`FakeDiscovery`].
 pub trait DiscoveryProbe: Send + Sync {
-    /// One-shot browse for the supported service types, bounded by `timeout`.
+    /// One-shot browse for supported services and protocols, bounded by `timeout`.
     ///
     /// Must not hang indefinitely when the network is silent. Partial failures
     /// appear in [`DiscoverySnapshot::errors`] without dropping successes.

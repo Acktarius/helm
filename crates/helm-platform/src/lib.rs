@@ -9,7 +9,7 @@
 //! - [`terminal`] — external terminal launch port (`TerminalLauncher`, `OsTerminalLauncher`, …)
 //! - [`opener`] — "open with OS default handler" port (`SystemOpener`, `OsSystemOpener`, …)
 //! - [`credentials`] — OS keychain port (`CredentialStore`, `OsKeychain`, …)
-//! - [`discovery`] — LAN DNS-SD browse (`DiscoveryProbe`, `FakeDiscovery`, …)
+//! - [`discovery`] — bounded DNS-SD + WS-Discovery LAN browse (`DiscoveryProbe`, …)
 //! - [`paths`] — Helm data-directory resolution
 //!
 //! # Consuming the trash port
@@ -70,14 +70,15 @@
 //!
 //! ```ignore
 //! use helm_platform::discovery::{
-//!     DiscoveryProbe, FakeDiscovery, MdnsDiscoveryProbe, SERVICE_TYPE_SMB,
+//!     DiscoveryProbe, FakeDiscovery, LanDiscoveryProbe, SERVICE_TYPE_SMB,
 //!     SERVICE_TYPE_SFTP_SSH,
 //! };
 //! ```
 //!
-//! Production injects [`discovery::MdnsDiscoveryProbe`]; tests / CI inject
-//! [`discovery::FakeDiscovery`] (JSON fixture). Discover lists candidates only
-//! — it does not register Locations (callers: `locations.discover` /
+//! Production injects [`discovery::LanDiscoveryProbe`], which concurrently
+//! composes DNS-SD and WS-Discovery under one caller deadline. Tests / CI inject
+//! [`discovery::FakeDiscovery`] (JSON fixture). Discover lists candidates only;
+//! it does not register Locations (callers: `locations.discover` /
 //! `helm-cli discover`).
 
 use thiserror::Error;

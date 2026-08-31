@@ -1,5 +1,5 @@
 //! Integration tests for `helm-cli discover --discovery-fixture`
-//! (Phase 5 mDNS discovery). Uses FakeDiscovery JSON so CI never needs LAN.
+//! (Phase 5 composite LAN discovery). Uses FakeDiscovery JSON so CI never needs LAN.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::fs;

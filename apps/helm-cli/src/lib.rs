@@ -21,8 +21,10 @@
 //!
 //! `keymap resolve` (Task 8.4) and `commands list` (Task 8.5) prove the
 //! keymap and registry layers headless; `drives` proves platform drive
-//! enumeration headless; `discover` proves LAN DNS-SD browse headless via
-//! an injectable discovery fixture. Neither has a wire-level `Query`/
+//! enumeration headless; `discover` proves one bounded composite LAN browse
+//! (eight DNS-SD types plus WS-Discovery) via an injectable discovery fixture.
+//! It exits after that one snapshot; only desktop repeats discovery. Neither
+//! has a wire-level `Query`/
 //! `Command` representation at all (chord resolution and fuzzy registry
 //! search are both absent from `helm-api`'s `Query` enum, and drive /
 //! discovery enumeration predate or sit beside the wire API) — see their
@@ -94,7 +96,7 @@ use helm_core::list_window;
 #[cfg(feature = "dev-fixtures")]
 use helm_core::ListingSession;
 use helm_core::{
-    build_registry, candidate_from_service, default_keymap_with_user_overrides, handle_command,
+    build_registry, candidates_from_services, default_keymap_with_user_overrides, handle_command,
     handle_query, locations_from_snapshot, to_api_event, AutoReconnectOptions, ConnectionKind,
     ConnectionStore, DiscoveredKind, EventSubscription, HotlistStore, Keymap, LocationKind,
     Registry, SavedConnection, Workspace,
@@ -1029,7 +1031,7 @@ Pane directives require the literal side `left` or `right`."
         #[arg(long, value_name = "FILE")]
         drives_fixture: Option<PathBuf>,
     },
-    /// Browse LAN DNS-SD services (SMB / SFTP) via `helm-platform` discovery.
+    /// Browse the bounded DNS-SD + WS-Discovery LAN composite once.
     ///
     /// Does **not** register Locations — candidates are connect/mount hints
     /// only. CI / product loops inject `--discovery-fixture` JSON
@@ -5384,7 +5386,7 @@ pub fn run_drives(
     Ok(out)
 }
 
-/// Browse LAN DNS-SD services and print product candidates.
+/// Browse the LAN discovery composite once and print product candidates.
 ///
 /// Uses [`FakeDiscovery`] when `discovery_fixture` is set (CI / product loop);
 /// otherwise [`LanDiscoveryProbe`]. Optional `drives_fixture` supplies network
@@ -5421,10 +5423,7 @@ pub fn run_discover(
     }
 
     let mut out = String::new();
-    for svc in &snapshot.services {
-        let Some(candidate) = candidate_from_service(svc, &network) else {
-            continue;
-        };
+    for candidate in candidates_from_services(&snapshot.services, &network) {
         out.push_str(&format_discovered_candidate(&candidate));
         out.push('\n');
     }

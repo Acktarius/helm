@@ -1,17 +1,18 @@
 # Networking plan — discovery, connections, and remote-pane UX
 
-- **Status**: Slices 1–4 shipped; later slices remain proposals
+- **Status**: Slices 1–5 shipped; later slices remain proposals
 - **Date**: 2026-08-31
 - **Area**: `helm-platform` discovery/drives · `helm-core` locations/connections ·
   `helm-desktop` drive menu + pane chrome
 - **Related**: ADR-0032, ADR-0034, ADR-0036, ADR-0037, ADR-0038, ADR-0039,
-  ADR-0040, ADR-0056, ADR-0076, ADR-0085, ADR-0086 · [roadmap.md](roadmap.md) R12 ·
+  ADR-0040, ADR-0056, ADR-0076, ADR-0085, ADR-0086, ADR-0089 · [roadmap.md](roadmap.md) R12 ·
   [user-guide.md](user-guide.md) § Connections and network locations
 
 This document records where Helm's networking stands today and the proposed later
-slices. Slices 1–4 now ship: visible discovery, truthful remote pane identity, cached
-network availability, and a live desktop discovery cache. Items that change a recorded
-decision remain proposals and need an ADR before code.
+slices. Slices 1–5 now ship: visible discovery, truthful remote pane identity, cached
+network availability, a live desktop discovery cache, and broader DNS-SD plus bounded
+WS-Discovery. Items that change a recorded decision remain proposals and need an ADR
+before code.
 
 ---
 
@@ -51,14 +52,14 @@ opens it from **Alt+F1/F2**. There is no in-app "connect to `\\nas\share`".
 
 ### 1.3 Discovery — headless and desktop
 
-`crates/helm-platform/src/discovery.rs` performs a bounded **one-shot** mDNS/DNS-SD
-browse via `mdns-sd` (pinned `=0.19.1`) behind a portable `DiscoveryProbe` trait,
-with `FakeDiscovery` as the socket-free CI path (ADR-0039). The desktop-owned
-workspace worker repeats that unchanged probe; `helm-cli discover` calls it once and
-exits. It browses exactly two service types:
-
-- `_smb._tcp.local.` — OS-mount hint, correlated against mounted network Locations
-- `_sftp-ssh._tcp.local.` — connect target for `locations.connect`
+`crates/helm-platform/src/discovery.rs` performs a bounded **one-shot** composite LAN
+browse behind a portable `DiscoveryProbe` trait, with `FakeDiscovery` as the
+socket-free CI path (ADR-0039 / ADR-0089). `LanDiscoveryProbe` runs DNS-SD and
+WS-Discovery concurrently under one caller deadline. The desktop-owned workspace
+worker repeats that unchanged composite; `helm-cli discover` calls it once and exits.
+DNS-SD browses SMB, SFTP, AFP, NFS, WebDAV, secure WebDAV, FTP, and device-info.
+WS-Discovery accepts only related Microsoft Publication Services computer matches;
+it does not fetch metadata.
 
 `crates/helm-core/src/locations.rs:185` maps a `DiscoveredService` into a
 `DiscoveredLocationCandidate`. Per ADR-0039, **candidates are not Locations** —
@@ -70,10 +71,10 @@ snapshots, and debounces only `LocationsChanged` invalidations. Alt+F1/F2 render
 mounted and saved rows first, reads `Query::DiscoveredLocations`, and re-queries that
 cache when an invalidation arrives. Opening the menu performs no network I/O.
 
-Successful SMB/SFTP candidates remain visible beside typed partial browse errors. A
+Successful candidates from either backend remain visible beside typed partial browse errors. A
 startup failure stays visible in desktop diagnostics, while per-browse failures appear
 on the Discovered section. Discovery remains advisory: it never registers, mounts,
-authenticates, saves, or reconnects a Location.
+authenticates, saves, launches an external client, or reconnects a Location.
 
 | Consumer | Path | Discovery contract |
 | -------- | ---- | ------------------ |
@@ -85,7 +86,9 @@ authenticates, saves, or reconnects a Location.
 An SFTP candidate opens the existing connection form with nickname, host, and port
 prefilled; it does not fill credentials or save anything. A correlated SMB candidate
 opens its already-mounted Network Location. An unmounted SMB candidate is inert and
-says **Mount with OS**.
+says **Mount with OS**. AFP, NFS, and Publication Services computers give the same
+OS-mount advice. WebDAV, secure WebDAV, and FTP say **Use external client** and remain
+inert. Same-host device-info may improve a machine-like label but never creates a row.
 
 ### 1.4 Where remote-ness shows in the UI
 
@@ -106,43 +109,47 @@ it does not compose remote identity.
 
 | # | Gap | Evidence |
 | - | --- | -------- |
-| G1 | Resolved in slice 1: desktop Locations runs one-shot discovery and renders a Discovered section. | `LocationsOverlay.tsx`, `locations.ts` |
+| G1 | Resolved across slices 1 and 4: Slice 1 added the desktop Discovered section; Slice 4 moved browsing to the continuous workspace worker/cache. | `LocationsOverlay.tsx`, `locations.ts`, `workspace/locations.rs` |
 | G2 | Resolved in slice 2: SFTP pane chrome uses a saved nickname or direct server identity. | `provider_identity.rs`, `workspace/connections.rs` |
 | G3 | Resolved in slice 3: cached drive inspection maps Network rows to Available, Unavailable, or Unknown. | `availability.rs`, `drives.rs` |
 | G4 | Resolved in slice 2: Network/SFTP chips have remote-family accents. | `styles/base.css`, `FilePanel.tsx` |
 | G5 | Resolved in slice 4: a workspace-owned worker keeps the bounded discovery cache live and invalidates open menus. | ADR-0086, `workspace/locations.rs` |
-| G6 | Only two service types browsed; plain Windows shares often do not advertise over mDNS at all. | `discovery.rs` `SERVICE_TYPE_*` |
+| G6 | Resolved in slice 5: eight DNS-SD types and bounded Publication Services WS-Discovery share one composite probe. | ADR-0089, `discovery.rs` |
 | G7 | `auto_reconnect` is stored but session restore drops remote tabs to a local root. | `connections.rs` field vs. [user-guide.md](user-guide.md) § Honest limits |
 
-G6–G7 remain later work. Continuous DNS-SD discovery still is not connection status,
-and `auto_reconnect` still does not restore remote tabs.
+G7 remains later work. Continuous LAN discovery still is not connection status, and
+`auto_reconnect` still does not restore remote tabs.
 
 ---
 
-## 3. Automatic discovery — shipped loop and later protocols
+## 3. Automatic discovery — shipped composite and live loop
 
-### 3.1 Widen the browse (additive, no architecture change)
+### 3.1 Shipped: wider DNS-SD browse (additive, no architecture change)
 
-Add service types to the existing probe, keeping the ADR-0039 rule that
+The existing probe now includes these service types, keeping the ADR-0039 rule that
 candidates are never auto-registered:
 
 | Service type | Yields |
 | ------------ | ------ |
+| `_smb._tcp` | SMB OS-mount hint with optional mounted-Location correlation |
+| `_sftp-ssh._tcp` | Secret-free SFTP connection prefill |
 | `_afpovertcp._tcp` | Apple file sharing |
 | `_nfs._tcp` | NFS exports |
-| `_webdav._tcp` / `_webdavs._tcp` | WebDAV endpoints (feeds roadmap R12) |
+| `_webdav._tcp` | WebDAV endpoint (feeds roadmap R12) |
+| `_webdavs._tcp` | Secure WebDAV endpoint (feeds roadmap R12) |
 | `_ftp._tcp` | FTP hosts |
 | `_device-info._tcp` | Model/vendor string for a human label ("Synology DS920+") |
 
 Same trait, same `FakeDiscovery` fixture shape, same per-type partial-error
 reporting — a dead type must never discard resolved services.
 
-### 3.2 Add a second probe for non-mDNS hosts
+### 3.2 Shipped: bounded WS-Discovery for Publication Services computers
 
-Most consumer NAS boxes advertise over mDNS; plain Windows file servers often do
-not. Add `WsDiscoveryProbe` — WS-Discovery, SOAP-over-UDP multicast to
-`239.255.255.250:3702` — behind the **same** `DiscoveryProbe` trait, and merge
-snapshots. One protocol failing must not blank the list.
+`WsDiscoveryProbe` sends one IPv4 local-link Publication Services `pub:Computer`
+probe to `239.255.255.250:3702` behind the **same** `DiscoveryProbe` trait. It caps
+datagrams at 32 KiB, accepts at most 128 related computer matches by the caller
+deadline, and never fetches advertised metadata. The production composite runs it
+beside DNS-SD under one timeout; one protocol failing does not blank the list.
 
 Keeps the ADR-0039 boundary: multicast and `#[cfg(target_os)]` stay inside
 `helm-platform`.
@@ -276,13 +283,13 @@ ADR-0036; none of it is surfaced today.
 | 2 | Accent chip + real server name in pane chrome (§5.1, §5.2) | **Shipped** | — |
 | 3 | Cached network-location availability (§4.5) | **Shipped** | — |
 | 4 | Continuous browse + `LocationsChanged` events (§3.3) | **Shipped** | ADR-0086 |
-| 5 | Extra service types + WS-Discovery probe (§3.1, §3.2) | Medium | Slice 4 (a live list makes them worth having) |
+| 5 | Extra service types + WS-Discovery probe (§3.1, §3.2) | **Shipped** | Slice 4 |
 | 6 | Assisted-mount dialog (§4.3) | Small | Decision on the ADR-0038 boundary |
 | 7 | `auto_reconnect` on session restore (§4.5) | Medium | Nothing; interacts with slice 3 |
 
-Slices 1–4 are shipped. The next step is slice 5: extra DNS-SD service types plus
-WS-Discovery. Assisted SMB mount, session reconnect, and remote reconnect/status chrome
-remain later slices. Slice 6 changes a recorded decision and wants an ADR first.
+Slices 1–5 are shipped. The next step is Slice 6: assisted SMB mounting. Session
+reconnect and remote reconnect/status chrome remain later slices. Slice 6 changes a
+recorded decision and wants an ADR first.
 
 ---
 
@@ -296,6 +303,6 @@ remain later slices. Slice 6 changes a recorded decision and wants an ADR first.
 3. **Do discovered candidates belong in the command palette**, or only in the
    drive menu? Palette inclusion makes them fuzzy-findable but risks
    network-latency rows in a surface expected to be instant.
-4. **WebDAV**: discovery-only for now, or the first step toward roadmap R12
-   (cloud VFS via OpenDAL)? Browsing a `_webdav._tcp` hit implies a provider that
+4. **WebDAV provider**: Slice 5 is discovery-only. A future roadmap R12 step
+   (cloud VFS via OpenDAL) could turn a `_webdav._tcp` hit into a provider that
    does not exist yet.

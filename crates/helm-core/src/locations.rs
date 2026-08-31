@@ -7,9 +7,13 @@
 //! remotes use an opaque mount-table root (not an OS filesystem path) served
 //! by a remote [`helm_vfs::VfsProvider`].
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use helm_platform::discovery::{DiscoveredService, SERVICE_TYPE_SFTP_SSH, SERVICE_TYPE_SMB};
+use helm_platform::discovery::{
+    DiscoveredService, SERVICE_TYPE_AFP, SERVICE_TYPE_FTP, SERVICE_TYPE_NFS, SERVICE_TYPE_SFTP_SSH,
+    SERVICE_TYPE_SMB, SERVICE_TYPE_WEBDAV, SERVICE_TYPE_WEBDAVS, SERVICE_TYPE_WSD_COMPUTER,
+};
 use helm_platform::drives::{DriveEntry, DriveSnapshot, VolumeKind};
 use helm_vfs::VPath;
 use schemars::JsonSchema;
@@ -183,9 +187,9 @@ pub enum DiscoveredKind {
 /// Candidates are **not** Locations — discover never auto-registers them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DiscoveredLocationCandidate {
-    /// DNS-SD instance label.
+    /// Human-facing DNS-SD instance name or synthetic discovery label.
     pub instance_name: String,
-    /// Full DNS-SD type (e.g. `_smb._tcp.local.`).
+    /// DNS-SD type or synthetic protocol identifier (e.g. `_smb._tcp.local.`).
     pub service_type: String,
     /// Hostname or address usable for connect / mount hints.
     pub host: String,
@@ -200,6 +204,28 @@ pub struct DiscoveredLocationCandidate {
     pub hint: String,
 }
 
+/// Map all supported platform services and consume device-info as same-host
+/// label metadata. CLI and workspace callers use this one normalization path.
+pub fn candidates_from_services(
+    services: &[DiscoveredService],
+    network_locations: &[Location],
+) -> Vec<DiscoveredLocationCandidate> {
+    let labels = device_info_labels(services);
+    services
+        .iter()
+        .filter_map(|service| {
+            let mut candidate = candidate_from_service(service, network_locations)?;
+            let host = normalized_discovery_host(&service.host);
+            if machine_like_label(&candidate.instance_name, &host) {
+                if let Some(label) = labels.get(&host) {
+                    candidate.instance_name.clone_from(label);
+                }
+            }
+            Some(candidate)
+        })
+        .collect()
+}
+
 /// Map a platform [`DiscoveredService`] into a candidate, correlating SMB
 /// against current network Locations (best-effort label/host contains).
 ///
@@ -208,12 +234,7 @@ pub fn candidate_from_service(
     service: &DiscoveredService,
     network_locations: &[Location],
 ) -> Option<DiscoveredLocationCandidate> {
-    if service.service_type == SERVICE_TYPE_SFTP_SSH
-        || service
-            .service_type
-            .trim_end_matches('.')
-            .ends_with("_sftp-ssh._tcp")
-    {
+    if service_type_matches(&service.service_type, SERVICE_TYPE_SFTP_SSH) {
         return Some(DiscoveredLocationCandidate {
             instance_name: service.instance_name.clone(),
             service_type: service.service_type.clone(),
@@ -225,12 +246,7 @@ pub fn candidate_from_service(
                 .to_owned(),
         });
     }
-    if service.service_type == SERVICE_TYPE_SMB
-        || service
-            .service_type
-            .trim_end_matches('.')
-            .ends_with("_smb._tcp")
-    {
+    if service_type_matches(&service.service_type, SERVICE_TYPE_SMB) {
         let location_id = correlate_smb_network_location(service, network_locations);
         let hint = if location_id.is_some() {
             "SMB share matches an OS-mounted network Location (mount via OS; not auto-registered)"
@@ -248,7 +264,98 @@ pub fn candidate_from_service(
             hint,
         });
     }
+    if [
+        SERVICE_TYPE_AFP,
+        SERVICE_TYPE_NFS,
+        SERVICE_TYPE_WSD_COMPUTER,
+    ]
+    .iter()
+    .any(|expected| service_type_matches(&service.service_type, expected))
+    {
+        return Some(DiscoveredLocationCandidate {
+            instance_name: service.instance_name.clone(),
+            service_type: service.service_type.clone(),
+            host: service.host.clone(),
+            port: service.port,
+            kind: DiscoveredKind::OsMount,
+            location_id: None,
+            hint: "Mount with OS; Helm does not mount or register this service".to_owned(),
+        });
+    }
+    if [SERVICE_TYPE_WEBDAV, SERVICE_TYPE_WEBDAVS, SERVICE_TYPE_FTP]
+        .iter()
+        .any(|expected| service_type_matches(&service.service_type, expected))
+    {
+        return Some(DiscoveredLocationCandidate {
+            instance_name: service.instance_name.clone(),
+            service_type: service.service_type.clone(),
+            host: service.host.clone(),
+            port: service.port,
+            kind: DiscoveredKind::External,
+            location_id: None,
+            hint: "Use external client; Helm does not open this service".to_owned(),
+        });
+    }
     None
+}
+
+fn service_type_matches(actual: &str, canonical: &str) -> bool {
+    actual == canonical
+        || actual
+            .trim_end_matches('.')
+            .ends_with(canonical.trim_end_matches(".local."))
+}
+
+fn device_info_labels(services: &[DiscoveredService]) -> HashMap<String, String> {
+    let mut labels = HashMap::new();
+    for service in services {
+        if !service_type_matches(
+            &service.service_type,
+            helm_platform::discovery::SERVICE_TYPE_DEVICE_INFO,
+        ) {
+            continue;
+        }
+        let Some(label) =
+            txt_label(&service.txt, "model").or_else(|| txt_label(&service.txt, "vendor"))
+        else {
+            continue;
+        };
+        let host = normalized_discovery_host(&service.host);
+        if host.is_empty() {
+            continue;
+        }
+        labels
+            .entry(host)
+            .and_modify(|current: &mut String| {
+                if label.as_str() < current.as_str() {
+                    current.clone_from(&label);
+                }
+            })
+            .or_insert(label);
+    }
+    labels
+}
+
+fn txt_label(txt: &HashMap<String, String>, wanted_key: &str) -> Option<String> {
+    txt.iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case(wanted_key))
+        .map(|(_, value)| value.trim())
+        .filter(|value| !value.is_empty())
+        .min()
+        .map(str::to_owned)
+}
+
+fn normalized_discovery_host(host: &str) -> String {
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn machine_like_label(label: &str, normalized_host: &str) -> bool {
+    let label = label.trim().trim_end_matches('.');
+    if label != label.to_ascii_lowercase() {
+        return false;
+    }
+    let short_host = normalized_host.split('.').next().unwrap_or(normalized_host);
+    !label.is_empty() && (label == normalized_host || label == short_host)
 }
 
 /// Best-effort: case-insensitive contains of instance name or host in a

@@ -25,9 +25,13 @@ describe("LocationsOverlay discovery production wiring", () => {
     );
   });
 
-  it("renders discovered rows with accessible copy and the inert SMB action", () => {
+  it("renders discovered rows with accessible copy and exact inert advisory handling", () => {
     expect(overlay).toContain("locationMenuItemAriaLabel(item)");
-    expect(overlay).toContain('"locations-menu__row--inert": item.action === "inert-smb"');
+    expect(overlay).toContain('"locations-menu__row--inert": isInertDiscoveredLocationItem(item)');
+    expect(overlay).toContain("aria-disabled={isInertDiscoveredLocationItem(item)}");
+    expect(overlay).toContain(
+      "if (isDiscoveredLocationItem(item) && isInertDiscoveredLocationItem(item)) return;",
+    );
     expect(overlay).toContain("item.actionCopy");
   });
 

@@ -197,8 +197,11 @@ discovered rows.
 A discovered SFTP row opens an unsaved form with nickname, host, and port prefilled;
 username and password remain empty. A discovered SMB row opens its correlated
 OS-mounted Location; an unmounted row says **Mount with OS** and does not pretend Helm
-can mount it. Discovery never registers, mounts, logs in, saves, or reconnects a
-Location automatically.
+can mount it. AFP, NFS, and Windows Publication Services computer rows give the same
+honest OS-mount advice. WebDAV, secure WebDAV, and FTP rows say **Use external client**
+but do not launch one. Matching device-info may improve a machine-like label and never
+adds its own row. Discovery never registers, mounts, logs in, saves, launches, or
+reconnects a Location automatically.
 
 Location reachability and action are separate. **Available** means the cached drive
 inspection succeeded, **Unavailable** means it deterministically could not access
@@ -207,10 +210,10 @@ not mean offline. A mounted Location opens; a saved disconnected connection offe
 Connect.
 
 An SFTP pane chip uses the saved nickname, or `user@host[:port]` for a direct
-connection. Network and SFTP chips use a remote accent. Continuous discovery currently
-covers SMB and SFTP DNS-SD advertisements only. Extra service types, WS-Discovery,
-assisted SMB mounting, automatic session reconnect, and live reconnect/status
-indicators are later work.
+connection. Network and SFTP chips use a remote accent. Desktop discovery repeats one
+bounded DNS-SD + IPv4 local-link WS-Discovery probe; `helm-cli discover` performs one
+probe and exits. Assisted mounting, automatic session reconnect, and live
+reconnect/status indicators are later work.
 
 ## Settings and keymap
 

@@ -350,6 +350,57 @@ describe("discovered candidate activation", () => {
     await expect(activateLocationItem(item, "right")).resolves.toBeNull();
     expect(executeMock).not.toHaveBeenCalled();
   });
+
+  it("keeps OS-mount and external-client advisory kinds distinct and inert", async () => {
+    const toDiscoveredLocationItems = requiredFunction<(values: DiscoveredLocationCandidate[]) => unknown[]>(
+      "toDiscoveredLocationItems",
+    );
+    const filterLocationItems = requiredFunction<(values: unknown[], needle: string) => unknown[]>(
+      "filterLocationItems",
+    );
+    const locationMenuItemAriaLabel = requiredFunction<(item: unknown) => string>(
+      "locationMenuItemAriaLabel",
+    );
+    const activateLocationItem = requiredFunction<(item: unknown, pane: "left" | "right") => Promise<unknown>>(
+      "activateLocationItem",
+    );
+    if (!toDiscoveredLocationItems || !filterLocationItems || !locationMenuItemAriaLabel || !activateLocationItem) {
+      return;
+    }
+
+    const fixtures = [
+      candidate({
+        instance_name: "Archive exports",
+        kind: "os_mount",
+        location_id: "must-not-open",
+        port: 2049,
+        service_type: "_nfs._tcp.local.",
+      }),
+      candidate({
+        instance_name: "Team documents",
+        kind: "external",
+        location_id: "must-not-open",
+        port: 443,
+        service_type: "_webdavs._tcp.local.",
+      }),
+    ];
+    const items = toDiscoveredLocationItems(fixtures) as Array<{
+      action: string;
+      actionCopy: string;
+    }>;
+
+    expect(items.map((item) => [item.action, item.actionCopy])).toEqual([
+      ["inert-os-mount", "Mount with OS"],
+      ["inert-external", "Use external client"],
+    ]);
+    expect(filterLocationItems(items, "_NFS._TCP")).toEqual([items[0]]);
+    expect(filterLocationItems(items, "webdavs")).toEqual([items[1]]);
+    expect(locationMenuItemAriaLabel(items[0])).toContain("Mount with OS");
+    expect(locationMenuItemAriaLabel(items[1])).toContain("Use external client");
+    await expect(activateLocationItem(items[0], "left")).resolves.toBeNull();
+    await expect(activateLocationItem(items[1], "right")).resolves.toBeNull();
+    expect(executeMock).not.toHaveBeenCalled();
+  });
 });
 
 describe("locations overlay keyboard boundary", () => {

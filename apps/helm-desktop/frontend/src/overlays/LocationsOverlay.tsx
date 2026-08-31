@@ -29,6 +29,7 @@ import {
   groupLocationItems,
   handleLocationsOverlayKey,
   isDiscoveredLocationItem,
+  isInertDiscoveredLocationItem,
   loadLocationMenu,
   loadLocationMenuFlow,
   locationMenuItemAriaLabel,
@@ -142,7 +143,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
   }
 
   async function pick(item: LocationMenuItem) {
-    if (isDiscoveredLocationItem(item) && item.action === "inert-smb") return;
+    if (isDiscoveredLocationItem(item) && isInertDiscoveredLocationItem(item)) return;
     if (!isDiscoveredLocationItem(item) && item.action === "none") return;
     setBusy(true);
     setError(null);
@@ -347,11 +348,11 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
                         class="locations-menu__row"
                         classList={{
                           "locations-menu__row--active": index() === highlight(),
-                          "locations-menu__row--inert": item.action === "inert-smb",
+                          "locations-menu__row--inert": isInertDiscoveredLocationItem(item),
                         }}
                         role="option"
                         aria-selected={index() === highlight()}
-                        aria-disabled={item.action === "inert-smb"}
+                        aria-disabled={isInertDiscoveredLocationItem(item)}
                         aria-label={locationMenuItemAriaLabel(item)}
                         onClick={() => {
                           setSelected(index());

@@ -2,6 +2,9 @@
 //!
 //! Owns one [`Workspace`](helm_core::Workspace), opens against a caller-supplied
 //! root, and attaches one operation engine with the same queue-dir policy as desktop.
+//! The TUI currently lists mounted and saved Locations only: it does not start
+//! continuous LAN discovery or render the workspace discovery cache. The
+//! desktop is the continuous consumer; `helm-cli discover` is one-shot.
 
 mod app;
 mod chord;

@@ -12,9 +12,9 @@
 
 ## 3. Product mapping and consumers
 
-- [ ] 3.1 Test-first: normalize the broader service families in core, enrich same-host candidates from device-info, drop standalone device-info, and preserve the existing 128-candidate/error caps and SMB/SFTP actions.
-- [ ] 3.2 Test-first: render OS-mount and external-client advisory rows in the desktop as searchable, accessible, inert actions while keeping SFTP prefill and correlated SMB open behavior unchanged.
-- [ ] 3.3 Update CLI, desktop, TUI, module/user/operator docs, and the networking plan to describe the composite one-shot/continuous split, protocol bounds, IPv4/local-subnet limit, and unsupported-provider honesty.
+- [x] 3.1 Test-first: normalize the broader service families in core, enrich same-host candidates from device-info, drop standalone device-info, and preserve the existing 128-candidate/error caps and SMB/SFTP actions.
+- [x] 3.2 Test-first: render OS-mount and external-client advisory rows in the desktop as searchable, accessible, inert actions while keeping SFTP prefill and correlated SMB open behavior unchanged.
+- [x] 3.3 Update CLI, desktop, TUI, module/user/operator docs, and the networking plan to describe the composite one-shot/continuous split, protocol bounds, IPv4/local-subnet limit, and unsupported-provider honesty.
 
 ## 4. Product-loop acceptance
 

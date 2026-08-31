@@ -25,8 +25,8 @@ export interface DiscoveredLocationMenuItem {
   port: number;
   serviceType: string;
   candidate: DiscoveredLocationCandidate;
-  action: "sftp-prefill" | "open-smb" | "inert-smb";
-  actionCopy: "Set up SFTP" | "Open mounted share" | "Mount with OS";
+  action: "sftp-prefill" | "open-smb" | "inert-os-mount" | "inert-external";
+  actionCopy: "Set up SFTP" | "Open mounted share" | "Mount with OS" | "Use external client";
 }
 
 export type LocationMenuItem = LocationStripItem | DiscoveredLocationMenuItem;
@@ -35,6 +35,10 @@ export function isDiscoveredLocationItem(
   item: LocationMenuItem,
 ): item is DiscoveredLocationMenuItem {
   return "source" in item && item.source === "discovered";
+}
+
+export function isInertDiscoveredLocationItem(item: DiscoveredLocationMenuItem): boolean {
+  return item.action === "inert-os-mount" || item.action === "inert-external";
 }
 
 export type LocationActivation =
@@ -193,14 +197,18 @@ export function toDiscoveredLocationItems(
   return candidates.map((candidate) => {
     const action = candidate.kind === "sftp"
       ? "sftp-prefill" as const
-      : candidate.location_id != null
+      : candidate.kind === "smb" && candidate.location_id != null
         ? "open-smb" as const
-        : "inert-smb" as const;
+        : candidate.kind === "external"
+          ? "inert-external" as const
+          : "inert-os-mount" as const;
     const actionCopy = action === "sftp-prefill"
       ? "Set up SFTP" as const
       : action === "open-smb"
         ? "Open mounted share" as const
-        : "Mount with OS" as const;
+        : action === "inert-external"
+          ? "Use external client" as const
+          : "Mount with OS" as const;
     return {
       source: "discovered",
       locationId: candidate.location_id
@@ -242,7 +250,7 @@ export async function activateLocationItem(
         },
       };
     }
-    if (item.action === "inert-smb") return null;
+    if (isInertDiscoveredLocationItem(item)) return null;
     const locationId = item.candidate.location_id;
     if (locationId == null) return null;
     await openLocation(locationId, pane);

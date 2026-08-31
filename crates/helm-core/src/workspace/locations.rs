@@ -5,7 +5,7 @@
 //! `panel.drive_menu` is the chord UI entry-point no-op that opens that
 //! menu; see `commands` module docs. `locations.connect` /
 //! `locations.disconnect` mount and unmount remote providers (SFTP).
-//! One-shot `locations.discover` browses LAN DNS-SD via an injected
+//! One-shot `locations.discover` browses the bounded LAN discovery composite via an injected
 //! [`helm_platform::discovery::DiscoveryProbe`]. The opt-in workspace worker
 //! repeats that bounded probe, updates a shared cache, and publishes change
 //! invalidations for desktop consumers. Both paths return connect/mount
@@ -23,7 +23,7 @@ use helm_vfs::{SftpConnectOptions, SftpProvider, VPath, VfsProvider};
 use crate::command::PaneSide;
 use crate::error::{CoreError, Result};
 use crate::locations::{
-    candidate_from_service, locations_from_snapshot, DiscoveredLocationCandidate, Location,
+    candidates_from_services, locations_from_snapshot, DiscoveredLocationCandidate, Location,
     LocationKind,
 };
 
@@ -373,10 +373,10 @@ impl Workspace {
 
     /// One-shot LAN discovery via the injected [`DiscoveryProbe`](helm_platform::discovery::DiscoveryProbe).
     ///
-    /// Maps SMB/SFTP services to [`DiscoveredLocationCandidate`] values.
-    /// Does **not** register Locations. SMB may include a network Location id
-    /// when label/host correlation succeeds; SFTP is always a connect target
-    /// (no auth, no credential storage).
+    /// Maps supported services to [`DiscoveredLocationCandidate`] values and
+    /// consumes matching device-info as label metadata. Does **not** register
+    /// Locations. SMB may include a network Location id; SFTP is always a
+    /// secret-free connect target; unsupported providers remain advisory.
     pub fn discover_services(&mut self, timeout_ms: u64) -> DiscoverServicesResult {
         let snapshot = self.discovery.browse(Duration::from_millis(timeout_ms));
         let result = normalize_discovery(snapshot, &self.drives);
@@ -446,11 +446,7 @@ fn normalize_discovery(
         .into_iter()
         .filter(|location| location.kind == LocationKind::Network)
         .collect();
-    let candidates = snapshot
-        .services
-        .iter()
-        .filter_map(|service| candidate_from_service(service, &network))
-        .collect();
+    let candidates = candidates_from_services(&snapshot.services, &network);
 
     normalize_discovered_result(DiscoverServicesResult {
         candidates,
