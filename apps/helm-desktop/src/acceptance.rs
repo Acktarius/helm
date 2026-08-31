@@ -141,10 +141,6 @@ pub(crate) const MULTI_RENAME_UI_OK: &str = "MULTI_RENAME_UI_OK";
 /// verified via fresh queries, and host-key-mismatch refusal observed.
 pub(crate) const CONNECTIONS_UI_OK: &str = "CONNECTIONS_UI_OK";
 
-/// Machine-readable token for the deterministic discovery, cached drive
-/// availability, and correlated SMB action loop.
-pub(crate) const NETWORKING_UI_OK: &str = "NETWORKING_UI_OK";
-
 /// Machine-readable success token for `HELM_UI_AUTORUN=context-menu`.
 pub(crate) const CONTEXT_MENU_OK: &str = "CONTEXT_MENU_OK";
 

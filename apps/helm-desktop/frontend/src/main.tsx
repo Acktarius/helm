@@ -103,6 +103,7 @@ import {
 import {
   loadNetworkingAutorunFixture,
   networkingAutorunRequested,
+  releaseNetworkingDiscovery,
   reportNetworkingResult,
   type NetworkingAutorunObservation,
 } from "./networking-autorun";
@@ -161,12 +162,10 @@ import {
   resolvedCommandForChord,
 } from "./config-ui-autorun";
 import {
-  activateLocationItem,
-  createDiscoverySnapshotRefresh,
-  loadLocationMenuFlow,
+  loadDiscoveredLocations,
+  loadLocationMenu,
   loadLocations,
   openLocation,
-  toDiscoveredLocationItems,
 } from "./overlays/locations";
 import { overlaysAutorunRequested, reportOverlaysResult } from "./overlays-autorun";
 import {
@@ -203,7 +202,6 @@ import {
   reportMultiRenameResult,
 } from "./multirename-autorun";
 import type {
-  DiscoveredLocations,
   PaneSnapshot,
   PaneSide,
   QueryResult,
@@ -569,6 +567,8 @@ function App(props: AppProps) {
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [locationsOpen, setLocationsOpen] = createSignal(false);
   const [locationsRevision, setLocationsRevision] = createSignal(0);
+  const [locationsEventGeneration, setLocationsEventGeneration] = createSignal(0);
+  const [locationsListenerReady, setLocationsListenerReady] = createSignal(false);
   const [paneCapacityPending, setPaneCapacityPending] = createSignal(true);
   const [paneCapacityRevision, setPaneCapacityRevision] = createSignal(0);
   // Config UI overlay (group 3 — empty shell; sections' contents are
@@ -1874,10 +1874,10 @@ function App(props: AppProps) {
 
 
   /**
-   * Deterministic networking product loop: open the real Locations route,
-   * run its production base → cached discovery query flow, activate
-   * the correlated SMB candidate through the same helper as a row click, and
-   * re-read Workspace and Locations for the domain results.
+   * Deterministic continuous-networking product loop: open the real Locations
+   * route while the gated fake is empty, release its worker, require the
+   * event-driven cache query to render into that same overlay, then click the
+   * rendered SFTP row and inspect the real Connections form handoff.
    */
   async function runNetworkingAutorun(): Promise<void> {
     const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -1890,6 +1890,10 @@ function App(props: AppProps) {
       return;
     }
     const observed: NetworkingAutorunObservation = {
+      lateArrival: false,
+      eventQuery: false,
+      menuLive: false,
+      sftpPrefill: false,
       discoveryCount: 0,
       smbHost: null,
       smbLocationId: null,
@@ -1897,15 +1901,14 @@ function App(props: AppProps) {
       partialErrorService: null,
       reachableAvailability: null,
       unavailableAvailability: null,
-      actionCommand: null,
-      beforePath: "",
-      actionPath: "",
+      prefillNickname: null,
+      prefillHost: null,
+      prefillPort: null,
+      prefillUsername: null,
     };
     const finish = async () => reportNetworkingResult(observed, fixture);
 
     try {
-      const before = await loadWorkspace();
-      observed.beforePath = activePanePath(before, "left") ?? "";
       await execute("panel.drive_menu", { pane: "left" });
       handleExecutedCommand("panel.drive_menu", "left");
     } catch (error) {
@@ -1920,30 +1923,78 @@ function App(props: AppProps) {
       return;
     }
 
-    let discovery: DiscoveredLocations = { candidates: [], errors: [] };
-    let discoveryFailure: unknown;
-    const discoveryRefresh = createDiscoverySnapshotRefresh(
-      (snapshot) => { discovery = snapshot; },
-      (error) => { discoveryFailure = error; },
-    );
-    try {
-      await loadLocationMenuFlow({
-        onBase: (items) => {
-          observed.reachableAvailability = items.find(
-            (item) => item.label === fixture.reachableLabel,
-          )?.availability ?? null;
-          observed.unavailableAvailability = items.find(
-            (item) => item.label === fixture.unavailableLabel,
-          )?.availability ?? null;
-        },
-      }, discoveryRefresh);
-      if (discoveryFailure != null) throw discoveryFailure;
-    } catch (error) {
-      console.error("networking autorun: cached query flow failed", error);
+    let locationsOverlay: HTMLElement | null = null;
+    while (locationsOverlay == null && performance.now() < deadline) {
+      locationsOverlay = document.querySelector<HTMLElement>('[data-testid="locations-overlay"]');
+      if (locationsOverlay == null) await sleep(50);
+    }
+    if (locationsOverlay == null) {
+      console.error("networking autorun: rendered locations overlay missing");
       await finish();
       return;
-    } finally {
-      discoveryRefresh.dispose();
+    }
+
+    while (!locationsListenerReady() && performance.now() < deadline) await sleep(50);
+    if (!locationsListenerReady()) {
+      console.error("networking autorun: locations event listener never became ready");
+      await finish();
+      return;
+    }
+
+    while (
+      !locationsOverlay.textContent?.includes("No discovered services found.") &&
+      performance.now() < deadline
+    ) await sleep(50);
+    const initialEmpty = locationsOverlay.textContent?.includes("No discovered services found.") === true
+      && !locationsOverlay.textContent?.includes(fixture.sftpHost);
+    if (!initialEmpty) {
+      console.error("networking autorun: initial cached discovery was not empty");
+      await finish();
+      return;
+    }
+
+    try {
+      const base = await loadLocationMenu();
+      observed.reachableAvailability = base.find(
+        (item) => item.label === fixture.reachableLabel,
+      )?.availability ?? null;
+      observed.unavailableAvailability = base.find(
+        (item) => item.label === fixture.unavailableLabel,
+      )?.availability ?? null;
+    } catch (error) {
+      console.error("networking autorun: locations availability query failed", error);
+      await finish();
+      return;
+    }
+
+    const beforeRevision = locationsRevision();
+    const beforeGeneration = locationsEventGeneration();
+    try {
+      await releaseNetworkingDiscovery();
+    } catch (error) {
+      console.error("networking autorun: could not release discovery gate", error);
+      await finish();
+      return;
+    }
+    while (
+      locationsRevision() <= beforeRevision &&
+      performance.now() < deadline
+    ) await sleep(50);
+    const eventArrived = locationsRevision() > beforeRevision
+      && locationsEventGeneration() > beforeGeneration;
+    if (!eventArrived) {
+      console.error("networking autorun: LocationsChanged did not reach the frontend");
+      await finish();
+      return;
+    }
+
+    let discovery;
+    try {
+      discovery = await loadDiscoveredLocations();
+    } catch (error) {
+      console.error("networking autorun: fresh discovered-locations query failed", error);
+      await finish();
+      return;
     }
     observed.discoveryCount = discovery.candidates.length;
     const smb = discovery.candidates.find(
@@ -1958,27 +2009,53 @@ function App(props: AppProps) {
     observed.partialErrorService = discovery.errors.find(
       (error) => error.service_type === fixture.partialErrorService,
     )?.service_type ?? null;
+    observed.lateArrival = initialEmpty && sftp != null;
+    observed.eventQuery = eventArrived
+      && discovery.candidates.length === fixture.expectedDiscoveryCount
+      && sftp != null;
 
-    const smbItem = toDiscoveredLocationItems(discovery.candidates).find(
-      (item) => item.action === "open-smb" && item.candidate.host === fixture.smbHost,
-    );
-    if (smbItem == null) {
-      console.error("networking autorun: actionable correlated SMB row missing");
+    let sftpRow: HTMLElement | null = null;
+    while (sftpRow == null && performance.now() < deadline) {
+      sftpRow = Array.from(
+        locationsOverlay.querySelectorAll<HTMLElement>('[role="option"]'),
+      ).find((row) => row.textContent?.includes(fixture.sftpHost)) ?? null;
+      if (sftpRow == null) await sleep(50);
+    }
+    observed.menuLive = document.querySelector('[data-testid="locations-overlay"]') === locationsOverlay
+      && sftpRow != null
+      && locationsOverlay.contains(sftpRow);
+    if (!observed.menuLive || sftpRow == null) {
+      console.error("networking autorun: SFTP row did not render in the still-open overlay");
       await finish();
       return;
     }
-    try {
-      const outcome = await activateLocationItem(smbItem, "left");
-      if (outcome?.kind === "command" && outcome.commandId === "locations.open") {
-        observed.actionCommand = "locations.open";
-      }
-      setLocationsOpen(false);
-      await refetch();
-      const after = await loadWorkspace();
-      observed.actionPath = activePanePath(after, "left") ?? "";
-    } catch (error) {
-      console.error("networking autorun: discovered SMB action failed", error);
+
+    sftpRow.click();
+    let connectionsOverlay: HTMLElement | null = null;
+    while (connectionsOverlay == null && performance.now() < deadline) {
+      connectionsOverlay = document.querySelector<HTMLElement>('[data-testid="connections-overlay"]');
+      if (connectionsOverlay == null) await sleep(50);
     }
+    if (connectionsOverlay == null) {
+      console.error("networking autorun: SFTP row did not open Connections");
+      await finish();
+      return;
+    }
+    const nickname = connectionsOverlay.querySelector<HTMLInputElement>('[data-testid="connections-nickname"]');
+    const host = connectionsOverlay.querySelector<HTMLInputElement>('[data-testid="connections-host"]');
+    const port = connectionsOverlay.querySelector<HTMLInputElement>('[data-testid="connections-port"]');
+    const username = connectionsOverlay.querySelector<HTMLInputElement>('[data-testid="connections-username"]');
+    observed.prefillNickname = nickname?.value ?? null;
+    observed.prefillHost = host?.value ?? null;
+    observed.prefillPort = port == null ? null : Number.parseInt(port.value, 10);
+    observed.prefillUsername = username?.value ?? null;
+    observed.sftpPrefill = !locationsOpen()
+      && connectionsOpen()
+      && document.querySelector('[data-testid="locations-overlay"]') == null
+      && observed.prefillNickname === fixture.sftpNickname
+      && observed.prefillHost === fixture.sftpHost
+      && observed.prefillPort === 22
+      && observed.prefillUsername === "";
 
     await finish();
   }
@@ -2898,11 +2975,15 @@ function App(props: AppProps) {
 
     let disposedLocationsListener = false;
     let unlistenLocations: (() => void) | undefined;
-    void onLocationsChanged(() => {
+    void onLocationsChanged((generation) => {
+      setLocationsEventGeneration(generation);
       setLocationsRevision((revision) => revision + 1);
     }).then((unlisten) => {
       if (disposedLocationsListener) unlisten();
-      else unlistenLocations = unlisten;
+      else {
+        unlistenLocations = unlisten;
+        setLocationsListenerReady(true);
+      }
     });
     onCleanup(() => {
       disposedLocationsListener = true;

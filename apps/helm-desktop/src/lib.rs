@@ -224,6 +224,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             connections_autorun::report_connections_result,
             networking_autorun::networking_autorun_requested,
             networking_autorun::networking_autorun_fixture,
+            networking_autorun::release_networking_discovery,
             networking_autorun::report_networking_result
         ]);
 

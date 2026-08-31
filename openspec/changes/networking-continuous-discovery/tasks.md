@@ -16,4 +16,4 @@
 ## 4. Documentation and product loop
 
 - [x] 4.1 Update the networking plan, MVP/operator/user docs, module docs, and downstream consumer inventory to describe desktop-lifetime continuous discovery, bounds, honest limits, and unchanged one-shot CLI behavior.
-- [ ] 4.2 Extend the deterministic desktop networking autorun so a service appears on a later fake browse and is observed through worker → cache → debounced event → API query → still-open menu before its real SFTP prefill action; make `forge e2e run` green and record scoped test evidence.
+- [x] 4.2 Extend the deterministic desktop networking autorun so a service appears on a later fake browse and is observed through worker → cache → debounced event → API query → still-open menu before its real SFTP prefill action; make `forge e2e run` green and record scoped test evidence.

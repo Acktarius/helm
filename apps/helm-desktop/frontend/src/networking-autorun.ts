@@ -10,11 +10,16 @@ export interface NetworkingAutorunFixture {
   unavailableLabel: string;
   smbHost: string;
   sftpHost: string;
+  sftpNickname: string;
   partialErrorService: string;
   expectedDiscoveryCount: number;
 }
 
 export interface NetworkingAutorunObservation {
+  lateArrival: boolean;
+  eventQuery: boolean;
+  menuLive: boolean;
+  sftpPrefill: boolean;
   discoveryCount: number;
   smbHost: string | null;
   smbLocationId: string | null;
@@ -22,9 +27,10 @@ export interface NetworkingAutorunObservation {
   partialErrorService: string | null;
   reachableAvailability: LocationAvailability | null;
   unavailableAvailability: LocationAvailability | null;
-  actionCommand: "locations.open" | null;
-  beforePath: string;
-  actionPath: string;
+  prefillNickname: string | null;
+  prefillHost: string | null;
+  prefillPort: number | null;
+  prefillUsername: string | null;
 }
 
 export function networkingAutorunSucceeded(
@@ -32,6 +38,10 @@ export function networkingAutorunSucceeded(
   fixture: NetworkingAutorunFixture,
 ): boolean {
   return (
+    observed.lateArrival &&
+    observed.eventQuery &&
+    observed.menuLive &&
+    observed.sftpPrefill &&
     observed.discoveryCount === fixture.expectedDiscoveryCount &&
     observed.smbHost === fixture.smbHost &&
     observed.smbLocationId === fixture.reachableLocationId &&
@@ -39,9 +49,10 @@ export function networkingAutorunSucceeded(
     observed.partialErrorService === fixture.partialErrorService &&
     observed.reachableAvailability === "Available" &&
     observed.unavailableAvailability === "Unavailable" &&
-    observed.actionCommand === "locations.open" &&
-    observed.actionPath === fixture.reachableRoot &&
-    observed.actionPath !== observed.beforePath
+    observed.prefillNickname === fixture.sftpNickname &&
+    observed.prefillHost === fixture.sftpHost &&
+    observed.prefillPort === 22 &&
+    observed.prefillUsername === ""
   );
 }
 
@@ -55,6 +66,11 @@ export async function networkingAutorunRequested(): Promise<boolean> {
 
 export async function loadNetworkingAutorunFixture(): Promise<NetworkingAutorunFixture> {
   return invoke<NetworkingAutorunFixture>("networking_autorun_fixture");
+}
+
+/** Release the socket-free acceptance probe after the real overlay is ready. */
+export async function releaseNetworkingDiscovery(): Promise<void> {
+  await invoke("release_networking_discovery");
 }
 
 export async function reportNetworkingResult(

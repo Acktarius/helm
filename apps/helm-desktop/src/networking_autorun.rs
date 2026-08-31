@@ -2,24 +2,26 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use helm_platform::discovery::{
-    DiscoveredService, DiscoveryError, DiscoveryProbe, FakeDiscovery, SERVICE_TYPE_SFTP_SSH,
-    SERVICE_TYPE_SMB,
+    DiscoveredService, DiscoveryError, DiscoveryProbe, DiscoverySnapshot, FakeDiscovery,
+    SERVICE_TYPE_SFTP_SSH, SERVICE_TYPE_SMB,
 };
 use helm_platform::drives::{
     DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
 };
 use helm_platform::PlatformError;
 
-use crate::acceptance::NETWORKING_UI_OK;
-
 const REACHABLE_LABEL: &str = "Office-NAS-mounted";
 const UNAVAILABLE_LABEL: &str = "Offline-NAS";
 const SMB_HOST: &str = "office-nas.local.";
+const SFTP_INSTANCE: &str = "Build-SFTP";
 const SFTP_HOST: &str = "sftp-fixture.local.";
 const PARTIAL_ERROR_SERVICE: &str = "_workstation._tcp.local.";
+const NETWORKING_CONTINUOUS_DISCOVERY_OK: &str = "NETWORKING_CONTINUOUS_DISCOVERY_OK";
 
 #[derive(Clone)]
 struct FixedDriveProbe(DriveSnapshot);
@@ -33,6 +35,23 @@ impl DriveProbe for FixedDriveProbe {
 pub(crate) struct NetworkingInjection {
     pub drives: DriveCache,
     pub discovery: Arc<dyn DiscoveryProbe>,
+    #[cfg(test)]
+    pub release: Arc<AtomicBool>,
+}
+
+#[derive(Clone)]
+struct ReleaseGatedDiscovery {
+    released: Arc<AtomicBool>,
+    after_release: FakeDiscovery,
+}
+
+impl DiscoveryProbe for ReleaseGatedDiscovery {
+    fn browse(&self, timeout: Duration) -> DiscoverySnapshot {
+        if !self.released.load(Ordering::Acquire) {
+            return DiscoverySnapshot::default();
+        }
+        self.after_release.browse(timeout)
+    }
 }
 
 #[derive(Clone)]
@@ -43,9 +62,11 @@ struct FixtureFacts {
     unavailable_label: String,
     smb_host: String,
     sftp_host: String,
+    sftp_instance: String,
     partial_error_service: String,
     expected_discovery_count: usize,
     drive_error_kind: String,
+    release: Arc<AtomicBool>,
 }
 
 static FIXTURE: Mutex<Option<FixtureFacts>> = Mutex::new(None);
@@ -105,7 +126,7 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
             txt: HashMap::new(),
         },
         DiscoveredService {
-            instance_name: "Build-SFTP".to_owned(),
+            instance_name: SFTP_INSTANCE.to_owned(),
             service_type: SERVICE_TYPE_SFTP_SSH.to_owned(),
             host: SFTP_HOST.to_owned(),
             port: 22,
@@ -113,13 +134,18 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
         },
     ];
     let expected_discovery_count = services.len();
-    let discovery = FakeDiscovery::with_services_and_errors(
+    let published = DiscoverySnapshot {
         services,
-        vec![DiscoveryError::BrowseFailed {
+        errors: vec![DiscoveryError::BrowseFailed {
             service_type: PARTIAL_ERROR_SERVICE.to_owned(),
             reason: "deterministic partial browse failure".to_owned(),
         }],
-    );
+    };
+    let release = Arc::new(AtomicBool::new(false));
+    let discovery = ReleaseGatedDiscovery {
+        released: Arc::clone(&release),
+        after_release: FakeDiscovery::scripted(vec![DiscoverySnapshot::default(), published]),
+    };
 
     let facts = FixtureFacts {
         reachable_label: REACHABLE_LABEL.to_owned(),
@@ -128,9 +154,11 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
         unavailable_label: UNAVAILABLE_LABEL.to_owned(),
         smb_host: SMB_HOST.to_owned(),
         sftp_host: SFTP_HOST.to_owned(),
+        sftp_instance: SFTP_INSTANCE.to_owned(),
         partial_error_service: PARTIAL_ERROR_SERVICE.to_owned(),
         expected_discovery_count,
         drive_error_kind: drive_error_kind.to_owned(),
+        release: Arc::clone(&release),
     };
     let mut slot = FIXTURE
         .lock()
@@ -140,6 +168,8 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
     Ok(NetworkingInjection {
         drives: DriveCache::new(Box::new(FixedDriveProbe(snapshot))),
         discovery: Arc::new(discovery),
+        #[cfg(test)]
+        release,
     })
 }
 
@@ -162,14 +192,19 @@ pub(crate) struct NetworkingAutorunFixtureInfo {
     unavailable_label: String,
     smb_host: String,
     sftp_host: String,
+    sftp_nickname: String,
     partial_error_service: String,
     expected_discovery_count: usize,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NetworkingAutorunResult {
     ok: bool,
+    late_arrival: bool,
+    event_query: bool,
+    menu_live: bool,
+    sftp_prefill: bool,
     discovery_count: usize,
     smb_host: Option<String>,
     smb_location_id: Option<String>,
@@ -177,9 +212,10 @@ pub(crate) struct NetworkingAutorunResult {
     partial_error_service: Option<String>,
     reachable_availability: Option<String>,
     unavailable_availability: Option<String>,
-    action_command: Option<String>,
-    before_path: String,
-    action_path: String,
+    prefill_nickname: Option<String>,
+    prefill_host: Option<String>,
+    prefill_port: Option<u16>,
+    prefill_username: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -188,7 +224,7 @@ struct NetworkingVerdict {
     smb_correlated: bool,
     sftp_present: bool,
     partial_error: bool,
-    action_landed: bool,
+    sftp_prefill: bool,
 }
 
 fn judge(result: &NetworkingAutorunResult, fixture: &FixtureFacts) -> NetworkingVerdict {
@@ -197,10 +233,15 @@ fn judge(result: &NetworkingAutorunResult, fixture: &FixtureFacts) -> Networking
     let sftp_present = result.sftp_host.as_deref() == Some(fixture.sftp_host.as_str());
     let partial_error =
         result.partial_error_service.as_deref() == Some(fixture.partial_error_service.as_str());
-    let action_landed = result.action_command.as_deref() == Some("locations.open")
-        && result.action_path == fixture.reachable_root
-        && result.action_path != result.before_path;
+    let sftp_prefill = result.sftp_prefill
+        && result.prefill_nickname.as_deref() == Some(fixture.sftp_instance.as_str())
+        && result.prefill_host.as_deref() == Some(fixture.sftp_host.as_str())
+        && result.prefill_port == Some(22)
+        && result.prefill_username.as_deref() == Some("");
     let passed = result.ok
+        && result.late_arrival
+        && result.event_query
+        && result.menu_live
         && result.discovery_count == fixture.expected_discovery_count
         && smb_correlated
         && sftp_present
@@ -208,13 +249,13 @@ fn judge(result: &NetworkingAutorunResult, fixture: &FixtureFacts) -> Networking
         && result.reachable_availability.as_deref() == Some("Available")
         && result.unavailable_availability.as_deref() == Some("Unavailable")
         && fixture.drive_error_kind == "DriveUnavailable"
-        && action_landed;
+        && sftp_prefill;
     NetworkingVerdict {
         passed,
         smb_correlated,
         sftp_present,
         partial_error,
-        action_landed,
+        sftp_prefill,
     }
 }
 
@@ -232,9 +273,16 @@ pub(crate) fn networking_autorun_fixture() -> Result<NetworkingAutorunFixtureInf
         unavailable_label: fixture.unavailable_label.clone(),
         smb_host: fixture.smb_host.clone(),
         sftp_host: fixture.sftp_host.clone(),
+        sftp_nickname: fixture.sftp_instance.clone(),
         partial_error_service: fixture.partial_error_service.clone(),
         expected_discovery_count: fixture.expected_discovery_count,
     })
+}
+
+/// Acceptance-only gate: production networking never exposes a release command.
+#[tauri::command]
+pub(crate) fn release_networking_discovery() -> Result<(), String> {
+    with_fixture(|fixture| fixture.release.store(true, Ordering::Release))
 }
 
 #[tauri::command]
@@ -243,8 +291,13 @@ pub(crate) fn report_networking_result(result: NetworkingAutorunResult) {
     let passed = evaluated.as_ref().is_ok_and(|(verdict, _)| verdict.passed);
     match evaluated {
         Ok((verdict, fixture)) if verdict.passed => println!(
-            "{NETWORKING_UI_OK} discovery_count={} smb_correlated={} sftp_present={} \
-             partial_error={} reachable={} unavailable={} drive_error={} action_landed={}",
+            "{NETWORKING_CONTINUOUS_DISCOVERY_OK} late_arrival={} event_query={} \
+             menu_live={} sftp_prefill={} discovery_count={} smb_correlated={} \
+             sftp_present={} partial_error={} reachable={} unavailable={} drive_error={}",
+            result.late_arrival,
+            result.event_query,
+            result.menu_live,
+            verdict.sftp_prefill,
             result.discovery_count,
             verdict.smb_correlated,
             verdict.sftp_present,
@@ -258,12 +311,15 @@ pub(crate) fn report_networking_result(result: NetworkingAutorunResult) {
                 .as_deref()
                 .unwrap_or("missing"),
             fixture.drive_error_kind,
-            verdict.action_landed,
         ),
         Ok((verdict, _)) => eprintln!(
             "helm-desktop networking autorun: loop not proven \
-             (count={}, smb_correlated={}, sftp_present={}, partial_error={}, reachable={}, \
-             unavailable={}, action_landed={})",
+             (late_arrival={}, event_query={}, menu_live={}, sftp_prefill={}, count={}, \
+             smb_correlated={}, sftp_present={}, partial_error={}, reachable={}, unavailable={})",
+            result.late_arrival,
+            result.event_query,
+            result.menu_live,
+            verdict.sftp_prefill,
             result.discovery_count,
             verdict.smb_correlated,
             verdict.sftp_present,
@@ -276,7 +332,6 @@ pub(crate) fn report_networking_result(result: NetworkingAutorunResult) {
                 .unavailable_availability
                 .as_deref()
                 .unwrap_or("missing"),
-            verdict.action_landed,
         ),
         Err(reason) => eprintln!("helm-desktop networking autorun: {reason}"),
     }
@@ -312,21 +367,13 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn judge_rejects_an_action_that_did_not_land() {
-        let fixture = FixtureFacts {
-            reachable_label: REACHABLE_LABEL.to_owned(),
-            reachable_root: "/root/office-nas".to_owned(),
-            reachable_location_id: "loc:/root/office-nas".to_owned(),
-            unavailable_label: UNAVAILABLE_LABEL.to_owned(),
-            smb_host: SMB_HOST.to_owned(),
-            sftp_host: SFTP_HOST.to_owned(),
-            partial_error_service: PARTIAL_ERROR_SERVICE.to_owned(),
-            expected_discovery_count: 2,
-            drive_error_kind: "DriveUnavailable".to_owned(),
-        };
-        let result = NetworkingAutorunResult {
+    fn passing_result(fixture: &FixtureFacts) -> NetworkingAutorunResult {
+        NetworkingAutorunResult {
             ok: true,
+            late_arrival: true,
+            event_query: true,
+            menu_live: true,
+            sftp_prefill: true,
             discovery_count: 2,
             smb_host: Some(SMB_HOST.to_owned()),
             smb_location_id: Some(fixture.reachable_location_id.clone()),
@@ -334,10 +381,82 @@ mod tests {
             partial_error_service: Some(PARTIAL_ERROR_SERVICE.to_owned()),
             reachable_availability: Some("Available".to_owned()),
             unavailable_availability: Some("Unavailable".to_owned()),
-            action_command: Some("locations.open".to_owned()),
-            before_path: "/root".to_owned(),
-            action_path: "/root".to_owned(),
-        };
-        assert!(!judge(&result, &fixture).passed);
+            prefill_nickname: Some(SFTP_INSTANCE.to_owned()),
+            prefill_host: Some(SFTP_HOST.to_owned()),
+            prefill_port: Some(22),
+            prefill_username: Some(String::new()),
+        }
+    }
+
+    fn fixture_facts() -> FixtureFacts {
+        FixtureFacts {
+            reachable_label: REACHABLE_LABEL.to_owned(),
+            reachable_root: "/root/office-nas".to_owned(),
+            reachable_location_id: "loc:/root/office-nas".to_owned(),
+            unavailable_label: UNAVAILABLE_LABEL.to_owned(),
+            smb_host: SMB_HOST.to_owned(),
+            sftp_host: SFTP_HOST.to_owned(),
+            sftp_instance: SFTP_INSTANCE.to_owned(),
+            partial_error_service: PARTIAL_ERROR_SERVICE.to_owned(),
+            expected_discovery_count: 2,
+            drive_error_kind: "DriveUnavailable".to_owned(),
+            release: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[test]
+    fn judge_requires_each_continuous_path_boolean() {
+        let fixture = fixture_facts();
+        assert!(judge(&passing_result(&fixture), &fixture).passed);
+        for break_fact in [
+            |result: &mut NetworkingAutorunResult| result.late_arrival = false,
+            |result: &mut NetworkingAutorunResult| result.event_query = false,
+            |result: &mut NetworkingAutorunResult| result.menu_live = false,
+            |result: &mut NetworkingAutorunResult| result.sftp_prefill = false,
+        ] {
+            let mut result = passing_result(&fixture);
+            break_fact(&mut result);
+            assert!(!judge(&result, &fixture).passed);
+        }
+    }
+
+    #[test]
+    fn fixture_stays_empty_until_release_then_publishes_on_a_later_browse() {
+        let root = tempfile::tempdir().expect("temp root");
+        let injection = prepare_before_shell_open(root.path()).expect("fixture");
+        assert_eq!(
+            injection.discovery.browse(Duration::ZERO),
+            DiscoverySnapshot::default()
+        );
+        injection.release.store(true, Ordering::Release);
+        assert_eq!(
+            injection.discovery.browse(Duration::ZERO),
+            DiscoverySnapshot::default()
+        );
+        let published = injection.discovery.browse(Duration::ZERO);
+        assert_eq!(published.services.len(), 2);
+        assert_eq!(published.errors.len(), 1);
+    }
+
+    #[test]
+    fn continuous_autorun_requires_gated_late_arrival_and_sftp_prefill_facts() {
+        let production = include_str!("networking_autorun.rs")
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production section");
+        for required in [
+            "late_arrival",
+            "event_query",
+            "menu_live",
+            "sftp_prefill",
+            "release_networking_discovery",
+            "FakeDiscovery::scripted",
+            "NETWORKING_CONTINUOUS_DISCOVERY_OK",
+        ] {
+            assert!(
+                production.contains(required),
+                "continuous networking acceptance must require `{required}`"
+            );
+        }
     }
 }
