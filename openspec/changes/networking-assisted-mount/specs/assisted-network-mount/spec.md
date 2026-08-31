@@ -35,4 +35,3 @@ not a successful mount.
 #### Scenario: CLI open uses the validated URL
 - **WHEN** the operator supplies `--open` for a valid plan
 - **THEN** the system opener receives that plan's canonical URL as one argument and the CLI does not invoke a mount executable
-

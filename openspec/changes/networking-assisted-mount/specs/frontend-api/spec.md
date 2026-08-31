@@ -20,4 +20,3 @@ generated desktop types.
 #### Scenario: Schema and desktop types stay aligned
 - **WHEN** API schema and generated frontend checks run
 - **THEN** the query, result, assistance shape, and registered command arguments match the committed contracts
-

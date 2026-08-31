@@ -1,6 +1,6 @@
 # Networking plan — discovery, connections, and remote-pane UX
 
-- **Status**: Slices 1–5 shipped; Slice 6 boundary accepted; later slices remain proposals
+- **Status**: Slices 1–6 shipped; later slices remain proposals
 - **Date**: 2026-08-31
 - **Area**: `helm-platform` discovery/drives · `helm-core` locations/connections ·
   `helm-desktop` drive menu + pane chrome
@@ -9,10 +9,10 @@
   [user-guide.md](user-guide.md) § Connections and network locations
 
 This document records where Helm's networking stands today and the proposed later
-slices. Slices 1–5 now ship: visible discovery, truthful remote pane identity, cached
-network availability, a live desktop discovery cache, and broader DNS-SD plus bounded
-WS-Discovery. ADR-0090 accepts Slice 6's OS-opener boundary; other items that
-change a recorded decision remain proposals and need an ADR before code.
+slices. Slices 1–6 now ship: visible discovery, truthful remote pane identity, cached
+network availability, a live desktop discovery cache, broader DNS-SD plus bounded
+WS-Discovery, and OS-assisted SMB handoff. Other items that change a recorded decision
+remain proposals and need an ADR before code.
 
 ---
 
@@ -47,8 +47,9 @@ Windows drive types and UNC roots — classifies network filesystems as
 `VolumeKind::Network`, and Helm lists them as `LocationKind::Network` opened
 through `LocalProvider`.
 
-Consequence in the product today: the user mounts the share outside Helm, then
-opens it from **Alt+F1/F2**. There is no in-app "connect to `\\nas\share`".
+Consequence in the product today: Helm can validate a server/share and show the exact
+OS command and open the canonical `smb://` URL in the system file manager. The OS
+still authenticates and mounts the share; there is no in-app SMB client.
 
 ### 1.3 Discovery — headless and desktop
 
@@ -85,10 +86,12 @@ authenticates, saves, launches an external client, or reconnects a Location.
 
 An SFTP candidate opens the existing connection form with nickname, host, and port
 prefilled; it does not fill credentials or save anything. A correlated SMB candidate
-opens its already-mounted Network Location. An unmounted SMB candidate is inert and
-says **Mount with OS**. AFP, NFS, and Publication Services computers give the same
-OS-mount advice. WebDAV, secure WebDAV, and FTP say **Use external client** and remain
-inert. Same-host device-info may improve a machine-like label but never creates a row.
+opens its already-mounted Network Location. An unmounted SMB candidate opens the
+assisted-mount dialog, where the user supplies a share and can copy the OS command or
+open the validated URL in the system file manager. AFP, NFS, and Publication Services
+computers give OS-mount advice. WebDAV, secure WebDAV, and FTP say **Use external
+client** and remain inert. Same-host device-info may improve a machine-like label but
+never creates a row.
 
 ### 1.4 Where remote-ness shows in the UI
 
@@ -210,7 +213,8 @@ While the cache read is in flight, the section temporarily says
 network browse.
 
 Mounted SMB opens immediately. SFTP opens an unsaved prefilled connection form.
-Unmounted SMB is informational; assisted mounting remains a later slice.
+Unmounted SMB opens the assisted-mount dialog; it never asks Helm for credentials or
+claims that starting the OS handler completed a mount.
 
 ### 4.2 Connecting from a discovered host
 
@@ -284,11 +288,11 @@ ADR-0036; none of it is surfaced today.
 | 3 | Cached network-location availability (§4.5) | **Shipped** | — |
 | 4 | Continuous browse + `LocationsChanged` events (§3.3) | **Shipped** | ADR-0086 |
 | 5 | Extra service types + WS-Discovery probe (§3.1, §3.2) | **Shipped** | Slice 4 |
-| 6 | Assisted-mount dialog (§4.3) | **Approved** | ADR-0090 |
+| 6 | Assisted-mount dialog (§4.3) | **Shipped** | ADR-0090 |
 | 7 | `auto_reconnect` on session restore (§4.5) | Medium | Nothing; interacts with slice 3 |
 
-Slices 1–5 are shipped. Slice 6's decision is accepted and its implementation is
-next. Session reconnect and remote reconnect/status chrome remain later slices.
+Slices 1–6 are shipped. Session reconnect and remote reconnect/status chrome remain
+later slices.
 
 ---
 

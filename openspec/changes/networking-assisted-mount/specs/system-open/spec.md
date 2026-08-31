@@ -16,4 +16,3 @@ and validate the URL from host and share fields first.
 #### Scenario: URL opener refusal stays typed
 - **WHEN** the opener cannot start or a fake refuses the URL
 - **THEN** the command returns a typed URL-open error and does not report a mounted share
-

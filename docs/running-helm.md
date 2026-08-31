@@ -108,6 +108,7 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli watch [PATH] [--take N]` | Print live `ListingUpdated` events as the directory changes |
 | `helm-cli drives` | Enumerate mount roots with available/total capacity (`--kind`, `--require-network`, optional `--drives-fixture`) |
 | `helm-cli discover` | Browse LAN DNS-SD for SMB/SFTP (`--discovery-fixture`, optional `--drives-fixture`, `--timeout-ms`) |
+| `helm-cli smb-assist <HOST> <SHARE> [--open]` | Preview the validated OS-owned SMB handoff; `--open` explicitly starts the system handler |
 | `helm-cli connections` | Saved remotes: `list` / `save` / `delete` / `connect` (`--store`, passwords stay in keychain) |
 | `helm-cli settings [set <FIELD> <VALUE>]` | Show settings (bare) or set one field against `settings.toml` (`--store`, default `data_dir()/settings.toml`); no desktop shell required (P2) — see § Settings fields for every field and value |
 | `helm-cli find [--root PATH] [--name PATTERN] [--content NEEDLE]` | Recursive name (+ optional UTF-8 content) find; prints a bounded hit window |
@@ -618,7 +619,7 @@ the overlay reads the bounded `Query::DiscoveredLocations` cache. While it stays
 `LocationsChanged` invalidations make it re-query that cache, so late arrivals and
 removals appear without reopening. Opening the overlay does not start network I/O.
 Correlated SMB candidates route through `locations.open`; SFTP candidates prefill the
-unsaved connection form; unmounted SMB rows say **Mount with OS** and are inert. Headless
+unsaved connection form; unmounted SMB rows open the assisted-mount dialog. Headless
 `exec panel.drive_menu` succeeds with no UI; product path for navigation remains
 `query locations` + `locations.open`.
 
@@ -651,6 +652,19 @@ keeps CI fixture-backed. Old fixtures without capacity fields remain valid.
 MVP browses a NAS by **mounting with the OS**, then opening the Network Location
 in Helm. There is no in-app SMB client in the default build (spike:
 `spikes/smb-viability/`; decision: ADR-0038).
+
+For an explicit, non-secret handoff, preview the shared platform plan without opening
+anything, or add `--open` to pass the validated URL as one argument to the OS handler:
+
+```bash
+helm-cli smb-assist nas.example "Team Files"
+helm-cli smb-assist nas.example "Team Files" --open
+```
+
+The desktop exposes the same plan from an unmounted SMB discovery row. Copying the
+command never executes it. Opening reports only that the handler started; Helm never
+collects SMB credentials, invokes a mount executable, or owns mount lifecycle
+(ADR-0090).
 
 **Linux (CIFS/SMB example):**
 
@@ -728,7 +742,7 @@ browse the network.
 - **SFTP discoveries** — open the existing form with nickname, host, and port
   prefilled. Username/password stay empty and nothing is saved automatically.
 - **SMB discoveries** — open an already-correlated OS-mounted Network Location.
-  Otherwise the row says **Mount with OS** and performs no command. Optional
+  Otherwise the row opens the assisted-mount dialog for an explicit share. Optional
   `--drives-fixture` (same JSON as `workspace --drives-fixture`) lets discover
   correlate an SMB advertisement with an already-mounted network Location id
   when host/port match.
@@ -744,9 +758,9 @@ section reports them without hiding successful candidates. Cached results may re
 stale until the next browse, and shutdown may wait for one bounded browse already in
 flight.
 
-Status: **shipped** (bounded platform probe, scripted `FakeDiscovery`, one-shot CLI,
-and workspace-owned desktop lifecycle). Assisted SMB mounting, extra service types,
-WS-Discovery, and automatic session reconnect remain later slices.
+Status: **shipped** (bounded composite platform probe, scripted `FakeDiscovery`,
+one-shot CLI, workspace-owned desktop lifecycle, extra service types, WS-Discovery,
+and assisted SMB handoff). Automatic session reconnect remains a later slice.
 
 Deterministic desktop product loop (real binary, no multicast or NAS):
 

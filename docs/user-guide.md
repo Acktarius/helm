@@ -185,9 +185,11 @@ in and out with the normal F5/F6 path. `.rar` needs a build with the optional
 keychain and host-key TOFU when prompted. Browse and copy with the same panes
 and queue as local disks.
 
-**NAS / SMB:** Helm browses shares the **OS already mounted** (and discovers
-candidates on the LAN). It does not auto-mount SMB inside the app for MVP — mount
-in the OS first, then open **Alt+F1/F2**. The menu shows mounted and saved rows
+**NAS / SMB:** Helm browses shares the **OS already mounted** and discovers
+candidates on the LAN. It does not mount SMB inside the app: for an unmounted
+candidate, Helm asks for the share, shows the exact OS command, and can open the
+validated `smb://` URL in the system file manager. The OS handles authentication and
+mounting. The menu shows mounted and saved rows
 immediately, followed by the current cached discovery results. Opening the menu does
 not start a network browse. While it stays open, late candidates appear and candidates
 that stop advertising disappear without closing or reopening it. A partial discovery
@@ -196,12 +198,14 @@ discovered rows.
 
 A discovered SFTP row opens an unsaved form with nickname, host, and port prefilled;
 username and password remain empty. A discovered SMB row opens its correlated
-OS-mounted Location; an unmounted row says **Mount with OS** and does not pretend Helm
-can mount it. AFP, NFS, and Windows Publication Services computer rows give the same
-honest OS-mount advice. WebDAV, secure WebDAV, and FTP rows say **Use external client**
-but do not launch one. Matching device-info may improve a machine-like label and never
-adds its own row. Discovery never registers, mounts, logs in, saves, launches, or
-reconnects a Location automatically.
+OS-mounted Location; an unmounted row opens the assisted-mount dialog. Enter a share
+to copy the platform command or open the validated URL in the system file manager.
+The dialog has no credential fields and reports only that the OS handler started, not
+that the share mounted. AFP, NFS, and Windows Publication Services computer rows give
+OS-mount advice. WebDAV, secure WebDAV, and FTP rows say **Use external client** but do
+not launch one. Matching device-info may improve a machine-like label and never adds
+its own row. Discovery never registers, mounts, logs in, saves, or reconnects a
+Location automatically.
 
 Location reachability and action are separate. **Available** means the cached drive
 inspection succeeded, **Unavailable** means it deterministically could not access
@@ -212,7 +216,8 @@ Connect.
 An SFTP pane chip uses the saved nickname, or `user@host[:port]` for a direct
 connection. Network and SFTP chips use a remote accent. Desktop discovery repeats one
 bounded DNS-SD + IPv4 local-link WS-Discovery probe; `helm-cli discover` performs one
-probe and exits. Assisted mounting, automatic session reconnect, and live
+probe and exits. `helm-cli smb-assist HOST SHARE` previews the same validated handoff;
+`--open` explicitly starts the OS handler. Automatic session reconnect and live
 reconnect/status indicators are later work.
 
 ## Settings and keymap
