@@ -9,8 +9,10 @@
 //! [`helm_platform::discovery::DiscoveryProbe`] and returns connect/mount
 //! *candidates* without registering Locations.
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use helm_platform::discovery::DiscoveryError;
 use helm_platform::drives::{DriveAccess, DriveCache};
@@ -41,6 +43,114 @@ pub const MAX_DISCOVERED_LOCATIONS: usize = 128;
 
 /// Maximum number of typed partial errors retained beside candidates.
 pub const MAX_DISCOVERY_ERRORS: usize = 128;
+
+const MIN_REFRESH_INTERVAL: Duration = Duration::from_millis(1);
+const MAX_REFRESH_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const MAX_BROWSE_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_EVENT_DEBOUNCE: Duration = Duration::from_secs(30);
+
+/// Timing controls for the opt-in workspace discovery worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContinuousDiscoveryOptions {
+    /// Bound passed to each unchanged [`helm_platform::discovery::DiscoveryProbe::browse`].
+    pub browse_timeout: Duration,
+    /// Delay after one browse finishes before the next starts.
+    pub refresh_interval: Duration,
+    /// Trailing debounce applied only to `LocationsChanged` events.
+    pub event_debounce: Duration,
+}
+
+impl Default for ContinuousDiscoveryOptions {
+    fn default() -> Self {
+        Self {
+            browse_timeout: Duration::from_secs(2),
+            refresh_interval: Duration::from_secs(30),
+            event_debounce: Duration::from_millis(250),
+        }
+    }
+}
+
+impl ContinuousDiscoveryOptions {
+    fn bounded(self) -> Self {
+        Self {
+            browse_timeout: self.browse_timeout.min(MAX_BROWSE_TIMEOUT),
+            refresh_interval: self
+                .refresh_interval
+                .clamp(MIN_REFRESH_INTERVAL, MAX_REFRESH_INTERVAL),
+            event_debounce: self.event_debounce.min(MAX_EVENT_DEBOUNCE),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct DiscoveryStateInner {
+    result: DiscoverServicesResult,
+    generation: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct DiscoveryState {
+    inner: Arc<Mutex<DiscoveryStateInner>>,
+}
+
+impl DiscoveryState {
+    fn snapshot(&self) -> DiscoverServicesResult {
+        lock_or_recover(&self.inner).result.clone()
+    }
+
+    fn replace_if_changed(&self, result: DiscoverServicesResult) -> Option<u64> {
+        let mut state = lock_or_recover(&self.inner);
+        if state.result == result {
+            return None;
+        }
+        state.result = result;
+        state.generation = state.generation.saturating_add(1);
+        Some(state.generation)
+    }
+
+    fn replace_and_publish(
+        &self,
+        result: DiscoverServicesResult,
+        events: &Sender<crate::workspace::TaggedEvent>,
+    ) {
+        let mut state = lock_or_recover(&self.inner);
+        if state.result == result {
+            return;
+        }
+        state.result = result;
+        state.generation = state.generation.saturating_add(1);
+        let _ = events.send(crate::workspace::TaggedEvent::LocationsChanged {
+            generation: state.generation,
+        });
+    }
+
+    fn publish_if_current(&self, generation: u64, events: &Sender<crate::workspace::TaggedEvent>) {
+        let state = lock_or_recover(&self.inner);
+        if state.generation == generation {
+            let _ = events.send(crate::workspace::TaggedEvent::LocationsChanged { generation });
+        }
+    }
+}
+
+pub(super) struct ContinuousDiscoveryWorker {
+    stop: Sender<()>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl ContinuousDiscoveryWorker {
+    pub(super) fn stop_and_join(mut self) {
+        let _ = self.stop.send(());
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 impl Workspace {
     /// List browsable locations from the drive cache plus connected remotes.
@@ -267,33 +377,125 @@ impl Workspace {
     /// (no auth, no credential storage).
     pub fn discover_services(&mut self, timeout_ms: u64) -> DiscoverServicesResult {
         let snapshot = self.discovery.browse(Duration::from_millis(timeout_ms));
-        let network: Vec<Location> = self
-            .list_locations(false)
-            .into_iter()
-            .filter(|l| l.kind == LocationKind::Network)
-            .collect();
-        let mut candidates: Vec<_> = snapshot
-            .services
-            .iter()
-            .filter_map(|svc| candidate_from_service(svc, &network))
-            .collect();
-        candidates.sort_by(candidate_order);
-        candidates.dedup_by(|left, right| candidate_key(left) == candidate_key(right));
-        candidates.truncate(MAX_DISCOVERED_LOCATIONS);
-
-        let mut errors = snapshot.errors;
-        errors.sort_by(|left, right| discovery_error_key(left).cmp(&discovery_error_key(right)));
-        errors.dedup();
-        errors.truncate(MAX_DISCOVERY_ERRORS);
-
-        let result = DiscoverServicesResult { candidates, errors };
-        self.discovered_locations = result.clone();
+        let result = normalize_discovery(snapshot, &self.drives);
+        self.discovered_locations
+            .replace_and_publish(result.clone(), &self.global_event_sender());
         result
     }
 
     /// Read the latest discovery result without calling the probe.
-    pub fn discovered_locations(&self) -> &DiscoverServicesResult {
-        &self.discovered_locations
+    pub fn discovered_locations(&self) -> DiscoverServicesResult {
+        self.discovered_locations.snapshot()
+    }
+
+    /// Start the opt-in continuous discovery worker once for this workspace.
+    ///
+    /// Calling this again while the worker exists is an idempotent success.
+    ///
+    /// # Errors
+    /// Returns the operating system's thread spawn error.
+    pub fn start_continuous_discovery(
+        &mut self,
+        options: ContinuousDiscoveryOptions,
+    ) -> std::io::Result<()> {
+        if self.continuous_discovery.is_some() {
+            return Ok(());
+        }
+
+        let (stop, stop_rx) = mpsc::channel();
+        let probe = Arc::clone(&self.discovery);
+        let drives = self.drives.clone();
+        let state = self.discovered_locations.clone();
+        let events = self.global_event_sender();
+        let options = options.bounded();
+        let join = thread::Builder::new()
+            .name("helm-discovery".to_owned())
+            .spawn(move || {
+                run_continuous_discovery(probe, drives, state, events, stop_rx, options)
+            })?;
+        self.continuous_discovery = Some(ContinuousDiscoveryWorker {
+            stop,
+            join: Some(join),
+        });
+        Ok(())
+    }
+
+    pub(super) fn stop_continuous_discovery(&mut self) {
+        if let Some(worker) = self.continuous_discovery.take() {
+            worker.stop_and_join();
+        }
+    }
+}
+
+fn normalize_discovery(
+    snapshot: helm_platform::discovery::DiscoverySnapshot,
+    drives: &DriveCache,
+) -> DiscoverServicesResult {
+    let network: Vec<Location> = locations_from_snapshot(&drives.read())
+        .into_iter()
+        .filter(|location| location.kind == LocationKind::Network)
+        .collect();
+    let mut candidates: Vec<_> = snapshot
+        .services
+        .iter()
+        .filter_map(|service| candidate_from_service(service, &network))
+        .collect();
+    candidates.sort_by(candidate_order);
+    candidates.dedup_by(|left, right| candidate_key(left) == candidate_key(right));
+    candidates.truncate(MAX_DISCOVERED_LOCATIONS);
+
+    let mut errors = snapshot.errors;
+    errors.sort_by(|left, right| discovery_error_key(left).cmp(&discovery_error_key(right)));
+    errors.dedup();
+    errors.truncate(MAX_DISCOVERY_ERRORS);
+
+    DiscoverServicesResult { candidates, errors }
+}
+
+fn run_continuous_discovery(
+    probe: Arc<dyn helm_platform::discovery::DiscoveryProbe>,
+    drives: DriveCache,
+    state: DiscoveryState,
+    events: Sender<crate::workspace::TaggedEvent>,
+    stop: Receiver<()>,
+    options: ContinuousDiscoveryOptions,
+) {
+    let mut pending_event: Option<(u64, Instant)> = None;
+
+    loop {
+        if stop.try_recv().is_ok() {
+            return;
+        }
+
+        let snapshot = probe.browse(options.browse_timeout);
+        let normalized = normalize_discovery(snapshot, &drives);
+        if let Some(generation) = state.replace_if_changed(normalized) {
+            pending_event = Some((generation, Instant::now() + options.event_debounce));
+        }
+
+        if stop.try_recv().is_ok() {
+            return;
+        }
+
+        let next_browse = Instant::now() + options.refresh_interval;
+        loop {
+            let now = Instant::now();
+            if pending_event.is_some_and(|(_, deadline)| deadline <= now) {
+                if let Some((generation, _)) = pending_event.take() {
+                    state.publish_if_current(generation, &events);
+                }
+            }
+            if now >= next_browse {
+                break;
+            }
+
+            let wake_at =
+                pending_event.map_or(next_browse, |(_, deadline)| deadline.min(next_browse));
+            match stop.recv_timeout(wake_at.saturating_duration_since(now)) {
+                Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
     }
 }
 
@@ -1350,5 +1552,381 @@ mod tests {
         let after = ws.list_locations(false);
         assert_eq!(after, before);
         assert_eq!(ws.discover_services(1).candidates.len(), expected_len);
+    }
+
+    fn continuous_options(
+        refresh_interval: Duration,
+        event_debounce: Duration,
+    ) -> ContinuousDiscoveryOptions {
+        ContinuousDiscoveryOptions {
+            browse_timeout: Duration::ZERO,
+            refresh_interval,
+            event_debounce,
+        }
+    }
+
+    fn wait_for_browses(probe: &helm_platform::discovery::FakeDiscovery, count: usize) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while probe.browse_count() < count && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            probe.browse_count() >= count,
+            "worker did not complete {count} scripted browses"
+        );
+    }
+
+    fn wait_for_location_events(
+        events: &crate::workspace::EventSubscription,
+        count: usize,
+    ) -> Vec<u64> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut generations = Vec::new();
+        while generations.len() < count && Instant::now() < deadline {
+            generations.extend(events.drain().into_iter().filter_map(|event| match event {
+                crate::workspace::TaggedEvent::LocationsChanged { generation } => Some(generation),
+                _ => None,
+            }));
+            if generations.len() < count {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        generations
+    }
+
+    fn wait_for_discovered_host(ws: &Workspace, expected_host: &str) -> DiscoverServicesResult {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let result = ws.discovered_locations();
+            if result
+                .candidates
+                .iter()
+                .any(|candidate| candidate.host == expected_host)
+            {
+                return result;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "discovery cache never published host {expected_host}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn continuous_discovery_is_idempotent_and_finds_a_late_sftp_service() {
+        use helm_platform::discovery::{DiscoverySnapshot, FakeDiscovery};
+
+        let late = sftp_service("late-box", "late.lan.local.", 22);
+        let expected_host = late.host.clone();
+        let probe = FakeDiscovery::scripted(vec![
+            DiscoverySnapshot::default(),
+            DiscoverySnapshot {
+                services: vec![late],
+                errors: Vec::new(),
+            },
+        ]);
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace_with_drives(
+            vfs,
+            "/",
+            "/",
+            DriveCache::new(Box::new(FixedProbe {
+                snapshot: Mutex::new(DriveSnapshot::default()),
+                calls: AtomicUsize::new(0),
+            })),
+        );
+        ws.set_discovery_probe(Arc::new(probe.clone()));
+        let events = ws.subscribe();
+        let _ = events.drain();
+
+        ws.start_continuous_discovery(continuous_options(Duration::from_millis(2), Duration::ZERO))
+            .expect("worker must spawn");
+        ws.start_continuous_discovery(continuous_options(Duration::from_millis(2), Duration::ZERO))
+            .expect("starting twice must be an idempotent success");
+
+        let result = wait_for_discovered_host(&ws, &expected_host);
+        assert_eq!(result.candidates.len(), 1);
+        assert_eq!(result.candidates[0].host, expected_host);
+        assert!(
+            probe.browse_count() >= 2,
+            "late snapshot requires at least two completed browses"
+        );
+        assert_eq!(wait_for_location_events(&events, 1), vec![1]);
+    }
+
+    #[test]
+    fn one_shot_discovery_change_emits_a_locations_invalidation() {
+        use helm_platform::discovery::FakeDiscovery;
+
+        let service = sftp_service("one-shot", "one-shot.lan.local.", 22);
+        let expected_host = service.host.clone();
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace_with_drives(
+            vfs,
+            "/",
+            "/",
+            DriveCache::new(Box::new(FixedProbe {
+                snapshot: Mutex::new(DriveSnapshot::default()),
+                calls: AtomicUsize::new(0),
+            })),
+        );
+        ws.set_discovery_probe(Arc::new(FakeDiscovery::with_services(vec![service])));
+        let events = ws.subscribe();
+        let _ = events.drain();
+
+        let result = ws.discover_services(0);
+
+        assert_eq!(result.candidates[0].host, expected_host);
+        assert_eq!(wait_for_location_events(&events, 1), vec![1]);
+    }
+
+    #[test]
+    fn one_shot_discovery_suppresses_an_older_pending_worker_event() {
+        use helm_platform::discovery::{DiscoverySnapshot, FakeDiscovery};
+
+        let worker_service = sftp_service("worker", "worker.lan.local.", 22);
+        let worker_host = worker_service.host.clone();
+        let one_shot_service = sftp_service("one-shot", "one-shot.lan.local.", 2222);
+        let one_shot_host = one_shot_service.host.clone();
+        let probe = FakeDiscovery::scripted(vec![
+            DiscoverySnapshot {
+                services: vec![worker_service],
+                errors: Vec::new(),
+            },
+            DiscoverySnapshot {
+                services: vec![one_shot_service],
+                errors: Vec::new(),
+            },
+        ]);
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace_with_drives(
+            vfs,
+            "/",
+            "/",
+            DriveCache::new(Box::new(FixedProbe {
+                snapshot: Mutex::new(DriveSnapshot::default()),
+                calls: AtomicUsize::new(0),
+            })),
+        );
+        ws.set_discovery_probe(Arc::new(probe.clone()));
+        let events = ws.subscribe();
+        let _ = events.drain();
+        let debounce = Duration::from_millis(500);
+        ws.start_continuous_discovery(continuous_options(Duration::from_secs(5), debounce))
+            .expect("worker must spawn");
+        let worker_result = wait_for_discovered_host(&ws, &worker_host);
+        assert_eq!(worker_result.candidates[0].host, worker_host);
+
+        let one_shot_result = ws.discover_services(0);
+
+        assert_eq!(one_shot_result.candidates[0].host, one_shot_host);
+        assert_eq!(wait_for_location_events(&events, 1), vec![2]);
+        std::thread::sleep(debounce + Duration::from_millis(20));
+        let stale: Vec<_> = events
+            .drain()
+            .into_iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    crate::workspace::TaggedEvent::LocationsChanged { .. }
+                )
+            })
+            .collect();
+        assert!(stale.is_empty(), "worker emitted stale events: {stale:?}");
+        assert_eq!(probe.browse_count(), 2);
+    }
+
+    #[test]
+    fn equal_continuous_snapshots_do_not_increment_or_emit_again() {
+        use helm_platform::discovery::{DiscoverySnapshot, FakeDiscovery};
+
+        let snapshot = DiscoverySnapshot {
+            services: vec![sftp_service("stable", "stable.lan.local.", 22)],
+            errors: Vec::new(),
+        };
+        let probe = FakeDiscovery::scripted(vec![snapshot.clone(), snapshot]);
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace_with_drives(
+            vfs,
+            "/",
+            "/",
+            DriveCache::new(Box::new(FixedProbe {
+                snapshot: Mutex::new(DriveSnapshot::default()),
+                calls: AtomicUsize::new(0),
+            })),
+        );
+        ws.set_discovery_probe(Arc::new(probe.clone()));
+        let events = ws.subscribe();
+        let _ = events.drain();
+        ws.start_continuous_discovery(continuous_options(Duration::from_millis(2), Duration::ZERO))
+            .expect("worker must spawn");
+
+        wait_for_browses(&probe, 4);
+        let generations = wait_for_location_events(&events, 1);
+        std::thread::sleep(Duration::from_millis(10));
+        let later: Vec<_> = events
+            .drain()
+            .into_iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    crate::workspace::TaggedEvent::LocationsChanged { .. }
+                )
+            })
+            .collect();
+        assert_eq!(generations, vec![1]);
+        assert!(later.is_empty(), "equal snapshots emitted {later:?}");
+    }
+
+    #[test]
+    fn pending_debounced_event_emits_before_the_next_browse() {
+        use helm_platform::discovery::{DiscoverySnapshot, FakeDiscovery};
+
+        let probe = FakeDiscovery::scripted(vec![DiscoverySnapshot {
+            services: vec![sftp_service("single", "single.lan.local.", 22)],
+            errors: Vec::new(),
+        }]);
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace_with_drives(
+            vfs,
+            "/",
+            "/",
+            DriveCache::new(Box::new(FixedProbe {
+                snapshot: Mutex::new(DriveSnapshot::default()),
+                calls: AtomicUsize::new(0),
+            })),
+        );
+        ws.set_discovery_probe(Arc::new(probe.clone()));
+        let events = ws.subscribe();
+        let _ = events.drain();
+        ws.start_continuous_discovery(continuous_options(
+            Duration::from_secs(1),
+            Duration::from_millis(5),
+        ))
+        .expect("worker must spawn");
+
+        assert_eq!(wait_for_location_events(&events, 1), vec![1]);
+        assert_eq!(
+            probe.browse_count(),
+            1,
+            "pending event must not wait for another browse"
+        );
+    }
+
+    #[test]
+    fn rapid_continuous_changes_are_bounded_and_emit_only_the_newest_generation() {
+        use helm_platform::discovery::{DiscoveryError, DiscoverySnapshot, FakeDiscovery};
+
+        let first = DiscoverySnapshot {
+            services: vec![sftp_service("first", "first.lan.local.", 22)],
+            errors: Vec::new(),
+        };
+        let changed = DiscoverySnapshot {
+            services: vec![sftp_service("changed", "changed.lan.local.", 2222)],
+            errors: Vec::new(),
+        };
+        let source_len = MAX_DISCOVERED_LOCATIONS + 17;
+        let error_len = MAX_DISCOVERY_ERRORS + 19;
+        let newest_services = (0..source_len)
+            .map(|index| {
+                sftp_service(
+                    &format!("new-{index:03}"),
+                    &format!("new-{index:03}.lan.local."),
+                    22,
+                )
+            })
+            .collect();
+        let newest_errors = (0..error_len)
+            .map(|index| DiscoveryError::BrowseFailed {
+                service_type: format!("_failed-{index:03}._tcp.local."),
+                reason: format!("failure-{index:03}"),
+            })
+            .collect();
+        let newest = DiscoverySnapshot {
+            services: newest_services,
+            errors: newest_errors,
+        };
+        let probe = FakeDiscovery::scripted(vec![first, changed, newest]);
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace_with_drives(
+            vfs,
+            "/",
+            "/",
+            DriveCache::new(Box::new(FixedProbe {
+                snapshot: Mutex::new(DriveSnapshot::default()),
+                calls: AtomicUsize::new(0),
+            })),
+        );
+        ws.set_discovery_probe(Arc::new(probe.clone()));
+        let events = ws.subscribe();
+        let _ = events.drain();
+        ws.start_continuous_discovery(continuous_options(
+            Duration::from_millis(2),
+            Duration::from_millis(30),
+        ))
+        .expect("worker must spawn");
+
+        wait_for_browses(&probe, 3);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let result = loop {
+            let result = ws.discovered_locations();
+            if result.candidates.len() == source_len.min(MAX_DISCOVERED_LOCATIONS) {
+                break result;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "newest scripted snapshot did not reach the shared cache"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(
+            result.candidates.len(),
+            source_len.min(MAX_DISCOVERED_LOCATIONS)
+        );
+        assert_eq!(result.errors.len(), error_len.min(MAX_DISCOVERY_ERRORS));
+        assert!(
+            result
+                .candidates
+                .iter()
+                .all(|candidate| candidate.instance_name.starts_with("new-")),
+            "cache must hold the newest snapshot, got {:?}",
+            result.candidates
+        );
+        assert_eq!(wait_for_location_events(&events, 1), vec![3]);
+        std::thread::sleep(Duration::from_millis(10));
+        assert!(
+            events.drain().into_iter().all(|event| !matches!(
+                event,
+                crate::workspace::TaggedEvent::LocationsChanged { .. }
+            )),
+            "rapid changes must collapse to one invalidation"
+        );
+    }
+
+    #[test]
+    fn dropping_workspace_joins_the_worker_and_prevents_later_browses() {
+        use helm_platform::discovery::{DiscoverySnapshot, FakeDiscovery};
+
+        let probe = FakeDiscovery::scripted(vec![DiscoverySnapshot::default()]);
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace_with_drives(
+            vfs,
+            "/",
+            "/",
+            DriveCache::new(Box::new(FixedProbe {
+                snapshot: Mutex::new(DriveSnapshot::default()),
+                calls: AtomicUsize::new(0),
+            })),
+        );
+        ws.set_discovery_probe(Arc::new(probe.clone()));
+        ws.start_continuous_discovery(continuous_options(Duration::ZERO, Duration::ZERO))
+            .expect("worker must spawn");
+        wait_for_browses(&probe, 1);
+
+        drop(ws);
+        let count_after_drop = probe.browse_count();
+        std::thread::sleep(Duration::from_millis(10));
+        assert_eq!(probe.browse_count(), count_after_drop);
     }
 }

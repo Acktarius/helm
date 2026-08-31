@@ -5,8 +5,8 @@
 
 ## 2. Continuous discovery worker
 
-- [ ] 2.1 Test-first: extend socket-free fake discovery with deterministic scripted snapshots and browse-count evidence while preserving existing fixed/JSON fixture behavior.
-- [ ] 2.2 Test-first: move the bounded normalized discovery result behind shared state and implement one idempotent opt-in workspace worker with injected timing, atomic generation changes, equal-snapshot suppression, debounced invalidation, and bounded stop/join on workspace drop.
+- [x] 2.1 Test-first: extend socket-free fake discovery with deterministic scripted snapshots and browse-count evidence while preserving existing fixed/JSON fixture behavior.
+- [x] 2.2 Test-first: move the bounded normalized discovery result behind shared state and implement one idempotent opt-in workspace worker with injected timing, atomic generation changes, equal-snapshot suppression, debounced invalidation, and bounded stop/join on workspace drop.
 
 ## 3. Desktop lifecycle and live menu
 

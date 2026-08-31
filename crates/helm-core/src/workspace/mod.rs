@@ -83,7 +83,10 @@ pub use connections::{AutoReconnectOptions, AutoReconnectReport};
 pub use events::{EventBus, EventSubscription, TaggedEvent, WorkspaceEvent};
 pub use history::History;
 pub use hotlist::{Hotlist, HotlistEntry};
-pub use locations::{DiscoverServicesResult, MAX_DISCOVERED_LOCATIONS, MAX_DISCOVERY_ERRORS};
+pub use locations::{
+    ContinuousDiscoveryOptions, DiscoverServicesResult, MAX_DISCOVERED_LOCATIONS,
+    MAX_DISCOVERY_ERRORS,
+};
 pub use pane::PaneColumn;
 pub use tab::{Tab, TabId};
 
@@ -245,8 +248,10 @@ pub struct Workspace {
     /// Production uses [`helm_platform::discovery::MdnsDiscoveryProbe`];
     /// tests inject [`helm_platform::discovery::FakeDiscovery`].
     discovery: Arc<dyn helm_platform::discovery::DiscoveryProbe>,
-    /// Latest bounded snapshot published by `locations.discover`.
-    discovered_locations: DiscoverServicesResult,
+    /// Shared bounded snapshot published by one-shot or continuous discovery.
+    discovered_locations: locations::DiscoveryState,
+    /// The one opt-in continuous discovery worker owned by this workspace.
+    continuous_discovery: Option<locations::ContinuousDiscoveryWorker>,
     /// Optional saved-connections TOML store (`connections.*`). `None` means
     /// no persistence — list is empty; save/delete refuse with a typed error.
     connection_store: Option<ConnectionStore>,
@@ -503,7 +508,8 @@ impl Workspace {
             remote_locations: HashMap::new(),
             credentials: Arc::new(helm_platform::credentials::OsKeychain),
             discovery: Arc::new(helm_platform::discovery::MdnsDiscoveryProbe::new()),
-            discovered_locations: DiscoverServicesResult::default(),
+            discovered_locations: locations::DiscoveryState::default(),
+            continuous_discovery: None,
             connection_store: None,
             settings_store: initial_settings,
             user_keymap_store: None,
