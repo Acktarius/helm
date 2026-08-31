@@ -14,11 +14,15 @@ use helm_platform::discovery::{
 use helm_platform::drives::{
     DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
 };
+use helm_platform::opener::FakeOpener;
 use helm_platform::PlatformError;
 
 const REACHABLE_LABEL: &str = "Office-NAS-mounted";
 const UNAVAILABLE_LABEL: &str = "Offline-NAS";
 const SMB_HOST: &str = "office-nas.local.";
+const ASSISTED_SMB_HOST: &str = "assist-nas.local";
+const ASSISTED_SMB_SHARE: &str = "Team Files";
+const ASSISTED_SMB_URL: &str = "smb://assist-nas.local/Team%20Files";
 const SFTP_INSTANCE: &str = "Build-SFTP";
 const SFTP_HOST: &str = "sftp-fixture.local.";
 const EXTRA_HOST: &str = "archive-nas.local.";
@@ -27,6 +31,7 @@ const WSD_INSTANCE: &str = "Windows-Publication-Services";
 const WSD_HOST: &str = "192.0.2.44";
 const PARTIAL_ERROR_SERVICE: &str = "ws-discovery";
 const NETWORKING_BROADER_DISCOVERY_OK: &str = "NETWORKING_BROADER_DISCOVERY_OK";
+const NETWORKING_ASSISTED_MOUNT_OK: &str = "NETWORKING_ASSISTED_MOUNT_OK";
 
 #[derive(Clone)]
 struct FixedDriveProbe(DriveSnapshot);
@@ -40,6 +45,7 @@ impl DriveProbe for FixedDriveProbe {
 pub(crate) struct NetworkingInjection {
     pub drives: DriveCache,
     pub discovery: Arc<dyn DiscoveryProbe>,
+    pub opener: Arc<FakeOpener>,
     #[cfg(test)]
     pub release: Arc<AtomicBool>,
 }
@@ -66,6 +72,8 @@ struct FixtureFacts {
     reachable_location_id: String,
     unavailable_label: String,
     smb_host: String,
+    assisted_smb_host: String,
+    assisted_smb_share: String,
     sftp_host: String,
     sftp_instance: String,
     extra_service_type: String,
@@ -78,6 +86,7 @@ struct FixtureFacts {
     expected_discovery_count: usize,
     drive_error_kind: String,
     release: Arc<AtomicBool>,
+    opener: Arc<FakeOpener>,
 }
 
 static FIXTURE: Mutex<Option<FixtureFacts>> = Mutex::new(None);
@@ -137,6 +146,13 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
             txt: HashMap::new(),
         },
         DiscoveredService {
+            instance_name: "Assisted-NAS".to_owned(),
+            service_type: SERVICE_TYPE_SMB.to_owned(),
+            host: ASSISTED_SMB_HOST.to_owned(),
+            port: 445,
+            txt: HashMap::new(),
+        },
+        DiscoveredService {
             instance_name: SFTP_INSTANCE.to_owned(),
             service_type: SERVICE_TYPE_SFTP_SSH.to_owned(),
             host: SFTP_HOST.to_owned(),
@@ -175,7 +191,7 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
             reason: "deterministic WS-Discovery partial failure".to_owned(),
         }],
     };
-    let expected_discovery_count = 4;
+    let expected_discovery_count = 5;
     let release = Arc::new(AtomicBool::new(false));
     let mdns = ReleaseGatedDiscovery {
         released: Arc::clone(&release),
@@ -186,6 +202,7 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
         after_release: FakeDiscovery::scripted(vec![DiscoverySnapshot::default(), wsd_published]),
     };
     let discovery = CompositeDiscoveryProbe::new(Arc::new(mdns), Arc::new(wsd));
+    let opener = Arc::new(FakeOpener::new());
 
     let facts = FixtureFacts {
         reachable_label: REACHABLE_LABEL.to_owned(),
@@ -193,6 +210,8 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
         reachable_location_id: helm_core::location_id(&reachable_root),
         unavailable_label: UNAVAILABLE_LABEL.to_owned(),
         smb_host: SMB_HOST.to_owned(),
+        assisted_smb_host: ASSISTED_SMB_HOST.to_owned(),
+        assisted_smb_share: ASSISTED_SMB_SHARE.to_owned(),
         sftp_host: SFTP_HOST.to_owned(),
         sftp_instance: SFTP_INSTANCE.to_owned(),
         extra_service_type: SERVICE_TYPE_WEBDAV.to_owned(),
@@ -205,6 +224,7 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
         expected_discovery_count,
         drive_error_kind: drive_error_kind.to_owned(),
         release: Arc::clone(&release),
+        opener: Arc::clone(&opener),
     };
     let mut slot = FIXTURE
         .lock()
@@ -214,6 +234,7 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
     Ok(NetworkingInjection {
         drives: DriveCache::new(Box::new(FixedDriveProbe(snapshot))),
         discovery: Arc::new(discovery),
+        opener,
         #[cfg(test)]
         release,
     })
@@ -237,6 +258,8 @@ pub(crate) struct NetworkingAutorunFixtureInfo {
     reachable_location_id: String,
     unavailable_label: String,
     smb_host: String,
+    assisted_smb_host: String,
+    assisted_smb_share: String,
     sftp_host: String,
     sftp_nickname: String,
     extra_service_type: String,
@@ -263,9 +286,20 @@ pub(crate) struct NetworkingAutorunResult {
     advisory_inert: bool,
     partial_error: bool,
     sftp_prefill: bool,
+    assisted_dialog: bool,
+    assisted_plan: bool,
+    assisted_copied: bool,
+    assisted_opened: bool,
+    assisted_credentials_present: bool,
+    assisted_state_unchanged: bool,
     discovery_count: usize,
     smb_host: Option<String>,
     smb_location_id: Option<String>,
+    assisted_smb_host: Option<String>,
+    assisted_smb_location_id: Option<String>,
+    assisted_plan_url: Option<String>,
+    assisted_plan_command: Option<String>,
+    assisted_copied_command: Option<String>,
     sftp_host: Option<String>,
     partial_error_service: Option<String>,
     reachable_availability: Option<String>,
@@ -287,6 +321,14 @@ struct NetworkingVerdict {
     sftp_present: bool,
     partial_error: bool,
     sftp_prefill: bool,
+    assisted_discovered: bool,
+    assisted_dialog: bool,
+    assisted_plan: bool,
+    assisted_copied: bool,
+    assisted_opened: bool,
+    assisted_credentials_absent: bool,
+    assisted_state_unchanged: bool,
+    assisted_url: String,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -296,6 +338,7 @@ struct DomainVerdict {
     device_label: bool,
     device_info_absent: bool,
     smb_correlated: bool,
+    assisted_discovered: bool,
     sftp_present: bool,
     partial_error: bool,
     discovery_count: usize,
@@ -329,6 +372,11 @@ fn domain_verdict(
                 && candidate.host == fixture.smb_host
                 && candidate.location_id.as_deref() == Some(fixture.reachable_location_id.as_str())
         }),
+        assisted_discovered: discovered.candidates.iter().any(|candidate| {
+            candidate.kind == helm_api::DiscoveredKind::Smb
+                && candidate.host == fixture.assisted_smb_host
+                && candidate.location_id.is_none()
+        }),
         sftp_present: discovered.candidates.iter().any(|candidate| {
             candidate.kind == helm_api::DiscoveredKind::Sftp && candidate.host == fixture.sftp_host
         }),
@@ -337,6 +385,22 @@ fn domain_verdict(
             .iter()
             .any(|error| error.service_type == fixture.partial_error_service),
         discovery_count: discovered.candidates.len(),
+    }
+}
+
+fn fresh_assistance(
+    state: &crate::ShellState,
+    fixture: &FixtureFacts,
+) -> Result<helm_api::SmbMountAssistance, String> {
+    let request = helm_api::SmbMountAssistanceRequest {
+        host: fixture.assisted_smb_host.clone(),
+        share: fixture.assisted_smb_share.clone(),
+    };
+    match crate::bridge::ask(state, helm_api::Query::SmbMountAssistance(request))
+        .map_err(|error| format!("fresh SMB assistance query failed: {error:?}"))?
+    {
+        helm_api::QueryResult::SmbMountAssistance(plan) => Ok(plan),
+        other => Err(format!("fresh SMB assistance query returned {other:?}")),
     }
 }
 
@@ -360,6 +424,8 @@ fn judge(
     result: &NetworkingAutorunResult,
     fixture: &FixtureFacts,
     domain: &DomainVerdict,
+    plan: &helm_api::SmbMountAssistance,
+    opened_urls: &[String],
 ) -> NetworkingVerdict {
     let smb_correlated = domain.smb_correlated
         && result.smb_host.as_deref() == Some(fixture.smb_host.as_str())
@@ -381,6 +447,19 @@ fn judge(
         && result.prefill_host.as_deref() == Some(fixture.sftp_host.as_str())
         && result.prefill_port == Some(22)
         && result.prefill_username.as_deref() == Some("");
+    let assisted_discovered = domain.assisted_discovered
+        && result.assisted_smb_host.as_deref() == Some(fixture.assisted_smb_host.as_str())
+        && result.assisted_smb_location_id.is_none();
+    let assisted_credentials_absent = !result.assisted_credentials_present;
+    let assisted_plan = result.assisted_plan
+        && plan.url == ASSISTED_SMB_URL
+        && result.assisted_plan_url.as_deref() == Some(plan.url.as_str())
+        && result.assisted_plan_command.as_deref() == Some(plan.command.as_str());
+    let assisted_copied = result.assisted_copied
+        && result.assisted_copied_command.as_deref() == Some(plan.command.as_str());
+    let assisted_opened = result.assisted_opened
+        && opened_urls.len() == 1
+        && opened_urls.first().map(String::as_str) == Some(plan.url.as_str());
     let passed = result.ok
         && result.late_arrival
         && result.event_query
@@ -397,7 +476,14 @@ fn judge(
         && result.reachable_availability.as_deref() == Some("Available")
         && result.unavailable_availability.as_deref() == Some("Unavailable")
         && fixture.drive_error_kind == "DriveUnavailable"
-        && sftp_prefill;
+        && sftp_prefill
+        && assisted_discovered
+        && result.assisted_dialog
+        && assisted_plan
+        && assisted_copied
+        && assisted_opened
+        && assisted_credentials_absent
+        && result.assisted_state_unchanged;
     NetworkingVerdict {
         passed,
         mdns_extra,
@@ -408,12 +494,25 @@ fn judge(
         sftp_present,
         partial_error,
         sftp_prefill,
+        assisted_discovered,
+        assisted_dialog: result.assisted_dialog,
+        assisted_plan,
+        assisted_copied,
+        assisted_opened,
+        assisted_credentials_absent,
+        assisted_state_unchanged: result.assisted_state_unchanged,
+        assisted_url: plan.url.clone(),
     }
 }
 
 #[tauri::command]
 pub(crate) fn networking_autorun_requested() -> bool {
     crate::acceptance::autorun_mode() == crate::acceptance::AutorunMode::Networking
+}
+
+#[tauri::command]
+pub(crate) fn networking_autorun_should_drive() -> bool {
+    std::env::var_os("HELM_NETWORKING_PLAYWRIGHT").as_deref() != Some(std::ffi::OsStr::new("1"))
 }
 
 #[tauri::command]
@@ -424,6 +523,8 @@ pub(crate) fn networking_autorun_fixture() -> Result<NetworkingAutorunFixtureInf
         reachable_location_id: fixture.reachable_location_id.clone(),
         unavailable_label: fixture.unavailable_label.clone(),
         smb_host: fixture.smb_host.clone(),
+        assisted_smb_host: fixture.assisted_smb_host.clone(),
+        assisted_smb_share: fixture.assisted_smb_share.clone(),
         sftp_host: fixture.sftp_host.clone(),
         sftp_nickname: fixture.sftp_instance.clone(),
         extra_service_type: fixture.extra_service_type.clone(),
@@ -449,39 +550,58 @@ pub(crate) fn report_networking_result(
     result: NetworkingAutorunResult,
 ) {
     let evaluated = with_fixture(|fixture| {
-        fresh_domain_verdict(&state, fixture)
-            .map(|domain| (judge(&result, fixture, &domain), fixture.clone()))
+        let domain = fresh_domain_verdict(&state, fixture)?;
+        let plan = fresh_assistance(&state, fixture)?;
+        let opened_urls = fixture.opener.opened_urls();
+        Ok::<_, String>((
+            judge(&result, fixture, &domain, &plan, &opened_urls),
+            fixture.clone(),
+        ))
     })
     .and_then(std::convert::identity);
     let passed = evaluated.as_ref().is_ok_and(|(verdict, _)| verdict.passed);
     match evaluated {
-        Ok((verdict, fixture)) if verdict.passed => println!(
-            "{NETWORKING_BROADER_DISCOVERY_OK} mdns_extra={} ws_computer={} \
+        Ok((verdict, fixture)) if verdict.passed => {
+            println!(
+                "{NETWORKING_BROADER_DISCOVERY_OK} mdns_extra={} ws_computer={} \
              device_label={} advisory_inert={} partial_error={} sftp_prefill={} \
              late_arrival={} event_query={} menu_live={} discovery_count={} smb_correlated={} \
              sftp_present={} reachable={} unavailable={} drive_error={}",
-            verdict.mdns_extra,
-            verdict.ws_computer,
-            verdict.device_label,
-            verdict.advisory_inert,
-            verdict.partial_error,
-            verdict.sftp_prefill,
-            result.late_arrival,
-            result.event_query,
-            result.menu_live,
-            result.discovery_count,
-            verdict.smb_correlated,
-            verdict.sftp_present,
-            result
-                .reachable_availability
-                .as_deref()
-                .unwrap_or("missing"),
-            result
-                .unavailable_availability
-                .as_deref()
-                .unwrap_or("missing"),
-            fixture.drive_error_kind,
-        ),
+                verdict.mdns_extra,
+                verdict.ws_computer,
+                verdict.device_label,
+                verdict.advisory_inert,
+                verdict.partial_error,
+                verdict.sftp_prefill,
+                result.late_arrival,
+                result.event_query,
+                result.menu_live,
+                result.discovery_count,
+                verdict.smb_correlated,
+                verdict.sftp_present,
+                result
+                    .reachable_availability
+                    .as_deref()
+                    .unwrap_or("missing"),
+                result
+                    .unavailable_availability
+                    .as_deref()
+                    .unwrap_or("missing"),
+                fixture.drive_error_kind,
+            );
+            println!(
+                "{NETWORKING_ASSISTED_MOUNT_OK} dialog={} plan={} copied={} opened={} \
+                 credentials={} state_unchanged={} discovered={} url={}",
+                verdict.assisted_dialog,
+                verdict.assisted_plan,
+                verdict.assisted_copied,
+                verdict.assisted_opened,
+                !verdict.assisted_credentials_absent,
+                verdict.assisted_state_unchanged,
+                verdict.assisted_discovered,
+                verdict.assisted_url,
+            );
+        }
         Ok((verdict, _)) => eprintln!(
             "helm-desktop networking autorun: loop not proven \
              (mdns_extra={}, ws_computer={}, device_label={}, advisory_inert={}, \
@@ -555,9 +675,20 @@ mod tests {
             advisory_inert: true,
             partial_error: true,
             sftp_prefill: true,
-            discovery_count: 4,
+            assisted_dialog: true,
+            assisted_plan: true,
+            assisted_copied: true,
+            assisted_opened: true,
+            assisted_credentials_present: false,
+            assisted_state_unchanged: true,
+            discovery_count: 5,
             smb_host: Some(SMB_HOST.to_owned()),
             smb_location_id: Some(fixture.reachable_location_id.clone()),
+            assisted_smb_host: Some(ASSISTED_SMB_HOST.to_owned()),
+            assisted_smb_location_id: None,
+            assisted_plan_url: Some(ASSISTED_SMB_URL.to_owned()),
+            assisted_plan_command: Some(passing_plan().command.clone()),
+            assisted_copied_command: Some(passing_plan().command),
             sftp_host: Some(SFTP_HOST.to_owned()),
             partial_error_service: Some(PARTIAL_ERROR_SERVICE.to_owned()),
             reachable_availability: Some("Available".to_owned()),
@@ -576,6 +707,8 @@ mod tests {
             reachable_location_id: "loc:/root/office-nas".to_owned(),
             unavailable_label: UNAVAILABLE_LABEL.to_owned(),
             smb_host: SMB_HOST.to_owned(),
+            assisted_smb_host: ASSISTED_SMB_HOST.to_owned(),
+            assisted_smb_share: ASSISTED_SMB_SHARE.to_owned(),
             sftp_host: SFTP_HOST.to_owned(),
             sftp_instance: SFTP_INSTANCE.to_owned(),
             extra_service_type: SERVICE_TYPE_WEBDAV.to_owned(),
@@ -585,10 +718,31 @@ mod tests {
             wsd_service_type: SERVICE_TYPE_WSD_COMPUTER.to_owned(),
             wsd_host: WSD_HOST.to_owned(),
             partial_error_service: PARTIAL_ERROR_SERVICE.to_owned(),
-            expected_discovery_count: 4,
+            expected_discovery_count: 5,
             drive_error_kind: "DriveUnavailable".to_owned(),
             release: Arc::new(AtomicBool::new(false)),
+            opener: Arc::new(FakeOpener::new()),
         }
+    }
+
+    fn passing_plan() -> helm_api::SmbMountAssistance {
+        let plan = helm_platform::smb_mount::plan_smb_mount(ASSISTED_SMB_HOST, ASSISTED_SMB_SHARE)
+            .expect("valid fixture plan");
+        helm_api::SmbMountAssistance {
+            os: plan.os,
+            url: plan.url,
+            command: plan.command,
+        }
+    }
+
+    fn judge_passing(
+        result: &NetworkingAutorunResult,
+        fixture: &FixtureFacts,
+        domain: &DomainVerdict,
+    ) -> NetworkingVerdict {
+        let plan = passing_plan();
+        let opened = vec![plan.url.clone()];
+        judge(result, fixture, domain, &plan, &opened)
     }
 
     #[test]
@@ -600,11 +754,12 @@ mod tests {
             device_label: true,
             device_info_absent: true,
             smb_correlated: true,
+            assisted_discovered: true,
             sftp_present: true,
             partial_error: true,
-            discovery_count: 4,
+            discovery_count: 5,
         };
-        assert!(judge(&passing_result(&fixture), &fixture, &domain).passed);
+        assert!(judge_passing(&passing_result(&fixture), &fixture, &domain).passed);
         for break_fact in [
             |result: &mut NetworkingAutorunResult| result.late_arrival = false,
             |result: &mut NetworkingAutorunResult| result.event_query = false,
@@ -613,7 +768,7 @@ mod tests {
         ] {
             let mut result = passing_result(&fixture);
             break_fact(&mut result);
-            assert!(!judge(&result, &fixture, &domain).passed);
+            assert!(!judge_passing(&result, &fixture, &domain).passed);
         }
     }
 
@@ -626,9 +781,10 @@ mod tests {
             device_label: true,
             device_info_absent: true,
             smb_correlated: true,
+            assisted_discovered: true,
             sftp_present: true,
             partial_error: true,
-            discovery_count: 4,
+            discovery_count: 5,
         };
         for break_fact in [
             |result: &mut NetworkingAutorunResult| result.mdns_extra = false,
@@ -640,12 +796,12 @@ mod tests {
         ] {
             let mut result = passing_result(&fixture);
             break_fact(&mut result);
-            assert!(!judge(&result, &fixture, &domain).passed);
+            assert!(!judge_passing(&result, &fixture, &domain).passed);
         }
 
         let mut missing_domain = domain;
         missing_domain.ws_computer = false;
-        assert!(!judge(&passing_result(&fixture), &fixture, &missing_domain).passed);
+        assert!(!judge_passing(&passing_result(&fixture), &fixture, &missing_domain).passed);
     }
 
     #[test]
@@ -667,7 +823,7 @@ mod tests {
             .iter()
             .map(|service| service.service_type.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(published.services.len(), 5);
+        assert_eq!(published.services.len(), 6);
         for required in [
             SERVICE_TYPE_SMB,
             SERVICE_TYPE_SFTP_SSH,

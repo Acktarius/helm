@@ -51,6 +51,8 @@ export interface NetworkingAutorunFixture {
   reachableLocationId: string;
   unavailableLabel: string;
   smbHost: string;
+  assistedSmbHost?: string;
+  assistedSmbShare?: string;
   sftpHost: string;
   sftpNickname: string;
   extraServiceType: string;
@@ -74,9 +76,20 @@ export interface NetworkingAutorunObservation {
   advisoryInert: boolean;
   partialError: boolean;
   sftpPrefill: boolean;
+  assistedDialog?: boolean;
+  assistedPlan?: boolean;
+  assistedCopied?: boolean;
+  assistedOpened?: boolean;
+  assistedCredentialsPresent?: boolean;
+  assistedStateUnchanged?: boolean;
   discoveryCount: number;
   smbHost: string | null;
   smbLocationId: string | null;
+  assistedSmbHost?: string | null;
+  assistedSmbLocationId?: string | null;
+  assistedPlanUrl?: string | null;
+  assistedPlanCommand?: string | null;
+  assistedCopiedCommand?: string | null;
   sftpHost: string | null;
   partialErrorService: string | null;
   reachableAvailability: LocationAvailability | null;
@@ -91,6 +104,14 @@ export function networkingAutorunSucceeded(
   observed: NetworkingAutorunObservation,
   fixture: NetworkingAutorunFixture,
 ): boolean {
+  const assistedSucceeded = fixture.assistedSmbHost == null || (
+    observed.assistedDialog === true &&
+    observed.assistedPlan === true &&
+    observed.assistedCopied === true &&
+    observed.assistedOpened === true &&
+    observed.assistedCredentialsPresent === false &&
+    observed.assistedStateUnchanged === true
+  );
   return (
     observed.lateArrival &&
     observed.eventQuery &&
@@ -102,6 +123,7 @@ export function networkingAutorunSucceeded(
     observed.advisoryInert &&
     observed.partialError &&
     observed.sftpPrefill &&
+    assistedSucceeded &&
     observed.discoveryCount === fixture.expectedDiscoveryCount &&
     observed.smbHost === fixture.smbHost &&
     observed.smbLocationId === fixture.reachableLocationId &&
@@ -122,6 +144,10 @@ export async function networkingAutorunRequested(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export async function networkingAutorunShouldDrive(): Promise<boolean> {
+  return invoke<boolean>("networking_autorun_should_drive");
 }
 
 export async function loadNetworkingAutorunFixture(): Promise<NetworkingAutorunFixture> {

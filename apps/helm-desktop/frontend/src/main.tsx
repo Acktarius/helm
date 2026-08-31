@@ -106,6 +106,7 @@ import {
   loadNetworkingAutorunFixture,
   networkingAdvisoryStateUnchanged,
   networkingAutorunRequested,
+  networkingAutorunShouldDrive,
   releaseNetworkingDiscovery,
   reportNetworkingResult,
   type NetworkingAutorunObservation,
@@ -570,6 +571,8 @@ function App(props: AppProps) {
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [locationsOpen, setLocationsOpen] = createSignal(false);
   const [smbMountHost, setSmbMountHost] = createSignal<string | null>(null);
+  const [networkingAutorunActive, setNetworkingAutorunActive] = createSignal(false);
+  const [networkingClipboard, setNetworkingClipboard] = createSignal<string | null>(null);
   const [locationsRevision, setLocationsRevision] = createSignal(0);
   const [locationsEventGeneration, setLocationsEventGeneration] = createSignal(0);
   const [locationsListenerReady, setLocationsListenerReady] = createSignal(false);
@@ -1893,6 +1896,8 @@ function App(props: AppProps) {
       console.error("networking autorun: fixture unavailable", error);
       return;
     }
+    const assistedSmbHost = fixture.assistedSmbHost ?? "";
+    const assistedSmbShare = fixture.assistedSmbShare ?? "";
     const observed: NetworkingAutorunObservation = {
       lateArrival: false,
       eventQuery: false,
@@ -1904,9 +1909,20 @@ function App(props: AppProps) {
       advisoryInert: false,
       partialError: false,
       sftpPrefill: false,
+      assistedDialog: false,
+      assistedPlan: false,
+      assistedCopied: false,
+      assistedOpened: false,
+      assistedCredentialsPresent: false,
+      assistedStateUnchanged: false,
       discoveryCount: 0,
       smbHost: null,
       smbLocationId: null,
+      assistedSmbHost: null,
+      assistedSmbLocationId: null,
+      assistedPlanUrl: null,
+      assistedPlanCommand: null,
+      assistedCopiedCommand: null,
       sftpHost: null,
       partialErrorService: null,
       reachableAvailability: null,
@@ -2010,6 +2026,11 @@ function App(props: AppProps) {
     const smb = discovery.candidates.find(
       (candidate) => candidate.kind === "smb" && candidate.host === fixture.smbHost,
     );
+    const assistedSmb = discovery.candidates.find(
+      (candidate) => candidate.kind === "smb"
+        && candidate.host === assistedSmbHost
+        && candidate.location_id == null,
+    );
     const sftp = discovery.candidates.find(
       (candidate) => candidate.kind === "sftp" && candidate.host === fixture.sftpHost,
     );
@@ -2025,6 +2046,8 @@ function App(props: AppProps) {
     );
     observed.smbHost = smb?.host ?? null;
     observed.smbLocationId = smb?.location_id ?? null;
+    observed.assistedSmbHost = assistedSmb?.host ?? null;
+    observed.assistedSmbLocationId = assistedSmb?.location_id ?? null;
     observed.sftpHost = sftp?.host ?? null;
     observed.partialErrorService = discovery.errors.find(
       (error) => error.service_type === fixture.partialErrorService,
@@ -2036,29 +2059,43 @@ function App(props: AppProps) {
       (candidate) => candidate.service_type !== fixture.deviceInfoServiceType,
     );
     observed.partialError = observed.partialErrorService === fixture.partialErrorService;
-    observed.lateArrival = initialEmpty && sftp != null && extra != null && wsd != null;
+    observed.lateArrival = initialEmpty
+      && assistedSmb != null
+      && sftp != null
+      && extra != null
+      && wsd != null;
     observed.eventQuery = eventArrived
       && discovery.candidates.length === fixture.expectedDiscoveryCount
       && sftp != null
+      && assistedSmb != null
       && extra != null
       && wsd != null;
 
     let rows: HTMLElement[] = [];
+    let assistedSmbRow: HTMLElement | undefined;
     let sftpRow: HTMLElement | undefined;
     let extraRow: HTMLElement | undefined;
     let wsdRow: HTMLElement | undefined;
-    while ((sftpRow == null || extraRow == null || wsdRow == null) && performance.now() < deadline) {
+    while (
+      (assistedSmbRow == null || sftpRow == null || extraRow == null || wsdRow == null)
+      && performance.now() < deadline
+    ) {
       rows = Array.from(locationsOverlay.querySelectorAll<HTMLElement>('[role="option"]'));
+      assistedSmbRow = rows.find((row) => row.textContent?.includes(assistedSmbHost));
       sftpRow = rows.find((row) => row.textContent?.includes(fixture.sftpHost));
       extraRow = rows.find((row) => row.textContent?.includes(fixture.extraHost));
       wsdRow = rows.find((row) => row.textContent?.includes(fixture.wsdHost));
-      if (sftpRow == null || extraRow == null || wsdRow == null) await sleep(50);
+      if (assistedSmbRow == null || sftpRow == null || extraRow == null || wsdRow == null) {
+        await sleep(50);
+      }
     }
     observed.menuLive = document.querySelector('[data-testid="locations-overlay"]') === locationsOverlay
       && sftpRow != null
+      && assistedSmbRow != null
       && extraRow != null
       && wsdRow != null
       && locationsOverlay.contains(sftpRow)
+      && locationsOverlay.contains(assistedSmbRow)
       && locationsOverlay.contains(extraRow)
       && locationsOverlay.contains(wsdRow)
       && extraRow.textContent?.includes(fixture.deviceLabel) === true
@@ -2066,7 +2103,13 @@ function App(props: AppProps) {
       && wsdRow.textContent?.includes("Mount with OS") === true
       && locationsOverlay.textContent?.includes(fixture.deviceInfoServiceType) === false
       && locationsOverlay.textContent?.includes(fixture.partialErrorService) === true;
-    if (!observed.menuLive || sftpRow == null || extraRow == null || wsdRow == null) {
+    if (
+      !observed.menuLive
+      || assistedSmbRow == null
+      || sftpRow == null
+      || extraRow == null
+      || wsdRow == null
+    ) {
       console.error("networking autorun: broader rows did not render in the still-open overlay");
       await finish();
       return;
@@ -2122,6 +2165,123 @@ function App(props: AppProps) {
       return;
     }
 
+    let assistedBefore;
+    try {
+      const [workspaceBefore, connectionsBefore] = await Promise.all([
+        loadWorkspace(),
+        loadConnectionState(),
+      ]);
+      assistedBefore = captureNetworkingAdvisoryState(0, workspaceBefore, connectionsBefore);
+    } catch (error) {
+      console.error("networking autorun: could not snapshot assisted-mount state", error);
+      await finish();
+      return;
+    }
+
+    assistedSmbRow.click();
+    let smbDialog: HTMLElement | null = null;
+    while (smbDialog == null && performance.now() < deadline) {
+      smbDialog = document.querySelector<HTMLElement>('[data-testid="smb-mount-overlay"]');
+      if (smbDialog == null) await sleep(50);
+    }
+    const assistedHost = smbDialog?.querySelector<HTMLInputElement>('[data-testid="smb-mount-host"]');
+    const assistedShare = smbDialog?.querySelector<HTMLInputElement>('[data-testid="smb-mount-share"]');
+    const credentialField = smbDialog?.querySelector(
+      'input[type="password"], input[name*="password" i], input[name*="credential" i]',
+    );
+    observed.assistedCredentialsPresent = credentialField != null;
+    observed.assistedDialog = smbDialog != null
+      && assistedHost?.value === assistedSmbHost
+      && assistedHost.readOnly
+      && assistedShare?.value === ""
+      && document.activeElement === assistedShare;
+    if (!observed.assistedDialog || assistedShare == null || smbDialog == null) {
+      console.error("networking autorun: unmounted SMB row did not open the focused dialog");
+      await finish();
+      return;
+    }
+
+    assistedShare.value = assistedSmbShare;
+    assistedShare.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    smbDialog.querySelector<HTMLButtonElement>('[data-testid="smb-mount-preview"]')?.click();
+    let plan: HTMLElement | null = null;
+    while (plan == null && performance.now() < deadline) {
+      plan = smbDialog.querySelector<HTMLElement>('[data-testid="smb-mount-plan"]');
+      if (plan == null) await sleep(50);
+    }
+    observed.assistedPlanUrl = smbDialog
+      .querySelector<HTMLElement>('[data-testid="smb-mount-url"]')
+      ?.textContent ?? null;
+    observed.assistedPlanCommand = smbDialog
+      .querySelector<HTMLElement>('[data-testid="smb-mount-command"]')
+      ?.textContent ?? null;
+    observed.assistedPlan = plan != null
+      && observed.assistedPlanUrl != null
+      && observed.assistedPlanCommand != null;
+    if (!observed.assistedPlan) {
+      console.error("networking autorun: preview query did not render a plan");
+      await finish();
+      return;
+    }
+
+    smbDialog.querySelector<HTMLButtonElement>('[data-testid="smb-mount-copy"]')?.click();
+    while (!smbDialog.textContent?.includes("Command copied.") && performance.now() < deadline) {
+      await sleep(50);
+    }
+    observed.assistedCopiedCommand = networkingClipboard();
+    observed.assistedCopied = smbDialog.textContent?.includes("Command copied.") === true
+      && observed.assistedCopiedCommand === observed.assistedPlanCommand;
+
+    smbDialog.querySelector<HTMLButtonElement>('[data-testid="smb-mount-open"]')?.click();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    await coreCommands.awaitIdle();
+    while (
+      !smbDialog.textContent?.includes("System file manager opened.")
+      && performance.now() < deadline
+    ) await sleep(50);
+    observed.assistedOpened = smbDialog.textContent?.includes("System file manager opened.") === true
+      && document.querySelector('[data-testid="smb-mount-overlay"]') === smbDialog;
+
+    try {
+      const [workspaceAfter, connectionsAfter] = await Promise.all([
+        loadWorkspace(),
+        loadConnectionState(),
+      ]);
+      const assistedAfter = captureNetworkingAdvisoryState(0, workspaceAfter, connectionsAfter);
+      observed.assistedStateUnchanged = networkingAdvisoryStateUnchanged(
+        assistedBefore,
+        assistedAfter,
+      );
+    } catch (error) {
+      console.error("networking autorun: could not verify assisted-mount state", error);
+      await finish();
+      return;
+    }
+
+    smbDialog.querySelector<HTMLButtonElement>('[data-testid="smb-mount-close"]')?.click();
+    while (smbMountHost() != null && performance.now() < deadline) await sleep(50);
+    try {
+      await execute("panel.drive_menu", { pane: "left" });
+      handleExecutedCommand("panel.drive_menu", "left");
+    } catch (error) {
+      console.error("networking autorun: could not reopen Locations for SFTP", error);
+      await finish();
+      return;
+    }
+    let reopenedLocations: HTMLElement | null = null;
+    sftpRow = undefined;
+    while (sftpRow == null && performance.now() < deadline) {
+      reopenedLocations = document.querySelector<HTMLElement>('[data-testid="locations-overlay"]');
+      sftpRow = Array.from(
+        reopenedLocations?.querySelectorAll<HTMLElement>('[role="option"]') ?? [],
+      ).find((row) => row.textContent?.includes(fixture.sftpHost));
+      if (sftpRow == null) await sleep(50);
+    }
+    if (sftpRow == null) {
+      console.error("networking autorun: SFTP row missing after assisted dialog closed");
+      await finish();
+      return;
+    }
     sftpRow.click();
     let connectionsOverlay: HTMLElement | null = null;
     while (connectionsOverlay == null && performance.now() < deadline) {
@@ -3000,7 +3160,10 @@ function App(props: AppProps) {
     // cached query facts, and the real correlated SMB action helper.
     void networkingAutorunRequested().then((wanted) => {
       if (!wanted) return;
-      void runNetworkingAutorun();
+      setNetworkingAutorunActive(true);
+      void networkingAutorunShouldDrive().then((shouldDrive) => {
+        if (shouldDrive) void runNetworkingAutorun();
+      });
     });
 
     void contextMenuAutorunRequested().then((wanted) => {
@@ -3294,6 +3457,11 @@ function App(props: AppProps) {
         {(host) => (
           <SmbMountOverlay
             host={host()}
+            writeClipboard={networkingAutorunActive()
+              ? async (text) => {
+                setNetworkingClipboard(text);
+              }
+              : undefined}
             onClose={() => setSmbMountHost(null)}
           />
         )}

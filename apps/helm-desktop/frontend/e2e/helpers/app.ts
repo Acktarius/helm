@@ -79,6 +79,7 @@ export async function startDesktop(
 export async function startDesktopWithFixture(
   fixture: SmokeFixture,
   timeoutMs = 45_000,
+  environment: NodeJS.ProcessEnv = {},
 ): Promise<RunningDesktop> {
   const binary = await resolveBinary();
   await removeStaleSocket();
@@ -111,6 +112,7 @@ export async function startDesktopWithFixture(
   if (fixture.capacityHydrationGate) {
     env.HELM_E2E_PANE_CAPACITY_GATE = fixture.capacityHydrationGate;
   }
+  Object.assign(env, environment);
 
   const child = spawn(binary, [fixture.root], {
     env,

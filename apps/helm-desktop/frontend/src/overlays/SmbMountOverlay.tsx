@@ -161,6 +161,7 @@ export function SmbMountOverlay(props: SmbMountOverlayProps) {
           />
           <button
             type="submit"
+            data-testid="smb-mount-preview"
             class="shell-overlay__btn"
             disabled={busy() || snap().share.trim() === ""}
           >
@@ -177,11 +178,11 @@ export function SmbMountOverlay(props: SmbMountOverlayProps) {
               </div>
               <div>
                 <dt>URL</dt>
-                <dd class="smb-mount-overlay__value">{current().url}</dd>
+                <dd class="smb-mount-overlay__value" data-testid="smb-mount-url">{current().url}</dd>
               </div>
               <div>
                 <dt>Command</dt>
-                <dd class="smb-mount-overlay__value">{current().command}</dd>
+                <dd class="smb-mount-overlay__value" data-testid="smb-mount-command">{current().command}</dd>
               </div>
             </dl>
           )}
@@ -199,11 +200,17 @@ export function SmbMountOverlay(props: SmbMountOverlayProps) {
       </div>
 
       <div class="shell-overlay__actions">
-        <button type="button" class="shell-overlay__btn" onClick={requestClose}>
+        <button
+          type="button"
+          class="shell-overlay__btn"
+          data-testid="smb-mount-close"
+          onClick={requestClose}
+        >
           Close
         </button>
         <button
           type="button"
+          data-testid="smb-mount-copy"
           class="shell-overlay__btn"
           disabled={plan() == null || busy()}
           onClick={copyCommand}
@@ -212,6 +219,7 @@ export function SmbMountOverlay(props: SmbMountOverlayProps) {
         </button>
         <button
           type="button"
+          data-testid="smb-mount-open"
           class="shell-overlay__btn shell-overlay__btn--primary"
           disabled={plan() == null || busy()}
           onClick={openSystemFileManager}

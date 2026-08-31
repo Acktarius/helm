@@ -107,11 +107,15 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
         _ => {}
     }
     let state = match networking {
-        Some(injection) => ShellState::open_with_drives_and_discovery(
-            &root,
-            injection.drives,
-            injection.discovery,
-        )?,
+        Some(injection) => {
+            let state = ShellState::open_with_drives_and_discovery(
+                &root,
+                injection.drives,
+                injection.discovery,
+            )?;
+            state.set_system_opener(injection.opener);
+            state
+        }
         None => ShellState::open(&root)?,
     };
 
@@ -223,6 +227,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             connections_autorun::connections_autorun_fixture,
             connections_autorun::report_connections_result,
             networking_autorun::networking_autorun_requested,
+            networking_autorun::networking_autorun_should_drive,
             networking_autorun::networking_autorun_fixture,
             networking_autorun::release_networking_discovery,
             networking_autorun::report_networking_result

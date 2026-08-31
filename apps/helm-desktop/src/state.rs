@@ -512,6 +512,15 @@ impl ShellState {
         lock(&self.inner).workspace.drives().clone()
     }
 
+    /// Replace the production opener before the state is managed by Tauri.
+    /// Used only by the deterministic networking product loop.
+    pub(crate) fn set_system_opener(
+        &self,
+        opener: std::sync::Arc<dyn helm_platform::opener::SystemOpener>,
+    ) {
+        lock(&self.inner).workspace.set_system_opener(opener);
+    }
+
     /// Run `f` against the workspace mutably — the command path.
     ///
     /// Takes `command` by value (rather than leaving it to `f`'s closure
