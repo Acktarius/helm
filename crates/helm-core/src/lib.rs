@@ -91,10 +91,10 @@ pub use viewer::{
     SyntaxKind, SyntaxSpan, TextLine, TextWindow, ViewerMode, ViewerOpenOptions, ViewerSession,
 };
 pub use workspace::{
-    commands::build_registry, AutoReconnectOptions, AutoReconnectReport,
-    ContinuousDiscoveryOptions, DiscoverServicesResult, EventBus, EventSubscription, History,
-    Hotlist, HotlistEntry, PaneColumn, Tab, TabId, TaggedEvent, Workspace, WorkspaceEvent,
-    MAX_DISCOVERED_LOCATIONS, MAX_DISCOVERY_ERRORS,
+    commands::build_registry, normalize_discovered_result, AutoReconnectOptions,
+    AutoReconnectReport, ContinuousDiscoveryOptions, DiscoverServicesResult, EventBus,
+    EventSubscription, History, Hotlist, HotlistEntry, PaneColumn, Tab, TabId, TaggedEvent,
+    Workspace, WorkspaceEvent, MAX_DISCOVERED_LOCATIONS, MAX_DISCOVERY_ERRORS,
 };
 
 #[cfg(test)]

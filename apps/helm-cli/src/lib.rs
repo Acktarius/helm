@@ -97,9 +97,9 @@ use helm_core::list_window;
 use helm_core::ListingSession;
 use helm_core::{
     build_registry, candidates_from_services, default_keymap_with_user_overrides, handle_command,
-    handle_query, locations_from_snapshot, to_api_event, AutoReconnectOptions, ConnectionKind,
-    ConnectionStore, DiscoveredKind, EventSubscription, HotlistStore, Keymap, LocationKind,
-    Registry, SavedConnection, Workspace,
+    handle_query, locations_from_snapshot, normalize_discovered_result, to_api_event,
+    AutoReconnectOptions, ConnectionKind, ConnectionStore, DiscoverServicesResult, DiscoveredKind,
+    EventSubscription, HotlistStore, Keymap, LocationKind, Registry, SavedConnection, Workspace,
 };
 use helm_platform::credentials::{
     sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
@@ -5418,12 +5418,16 @@ pub fn run_discover(
     };
 
     let snapshot = probe.browse(Duration::from_millis(timeout_ms));
-    for err in &snapshot.errors {
+    let result = normalize_discovered_result(DiscoverServicesResult {
+        candidates: candidates_from_services(&snapshot.services, &network),
+        errors: snapshot.errors,
+    });
+    for err in &result.errors {
         eprintln!("warning: {err}");
     }
 
     let mut out = String::new();
-    for candidate in candidates_from_services(&snapshot.services, &network) {
+    for candidate in result.candidates {
         out.push_str(&format_discovered_candidate(&candidate));
         out.push('\n');
     }

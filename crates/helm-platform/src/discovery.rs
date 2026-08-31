@@ -207,7 +207,9 @@ fn merge_snapshots(
     first.errors.append(&mut second.errors);
 
     first.services.sort_by_cached_key(service_sort_key);
-    first.services.dedup();
+    first.services.dedup_by(|left, right| {
+        service_identity_endpoint_key(left) == service_identity_endpoint_key(right)
+    });
     first
         .errors
         .sort_by(|left, right| discovery_error_parts(left).cmp(&discovery_error_parts(right)));
@@ -217,7 +219,7 @@ fn merge_snapshots(
 
 fn service_sort_key(
     service: &DiscoveredService,
-) -> (String, String, String, u16, Vec<(String, String)>) {
+) -> (String, String, String, u16, String, Vec<(String, String)>) {
     let mut txt = service
         .txt
         .iter()
@@ -227,10 +229,24 @@ fn service_sort_key(
     (
         service.service_type.clone(),
         service.instance_name.clone(),
-        service.host.clone(),
+        normalized_service_host(&service.host),
         service.port,
+        service.host.clone(),
         txt,
     )
+}
+
+fn service_identity_endpoint_key(service: &DiscoveredService) -> (&str, &str, String, u16) {
+    (
+        service.service_type.as_str(),
+        service.instance_name.as_str(),
+        normalized_service_host(&service.host),
+        service.port,
+    )
+}
+
+fn normalized_service_host(host: &str) -> String {
+    host.trim_end_matches('.').to_ascii_lowercase()
 }
 
 fn discovery_error_parts(error: &DiscoveryError) -> (&str, &str) {
@@ -1182,6 +1198,32 @@ mod tests {
                 reason: "receive unavailable".to_string(),
             }
         );
+    }
+
+    #[test]
+    fn composite_deduplicates_identity_and_endpoint_when_txt_metadata_differs() {
+        let first = DiscoveredService {
+            instance_name: "office-nas".to_string(),
+            service_type: SERVICE_TYPE_SMB.to_string(),
+            host: "NAS.Local.".to_string(),
+            port: 445,
+            txt: HashMap::from([("model".to_string(), "DS920+".to_string())]),
+        };
+        let second = DiscoveredService {
+            host: "nas.local".to_string(),
+            txt: HashMap::from([("vendor".to_string(), "Synology".to_string())]),
+            ..first.clone()
+        };
+        let probe = CompositeDiscoveryProbe::new(
+            Arc::new(FakeDiscovery::with_services(vec![first])),
+            Arc::new(FakeDiscovery::with_services(vec![second])),
+        );
+
+        let snapshot = probe.browse(Duration::from_millis(25));
+
+        assert_eq!(snapshot.services.len(), 1);
+        assert_eq!(snapshot.services[0].instance_name, "office-nas");
+        assert_eq!(snapshot.services[0].port, 445);
     }
 
     struct RecordingProbe {

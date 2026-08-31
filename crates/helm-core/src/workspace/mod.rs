@@ -84,8 +84,8 @@ pub use events::{EventBus, EventSubscription, TaggedEvent, WorkspaceEvent};
 pub use history::History;
 pub use hotlist::{Hotlist, HotlistEntry};
 pub use locations::{
-    ContinuousDiscoveryOptions, DiscoverServicesResult, MAX_DISCOVERED_LOCATIONS,
-    MAX_DISCOVERY_ERRORS,
+    normalize_discovered_result, ContinuousDiscoveryOptions, DiscoverServicesResult,
+    MAX_DISCOVERED_LOCATIONS, MAX_DISCOVERY_ERRORS,
 };
 pub use pane::PaneColumn;
 pub use tab::{Tab, TabId};

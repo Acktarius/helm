@@ -7,6 +7,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+use helm_core::MAX_DISCOVERED_LOCATIONS;
 use helm_platform::discovery::{SERVICE_TYPE_SFTP_SSH, SERVICE_TYPE_SMB};
 
 fn helm_cli() -> Command {
@@ -160,6 +161,66 @@ fn discover_fixture_prints_smb_and_sftp() {
     assert!(
         sftp_line.contains(&format!("port={sftp_port}")),
         "sftp port missing in:\n{sftp_line}"
+    );
+}
+
+#[test]
+fn discover_fixture_prints_one_shared_bounded_candidate_snapshot() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = dir.path().join("discovery.json");
+    let mut services = (0..(MAX_DISCOVERED_LOCATIONS + 2))
+        .map(|index| {
+            serde_json::json!({
+                "instance_name": format!("box-{index:03}"),
+                "service_type": SERVICE_TYPE_SFTP_SSH,
+                "host": format!("box-{index:03}.local."),
+                "port": 22,
+            })
+        })
+        .collect::<Vec<_>>();
+    services.push(serde_json::json!({
+        "instance_name": "box-000",
+        "service_type": SERVICE_TYPE_SFTP_SSH,
+        "host": "BOX-000.LOCAL",
+        "port": 22,
+        "txt": { "model": "metadata must not create another candidate" },
+    }));
+    fs::write(
+        &fixture,
+        serde_json::to_string_pretty(&serde_json::json!({ "services": services })).expect("json"),
+    )
+    .expect("write discovery fixture");
+
+    let output = helm_cli()
+        .args([
+            "discover",
+            "--discovery-fixture",
+            fixture.to_str().expect("utf8"),
+            "--timeout-ms",
+            "1",
+        ])
+        .output()
+        .expect("spawn discover");
+
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines = stdout.lines().collect::<Vec<_>>();
+    assert_eq!(lines.len(), MAX_DISCOVERED_LOCATIONS);
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.contains("instance=box-000 "))
+            .count(),
+        1
+    );
+    assert!(lines[0].contains("instance=box-000 "), "{stdout}");
+    assert!(
+        lines[MAX_DISCOVERED_LOCATIONS - 1].contains("instance=box-127 "),
+        "{stdout}"
     );
 }
 

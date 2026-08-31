@@ -454,7 +454,10 @@ fn normalize_discovery(
     })
 }
 
-fn normalize_discovered_result(mut result: DiscoverServicesResult) -> DiscoverServicesResult {
+/// Apply the shared deterministic ordering, identity dedupe, and result caps
+/// used by every product discovery entry point.
+#[must_use]
+pub fn normalize_discovered_result(mut result: DiscoverServicesResult) -> DiscoverServicesResult {
     result.candidates.sort_by(candidate_order);
     result
         .candidates
