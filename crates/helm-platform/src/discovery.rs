@@ -1,9 +1,9 @@
 //! LAN service discovery behind a portable trait.
 //!
 //! `helm-platform` is the only crate allowed multicast / `#[cfg(target_os)]`
-//! branching for DNS-SD. Callers (core `locations.discover` / `helm-cli discover`
-//! in a later change) go through [`DiscoveryProbe`] and never open sockets
-//! themselves.
+//! branching for DNS-SD. Callers go through [`DiscoveryProbe`] and never open
+//! sockets themselves. Each browse is one-shot and bounded; core may repeat it
+//! in a workspace-owned worker while `helm-cli discover` calls it once.
 //!
 //! # Backends
 //!
@@ -62,7 +62,7 @@ pub struct DiscoveredService {
     pub txt: HashMap<String, String>,
 }
 
-/// Result of one one-shot browse.
+/// Result of one bounded browse.
 ///
 /// A per-type browse failure is reported in `errors` and never discards
 /// services that resolved successfully.

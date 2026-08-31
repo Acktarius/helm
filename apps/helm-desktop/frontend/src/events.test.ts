@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { affectedJob, affectedTab, isJobUpdated, routeCoreEvent } from "./events";
+import {
+  affectedJob,
+  affectedLocationsGeneration,
+  affectedTab,
+  isJobUpdated,
+  routeCoreEvent,
+} from "./events";
 import type { Event as CoreEvent } from "./generated/api";
 
 describe("reading an invalidation event", () => {
@@ -26,10 +32,10 @@ describe("reading an invalidation event", () => {
     const variants: CoreEvent[] = [
       { ListingUpdated: { pane: "left", tab: 0, generation: 1, total: 0 } },
       { ListingInvalidated: { pane: "left", tab: 0 } },
+      { JobUpdated: { job: 3, generation: 9 } },
+      { LocationsChanged: { generation: 4 } },
     ];
-    for (const event of variants) {
-      expect(typeof affectedTab(event)).toBe("number");
-    }
+    expect(variants.map(affectedTab)).toEqual([0, 0, null, null]);
   });
 });
 
@@ -83,6 +89,7 @@ describe("a job event invalidates job queries", () => {
       routeCoreEvent(event, {
         onListing: (tab) => listings.push(tab),
         onJob: (job) => jobs.push(job),
+        onLocations: () => undefined,
       });
     }
 
@@ -97,9 +104,33 @@ describe("a job event invalidates job queries", () => {
     routeCoreEvent({ JobUpdated: { job: 11, generation: 4 } }, {
       onListing: (tab) => listings.push(tab),
       onJob: (job) => jobs.push(job),
+      onLocations: () => undefined,
     });
 
     expect(jobs).toEqual([11]);
     expect(listings).toEqual([]);
+  });
+});
+
+describe("a locations event invalidates only the cached locations query", () => {
+  it("carries only the generation address", () => {
+    expect(affectedLocationsGeneration({ LocationsChanged: { generation: 12 } })).toBe(12);
+    expect(affectedLocationsGeneration({ JobUpdated: { job: 3, generation: 9 } })).toBeNull();
+  });
+
+  it("routes LocationsChanged separately from listings and jobs", () => {
+    const listings: number[] = [];
+    const jobs: number[] = [];
+    const locations: number[] = [];
+
+    routeCoreEvent({ LocationsChanged: { generation: 12 } }, {
+      onListing: (tab) => listings.push(tab),
+      onJob: (job) => jobs.push(job),
+      onLocations: (generation) => locations.push(generation),
+    });
+
+    expect(locations).toEqual([12]);
+    expect(listings).toEqual([]);
+    expect(jobs).toEqual([]);
   });
 });

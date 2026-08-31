@@ -22,6 +22,7 @@ function healthy(): ConfigDiagnostics {
     sessionError: null,
     keymapError: null,
     hotlistError: null,
+    discoveryError: null,
   };
 }
 
@@ -41,8 +42,8 @@ describe("configProblems", () => {
     expect(configProblems(null)).toEqual([]);
   });
 
-  it("makes all five stores reachable, each carrying the shell's own reason verbatim", () => {
-    // Every one of the five is broken with a *distinct* reason, so a mapping
+  it("makes every startup diagnostic reachable with the shell's own reason verbatim", () => {
+    // Every diagnostic is broken with a *distinct* reason, so a mapping
     // that dropped a store, or crossed two of them, fails with a wrong value
     // rather than passing on a shared string.
     const diagnostics: ConfigDiagnostics = {
@@ -51,6 +52,7 @@ describe("configProblems", () => {
       sessionError: "session file `/cfg/session.toml` declares unsupported version 99",
       keymapError: "keymap file `/cfg/keymap.toml` could not be parsed: unknown chord",
       hotlistError: "hotlist file `/cfg/hotlist.toml` could not be parsed: expected `]`",
+      discoveryError: "cannot spawn discovery worker: resource unavailable",
     };
 
     const problems = configProblems(diagnostics);
@@ -62,6 +64,7 @@ describe("configProblems", () => {
       diagnostics.sessionError,
       diagnostics.keymapError,
       diagnostics.hotlistError,
+      diagnostics.discoveryError,
     ]);
     for (const problem of problems) {
       expect(problem.label.length).toBeGreaterThan(0);
@@ -84,25 +87,27 @@ describe("configProblems", () => {
 });
 
 describe("statusbarConfigProblems", () => {
-  it("leaves the queue to the statusbar line QueueStatus already owns, and shows the other four", () => {
+  it("leaves the queue to its existing statusbar line and shows every other diagnostic", () => {
     const diagnostics: ConfigDiagnostics = {
       queueError: "cannot create /tmp/helm-queue: permission denied",
       settingsError: "settings file could not be parsed",
       sessionError: "session file is corrupt",
       keymapError: "keymap file could not be parsed",
       hotlistError: "hotlist file could not be parsed",
+      discoveryError: "cannot spawn discovery worker",
     };
 
     const shown = statusbarConfigProblems(diagnostics);
 
     // Discriminating: the queue reason is genuinely present in the input, so
     // an implementation that forwarded everything fails here — and the other
-    // four must survive, so one that filtered too hard fails too.
+    // other diagnostics must survive, so one that filtered too hard fails too.
     expect(shown.map((problem) => problem.id)).toEqual([
       "settings",
       "session",
       "keymap",
       "hotlist",
+      "discovery",
     ]);
     expect(configProblems(diagnostics).map((p) => p.id)).toContain("queue");
   });

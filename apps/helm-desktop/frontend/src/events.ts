@@ -50,26 +50,41 @@ export function affectedJob(event: CoreEvent): number | null {
   return null;
 }
 
+/** The cached Locations snapshot generation, or `null` for other events. */
+export function affectedLocationsGeneration(event: CoreEvent): number | null {
+  if ("LocationsChanged" in event) return event.LocationsChanged.generation;
+  return null;
+}
+
 export interface CoreEventHandlers {
   onListing: (tab: number) => void;
   onJob: (job: number) => void;
+  onLocations: (generation: number) => void;
 }
 
 /**
- * Split a core event onto the listing path or the job path — never both.
+ * Split a core event onto listing, job, or locations paths — never more than one.
  *
  * `JobUpdated` must not refresh listings solely because a job moved.
  */
 export function routeCoreEvent(event: CoreEvent, handlers: CoreEventHandlers): void {
-  const tab = affectedTab(event);
-  if (tab !== null) {
-    handlers.onListing(tab);
+  if ("ListingUpdated" in event) {
+    handlers.onListing(event.ListingUpdated.tab);
     return;
   }
-  const job = affectedJob(event);
-  if (job !== null) {
-    handlers.onJob(job);
+  if ("ListingInvalidated" in event) {
+    handlers.onListing(event.ListingInvalidated.tab);
+    return;
   }
+  if ("JobUpdated" in event) {
+    handlers.onJob(event.JobUpdated.job);
+    return;
+  }
+  if ("LocationsChanged" in event) {
+    handlers.onLocations(event.LocationsChanged.generation);
+    return;
+  }
+  event satisfies never;
 }
 
 /**
@@ -102,5 +117,18 @@ export async function onJobUpdated(
   return listen<CoreEvent>(CHANNEL, (message) => {
     const job = affectedJob(message.payload);
     if (job !== null) onInvalidated(job);
+  });
+}
+
+/**
+ * Call `onInvalidated` with the generation address of every locations change.
+ * Candidates and errors remain recoverable through `DiscoveredLocations`.
+ */
+export async function onLocationsChanged(
+  onInvalidated: (generation: number) => void,
+): Promise<UnlistenFn> {
+  return listen<CoreEvent>(CHANNEL, (message) => {
+    const generation = affectedLocationsGeneration(message.payload);
+    if (generation !== null) onInvalidated(generation);
   });
 }

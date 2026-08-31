@@ -50,8 +50,6 @@ export type LocationActivation =
 
 export interface LocationMenuFlowSink {
   onBase: (items: LocationStripItem[]) => void;
-  onDiscoveryState: (state: "browsing") => void;
-  onDiscovered: (snapshot: DiscoveredLocations) => void;
 }
 
 /** Load the workspace Locations registry merged with saved connections. */
@@ -68,20 +66,57 @@ export async function loadLocationMenu(): Promise<LocationStripItem[]> {
   return composeLocationStrip(locationsResult.Locations, connectionsResult.Connections);
 }
 
-/** Publish base rows first, then run the bounded command → query discovery spine. */
-export async function loadLocationMenuFlow(
-  sink: LocationMenuFlowSink,
-  loadBase: () => Promise<LocationStripItem[]> = loadLocationMenu,
-): Promise<void> {
-  const base = await loadBase();
-  sink.onBase(base);
-  sink.onDiscoveryState("browsing");
-  await execute("locations.discover", {});
+/** Read the worker-owned bounded discovery cache without starting a browse. */
+export async function loadDiscoveredLocations(): Promise<DiscoveredLocations> {
   const result: QueryResult = await query("DiscoveredLocations");
   if (!("DiscoveredLocations" in result)) {
     throw new Error(`expected a DiscoveredLocations result, got ${Object.keys(result)[0]}`);
   }
-  sink.onDiscovered(result.DiscoveredLocations);
+  return result.DiscoveredLocations;
+}
+
+/** Publish base rows first, then read the current bounded discovery cache. */
+export async function loadLocationMenuFlow(
+  sink: LocationMenuFlowSink,
+  discovery: DiscoverySnapshotRefresh,
+  loadBase: () => Promise<LocationStripItem[]> = loadLocationMenu,
+): Promise<void> {
+  const base = await loadBase();
+  sink.onBase(base);
+  await discovery.refresh();
+}
+
+export interface DiscoverySnapshotRefresh {
+  refresh: () => Promise<void>;
+  dispose: () => void;
+}
+
+/**
+ * Sequence cached discovery reads so only the newest mounted request can
+ * replace the menu snapshot.
+ */
+export function createDiscoverySnapshotRefresh(
+  publish: (snapshot: DiscoveredLocations) => void,
+  reject: (error: unknown) => void,
+  load: () => Promise<DiscoveredLocations> = loadDiscoveredLocations,
+): DiscoverySnapshotRefresh {
+  let alive = true;
+  let newestRequest = 0;
+  return {
+    refresh: async () => {
+      const request = ++newestRequest;
+      try {
+        const snapshot = await load();
+        if (alive && request === newestRequest) publish(snapshot);
+      } catch (error) {
+        if (alive && request === newestRequest) reject(error);
+      }
+    },
+    dispose: () => {
+      alive = false;
+      newestRequest += 1;
+    },
+  };
 }
 
 /** Raw Locations query — the locations-menu autorun picks from uncomposed info. */

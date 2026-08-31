@@ -68,8 +68,9 @@ impl QueueStatus {
 /// status, and `QueueStatus` is read on a polling path.
 ///
 /// Carries the reason (if any) each shell-owned store failed to load — queue,
-/// settings, session, keymap, and hotlist — so a malformed file is explained
-/// somewhere in the window rather than replaced by silent working defaults.
+/// settings, session, keymap, hotlist, and continuous discovery — so a
+/// startup failure is explained somewhere in the window rather than replaced
+/// by silent working defaults.
 /// These are shell facts (which file *this process* resolved and why it
 /// failed), not core domain state, so
 /// they live here rather than as a `helm-api` variant — `helm-api` is
@@ -102,6 +103,9 @@ pub struct ConfigDiagnostics {
     /// was malformed, unsupported, or unreadable. Browsing remains available
     /// while hotlist mutation fails closed.
     pub hotlist_error: Option<String>,
+    /// Actionable reason the desktop-lifetime discovery worker could not
+    /// start. Explicit one-shot discovery and normal browsing remain usable.
+    pub discovery_error: Option<String>,
 }
 
 impl ConfigDiagnostics {
@@ -119,6 +123,7 @@ impl ConfigDiagnostics {
             session_error: state.session_error().map(str::to_owned),
             keymap_error: state.keymap_error().map(str::to_owned),
             hotlist_error: state.hotlist_error().map(str::to_owned),
+            discovery_error: state.discovery_error().map(str::to_owned),
         }
     }
 }
@@ -472,6 +477,7 @@ mod tests {
             session_error: None,
             keymap_error: None,
             hotlist_error: Some("hotlist file is malformed".to_owned()),
+            discovery_error: None,
         };
 
         let json = serde_json::to_value(&diagnostics).expect("serialise");

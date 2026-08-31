@@ -6,6 +6,7 @@ const panel = readFileSync(new URL("./FilePanel.tsx", import.meta.url), "utf8");
 const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
 const api = readFileSync(new URL("../api.ts", import.meta.url), "utf8");
 const overlay = readFileSync(new URL("../overlays/LocationsOverlay.tsx", import.meta.url), "utf8");
+const locationsFlow = readFileSync(new URL("../overlays/locations.ts", import.meta.url), "utf8");
 const orchestrator = readFileSync(new URL("./filePanelSortOrchestrator.ts", import.meta.url), "utf8");
 const styles = readFileSync(new URL("../styles/base.css", import.meta.url), "utf8");
 const webkit = readFileSync(new URL("../../e2e/pane-capacity.spec.ts", import.meta.url), "utf8");
@@ -110,9 +111,17 @@ describe("FilePanel capacity production wiring", () => {
     expect(hydrationBlock.match(/setPaneCapacityRevision\(/g) ?? []).toHaveLength(1);
     expect(hydrationBlock).toContain('console.error("could not hydrate pane capacity", error)');
     expect(main).toContain("const [workspace, { refetch }] = createResource(loadWorkspace)");
-    expect(overlay).toContain("const loaded = await loadLocationMenu()");
-    expect(overlay).toContain("props.onLoaded()");
-    expect(overlay.indexOf("const loaded = await loadLocationMenu()")).toBeLessThan(overlay.indexOf("props.onLoaded()"));
+    const menuFlow = overlay.indexOf("void loadLocationMenuFlow({");
+    const onBase = overlay.indexOf("onBase: (loaded) => {", menuFlow);
+    const onLoaded = overlay.indexOf("props.onLoaded()", onBase);
+    const cachedRefresh = overlay.indexOf("}, discoveryRefresh, loadLocationMenu)", onLoaded);
+    expect(menuFlow).toBeGreaterThan(-1);
+    expect(onBase).toBeGreaterThan(menuFlow);
+    expect(onLoaded).toBeGreaterThan(onBase);
+    expect(cachedRefresh).toBeGreaterThan(onLoaded);
+    expect(locationsFlow.indexOf("sink.onBase(base)")).toBeLessThan(
+      locationsFlow.indexOf("await discovery.refresh()"),
+    );
     expect(main).toContain("const [paneCapacityPending, setPaneCapacityPending] = createSignal(true)");
     expect(main).toContain("const [paneCapacityRevision, setPaneCapacityRevision] = createSignal(0)");
     expect(main.match(/capacityRevision=\{paneCapacityRevision\(\)\}/g) ?? []).toHaveLength(2);

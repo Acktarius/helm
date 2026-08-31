@@ -8,7 +8,7 @@
  */
 import { render } from "solid-js/web";
 import { createStore } from "solid-js/store";
-import { createEffect, createResource, createSignal, ErrorBoundary, For, onMount, Show } from "solid-js";
+import { createEffect, createResource, createSignal, ErrorBoundary, For, onCleanup, onMount, Show } from "solid-js";
 
 import { hydratePaneCapacity, query, queueStatus, CoreError } from "./api";
 import { coreCommands, dispatch, execute } from "./coreCommandGateway";
@@ -28,7 +28,7 @@ import {
   type ContextMenuAutorunObservation,
 } from "./context-menu/contextMenuAutorun";
 import { autorunRequested, runAcceptance } from "./acceptance";
-import { onJobUpdated, onListingInvalidated } from "./events";
+import { onJobUpdated, onListingInvalidated, onLocationsChanged } from "./events";
 import {
   enableInstrumentation,
   eventCount,
@@ -162,6 +162,7 @@ import {
 } from "./config-ui-autorun";
 import {
   activateLocationItem,
+  createDiscoverySnapshotRefresh,
   loadLocationMenuFlow,
   loadLocations,
   openLocation,
@@ -546,8 +547,8 @@ function App(props: AppProps) {
   // Shell queue attach status — surface prepare/attach failures in the statusbar.
   const [queueError, setQueueError] = createSignal<string | null>(null);
   const [writesAvailable, setWritesAvailable] = createSignal(true);
-  // Config-load failures (task 6.3). The queue's reason keeps its own line
-  // just above; these are the other four stores, which otherwise fail
+  // Startup failures. The queue's reason keeps its own line just above;
+  // these are the other shell-owned diagnostics, which otherwise fail
   // completely silently — see `overlays/diagnostics.ts` for why the statusbar
   // and not only the Config UI.
   const [configProblems, setConfigProblems] = createSignal<ConfigProblem[]>([]);
@@ -567,6 +568,7 @@ function App(props: AppProps) {
   const [hotlistOpen, setHotlistOpen] = createSignal(false);
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [locationsOpen, setLocationsOpen] = createSignal(false);
+  const [locationsRevision, setLocationsRevision] = createSignal(0);
   const [paneCapacityPending, setPaneCapacityPending] = createSignal(true);
   const [paneCapacityRevision, setPaneCapacityRevision] = createSignal(0);
   // Config UI overlay (group 3 — empty shell; sections' contents are
@@ -1873,7 +1875,7 @@ function App(props: AppProps) {
 
   /**
    * Deterministic networking product loop: open the real Locations route,
-   * run its production base → discover command → cached query flow, activate
+   * run its production base → cached discovery query flow, activate
    * the correlated SMB candidate through the same helper as a row click, and
    * re-read Workspace and Locations for the domain results.
    */
@@ -1919,6 +1921,11 @@ function App(props: AppProps) {
     }
 
     let discovery: DiscoveredLocations = { candidates: [], errors: [] };
+    let discoveryFailure: unknown;
+    const discoveryRefresh = createDiscoverySnapshotRefresh(
+      (snapshot) => { discovery = snapshot; },
+      (error) => { discoveryFailure = error; },
+    );
     try {
       await loadLocationMenuFlow({
         onBase: (items) => {
@@ -1929,13 +1936,14 @@ function App(props: AppProps) {
             (item) => item.label === fixture.unavailableLabel,
           )?.availability ?? null;
         },
-        onDiscoveryState: () => {},
-        onDiscovered: (snapshot) => { discovery = snapshot; },
-      });
+      }, discoveryRefresh);
+      if (discoveryFailure != null) throw discoveryFailure;
     } catch (error) {
-      console.error("networking autorun: command → cached query flow failed", error);
+      console.error("networking autorun: cached query flow failed", error);
       await finish();
       return;
+    } finally {
+      discoveryRefresh.dispose();
     }
     observed.discoveryCount = discovery.candidates.length;
     const smb = discovery.candidates.find(
@@ -2888,6 +2896,19 @@ function App(props: AppProps) {
       void queue.onJobUpdated(job);
     });
 
+    let disposedLocationsListener = false;
+    let unlistenLocations: (() => void) | undefined;
+    void onLocationsChanged(() => {
+      setLocationsRevision((revision) => revision + 1);
+    }).then((unlisten) => {
+      if (disposedLocationsListener) unlisten();
+      else unlistenLocations = unlisten;
+    });
+    onCleanup(() => {
+      disposedLocationsListener = true;
+      unlistenLocations?.();
+    });
+
     void queue.refreshJobs().catch(() => {
       // Engine may be absent in some test fixtures; strip stays idle.
     });
@@ -3077,6 +3098,7 @@ function App(props: AppProps) {
       <Show when={locationsOpen()}>
         <LocationsOverlay
           pane={locationsPane()}
+          locationsRevision={locationsRevision()}
           onLoaded={() => setPaneCapacityRevision((revision) => revision + 1)}
           onConfirm={(commandId) => {
             setLocationsOpen(false);

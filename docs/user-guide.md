@@ -188,10 +188,17 @@ and queue as local disks.
 **NAS / SMB:** Helm browses shares the **OS already mounted** (and discovers
 candidates on the LAN). It does not auto-mount SMB inside the app for MVP — mount
 in the OS first, then open **Alt+F1/F2**. The menu shows mounted and saved rows
-immediately, then runs a one-shot browse. A discovered SFTP row opens an unsaved
-form with nickname, host, and port prefilled. A discovered SMB row opens its
-correlated OS-mounted Location; an unmounted row says **Mount with OS** and does
-not pretend Helm can mount it.
+immediately, followed by the current cached discovery results. Opening the menu does
+not start a network browse. While it stays open, late candidates appear and candidates
+that stop advertising disappear without closing or reopening it. A partial discovery
+error is shown on the Discovered section without hiding mounted, saved, or successful
+discovered rows.
+
+A discovered SFTP row opens an unsaved form with nickname, host, and port prefilled;
+username and password remain empty. A discovered SMB row opens its correlated
+OS-mounted Location; an unmounted row says **Mount with OS** and does not pretend Helm
+can mount it. Discovery never registers, mounts, logs in, saves, or reconnects a
+Location automatically.
 
 Location reachability and action are separate. **Available** means the cached drive
 inspection succeeded, **Unavailable** means it deterministically could not access
@@ -200,7 +207,8 @@ not mean offline. A mounted Location opens; a saved disconnected connection offe
 Connect.
 
 An SFTP pane chip uses the saved nickname, or `user@host[:port]` for a direct
-connection. Network and SFTP chips use a remote accent. Continuous discovery,
+connection. Network and SFTP chips use a remote accent. Continuous discovery currently
+covers SMB and SFTP DNS-SD advertisements only. Extra service types, WS-Discovery,
 assisted SMB mounting, automatic session reconnect, and live reconnect/status
 indicators are later work.
 

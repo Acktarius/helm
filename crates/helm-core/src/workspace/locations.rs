@@ -5,9 +5,11 @@
 //! `panel.drive_menu` is the chord UI entry-point no-op that opens that
 //! menu; see `commands` module docs. `locations.connect` /
 //! `locations.disconnect` mount and unmount remote providers (SFTP).
-//! `locations.discover` browses LAN DNS-SD via an injected
-//! [`helm_platform::discovery::DiscoveryProbe`] and returns connect/mount
-//! *candidates* without registering Locations.
+//! One-shot `locations.discover` browses LAN DNS-SD via an injected
+//! [`helm_platform::discovery::DiscoveryProbe`]. The opt-in workspace worker
+//! repeats that bounded probe, updates a shared cache, and publishes change
+//! invalidations for desktop consumers. Both paths return connect/mount
+//! *candidates* without registering Locations; CLI discovery remains one-shot.
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};

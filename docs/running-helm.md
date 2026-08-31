@@ -612,11 +612,13 @@ OS drives and network mounts are **Locations**. Product path:
 2. `exec locations.open {"id":"loc:…","pane":"left"}` — navigate that pane to the Location root.
 3. `query path left` — assert the pane path; `query window left` — assert listing contents.
 
-Desktop Alt+F1/F2 runs `panel.drive_menu` (UI entry-point no-op), opens the locations
-overlay from `Query::Locations`, then runs one-shot `locations.discover` and reads
-`Query::DiscoveredLocations`. Correlated SMB candidates route through
-`locations.open`; SFTP candidates prefill the unsaved connection form; unmounted SMB
-rows say **Mount with OS** and are inert. Headless
+Desktop Alt+F1/F2 runs `panel.drive_menu` (UI entry-point no-op) and opens the
+locations overlay from `Query::Locations`. Mounted and saved rows render first, then
+the overlay reads the bounded `Query::DiscoveredLocations` cache. While it stays open,
+`LocationsChanged` invalidations make it re-query that cache, so late arrivals and
+removals appear without reopening. Opening the overlay does not start network I/O.
+Correlated SMB candidates route through `locations.open`; SFTP candidates prefill the
+unsaved connection form; unmounted SMB rows say **Mount with OS** and are inert. Headless
 `exec panel.drive_menu` succeeds with no UI; product path for navigation remains
 `query locations` + `locations.open`.
 
@@ -678,7 +680,8 @@ verify + docs). In-app SmbProvider deferred.
 ### LAN discovery (Phase 5 — mDNS/DNS-SD)
 
 Helm browses the LAN for `_smb._tcp` and `_sftp-ssh._tcp` advertisements and
-lists **connect/mount candidates** — not auto-registered Locations (ADR-0039).
+lists **connect/mount candidates** — not auto-registered Locations (ADR-0039 /
+ADR-0086). Extra DNS-SD types and WS-Discovery are not implemented yet.
 
 **Fixture / CI (no multicast):**
 
@@ -707,9 +710,18 @@ Fixture JSON shape (`FakeDiscovery`):
 }
 ```
 
-**Live LAN:** omit `--discovery-fixture` — uses native `MdnsDiscoveryProbe`
-(`mdns-sd` via `helm-platform`). Default browse timeout is 2000 ms
-(`--timeout-ms`).
+**CLI one-shot:** omit `--discovery-fixture` to use native `MdnsDiscoveryProbe`
+(`mdns-sd` via `helm-platform`). The default browse timeout is 2000 ms
+(`--timeout-ms`). `helm-cli discover` performs one bounded browse, prints the
+snapshot, and exits; it does not start continuous discovery.
+
+**Desktop continuous discovery:** after probe injection, the desktop starts one
+worker for the workspace lifetime. Production defaults bound each browse to 2 seconds,
+wait 30 seconds between completed browses, retain at most 128 candidates and 128 typed
+partial errors, and debounce only `LocationsChanged` events for 250 ms. The cache is
+replaced immediately when a normalized snapshot changes. Equal snapshots do not
+increment the generation or emit an event. Queries only clone the cache and never
+browse the network.
 
 **What the desktop does with results:**
 
@@ -725,19 +737,27 @@ Discover alone does **not** register Locations — `query locations` before and
 after discover must be unchanged. Product loop:
 `openspec/changes/archive/2026-08-01-phase-5-mdns-discovery/scripts/e2e-mdns-discovery.sh`.
 
-Status: **shipped** (platform probe + FakeDiscovery + CLI and desktop one-shot paths).
-Continuous discovery and assisted SMB mounting remain later slices.
+Discovery remains advisory in both paths: it never mounts, authenticates, saves, or
+reconnects a Location. A desktop worker startup failure remains available in shell
+diagnostics. Per-browse failures remain typed in the cached snapshot; the Discovered
+section reports them without hiding successful candidates. Cached results may remain
+stale until the next browse, and shutdown may wait for one bounded browse already in
+flight.
+
+Status: **shipped** (bounded platform probe, scripted `FakeDiscovery`, one-shot CLI,
+and workspace-owned desktop lifecycle). Assisted SMB mounting, extra service types,
+WS-Discovery, and automatic session reconnect remain later slices.
 
 Deterministic desktop product loop (real binary, no multicast or NAS):
 
 ```bash
-bash openspec/changes/networking-visible-discovery/scripts/e2e-networking-visible-discovery.sh
+bash openspec/changes/archive/2026-08-30-networking-visible-discovery/scripts/e2e-networking-visible-discovery.sh
 ```
 
-The script asserts discovery command → bounded cache → query, partial errors beside
-SMB/SFTP successes, correlated SMB navigation, cached Available/Unavailable siblings,
-and a saved SFTP `PaneChrome` label before printing
-`NETWORKING_VISIBLE_DISCOVERY_OK`.
+This earlier Slice 1 script asserts discovery command → bounded cache → query,
+partial errors beside SMB/SFTP successes, correlated SMB navigation, cached
+Available/Unavailable siblings, and a saved SFTP `PaneChrome` label before
+printing `NETWORKING_VISIBLE_DISCOVERY_OK`.
 
 ### Saved connections (Phase 5 — connection manager CLI/core)
 

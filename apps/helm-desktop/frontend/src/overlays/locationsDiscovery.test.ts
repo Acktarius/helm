@@ -76,52 +76,123 @@ beforeEach(() => {
 });
 
 describe("locations discovery loading", () => {
-  it("publishes mounted and saved rows before deferred discovery resolves", async () => {
+  it("publishes mounted and saved rows before the cached discovery query resolves", async () => {
     const loadLocationMenuFlow = requiredFunction<(
       sink: {
         onBase: (items: unknown[]) => void;
-        onDiscoveryState: (state: string) => void;
-        onDiscovered: (snapshot: DiscoveredLocations) => void;
       },
+      discovery: { refresh: () => Promise<void>; dispose: () => void },
     ) => Promise<void>>("loadLocationMenuFlow");
-    if (!loadLocationMenuFlow) return;
+    const createDiscoverySnapshotRefresh = requiredFunction<(
+      publish: (snapshot: DiscoveredLocations) => void,
+      reject: (error: unknown) => void,
+    ) => { refresh: () => Promise<void>; dispose: () => void }>("createDiscoverySnapshotRefresh");
+    if (!loadLocationMenuFlow || !createDiscoverySnapshotRefresh) return;
 
-    const discovery = deferred<null>();
+    const discovery = deferred<{ DiscoveredLocations: DiscoveredLocations }>();
     const mounted = [location()];
     const saved = [connection()];
     const snapshot: DiscoveredLocations = { candidates: [candidate()], errors: [] };
     queryMock
       .mockResolvedValueOnce({ Locations: mounted })
-      .mockResolvedValueOnce({ Connections: saved });
-    executeMock
-      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ Connections: saved })
       .mockReturnValueOnce(discovery.promise);
     const published: Array<{ kind: string; value: unknown }> = [];
 
+    const refresh = createDiscoverySnapshotRefresh(
+      (value) => published.push({ kind: "discovered", value }),
+      vi.fn(),
+    );
     const loading = loadLocationMenuFlow({
       onBase: (items) => published.push({ kind: "base", value: items }),
-      onDiscoveryState: (state) => published.push({ kind: "state", value: state }),
-      onDiscovered: (value) => published.push({ kind: "discovered", value }),
-    });
+    }, refresh);
     await vi.waitFor(() => {
-      expect(executeMock).toHaveBeenCalledWith("locations.discover", {});
+      expect(queryMock).toHaveBeenCalledWith("DiscoveredLocations");
     });
 
     expect(executeMock).toHaveBeenNthCalledWith(1, "locations.list", { refresh: false });
-    expect(executeMock).toHaveBeenNthCalledWith(2, "locations.discover", {});
-    expect(published.map((entry) => entry.kind)).toEqual(["base", "state"]);
+    expect(executeMock).not.toHaveBeenCalledWith("locations.discover", {});
+    expect(published.map((entry) => entry.kind)).toEqual(["base"]);
     expect((published[0]!.value as Array<{ label: string }>).map((item) => item.label)).toEqual([
       ...mounted.map((item) => item.label),
       ...saved.map((item) => item.nickname),
     ]);
-    expect(queryMock).not.toHaveBeenCalledWith("DiscoveredLocations");
-
-    discovery.resolve(null);
-    queryMock.mockResolvedValueOnce({ DiscoveredLocations: snapshot });
+    discovery.resolve({ DiscoveredLocations: snapshot });
     await loading;
 
     expect(queryMock).toHaveBeenLastCalledWith("DiscoveredLocations");
     expect(published.at(-1)).toEqual({ kind: "discovered", value: snapshot });
+  });
+
+  it("keeps the newest revision when an older cached query resolves late", async () => {
+    const createDiscoverySnapshotRefresh = requiredFunction<(
+      publish: (snapshot: DiscoveredLocations) => void,
+      reject: (error: unknown) => void,
+      load: () => Promise<DiscoveredLocations>,
+    ) => { refresh: () => Promise<void>; dispose: () => void }>("createDiscoverySnapshotRefresh");
+    if (!createDiscoverySnapshotRefresh) return;
+
+    const first = deferred<DiscoveredLocations>();
+    const second = deferred<DiscoveredLocations>();
+    const afterDispose = deferred<DiscoveredLocations>();
+    const load = vi.fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(afterDispose.promise);
+    const published: DiscoveredLocations[] = [];
+    const rejected: unknown[] = [];
+    const refresh = createDiscoverySnapshotRefresh(
+      (snapshot) => published.push(snapshot),
+      (error) => rejected.push(error),
+      load,
+    );
+
+    const older = refresh.refresh();
+    const newer = refresh.refresh();
+    second.resolve({ candidates: [], errors: [] });
+    await newer;
+    first.resolve({ candidates: [candidate()], errors: [] });
+    await older;
+
+    expect(published).toEqual([{ candidates: [], errors: [] }]);
+    expect(rejected).toEqual([]);
+    const disposedRequest = refresh.refresh();
+    refresh.dispose();
+    afterDispose.resolve({ candidates: [candidate({ instance_name: "Disposed" })], errors: [] });
+    await disposedRequest;
+    expect(published).toEqual([{ candidates: [], errors: [] }]);
+  });
+
+  it("replaces candidates and partial errors as one complete snapshot", async () => {
+    const createDiscoverySnapshotRefresh = requiredFunction<(
+      publish: (snapshot: DiscoveredLocations) => void,
+      reject: (error: unknown) => void,
+      load: () => Promise<DiscoveredLocations>,
+    ) => { refresh: () => Promise<void>; dispose: () => void }>("createDiscoverySnapshotRefresh");
+    if (!createDiscoverySnapshotRefresh) return;
+
+    const snapshots: DiscoveredLocations[] = [
+      { candidates: [candidate()], errors: [] },
+      {
+        candidates: [candidate({ host: "replacement.local.", instance_name: "Replacement" })],
+        errors: [{ service_type: "_smb._tcp.local.", reason: "browse refused" }],
+      },
+    ];
+    const published: DiscoveredLocations[] = [];
+    const refresh = createDiscoverySnapshotRefresh(
+      (snapshot) => published.push(snapshot),
+      vi.fn(),
+      vi.fn()
+        .mockResolvedValueOnce(snapshots[0])
+        .mockResolvedValueOnce(snapshots[1]),
+    );
+
+    await refresh.refresh();
+    await refresh.refresh();
+
+    expect(published).toEqual(snapshots);
+    expect(published.at(-1)?.candidates.map((value) => value.instance_name)).toEqual(["Replacement"]);
+    expect(published.at(-1)?.errors).toEqual(snapshots[1]!.errors);
   });
 });
 

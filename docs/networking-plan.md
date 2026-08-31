@@ -1,25 +1,25 @@
 # Networking plan — discovery, connections, and remote-pane UX
 
-- **Status**: Slices 1–3 shipped; later slices remain proposals
-- **Date**: 2026-08-30
+- **Status**: Slices 1–4 shipped; later slices remain proposals
+- **Date**: 2026-08-31
 - **Area**: `helm-platform` discovery/drives · `helm-core` locations/connections ·
   `helm-desktop` drive menu + pane chrome
 - **Related**: ADR-0032, ADR-0034, ADR-0036, ADR-0037, ADR-0038, ADR-0039,
-  ADR-0040, ADR-0056, ADR-0076 · [roadmap.md](roadmap.md) R12 ·
+  ADR-0040, ADR-0056, ADR-0076, ADR-0085, ADR-0086 · [roadmap.md](roadmap.md) R12 ·
   [user-guide.md](user-guide.md) § Connections and network locations
 
 This document records where Helm's networking stands today and the proposed later
-slices. Slices 1–3 now ship: visible one-shot discovery, truthful remote pane identity,
-and cached network availability. Items that change a recorded decision remain proposals
-and need an ADR before code.
+slices. Slices 1–4 now ship: visible discovery, truthful remote pane identity, cached
+network availability, and a live desktop discovery cache. Items that change a recorded
+decision remain proposals and need an ADR before code.
 
 ---
 
 ## 1. Where networking stands today
 
 SFTP is a real in-app provider. SMB/NFS remains an OS mount concern. The desktop
-Locations menu now joins those paths with one-shot discovery without changing who owns
-the mount.
+Locations menu now joins those paths with continuous cached discovery without changing
+who owns the mount.
 
 ### 1.1 SFTP — full in-app provider
 
@@ -51,10 +51,11 @@ opens it from **Alt+F1/F2**. There is no in-app "connect to `\\nas\share`".
 
 ### 1.3 Discovery — headless and desktop
 
-`crates/helm-platform/src/discovery.rs` performs a **one-shot** mDNS/DNS-SD browse
-via `mdns-sd` (pinned `=0.19.1`) behind a portable `DiscoveryProbe` trait, with
-`FakeDiscovery` as the socket-free CI path (ADR-0039). It browses exactly two
-service types:
+`crates/helm-platform/src/discovery.rs` performs a bounded **one-shot** mDNS/DNS-SD
+browse via `mdns-sd` (pinned `=0.19.1`) behind a portable `DiscoveryProbe` trait,
+with `FakeDiscovery` as the socket-free CI path (ADR-0039). The desktop-owned
+workspace worker repeats that unchanged probe; `helm-cli discover` calls it once and
+exits. It browses exactly two service types:
 
 - `_smb._tcp.local.` — OS-mount hint, correlated against mounted network Locations
 - `_sftp-ssh._tcp.local.` — connect target for `locations.connect`
@@ -63,11 +64,23 @@ service types:
 `DiscoveredLocationCandidate`. Per ADR-0039, **candidates are not Locations** —
 discover never auto-registers anything.
 
-Alt+F1/F2 renders mounted and saved rows first, then runs `locations.discover` and
-reads the bounded `Query::DiscoveredLocations` cache. Successful SMB/SFTP candidates
-remain visible beside typed partial browse errors. This is one-shot discovery each
-time the menu opens, not a background or continuous browser. `helm-cli discover`
-remains the headless path.
+The desktop starts one worker after injecting its discovery probe and keeps it for the
+workspace lifetime. The worker publishes a bounded normalized cache, suppresses equal
+snapshots, and debounces only `LocationsChanged` invalidations. Alt+F1/F2 renders
+mounted and saved rows first, reads `Query::DiscoveredLocations`, and re-queries that
+cache when an invalidation arrives. Opening the menu performs no network I/O.
+
+Successful SMB/SFTP candidates remain visible beside typed partial browse errors. A
+startup failure stays visible in desktop diagnostics, while per-browse failures appear
+on the Discovered section. Discovery remains advisory: it never registers, mounts,
+authenticates, saves, or reconnects a Location.
+
+| Consumer | Path | Discovery contract |
+| -------- | ---- | ------------------ |
+| Desktop lifecycle | `apps/helm-desktop/src/state.rs` | Starts one workspace worker after probe injection and reports startup failure |
+| Desktop event bridge | `apps/helm-desktop/src/bridge.rs`, `apps/helm-desktop/frontend/src/events.ts` | Forwards `LocationsChanged { generation }` as an invalidation |
+| Desktop Locations menu | `apps/helm-desktop/frontend/src/overlays/locations.ts`, `LocationsOverlay.tsx` | Reads the cache on open and re-queries while open; never starts a browse |
+| CLI | `apps/helm-cli` `discover` | Performs one bounded browse and exits |
 
 An SFTP candidate opens the existing connection form with nickname, host, and port
 prefilled; it does not fill credentials or save anything. A correlated SMB candidate
@@ -97,16 +110,16 @@ it does not compose remote identity.
 | G2 | Resolved in slice 2: SFTP pane chrome uses a saved nickname or direct server identity. | `provider_identity.rs`, `workspace/connections.rs` |
 | G3 | Resolved in slice 3: cached drive inspection maps Network rows to Available, Unavailable, or Unknown. | `availability.rs`, `drives.rs` |
 | G4 | Resolved in slice 2: Network/SFTP chips have remote-family accents. | `styles/base.css`, `FilePanel.tsx` |
-| G5 | One-shot browse cannot back a live UI: a NAS that wakes 3 s after the menu opens never appears. | ADR-0039 "continuous browse — deferred" |
+| G5 | Resolved in slice 4: a workspace-owned worker keeps the bounded discovery cache live and invalidates open menus. | ADR-0086, `workspace/locations.rs` |
 | G6 | Only two service types browsed; plain Windows shares often do not advertise over mDNS at all. | `discovery.rs` `SERVICE_TYPE_*` |
 | G7 | `auto_reconnect` is stored but session restore drops remote tabs to a local root. | `connections.rs` field vs. [user-guide.md](user-guide.md) § Honest limits |
 
-G5–G7 remain later work. In particular, a one-shot result is not continuous status,
+G6–G7 remain later work. Continuous DNS-SD discovery still is not connection status,
 and `auto_reconnect` still does not restore remote tabs.
 
 ---
 
-## 3. Proposal — automatic discovery
+## 3. Automatic discovery — shipped loop and later protocols
 
 ### 3.1 Widen the browse (additive, no architecture change)
 
@@ -134,19 +147,19 @@ snapshots. One protocol failing must not blank the list.
 Keeps the ADR-0039 boundary: multicast and `#[cfg(target_os)]` stay inside
 `helm-platform`.
 
-### 3.3 Continuous browse (supersedes part of ADR-0039)
+### 3.3 Continuous browse — shipped (ADR-0086)
 
-ADR-0039 deferred continuous browse deliberately, when the only consumer was a
-CLI. A live drive menu changes that calculus. Proposal:
+ADR-0086 supersedes ADR-0039's continuous-browse deferral. One desktop workspace
+owns at most one background worker. It repeatedly calls the existing bounded
+`browse(timeout)`, publishes at most 128 normalized candidates and 128 typed errors,
+and increments a monotonic generation only when that snapshot changes. Equal
+snapshots emit nothing; rapid changes update the cache immediately but collapse into
+one trailing `LocationsChanged` event for the newest generation.
 
-- Background browse task owned by `Workspace`, emitting a `LocationsChanged`-style
-  event when the candidate set changes.
-- Keep the existing one-shot `browse(timeout)` as the CLI and test path — the
-  trait does not change, the caller does.
-- Bounded candidate set and debounced events, per P1 (frontends hold windows,
-  not full listings).
-
-**Needs an ADR** superseding ADR-0039's "continuous browse — deferred" bullet.
+The event is an invalidation, not a result payload. Consumers recover by querying
+`DiscoveredLocations`, so a missed event loses no state. Dropping the workspace stops
+and joins the worker after at most its current bounded browse. `helm-cli discover`
+does not start the worker; it keeps its one-shot behavior.
 
 ### 3.4 How search works
 
@@ -161,7 +174,7 @@ Ranking is by source tier first, then substring match, extending
    IP synthesises a "connect to this" row.
 
 **Never block the list on the network.** Saved and mounted rows render instantly;
-discovered rows stream in with a spinner on that section header only.
+cached discovered rows follow, and later snapshots update only the Discovered section.
 
 ---
 
@@ -179,11 +192,15 @@ Remote
   > user@nas.local:/media         Connected                  Open
 Connections
   > work-box                      Disconnected               Connect
-Discovered  (browsing...)
+Discovered
   > office-nas       _smb._tcp    nas.local:445              Open mounted share
   > new-nas          _smb._tcp    new.local:445              Mount with OS
   > pi.local         _sftp-ssh    pi.local:22                 Set up SFTP
 ```
+
+While the cache read is in flight, the section temporarily says
+**Loading cached network services…**. That message does not mean the menu started a
+network browse.
 
 Mounted SMB opens immediately. SFTP opens an unsaved prefilled connection form.
 Unmounted SMB is informational; assisted mounting remains a later slice.
@@ -258,14 +275,14 @@ ADR-0036; none of it is surfaced today.
 | 1 | Wire `locations.discover` into the drive menu (Discovered section, §4.1) | **Shipped** | — |
 | 2 | Accent chip + real server name in pane chrome (§5.1, §5.2) | **Shipped** | — |
 | 3 | Cached network-location availability (§4.5) | **Shipped** | — |
-| 4 | Continuous browse + `LocationsChanged` events (§3.3) | Medium | New ADR superseding ADR-0039 |
+| 4 | Continuous browse + `LocationsChanged` events (§3.3) | **Shipped** | ADR-0086 |
 | 5 | Extra service types + WS-Discovery probe (§3.1, §3.2) | Medium | Slice 4 (a live list makes them worth having) |
 | 6 | Assisted-mount dialog (§4.3) | Small | Decision on the ADR-0038 boundary |
 | 7 | `auto_reconnect` on session restore (§4.5) | Medium | Nothing; interacts with slice 3 |
 
-Slices 1–3 are shipped. Continuous discovery, assisted SMB mount, session reconnect,
-and remote reconnect/status chrome remain later slices. Slices 4 and 6 change recorded
-decisions and want ADRs written first.
+Slices 1–4 are shipped. The next step is slice 5: extra DNS-SD service types plus
+WS-Discovery. Assisted SMB mount, session reconnect, and remote reconnect/status chrome
+remain later slices. Slice 6 changes a recorded decision and wants an ADR first.
 
 ---
 
@@ -274,8 +291,8 @@ decisions and want ADRs written first.
 1. **Does handing `smb://` to the platform opener violate ADR-0038?** Proposed
    reading: no — Helm never invokes `mount` and never holds SMB credentials.
    Needs an explicit call either way.
-2. **Continuous browse cost.** Multicast traffic and wake behaviour on battery;
-   should the background browse pause when no drive menu has been opened recently?
+2. **Battery policy for continuous browse.** The workspace-owned lifetime is decided;
+   measured pause rules for battery or sleep remain a later policy choice.
 3. **Do discovered candidates belong in the command palette**, or only in the
    drive menu? Palette inclusion makes them fuzzy-findable but risks
    network-latency rows in a surface expected to be instant.

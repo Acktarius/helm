@@ -2,12 +2,20 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const overlay = readFileSync(new URL("./LocationsOverlay.tsx", import.meta.url), "utf8");
+const locations = readFileSync(new URL("./locations.ts", import.meta.url), "utf8");
 const connectionsOverlay = readFileSync(new URL("./ConnectionsOverlay.tsx", import.meta.url), "utf8");
 const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
 
 describe("LocationsOverlay discovery production wiring", () => {
-  it("runs the load flow and keeps discovery status and partial errors inside Discovered", () => {
+  it("reads cached discovery on mount and refreshes the still-open menu by revision", () => {
     expect(overlay).toContain("loadLocationMenuFlow");
+    expect(overlay).toContain("createDiscoverySnapshotRefresh");
+    expect(overlay).toContain("props.locationsRevision");
+    expect(main).toContain("onLocationsChanged");
+    expect(main).toContain("locationsRevision={locationsRevision()}");
+    expect(main).toContain("unlistenLocations");
+    expect(locations).not.toContain('execute("locations.discover"');
+    expect(overlay).not.toContain("Browsing for network services");
     expect(overlay).toContain('aria-label="Discovered locations"');
     expect(overlay).toContain('role="status"');
     expect(overlay).toContain('role="alert"');

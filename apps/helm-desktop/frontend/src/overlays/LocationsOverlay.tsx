@@ -8,7 +8,7 @@
  * one pane, not a workspace-blocking dialog. Esc and click-outside dismiss;
  * the single `onClose` path tells confirm from cancel via `confirmed`.
  */
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
 import type { DiscoveredLocations } from "../generated/api";
 import { PHOSPHOR_VIEWBOX } from "../icons/phosphor";
@@ -24,6 +24,7 @@ import { closeShellDialog } from "./dialog";
 import {
   activateLocationItem,
   clampLocationsIndex,
+  createDiscoverySnapshotRefresh,
   filterLocationItems,
   groupLocationItems,
   handleLocationsOverlayKey,
@@ -40,6 +41,8 @@ import type { ConnectionFormPrefill } from "./connections";
 export interface LocationsOverlayProps {
   /** Pane the drive-menu button / chord targeted. */
   pane: ExecutedPane;
+  /** Changes whenever the worker publishes a new cached discovery generation. */
+  locationsRevision: number;
   /** The explicit Locations query succeeded, so pane chrome may reread cached capacity. */
   onLoaded: () => void;
   /** After a successful open/connect — parent closes + refetches workspace. */
@@ -91,7 +94,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
   const [entries, setEntries] = createSignal<LocationStripItem[] | null>(null);
   const [discovery, setDiscovery] = createSignal<DiscoveredLocations>({ candidates: [], errors: [] });
   const discoveredItems = createMemo(() => toDiscoveredLocationItems(discovery().candidates));
-  const [discoveryState, setDiscoveryState] = createSignal<"idle" | "browsing" | "complete" | "error">("idle");
+  const [discoveryState, setDiscoveryState] = createSignal<"idle" | "loading" | "complete" | "error">("idle");
   const [loadError, setLoadError] = createSignal<string | null>(null);
   const [discoveryError, setDiscoveryError] = createSignal<string | null>(null);
   const [needle, setNeedle] = createSignal("");
@@ -101,6 +104,19 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
   let dialogRef: HTMLDialogElement | undefined;
   /** Set before `.close()` so the single `onClose` path can tell confirm from cancel. */
   let confirmed: LocationActivation = null;
+  let baseReady = false;
+  let observedRevision = props.locationsRevision;
+  const discoveryRefresh = createDiscoverySnapshotRefresh(
+    (snapshot) => {
+      setDiscovery(snapshot);
+      setDiscoveryError(null);
+      setDiscoveryState("complete");
+    },
+    (err) => {
+      setDiscoveryError(err instanceof Error ? err.message : String(err));
+      setDiscoveryState("error");
+    },
+  );
 
   function list(): LocationMenuItem[] {
     return filterLocationItems([
@@ -167,33 +183,27 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
     });
   }
 
+  createEffect(() => {
+    const revision = props.locationsRevision;
+    if (revision === observedRevision) return;
+    observedRevision = revision;
+    if (baseReady) void discoveryRefresh.refresh();
+  });
+
   onMount(() => {
     let alive = true;
+    setDiscoveryState("loading");
     void loadLocationMenuFlow({
       onBase: (loaded) => {
         if (!alive) return;
         setEntries(loaded);
+        baseReady = true;
+        props.onLoaded();
       },
-      onDiscoveryState: (state) => {
-        if (alive) setDiscoveryState(state);
-      },
-      onDiscovered: (snapshot) => {
-        if (!alive) return;
-        setDiscovery(snapshot);
-        setDiscoveryState("complete");
-      },
-    }, async () => {
-      const loaded = await loadLocationMenu();
-      props.onLoaded();
-      return loaded;
-    }).catch((err: unknown) => {
+    }, discoveryRefresh, loadLocationMenu).catch((err: unknown) => {
       if (!alive) return;
       const message = err instanceof Error ? err.message : String(err);
-      if (entries() == null) setLoadError(message);
-      else {
-        setDiscoveryError(message);
-        setDiscoveryState("error");
-      }
+      setLoadError(message);
     });
     // Non-modal: anchored to the invoking pane's chrome, not screen-centered.
     dialogRef?.show();
@@ -218,6 +228,8 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
     document.addEventListener("pointerdown", onPointerDown, true);
     onCleanup(() => {
       alive = false;
+      baseReady = false;
+      discoveryRefresh.dispose();
       document.removeEventListener("pointerdown", onPointerDown, true);
     });
   });
@@ -304,8 +316,8 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
 
           <section class="locations-menu__discovered" aria-label="Discovered locations">
             <h3 class="locations-menu__section">Discovered</h3>
-            <Show when={discoveryState() === "browsing"}>
-              <p class="locations-menu__status" role="status">Browsing for network services…</p>
+            <Show when={discoveryState() === "loading"}>
+              <p class="locations-menu__status" role="status">Loading cached network services…</p>
             </Show>
             <Show when={discoveryError()}>
               {(text) => <p class="locations-menu__error" role="alert">Discovery failed: {text()}</p>}

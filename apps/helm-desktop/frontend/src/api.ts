@@ -57,6 +57,7 @@ export interface ConfigDiagnostics {
   sessionError: string | null;
   keymapError: string | null;
   hotlistError: string | null;
+  discoveryError: string | null;
 }
 
 export async function configDiagnostics(): Promise<ConfigDiagnostics> {

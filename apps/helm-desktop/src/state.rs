@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 
 use helm_api::Command;
 use helm_core::{
-    build_registry, default_keymap_with_user_overrides, EventSubscription, Keymap, KeymapSources,
-    Registry, SettingsStore, UserKeymapStore, Workspace,
+    build_registry, default_keymap_with_user_overrides, ContinuousDiscoveryOptions,
+    EventSubscription, Keymap, KeymapSources, Registry, SettingsStore, UserKeymapStore, Workspace,
 };
 use helm_platform::discovery::DiscoveryProbe;
 use helm_platform::drives::DriveCache;
@@ -98,6 +98,12 @@ pub struct ShellState {
     /// before `tauri::Builder` was ever constructed, so a typo in one of
     /// `settings.toml`'s enumerated fields meant no window at all.
     keymap_error: Option<String>,
+    /// Actionable reason the desktop-owned discovery worker could not start.
+    ///
+    /// Non-fatal: browsing and explicit one-shot discovery remain available.
+    /// The shell retains the operating system's reason verbatim so the
+    /// startup diagnostics UI can explain why live discovery is unavailable.
+    discovery_error: Option<String>,
     /// The settings store this shell resolved at open, retained so
     /// [`Self::recompose_keymap`] reads the SAME store the initial
     /// composition did — never a fresh `resolve_settings_store()` call,
@@ -164,7 +170,13 @@ impl ShellState {
     /// Kept crate-visible only for the deterministic desktop hydration test;
     /// production always enters through [`Self::open`] with the native cache.
     pub(crate) fn open_with_drives(root: &Path, drives: DriveCache) -> Result<Self, ShellError> {
-        Self::open_with_injections(root, drives, None)
+        Self::open_with_injections(
+            root,
+            drives,
+            None,
+            ContinuousDiscoveryOptions::default(),
+            start_workspace_continuous_discovery,
+        )
     }
 
     /// Open with deterministic drive and discovery probes. Acceptance-only:
@@ -174,13 +186,25 @@ impl ShellState {
         drives: DriveCache,
         discovery: Arc<dyn DiscoveryProbe>,
     ) -> Result<Self, ShellError> {
-        Self::open_with_injections(root, drives, Some(discovery))
+        Self::open_with_injections(
+            root,
+            drives,
+            Some(discovery),
+            ContinuousDiscoveryOptions {
+                browse_timeout: std::time::Duration::from_millis(10),
+                refresh_interval: std::time::Duration::from_millis(10),
+                event_debounce: std::time::Duration::from_millis(5),
+            },
+            start_workspace_continuous_discovery,
+        )
     }
 
     fn open_with_injections(
         root: &Path,
         drives: DriveCache,
         discovery: Option<Arc<dyn DiscoveryProbe>>,
+        discovery_options: ContinuousDiscoveryOptions,
+        start_discovery: fn(&mut Workspace, ContinuousDiscoveryOptions) -> std::io::Result<()>,
     ) -> Result<Self, ShellError> {
         let canonical = std::fs::canonicalize(root)
             .map_err(|err| ShellError::Startup(format!("{}: {err}", root.display())))?;
@@ -244,6 +268,11 @@ impl ShellState {
 
         if let Some(discovery) = discovery {
             workspace.set_discovery_probe(discovery);
+        }
+        let discovery_error =
+            retain_discovery_startup_error(start_discovery(&mut workspace, discovery_options));
+        if let Some(reason) = &discovery_error {
+            eprintln!("helm-desktop: discovery: {reason}");
         }
 
         // One attach point after all workspace-construction branches have
@@ -411,6 +440,7 @@ impl ShellState {
             session_error,
             session_load_error,
             keymap_error,
+            discovery_error,
             keymap_settings_store: settings_store,
             keymap_user_store: keymap_user_store_for_recompose,
         })
@@ -437,6 +467,11 @@ impl ShellState {
     /// failure; see [`Self::settings_error`].
     pub fn keymap_error(&self) -> Option<&str> {
         self.keymap_error.as_deref()
+    }
+
+    /// Non-fatal continuous-discovery worker startup failure, verbatim.
+    pub fn discovery_error(&self) -> Option<&str> {
+        self.discovery_error.as_deref()
     }
 
     /// Actionable settings-store failure from open, if any — a resolution
@@ -652,6 +687,19 @@ fn command_mutates_keymap(command: &Command) -> bool {
     )
 }
 
+/// Keep a non-fatal worker spawn failure in the shell's diagnostics without
+/// changing the operating system's reason.
+fn retain_discovery_startup_error(result: std::io::Result<()>) -> Option<String> {
+    result.err().map(|error| error.to_string())
+}
+
+fn start_workspace_continuous_discovery(
+    workspace: &mut Workspace,
+    options: ContinuousDiscoveryOptions,
+) -> std::io::Result<()> {
+    workspace.start_continuous_discovery(options)
+}
+
 /// Lock, recovering from a poisoned mutex rather than propagating a panic.
 ///
 /// A panic in one IPC call must not wedge the whole window: the user would
@@ -667,6 +715,104 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 mod tests {
     use super::*;
     use helm_api::{Query, QueryResult};
+
+    #[derive(Clone)]
+    struct EmptyDriveProbe;
+
+    impl helm_platform::drives::DriveProbe for EmptyDriveProbe {
+        fn probe(&self) -> helm_platform::drives::DriveSnapshot {
+            helm_platform::drives::DriveSnapshot::default()
+        }
+    }
+
+    struct BlockingDiscoveryProbe {
+        entered: std::sync::mpsc::Sender<()>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl DiscoveryProbe for BlockingDiscoveryProbe {
+        fn browse(
+            &self,
+            _timeout: std::time::Duration,
+        ) -> helm_platform::discovery::DiscoverySnapshot {
+            let _ = self.entered.send(());
+            let _ = lock(&self.release).recv_timeout(std::time::Duration::from_secs(2));
+            helm_platform::discovery::DiscoverySnapshot::default()
+        }
+    }
+
+    #[test]
+    fn continuous_discovery_browse_does_not_hold_the_shell_mutex() {
+        let _guard = helm_testkit::env::env_lock();
+        let root = tempfile::tempdir().expect("workspace tempdir");
+        let stores = tempfile::tempdir().expect("store tempdir");
+        let _pinned = crate::test_support::pin_stores_in(stores.path());
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let probe = Arc::new(BlockingDiscoveryProbe {
+            entered: entered_tx,
+            release: Mutex::new(release_rx),
+        });
+        let state = Arc::new(
+            ShellState::open_with_drives_and_discovery(
+                root.path(),
+                DriveCache::new(Box::new(EmptyDriveProbe)),
+                probe,
+            )
+            .expect("shell must open while discovery starts"),
+        );
+
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("continuous discovery must enter the injected browse");
+        let query_state = Arc::clone(&state);
+        let (query_done_tx, query_done_rx) = std::sync::mpsc::channel();
+        let query_thread = std::thread::spawn(move || {
+            let result = query_state.with_workspace(|workspace, registry, keymap| {
+                helm_core::handle_query(Some(workspace), registry, keymap, Query::Workspace)
+            });
+            let _ = query_done_tx.send(result);
+        });
+
+        let query_result = query_done_rx.recv_timeout(std::time::Duration::from_secs(2));
+        let _ = release_tx.send(());
+        query_thread.join().expect("query thread must finish");
+        assert!(
+            matches!(query_result, Ok(Ok(QueryResult::Workspace(_)))),
+            "workspace query must complete while discovery browse is blocked: {query_result:?}"
+        );
+        drop(state);
+    }
+
+    #[test]
+    fn continuous_discovery_startup_error_is_retained_verbatim() {
+        fn fail_start(
+            _workspace: &mut Workspace,
+            _options: ContinuousDiscoveryOptions,
+        ) -> std::io::Result<()> {
+            Err(std::io::Error::other(
+                "cannot spawn discovery worker: resource unavailable",
+            ))
+        }
+
+        let _guard = helm_testkit::env::env_lock();
+        let root = tempfile::tempdir().expect("workspace tempdir");
+        let stores = tempfile::tempdir().expect("store tempdir");
+        let _pinned = crate::test_support::pin_stores_in(stores.path());
+        let reason = "cannot spawn discovery worker: resource unavailable";
+        let state = ShellState::open_with_injections(
+            root.path(),
+            DriveCache::new(Box::new(EmptyDriveProbe)),
+            Some(Arc::new(helm_platform::discovery::FakeDiscovery::new())),
+            ContinuousDiscoveryOptions::default(),
+            fail_start,
+        )
+        .expect("worker startup failure must not abort the desktop");
+        let diagnostics = crate::bridge::ConfigDiagnostics::from_shell(&state);
+
+        assert_eq!(state.discovery_error(), Some(reason));
+        assert_eq!(diagnostics.discovery_error.as_deref(), Some(reason));
+    }
 
     /// Open a shell on `dir` with every store path the caller did not choose
     /// pinned inside a tempdir of its own.
