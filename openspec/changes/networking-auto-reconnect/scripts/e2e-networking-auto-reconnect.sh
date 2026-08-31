@@ -104,7 +104,7 @@ COMMON=(
   --sftp-host "$HOST"
   --sftp-port "$PORT"
   --sftp-user "$USER"
-  --sftp-remote-root / 
+  --sftp-remote-root /
   --sftp-insecure-accept-any-host-key
 )
 
