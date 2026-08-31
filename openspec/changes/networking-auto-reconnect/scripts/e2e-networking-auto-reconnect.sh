@@ -34,7 +34,7 @@ on_error() {
 }
 trap on_error ERR
 
-BUILD_TARGET="$REPO_ROOT/target-networking-auto-reconnect"
+BUILD_TARGET="${TMPDIR:-/tmp}/helm-networking-auto-reconnect-cargo-target"
 CARGO_TARGET_DIR="$BUILD_TARGET" cargo build --release -p helm-cli
 CLI="$BUILD_TARGET/release/helm-cli"
 test -x "$CLI"

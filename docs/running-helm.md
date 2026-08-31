@@ -556,8 +556,8 @@ Optional `--session-store <PATH>` injects the session TOML path (default:
 tabs fall back to `--root`). Corrupt or unsupported-version files soft-fail to
 defaults and print a reason on stderr — the workspace still boots. Orderly
 end-of-session (and `flush-session`) write the live snapshot; exit is non-zero
-if that flush fails. Slice 7 reconnect-before-restore is in progress: its accepted
-startup order attaches the existing connection and credential stores, reconnects
+if that flush fails. Slice 7 reconnect-before-restore ships this startup order: attach
+the existing connection and credential stores, reconnect
 enabled saved SFTP entries, then restores the snapshot. A saved path below the
 reserved `/remote/sftp` namespace may resolve only through a covering registered
 remote Location; otherwise it falls back to `--root` with a secret-free stderr
@@ -605,8 +605,8 @@ Workspace connection-manager flags (ADR-0040):
 - `--connections-store <PATH>` — TOML store path (default:
   `data_dir()/connections.toml`)
 - `--no-auto-reconnect` — skip best-effort auto-connect of
-  `auto_reconnect = true` entries on open (Slice 7's in-progress startup order
-  places these attempts before session restore)
+  `auto_reconnect = true` entries on open (Slice 7 places these attempts before
+  session restore)
 - `--fake-credentials` (or `HELM_FAKE_CREDENTIALS`) — in-memory credential store
   for CI; seed from `--sftp-*` when host/user/port/password are set
 
@@ -766,8 +766,8 @@ flight.
 
 Status: **shipped** (bounded composite platform probe, scripted `FakeDiscovery`,
 one-shot CLI, workspace-owned desktop lifecycle, extra service types, WS-Discovery,
-and assisted SMB handoff). Slice 7 automatic session reconnect is in progress under
-ADR-0091; it is not part of this shipped discovery claim.
+and assisted SMB handoff). Slice 7 automatic session reconnect also ships under
+ADR-0091; it remains separate from LAN discovery.
 
 Deterministic desktop product loop (real binary, no multicast or NAS):
 
@@ -852,11 +852,10 @@ Fixture / CI connect without Secret Service: pass `--password` on
 **Workspace open:** attaches the store (flag or default data_dir path). Entries
 with `auto_reconnect = true` connect best-effort; failures print
 `auto-reconnect failed nickname=…` and the session continues. Opt out with
-`--no-auto-reconnect`. Slice 7 is in progress and makes this ordering explicit:
+`--no-auto-reconnect`. Slice 7 makes this ordering explicit:
 reconnect first, then restore saved tabs on the same workspace. Successful remote
 tabs therefore open through SFTP; failed reconnects or remote restores use the safe
-root and report the nickname/path without credentials. Until Slice 7 completes its
-product gate, reconnect-before-restore is not a shipped claim. In-session:
+root and report the nickname/path without credentials. In-session:
 
 ```bash
 exec connections.connect {"nickname":"nas-media"}
@@ -867,9 +866,8 @@ Product loop:
 `openspec/changes/phase-5-connection-manager/scripts/e2e-connection-manager.sh`
 (`forge e2e run`).
 
-Status: **shipped** (TOML store + commands + CLI + existing best-effort
-auto-connect + fixture e2e). The ADR-0091 reconnect-before-session-restore refinement
-is in progress, not shipped.
+Status: **shipped** (TOML store + commands + CLI + best-effort auto-connect +
+ADR-0091 reconnect-before-session-restore + fixture e2e).
 **Desktop connection manager (Phase 7-iii):** see the chrome note at the top of
 this section. **TUI connection manager (V2-c):** shipped through the same commands,
 with its release-binary PTY loop documented in §7.
@@ -1636,7 +1634,7 @@ last panes/tabs. A tab whose saved directory is unreachable opens on the launch 
 instead, and comes up with **no cursor and nothing selected** — the saved cursor and
 selection are names scoped to the directory it could not open, so they are dropped
 rather than matched against whatever shares those names on the launch root (ADR-0054).
-Slice 7 is in progress: desktop will attach connection/credential stores and reconnect
+Slice 7 ships this order: desktop attaches connection/credential stores and reconnects
 enabled saved SFTP Locations before applying this snapshot. `/remote/sftp` is reserved
 for registered remote providers during restore, so a missing remote cannot open local
 data at the same path; the shell stays bootable at the launch root and surfaces the

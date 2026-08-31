@@ -1,6 +1,6 @@
 # Networking plan — discovery, connections, and remote-pane UX
 
-- **Status**: Slices 1–6 shipped; Slice 7 reconnect-before-restore is in progress
+- **Status**: Complete — Slices 1–7 shipped
 - **Date**: 2026-08-31
 - **Area**: `helm-platform` discovery/drives · `helm-core` locations/connections ·
   `helm-desktop` drive menu + pane chrome
@@ -10,12 +10,11 @@
   [user-guide.md](user-guide.md) § Connections and network locations
 
 This document records where Helm's networking stands today and the proposed later
-slices. Slices 1–6 now ship: visible discovery, truthful remote pane identity, cached
+slices. Slices 1–7 now ship: visible discovery, truthful remote pane identity, cached
 network availability, a live desktop discovery cache, broader DNS-SD plus bounded
-WS-Discovery, and OS-assisted SMB handoff. Slice 7 is in progress under ADR-0091:
-saved SFTP reconnect must precede session restore, and missing remote mounts must
-fail closed instead of resolving through a same-shaped local path. It is not shipped
-until the change's implementation and product-loop gates complete.
+WS-Discovery, OS-assisted SMB handoff, and reconnect-before-restore under ADR-0091.
+Saved SFTP reconnect precedes session restore, and missing remote mounts fail closed
+instead of resolving through a same-shaped local path.
 
 ---
 
@@ -121,11 +120,11 @@ it does not compose remote identity.
 | G4 | Resolved in slice 2: Network/SFTP chips have remote-family accents. | `styles/base.css`, `FilePanel.tsx` |
 | G5 | Resolved in slice 4: a workspace-owned worker keeps the bounded discovery cache live and invalidates open menus. | ADR-0086, `workspace/locations.rs` |
 | G6 | Resolved in slice 5: eight DNS-SD types and bounded Publication Services WS-Discovery share one composite probe. | ADR-0089, `discovery.rs` |
-| G7 | In progress in Slice 7: reconnect saved SFTP Locations before session restore and refuse local resolution below reserved `/remote/sftp`. | ADR-0091, `networking-auto-reconnect` |
+| G7 | Resolved in Slice 7: reconnect saved SFTP Locations before session restore and refuse local resolution below reserved `/remote/sftp`. | ADR-0091, `networking-auto-reconnect` |
 
-G7 has an accepted design and is being implemented. Startup remains best-effort:
-reconnect and remote-tab failures fall back to the safe local root and must be visible
-without exposing credentials. Continuous LAN discovery still is not connection status.
+Startup remains best-effort: reconnect and remote-tab failures fall back to the safe
+local root and are visible without exposing credentials. Continuous LAN discovery
+still is not connection status.
 
 ---
 
@@ -251,13 +250,13 @@ The connection manager form remains canonical. Add a URL/UNC bar above it that
 parses `sftp://user@host:2222/path` and `\\server\share` into a filled form.
 Power users type; everyone else picks a row from Discovered.
 
-### 4.5 Availability shipped; reconnect-before-restore in progress
+### 4.5 Availability and reconnect-before-restore shipped
 
 - Native drive enumeration now caches access inspection. A successful Network
   inspection projects **Available**, a deterministic access failure projects
   **Unavailable** while retaining the row and typed error, and absent or inconclusive
   evidence stays **Unknown**. Queries never probe the mount again.
-- **Slice 7 (in progress, ADR-0091):** build the safe-root workspace, attach the
+- **Slice 7 (shipped, ADR-0091):** build the safe-root workspace, attach the
   existing connection and credential stores, reconnect enabled saved SFTP entries,
   then apply the session snapshot to that workspace. A saved `/remote/sftp` path may
   open only through a covering registered remote Location; otherwise it falls back
@@ -296,10 +295,10 @@ ADR-0036; none of it is surfaced today.
 | 4 | Continuous browse + `LocationsChanged` events (§3.3) | **Shipped** | ADR-0086 |
 | 5 | Extra service types + WS-Discovery probe (§3.1, §3.2) | **Shipped** | Slice 4 |
 | 6 | Assisted-mount dialog (§4.3) | **Shipped** | ADR-0090 |
-| 7 | `auto_reconnect` before session restore (§4.5, ADR-0091) | **In progress** | Nothing; interacts with slice 3 |
+| 7 | `auto_reconnect` before session restore (§4.5, ADR-0091) | **Shipped** | Nothing; interacts with slice 3 |
 
-Slices 1–6 are shipped. Slice 7 is in progress and is not yet a shipped claim.
-Live reconnect/status chrome remains later work.
+Slices 1–7 are shipped; the numbered networking plan is complete. Live
+reconnect/status chrome remains later work and is not part of these slices.
 
 ---
 
