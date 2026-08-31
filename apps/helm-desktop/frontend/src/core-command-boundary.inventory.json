@@ -158,21 +158,28 @@
       "file": "networking-autorun.ts",
       "local": "invoke",
       "command": "networking_autorun_fixture",
-      "line": 57,
+      "line": 68,
       "column": 10
     },
     {
       "file": "networking-autorun.ts",
       "local": "invoke",
       "command": "networking_autorun_requested",
-      "line": 50,
+      "line": 61,
       "column": 18
     },
     {
       "file": "networking-autorun.ts",
       "local": "invoke",
+      "command": "release_networking_discovery",
+      "line": 73,
+      "column": 9
+    },
+    {
+      "file": "networking-autorun.ts",
+      "local": "invoke",
       "command": "report_networking_result",
-      "line": 64,
+      "line": 80,
       "column": 9
     },
     {
@@ -484,56 +491,56 @@
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1909,
+      "line": 1912,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2031,
+      "line": 2108,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2131,
+      "line": 2208,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2249,
+      "line": 2326,
       "column": 11
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2464,
+      "line": 2541,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2481,
+      "line": 2558,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2507,
+      "line": 2584,
       "column": 15
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2642,
+      "line": 2719,
       "column": 13
     },
     {
@@ -568,7 +575,7 @@
       "file": "main.tsx",
       "imported": "transfer",
       "local": "coreCommands.transfer",
-      "line": 539,
+      "line": 537,
       "column": 27
     },
     {
@@ -738,21 +745,21 @@
       "file": "main.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 459,
+      "line": 457,
       "column": 33
     },
     {
       "file": "main.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 539,
+      "line": 537,
       "column": 27
     },
     {
       "file": "main.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 2027,
+      "line": 2104,
       "column": 61
     },
     {
@@ -766,21 +773,21 @@
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2297,
+      "line": 2374,
       "column": 7
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2312,
+      "line": 2389,
       "column": 7
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2431,
+      "line": 2508,
       "column": 5
     },
     {
