@@ -62,3 +62,10 @@ panes, and a rescan-moved enumeration epoch makes every window query answer
 - helm-tui and helm-cli benefit from the core query fix unchanged; their key
   handling is untouched.
 - No high-risk surface (no money/auth/contracts/migrations).
+
+## Decision record
+
+This change is recorded as ADR-0087
+(`docs/adr/0087-held-movement-keys-coalesce-instead-of-shedding.md`)
+and ADR-0088
+(`docs/adr/0088-list-window-query-reconciles-enumeration-epoch.md`).

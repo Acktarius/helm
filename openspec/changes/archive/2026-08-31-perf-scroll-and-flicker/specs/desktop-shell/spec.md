@@ -4,8 +4,8 @@
 
 ### Requirement: Held movement keys coalesce instead of shedding
 
-Auto-repeat of a bare movement chord (Up, Down, PgUp, PgDn, Home, End,
-outside any pending multi-chord sequence) SHALL NOT be dropped. While a
+Auto-repeat of a bare movement chord SHALL NOT be dropped (Up, Down, PgUp,
+PgDn, Home, End, outside any pending multi-chord sequence). While a
 movement dispatch is in flight, further bare movement presses SHALL be
 absorbed into an ordered queue. Adjacent relative presses in the same
 direction and addressed pane SHALL combine into one multi-row run (arrow

@@ -89,3 +89,5 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0083 | F4 editor resolution uses platform fallbacks | Accepted | 2026-08-25 |
 | 0084 | Global undo is one durable operation slot | Accepted | 2026-08-30 |
 | 0085 | Network state is command-written and query-read | Accepted | 2026-08-30 |
+| 0087 | Held movement keys coalesce instead of shedding | Accepted | 2026-08-31 |
+| 0088 | Bounded list-window query reconciles enumeration epoch | Accepted | 2026-08-31 |
