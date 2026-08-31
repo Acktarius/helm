@@ -18,4 +18,4 @@
 ## 4. Product loop and verification
 
 - [x] 4.1 Add a fixture-backed headless product loop covering successful reconnect plus visible failure and local-collision refusal.
-- [ ] 4.2 Run scoped and full verification, independent review, archive/ADR reconciliation, and mark the networking plan complete.
+- [x] 4.2 Run scoped and full verification, independent review, archive/ADR reconciliation, and mark the networking plan complete.
