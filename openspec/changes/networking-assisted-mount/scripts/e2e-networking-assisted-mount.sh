@@ -15,6 +15,7 @@ command -v xdpyinfo >/dev/null 2>&1 && xdpyinfo >/dev/null 2>&1 || {
 
 pushd apps/helm-desktop/frontend >/dev/null
 test -d node_modules || npm ci
+npm exec vitest run src/networking-assisted-mount-autorun.source.test.ts
 npm run build
 popd >/dev/null
 

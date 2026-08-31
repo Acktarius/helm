@@ -63,15 +63,17 @@ test.describe("networking assisted SMB mount", () => {
 
     const dialog = page.locator('[data-testid="smb-mount-overlay"]');
     await expect(dialog).toBeVisible();
-    await expect(page.locator('[data-testid="smb-mount-host"]')).toHaveValue(
-      ASSISTED_HOST,
-    );
+    const inputs = dialog.locator("input");
+    await expect(inputs).toHaveCount(2);
+    const host = page.locator('[data-testid="smb-mount-host"]');
+    await expect(host).toHaveValue(ASSISTED_HOST);
+    await expect(host).toHaveAttribute("readonly", "");
     const share = page.locator('[data-testid="smb-mount-share"]');
     await expect(share).toBeFocused();
-    await expect(dialog.locator('input[type="password"]')).toHaveCount(0);
-    await expect(dialog.locator('input[name*="credential" i]')).toHaveCount(0);
+    await expect(share).toHaveAttribute("required", "");
 
     await share.fill(SHARE);
+    await expect(share).toHaveValue(SHARE);
     await page.locator('[data-testid="smb-mount-preview"]').click();
     await expect(page.locator('[data-testid="smb-mount-plan"]')).toBeVisible();
     await expect(page.locator('[data-testid="smb-mount-url"]')).toHaveText(

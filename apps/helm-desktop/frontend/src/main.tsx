@@ -2186,14 +2186,22 @@ function App(props: AppProps) {
     }
     const assistedHost = smbDialog?.querySelector<HTMLInputElement>('[data-testid="smb-mount-host"]');
     const assistedShare = smbDialog?.querySelector<HTMLInputElement>('[data-testid="smb-mount-share"]');
-    const credentialField = smbDialog?.querySelector(
-      'input[type="password"], input[name*="password" i], input[name*="credential" i]',
+    const modalInputs = Array.from(
+      smbDialog?.querySelectorAll<HTMLInputElement>("input") ?? [],
     );
-    observed.assistedCredentialsPresent = credentialField != null;
+    observed.assistedCredentialsPresent = modalInputs.some(
+      (input) => input !== assistedHost && input !== assistedShare,
+    );
     observed.assistedDialog = smbDialog != null
+      && modalInputs.length === 2
+      && assistedHost != null
+      && modalInputs.includes(assistedHost)
       && assistedHost?.value === assistedSmbHost
       && assistedHost.readOnly
+      && assistedShare != null
+      && modalInputs.includes(assistedShare)
       && assistedShare?.value === ""
+      && assistedShare.required
       && document.activeElement === assistedShare;
     if (!observed.assistedDialog || assistedShare == null || smbDialog == null) {
       console.error("networking autorun: unmounted SMB row did not open the focused dialog");
@@ -2216,6 +2224,7 @@ function App(props: AppProps) {
       .querySelector<HTMLElement>('[data-testid="smb-mount-command"]')
       ?.textContent ?? null;
     observed.assistedPlan = plan != null
+      && assistedShare.value === assistedSmbShare
       && observed.assistedPlanUrl != null
       && observed.assistedPlanCommand != null;
     if (!observed.assistedPlan) {
