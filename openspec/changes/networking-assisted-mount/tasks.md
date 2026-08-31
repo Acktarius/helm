@@ -18,4 +18,4 @@
 ## 4. Product loop and verification
 
 - [x] 4.1 Extend deterministic networking autorun and Playwright coverage through row activation, share input, plan rendering, copy, and fake URL open.
-- [ ] 4.2 Run scoped and workspace verification, update OpenSpec evidence, and reconcile all downstream docs/contracts.
+- [x] 4.2 Run scoped and workspace verification, update OpenSpec evidence, and reconcile all downstream docs/contracts.
