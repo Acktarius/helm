@@ -42,6 +42,63 @@ fn unicode_share_is_encoded_by_utf8_byte_and_ipv6_is_bracketed_in_url() {
 }
 
 #[test]
+fn windows_plan_uses_an_ipv6_literal_unc_host() {
+    let plan = plan_smb_mount_for(SmbMountOs::Windows, "2001:db8::1", "Public").unwrap();
+    assert_eq!(plan.url, "smb://[2001:db8::1]/Public");
+    assert_eq!(
+        plan.command,
+        r#"explorer.exe "\\2001-db8--1.ipv6-literal.net\Public""#
+    );
+}
+
+#[test]
+fn windows_plan_rejects_shell_and_unc_metacharacters_but_keeps_unicode_spaces() {
+    for invalid in [
+        "%", "!", "^", "&", "|", "<", ">", "\"", "(", ")", ":", "*", "?", "[", "]", "+", "=", ";",
+        ",",
+    ] {
+        let share = format!("Team{invalid}Files");
+        assert!(
+            matches!(
+                plan_smb_mount_for(SmbMountOs::Windows, "nas.local", &share),
+                Err(SmbMountError::InvalidShare { .. })
+            ),
+            "Windows-unsafe share must be refused: {share:?}"
+        );
+    }
+
+    let plan = plan_smb_mount_for(SmbMountOs::Windows, "nas.local", "Skupno č").unwrap();
+    assert_eq!(plan.command, r#"explorer.exe "\\nas.local\Skupno č""#);
+}
+
+#[test]
+fn dns_name_respects_the_253_byte_wire_limit() {
+    let valid = format!(
+        "{}.{}.{}.{}",
+        "a".repeat(63),
+        "b".repeat(63),
+        "c".repeat(63),
+        "d".repeat(61)
+    );
+    assert_eq!(valid.len(), 253);
+    assert!(plan_smb_mount_for(SmbMountOs::Linux, &valid, "Public").is_ok());
+    assert!(plan_smb_mount_for(SmbMountOs::Linux, &format!("{valid}."), "Public").is_ok());
+
+    let too_long = format!(
+        "{}.{}.{}.{}",
+        "a".repeat(63),
+        "b".repeat(63),
+        "c".repeat(63),
+        "d".repeat(63)
+    );
+    assert_eq!(too_long.len(), 255);
+    assert!(matches!(
+        plan_smb_mount_for(SmbMountOs::Linux, &too_long, "Public"),
+        Err(SmbMountError::InvalidHost { .. })
+    ));
+}
+
+#[test]
 fn planner_refuses_empty_controls_and_endpoint_delimiters() {
     for host in [
         "",

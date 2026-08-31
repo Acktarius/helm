@@ -18,11 +18,11 @@
 //! handler, fixed per OS (the binary may still be missing at spawn time —
 //! that surfaces as a typed [`OpenerError`]):
 //!
-//! | OS | Opener |
-//! | -- | ------ |
-//! | Linux | `xdg-open <path>` |
-//! | macOS | `open <path>` |
-//! | Windows | `cmd /C start "" <path>` |
+//! | OS | Path opener | URL opener |
+//! | -- | ----------- | ---------- |
+//! | Linux | `xdg-open <path>` | `xdg-open <url>` |
+//! | macOS | `open <path>` | `open <url>` |
+//! | Windows | `cmd /C start "" <path>` | `explorer.exe <url>` |
 //! | other | none → [`OpenerError::NotConfigured`] |
 //!
 //! Inject either behind `dyn SystemOpener` (or a generic bound). Prefer
@@ -142,7 +142,7 @@ impl SystemOpener for OsSystemOpener {
         cmd.spawn()
             .map(|_| ())
             .map_err(|err| OpenerError::UrlSpawn {
-                opener: opener_program_name().to_owned(),
+                opener: url_opener_program_name().to_owned(),
                 url: url.to_owned(),
                 reason: err.to_string(),
             })
@@ -158,7 +158,34 @@ fn opener_command(path: &Path) -> Option<Command> {
 }
 
 fn url_opener_command(url: &str) -> Option<Command> {
-    opener_command_arg(OsStr::new(url))
+    #[cfg(target_os = "linux")]
+    {
+        Some(url_opener_command_with("xdg-open", url))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Some(url_opener_command_with("open", url))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Some(windows_url_opener_command(url))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = url;
+        None
+    }
+}
+
+fn url_opener_command_with(program: &str, url: &str) -> Command {
+    let mut command = Command::new(program);
+    command.arg(url);
+    command
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn windows_url_opener_command(url: &str) -> Command {
+    url_opener_command_with("explorer.exe", url)
 }
 
 fn opener_command_arg(target: &OsStr) -> Option<Command> {
@@ -202,6 +229,25 @@ fn opener_program_name() -> &'static str {
     #[cfg(target_os = "windows")]
     {
         "cmd"
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        "system-opener"
+    }
+}
+
+fn url_opener_program_name() -> &'static str {
+    #[cfg(target_os = "linux")]
+    {
+        "xdg-open"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "open"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "explorer.exe"
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
@@ -454,5 +500,14 @@ mod tests {
             .filter(|arg| arg.to_string_lossy() == url)
             .collect();
         assert_eq!(matching.len(), 1, "URL must be one exact argv value");
+    }
+
+    #[test]
+    fn windows_url_opener_bypasses_cmd_and_preserves_the_exact_url_argument() {
+        let url = "smb://nas.local/Team%20Files%25Q";
+        let cmd = windows_url_opener_command(url);
+        assert_eq!(cmd.get_program(), "explorer.exe");
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, vec![OsStr::new(url)]);
     }
 }

@@ -7,7 +7,7 @@ use std::net::IpAddr;
 
 use thiserror::Error;
 
-const MAX_HOST_BYTES: usize = 255;
+const MAX_DNS_NAME_BYTES: usize = 253;
 const MAX_SHARE_BYTES: usize = 255;
 
 /// Supported platform command styles for SMB assistance.
@@ -69,15 +69,20 @@ pub fn plan_smb_mount_for(
     host: &str,
     share: &str,
 ) -> Result<SmbMountPlan, SmbMountError> {
-    let url_host = validate_host(host)?;
+    let validated_host = validate_host(host)?;
     validate_share(share)?;
+    if os == SmbMountOs::Windows {
+        validate_windows_share(share)?;
+    }
 
     let encoded_share = encode_url_segment(share);
-    let url = format!("smb://{url_host}/{encoded_share}");
+    let url = format!("smb://{}/{encoded_share}", validated_host.url);
     let command = match os {
         SmbMountOs::Linux => format!("gio mount '{url}'"),
         SmbMountOs::MacOs => format!("open '{url}'"),
-        SmbMountOs::Windows => format!(r#"explorer.exe "\\{host}\{share}""#),
+        SmbMountOs::Windows => {
+            format!(r#"explorer.exe "\\{}\{share}""#, validated_host.windows_unc)
+        }
     };
     Ok(SmbMountPlan {
         os: os.label().to_owned(),
@@ -105,7 +110,12 @@ fn current_os() -> Option<SmbMountOs> {
     }
 }
 
-fn validate_host(host: &str) -> Result<String, SmbMountError> {
+struct ValidatedHost {
+    url: String,
+    windows_unc: String,
+}
+
+fn validate_host(host: &str) -> Result<ValidatedHost, SmbMountError> {
     let invalid = |reason: &str| SmbMountError::InvalidHost {
         host: host.to_owned(),
         reason: reason.to_owned(),
@@ -113,22 +123,32 @@ fn validate_host(host: &str) -> Result<String, SmbMountError> {
     if host.is_empty() {
         return Err(invalid("host is empty"));
     }
-    if host.len() > MAX_HOST_BYTES {
-        return Err(invalid("host is longer than 255 bytes"));
-    }
     if host.chars().any(char::is_control) {
         return Err(invalid("host contains a control character"));
     }
 
     if let Ok(address) = host.parse::<IpAddr>() {
         return Ok(match address {
-            IpAddr::V4(address) => address.to_string(),
-            IpAddr::V6(address) => format!("[{address}]"),
+            IpAddr::V4(address) => {
+                let address = address.to_string();
+                ValidatedHost {
+                    url: address.clone(),
+                    windows_unc: address,
+                }
+            }
+            IpAddr::V6(address) => {
+                let address = address.to_string();
+                ValidatedHost {
+                    url: format!("[{address}]"),
+                    windows_unc: format!("{}.ipv6-literal.net", address.replace(':', "-")),
+                }
+            }
         });
     }
 
     let dns = host.strip_suffix('.').unwrap_or(host);
     if dns.is_empty()
+        || dns.len() > MAX_DNS_NAME_BYTES
         || !dns.is_ascii()
         || dns.split('.').any(|label| {
             label.is_empty()
@@ -142,7 +162,10 @@ fn validate_host(host: &str) -> Result<String, SmbMountError> {
     {
         return Err(invalid("host must be a DNS name or IP address"));
     }
-    Ok(host.to_owned())
+    Ok(ValidatedHost {
+        url: host.to_owned(),
+        windows_unc: host.to_owned(),
+    })
 }
 
 fn validate_share(share: &str) -> Result<(), SmbMountError> {
@@ -167,6 +190,40 @@ fn validate_share(share: &str) -> Result<(), SmbMountError> {
     }
     if share.contains('"') {
         return Err(invalid("share contains a command delimiter"));
+    }
+    Ok(())
+}
+
+fn validate_windows_share(share: &str) -> Result<(), SmbMountError> {
+    if share.chars().any(|character| {
+        matches!(
+            character,
+            '"' | '\\'
+                | '/'
+                | '['
+                | ']'
+                | ':'
+                | '|'
+                | '<'
+                | '>'
+                | '+'
+                | '='
+                | ';'
+                | ','
+                | '*'
+                | '?'
+                | '%'
+                | '!'
+                | '^'
+                | '&'
+                | '('
+                | ')'
+        )
+    }) {
+        return Err(SmbMountError::InvalidShare {
+            share: share.to_owned(),
+            reason: "share contains a character unsafe for a Windows UNC command".to_owned(),
+        });
     }
     Ok(())
 }
