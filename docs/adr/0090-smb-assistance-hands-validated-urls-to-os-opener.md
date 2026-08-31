@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-08-31
 - **Area**: helm-platform / helm-core / frontend API / assisted network mount
-- **Related**: openspec/changes/networking-assisted-mount/, ADR-0038,
+- **Related**: openspec/changes/archive/2026-08-31-networking-assisted-mount/, ADR-0038,
   ADR-0039, ADR-0089
 
 ## Context
@@ -69,7 +69,7 @@ ADR-0038's no in-app SMB provider and OS-owned mount policy remain in force.
 
 ## References
 
-- Change: openspec/changes/networking-assisted-mount/
-- Design: openspec/changes/networking-assisted-mount/design.md
-- Assisted-mount delta: openspec/changes/networking-assisted-mount/specs/assisted-network-mount/spec.md
-- System-open delta: openspec/changes/networking-assisted-mount/specs/system-open/spec.md
+- Change: openspec/changes/archive/2026-08-31-networking-assisted-mount/
+- Design: openspec/changes/archive/2026-08-31-networking-assisted-mount/design.md
+- Assisted-mount delta: openspec/changes/archive/2026-08-31-networking-assisted-mount/specs/assisted-network-mount/spec.md
+- System-open delta: openspec/changes/archive/2026-08-31-networking-assisted-mount/specs/system-open/spec.md

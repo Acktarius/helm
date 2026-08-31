@@ -84,14 +84,14 @@ successful candidates MUST remain visible beside partial errors.
 An SFTP candidate SHALL open the existing connection form prefilled with
 instance-derived nickname, host, and port while leaving username/password to the
 user and saving nothing automatically. A correlated SMB candidate SHALL open its
-mounted Location in the target pane. An unmounted SMB candidate and every
-OS-mount advisory candidate SHALL remain informational with `Mount with OS` and
-MUST NOT expose a false in-app mount action. An external-client advisory candidate
-SHALL remain informational with `Use external client` and MUST run no command.
-Device-info SHALL improve the matching row label and MUST NOT create its own row.
-Filtering SHALL include candidate label, host, service identifier, and port while
-keeping source-section order. Escape/cancel SHALL navigate nothing, and workspace
-chords MUST NOT reach the workspace while the overlay owns focus.
+mounted Location in the target pane. An unmounted SMB candidate SHALL open the
+assisted-mount dialog; AFP, NFS, and Publication Services OS-mount advisories SHALL
+remain informational with `Mount with OS` and MUST run no command. An external-client
+advisory candidate SHALL remain informational with `Use external client` and MUST
+run no command. Device-info SHALL improve the matching row label and MUST NOT create
+its own row. Filtering SHALL include candidate label, host, service identifier, and
+port while keeping source-section order. Escape/cancel SHALL navigate nothing, and
+workspace chords MUST NOT reach the workspace while the overlay owns focus.
 
 #### Scenario: Alt+F1 opens locations for the left pane
 - **WHEN** the user completes the chord bound to `panel.drive_menu` with `pane=left`
@@ -121,8 +121,12 @@ chords MUST NOT reach the workspace while the overlay owns focus.
 - **WHEN** a discovered SMB candidate carries a mounted Location id and the user confirms it
 - **THEN** `locations.open` runs with that id and the overlay target pane
 
-#### Scenario: OS-mount advisory is honest and inert
-- **WHEN** the user confirms an unmounted SMB, AFP, NFS, or Publication Services computer row
+#### Scenario: Unmounted SMB opens assistance
+- **WHEN** the user confirms an unmounted discovered SMB row
+- **THEN** the Locations menu closes and opens the assisted-mount dialog for that host
+
+#### Scenario: Other OS-mount advisories stay honest and inert
+- **WHEN** the user confirms an AFP, NFS, or Publication Services computer row
 - **THEN** its row says `Mount with OS` and performs no command
 
 #### Scenario: External-client advisory is honest and inert
@@ -166,4 +170,35 @@ every other overlay.
 - **WHEN** the Config UI is capturing a chord for a rebind
 - **THEN** the captured key event is transcribed without being fed to the chord resolver, so no
   pending-prefix state is created and no command executes
+
+### Requirement: Unmounted discovered SMB opens assisted-mount dialog
+
+The desktop Locations menu SHALL open an assisted-mount dialog when the user
+activates an unmounted discovered SMB candidate. The dialog SHALL prefill a
+read-only host, require an explicit share name, render the core-owned canonical
+URL and platform command, and offer **Copy command** and **Open in system file
+manager**. It MUST remain keyboard-complete, keep errors visible without closing,
+and MUST NOT contain credential inputs or claim the share mounted. Correlated
+SMB rows SHALL retain immediate Location open; all other advisory kinds SHALL
+retain their current inert behavior.
+
+#### Scenario: Unmounted SMB requests an explicit share
+- **WHEN** the user confirms an unmounted discovered SMB row
+- **THEN** the Locations menu closes and the assisted dialog focuses an empty share field with the discovered host prefilled
+
+#### Scenario: Copy uses core-owned command text
+- **WHEN** a valid plan is visible and the user chooses **Copy command**
+- **THEN** the exact returned command is written to the clipboard, success is announced, and no open or mount command runs
+
+#### Scenario: Open delegates to core and OS
+- **WHEN** a valid plan is visible and the user chooses **Open in system file manager**
+- **THEN** the registered core command opens the validated SMB URL and the dialog says only that the system file manager was opened
+
+#### Scenario: Clipboard or opener failure stays actionable
+- **WHEN** copying is denied or the system opener refuses to start
+- **THEN** the dialog remains open and presents the concrete error without losing host/share input
+
+#### Scenario: Non-SMB advisory behavior is unchanged
+- **WHEN** the user activates an AFP, NFS, Publication Services, WebDAV, secure WebDAV, or FTP row
+- **THEN** the row remains informational and runs no assisted SMB command
 

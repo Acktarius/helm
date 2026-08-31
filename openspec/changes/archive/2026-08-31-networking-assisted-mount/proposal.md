@@ -38,3 +38,10 @@ The change touches `helm-platform` opener/planning code, `helm-api` wire shapes,
 overlay, generated TypeScript/schema snapshots, tests, product-loop evidence,
 and networking/ADR documentation. It adds no dependency and no SMB protocol,
 credential, or privileged-mount code.
+
+## Decision record
+
+This change is recorded by
+[ADR-0090](../../../../docs/adr/0090-smb-assistance-hands-validated-urls-to-os-opener.md),
+which keeps SMB credentials and mount lifecycle in the operating system while Helm
+hands only a validated URL to the system opener.
