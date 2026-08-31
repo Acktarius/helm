@@ -2700,19 +2700,7 @@ expression: rendered
           ],
           "properties": {
             "SmbMountAssistance": {
-              "type": "object",
-              "required": [
-                "host",
-                "share"
-              ],
-              "properties": {
-                "host": {
-                  "type": "string"
-                },
-                "share": {
-                  "type": "string"
-                }
-              }
+              "$ref": "#/definitions/SmbMountAssistanceRequest"
             }
           },
           "additionalProperties": false
@@ -3501,7 +3489,27 @@ expression: rendered
           "description": "Validated canonical SMB URL handed to the OS default handler.",
           "type": "string"
         }
-      }
+      },
+      "additionalProperties": false
+    },
+    "SmbMountAssistanceRequest": {
+      "description": "Exact, non-secret input for [`Query::SmbMountAssistance`].",
+      "type": "object",
+      "required": [
+        "host",
+        "share"
+      ],
+      "properties": {
+        "host": {
+          "description": "SMB server hostname or IP address.",
+          "type": "string"
+        },
+        "share": {
+          "description": "Explicit share name on that server.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     },
     "SortDirection": {
       "description": "Sort direction for [`Command::SetSort`].\n\nWire-level mirror of `helm_core::listing::SortDirection` — see [`SortKey`]'s doc comment for why this is a distinct type rather than a shared one.",

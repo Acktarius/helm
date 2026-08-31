@@ -799,7 +799,7 @@ fn handle_query_core(
                 discovered_locations_snapshot(workspace),
             ))
         }
-        Query::SmbMountAssistance { .. } => Err(CoreError::CommandNotWired(
+        Query::SmbMountAssistance(_) => Err(CoreError::CommandNotWired(
             "Query::SmbMountAssistance".to_owned(),
         )),
         Query::TabHistory => {

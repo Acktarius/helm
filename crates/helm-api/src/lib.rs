@@ -474,7 +474,7 @@ pub enum Query {
     /// Prepare a bounded, non-secret OS assistance plan for an explicit SMB
     /// host and share. The matching command rebuilds the plan from the same
     /// two fields; callers never supply an arbitrary URL or credentials.
-    SmbMountAssistance { host: String, share: String },
+    SmbMountAssistance(SmbMountAssistanceRequest),
     /// The active tab of the active pane's directory history as bounded
     /// back/forward path lists — see [`TabHistory`]. Paths only, never
     /// directory listings (ADR-0002).
@@ -1495,8 +1495,19 @@ pub struct DiscoveredLocations {
     pub errors: Vec<DiscoveryError>,
 }
 
+/// Exact, non-secret input for [`Query::SmbMountAssistance`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SmbMountAssistanceRequest {
+    /// SMB server hostname or IP address.
+    pub host: String,
+    /// Explicit share name on that server.
+    pub share: String,
+}
+
 /// Bounded, non-secret OS handoff prepared for an explicit SMB host/share.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SmbMountAssistance {
     /// Stable platform label used by CLI and frontend presentation.
     pub os: String,
