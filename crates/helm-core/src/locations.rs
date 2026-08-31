@@ -163,7 +163,7 @@ fn normalize_remote_root(root: &str) -> String {
     }
 }
 
-/// Coarse kind of a discovered LAN service (SMB vs SFTP).
+/// Coarse action kind of a discovered LAN service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum DiscoveredKind {
@@ -171,6 +171,11 @@ pub enum DiscoveredKind {
     Smb,
     /// `_sftp-ssh._tcp` — connect-target metadata for `locations.connect`.
     Sftp,
+    /// Advisory service that must be mounted through the operating system.
+    #[serde(rename = "os_mount")]
+    OsMount,
+    /// Advisory service that requires an external client.
+    External,
 }
 
 /// One discovered service mapped into a product-facing connect/mount candidate.
@@ -186,7 +191,7 @@ pub struct DiscoveredLocationCandidate {
     pub host: String,
     /// Service port.
     pub port: u16,
-    /// SMB vs SFTP product mapping.
+    /// Product-facing action classification.
     pub kind: DiscoveredKind,
     /// When SMB correlates with an existing [`LocationKind::Network`] Location,
     /// that Location's id; otherwise `None`.

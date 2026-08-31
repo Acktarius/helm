@@ -6,7 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use helm_api::{ApiErrorKind, Command, DiscoveredKind, Query, QueryResult};
-use helm_core::{build_registry, default_keymap, handle_command, handle_query, Workspace};
+use helm_core::{
+    build_registry, default_keymap, handle_command, handle_query, DiscoverServicesResult,
+    DiscoveredKind as CoreDiscoveredKind,
+    DiscoveredLocationCandidate as CoreDiscoveredLocationCandidate, Workspace,
+};
 use helm_platform::discovery::{
     DiscoveredService, DiscoveryError, DiscoveryProbe, DiscoverySnapshot, FakeDiscovery,
     SERVICE_TYPE_SFTP_SSH, SERVICE_TYPE_SMB,
@@ -53,6 +57,126 @@ fn workspace() -> Workspace {
         VPath::parse("/").expect("right root"),
     )
     .expect("workspace")
+}
+
+#[test]
+fn advisory_discovery_kinds_keep_exact_secret_free_core_wire_shapes() {
+    let candidates = vec![
+        CoreDiscoveredLocationCandidate {
+            instance_name: "mounted-archive".into(),
+            service_type: "os-volume".into(),
+            host: "archive.local.".into(),
+            port: 2049,
+            kind: CoreDiscoveredKind::OsMount,
+            location_id: None,
+            hint: "Open the mounted volume".into(),
+        },
+        CoreDiscoveredLocationCandidate {
+            instance_name: "lab-appliance".into(),
+            service_type: "_helm-external._tcp.local.".into(),
+            host: "lab-appliance.local.".into(),
+            port: 9443,
+            kind: CoreDiscoveredKind::External,
+            location_id: None,
+            hint: "Review this external service".into(),
+        },
+    ];
+
+    let value = serde_json::to_value(&candidates).expect("core candidates serialize");
+    assert_eq!(value[0]["kind"], json!("os_mount"));
+    assert_eq!(value[0]["location_id"], serde_json::Value::Null);
+    assert_eq!(value[0]["hint"], json!("Open the mounted volume"));
+    assert_eq!(value[1]["kind"], json!("external"));
+    assert_eq!(value[1]["location_id"], serde_json::Value::Null);
+    assert_eq!(value[1]["hint"], json!("Review this external service"));
+    for candidate in value.as_array().expect("serialized candidate array") {
+        let fields = candidate.as_object().expect("candidate object");
+        assert!(
+            !fields.keys().any(|field| matches!(
+                field.as_str(),
+                "password" | "credential" | "credentials" | "secret" | "token" | "username"
+            )),
+            "core discovery candidates must carry no secret fields: {fields:?}"
+        );
+    }
+
+    let round_tripped: Vec<CoreDiscoveredLocationCandidate> =
+        serde_json::from_value(value).expect("core candidates deserialize");
+    assert_eq!(round_tripped, candidates);
+}
+
+#[test]
+fn advisory_discovery_kinds_cross_the_real_query_dispatch_mapping() {
+    let mut ws = workspace();
+    ws.publish_discovered_locations(DiscoverServicesResult {
+        candidates: vec![
+            CoreDiscoveredLocationCandidate {
+                instance_name: "z-external-appliance".into(),
+                service_type: "_helm-external._tcp.local.".into(),
+                host: "external.local.".into(),
+                port: 9443,
+                kind: CoreDiscoveredKind::External,
+                location_id: None,
+                hint: "Use an external client".into(),
+            },
+            CoreDiscoveredLocationCandidate {
+                instance_name: "a-mounted-archive".into(),
+                service_type: "os-volume".into(),
+                host: "mount.local.".into(),
+                port: 2049,
+                kind: CoreDiscoveredKind::OsMount,
+                location_id: None,
+                hint: "Mount with the operating system".into(),
+            },
+        ],
+        errors: Vec::new(),
+    });
+
+    let registry = build_registry().expect("registry");
+    let keymap = default_keymap().expect("keymap");
+    let result = handle_query(
+        Some(&mut ws),
+        &registry,
+        &keymap,
+        Query::DiscoveredLocations,
+    )
+    .expect("discovery query");
+    let value = serde_json::to_value(result).expect("query result serializes");
+
+    assert_eq!(
+        value.pointer("/DiscoveredLocations/candidates"),
+        Some(&json!([
+            {
+                "instance_name": "a-mounted-archive",
+                "service_type": "os-volume",
+                "host": "mount.local.",
+                "port": 2049,
+                "kind": "os_mount",
+                "hint": "Mount with the operating system"
+            },
+            {
+                "instance_name": "z-external-appliance",
+                "service_type": "_helm-external._tcp.local.",
+                "host": "external.local.",
+                "port": 9443,
+                "kind": "external",
+                "hint": "Use an external client"
+            }
+        ]))
+    );
+    for candidate in value["DiscoveredLocations"]["candidates"]
+        .as_array()
+        .expect("serialized candidates")
+    {
+        let fields = candidate.as_object().expect("candidate object");
+        assert!(
+            !fields.keys().any(|field| matches!(
+                field.as_str(),
+                "password" | "credential" | "credentials" | "secret" | "token" | "username"
+            )),
+            "dispatch must expose no secret fields: {fields:?}"
+        );
+    }
 }
 
 #[test]

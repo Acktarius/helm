@@ -1,10 +1,11 @@
 # 0086. Continuous network discovery is workspace-owned
 
-- **Status**: Accepted
+- **Status**: Accepted — **protocol set and production default extended by
+  ADR-0089**
 - **Date**: 2026-08-31
 - **Area**: helm-core / desktop lifecycle / frontend API / mDNS discovery
 - **Related**: openspec/changes/archive/2026-08-31-networking-continuous-discovery/, ADR-0039,
-  ADR-0085, ADR-0020
+  ADR-0085, ADR-0020, ADR-0089
 
 ## Context
 
@@ -79,8 +80,8 @@ probe, candidate-not-Location, cached-state, and query-read rules remain in forc
 
 ### Neutral
 
-- `_smb._tcp.local.` and `_sftp-ssh._tcp.local.` remain the only service types.
-- More service types, WS-Discovery, battery-aware pausing, mount assistance, and
+- ADR-0089 later extends the protocol set and production default without changing
+  this workspace lifecycle. Battery-aware pausing, assisted mounting, and
   auto-reconnect remain out of scope.
 - Discovery still does not turn a candidate into a registered Location or perform
   any mount, authentication, connection-save, or reconnect action.

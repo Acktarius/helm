@@ -1513,6 +1513,8 @@ fn discovered_locations_snapshot(workspace: &Workspace) -> DiscoveredLocations {
                 kind: match candidate.kind {
                     crate::DiscoveredKind::Smb => ApiDiscoveredKind::Smb,
                     crate::DiscoveredKind::Sftp => ApiDiscoveredKind::Sftp,
+                    crate::DiscoveredKind::OsMount => ApiDiscoveredKind::OsMount,
+                    crate::DiscoveredKind::External => ApiDiscoveredKind::External,
                 },
                 location_id: candidate.location_id.clone(),
                 hint: candidate.hint.clone(),

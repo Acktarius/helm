@@ -1,10 +1,11 @@
 # 0039. mDNS discovery probe in platform; candidates are not Locations
 
-- **Status**: Accepted — **continuous-browse deferral superseded by ADR-0086**
+- **Status**: Accepted — **continuous-browse deferral superseded by ADR-0086;
+  protocol set and production default extended by ADR-0089**
 - **Date**: 2026-08-01
 - **Area**: helm-platform / helm-core / Phase 5 discovery
 - **Related**: openspec/changes/phase-5-mdns-discovery/, ADR-0032, ADR-0038,
-  MVP-PLAN Phase 5 Discovery
+  ADR-0089, MVP-PLAN Phase 5 Discovery
 
 ## Context
 

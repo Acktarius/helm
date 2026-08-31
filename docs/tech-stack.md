@@ -32,7 +32,7 @@
 | Product logic | `helm-core` | Session, commands, listing, keymaps, config |
 | VFS | `helm-vfs` | `VfsProvider` trait + providers |
 | Operations | `helm-ops` | Queue, progress, conflicts |
-| OS integration | `helm-platform` | Only crate allowed `#[cfg(target_os)]`; trash/recycle via [`trash`](https://crates.io/crates/trash) crate; LAN DNS-SD via [`mdns-sd`](https://crates.io/crates/mdns-sd) `=0.19.1` (`DiscoveryProbe` / `FakeDiscovery`) |
+| OS integration | `helm-platform` | Only crate allowed `#[cfg(target_os)]`; trash/recycle via [`trash`](https://crates.io/crates/trash) crate; LAN discovery stays behind `DiscoveryProbe` / `FakeDiscovery`: DNS-SD via [`mdns-sd`](https://crates.io/crates/mdns-sd) `=0.19.1`, plus bounded WS-Discovery parsed by direct [`quick-xml`](https://crates.io/crates/quick-xml) `0.41` with workspace `rand` request identifiers; no metadata fetch |
 | Frontend API | `helm-api` | Commands, queries, events — no internal crate deps |
 | Test harness | `helm-testkit` | FakeVfs, fixtures (`toml`), fault injection |
 | Property tests | `proptest` | Where present (e.g. core, vfs) |

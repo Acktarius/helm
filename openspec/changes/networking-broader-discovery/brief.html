@@ -1,0 +1,63 @@
+<!-- forge-brief-specs-hash:5754203c0ed889bf -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Helm Slice 5 — Broader LAN discovery</title>
+  <style>
+    :root { color-scheme: dark; font-family: Inter, ui-sans-serif, system-ui, sans-serif; background: #0f1115; color: #edf1f7; }
+    body { max-width: 980px; margin: 0 auto; padding: 48px 28px 72px; line-height: 1.55; }
+    h1 { font-size: clamp(2rem, 5vw, 3.5rem); line-height: 1.05; margin: 0 0 16px; }
+    h2 { margin-top: 42px; color: #9ed0ff; }
+    p, li { color: #cbd4df; }
+    .lead { font-size: 1.2rem; max-width: 760px; }
+    .flow { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin: 28px 0; }
+    .box { border: 1px solid #344050; border-radius: 12px; background: #171b22; padding: 14px; min-height: 76px; }
+    .box strong { display: block; color: #fff; margin-bottom: 5px; }
+    .arrow { color: #70b7ff; text-align: center; font-size: 1.3rem; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .callout { border-left: 4px solid #70b7ff; background: #151d27; padding: 14px 18px; border-radius: 8px; }
+    code { color: #b9e6ff; }
+    @media (max-width: 760px) { .flow, .grid { grid-template-columns: 1fr; } .arrow { transform: rotate(90deg); } }
+  </style>
+</head>
+<body>
+  <h1>Broader LAN discovery</h1>
+  <p class="lead">Slice 5 lets Helm notice more file-service advertisements and Windows Publication Services computers while keeping every result bounded, advisory, and safe.</p>
+
+  <h2>What changes</h2>
+  <div class="grid">
+    <div class="box"><strong>More DNS-SD</strong>AFP, NFS, WebDAV, secure WebDAV, FTP, and device-info join SMB and SFTP.</div>
+    <div class="box"><strong>Windows computers</strong>A bounded WS-Discovery probe accepts only Microsoft <code>pub:Computer</code> responses.</div>
+    <div class="box"><strong>Truthful rows</strong>AFP/NFS/Windows computers say “Mount with OS.” WebDAV/FTP say “Use external client.”</div>
+    <div class="box"><strong>Better labels</strong>Matching device-info records improve a service label without adding duplicate rows.</div>
+  </div>
+
+  <h2>One existing product path</h2>
+  <div class="flow">
+    <div class="box"><strong>mDNS + WSD</strong>Two bounded child probes</div>
+    <div class="arrow">→</div>
+    <div class="box"><strong>Composite</strong>Merge, dedupe, keep partial errors</div>
+    <div class="arrow">→</div>
+    <div class="box"><strong>Workspace</strong>Existing live cache and event</div>
+  </div>
+  <div class="flow">
+    <div class="box"><strong>Query</strong>Bounded snapshot, no sockets</div>
+    <div class="arrow">→</div>
+    <div class="box"><strong>Locations menu</strong>Same open menu refreshes</div>
+    <div class="arrow">→</div>
+    <div class="box"><strong>User action</strong>Only SFTP and mounted SMB act</div>
+  </div>
+
+  <h2>What remains unchanged</h2>
+  <ul>
+    <li>Discovery never registers, mounts, authenticates, saves, or reconnects a Location.</li>
+    <li>The desktop repeats one bounded composite browse; <code>helm-cli discover</code> calls it once and exits.</li>
+    <li>A failure in one protocol appears beside successful results from the other.</li>
+    <li>No WS response URL is fetched, and no credentials leave Helm.</li>
+  </ul>
+
+  <div class="callout"><strong>Acceptance:</strong> the real desktop menu must show late extra DNS-SD and WS rows, use an enriched label, keep advisory rows inert, preserve a partial error, and still open the real SFTP prefill form.</div>
+</body>
+</html>

@@ -1,0 +1,12 @@
+{
+  "change": "networking-broader-discovery",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "desktop-broader-network-discovery-loop",
+      "cmd": "bash openspec/changes/networking-broader-discovery/scripts/e2e-networking-broader-discovery.sh",
+      "expect": "NETWORKING_BROADER_DISCOVERY_OK .*mdns_extra=true .*ws_computer=true .*device_label=true .*advisory_inert=true .*partial_error=true .*sftp_prefill=true",
+      "timeoutMs": 600000
+    }
+  ]
+}

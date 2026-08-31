@@ -1,0 +1,42 @@
+{
+  "change": "networking-broader-discovery",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "ws-discovery / bounded Publication Services computer probe",
+      "library": "crates/helm-platform/src/discovery/ws_discovery.rs",
+      "runtimeOwner": "LanDiscoveryProbe::browse, called once by helm-cli discover and repeatedly by the desktop Workspace discovery worker",
+      "writes": "bounded WS-Discovery child DiscoverySnapshot",
+      "reads": "IPv4 SOAP-over-UDP ProbeMatch datagrams related to this pub:Computer probe",
+      "uiConsumer": "merged core discovery cache via Query::DiscoveredLocations",
+      "evidence": "helm-platform WS parser/transport tests plus desktop networking product loop"
+    },
+    {
+      "capability": "mdns-discovery / broader DNS-SD and concurrent backend merge",
+      "library": "crates/helm-platform/src/discovery.rs",
+      "runtimeOwner": "LanDiscoveryProbe::browse, constructed by production Workspace and helm-cli discovery defaults",
+      "writes": "deterministically merged DiscoverySnapshot with services and typed partial errors",
+      "reads": "MdnsDiscoveryProbe and WsDiscoveryProbe child snapshots",
+      "uiConsumer": "Workspace normalization and bounded discovery cache",
+      "evidence": "helm-platform mDNS/composite tests, helm-cli discover tests, and desktop networking product loop"
+    },
+    {
+      "capability": "frontend-api and desktop-overlays / advisory candidate mapping",
+      "library": "crates/helm-core/src/locations.rs and apps/helm-desktop/frontend/src/overlays/locations.ts",
+      "runtimeOwner": "Workspace continuous discovery worker normalizes snapshots; LocationsOverlay consumes Query::DiscoveredLocations",
+      "writes": "bounded cached DiscoveredLocationCandidate rows with smb/sftp/os_mount/external kinds",
+      "reads": "merged platform services, device-info metadata, drive cache, and LocationsChanged invalidations",
+      "uiConsumer": "live desktop Locations menu Discovered section",
+      "evidence": "core contract/API snapshot/frontend action tests plus desktop networking product loop"
+    },
+    {
+      "capability": "shell-acceptance / merged broader discovery product loop",
+      "library": "apps/helm-desktop/src/networking_autorun.rs and apps/helm-desktop/frontend/src/networking-autorun.ts",
+      "runtimeOwner": "HELM_UI_AUTORUN=networking release-gated desktop startup",
+      "writes": "machine-readable NETWORKING_BROADER_DISCOVERY_OK verdict after fresh domain and rendered checks",
+      "reads": "real composite child fakes, worker cache/event/query path, same open menu, inert actions, and SFTP form",
+      "uiConsumer": "release desktop webview driven by the committed acceptance script",
+      "evidence": "openspec/changes/networking-broader-discovery/scripts/e2e-networking-broader-discovery.sh and current forge e2e-results.json"
+    }
+  ]
+}

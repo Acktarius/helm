@@ -5435,6 +5435,8 @@ fn format_discovered_candidate(c: &helm_core::DiscoveredLocationCandidate) -> St
     let kind = match c.kind {
         DiscoveredKind::Smb => "smb",
         DiscoveredKind::Sftp => "sftp",
+        DiscoveredKind::OsMount => "os_mount",
+        DiscoveredKind::External => "external",
     };
     match c.kind {
         DiscoveredKind::Sftp => format!(
@@ -5448,6 +5450,10 @@ fn format_discovered_candidate(c: &helm_core::DiscoveredLocationCandidate) -> St
                 c.instance_name, c.host, c.port, c.hint
             )
         }
+        DiscoveredKind::OsMount | DiscoveredKind::External => format!(
+            "discovered: kind={kind} advisory=true instance={} host={} port={} hint={}",
+            c.instance_name, c.host, c.port, c.hint
+        ),
     }
 }
 

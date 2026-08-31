@@ -1448,12 +1448,15 @@ pub struct LocationInfo {
     pub available_bytes: Option<u64>,
 }
 
-/// SMB/SFTP classification for one LAN discovery candidate.
+/// Product-facing action classification for one LAN discovery candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum DiscoveredKind {
     Smb,
     Sftp,
+    #[serde(rename = "os_mount")]
+    OsMount,
+    External,
 }
 
 /// One non-secret service candidate returned by [`Query::DiscoveredLocations`].

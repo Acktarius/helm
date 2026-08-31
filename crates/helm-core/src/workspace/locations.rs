@@ -380,9 +380,18 @@ impl Workspace {
     pub fn discover_services(&mut self, timeout_ms: u64) -> DiscoverServicesResult {
         let snapshot = self.discovery.browse(Duration::from_millis(timeout_ms));
         let result = normalize_discovery(snapshot, &self.drives);
-        self.discovered_locations
-            .replace_and_publish(result.clone(), &self.global_event_sender());
+        self.publish_discovered_locations(result.clone());
         result
+    }
+
+    /// Publish candidates already mapped by a discovery producer.
+    ///
+    /// The workspace still owns ordering, deduplication, bounds, and change
+    /// notification, just as it does for [`Self::discover_services`].
+    pub fn publish_discovered_locations(&mut self, result: DiscoverServicesResult) {
+        let result = normalize_discovered_result(result);
+        self.discovered_locations
+            .replace_and_publish(result, &self.global_event_sender());
     }
 
     /// Read the latest discovery result without calling the probe.
@@ -437,21 +446,32 @@ fn normalize_discovery(
         .into_iter()
         .filter(|location| location.kind == LocationKind::Network)
         .collect();
-    let mut candidates: Vec<_> = snapshot
+    let candidates = snapshot
         .services
         .iter()
         .filter_map(|service| candidate_from_service(service, &network))
         .collect();
-    candidates.sort_by(candidate_order);
-    candidates.dedup_by(|left, right| candidate_key(left) == candidate_key(right));
-    candidates.truncate(MAX_DISCOVERED_LOCATIONS);
 
-    let mut errors = snapshot.errors;
-    errors.sort_by(|left, right| discovery_error_key(left).cmp(&discovery_error_key(right)));
-    errors.dedup();
-    errors.truncate(MAX_DISCOVERY_ERRORS);
+    normalize_discovered_result(DiscoverServicesResult {
+        candidates,
+        errors: snapshot.errors,
+    })
+}
 
-    DiscoverServicesResult { candidates, errors }
+fn normalize_discovered_result(mut result: DiscoverServicesResult) -> DiscoverServicesResult {
+    result.candidates.sort_by(candidate_order);
+    result
+        .candidates
+        .dedup_by(|left, right| candidate_key(left) == candidate_key(right));
+    result.candidates.truncate(MAX_DISCOVERED_LOCATIONS);
+
+    result
+        .errors
+        .sort_by(|left, right| discovery_error_key(left).cmp(&discovery_error_key(right)));
+    result.errors.dedup();
+    result.errors.truncate(MAX_DISCOVERY_ERRORS);
+
+    result
 }
 
 fn run_continuous_discovery(
@@ -509,6 +529,8 @@ fn discovered_kind_order(kind: crate::locations::DiscoveredKind) -> u8 {
     match kind {
         crate::locations::DiscoveredKind::Smb => 0,
         crate::locations::DiscoveredKind::Sftp => 1,
+        crate::locations::DiscoveredKind::OsMount => 2,
+        crate::locations::DiscoveredKind::External => 3,
     }
 }
 

@@ -1504,11 +1504,13 @@ expression: rendered
       ]
     },
     "DiscoveredKind": {
-      "description": "SMB/SFTP classification for one LAN discovery candidate.",
+      "description": "Product-facing action classification for one LAN discovery candidate.",
       "type": "string",
       "enum": [
         "smb",
-        "sftp"
+        "sftp",
+        "os_mount",
+        "external"
       ]
     },
     "DiscoveredLocationCandidate": {
