@@ -1,0 +1,42 @@
+{
+  "change": "networking-assisted-mount",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "assisted-network-mount / canonical SMB assistance plan",
+      "library": "crates/helm-platform/src/assisted_mount.rs",
+      "runtimeOwner": "helm-core query/command dispatch and helm-cli smb-assist",
+      "writes": "bounded SmbMountAssistance value and optional URL-open request",
+      "reads": "explicit host/share and compile-time target OS",
+      "uiConsumer": "desktop assisted-mount dialog and helm-cli stdout",
+      "evidence": "helm-platform planner tests, helm-core dispatch tests, and helm-cli integration tests"
+    },
+    {
+      "capability": "system-open / validated SMB URL handoff",
+      "library": "crates/helm-platform/src/opener.rs",
+      "runtimeOwner": "Workspace locations.open_smb_assist registered command",
+      "writes": "detached OS-handler process launch or fake recorded URL",
+      "reads": "canonical URL rebuilt from validated host/share",
+      "uiConsumer": "desktop dialog launch feedback and CLI --open",
+      "evidence": "opener fake/argv tests plus core command product test"
+    },
+    {
+      "capability": "frontend-api and desktop-overlays / assisted SMB dialog",
+      "library": "crates/helm-api/src/lib.rs and apps/helm-desktop/frontend/src/overlays",
+      "runtimeOwner": "LocationsOverlay unmounted SMB activation and CoreCommandGateway",
+      "writes": "rendered plan, clipboard write, and explicit open command",
+      "reads": "discovered SMB host, user-entered share, assistance query result",
+      "uiConsumer": "keyboard-ready desktop assisted-mount dialog",
+      "evidence": "API snapshot, generated type, frontend helper/component, and Playwright tests"
+    },
+    {
+      "capability": "shell acceptance / assisted SMB product loop",
+      "library": "desktop networking autorun and networking-assisted-mount acceptance script",
+      "runtimeOwner": "HELM_UI_AUTORUN=networking release-gated desktop startup",
+      "writes": "NETWORKING_ASSISTED_MOUNT_OK verdict after rendered and domain checks",
+      "reads": "deterministic discovered SMB, real query/command bridge, clipboard fake, fake opener",
+      "uiConsumer": "release desktop webview driven by committed acceptance",
+      "evidence": "openspec/changes/networking-assisted-mount/scripts/e2e-networking-assisted-mount.sh and forge e2e-results.json"
+    }
+  ]
+}

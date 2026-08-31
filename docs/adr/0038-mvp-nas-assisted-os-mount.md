@@ -1,10 +1,10 @@
 # 0038. MVP NAS browsing via assisted OS mounts (no in-app SMB)
 
-- **Status**: Accepted
+- **Status**: Accepted — **OS-opener assistance boundary refined by ADR-0090**
 - **Date**: 2026-08-01
 - **Area**: locations / platform-drives / Phase 5 Tier 3
 - **Related**: openspec/changes/phase-5-smb-spike/, ADR-0032, ADR-0033,
-  ADR-0034, `spikes/smb-viability/NOTES.md`, MVP-PLAN R1
+  ADR-0034, ADR-0090, `spikes/smb-viability/NOTES.md`, MVP-PLAN R1
 
 ## Context
 

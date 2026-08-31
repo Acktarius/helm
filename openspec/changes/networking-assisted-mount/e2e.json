@@ -1,0 +1,12 @@
+{
+  "change": "networking-assisted-mount",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "desktop-assisted-smb-loop",
+      "cmd": "bash openspec/changes/networking-assisted-mount/scripts/e2e-networking-assisted-mount.sh",
+      "expect": "NETWORKING_ASSISTED_MOUNT_OK .*dialog=true .*plan=true .*copied=true .*opened=true .*credentials=false",
+      "timeoutMs": 600000
+    }
+  ]
+}

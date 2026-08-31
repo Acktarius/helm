@@ -980,6 +980,31 @@ expression: rendered
     "bindings": []
   },
   {
+    "id": "locations.open_smb_assist",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "description": "Explicit SMB endpoint for `locations.open_smb_assist`.\n\nThe command rebuilds the canonical URL from these fields. Unknown fields are refused so a caller cannot smuggle an arbitrary URL to the OS opener.",
+      "properties": {
+        "host": {
+          "description": "SMB server hostname or IP address.",
+          "type": "string"
+        },
+        "share": {
+          "description": "Explicit share name on that server.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "share"
+      ],
+      "title": "LocationsOpenSmbAssistArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
     "id": "nav.enter",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",

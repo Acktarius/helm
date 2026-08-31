@@ -1,18 +1,18 @@
 # Networking plan — discovery, connections, and remote-pane UX
 
-- **Status**: Slices 1–5 shipped; later slices remain proposals
+- **Status**: Slices 1–5 shipped; Slice 6 boundary accepted; later slices remain proposals
 - **Date**: 2026-08-31
 - **Area**: `helm-platform` discovery/drives · `helm-core` locations/connections ·
   `helm-desktop` drive menu + pane chrome
 - **Related**: ADR-0032, ADR-0034, ADR-0036, ADR-0037, ADR-0038, ADR-0039,
-  ADR-0040, ADR-0056, ADR-0076, ADR-0085, ADR-0086, ADR-0089 · [roadmap.md](roadmap.md) R12 ·
+  ADR-0040, ADR-0056, ADR-0076, ADR-0085, ADR-0086, ADR-0089, ADR-0090 · [roadmap.md](roadmap.md) R12 ·
   [user-guide.md](user-guide.md) § Connections and network locations
 
 This document records where Helm's networking stands today and the proposed later
 slices. Slices 1–5 now ship: visible discovery, truthful remote pane identity, cached
 network availability, a live desktop discovery cache, and broader DNS-SD plus bounded
-WS-Discovery. Items that change a recorded decision remain proposals and need an ADR
-before code.
+WS-Discovery. ADR-0090 accepts Slice 6's OS-opener boundary; other items that
+change a recorded decision remain proposals and need an ADR before code.
 
 ---
 
@@ -185,7 +185,7 @@ cached discovered rows follow, and later snapshots update only the Discovered se
 
 ---
 
-## 4. Shipped UX and later mount work
+## 4. Shipped UX and approved mount assistance
 
 ### 4.1 Where they are visible
 
@@ -225,17 +225,17 @@ LAN is not consent to store it, so no record or credentials are created automati
 
 ADR-0038's boundary is worth keeping: Helm consumes mounts, it does not own mount
 privilege or policy. But "go mount it yourself" is a dead end inside a dialog.
-Proposed middle ground:
+ADR-0090 accepts this boundary for Slice 6:
 
-- Show the exact platform-specific mount command, with copy-to-clipboard.
-- Offer **Open in system file manager**, handing `smb://host/share` to
-  `xdg-open` / Finder / Explorer. The OS handles auth and mounting; Helm's
-  `DriveCache` picks the result up on next refresh.
+- A pure platform planner validates an explicit host/share and returns the OS,
+  canonical `smb://host/share` URL, and exact copyable command text.
+- **Copy command** copies that text; Helm never executes it.
+- **Open in system file manager** passes only the validated URL as one argument
+  to the injected OS default handler. The OS handles authentication and mounting.
 
-That is assistance without Helm holding credentials it has no way to manage.
-**Needs a decision** on whether shelling out to the platform opener crosses
-ADR-0038's "Helm shells out to mount — rejected" line. The distinction being
-proposed: Helm never invokes `mount`; it hands a URL to the desktop environment.
+Helm reports only that the handler started, not that the share mounted. This
+refines rather than reverses ADR-0038: Helm never invokes a mount executable,
+holds SMB credentials, or owns mount lifecycle.
 
 ### 4.4 Manual add stays first-class
 
@@ -284,25 +284,21 @@ ADR-0036; none of it is surfaced today.
 | 3 | Cached network-location availability (§4.5) | **Shipped** | — |
 | 4 | Continuous browse + `LocationsChanged` events (§3.3) | **Shipped** | ADR-0086 |
 | 5 | Extra service types + WS-Discovery probe (§3.1, §3.2) | **Shipped** | Slice 4 |
-| 6 | Assisted-mount dialog (§4.3) | Small | Decision on the ADR-0038 boundary |
+| 6 | Assisted-mount dialog (§4.3) | **Approved** | ADR-0090 |
 | 7 | `auto_reconnect` on session restore (§4.5) | Medium | Nothing; interacts with slice 3 |
 
-Slices 1–5 are shipped. The next step is Slice 6: assisted SMB mounting. Session
-reconnect and remote reconnect/status chrome remain later slices. Slice 6 changes a
-recorded decision and wants an ADR first.
+Slices 1–5 are shipped. Slice 6's decision is accepted and its implementation is
+next. Session reconnect and remote reconnect/status chrome remain later slices.
 
 ---
 
 ## 7. Open decisions
 
-1. **Does handing `smb://` to the platform opener violate ADR-0038?** Proposed
-   reading: no — Helm never invokes `mount` and never holds SMB credentials.
-   Needs an explicit call either way.
-2. **Battery policy for continuous browse.** The workspace-owned lifetime is decided;
+1. **Battery policy for continuous browse.** The workspace-owned lifetime is decided;
    measured pause rules for battery or sleep remain a later policy choice.
-3. **Do discovered candidates belong in the command palette**, or only in the
+2. **Do discovered candidates belong in the command palette**, or only in the
    drive menu? Palette inclusion makes them fuzzy-findable but risks
    network-latency rows in a surface expected to be instant.
-4. **WebDAV provider**: Slice 5 is discovery-only. A future roadmap R12 step
+3. **WebDAV provider**: Slice 5 is discovery-only. A future roadmap R12 step
    (cloud VFS via OpenDAL) could turn a `_webdav._tcp` hit into a provider that
    does not exist yet.

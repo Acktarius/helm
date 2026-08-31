@@ -672,6 +672,19 @@ pub struct LocationsOpenArgs {
     pub pane: PaneSide,
 }
 
+/// Explicit SMB endpoint for `locations.open_smb_assist`.
+///
+/// The command rebuilds the canonical URL from these fields. Unknown fields
+/// are refused so a caller cannot smuggle an arbitrary URL to the OS opener.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LocationsOpenSmbAssistArgs {
+    /// SMB server hostname or IP address.
+    pub host: String,
+    /// Explicit share name on that server.
+    pub share: String,
+}
+
 /// SFTP connection parameters for `locations.connect`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LocationsConnectArgs {

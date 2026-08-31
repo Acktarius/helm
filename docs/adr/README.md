@@ -93,3 +93,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0087 | Held movement keys coalesce instead of shedding | Accepted | 2026-08-31 |
 | 0088 | Bounded list-window query reconciles enumeration epoch | Accepted | 2026-08-31 |
 | 0089 | Composite LAN discovery bounds Publication Services probes | Accepted | 2026-08-31 |
+| 0090 | SMB assistance hands validated URLs to the OS opener | Accepted | 2026-08-31 |

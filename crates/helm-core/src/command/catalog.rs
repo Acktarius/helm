@@ -50,10 +50,11 @@ use super::args::{
     ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs,
     DeletePermanentArgs, FileEditArgs, FileOpenSystemArgs, FindJumpArgs, FindStartArgs,
     HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
-    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, MultiRenameArgs, NameArgs, NoArgs,
-    PageArgs, PaneArgs, PatternArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
-    TabActivateArgs, TabCloseArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs,
-    ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTargetArgs,
+    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
+    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, SelectRangeToArgs,
+    SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, TrashArgs, ViewGotoArgs,
+    ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs,
+    ViewTargetArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -509,6 +510,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         CommandMeta::new::<LocationsOpenArgs>(
             CommandId::new("locations.open"),
             "Open Location",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<LocationsOpenSmbAssistArgs>(
+            CommandId::new("locations.open_smb_assist"),
+            "Open SMB Share with OS",
             Category::Navigation,
             None,
         ),

@@ -799,6 +799,9 @@ fn handle_query_core(
                 discovered_locations_snapshot(workspace),
             ))
         }
+        Query::SmbMountAssistance { .. } => Err(CoreError::CommandNotWired(
+            "Query::SmbMountAssistance".to_owned(),
+        )),
         Query::TabHistory => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::TabHistory(tab_history_snapshot(workspace)))

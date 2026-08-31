@@ -34,6 +34,7 @@ expression: rendered
     "query_result_pane_chrome",
     "query_result_session",
     "query_result_settings",
+    "query_result_smb_mount_assistance",
     "query_result_tab_history",
     "query_result_view",
     "query_result_window",
@@ -122,6 +123,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_settings": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_smb_mount_assistance": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_tab_history": {
@@ -2689,6 +2693,31 @@ expression: rendered
           ]
         },
         {
+          "description": "Prepare a bounded, non-secret OS assistance plan for an explicit SMB host and share. The matching command rebuilds the plan from the same two fields; callers never supply an arbitrary URL or credentials.",
+          "type": "object",
+          "required": [
+            "SmbMountAssistance"
+          ],
+          "properties": {
+            "SmbMountAssistance": {
+              "type": "object",
+              "required": [
+                "host",
+                "share"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string"
+                },
+                "share": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "The active tab of the active pane's directory history as bounded back/forward path lists — see [`TabHistory`]. Paths only, never directory listings (ADR-0002).\n\nRequires a live workspace — `helm_core::dispatch::handle_query` answers this (and `ListWindow`/`Workspace`/`Hotlist`) with `ApiErrorKind::NoWorkspace` when dispatched with none.",
           "type": "string",
           "enum": [
@@ -3014,6 +3043,19 @@ expression: rendered
           "properties": {
             "DiscoveredLocations": {
               "$ref": "#/definitions/DiscoveredLocations"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::SmbMountAssistance`].",
+          "type": "object",
+          "required": [
+            "SmbMountAssistance"
+          ],
+          "properties": {
+            "SmbMountAssistance": {
+              "$ref": "#/definitions/SmbMountAssistance"
             }
           },
           "additionalProperties": false
@@ -3435,6 +3477,29 @@ expression: rendered
         },
         "viewer": {
           "$ref": "#/definitions/ViewerSettingsSnapshot"
+        }
+      }
+    },
+    "SmbMountAssistance": {
+      "description": "Bounded, non-secret OS handoff prepared for an explicit SMB host/share.",
+      "type": "object",
+      "required": [
+        "command",
+        "os",
+        "url"
+      ],
+      "properties": {
+        "command": {
+          "description": "Exact platform command text offered for copying; Helm never executes it.",
+          "type": "string"
+        },
+        "os": {
+          "description": "Stable platform label used by CLI and frontend presentation.",
+          "type": "string"
+        },
+        "url": {
+          "description": "Validated canonical SMB URL handed to the OS default handler.",
+          "type": "string"
         }
       }
     },

@@ -471,6 +471,10 @@ pub enum Query {
     /// Requires a live workspace and answers with
     /// [`ApiErrorKind::NoWorkspace`] when dispatched with none.
     DiscoveredLocations,
+    /// Prepare a bounded, non-secret OS assistance plan for an explicit SMB
+    /// host and share. The matching command rebuilds the plan from the same
+    /// two fields; callers never supply an arbitrary URL or credentials.
+    SmbMountAssistance { host: String, share: String },
     /// The active tab of the active pane's directory history as bounded
     /// back/forward path lists — see [`TabHistory`]. Paths only, never
     /// directory listings (ADR-0002).
@@ -607,6 +611,8 @@ pub enum QueryResult {
     Locations(Vec<LocationInfo>),
     /// Answers [`Query::DiscoveredLocations`].
     DiscoveredLocations(DiscoveredLocations),
+    /// Answers [`Query::SmbMountAssistance`].
+    SmbMountAssistance(SmbMountAssistance),
     /// Answers [`Query::TabHistory`].
     TabHistory(TabHistory),
     /// Answers [`Query::ResolveChord`].
@@ -1489,6 +1495,17 @@ pub struct DiscoveredLocations {
     pub errors: Vec<DiscoveryError>,
 }
 
+/// Bounded, non-secret OS handoff prepared for an explicit SMB host/share.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SmbMountAssistance {
+    /// Stable platform label used by CLI and frontend presentation.
+    pub os: String,
+    /// Validated canonical SMB URL handed to the OS default handler.
+    pub url: String,
+    /// Exact platform command text offered for copying; Helm never executes it.
+    pub command: String,
+}
+
 /// Bounded back/forward directory history for the active tab of the active
 /// pane — answers [`Query::TabHistory`].
 ///
@@ -2235,6 +2252,7 @@ pub struct PublicApiSurface {
     pub query_result_hotlist: QueryResult,
     pub query_result_locations: QueryResult,
     pub query_result_discovered_locations: QueryResult,
+    pub query_result_smb_mount_assistance: QueryResult,
     pub query_result_tab_history: QueryResult,
     pub query_result_chord_resolution: QueryResult,
     pub query_result_jobs: QueryResult,
@@ -3036,6 +3054,13 @@ mod tests {
                         service_type: "_smb._tcp.local.".into(),
                         reason: "browse refused".into(),
                     }],
+                },
+            ),
+            query_result_smb_mount_assistance: QueryResult::SmbMountAssistance(
+                SmbMountAssistance {
+                    os: "linux".into(),
+                    url: "smb://nas.local/Team%20Files".into(),
+                    command: "gio mount 'smb://nas.local/Team%20Files'".into(),
                 },
             ),
             query_result_tab_history: QueryResult::TabHistory(TabHistory {
