@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Query, QueryResult, SmbMountAssistance } from "../generated/api";
 import {
   copySmbMountCommand,
+  createSmbMountActionGate,
   createSmbMountAssistanceController,
   openSmbMountAssistance,
 } from "./smbMount";
@@ -120,5 +121,58 @@ describe("SMB mount assistance actions", () => {
       share: "Team Files",
     });
     expect(execute.mock.calls.flat()).not.toContain("smb://nas.local/Team%20Files");
+  });
+
+  it("drops an old success after the share changes and allows the new action", async () => {
+    const older = deferred<void>();
+    const gate = createSmbMountActionGate();
+    gate.setShare("Old");
+
+    const pending = gate.run("copy", () => older.promise, "Old copied.");
+    expect(gate.snapshot()).toMatchObject({ busyAction: "copy", share: "Old" });
+    gate.setShare("Current");
+    older.resolve();
+    await pending;
+
+    expect(gate.snapshot()).toEqual({
+      announcement: "",
+      busyAction: null,
+      error: null,
+      share: "Current",
+    });
+    await gate.run("copy", async () => undefined, "Current copied.");
+    expect(gate.snapshot()).toEqual({
+      announcement: "Current copied.",
+      busyAction: null,
+      error: null,
+      share: "Current",
+    });
+  });
+
+  it("drops an old failure after the share changes and reports a current failure", async () => {
+    const older = deferred<void>();
+    const gate = createSmbMountActionGate();
+    gate.setShare("Old");
+
+    const pending = gate.run("open", () => older.promise, "Old opened.");
+    gate.setShare("Current");
+    older.reject(new Error("old open refused"));
+    await pending;
+
+    expect(gate.snapshot()).toEqual({
+      announcement: "",
+      busyAction: null,
+      error: null,
+      share: "Current",
+    });
+    await gate.run("open", async () => {
+      throw new Error("current open refused");
+    }, "Current opened.");
+    expect(gate.snapshot()).toEqual({
+      announcement: "",
+      busyAction: null,
+      error: "current open refused",
+      share: "Current",
+    });
   });
 });

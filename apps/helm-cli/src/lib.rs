@@ -129,8 +129,8 @@ pub enum CliError {
     Path(String),
     #[error(transparent)]
     Core(#[from] helm_core::CoreError),
-    #[error(transparent)]
-    SmbMount(#[from] SmbMountError),
+    #[error("{0}")]
+    SmbMount(String),
     #[error(transparent)]
     Opener(#[from] OpenerError),
     #[error("{0}")]
@@ -149,6 +149,24 @@ pub enum CliError {
     /// (feature-gated) `soak` module ever constructs one.
     #[error("{0}")]
     Skipped(String),
+}
+
+impl From<SmbMountError> for CliError {
+    fn from(error: SmbMountError) -> Self {
+        Self::SmbMount(escape_cli_controls(&error.to_string()))
+    }
+}
+
+fn escape_cli_controls(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        if character.is_control() {
+            escaped.extend(character.escape_default());
+        } else {
+            escaped.push(character);
+        }
+    }
+    escaped
 }
 
 /// [`ApiError`] kept typed while using Helm's normal CLI rendering.

@@ -28,6 +28,76 @@ export type SmbMountExecute = (
   id: string,
   args?: Record<string, unknown>,
 ) => Promise<unknown>;
+export type SmbMountAction = "preview" | "copy" | "open";
+
+export interface SmbMountActionSnapshot {
+  share: string;
+  busyAction: SmbMountAction | null;
+  error: string | null;
+  announcement: string;
+}
+
+export interface SmbMountActionGate {
+  snapshot: () => SmbMountActionSnapshot;
+  setShare: (share: string) => void;
+  run: (
+    action: SmbMountAction,
+    operation: () => Promise<void>,
+    success: string,
+  ) => Promise<void>;
+  dispose: () => void;
+}
+
+/**
+ * Keep async action feedback attached to the share that started it. Changing
+ * the share invalidates both success and failure from older work.
+ */
+export function createSmbMountActionGate(): SmbMountActionGate {
+  let share = "";
+  let busyAction: SmbMountAction | null = null;
+  let error: string | null = null;
+  let announcement = "";
+  let generation = 0;
+  let alive = true;
+
+  return {
+    snapshot: () => ({ announcement, busyAction, error, share }),
+    setShare: (nextShare) => {
+      if (nextShare === share) return;
+      share = nextShare;
+      generation += 1;
+      busyAction = null;
+      error = null;
+      announcement = "";
+    },
+    run: async (action, operation, success) => {
+      const actionGeneration = ++generation;
+      const actionShare = share;
+      busyAction = action;
+      error = null;
+      announcement = "";
+      try {
+        await operation();
+        if (alive && actionGeneration === generation && actionShare === share) {
+          announcement = success;
+        }
+      } catch (reason) {
+        if (alive && actionGeneration === generation && actionShare === share) {
+          error = reason instanceof Error ? reason.message : String(reason);
+        }
+      } finally {
+        if (alive && actionGeneration === generation && actionShare === share) {
+          busyAction = null;
+        }
+      }
+    },
+    dispose: () => {
+      alive = false;
+      generation += 1;
+      busyAction = null;
+    },
+  };
+}
 
 /** Write only the exact copyable command returned by core. */
 export async function copySmbMountCommand(

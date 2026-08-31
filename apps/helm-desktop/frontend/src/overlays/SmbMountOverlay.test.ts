@@ -8,11 +8,18 @@ const styles = readFileSync(new URL("../styles/base.css", import.meta.url), "utf
 
 describe("SMB mount assistance production overlay", () => {
   it("uses native shell modal chrome and focuses the required share field", () => {
+    const shareStart = overlay.indexOf('data-testid="smb-mount-share"');
+    const shareEnd = overlay.indexOf("/>", shareStart);
+    const shareInput = overlay.slice(shareStart, shareEnd);
     expect(overlay).toContain('class="shell-overlay smb-mount-overlay"');
     expect(overlay).toContain("dialogRef?.showModal()");
+    expect(overlay).toContain("createSmbMountActionGate");
+    expect(overlay).toContain("actionGate.run(action, operation, success)");
+    expect(overlay).toContain("actionGate.setShare(event.currentTarget.value)");
     expect(overlay).toContain("shareInputRef?.focus()");
     expect(overlay).toMatch(/data-testid="smb-mount-host"[\s\S]*readOnly/);
-    expect(overlay).toMatch(/data-testid="smb-mount-share"[\s\S]*required/);
+    expect(shareInput).toContain("required");
+    expect(shareInput).toContain("disabled={busy()}");
     expect(overlay).toContain('aria-live="polite"');
     expect(overlay).toContain('role="alert"');
   });

@@ -12,9 +12,12 @@ import { execute } from "../coreCommandGateway";
 import { closeShellDialog } from "./dialog";
 import {
   copySmbMountCommand,
+  createSmbMountActionGate,
   createSmbMountAssistanceController,
   openSmbMountAssistance,
   type ClipboardWrite,
+  type SmbMountAction,
+  type SmbMountActionSnapshot,
   type SmbMountAssistanceController,
   type SmbMountAssistanceSnapshot,
   type SmbMountExecute,
@@ -31,16 +34,19 @@ export interface SmbMountOverlayProps {
 export function SmbMountOverlay(props: SmbMountOverlayProps) {
   const controller =
     props.controller ?? createSmbMountAssistanceController(props.host, query);
+  const actionGate = createSmbMountActionGate();
   const [tick, setTick] = createSignal(0);
-  const [busyAction, setBusyAction] = createSignal<"preview" | "copy" | "open" | null>(null);
-  const [actionError, setActionError] = createSignal<string | null>(null);
-  const [announcement, setAnnouncement] = createSignal("");
+  const [actionTick, setActionTick] = createSignal(0);
   let dialogRef: HTMLDialogElement | undefined;
   let shareInputRef: HTMLInputElement | undefined;
 
   const snap: Accessor<SmbMountAssistanceSnapshot> = createMemo(() => {
     tick();
     return controller.snapshot();
+  });
+  const actionSnap: Accessor<SmbMountActionSnapshot> = createMemo(() => {
+    actionTick();
+    return actionGate.snapshot();
   });
   const plan = () => snap().plan;
 
@@ -49,40 +55,36 @@ export function SmbMountOverlay(props: SmbMountOverlayProps) {
     queueMicrotask(() => shareInputRef?.focus());
   });
 
-  onCleanup(() => controller.dispose());
+  onCleanup(() => {
+    controller.dispose();
+    actionGate.dispose();
+  });
 
   function requestClose() {
     closeShellDialog(dialogRef);
   }
 
-  async function runAction(
-    action: "preview" | "copy" | "open",
+  function runAction(
+    action: SmbMountAction,
     operation: () => Promise<void>,
     success: string,
   ) {
-    setBusyAction(action);
-    setActionError(null);
-    setAnnouncement("");
-    try {
-      await operation();
+    const pending = actionGate.run(action, operation, success);
+    setActionTick((value) => value + 1);
+    void pending.finally(() => {
       setTick((value) => value + 1);
-      setAnnouncement(success);
-    } catch (reason) {
-      setActionError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setBusyAction(null);
-      setTick((value) => value + 1);
-    }
+      setActionTick((value) => value + 1);
+    });
   }
 
   function preview() {
-    void runAction("preview", () => controller.preview(), "");
+    runAction("preview", () => controller.preview(), "");
   }
 
   function copyCommand() {
     const current = plan();
     if (current == null) return;
-    void runAction(
+    runAction(
       "copy",
       () => copySmbMountCommand(current.command, props.writeClipboard),
       "Command copied.",
@@ -92,7 +94,7 @@ export function SmbMountOverlay(props: SmbMountOverlayProps) {
   function openSystemFileManager() {
     const current = plan();
     if (current == null) return;
-    void runAction(
+    runAction(
       "open",
       () => openSmbMountAssistance(
         snap().host,
@@ -103,7 +105,9 @@ export function SmbMountOverlay(props: SmbMountOverlayProps) {
     );
   }
 
-  const error = () => actionError() ?? snap().error;
+  const busyAction = () => actionSnap().busyAction;
+  const error = () => actionSnap().error ?? snap().error;
+  const announcement = () => actionSnap().announcement;
   const busy = () => busyAction() != null;
 
   return (
@@ -147,11 +151,12 @@ export function SmbMountOverlay(props: SmbMountOverlayProps) {
             value={snap().share}
             required
             aria-required="true"
+            disabled={busy()}
             onInput={(event) => {
               controller.setShare(event.currentTarget.value);
-              setActionError(null);
-              setAnnouncement("");
+              actionGate.setShare(event.currentTarget.value);
               setTick((value) => value + 1);
+              setActionTick((value) => value + 1);
             }}
           />
           <button
