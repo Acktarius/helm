@@ -46,3 +46,8 @@ rows, CLI/default desktop probe construction, acceptance fixtures, focused docs,
 and ADR references. It may add a small XML parser dependency already present in
 the workspace lockfile. It adds no provider, credential flow, persisted-data
 change, automatic mount, metadata HTTP fetch, or new settings surface.
+
+## Decision record
+
+This change is recorded as ADR-0089
+(`docs/adr/0089-composite-lan-discovery-bounds-publication-services.md`).

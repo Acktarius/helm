@@ -3,8 +3,8 @@
 - **Status**: Accepted
 - **Date**: 2026-08-31
 - **Area**: helm-platform / helm-core / frontend API / LAN discovery
-- **Related**: openspec/changes/networking-broader-discovery/, ADR-0039,
-  ADR-0086, ADR-0038
+- **Related**: openspec/changes/archive/2026-08-31-networking-broader-discovery/,
+  ADR-0039, ADR-0086, ADR-0038
 
 ## Context
 
@@ -81,7 +81,7 @@ DOM, URL-fetching client, or another discovery boundary.
 
 ## References
 
-- Change: openspec/changes/networking-broader-discovery/
-- Design: openspec/changes/networking-broader-discovery/design.md
-- WS-Discovery delta: openspec/changes/networking-broader-discovery/specs/ws-discovery/spec.md
-- Discovery delta: openspec/changes/networking-broader-discovery/specs/mdns-discovery/spec.md
+- Archive: openspec/changes/archive/2026-08-31-networking-broader-discovery/
+- Design: openspec/changes/archive/2026-08-31-networking-broader-discovery/design.md
+- WS-Discovery capability: openspec/specs/ws-discovery/spec.md
+- DNS-SD discovery capability: openspec/specs/mdns-discovery/spec.md
