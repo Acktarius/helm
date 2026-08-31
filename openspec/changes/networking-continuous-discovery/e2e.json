@@ -1,0 +1,12 @@
+{
+  "change": "networking-continuous-discovery",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "desktop-continuous-network-discovery-loop",
+      "cmd": "bash openspec/changes/networking-continuous-discovery/scripts/e2e-networking-continuous-discovery.sh",
+      "expect": "NETWORKING_CONTINUOUS_DISCOVERY_OK .*late_arrival=true .*event_query=true .*menu_live=true .*sftp_prefill=true",
+      "timeoutMs": 600000
+    }
+  ]
+}

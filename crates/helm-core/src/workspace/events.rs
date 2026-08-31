@@ -1,6 +1,5 @@
-//! Workspace event bus (Task 5.8): one pump thread per live tab session,
-//! forwarding its [`ListingUpdated`] events into a single, pane/tab-tagged
-//! stream.
+//! Workspace event bus (Task 5.8): one shared fan-out stream for pane/tab
+//! listing changes and global workspace invalidations.
 //!
 //! [`ListingSession::events`] is single-subscriber (`std::sync::mpsc`, not a
 //! broadcast channel — see that method's doc comment). A workspace has many
@@ -50,9 +49,10 @@ use super::tab::TabId;
 /// queryable state (`Row.size`, via
 /// [`crate::session::DirectorySizeHandle::apply`]) and reports completion
 /// by emitting an ordinary [`ListingUpdated`] on the SAME session every
-/// other listing change already flows through — so this bus needs no
-/// second variant, and [`EventBus::sender`] (the out-of-band injection
-/// point `DirectorySize` needed) is gone with it.
+/// other listing change already flows through — so [`WorkspaceEvent`] needs
+/// no second variant. [`EventBus::global_sender`] carries only global,
+/// query-recoverable invalidations; the old data-bearing `DirectorySize`
+/// injection point is gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceEvent {
     /// A tab's session reported a landed batch, a sort/filter change,
@@ -62,10 +62,10 @@ pub enum WorkspaceEvent {
 
 /// One event on the workspace bus.
 ///
-/// An enum rather than a struct with optional fields: a job event has no pane
-/// and no tab, and a `TabId` invented for it would be a lie a consumer might
-/// act on. Adding the variant is what turned every `match` in the tree into a
-/// compile error asking what it wanted to do about jobs — which is the point.
+/// An enum rather than a struct with optional fields: global events have no
+/// pane or tab, and invented ids would be a lie a consumer might act on.
+/// Adding a variant turns every exhaustive `match` into a compile error asking
+/// what that consumer wants to do, which is the point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaggedEvent {
     /// A tab's session reported something, tagged with where it came from.
@@ -80,6 +80,11 @@ pub enum TaggedEvent {
     /// counter, never progress numbers. A consumer that missed it recovers by
     /// querying the job.
     Job { job: JobId, generation: u64 },
+    /// The bounded workspace discovery snapshot changed.
+    ///
+    /// Global and invalidation-only. A consumer that missed it recovers via
+    /// `Query::DiscoveredLocations`.
+    LocationsChanged { generation: u64 },
 }
 
 impl TaggedEvent {
@@ -87,7 +92,7 @@ impl TaggedEvent {
     pub fn side(&self) -> Option<PaneSide> {
         match self {
             Self::Listing { side, .. } => Some(*side),
-            Self::Job { .. } => None,
+            Self::Job { .. } | Self::LocationsChanged { .. } => None,
         }
     }
 
@@ -95,7 +100,7 @@ impl TaggedEvent {
     pub fn tab(&self) -> Option<TabId> {
         match self {
             Self::Listing { tab, .. } => Some(*tab),
-            Self::Job { .. } => None,
+            Self::Job { .. } | Self::LocationsChanged { .. } => None,
         }
     }
 }
@@ -222,14 +227,11 @@ impl EventBus {
         EventSubscription { rx }
     }
 
-    /// A sender the operation engine's bridge publishes job events through.
+    /// A sender for global invalidations produced outside listing sessions.
     ///
-    /// `pub(crate)` and used by [`super::Workspace::attach_engine`]: the
-    /// engine reports to an in-process callback, and this is the end of that
-    /// callback — which is what puts job events and listing events on **one**
-    /// stream. Two streams would mean every transport interleaving and
-    /// re-sequencing two independent sources to keep events resumable.
-    pub(crate) fn job_sender(&self) -> Sender<TaggedEvent> {
+    /// Job and discovery producers both publish here, which keeps every event
+    /// on the same ordered fan-out path as listing updates.
+    pub(crate) fn global_sender(&self) -> Sender<TaggedEvent> {
         self.sender.clone()
     }
 
@@ -356,6 +358,25 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn a_global_locations_event_uses_the_existing_fanout_bus() {
+        let bus = EventBus::new();
+        let events = bus.subscribe();
+
+        bus.global_sender()
+            .send(TaggedEvent::LocationsChanged { generation: 7 })
+            .expect("send locations invalidation");
+
+        let tagged = poll_for_tagged_event(&events, POLL_WITHIN, POLL_TICK, |event| {
+            matches!(event, TaggedEvent::LocationsChanged { generation: 7 })
+        })
+        .unwrap_or_else(|| {
+            panic!("expected the global locations event within {POLL_WITHIN:?}, none arrived")
+        });
+        assert_eq!(tagged.side(), None);
+        assert_eq!(tagged.tab(), None);
+    }
+
     /// The regression this guards: two independently-firing sources must
     /// keep their own tags — a bus that (e.g.) hardcoded one side for every
     /// pump would still pass a single-pump test but fail this one.
@@ -388,6 +409,7 @@ mod tests {
                 ..
             } => update.generation,
             TaggedEvent::Job { generation, .. } => *generation,
+            TaggedEvent::LocationsChanged { generation } => *generation,
         });
 
         assert_eq!(

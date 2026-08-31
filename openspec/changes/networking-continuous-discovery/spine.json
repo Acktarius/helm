@@ -1,0 +1,24 @@
+{
+  "change": "networking-continuous-discovery",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "continuous bounded network discovery",
+      "library": "helm-platform DiscoveryProbe plus helm-core workspace discovery state/worker",
+      "runtimeOwner": "helm-desktop ShellState startup starts Workspace continuous discovery",
+      "writes": "bounded workspace DiscoveredLocations snapshot and monotonic generation",
+      "reads": "DiscoveryProbe snapshots and cached DriveCache network Locations",
+      "uiConsumer": "Query::DiscoveredLocations consumed by the desktop Locations overlay",
+      "evidence": "openspec/changes/networking-continuous-discovery/scripts/e2e-networking-continuous-discovery.sh"
+    },
+    {
+      "capability": "recoverable live Locations menu invalidation",
+      "library": "helm-core EventBus and helm-api Event::LocationsChanged",
+      "runtimeOwner": "helm-desktop Rust event pump and frontend onLocationsChanged listener",
+      "writes": "debounced LocationsChanged invalidations on helm://listing",
+      "reads": "workspace discovery generation changes",
+      "uiConsumer": "mounted LocationsOverlay re-queries DiscoveredLocations and updates rows",
+      "evidence": "openspec/changes/networking-continuous-discovery/scripts/e2e-networking-continuous-discovery.sh"
+    }
+  ]
+}

@@ -360,6 +360,10 @@ impl App {
                 ApiEvent::ListingInvalidated { .. } | ApiEvent::ListingUpdated { .. } => {
                     saw_listing = true;
                 }
+                ApiEvent::LocationsChanged { .. } => {
+                    // The TUI has no discovered-locations view. Keep this
+                    // global invalidation separate from listing redraws.
+                }
             }
         }
         jobs.retain(|job, generation| {

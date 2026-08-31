@@ -1087,13 +1087,12 @@ pub enum ChordResolution {
 
 /// Subscription events pushed from core to frontends.
 ///
-/// Every variant carries the `pane`/`tab` it originated from (Task 7.6) —
-/// the same tab addressing [`Query::ListWindow`] uses, so a consumer never
-/// has to disambiguate by path. Both variants are strictly invalidation-
-/// shaped: neither carries any data a consumer couldn't recover by
-/// re-issuing `Query::ListWindow` for the named tab, which is what keeps a
-/// missed event recoverable (ADR-0004) — see
-/// `helm_core::dispatch`'s event-recovery test.
+/// Every variant is strictly invalidation-shaped: it carries only the address
+/// of queryable state and, where needed, a monotonic generation. Listing
+/// variants name a pane/tab; global state must not invent either. No event
+/// carries data a consumer could not recover by re-issuing its matching query,
+/// which is what keeps a missed event recoverable (ADR-0004) — see
+/// `helm_core::dispatch`'s event-recovery tests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Event {
     /// The listing for `pane`'s `tab` is no longer valid and should be
@@ -1117,6 +1116,12 @@ pub enum Event {
     /// progress figure carried only in an event would make the event stream
     /// load-bearing, and ADR-0004 requires that it never is.
     JobUpdated { job: JobId, generation: u64 },
+    /// The workspace's bounded LAN-discovery snapshot changed.
+    ///
+    /// Global invalidation: no pane, tab, candidates, errors, credentials,
+    /// paths, or mount actions. A consumer recovers by issuing
+    /// [`Query::DiscoveredLocations`].
+    LocationsChanged { generation: u64 },
 }
 
 /// One row in a directory listing window.
@@ -2550,6 +2555,20 @@ mod tests {
         assert_eq!(value.pointer("/ListingUpdated/total"), Some(&json!(7)));
         let round_tripped: Event =
             serde_json::from_value(value).expect("ListingUpdated should deserialize");
+        assert_eq!(round_tripped, event);
+    }
+
+    #[test]
+    fn locations_changed_event_is_a_global_query_address_and_round_trips() {
+        let event = Event::LocationsChanged { generation: 23 };
+        let value = serde_json::to_value(&event).expect("LocationsChanged should serialize");
+        assert_eq!(
+            value,
+            json!({"LocationsChanged": {"generation": 23}}),
+            "the event must carry only the discovery generation"
+        );
+        let round_tripped: Event =
+            serde_json::from_value(value).expect("LocationsChanged should deserialize");
         assert_eq!(round_tripped, event);
     }
 

@@ -1,0 +1,74 @@
+<!-- forge-brief-specs-hash:80531d12880b334b -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Continuous network discovery</title>
+  <style>
+    body { margin: 0; color: #1f2937; background: #f8fafc; font: 16px/1.55 system-ui, sans-serif; }
+    main { max-width: 48rem; margin: 2rem auto; padding: 1rem 2rem 3rem; background: white; }
+    h1, h2 { line-height: 1.2; color: #0f172a; }
+    h1 { margin-top: 0; }
+    code { background: #eef2ff; padding: .1rem .3rem; border-radius: .25rem; }
+    li { margin: .35rem 0; }
+    .note { border-left: .25rem solid #6366f1; padding-left: 1rem; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+<main>
+  <h1>Continuous network discovery</h1>
+
+  <h2>TL;DR</h2>
+  <p>Helm’s desktop will keep looking for SMB and SFTP services in the background. If a NAS wakes after the Locations menu opens, it will appear in that same open menu without a manual refresh or reopen.</p>
+
+  <h2>What you’ll get</h2>
+  <ul>
+    <li>Late-arriving network services appear in the open Alt+F1/F2 menu.</li>
+    <li>Services that disappear are removed from the live list.</li>
+    <li>Repeated identical results do not cause redraw churn.</li>
+    <li>The CLI’s existing <code>discover</code> command stays one-shot.</li>
+    <li>Discovery still never mounts, connects, saves, or registers a Location by itself.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>A single desktop-owned worker repeats the existing bounded discovery probe. It writes only a capped cache. When that cache changes, Helm sends a small invalidation event; the menu then asks for the current cache. Candidate data never rides on the event stream, so a missed event is harmless.</p>
+  <pre class="mermaid">
+flowchart LR
+  A[Desktop workspace] --> B[Bounded discovery worker]
+  B --> C[Platform discovery probe]
+  C --> B
+  B --> D[Bounded candidate cache]
+  B --> E[LocationsChanged event]
+  E --> F[Desktop event listener]
+  F --> G[Open Locations menu]
+  G -->|query current state| D
+  </pre>
+
+  <h2>What changes for you</h2>
+  <p>No new command or setting is required. Open Alt+F1 or Alt+F2 as usual. Mounted and saved rows still appear immediately, while discovered rows update as the desktop’s background browse finds changes.</p>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Repeated mDNS setup costs some power and network traffic. This slice limits it to one worker with bounded timeouts and a conservative interval.</li>
+    <li>Shutdown may wait for the current bounded browse to finish.</li>
+    <li>A measured battery-aware pause policy is left for later; it does not change this event/query design.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <p>No extra service types, WS-Discovery, SMB mounting, remote latency display, pane-edge tint, or session auto-reconnect are included.</p>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Decision and public event contract — 2 tasks.</li>
+    <li>Continuous discovery worker and deterministic fake — 2 tasks.</li>
+    <li>Desktop lifecycle and live menu — 2 tasks.</li>
+    <li>Documentation and full desktop product loop — 2 tasks.</li>
+  </ul>
+
+  <p class="note">Completion requires the real desktop autorun to observe a service that was absent at menu open and appeared only through the background worker and event-driven re-query.</p>
+</main>
+</body>
+</html>

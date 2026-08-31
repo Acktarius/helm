@@ -1790,10 +1790,9 @@ fn to_api_job_error(failure: &helm_ops::ItemFailure) -> JobError {
     }
 }
 
-/// Map a pane/tab-[`TaggedEvent`] onto the wire-level [`Event`] (Task 7.6).
+/// Map a workspace [`TaggedEvent`] one-to-one onto the wire-level [`Event`].
 ///
-/// Every current `WorkspaceEvent` variant maps onto `Event::ListingUpdated`,
-/// tagged with the same `pane`/`tab` the tab-level pump attached — this
+/// Listing events keep the same `pane`/`tab` the tab-level pump attached — this
 /// includes a completed `select.toggle_size` directory-size computation,
 /// which lands its result in queryable state
 /// (`crate::session::DirectorySizeHandle::apply`) and then emits an
@@ -1815,6 +1814,9 @@ pub fn to_api_event(tagged: TaggedEvent) -> Option<Event> {
             total: update.total,
         }),
         TaggedEvent::Job { job, generation } => Some(Event::JobUpdated { job, generation }),
+        TaggedEvent::LocationsChanged { generation } => {
+            Some(Event::LocationsChanged { generation })
+        }
     }
 }
 
@@ -4771,6 +4773,60 @@ mod dispatch_tests {
                 total: 2,
             }
         );
+    }
+
+    #[test]
+    fn to_api_event_maps_a_global_locations_change_without_pane_or_tab() {
+        let tagged = TaggedEvent::LocationsChanged { generation: 11 };
+        assert_eq!(tagged.side(), None);
+        assert_eq!(tagged.tab(), None);
+        assert_eq!(
+            to_api_event(tagged),
+            Some(Event::LocationsChanged { generation: 11 })
+        );
+    }
+
+    #[test]
+    fn a_consumer_that_discards_a_locations_event_recovers_the_current_snapshot_by_querying() {
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace(vfs, "/", "/");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let service = helm_platform::discovery::DiscoveredService {
+            instance_name: "late-dev-box".into(),
+            service_type: helm_platform::discovery::SERVICE_TYPE_SFTP_SSH.into(),
+            host: "late-dev-box.local.".into(),
+            port: 2222,
+            txt: std::collections::HashMap::new(),
+        };
+        ws.set_discovery_probe(Arc::new(
+            helm_platform::discovery::FakeDiscovery::with_services(vec![service]),
+        ));
+
+        let refreshed = ws.discover_services(1);
+        assert_eq!(refreshed.candidates.len(), 1, "the cached snapshot changed");
+
+        let discarded_events = ws.subscribe();
+        ws.global_event_sender()
+            .send(TaggedEvent::LocationsChanged { generation: 1 })
+            .expect("publish the invalidation that this consumer will miss");
+        drop(discarded_events);
+
+        let queried = handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            Query::DiscoveredLocations,
+        )
+        .expect("the recovery query must succeed");
+        let QueryResult::DiscoveredLocations(snapshot) = queried else {
+            panic!("expected DiscoveredLocations, got {queried:?}");
+        };
+        assert_eq!(snapshot.candidates.len(), 1);
+        assert_eq!(snapshot.candidates[0].instance_name, "late-dev-box");
+        assert_eq!(snapshot.candidates[0].host, "late-dev-box.local.");
+        assert_eq!(snapshot.candidates[0].port, 2222);
+        assert!(snapshot.errors.is_empty());
     }
 
     /// Task 7.8 / ADR-0004: a consumer that MISSES an event still recovers

@@ -3,7 +3,8 @@
 - **Status**: Accepted
 - **Date**: 2026-08-30
 - **Area**: platform drives / core locations and discovery / frontend API
-- **Related**: openspec/changes/archive/2026-08-30-networking-visible-discovery/, ADR-0039, ADR-0056, ADR-0076, ADR-0077
+- **Related**: openspec/changes/archive/2026-08-30-networking-visible-discovery/,
+  ADR-0039, ADR-0056, ADR-0076, ADR-0077, ADR-0086
 
 ## Context
 
@@ -44,7 +45,8 @@ mounted/saved rows before starting the separate one-shot discovery phase.
 - **Drop inaccessible network mounts** — rejected because disappearance is less
   truthful and less actionable than retaining the row with cached Unavailable state.
 - **Continuously monitor discovery and reachability** — rejected for this slice;
-  one-shot explicit refresh has a clear owner and bounded lifetime.
+  ADR-0086 later assigns continuous discovery, but not reachability monitoring, to
+  a bounded workspace-owned lifecycle.
 - **Register discovered services as Locations automatically** — rejected because an
   advertisement is not a browsable root and may still require credentials or an OS
   mount.
@@ -70,8 +72,9 @@ mounted/saved rows before starting the separate one-shot discovery phase.
 ### Neutral
 
 - Discovery still does not mount SMB or save/connect SFTP automatically.
-- This decision does not introduce continuous discovery, latency status, or session
-  reconnect policy.
+- This decision did not introduce continuous discovery; ADR-0086 later does so
+  without changing this ADR's cached-query rule. Latency status and session reconnect
+  policy remain out of scope.
 
 ## References
 

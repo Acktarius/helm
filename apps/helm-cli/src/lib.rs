@@ -3346,7 +3346,7 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
             // channel's `Err` should never crash a caller.
             return Ok(());
         };
-        // A job event has no pane and no tab, so it passes this filter by
+        // Global events have no pane and no tab, so they pass this filter by
         // having nothing to filter on — which is right: `watch` reports what
         // the workspace bus carries, and the queue is now on it.
         if tagged.tab().is_some_and(|tab| tab != target_tab)
@@ -3381,6 +3381,11 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
                 // exhaustive match turned it into a build failure rather than
                 // a `--take N` that silently never reaches N.
                 println!("JobUpdated job={} generation={generation}", job.get());
+                io::stdout().flush()?;
+                printed += 1;
+            }
+            Some(Event::LocationsChanged { generation }) => {
+                println!("LocationsChanged generation={generation}");
                 io::stdout().flush()?;
                 printed += 1;
             }

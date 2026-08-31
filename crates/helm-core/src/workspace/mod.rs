@@ -657,7 +657,7 @@ impl Workspace {
     /// the engine exists to be attached — which is why this is separate from
     /// [`Self::attach_engine`] rather than part of it.
     pub fn job_event_sink(&self) -> impl Fn(helm_ops::JobEvent) + Send + Sync + 'static {
-        let sender = self.bus.job_sender();
+        let sender = self.global_event_sender();
         move |event| {
             // A dead bus means the workspace is gone, which is not the
             // engine's problem: it keeps working, and nobody is listening.
@@ -666,6 +666,14 @@ impl Workspace {
                 generation: event.generation,
             });
         }
+    }
+
+    /// Clone the shared workspace-bus sender for a global event producer.
+    ///
+    /// Kept crate-private: producers publish invalidations, while product
+    /// state remains readable through queries.
+    pub(crate) fn global_event_sender(&self) -> std::sync::mpsc::Sender<TaggedEvent> {
+        self.bus.global_sender()
     }
 
     /// The attached operation queue, if there is one.

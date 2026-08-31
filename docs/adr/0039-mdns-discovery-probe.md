@@ -1,6 +1,6 @@
 # 0039. mDNS discovery probe in platform; candidates are not Locations
 
-- **Status**: Accepted
+- **Status**: Accepted — **continuous-browse deferral superseded by ADR-0086**
 - **Date**: 2026-08-01
 - **Area**: helm-platform / helm-core / Phase 5 discovery
 - **Related**: openspec/changes/phase-5-mdns-discovery/, ADR-0032, ADR-0038,
@@ -39,8 +39,8 @@ loop without live multicast.
 - **Auto-register discoveries as Locations** — rejected: unresolved LAN
   advertisements are not browsable roots; SFTP still needs credentials and
   connect; SMB still needs an OS mount (ADR-0038).
-- **Continuous browse / event stream** — deferred: MVP is one-shot discover;
-  connection-manager UI can poll or subscribe later.
+- **Continuous browse / event stream** — deferred for this slice; ADR-0086 later
+  assigns continuous desktop discovery to a workspace-owned worker.
 - **Bonjour / Avahi bindings** — rejected for MVP: pure-Rust `mdns-sd` keeps
   the default build free of native deps; trait + FakeDiscovery contain beta risk.
 
@@ -59,7 +59,8 @@ loop without live multicast.
   to `locations.connect` or OS mount recipes.
 
 ### Neutral
-- Connection-manager UI and continuous browse remain Phase 5 follow-ups.
+- Connection-manager UI remains a Phase 5 follow-up. ADR-0086 supersedes the
+  continuous-browse deferral while preserving one-shot CLI discovery.
 - In-app SmbProvider unchanged (ADR-0038).
 
 ## References
