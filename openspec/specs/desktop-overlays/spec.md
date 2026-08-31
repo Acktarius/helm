@@ -70,11 +70,15 @@ reach the workspace while the history overlay owns focus.
 ### Requirement: Locations drive menu overlay
 
 The desktop shell SHALL provide a locations overlay opened when `panel.drive_menu`
-executes successfully. The overlay MUST render `Query::Locations` and saved connections
-without waiting for network discovery, then execute `locations.discover`, read the
-cached discovery query, and append a last Discovered section. Mounted rows SHALL keep
+executes successfully. The desktop SHALL start the workspace continuous-discovery
+lifecycle after its discovery probe is configured. The overlay MUST render
+`Query::Locations` and saved connections without waiting for network discovery, read
+the current cached discovery query, and append a last Discovered section. While the
+overlay is open, each `LocationsChanged` invalidation SHALL cause it to re-query that
+cache so late arrivals, changes, and removals appear without closing the menu. Opening
+the menu MUST NOT start a synchronous discovery command. Mounted rows SHALL keep
 kind-specific provider glyphs and honest capacity. The Discovered header alone SHALL
-show browsing or partial-error state, and successful candidates MUST remain visible
+show discovery or partial-error state, and successful candidates MUST remain visible
 beside partial errors.
 
 An SFTP candidate SHALL open the existing connection form prefilled with instance-derived
@@ -87,7 +91,15 @@ nothing, and workspace chords MUST NOT reach the workspace while the overlay own
 
 #### Scenario: Alt+F1 opens locations for the left pane
 - **WHEN** the user completes the chord bound to `panel.drive_menu` with `pane=left`
-- **THEN** mounted and saved rows are visible and focused for the left pane before discovery completes
+- **THEN** mounted and saved rows are visible and focused for the left pane without waiting for a discovery browse
+
+#### Scenario: Late candidate appears in the open menu
+- **WHEN** the Locations menu is open and continuous discovery publishes a changed snapshot containing a new SFTP candidate
+- **THEN** the menu re-queries discovered locations and renders that candidate without closing or reopening
+
+#### Scenario: Disappeared candidate leaves the open menu
+- **WHEN** a later changed snapshot no longer contains a candidate currently shown in the open menu
+- **THEN** the menu re-queries and removes that candidate without changing mounted or saved rows
 
 #### Scenario: Known capacity renders text and bar
 - **WHEN** a location has known total and available bytes

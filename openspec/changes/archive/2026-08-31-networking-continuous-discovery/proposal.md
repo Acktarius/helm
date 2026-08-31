@@ -44,3 +44,8 @@ lifecycle/cache/event fan-out, the `helm-api` schema and generated TypeScript,
 the desktop Rust event pump and SolidJS Locations flow, networking acceptance
 fixtures, focused docs, and ADRs. It adds no dependency, persisted-data change,
 provider, service type, or mount behavior.
+
+## Decision record
+
+This change is recorded as ADR-0086
+(`docs/adr/0086-continuous-network-discovery-is-workspace-owned.md`).

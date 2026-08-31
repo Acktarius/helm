@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-08-31
 - **Area**: helm-core / desktop lifecycle / frontend API / mDNS discovery
-- **Related**: openspec/changes/networking-continuous-discovery/, ADR-0039,
+- **Related**: openspec/changes/archive/2026-08-31-networking-continuous-discovery/, ADR-0039,
   ADR-0085, ADR-0020
 
 ## Context
@@ -87,7 +87,7 @@ probe, candidate-not-Location, cached-state, and query-read rules remain in forc
 
 ## References
 
-- Change: `openspec/changes/networking-continuous-discovery/`
-- Discovery delta: `openspec/changes/networking-continuous-discovery/specs/mdns-discovery/spec.md`
-- Event delta: `openspec/changes/networking-continuous-discovery/specs/frontend-api/spec.md`
-- Desktop delta: `openspec/changes/networking-continuous-discovery/specs/desktop-overlays/spec.md`
+- Archive: `openspec/changes/archive/2026-08-31-networking-continuous-discovery/`
+- Discovery specification: `openspec/specs/mdns-discovery/spec.md`
+- Event specification: `openspec/specs/frontend-api/spec.md`
+- Desktop specification: `openspec/specs/desktop-overlays/spec.md`
