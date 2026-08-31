@@ -102,7 +102,7 @@ use helm_core::{
 use helm_platform::credentials::{
     sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
 };
-use helm_platform::discovery::{DiscoveryProbe, FakeDiscovery, MdnsDiscoveryProbe};
+use helm_platform::discovery::{DiscoveryProbe, FakeDiscovery, LanDiscoveryProbe};
 use helm_platform::drives::{
     DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
 };
@@ -1036,7 +1036,7 @@ Pane directives require the literal side `left` or `right`."
     /// (`FakeDiscovery`) instead of live multicast.
     Discover {
         /// Injectable discovery fixture (`FakeDiscovery` JSON). Omitted → native
-        /// mDNS browse (`MdnsDiscoveryProbe`).
+        /// merged LAN browse (`LanDiscoveryProbe`).
         #[arg(long, value_name = "FILE")]
         discovery_fixture: Option<PathBuf>,
         /// Optional drives fixture for SMB ↔ network Location correlation
@@ -5387,7 +5387,7 @@ pub fn run_drives(
 /// Browse LAN DNS-SD services and print product candidates.
 ///
 /// Uses [`FakeDiscovery`] when `discovery_fixture` is set (CI / product loop);
-/// otherwise [`MdnsDiscoveryProbe`]. Optional `drives_fixture` supplies network
+/// otherwise [`LanDiscoveryProbe`]. Optional `drives_fixture` supplies network
 /// Locations for SMB correlation. Discover never registers Locations.
 pub fn run_discover(
     discovery_fixture: Option<&Path>,
@@ -5401,7 +5401,7 @@ pub fn run_discover(
                 path.display()
             ))
         })?),
-        None => Arc::new(MdnsDiscoveryProbe::new()),
+        None => Arc::new(LanDiscoveryProbe::new()),
     };
 
     let network = match drives_fixture {

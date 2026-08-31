@@ -245,7 +245,7 @@ pub struct Workspace {
     /// Credential store for remote passwords (OS keychain in production).
     credentials: Arc<dyn helm_platform::credentials::CredentialStore>,
     /// LAN discovery probe behind `locations.discover`.
-    /// Production uses [`helm_platform::discovery::MdnsDiscoveryProbe`];
+    /// Production uses [`helm_platform::discovery::LanDiscoveryProbe`];
     /// tests inject [`helm_platform::discovery::FakeDiscovery`].
     discovery: Arc<dyn helm_platform::discovery::DiscoveryProbe>,
     /// Shared bounded snapshot published by one-shot or continuous discovery.
@@ -507,7 +507,7 @@ impl Workspace {
             drives,
             remote_locations: HashMap::new(),
             credentials: Arc::new(helm_platform::credentials::OsKeychain),
-            discovery: Arc::new(helm_platform::discovery::MdnsDiscoveryProbe::new()),
+            discovery: Arc::new(helm_platform::discovery::LanDiscoveryProbe::new()),
             discovered_locations: locations::DiscoveryState::default(),
             continuous_discovery: None,
             connection_store: None,

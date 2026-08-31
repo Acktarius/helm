@@ -5,10 +5,10 @@
 
 ## 2. Platform discovery backends
 
-- [ ] 2.1 Test-first: make mDNS browse all eight supported DNS-SD types under one deadline, preserving per-type partial failures and fixed/socket-free fixture behavior.
-- [ ] 2.2 Test-first: add bounded WS-Discovery Probe XML construction and parsing that accepts only related Microsoft `pub:Computer` ProbeMatches and safely derives a host without fetching metadata.
-- [ ] 2.3 Test-first: add the IPv4 SOAP-over-UDP WS-Discovery transport with deadline, datagram/match caps, TTL 1, typed partial errors, and deterministic no-multicast test seams.
-- [ ] 2.4 Test-first: add the concurrent composite/LAN probe with deterministic merge/dedupe and change production default construction without extending one browse timeout.
+- [x] 2.1 Test-first: make mDNS browse all eight supported DNS-SD types under one deadline, preserving per-type partial failures and fixed/socket-free fixture behavior.
+- [x] 2.2 Test-first: add bounded WS-Discovery Probe XML construction and parsing that accepts only related Microsoft `pub:Computer` ProbeMatches and safely derives a host without fetching metadata.
+- [x] 2.3 Test-first: add the IPv4 SOAP-over-UDP WS-Discovery transport with deadline, datagram/match caps, TTL 1, typed partial errors, and deterministic no-multicast test seams.
+- [x] 2.4 Test-first: add the concurrent composite/LAN probe with deterministic merge/dedupe and change production default construction without extending one browse timeout.
 
 ## 3. Product mapping and consumers
 

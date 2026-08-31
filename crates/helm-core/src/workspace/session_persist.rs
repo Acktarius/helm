@@ -283,7 +283,7 @@ impl Workspace {
             drives,
             remote_locations: std::collections::HashMap::new(),
             credentials: Arc::new(helm_platform::credentials::OsKeychain),
-            discovery: Arc::new(helm_platform::discovery::MdnsDiscoveryProbe::new()),
+            discovery: Arc::new(helm_platform::discovery::LanDiscoveryProbe::new()),
             discovered_locations: super::locations::DiscoveryState::default(),
             continuous_discovery: None,
             connection_store: None,
