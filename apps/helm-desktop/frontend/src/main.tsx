@@ -54,6 +54,7 @@ import { ChordResolver, type ExecutedPane } from "./keys/resolver";
 import { HistoryOverlay } from "./overlays/HistoryOverlay";
 import { HotlistOverlay } from "./overlays/HotlistOverlay";
 import { LocationsOverlay } from "./overlays/LocationsOverlay";
+import { SmbMountOverlay } from "./overlays/SmbMountOverlay";
 import { loadHotlist } from "./overlays/hotlist";
 import { executePaletteCommand, loadPaletteCommands } from "./overlays/palette";
 import { PaletteOverlay } from "./overlays/PaletteOverlay";
@@ -568,6 +569,7 @@ function App(props: AppProps) {
   const [hotlistOpen, setHotlistOpen] = createSignal(false);
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [locationsOpen, setLocationsOpen] = createSignal(false);
+  const [smbMountHost, setSmbMountHost] = createSignal<string | null>(null);
   const [locationsRevision, setLocationsRevision] = createSignal(0);
   const [locationsEventGeneration, setLocationsEventGeneration] = createSignal(0);
   const [locationsListenerReady, setLocationsListenerReady] = createSignal(false);
@@ -2828,6 +2830,7 @@ function App(props: AppProps) {
         hotlistOpen: hotlistOpen(),
         historyOpen: historyOpen(),
         locationsOpen: locationsOpen(),
+        smbMountOpen: smbMountHost() != null,
         settingsOpen: settingsOpen(),
         viewerOpen: viewerOpen(),
         findOpen: findOpen(),
@@ -3280,8 +3283,20 @@ function App(props: AppProps) {
             setConnectionPrefill(prefill);
             setConnectionsOpen(true);
           }}
+          onSmbAssist={(host) => {
+            setLocationsOpen(false);
+            setSmbMountHost(host);
+          }}
           onCancel={() => setLocationsOpen(false)}
         />
+      </Show>
+      <Show when={smbMountHost()}>
+        {(host) => (
+          <SmbMountOverlay
+            host={host()}
+            onClose={() => setSmbMountHost(null)}
+          />
+        )}
       </Show>
       <Show when={settingsOpen()}>
         <SettingsOverlay

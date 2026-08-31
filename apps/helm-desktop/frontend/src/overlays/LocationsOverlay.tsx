@@ -50,6 +50,8 @@ export interface LocationsOverlayProps {
   onConfirm: (commandId: "locations.open" | "connections.connect") => void;
   /** A discovered SFTP service opens a new, unsaved connection form. */
   onConnectionPrefill: (prefill: ConnectionFormPrefill) => void;
+  /** An unmounted SMB service asks for its explicit share in a modal. */
+  onSmbAssist: (host: string) => void;
   onCancel: () => void;
 }
 
@@ -172,6 +174,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
     confirmed = null;
     if (outcome?.kind === "command") props.onConfirm(outcome.commandId);
     else if (outcome?.kind === "connection-prefill") props.onConnectionPrefill(outcome.prefill);
+    else if (outcome?.kind === "smb-assist") props.onSmbAssist(outcome.host);
     else props.onCancel();
   }
 

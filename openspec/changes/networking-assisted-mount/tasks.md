@@ -11,9 +11,9 @@
 
 ## 3. Product surfaces
 
-- [ ] 3.1 Add the test-first `helm-cli smb-assist` preview and explicit open path using the shared planner.
-- [ ] 3.2 Add test-first desktop assistance state/helpers and convert only unmounted SMB rows from inert to dialog handoff.
-- [ ] 3.3 Build the keyboard-ready assisted-mount dialog with live core plan, clipboard feedback, opener errors, and no credential fields.
+- [x] 3.1 Add the test-first `helm-cli smb-assist` preview and explicit open path using the shared planner.
+- [x] 3.2 Add test-first desktop assistance state/helpers and convert only unmounted SMB rows from inert to dialog handoff.
+- [x] 3.3 Build the keyboard-ready assisted-mount dialog with live core plan, clipboard feedback, opener errors, and no credential fields.
 
 ## 4. Product loop and verification
 

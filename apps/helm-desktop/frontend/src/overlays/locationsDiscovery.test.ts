@@ -331,7 +331,7 @@ describe("discovered candidate activation", () => {
     });
   });
 
-  it("keeps unmounted SMB inert and labels it Mount with OS", async () => {
+  it("hands an unmounted SMB host to assistance without running a command", async () => {
     const toDiscoveredLocationItems = requiredFunction<(values: DiscoveredLocationCandidate[]) => unknown[]>(
       "toDiscoveredLocationItems",
     );
@@ -342,12 +342,16 @@ describe("discovered candidate activation", () => {
 
     const [item] = toDiscoveredLocationItems([
       candidate({ kind: "smb", location_id: null, port: 445 }),
-    ]) as Array<{ actionCopy: string }>;
+    ]) as Array<{ action: string; actionCopy: string }>;
     expect(item).toBeDefined();
     if (!item) return;
 
+    expect(item.action).toBe("smb-assist");
     expect(item.actionCopy).toBe("Mount with OS");
-    await expect(activateLocationItem(item, "right")).resolves.toBeNull();
+    await expect(activateLocationItem(item, "right")).resolves.toEqual({
+      host: "build-box.local.",
+      kind: "smb-assist",
+    });
     expect(executeMock).not.toHaveBeenCalled();
   });
 

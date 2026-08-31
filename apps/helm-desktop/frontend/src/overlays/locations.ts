@@ -25,7 +25,7 @@ export interface DiscoveredLocationMenuItem {
   port: number;
   serviceType: string;
   candidate: DiscoveredLocationCandidate;
-  action: "sftp-prefill" | "open-smb" | "inert-os-mount" | "inert-external";
+  action: "sftp-prefill" | "open-smb" | "smb-assist" | "inert-os-mount" | "inert-external";
   actionCopy: "Set up SFTP" | "Open mounted share" | "Mount with OS" | "Use external client";
 }
 
@@ -49,6 +49,10 @@ export type LocationActivation =
   | {
       kind: "connection-prefill";
       prefill: ConnectionFormPrefill;
+    }
+  | {
+      kind: "smb-assist";
+      host: string;
     }
   | null;
 
@@ -199,6 +203,8 @@ export function toDiscoveredLocationItems(
       ? "sftp-prefill" as const
       : candidate.kind === "smb" && candidate.location_id != null
         ? "open-smb" as const
+        : candidate.kind === "smb"
+          ? "smb-assist" as const
         : candidate.kind === "external"
           ? "inert-external" as const
           : "inert-os-mount" as const;
@@ -249,6 +255,9 @@ export async function activateLocationItem(
           kind: "sftp",
         },
       };
+    }
+    if (item.action === "smb-assist") {
+      return { kind: "smb-assist", host: item.host };
     }
     if (isInertDiscoveredLocationItem(item)) return null;
     const locationId = item.candidate.location_id;

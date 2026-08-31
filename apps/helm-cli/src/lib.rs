@@ -108,6 +108,8 @@ use helm_platform::discovery::{DiscoveryProbe, FakeDiscovery, LanDiscoveryProbe}
 use helm_platform::drives::{
     DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
 };
+use helm_platform::opener::{OpenerError, OsSystemOpener, SystemOpener};
+use helm_platform::smb_mount::{plan_smb_mount, SmbMountError};
 use helm_vfs::{MountTable, VPath, VfsError, VfsName, VfsProvider, WriteOptions};
 use thiserror::Error;
 
@@ -127,6 +129,10 @@ pub enum CliError {
     Path(String),
     #[error(transparent)]
     Core(#[from] helm_core::CoreError),
+    #[error(transparent)]
+    SmbMount(#[from] SmbMountError),
+    #[error(transparent)]
+    Opener(#[from] OpenerError),
     #[error("{0}")]
     Msg(String),
     /// A typed refusal returned by the shared frontend API.
@@ -1049,6 +1055,17 @@ Pane directives require the literal side `left` or `right`."
         #[arg(long, default_value_t = 2000)]
         timeout_ms: u64,
     },
+    /// Preview an OS-owned SMB handoff, or explicitly open its validated URL.
+    #[command(name = "smb-assist")]
+    SmbAssist {
+        /// SMB server hostname or IP address.
+        host: String,
+        /// Explicit share name on that server.
+        share: String,
+        /// Open the validated URL with the system file manager.
+        #[arg(long)]
+        open: bool,
+    },
     /// Write stdin to `path`, replacing it atomically if it exists.
     Write {
         /// Destination. Its parent directory must already exist.
@@ -1715,6 +1732,11 @@ fn run_main_inner() -> Result<(), CliError> {
                 drives_fixture.as_deref(),
                 timeout_ms,
             )?;
+            print!("{out}");
+            Ok(())
+        }
+        Commands::SmbAssist { host, share, open } => {
+            let out = run_smb_assist(&host, &share, open, &OsSystemOpener::new())?;
             print!("{out}");
             Ok(())
         }
@@ -5432,6 +5454,26 @@ pub fn run_discover(
         out.push('\n');
     }
     Ok(out)
+}
+
+/// Render the shared SMB assistance plan and optionally hand its validated
+/// URL to the injected system opener.
+pub fn run_smb_assist(
+    host: &str,
+    share: &str,
+    open: bool,
+    opener: &dyn SystemOpener,
+) -> Result<String, CliError> {
+    let plan = plan_smb_mount(host, share)?;
+    let mut output = format!(
+        "os: {}\nurl: {}\ncommand: {}\n",
+        plan.os, plan.url, plan.command
+    );
+    if open {
+        opener.open_url(&plan.url)?;
+        output.push_str("handler: opened system file manager\n");
+    }
+    Ok(output)
 }
 
 fn format_discovered_candidate(c: &helm_core::DiscoveredLocationCandidate) -> String {
