@@ -18,4 +18,4 @@
 
 ## 4. Product-loop acceptance
 
-- [ ] 4.1 Extend the deterministic desktop networking autorun to use the real composite with child fakes and prove late extra DNS-SD plus WSD rows, device-info enrichment, independent partial failure, inert advisory actions, and the unchanged real SFTP prefill path; make `forge e2e run` green.
+- [x] 4.1 Extend the deterministic desktop networking autorun to use the real composite with child fakes and prove late extra DNS-SD plus WSD rows, device-info enrichment, independent partial failure, inert advisory actions, and the unchanged real SFTP prefill path; make `forge e2e run` green.

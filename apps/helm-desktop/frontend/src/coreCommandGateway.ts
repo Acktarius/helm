@@ -39,8 +39,23 @@ export interface TransferIntent {
 export class CoreCommandGateway {
   #tail: Promise<void> = Promise.resolve();
   #tokens: Record<PaneSide, number> = { left: 0, right: 0 };
+  #issuedCommandCount = 0;
 
   constructor(private readonly send: CommandSender) {}
+
+  /** Read-only count of commands that reached the serialized sender. */
+  get issuedCommandCount(): number {
+    return this.#issuedCommandCount;
+  }
+
+  /** Wait until the queue stays empty, including work added while waiting. */
+  async awaitIdle(): Promise<void> {
+    let observed: Promise<void>;
+    do {
+      observed = this.#tail;
+      await observed;
+    } while (observed !== this.#tail);
+  }
 
   dispatch(command: Command): Promise<QueryResult | null> {
     return this.#enqueue((raw) => raw(command));
@@ -106,7 +121,11 @@ export class CoreCommandGateway {
   }
 
   #enqueue<T>(unit: (raw: CommandSender) => Promise<T>): Promise<T> {
-    const run = this.#tail.then(() => unit(this.send));
+    const raw: CommandSender = (command) => {
+      this.#issuedCommandCount += 1;
+      return this.send(command);
+    };
+    const run = this.#tail.then(() => unit(raw));
     this.#tail = run.then(() => undefined, () => undefined);
     return run;
   }

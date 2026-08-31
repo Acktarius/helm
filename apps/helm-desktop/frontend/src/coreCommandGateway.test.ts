@@ -130,6 +130,40 @@ const overlaps = contextChangers.flatMap((label) => (["sort", "filter"] as const
   (["addressed-first", "standalone-first"] as const).map((order) => [label, kind, order] as const)));
 
 describe("CoreCommandGateway redirecting domain exclusion", () => {
+  it("counts issued commands and waits through work queued before idle", async () => {
+    const firstGate = deferred<void>();
+    const secondGate = deferred<void>();
+    let calls = 0;
+    const gateway = new CoreCommandGateway(async () => {
+      calls += 1;
+      await (calls === 1 ? firstGate.promise : secondGate.promise);
+      return null;
+    });
+    const observable = gateway as unknown as {
+      readonly issuedCommandCount: number;
+      awaitIdle: () => Promise<void>;
+    };
+
+    expect(observable.issuedCommandCount).toBe(0);
+    const first = gateway.execute("panel.switch");
+    await Promise.resolve();
+    expect(observable.issuedCommandCount).toBe(1);
+    const idle = observable.awaitIdle();
+    const second = gateway.execute("nav.parent");
+    let idleResolved = false;
+    void idle.then(() => { idleResolved = true; });
+
+    firstGate.resolve();
+    await first;
+    await Promise.resolve();
+    expect(observable.issuedCommandCount).toBe(2);
+    expect(idleResolved).toBe(false);
+
+    secondGate.resolve();
+    await expect(Promise.all([second, idle])).resolves.toEqual([null, undefined]);
+    expect(observable.issuedCommandCount).toBe(2);
+  });
+
   it.each(overlaps)("serializes %s with addressed %s in %s order", async (label, kind, order) => {
     const core = new RedirectingWorkspace();
     const gate = deferred<void>();

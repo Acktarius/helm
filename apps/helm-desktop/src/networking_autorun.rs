@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use helm_platform::discovery::{
-    DiscoveredService, DiscoveryError, DiscoveryProbe, DiscoverySnapshot, FakeDiscovery,
-    SERVICE_TYPE_SFTP_SSH, SERVICE_TYPE_SMB,
+    CompositeDiscoveryProbe, DiscoveredService, DiscoveryError, DiscoveryProbe, DiscoverySnapshot,
+    FakeDiscovery, SERVICE_TYPE_DEVICE_INFO, SERVICE_TYPE_SFTP_SSH, SERVICE_TYPE_SMB,
+    SERVICE_TYPE_WEBDAV, SERVICE_TYPE_WSD_COMPUTER,
 };
 use helm_platform::drives::{
     DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
@@ -20,8 +21,12 @@ const UNAVAILABLE_LABEL: &str = "Offline-NAS";
 const SMB_HOST: &str = "office-nas.local.";
 const SFTP_INSTANCE: &str = "Build-SFTP";
 const SFTP_HOST: &str = "sftp-fixture.local.";
-const PARTIAL_ERROR_SERVICE: &str = "_workstation._tcp.local.";
-const NETWORKING_CONTINUOUS_DISCOVERY_OK: &str = "NETWORKING_CONTINUOUS_DISCOVERY_OK";
+const EXTRA_HOST: &str = "archive-nas.local.";
+const DEVICE_LABEL: &str = "Acme Archive Appliance";
+const WSD_INSTANCE: &str = "Windows-Publication-Services";
+const WSD_HOST: &str = "192.0.2.44";
+const PARTIAL_ERROR_SERVICE: &str = "ws-discovery";
+const NETWORKING_BROADER_DISCOVERY_OK: &str = "NETWORKING_BROADER_DISCOVERY_OK";
 
 #[derive(Clone)]
 struct FixedDriveProbe(DriveSnapshot);
@@ -63,6 +68,12 @@ struct FixtureFacts {
     smb_host: String,
     sftp_host: String,
     sftp_instance: String,
+    extra_service_type: String,
+    extra_host: String,
+    device_label: String,
+    device_info_service_type: String,
+    wsd_service_type: String,
+    wsd_host: String,
     partial_error_service: String,
     expected_discovery_count: usize,
     drive_error_kind: String,
@@ -117,7 +128,7 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
         _ => "missing",
     };
 
-    let services = vec![
+    let mdns_services = vec![
         DiscoveredService {
             instance_name: "Office-NAS".to_owned(),
             service_type: SERVICE_TYPE_SMB.to_owned(),
@@ -132,20 +143,49 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
             port: 22,
             txt: HashMap::new(),
         },
+        DiscoveredService {
+            instance_name: "archive-nas".to_owned(),
+            service_type: SERVICE_TYPE_WEBDAV.to_owned(),
+            host: EXTRA_HOST.to_owned(),
+            port: 80,
+            txt: HashMap::new(),
+        },
+        DiscoveredService {
+            instance_name: "archive-nas".to_owned(),
+            service_type: SERVICE_TYPE_DEVICE_INFO.to_owned(),
+            host: EXTRA_HOST.to_owned(),
+            port: 0,
+            txt: HashMap::from([("model".to_owned(), DEVICE_LABEL.to_owned())]),
+        },
     ];
-    let expected_discovery_count = services.len();
-    let published = DiscoverySnapshot {
-        services,
+    let mdns_published = DiscoverySnapshot {
+        services: mdns_services,
+        errors: Vec::new(),
+    };
+    let wsd_published = DiscoverySnapshot {
+        services: vec![DiscoveredService {
+            instance_name: WSD_INSTANCE.to_owned(),
+            service_type: SERVICE_TYPE_WSD_COMPUTER.to_owned(),
+            host: WSD_HOST.to_owned(),
+            port: 445,
+            txt: HashMap::from([("source".to_owned(), "ws-discovery".to_owned())]),
+        }],
         errors: vec![DiscoveryError::BrowseFailed {
             service_type: PARTIAL_ERROR_SERVICE.to_owned(),
-            reason: "deterministic partial browse failure".to_owned(),
+            reason: "deterministic WS-Discovery partial failure".to_owned(),
         }],
     };
+    let expected_discovery_count = 4;
     let release = Arc::new(AtomicBool::new(false));
-    let discovery = ReleaseGatedDiscovery {
+    let mdns = ReleaseGatedDiscovery {
         released: Arc::clone(&release),
-        after_release: FakeDiscovery::scripted(vec![DiscoverySnapshot::default(), published]),
+        after_release: FakeDiscovery::scripted(vec![DiscoverySnapshot::default(), mdns_published]),
     };
+    let wsd = ReleaseGatedDiscovery {
+        released: Arc::clone(&release),
+        after_release: FakeDiscovery::scripted(vec![DiscoverySnapshot::default(), wsd_published]),
+    };
+    let discovery = CompositeDiscoveryProbe::new(Arc::new(mdns), Arc::new(wsd));
 
     let facts = FixtureFacts {
         reachable_label: REACHABLE_LABEL.to_owned(),
@@ -155,6 +195,12 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
         smb_host: SMB_HOST.to_owned(),
         sftp_host: SFTP_HOST.to_owned(),
         sftp_instance: SFTP_INSTANCE.to_owned(),
+        extra_service_type: SERVICE_TYPE_WEBDAV.to_owned(),
+        extra_host: EXTRA_HOST.to_owned(),
+        device_label: DEVICE_LABEL.to_owned(),
+        device_info_service_type: SERVICE_TYPE_DEVICE_INFO.to_owned(),
+        wsd_service_type: SERVICE_TYPE_WSD_COMPUTER.to_owned(),
+        wsd_host: WSD_HOST.to_owned(),
         partial_error_service: PARTIAL_ERROR_SERVICE.to_owned(),
         expected_discovery_count,
         drive_error_kind: drive_error_kind.to_owned(),
@@ -193,6 +239,12 @@ pub(crate) struct NetworkingAutorunFixtureInfo {
     smb_host: String,
     sftp_host: String,
     sftp_nickname: String,
+    extra_service_type: String,
+    extra_host: String,
+    device_label: String,
+    device_info_service_type: String,
+    wsd_service_type: String,
+    wsd_host: String,
     partial_error_service: String,
     expected_discovery_count: usize,
 }
@@ -204,6 +256,12 @@ pub(crate) struct NetworkingAutorunResult {
     late_arrival: bool,
     event_query: bool,
     menu_live: bool,
+    mdns_extra: bool,
+    ws_computer: bool,
+    device_label: bool,
+    device_info_absent: bool,
+    advisory_inert: bool,
+    partial_error: bool,
     sftp_prefill: bool,
     discovery_count: usize,
     smb_host: Option<String>,
@@ -221,18 +279,103 @@ pub(crate) struct NetworkingAutorunResult {
 #[derive(Debug, PartialEq, Eq)]
 struct NetworkingVerdict {
     passed: bool,
+    mdns_extra: bool,
+    ws_computer: bool,
+    device_label: bool,
+    advisory_inert: bool,
     smb_correlated: bool,
     sftp_present: bool,
     partial_error: bool,
     sftp_prefill: bool,
 }
 
-fn judge(result: &NetworkingAutorunResult, fixture: &FixtureFacts) -> NetworkingVerdict {
-    let smb_correlated = result.smb_host.as_deref() == Some(fixture.smb_host.as_str())
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DomainVerdict {
+    mdns_extra: bool,
+    ws_computer: bool,
+    device_label: bool,
+    device_info_absent: bool,
+    smb_correlated: bool,
+    sftp_present: bool,
+    partial_error: bool,
+    discovery_count: usize,
+}
+
+fn domain_verdict(
+    discovered: &helm_api::DiscoveredLocations,
+    fixture: &FixtureFacts,
+) -> DomainVerdict {
+    let extra = discovered.candidates.iter().find(|candidate| {
+        candidate.service_type == fixture.extra_service_type
+            && candidate.host == fixture.extra_host
+            && candidate.kind == helm_api::DiscoveredKind::External
+    });
+    let wsd = discovered.candidates.iter().find(|candidate| {
+        candidate.service_type == fixture.wsd_service_type
+            && candidate.host == fixture.wsd_host
+            && candidate.kind == helm_api::DiscoveredKind::OsMount
+    });
+    DomainVerdict {
+        mdns_extra: extra.is_some(),
+        ws_computer: wsd.is_some(),
+        device_label: extra
+            .is_some_and(|candidate| candidate.instance_name == fixture.device_label),
+        device_info_absent: discovered
+            .candidates
+            .iter()
+            .all(|candidate| candidate.service_type != fixture.device_info_service_type),
+        smb_correlated: discovered.candidates.iter().any(|candidate| {
+            candidate.kind == helm_api::DiscoveredKind::Smb
+                && candidate.host == fixture.smb_host
+                && candidate.location_id.as_deref() == Some(fixture.reachable_location_id.as_str())
+        }),
+        sftp_present: discovered.candidates.iter().any(|candidate| {
+            candidate.kind == helm_api::DiscoveredKind::Sftp && candidate.host == fixture.sftp_host
+        }),
+        partial_error: discovered
+            .errors
+            .iter()
+            .any(|error| error.service_type == fixture.partial_error_service),
+        discovery_count: discovered.candidates.len(),
+    }
+}
+
+fn fresh_domain_verdict(
+    state: &crate::ShellState,
+    fixture: &FixtureFacts,
+) -> Result<DomainVerdict, String> {
+    match crate::bridge::ask(state, helm_api::Query::DiscoveredLocations)
+        .map_err(|error| format!("fresh discovered-locations query failed: {error:?}"))?
+    {
+        helm_api::QueryResult::DiscoveredLocations(discovered) => {
+            Ok(domain_verdict(&discovered, fixture))
+        }
+        other => Err(format!(
+            "fresh discovered-locations query returned {other:?}"
+        )),
+    }
+}
+
+fn judge(
+    result: &NetworkingAutorunResult,
+    fixture: &FixtureFacts,
+    domain: &DomainVerdict,
+) -> NetworkingVerdict {
+    let smb_correlated = domain.smb_correlated
+        && result.smb_host.as_deref() == Some(fixture.smb_host.as_str())
         && result.smb_location_id.as_deref() == Some(fixture.reachable_location_id.as_str());
-    let sftp_present = result.sftp_host.as_deref() == Some(fixture.sftp_host.as_str());
-    let partial_error =
-        result.partial_error_service.as_deref() == Some(fixture.partial_error_service.as_str());
+    let sftp_present =
+        domain.sftp_present && result.sftp_host.as_deref() == Some(fixture.sftp_host.as_str());
+    let partial_error = domain.partial_error
+        && result.partial_error
+        && result.partial_error_service.as_deref() == Some(fixture.partial_error_service.as_str());
+    let mdns_extra = domain.mdns_extra && result.mdns_extra;
+    let ws_computer = domain.ws_computer && result.ws_computer;
+    let device_label = domain.device_label
+        && domain.device_info_absent
+        && result.device_label
+        && result.device_info_absent;
+    let advisory_inert = result.advisory_inert;
     let sftp_prefill = result.sftp_prefill
         && result.prefill_nickname.as_deref() == Some(fixture.sftp_instance.as_str())
         && result.prefill_host.as_deref() == Some(fixture.sftp_host.as_str())
@@ -243,6 +386,11 @@ fn judge(result: &NetworkingAutorunResult, fixture: &FixtureFacts) -> Networking
         && result.event_query
         && result.menu_live
         && result.discovery_count == fixture.expected_discovery_count
+        && domain.discovery_count == fixture.expected_discovery_count
+        && mdns_extra
+        && ws_computer
+        && device_label
+        && advisory_inert
         && smb_correlated
         && sftp_present
         && partial_error
@@ -252,6 +400,10 @@ fn judge(result: &NetworkingAutorunResult, fixture: &FixtureFacts) -> Networking
         && sftp_prefill;
     NetworkingVerdict {
         passed,
+        mdns_extra,
+        ws_computer,
+        device_label,
+        advisory_inert,
         smb_correlated,
         sftp_present,
         partial_error,
@@ -274,6 +426,12 @@ pub(crate) fn networking_autorun_fixture() -> Result<NetworkingAutorunFixtureInf
         smb_host: fixture.smb_host.clone(),
         sftp_host: fixture.sftp_host.clone(),
         sftp_nickname: fixture.sftp_instance.clone(),
+        extra_service_type: fixture.extra_service_type.clone(),
+        extra_host: fixture.extra_host.clone(),
+        device_label: fixture.device_label.clone(),
+        device_info_service_type: fixture.device_info_service_type.clone(),
+        wsd_service_type: fixture.wsd_service_type.clone(),
+        wsd_host: fixture.wsd_host.clone(),
         partial_error_service: fixture.partial_error_service.clone(),
         expected_discovery_count: fixture.expected_discovery_count,
     })
@@ -286,22 +444,34 @@ pub(crate) fn release_networking_discovery() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub(crate) fn report_networking_result(result: NetworkingAutorunResult) {
-    let evaluated = with_fixture(|fixture| (judge(&result, fixture), fixture.clone()));
+pub(crate) fn report_networking_result(
+    state: tauri::State<'_, crate::ShellState>,
+    result: NetworkingAutorunResult,
+) {
+    let evaluated = with_fixture(|fixture| {
+        fresh_domain_verdict(&state, fixture)
+            .map(|domain| (judge(&result, fixture, &domain), fixture.clone()))
+    })
+    .and_then(std::convert::identity);
     let passed = evaluated.as_ref().is_ok_and(|(verdict, _)| verdict.passed);
     match evaluated {
         Ok((verdict, fixture)) if verdict.passed => println!(
-            "{NETWORKING_CONTINUOUS_DISCOVERY_OK} late_arrival={} event_query={} \
-             menu_live={} sftp_prefill={} discovery_count={} smb_correlated={} \
-             sftp_present={} partial_error={} reachable={} unavailable={} drive_error={}",
+            "{NETWORKING_BROADER_DISCOVERY_OK} mdns_extra={} ws_computer={} \
+             device_label={} advisory_inert={} partial_error={} sftp_prefill={} \
+             late_arrival={} event_query={} menu_live={} discovery_count={} smb_correlated={} \
+             sftp_present={} reachable={} unavailable={} drive_error={}",
+            verdict.mdns_extra,
+            verdict.ws_computer,
+            verdict.device_label,
+            verdict.advisory_inert,
+            verdict.partial_error,
+            verdict.sftp_prefill,
             result.late_arrival,
             result.event_query,
             result.menu_live,
-            verdict.sftp_prefill,
             result.discovery_count,
             verdict.smb_correlated,
             verdict.sftp_present,
-            verdict.partial_error,
             result
                 .reachable_availability
                 .as_deref()
@@ -314,8 +484,13 @@ pub(crate) fn report_networking_result(result: NetworkingAutorunResult) {
         ),
         Ok((verdict, _)) => eprintln!(
             "helm-desktop networking autorun: loop not proven \
-             (late_arrival={}, event_query={}, menu_live={}, sftp_prefill={}, count={}, \
+             (mdns_extra={}, ws_computer={}, device_label={}, advisory_inert={}, \
+             late_arrival={}, event_query={}, menu_live={}, sftp_prefill={}, count={}, \
              smb_correlated={}, sftp_present={}, partial_error={}, reachable={}, unavailable={})",
+            verdict.mdns_extra,
+            verdict.ws_computer,
+            verdict.device_label,
+            verdict.advisory_inert,
             result.late_arrival,
             result.event_query,
             result.menu_live,
@@ -373,8 +548,14 @@ mod tests {
             late_arrival: true,
             event_query: true,
             menu_live: true,
+            mdns_extra: true,
+            ws_computer: true,
+            device_label: true,
+            device_info_absent: true,
+            advisory_inert: true,
+            partial_error: true,
             sftp_prefill: true,
-            discovery_count: 2,
+            discovery_count: 4,
             smb_host: Some(SMB_HOST.to_owned()),
             smb_location_id: Some(fixture.reachable_location_id.clone()),
             sftp_host: Some(SFTP_HOST.to_owned()),
@@ -397,8 +578,14 @@ mod tests {
             smb_host: SMB_HOST.to_owned(),
             sftp_host: SFTP_HOST.to_owned(),
             sftp_instance: SFTP_INSTANCE.to_owned(),
+            extra_service_type: SERVICE_TYPE_WEBDAV.to_owned(),
+            extra_host: EXTRA_HOST.to_owned(),
+            device_label: DEVICE_LABEL.to_owned(),
+            device_info_service_type: SERVICE_TYPE_DEVICE_INFO.to_owned(),
+            wsd_service_type: SERVICE_TYPE_WSD_COMPUTER.to_owned(),
+            wsd_host: WSD_HOST.to_owned(),
             partial_error_service: PARTIAL_ERROR_SERVICE.to_owned(),
-            expected_discovery_count: 2,
+            expected_discovery_count: 4,
             drive_error_kind: "DriveUnavailable".to_owned(),
             release: Arc::new(AtomicBool::new(false)),
         }
@@ -407,7 +594,17 @@ mod tests {
     #[test]
     fn judge_requires_each_continuous_path_boolean() {
         let fixture = fixture_facts();
-        assert!(judge(&passing_result(&fixture), &fixture).passed);
+        let domain = DomainVerdict {
+            mdns_extra: true,
+            ws_computer: true,
+            device_label: true,
+            device_info_absent: true,
+            smb_correlated: true,
+            sftp_present: true,
+            partial_error: true,
+            discovery_count: 4,
+        };
+        assert!(judge(&passing_result(&fixture), &fixture, &domain).passed);
         for break_fact in [
             |result: &mut NetworkingAutorunResult| result.late_arrival = false,
             |result: &mut NetworkingAutorunResult| result.event_query = false,
@@ -416,8 +613,39 @@ mod tests {
         ] {
             let mut result = passing_result(&fixture);
             break_fact(&mut result);
-            assert!(!judge(&result, &fixture).passed);
+            assert!(!judge(&result, &fixture, &domain).passed);
         }
+    }
+
+    #[test]
+    fn judge_requires_each_broader_frontend_and_fresh_domain_fact() {
+        let fixture = fixture_facts();
+        let domain = DomainVerdict {
+            mdns_extra: true,
+            ws_computer: true,
+            device_label: true,
+            device_info_absent: true,
+            smb_correlated: true,
+            sftp_present: true,
+            partial_error: true,
+            discovery_count: 4,
+        };
+        for break_fact in [
+            |result: &mut NetworkingAutorunResult| result.mdns_extra = false,
+            |result: &mut NetworkingAutorunResult| result.ws_computer = false,
+            |result: &mut NetworkingAutorunResult| result.device_label = false,
+            |result: &mut NetworkingAutorunResult| result.device_info_absent = false,
+            |result: &mut NetworkingAutorunResult| result.advisory_inert = false,
+            |result: &mut NetworkingAutorunResult| result.partial_error = false,
+        ] {
+            let mut result = passing_result(&fixture);
+            break_fact(&mut result);
+            assert!(!judge(&result, &fixture, &domain).passed);
+        }
+
+        let mut missing_domain = domain;
+        missing_domain.ws_computer = false;
+        assert!(!judge(&passing_result(&fixture), &fixture, &missing_domain).passed);
     }
 
     #[test]
@@ -434,12 +662,34 @@ mod tests {
             DiscoverySnapshot::default()
         );
         let published = injection.discovery.browse(Duration::ZERO);
-        assert_eq!(published.services.len(), 2);
+        let service_types = published
+            .services
+            .iter()
+            .map(|service| service.service_type.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(published.services.len(), 5);
+        for required in [
+            SERVICE_TYPE_SMB,
+            SERVICE_TYPE_SFTP_SSH,
+            helm_platform::discovery::SERVICE_TYPE_WEBDAV,
+            helm_platform::discovery::SERVICE_TYPE_DEVICE_INFO,
+            helm_platform::discovery::SERVICE_TYPE_WSD_COMPUTER,
+        ] {
+            assert!(
+                service_types.contains(&required),
+                "real composite fixture must publish {required}"
+            );
+        }
         assert_eq!(published.errors.len(), 1);
+        assert!(matches!(
+            published.errors.as_slice(),
+            [DiscoveryError::BrowseFailed { service_type, .. }]
+                if service_type == "ws-discovery"
+        ));
     }
 
     #[test]
-    fn continuous_autorun_requires_gated_late_arrival_and_sftp_prefill_facts() {
+    fn broader_autorun_requires_real_composite_domain_and_rendered_facts() {
         let production = include_str!("networking_autorun.rs")
             .split("\n#[cfg(test)]\nmod tests")
             .next()
@@ -450,8 +700,15 @@ mod tests {
             "menu_live",
             "sftp_prefill",
             "release_networking_discovery",
+            "CompositeDiscoveryProbe::new",
             "FakeDiscovery::scripted",
-            "NETWORKING_CONTINUOUS_DISCOVERY_OK",
+            "bridge::ask",
+            "Query::DiscoveredLocations",
+            "mdns_extra",
+            "ws_computer",
+            "device_label",
+            "advisory_inert",
+            "NETWORKING_BROADER_DISCOVERY_OK",
         ] {
             assert!(
                 production.contains(required),

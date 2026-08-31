@@ -101,7 +101,9 @@ import {
   reportConnectionsResult,
 } from "./connections-autorun";
 import {
+  captureNetworkingAdvisoryState,
   loadNetworkingAutorunFixture,
+  networkingAdvisoryStateUnchanged,
   networkingAutorunRequested,
   releaseNetworkingDiscovery,
   reportNetworkingResult,
@@ -1875,9 +1877,9 @@ function App(props: AppProps) {
 
   /**
    * Deterministic continuous-networking product loop: open the real Locations
-   * route while the gated fake is empty, release its worker, require the
-   * event-driven cache query to render into that same overlay, then click the
-   * rendered SFTP row and inspect the real Connections form handoff.
+   * route while both composite children are gated empty, release the worker,
+   * require the merged cache query to render broader rows into that same
+   * overlay, prove advisory clicks are inert, then inspect the real SFTP form.
    */
   async function runNetworkingAutorun(): Promise<void> {
     const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -1893,6 +1895,12 @@ function App(props: AppProps) {
       lateArrival: false,
       eventQuery: false,
       menuLive: false,
+      mdnsExtra: false,
+      wsComputer: false,
+      deviceLabel: false,
+      deviceInfoAbsent: false,
+      advisoryInert: false,
+      partialError: false,
       sftpPrefill: false,
       discoveryCount: 0,
       smbHost: null,
@@ -2003,29 +2011,111 @@ function App(props: AppProps) {
     const sftp = discovery.candidates.find(
       (candidate) => candidate.kind === "sftp" && candidate.host === fixture.sftpHost,
     );
+    const extra = discovery.candidates.find(
+      (candidate) => candidate.kind === "external"
+        && candidate.service_type === fixture.extraServiceType
+        && candidate.host === fixture.extraHost,
+    );
+    const wsd = discovery.candidates.find(
+      (candidate) => candidate.kind === "os_mount"
+        && candidate.service_type === fixture.wsdServiceType
+        && candidate.host === fixture.wsdHost,
+    );
     observed.smbHost = smb?.host ?? null;
     observed.smbLocationId = smb?.location_id ?? null;
     observed.sftpHost = sftp?.host ?? null;
     observed.partialErrorService = discovery.errors.find(
       (error) => error.service_type === fixture.partialErrorService,
     )?.service_type ?? null;
-    observed.lateArrival = initialEmpty && sftp != null;
+    observed.mdnsExtra = extra != null;
+    observed.wsComputer = wsd != null;
+    observed.deviceLabel = extra?.instance_name === fixture.deviceLabel;
+    observed.deviceInfoAbsent = discovery.candidates.every(
+      (candidate) => candidate.service_type !== fixture.deviceInfoServiceType,
+    );
+    observed.partialError = observed.partialErrorService === fixture.partialErrorService;
+    observed.lateArrival = initialEmpty && sftp != null && extra != null && wsd != null;
     observed.eventQuery = eventArrived
       && discovery.candidates.length === fixture.expectedDiscoveryCount
-      && sftp != null;
+      && sftp != null
+      && extra != null
+      && wsd != null;
 
-    let sftpRow: HTMLElement | null = null;
-    while (sftpRow == null && performance.now() < deadline) {
-      sftpRow = Array.from(
-        locationsOverlay.querySelectorAll<HTMLElement>('[role="option"]'),
-      ).find((row) => row.textContent?.includes(fixture.sftpHost)) ?? null;
-      if (sftpRow == null) await sleep(50);
+    let rows: HTMLElement[] = [];
+    let sftpRow: HTMLElement | undefined;
+    let extraRow: HTMLElement | undefined;
+    let wsdRow: HTMLElement | undefined;
+    while ((sftpRow == null || extraRow == null || wsdRow == null) && performance.now() < deadline) {
+      rows = Array.from(locationsOverlay.querySelectorAll<HTMLElement>('[role="option"]'));
+      sftpRow = rows.find((row) => row.textContent?.includes(fixture.sftpHost));
+      extraRow = rows.find((row) => row.textContent?.includes(fixture.extraHost));
+      wsdRow = rows.find((row) => row.textContent?.includes(fixture.wsdHost));
+      if (sftpRow == null || extraRow == null || wsdRow == null) await sleep(50);
     }
     observed.menuLive = document.querySelector('[data-testid="locations-overlay"]') === locationsOverlay
       && sftpRow != null
-      && locationsOverlay.contains(sftpRow);
-    if (!observed.menuLive || sftpRow == null) {
-      console.error("networking autorun: SFTP row did not render in the still-open overlay");
+      && extraRow != null
+      && wsdRow != null
+      && locationsOverlay.contains(sftpRow)
+      && locationsOverlay.contains(extraRow)
+      && locationsOverlay.contains(wsdRow)
+      && extraRow.textContent?.includes(fixture.deviceLabel) === true
+      && extraRow.textContent?.includes("Use external client") === true
+      && wsdRow.textContent?.includes("Mount with OS") === true
+      && locationsOverlay.textContent?.includes(fixture.deviceInfoServiceType) === false
+      && locationsOverlay.textContent?.includes(fixture.partialErrorService) === true;
+    if (!observed.menuLive || sftpRow == null || extraRow == null || wsdRow == null) {
+      console.error("networking autorun: broader rows did not render in the still-open overlay");
+      await finish();
+      return;
+    }
+
+    const loadConnectionState = async () => {
+      const result = await query("Connections");
+      if (!("Connections" in result)) {
+        throw new Error(`expected a Connections result, got ${Object.keys(result)[0]}`);
+      }
+      return result.Connections;
+    };
+    let advisoryBefore;
+    try {
+      const [workspaceBefore, connectionsBefore] = await Promise.all([
+        loadWorkspace(),
+        loadConnectionState(),
+      ]);
+      advisoryBefore = captureNetworkingAdvisoryState(
+        coreCommands.issuedCommandCount,
+        workspaceBefore,
+        connectionsBefore,
+      );
+    } catch (error) {
+      console.error("networking autorun: could not snapshot advisory state", error);
+      await finish();
+      return;
+    }
+
+    extraRow.click();
+    wsdRow.click();
+    await coreCommands.awaitIdle();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    await coreCommands.awaitIdle();
+    try {
+      const [workspaceAfter, connectionsAfter] = await Promise.all([
+        loadWorkspace(),
+        loadConnectionState(),
+      ]);
+      const advisoryAfter = captureNetworkingAdvisoryState(
+        coreCommands.issuedCommandCount,
+        workspaceAfter,
+        connectionsAfter,
+      );
+      observed.advisoryInert = networkingAdvisoryStateUnchanged(advisoryBefore, advisoryAfter)
+        && document.querySelector('[data-testid="locations-overlay"]') === locationsOverlay
+        && locationsOpen()
+        && !connectionsOpen()
+        && document.querySelector('[data-testid="connections-overlay"]') == null;
+    } catch (error) {
+      console.error("networking autorun: could not verify advisory state", error);
       await finish();
       return;
     }
