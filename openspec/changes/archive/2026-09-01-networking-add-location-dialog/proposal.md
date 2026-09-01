@@ -25,3 +25,5 @@ None.
 ## Impact
 
 The change is limited to the desktop frontend, its existing autorun/e2e proof, the two affected capability specs, and user documentation. It changes no Rust API shape, credential contract, mount ownership, or dependency. SFTP remains Helm-owned and secret-free on disk; SMB remains an OS-owned handoff. The design follows existing overlay controllers and shell styling; no separate high-risk design surface is introduced.
+
+No ADR — non-architectural change
