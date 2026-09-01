@@ -108,7 +108,7 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli watch [PATH] [--take N]` | Print live `ListingUpdated` events as the directory changes |
 | `helm-cli drives` | Enumerate mount roots with available/total capacity (`--kind`, `--require-network`, optional `--drives-fixture`) |
 | `helm-cli discover` | Browse LAN DNS-SD for SMB/SFTP (`--discovery-fixture`, optional `--drives-fixture`, `--timeout-ms`) |
-| `helm-cli smb-assist <HOST> <SHARE> [--open]` | Print the validated OS-owned SMB plan; `--open` runs Open (URL handler, then a matching network Location or a typed failure) |
+| `helm-cli smb-assist <HOST> <SHARE> [--open]` | Print the validated OS-owned SMB plan; `--open` runs Open (OS mount argv, then a matching network Location or a typed failure) |
 | `helm-cli connections` | Saved remotes: `list` / `save` / `delete` / `connect` (`--store`, passwords stay in keychain) |
 | `helm-cli settings [set <FIELD> <VALUE>]` | Show settings (bare) or set one field against `settings.toml` (`--store`, default `data_dir()/settings.toml`); no desktop shell required (P2) — see § Settings fields for every field and value |
 | `helm-cli find [--root PATH] [--name PATTERN] [--content NEEDLE]` | Recursive name (+ optional UTF-8 content) find; prints a bounded hit window |
@@ -660,7 +660,7 @@ in Helm. There is no in-app SMB client in the default build (spike:
 `spikes/smb-viability/`; decision: ADR-0038).
 
 For an explicit, non-secret handoff, print the shared platform plan without opening
-anything, or add `--open` to run the same Open sequence as the dialog (URL handler,
+anything, or add `--open` to run the same Open sequence as the dialog (OS mount argv,
 refresh Locations, success only when a matching network Location is listed):
 
 ```bash
@@ -672,8 +672,9 @@ The desktop **Add network location** SMB form uses **Open** (no Preview click) a
 same plan. Copying the command never executes it. Open navigates the pane when the OS
 mount appears as a network Location; opener or missing-Location failures stay typed and
 do not claim success. Helm never collects SMB credentials or owns mount lifecycle
-(ADR-0090). Interactive Open uses the platform URL handler; Connect at startup for a
-flagged `kind=smb` row spawns the planner mount argv (`gio mount <url>` on Linux). Helm
+(ADR-0090 / ADR-0092). Interactive Open and connect spawn the planner mount argv
+(`gio mount <url>` on Linux) so the OS credential dialog can appear. Connect at
+startup for a flagged `kind=smb` row uses the same argv with a short wait. Helm
 does not claim it mounted the share itself.
 
 **Linux (CIFS/SMB example):**
@@ -856,7 +857,7 @@ helm-cli connections save \
 
 helm-cli connections list [--store PATH]
 helm-cli connections connect nas-media [--store PATH]   # SFTP password from keychain
-helm-cli connections connect media [--store PATH]       # SMB: URL handler, no password
+helm-cli connections connect media [--store PATH]       # SMB: OS mount argv, no password
 helm-cli connections delete nas-media [--store PATH]
 ```
 

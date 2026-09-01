@@ -7,8 +7,7 @@
 
 use std::path::PathBuf;
 
-use helm_platform::opener::SMB_URL_WAIT_BUDGET;
-use helm_platform::smb_mount::plan_smb_mount;
+use helm_platform::opener::{SMB_INTERACTIVE_MOUNT_WAIT, SMB_URL_WAIT_BUDGET};
 use helm_vfs::SftpConnectOptions;
 
 use crate::connections::{ConnectionKind, ConnectionStore, SavedConnection};
@@ -101,7 +100,12 @@ impl Workspace {
                 false,
                 Some(saved.nickname),
             ),
-            ConnectionKind::Smb => self.connect_saved_smb(saved, SmbOpenInvoke::UrlHandler, true),
+            ConnectionKind::Smb => self.connect_saved_smb(
+                saved,
+                SMB_INTERACTIVE_MOUNT_WAIT,
+                true,
+                "connections.connect",
+            ),
         }
     }
 
@@ -109,47 +113,21 @@ impl Workspace {
     ///
     /// `open_pane` opens a matching network Location in the workspace active
     /// pane (CLI `connections.connect` has no pane argument). Auto-reconnect
-    /// passes `false`.
+    /// passes `false` and the short wait bound.
     fn connect_saved_smb(
         &mut self,
         saved: SavedConnection,
-        invoke: SmbOpenInvoke,
+        budget: std::time::Duration,
         open_pane: bool,
+        command_id: &str,
     ) -> Result<String> {
         let share = require_smb_share(&saved)?;
-        let plan =
-            plan_smb_mount(&saved.host, share).map_err(|err| CoreError::InvalidArguments {
-                id: "connections.connect".to_owned(),
-                message: err.to_string(),
-            })?;
-        let opener_result = match invoke {
-            SmbOpenInvoke::UrlHandler => self
-                .system_opener
-                .open_url_wait(&plan.url, SMB_URL_WAIT_BUDGET),
-            SmbOpenInvoke::MountArgv => self
-                .system_opener
-                .invoke_wait(&plan.invoke, SMB_URL_WAIT_BUDGET),
-        };
-        opener_result.map_err(|err| CoreError::SystemOpenLaunch {
-            reason: err.to_string(),
-        })?;
-
-        let id = self.match_smb_after_refresh(&saved.host, share)?;
+        let id = self.ensure_smb_network_location(&saved.host, share, budget, command_id)?;
         if open_pane {
             let pane = self.active_side();
             self.open_location(&id, pane)?;
         }
         Ok(id)
-    }
-
-    fn match_smb_after_refresh(&self, host: &str, share: &str) -> Result<String> {
-        self.matching_smb_location_after_refresh(host, share)
-            .ok_or_else(|| CoreError::InvalidArguments {
-                id: "connections.connect".to_owned(),
-                message: format!(
-                    "SMB share `{share}` on `{host}` did not appear as a network Location"
-                ),
-            })
     }
 
     /// Best-effort connect for every saved entry with `auto_reconnect = true`.
@@ -176,7 +154,7 @@ impl Workspace {
             let result = match saved.kind {
                 ConnectionKind::Sftp => self.connect_saved(&nickname, opts),
                 ConnectionKind::Smb => {
-                    self.connect_saved_smb(saved, SmbOpenInvoke::MountArgv, false)
+                    self.connect_saved_smb(saved, SMB_URL_WAIT_BUDGET, false, "connections.connect")
                 }
             };
             match result {
@@ -201,11 +179,6 @@ fn require_smb_share(saved: &SavedConnection) -> Result<&str> {
                 saved.nickname
             ),
         })
-}
-
-enum SmbOpenInvoke {
-    UrlHandler,
-    MountArgv,
 }
 
 #[cfg(test)]
@@ -690,6 +663,23 @@ mod tests {
         );
     }
 
+    struct AppearOnRefreshProbe {
+        matching: DriveEntry,
+        base: DriveSnapshot,
+        calls: AtomicUsize,
+    }
+
+    impl DriveProbe for AppearOnRefreshProbe {
+        fn probe(&self) -> DriveSnapshot {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            let mut snapshot = self.base.clone();
+            if n >= 1 {
+                snapshot.entries.push(self.matching.clone());
+            }
+            snapshot
+        }
+    }
+
     #[test]
     fn connect_saved_smb_opens_matching_network_location_without_password() {
         let host = "atheneum";
@@ -731,14 +721,11 @@ mod tests {
             .connect_saved("media", &AutoReconnectOptions::default())
             .expect("smb connect");
 
-        assert_eq!(
-            fake.opened_urls(),
-            vec![plan.url.clone()],
-            "interactive connect must use the URL handler with the planner URL"
-        );
         assert!(
-            fake.mounted_urls().is_empty(),
-            "interactive connect must not invoke mount argv"
+            fake.opened_urls().is_empty() && fake.mounted_invokes().is_empty(),
+            "already-listed matching Location must not spawn, opened={:?} invokes={:?}",
+            fake.opened_urls(),
+            fake.mounted_invokes()
         );
         assert!(
             !plan.url.contains('@'),
@@ -821,10 +808,9 @@ mod tests {
     }
 
     #[test]
-    fn auto_reconnect_smb_invokes_mount_argv_not_url_handler() {
+    fn auto_reconnect_smb_skips_spawn_when_matching_location_already_listed() {
         let host = "atheneum";
         let share = "multimedia";
-        let plan = plan_smb_mount(host, share).expect("fixture plan");
         let (matching_root, other_root) = smb_network_roots(host, share);
 
         let probe = FixedProbe {
@@ -866,26 +852,10 @@ mod tests {
             "flagged SMB remount should succeed, failures={:?}",
             report.failures
         );
-        let expected_mount_target = plan
-            .invoke
-            .iter()
-            .find(|part| part.starts_with("smb://"))
-            .or_else(|| plan.invoke.last())
-            .cloned()
-            .expect("mount argv has a target");
-        assert_eq!(
-            fake.mounted_urls(),
-            vec![expected_mount_target],
-            "startup remount must invoke mount argv for the planner URL"
-        );
-        assert_eq!(
-            fake.mounted_invokes(),
-            vec![plan.invoke.clone()],
-            "startup remount must spawn the structured invoke argv, not a shell command"
-        );
         assert!(
-            fake.opened_urls().is_empty(),
-            "startup remount must not use the URL handler, opened={:?}",
+            fake.mounted_invokes().is_empty() && fake.opened_urls().is_empty(),
+            "already-listed matching Location must not spawn on auto-reconnect, invokes={:?} opened={:?}",
+            fake.mounted_invokes(),
             fake.opened_urls()
         );
         assert!(
@@ -905,6 +875,149 @@ mod tests {
             .connected_nicknames
             .iter()
             .any(|name| name == "manual-smb"));
+    }
+
+    #[test]
+    fn auto_reconnect_smb_invokes_mount_argv_when_location_appears_after_wait() {
+        let host = "nas.local";
+        let share = "Public";
+        let plan = plan_smb_mount(host, share).expect("fixture plan");
+        let (matching_root, other_root) = smb_network_roots(host, share);
+
+        let probe = AppearOnRefreshProbe {
+            matching: entry(&matching_root, host, VolumeKind::Network),
+            base: DriveSnapshot {
+                entries: vec![
+                    entry("/", "/", VolumeKind::System),
+                    entry(&other_root, "fileserver.lan", VolumeKind::Network),
+                ],
+                errors: Vec::new(),
+            },
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/mnt")
+            .dir("/mnt/fileserver.lan")
+            .dir(&other_root)
+            .dir("/mnt/nas.local")
+            .dir(&matching_root)
+            .build();
+        let mut ws = workspace_with_drives(vfs, "/", "/", DriveCache::new(Box::new(probe)));
+        let fake = Arc::new(FakeOpener::new());
+        ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
+
+        let (_dir, store) = temp_connection_store();
+        store
+            .save(sample_smb("media", host, share, true))
+            .expect("save flagged smb");
+        ws.set_connection_store(store);
+
+        let report = ws.run_auto_reconnect(&AutoReconnectOptions::default());
+        assert_eq!(report.connected_nicknames, vec!["media".to_owned()]);
+        assert!(report.failures.is_empty(), "failures={:?}", report.failures);
+        assert_eq!(fake.mounted_invokes(), vec![plan.invoke.clone()]);
+        assert!(fake.opened_urls().is_empty());
+        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/"));
+    }
+
+    #[test]
+    fn connect_saved_smb_invokes_mount_argv_when_location_appears_after_wait() {
+        let host = "nas.local";
+        let share = "Public";
+        let plan = plan_smb_mount(host, share).expect("fixture plan");
+        let (matching_root, other_root) = smb_network_roots(host, share);
+
+        let probe = AppearOnRefreshProbe {
+            matching: entry(&matching_root, host, VolumeKind::Network),
+            base: DriveSnapshot {
+                entries: vec![
+                    entry("/", "/", VolumeKind::System),
+                    entry(&other_root, "fileserver.lan", VolumeKind::Network),
+                ],
+                errors: Vec::new(),
+            },
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/home")
+            .dir("/mnt")
+            .dir("/mnt/fileserver.lan")
+            .dir(&other_root)
+            .dir("/mnt/nas.local")
+            .dir(&matching_root)
+            .build();
+        let mut ws = workspace_with_drives(vfs, "/home", "/home", DriveCache::new(Box::new(probe)));
+        let fake = Arc::new(FakeOpener::new());
+        ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
+
+        let (_dir, store) = temp_connection_store();
+        store
+            .save(sample_smb("media", host, share, false))
+            .expect("save smb");
+        ws.set_connection_store(store);
+
+        let id = ws
+            .connect_saved("media", &AutoReconnectOptions::default())
+            .expect("smb connect");
+        assert_eq!(fake.mounted_invokes(), vec![plan.invoke.clone()]);
+        assert!(fake.opened_urls().is_empty());
+        assert_eq!(
+            ws.column(ws.active_side()).active().path(),
+            &vp(&matching_root)
+        );
+        assert!(id.starts_with("loc:"));
+    }
+
+    #[test]
+    fn connect_saved_smb_failed_child_with_matching_location_still_succeeds() {
+        let host = "nas.local";
+        let share = "Public";
+        let plan = plan_smb_mount(host, share).expect("fixture plan");
+        let (matching_root, other_root) = smb_network_roots(host, share);
+
+        let probe = AppearOnRefreshProbe {
+            matching: entry(&matching_root, host, VolumeKind::Network),
+            base: DriveSnapshot {
+                entries: vec![
+                    entry("/", "/", VolumeKind::System),
+                    entry(&other_root, "fileserver.lan", VolumeKind::Network),
+                ],
+                errors: Vec::new(),
+            },
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/home")
+            .dir("/mnt")
+            .dir("/mnt/fileserver.lan")
+            .dir(&other_root)
+            .dir("/mnt/nas.local")
+            .dir(&matching_root)
+            .build();
+        let mut ws = workspace_with_drives(vfs, "/home", "/home", DriveCache::new(Box::new(probe)));
+        let fake = Arc::new(FakeOpener::new());
+        fake.fail_url_with(&plan.url, "already mounted");
+        ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
+
+        let (_dir, store) = temp_connection_store();
+        store
+            .save(sample_smb("media", host, share, false))
+            .expect("save smb");
+        ws.set_connection_store(store);
+
+        let id = ws
+            .connect_saved("media", &AutoReconnectOptions::default())
+            .expect("matching Location after a failed child must still succeed");
+        assert_eq!(fake.failed_invokes(), vec![plan.invoke.clone()]);
+        assert!(fake.mounted_invokes().is_empty());
+        assert_eq!(
+            ws.column(ws.active_side()).active().path(),
+            &vp(&matching_root)
+        );
+        assert!(id.starts_with("loc:"));
     }
 
     #[test]
@@ -941,8 +1054,8 @@ mod tests {
             "typed miss must name the missing Location, got {rendered}"
         );
         assert_secret_free(&rendered);
-        assert_eq!(fake.opened_urls(), vec![plan.url.clone()]);
-        assert!(fake.mounted_urls().is_empty());
+        assert_eq!(fake.mounted_invokes(), vec![plan.invoke.clone()]);
+        assert!(fake.opened_urls().is_empty());
         assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/home"));
     }
 

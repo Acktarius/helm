@@ -28,9 +28,9 @@ completion. Core and CLI callers supply only host and share; the command boundar
 rebuilds the plan so an arbitrary caller-provided URL cannot reach the opener.
 
 The handoff never requests, carries, or stores credentials. Interactive Open
-still uses the OS URL handler, not a mount executable. Quiet startup remount
-via planner argv is ADR-0092. The handoff does not prove authentication
-succeeded unless a matching network Location is listed (ADR-0092).
+and startup remount spawn the planner mount argv (ADR-0092); they do not treat
+handler start as success. The handoff does not prove authentication succeeded
+unless a matching network Location is listed (ADR-0092).
 ADR-0038's no in-app SMB provider and OS-owned mount policy remain in force.
 
 ## Alternatives considered

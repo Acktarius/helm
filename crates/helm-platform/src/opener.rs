@@ -38,9 +38,13 @@ use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
-/// Bound for SMB URL-handler and mount-argv waits. Success does not mean the
-/// share is mounted.
+/// Bound for SMB URL-handler waits and startup remount. Success does not mean
+/// the share is mounted. Short enough that a hung child detaches instead of
+/// blocking workspace open.
 pub const SMB_URL_WAIT_BUDGET: Duration = Duration::from_secs(2);
+
+/// Bound for interactive SMB mount (`gio mount` waits on the OS auth dialog).
+pub const SMB_INTERACTIVE_MOUNT_WAIT: Duration = Duration::from_secs(300);
 
 /// Failures from launching the system opener.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -482,6 +486,8 @@ struct FakeOpenerState {
     mounted_urls: Vec<String>,
     /// Successfully invoked mount argv vectors, in call order.
     mounted_invokes: Vec<Vec<String>>,
+    /// Mount argv vectors from failed [`SystemOpener::invoke_wait`] calls.
+    failed_invokes: Vec<Vec<String>>,
 }
 
 impl FakeOpener {
@@ -555,6 +561,16 @@ impl FakeOpener {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.mounted_invokes.clone()
     }
+
+    /// Mount argv vectors from failed [`SystemOpener::invoke_wait`] calls, in
+    /// call order. Successful invokes are not included.
+    pub fn failed_invokes(&self) -> Vec<Vec<String>> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.failed_invokes.clone()
+    }
 }
 
 impl SystemOpener for FakeOpener {
@@ -619,10 +635,9 @@ impl SystemOpener for FakeOpener {
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for part in argv {
-            if let Some(reason) = fake_url_failure(&guard, part) {
-                return Err(reason);
-            }
+        if let Some(reason) = argv.iter().find_map(|part| fake_url_failure(&guard, part)) {
+            guard.failed_invokes.push(argv.to_vec());
+            return Err(reason);
         }
         guard.mounted_invokes.push(argv.to_vec());
         if let Some(url) = mounted_url_from_argv(argv) {
@@ -791,6 +806,7 @@ mod tests {
             other => panic!("expected OpenerError::UrlFailed, got {other:?}"),
         }
         assert!(fake.mounted_invokes().is_empty());
+        assert_eq!(fake.failed_invokes(), vec![invoke.clone()]);
         assert!(fake.mounted_urls().is_empty());
         assert!(fake.opened_urls().is_empty());
     }
@@ -982,6 +998,11 @@ mod tests {
     #[test]
     fn smb_url_wait_budget_is_two_seconds() {
         assert_eq!(SMB_URL_WAIT_BUDGET, Duration::from_secs(2));
+    }
+
+    #[test]
+    fn smb_interactive_mount_wait_is_five_minutes() {
+        assert_eq!(SMB_INTERACTIVE_MOUNT_WAIT, Duration::from_secs(300));
     }
 
     #[cfg(target_os = "linux")]

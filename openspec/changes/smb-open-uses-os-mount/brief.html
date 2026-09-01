@@ -1,0 +1,61 @@
+<!-- forge-brief-specs-hash:8d0ab9f8af7720a8 -->
+<!-- forge-brief-specs-hash:pending -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Helm — Open SMB with the OS login dialog</title>
+  <style>
+    :root { color-scheme: light; font-family: ui-sans-serif, system-ui, sans-serif; background: #f7f8fa; color: #172033; }
+    body { max-width: 48rem; margin: 0 auto; padding: 2.5rem 1.5rem 4rem; line-height: 1.55; }
+    h1 { font-size: 2rem; line-height: 1.15; } h2 { margin-top: 2rem; font-size: 1.25rem; }
+    p, li { max-width: 70ch; } code { font-size: .92em; }
+    .boundary { padding: 1rem; background: #e9eef8; border-radius: .5rem; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>Open SMB with the OS login dialog</h1>
+
+  <h2>TL;DR</h2>
+  <p>Clicking <strong>Open</strong> on Linux will run the same <code>gio mount</code> command the grey box already shows. That is what brings up Cinnamon/Nemo’s “Authentication Required” window. After you sign in (or connect as a guest) and the share appears as a network location, Helm puts it in the pane.</p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>The OS password/guest dialog, not a silent GVfs “not mounted” failure in two seconds.</li>
+    <li>Helm waits while you type (up to five minutes). The pane still only moves when the share is listed.</li>
+    <li>If the share is already mounted, Open just navigates — no extra dialog.</li>
+    <li>Connect at startup still asks the OS to remount quietly and will not stall app launch on a password window.</li>
+    <li>Helm still does not store an SMB password and still is not an SMB client.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>The OS mounts the share. Helm lists that mount and opens it. Interactive Open uses the mount command so GVfs can ask who you are. Startup remount uses the same command with a short wait so launch stays usable if the NAS is offline.</p>
+  <pre class="mermaid">
+flowchart TD
+  A[Open] --> B{Already mounted?}
+  B -->|yes| C[Open in active pane]
+  B -->|no| D["gio mount (OS login dialog)"]
+  D --> E{Share appears?}
+  E -->|yes| C
+  E -->|error / timeout| F[Show the OS error, pane stays put]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <p>Rebuild the desktop. Open an unmounted share such as <code>smb://atheneum.local./storage</code>. You should see the system Authentication Required dialog. After a successful mount, the Helm pane shows that share. CLI <code>smb-assist --open</code> and <code>connections connect</code> follow the same path.</p>
+
+  <h2>Risks and open questions</h2>
+  <p>Helm’s Open button stays busy until the OS dialog finishes or five minutes pass. If you cancel the dialog, you get an error and can try again. Connect at startup will not wait for a password; it records a failure and the app still opens. No open product questions remain.</p>
+
+  <h2>Out of scope</h2>
+  <div class="boundary">No in-app SMB client, no Helm-stored SMB passwords, no NFS/WebDAV saved kinds, no dialog layout redesign.</div>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Open/connect use the OS mount command — 1 task.</li>
+    <li>Headless product loop and docs — 1 task.</li>
+  </ul>
+</body>
+</html>

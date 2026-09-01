@@ -480,7 +480,6 @@ fn judge(
     fixture: &FixtureFacts,
     domain: &DomainVerdict,
     plan: &helm_api::SmbMountAssistance,
-    opened_urls: &[String],
     connections: &[helm_api::ConnectionInfo],
 ) -> NetworkingVerdict {
     let smb_correlated = domain.smb_correlated
@@ -514,8 +513,8 @@ fn judge(
     let assisted_copied = result.assisted_copied
         && result.assisted_copied_command.as_deref() == Some(plan.command.as_str());
     let assisted_opened = result.assisted_opened
-        && opened_urls.len() == 1
-        && opened_urls.first().map(String::as_str) == Some(plan.url.as_str());
+        && fixture.opener.mounted_urls() == vec![plan.url.clone()]
+        && fixture.opener.opened_urls().is_empty();
     let manual_route = result.manual_dialog
         && result.manual_address_filled
         && result.manual_saved
@@ -642,9 +641,8 @@ pub(crate) fn report_networking_result(
         let domain = fresh_domain_verdict(&state, fixture)?;
         let plan = fresh_assistance(&state, fixture)?;
         let connections = fresh_connections(&state)?;
-        let opened_urls = fixture.opener.opened_urls();
         Ok::<_, String>((
-            judge(&result, fixture, &domain, &plan, &opened_urls, &connections),
+            judge(&result, fixture, &domain, &plan, &connections),
             fixture.clone(),
         ))
     })
@@ -739,6 +737,7 @@ pub(crate) fn report_networking_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use helm_platform::opener::SystemOpener;
 
     #[test]
     fn fixture_keeps_reachable_and_unavailable_network_siblings() {
@@ -817,6 +816,12 @@ mod tests {
     }
 
     fn fixture_facts() -> FixtureFacts {
+        let opener = Arc::new(FakeOpener::new());
+        let plan = helm_platform::smb_mount::plan_smb_mount(ASSISTED_SMB_HOST, ASSISTED_SMB_SHARE)
+            .expect("valid fixture plan");
+        opener
+            .invoke_wait(&plan.invoke, std::time::Duration::from_secs(1))
+            .expect("record assisted mount argv");
         FixtureFacts {
             reachable_label: REACHABLE_LABEL.to_owned(),
             reachable_root: "/root/office-nas".to_owned(),
@@ -837,7 +842,7 @@ mod tests {
             expected_discovery_count: 5,
             drive_error_kind: "DriveUnavailable".to_owned(),
             release: Arc::new(AtomicBool::new(false)),
-            opener: Arc::new(FakeOpener::new()),
+            opener,
         }
     }
 
@@ -897,13 +902,11 @@ mod tests {
         domain: &DomainVerdict,
     ) -> NetworkingVerdict {
         let plan = passing_plan();
-        let opened = vec![plan.url.clone()];
         judge(
             result,
             fixture,
             domain,
             &plan,
-            &opened,
             &[passing_manual_connection()],
         )
     }

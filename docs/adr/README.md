@@ -95,4 +95,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0089 | Composite LAN discovery bounds Publication Services probes | Accepted | 2026-08-31 |
 | 0090 | SMB assistance hands validated URLs to the OS opener | Accepted | 2026-08-31 |
 | 0091 | Reconnect saved SFTP locations before remote session restore | Accepted | 2026-08-31 |
-| 0092 | SMB Open waits for a Location; saved SMB remounts via planner argv | Accepted | 2026-09-01 |
+| 0092 | SMB Open waits for a Location; Open uses OS mount argv | Accepted | 2026-09-01 |

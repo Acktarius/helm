@@ -42,7 +42,7 @@ fn write_platform_recorder(dir: &Path, argv_log: &Path) {
     use std::os::unix::fs::PermissionsExt;
 
     #[cfg(target_os = "linux")]
-    let recorder = dir.join("xdg-open");
+    let recorder = dir.join("gio");
     #[cfg(target_os = "macos")]
     let recorder = dir.join("open");
 
@@ -119,7 +119,8 @@ fn explicit_open_fails_without_a_matching_location_and_does_not_print_handler_su
     )
     .expect_err("open without a matching Location must fail");
 
-    assert_eq!(opener.opened_urls(), vec![expected.url]);
+    assert_eq!(opener.mounted_invokes(), vec![expected.invoke.clone()]);
+    assert!(opener.opened_urls().is_empty());
     let text = err.to_string();
     let lower = text.to_ascii_lowercase();
     assert!(
@@ -157,7 +158,7 @@ fn binary_preview_prints_the_stable_plan_without_opening_anything() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn binary_open_passes_the_canonical_url_as_the_only_handler_argument() {
+fn binary_open_records_planner_mount_argv_not_url_handler() {
     let dir = tempfile::tempdir().expect("tempdir");
     let argv_log = dir.path().join("url-opener-argv.txt");
     write_platform_recorder(dir.path(), &argv_log);
@@ -186,7 +187,14 @@ fn binary_open_passes_the_canonical_url_as_the_only_handler_argument() {
         String::from_utf8_lossy(&output.stderr)
     );
     let argv = wait_for_argv(&argv_log, Duration::from_secs(3));
-    assert_eq!(argv.lines().collect::<Vec<_>>(), vec![expected.url]);
+    assert_eq!(
+        argv.lines().collect::<Vec<_>>(),
+        expected.invoke[1..]
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        "binary --open must spawn the planner mount argv (PATH-hijacked program omitted)"
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let combined = format!("{stdout}\n{stderr}").to_ascii_lowercase();

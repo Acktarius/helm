@@ -84,10 +84,15 @@ fn registered_command_rebuilds_and_opens_only_the_validated_url() {
                 && message.to_ascii_lowercase().contains("did not appear")
     ));
 
+    let expected = plan_smb_mount("nas.local", "Team Files").expect("platform plan");
     assert_eq!(
-        fake.opened_urls(),
-        vec!["smb://nas.local/Team%20Files".to_owned()],
-        "the command must still hand only the planner URL to the opener"
+        fake.mounted_invokes(),
+        vec![expected.invoke.clone()],
+        "the command must hand the planner argv to invoke_wait"
+    );
+    assert!(
+        fake.opened_urls().is_empty(),
+        "must not use the URL handler"
     );
     assert!(fake.opened().is_empty(), "URL must not use the path port");
 }

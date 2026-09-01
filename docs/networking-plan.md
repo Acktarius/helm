@@ -241,18 +241,19 @@ ADR-0090 accepts this boundary for Slice 6:
   canonical `smb://host/share` URL, exact copyable command text, and structured
   mount argv.
 - **Copy command** copies that text; Helm never executes the copyable string.
-- **Open** (no Preview click) passes the validated URL to the OS handler. If a
-  matching network Location is already listed, Helm opens it and does not spawn.
-  After a handler wait, a matching Location opens in the invoking pane; an opener
-  error or missing Location is a typed failure with the pane unchanged.
-- **Connect at startup** for a flagged saved `kind=smb` row spawns the planner
-  mount argv (`gio mount <url>` on Linux), not the URL handler. Helm still does
+- **Open** (no Preview click) runs the planner mount argv (`gio mount` on Linux)
+  so the OS can show its credential dialog. If a matching network Location is
+  already listed, Helm opens it and does not spawn. After the wait, a matching
+  Location opens in the invoking pane; an opener error or missing Location is a
+  typed failure with the pane unchanged.
+- **Connect at startup** for a flagged saved `kind=smb` row uses the same argv
+  with a short wait so launch is not blocked on a password dialog. Helm still does
   not claim it mounted the share.
 
 Success is “a matching network Location is listed (and opened when a pane is
 given),” not “the handler started.” This refines rather than reverses ADR-0038:
-Helm does not hold SMB credentials or own mount lifecycle. Interactive Open uses
-the URL handler; startup remount uses mount argv.
+Helm does not hold SMB credentials or own mount lifecycle. Interactive Open and
+startup remount both use mount argv; startup uses a shorter wait.
 
 ### 4.4 Manual add is first-class and shipped
 

@@ -1,0 +1,12 @@
+{
+  "change": "smb-open-uses-os-mount",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "cli-smb-open-uses-os-mount-loop",
+      "cmd": "bash openspec/changes/smb-open-uses-os-mount/scripts/e2e-smb-open-uses-os-mount.sh",
+      "expect": "SMB_OPEN_USES_OS_MOUNT_OK .*saved=true .*listed=true .*already_mounted=true .*opener_failed=true .*gio_invoked=true .*autoreconnect=true .*secrets=false",
+      "timeoutMs": 180000
+    }
+  ]
+}

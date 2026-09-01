@@ -1,0 +1,33 @@
+{
+  "change": "smb-open-uses-os-mount",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "assisted-network-mount / Open sequence uses mount argv",
+      "library": "crates/helm-core/src/workspace/open_system.rs",
+      "runtimeOwner": "Workspace locations.open_smb_assist and helm-cli smb-assist --open",
+      "writes": "pane navigation to a matching network Location, or typed miss/opener error",
+      "reads": "host/share, planner invoke argv, optional pane, OS drive list after refresh",
+      "uiConsumer": "desktop Add network location Open and helm-cli smb-assist --open",
+      "evidence": "helm-core SMB assist tests with FakeOpener plus Forge e2e"
+    },
+    {
+      "capability": "connection-manager / saved SMB connect shares Open sequence",
+      "library": "crates/helm-core/src/workspace/connections.rs",
+      "runtimeOwner": "connections.connect and Workspace::run_auto_reconnect",
+      "writes": "matching network Location listed; auto-reconnect nickname or secret-free failure",
+      "reads": "saved host/share, planner invoke argv; no password",
+      "uiConsumer": "helm-cli connections connect and workspace open",
+      "evidence": "helm-core connect/auto-reconnect tests plus Forge e2e"
+    },
+    {
+      "capability": "system-open / interactive mount wait",
+      "library": "crates/helm-platform/src/opener.rs",
+      "runtimeOwner": "OsSystemOpener::invoke_wait called from locations.open_smb_assist",
+      "writes": "typed opener success or stderr/exit failure for planner argv",
+      "reads": "structured mount argv rebuilt from host/share",
+      "uiConsumer": "desktop dialog error text and CLI stderr",
+      "evidence": "helm-platform opener tests plus helm-cli PATH-hijack e2e"
+    }
+  ]
+}

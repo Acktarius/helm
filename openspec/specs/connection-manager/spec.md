@@ -54,8 +54,9 @@ MUST fail at load or save.
 `connections.connect` SHALL resolve a nickname to saved params. For `sftp` it
 SHALL mount an SFTP Location using the same connect semantics as
 `locations.connect` (including keychain password resolution). For `smb` it
-SHALL run the Open sequence for the saved host/share (URL handler, bounded
-wait, matching network Location, optional pane). Password MUST NOT be read
+SHALL run the Open sequence for the saved host/share (planner mount argv,
+interactive wait bound, skip spawn when already listed, matching network
+Location wins after a failed child, optional pane). Password MUST NOT be read
 from the connections store. SMB connect MUST NOT send a password argument.
 
 #### Scenario: Connect mounts remote Location
@@ -79,10 +80,11 @@ The workspace SHALL attempt to connect each saved entry with
 `auto_reconnect = true` when a connections store is configured and
 auto-reconnect is not disabled. SFTP attempts SHALL run before a configured
 session snapshot restores its tabs. SMB attempts SHALL use the mount-argv
-Open sequence without navigating a pane. Failures MUST NOT prevent the
-workspace from opening; successes MUST register Locations as for an explicit
-connect, and failures MUST remain available to the caller as a bounded,
-secret-free report.
+Open sequence with the short wait bound and without navigating a pane,
+including skip-if-listed and Location-wins after a failed child. Failures
+MUST NOT prevent the workspace from opening; successes MUST register
+Locations as for an explicit connect, and failures MUST remain available to
+the caller as a bounded, secret-free report.
 
 #### Scenario: Flagged entries connect on open
 - **WHEN** the store has one auto_reconnect entry with reachable fixture

@@ -1,8 +1,13 @@
-//! Open local paths and validated SMB URLs with the OS default handler.
+//! Open local paths with the OS default handler, and SMB shares via planner
+//! mount argv (`gio mount` on Linux) so the OS can authenticate.
 
 use std::sync::Arc;
 
-use helm_platform::opener::{OpenerError, OsSystemOpener, SystemOpener, SMB_URL_WAIT_BUDGET};
+use std::time::Duration;
+
+use helm_platform::opener::{
+    OpenerError, OsSystemOpener, SystemOpener, SMB_INTERACTIVE_MOUNT_WAIT,
+};
 use helm_platform::smb_mount::plan_smb_mount;
 use helm_vfs::{VPath, VfsError};
 
@@ -57,31 +62,49 @@ impl Workspace {
     }
 
     /// Open sequence: rebuild the plan from host/share, skip spawn when a
-    /// matching network Location is already listed, otherwise invoke the URL
-    /// handler with a bounded wait, refresh Locations, and open the pane when
-    /// provided. A typed opener error or a missing Location leaves the pane
-    /// unchanged.
+    /// matching network Location is already listed, otherwise invoke the
+    /// planner mount argv with the interactive wait bound, refresh Locations,
+    /// and open the pane when provided. A matching Location after invoke wins
+    /// even if the child failed. A typed opener error or a missing Location
+    /// leaves the pane unchanged.
     pub fn open_smb_assist(
         &mut self,
         host: &str,
         share: &str,
         pane: Option<PaneSide>,
     ) -> Result<()> {
+        let id = self.ensure_smb_network_location(
+            host,
+            share,
+            SMB_INTERACTIVE_MOUNT_WAIT,
+            "locations.open_smb_assist",
+        )?;
+        self.open_smb_location_in_pane(&id, pane)
+    }
+
+    /// Shared Open sequence for interactive assist, saved connect, and
+    /// auto-reconnect. `budget` is the child wait (interactive vs startup).
+    /// `command_id` labels plan and miss errors for the caller.
+    pub(super) fn ensure_smb_network_location(
+        &mut self,
+        host: &str,
+        share: &str,
+        budget: Duration,
+        command_id: &str,
+    ) -> Result<String> {
         let plan = plan_smb_mount(host, share).map_err(|err| CoreError::InvalidArguments {
-            id: "locations.open_smb_assist".to_owned(),
+            id: command_id.to_owned(),
             message: err.to_string(),
         })?;
         if let Some(id) = self.matching_listed_smb_location(host, share) {
-            return self.open_smb_location_in_pane(&id, pane);
+            return Ok(id);
         }
-        let opener_result = self
-            .system_opener
-            .open_url_wait(&plan.url, SMB_URL_WAIT_BUDGET);
+        let opener_result = self.system_opener.invoke_wait(&plan.invoke, budget);
         if let Some(id) = self.matching_smb_location_after_refresh(host, share) {
-            return self.open_smb_location_in_pane(&id, pane);
+            return Ok(id);
         }
         opener_result.map_err(map_open_system_launch)?;
-        Err(smb_share_did_not_appear(host, share))
+        Err(smb_share_did_not_appear(command_id, host, share))
     }
 
     /// Network Location already listed for this host/share, if any.
@@ -113,9 +136,9 @@ fn matching_smb_among(
     matching_smb_network_location(host, Some(share), locations).map(|location| location.id.clone())
 }
 
-fn smb_share_did_not_appear(host: &str, share: &str) -> CoreError {
+fn smb_share_did_not_appear(command_id: &str, host: &str, share: &str) -> CoreError {
     CoreError::InvalidArguments {
-        id: "locations.open_smb_assist".to_owned(),
+        id: command_id.to_owned(),
         message: format!("SMB share `{share}` on `{host}` did not appear as a network Location"),
     }
 }
@@ -664,13 +687,14 @@ mod tests {
             other => panic!("expected InvalidArguments for a miss, got {other:?}"),
         }
         assert_eq!(
-            fake.opened_urls(),
-            vec![plan.url.clone()],
-            "miss after wait must still have invoked the URL handler"
+            fake.mounted_invokes(),
+            vec![plan.invoke.clone()],
+            "miss after wait must still have invoked mount argv"
         );
         assert!(
-            fake.mounted_urls().is_empty() && fake.mounted_invokes().is_empty(),
-            "assist must not invoke mount argv"
+            fake.opened_urls().is_empty(),
+            "assist must not use the URL handler, opened={:?}",
+            fake.opened_urls()
         );
         assert_eq!(
             ws.column(PaneSide::Left).active().path(),
@@ -745,7 +769,7 @@ mod tests {
     }
 
     /// Matching Location is absent on the first probe (already-mounted check)
-    /// and appears only on refresh after the URL handler returns.
+    /// and appears only on refresh after the mount argv returns.
     struct AppearOnRefreshProbe {
         matching: DriveEntry,
         base: DriveSnapshot,
@@ -840,13 +864,84 @@ mod tests {
             "inactive pane must stay put"
         );
         assert_eq!(
-            fake.opened_urls(),
-            vec![plan.url.clone()],
-            "handoff must invoke the URL handler with the planner URL"
+            fake.mounted_invokes(),
+            vec![plan.invoke.clone()],
+            "handoff must invoke mount argv"
         );
         assert!(
-            fake.mounted_urls().is_empty() && fake.mounted_invokes().is_empty(),
-            "assist must use the URL handler, not mount argv"
+            fake.opened_urls().is_empty(),
+            "assist must not use the URL handler, opened={:?}",
+            fake.opened_urls()
+        );
+    }
+
+    #[test]
+    fn open_smb_assist_failed_child_with_matching_location_still_opens_pane() {
+        let host = "nas.local";
+        let share = "Public";
+        let plan = plan_smb_mount(host, share).expect("fixture plan");
+        let reason = "already mounted";
+        let (matching_root, other_root) = smb_network_roots(host, share);
+        let left_start = "/home";
+        let right_start = "/tmp";
+
+        let probe = AppearOnRefreshProbe {
+            matching: drive_entry(&matching_root, host, VolumeKind::Network),
+            base: DriveSnapshot {
+                entries: vec![
+                    drive_entry("/", "/", VolumeKind::System),
+                    drive_entry(&other_root, "fileserver.lan", VolumeKind::Network),
+                ],
+                errors: Vec::new(),
+            },
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir(left_start)
+            .dir(right_start)
+            .dir("/mnt")
+            .dir("/mnt/fileserver.lan")
+            .dir(&other_root)
+            .dir("/mnt/nas.local")
+            .dir(&matching_root)
+            .build();
+        let mut ws = workspace_with_drives(
+            vfs,
+            left_start,
+            right_start,
+            DriveCache::new(Box::new(probe)),
+        );
+        let fake = Arc::new(FakeOpener::new());
+        fake.fail_url_with(&plan.url, reason);
+        ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(
+                &mut ws,
+                "locations.open_smb_assist",
+                json!({
+                    "host": host,
+                    "share": share,
+                    "pane": "left"
+                }),
+            )
+            .expect("matching Location after a failed child must still succeed");
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &vp(&matching_root)
+        );
+        assert_eq!(ws.column(PaneSide::Right).active().path(), &vp(right_start));
+        assert_eq!(
+            fake.failed_invokes(),
+            vec![plan.invoke.clone()],
+            "Location-wins must still have invoked mount argv even when the child failed"
+        );
+        assert!(
+            fake.mounted_invokes().is_empty(),
+            "failed child must not record a successful invoke"
         );
     }
 }

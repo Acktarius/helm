@@ -2,18 +2,20 @@
 
 - **Status**: Accepted
 - **Date**: 2026-09-01
+- **Amended**: 2026-09-01 (interactive Open uses mount argv, not `xdg-open`)
 - **Area**: helm-platform / helm-core / helm-cli / desktop / connection-manager
 - **Related**: openspec/changes/archive/2026-09-01-networking-smb-open-save-reconnect/,
+  openspec/changes/smb-open-uses-os-mount/,
   ADR-0038, ADR-0040, ADR-0090
 
 ## Context
 
 ADR-0090 handed a validated `smb://` URL to the OS default handler and treated
 handler start as success. That produced a false “System file manager opened”
-when GVfs failed and the pane never moved. ADR-0040 persisted only `kind=sftp`
-and left SMB saved kinds out of scope. Users still needed Open to mean the
-active pane, typed failure when the share did not appear, and connect-at-startup
-without Helm becoming an SMB client.
+when GVfs failed and the pane never moved. The first revision of this ADR used
+`xdg-open` for interactive Open and `gio mount` only at startup. On Cinnamon /
+Nemo, `xdg-open smb://…` fails with GVfs “not mounted” and never shows the OS
+credential dialog; `gio mount <url>` does.
 
 ## Decision
 
@@ -23,19 +25,25 @@ do not reach the opener.
 
 Revise the handoff:
 
-- **Interactive Open / connect** uses the system URL handler (`xdg-open` /
-  `open` / `explorer`) with a bounded wait and captured stderr. Success is a
-  matching OS **network Location** opened in the caller pane when provided.
-  Already-listed matches MUST NOT spawn. Opener error or a missing Location is
-  a typed failure; the pane stays put. Helm MUST NOT claim it mounted the share
-  or that a file manager opened.
+- **Interactive Open / connect** spawns the planner’s structured mount argv
+  (Linux: `gio mount <url>`; macOS `open`; Windows `explorer` UNC) and waits
+  until the child exits or five minutes, then detaches. That is what lets the
+  OS show its login dialog. Success is a matching OS **network Location**
+  opened in the caller pane when provided. Already-listed matches MUST NOT
+  spawn. A matching Location after invoke wins even if the child exited
+  non-zero. Opener error with no Location, or a missing Location after a
+  successful child, is a typed failure; the pane stays put. Helm MUST NOT
+  claim it mounted the share or that a file manager opened.
 - **Startup auto-reconnect** for saved `kind=smb` with `auto_reconnect = true`
-  spawns the planner’s structured mount argv (Linux: `gio mount <url>`), waits
-  the same bound, and does not open a pane. This is the one allowed exception
-  to ADR-0090’s “never execute the copyable command.”
+  uses the same sequence with the short (~2s) wait bound and does not open a
+  pane, so workspace open is not blocked on a password dialog.
 - **Saved kind `smb`** is first-class in `connections.toml`: nickname, host,
   share, `auto_reconnect`. No SMB password in Helm, the API, or the keychain
   path used for SFTP.
+
+This is the allowed exception to ADR-0090’s original “never execute the
+copyable command”: Helm may spawn the planner argv, never a shell-joined
+string, and never with credentials.
 
 Local `file.open_system` stays detached.
 
@@ -43,8 +51,8 @@ Local `file.open_system` stays detached.
 
 - **Keep handler-start as success** — rejected: it is a false success when
   GVfs errors and the pane does not move.
-- **Use `gio mount` for interactive Open** — rejected: interactive auth belongs
-  in the OS URL handler; argv remount is for quiet startup.
+- **Keep `xdg-open` for interactive Open** — rejected after shipping: GVfs
+  fails with “not mounted” and never shows Authentication Required.
 - **Store an SMB password in Helm** — rejected: ADR-0038 / ADR-0037; the OS
   owns SMB credentials.
 - **In-app SMB provider** — rejected; ADR-0038 unchanged.
@@ -53,17 +61,17 @@ Local `file.open_system` stays detached.
 
 ### Positive
 
-- Open means the pane, or an honest error.
+- Open means the pane, or an honest error, and Linux users see the OS login
+  dialog.
 - Saved SMB places reconnect at startup without a Helm password prompt.
 - CLI, desktop dialog, and connection manager share one planner and one Open
   sequence for `locations.open_smb_assist`.
 
 ### Negative
 
-- `gio mount` on an already-mounted share can exit non-zero; saved-connect /
-  auto-reconnect still fail-closed on opener error before matching a Location
-  (leftover vs `locations.open_smb_assist`).
-- `connections.connect` still has no pane argument.
+- Interactive Open blocks the dialog until the OS mount finishes or five
+  minutes pass.
+- `connections.connect` still has no pane argument (CLI opens the active pane).
 
 ### Neutral
 
@@ -73,6 +81,7 @@ Local `file.open_system` stays detached.
 ## References
 
 - Change: `openspec/changes/archive/2026-09-01-networking-smb-open-save-reconnect/`
+- Follow-up: `openspec/changes/smb-open-uses-os-mount/`
 - Specs: `openspec/specs/assisted-network-mount/spec.md`,
   `openspec/specs/system-open/spec.md`,
   `openspec/specs/connection-manager/spec.md`

@@ -1093,14 +1093,14 @@ Pane directives require the literal side `left` or `right`."
         #[arg(long, default_value_t = 2000)]
         timeout_ms: u64,
     },
-    /// Preview an OS-owned SMB handoff, or explicitly open its validated URL.
+    /// Preview an OS-owned SMB handoff, or explicitly run the Open sequence.
     #[command(name = "smb-assist")]
     SmbAssist {
         /// SMB server hostname or IP address.
         host: String,
         /// Explicit share name on that server.
         share: String,
-        /// Open the validated URL with the system file manager.
+        /// Run the Open sequence (OS mount argv, then a matching network Location).
         #[arg(long)]
         open: bool,
         /// JSON drive-fixture file injected as the workspace [`DriveCache`]
@@ -5594,8 +5594,8 @@ pub fn run_discover(
 }
 
 /// Render the shared SMB assistance plan and optionally run the same Open
-/// sequence as `locations.open_smb_assist` (no pane): URL handler, refresh
-/// Locations, success only when a matching network Location is listed.
+/// sequence as `locations.open_smb_assist` (no pane): planner mount argv,
+/// refresh Locations, success only when a matching network Location is listed.
 pub fn run_smb_assist(
     host: &str,
     share: &str,
@@ -9681,10 +9681,11 @@ mod tests {
         );
         let expected = plan_smb_mount(host, share).expect("shared plan");
         assert_eq!(
-            opener.opened_urls(),
-            vec![expected.url],
-            "miss still invokes the URL handler"
+            opener.mounted_invokes(),
+            vec![expected.invoke.clone()],
+            "miss still invokes mount argv"
         );
+        assert!(opener.opened_urls().is_empty());
     }
 
     #[test]
@@ -9747,9 +9748,10 @@ mod tests {
             "SMB success must stay secret-free, got: {out}"
         );
         assert!(
-            opener.opened_urls().is_empty(),
-            "already-listed matching Location must not spawn the URL handler, got {:?}",
-            opener.opened_urls()
+            opener.opened_urls().is_empty() && opener.mounted_invokes().is_empty(),
+            "already-listed matching Location must not spawn, opened={:?} invokes={:?}",
+            opener.opened_urls(),
+            opener.mounted_invokes()
         );
     }
 
@@ -9798,7 +9800,6 @@ mod tests {
         let nickname = "media";
         let host = "atheneum";
         let share = "multimedia";
-        let expected = plan_smb_mount(host, share).expect("shared plan");
         let dir = tempfile::tempdir().expect("tempdir");
         let store = dir.path().join("connections.toml");
         let fixture_path = dir.path().join("drives.json");
@@ -9866,10 +9867,11 @@ mod tests {
             !lower.contains("password") && !lower.contains("passwd") && !out.contains('@'),
             "SMB connect must not require or print a password, got: {out}"
         );
-        assert_eq!(opener.opened_urls(), vec![expected.url]);
         assert!(
-            opener.mounted_urls().is_empty(),
-            "interactive connect must use the URL handler, not mount argv"
+            opener.opened_urls().is_empty() && opener.mounted_invokes().is_empty(),
+            "already-listed matching Location must not spawn, opened={:?} invokes={:?}",
+            opener.opened_urls(),
+            opener.mounted_invokes()
         );
     }
 }
