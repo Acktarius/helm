@@ -1,15 +1,40 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use helm_platform::opener::FakeOpener;
+use helm_platform::opener::{FakeOpener, SystemOpener};
 use helm_platform::smb_mount::plan_smb_mount;
 
 fn helm_cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_helm-cli"))
+}
+
+fn write_drives_fixture(path: &Path, entries: &[(&Path, &str, &str)]) {
+    let items: Vec<serde_json::Value> = entries
+        .iter()
+        .map(|(root, label, kind)| {
+            serde_json::json!({
+                "root": root,
+                "label": label,
+                "kind": kind,
+            })
+        })
+        .collect();
+    fs::write(
+        path,
+        serde_json::to_vec(&serde_json::Value::Array(items)).expect("json"),
+    )
+    .expect("write drives fixture");
+}
+
+fn non_matching_network_root(dir: &Path) -> PathBuf {
+    let root = dir.join("mnt").join("fileserver.lan").join("docs");
+    fs::create_dir_all(&root).expect("non-matching network root");
+    root
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -54,11 +79,17 @@ fn wait_for_argv(log: &Path, timeout: Duration) -> String {
 
 #[test]
 fn preview_uses_the_shared_plan_and_never_opens_a_handler() {
-    let opener = FakeOpener::new();
+    let opener = Arc::new(FakeOpener::new());
     let expected = plan_smb_mount("nas.local", "Team Files").expect("shared plan");
 
-    let rendered = helm_cli::run_smb_assist("nas.local", "Team Files", false, &opener)
-        .expect("preview succeeds");
+    let rendered = helm_cli::run_smb_assist(
+        "nas.local",
+        "Team Files",
+        false,
+        Arc::clone(&opener) as Arc<dyn SystemOpener>,
+        None,
+    )
+    .expect("preview succeeds");
 
     assert_eq!(
         rendered,
@@ -71,16 +102,35 @@ fn preview_uses_the_shared_plan_and_never_opens_a_handler() {
 }
 
 #[test]
-fn explicit_open_uses_the_planned_url_and_reports_only_handler_launch() {
-    let opener = FakeOpener::new();
+fn explicit_open_fails_without_a_matching_location_and_does_not_print_handler_success() {
+    let opener = Arc::new(FakeOpener::new());
     let expected = plan_smb_mount("nas.local", "Public").expect("shared plan");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture_path = dir.path().join("drives.json");
+    let other = non_matching_network_root(dir.path());
+    write_drives_fixture(&fixture_path, &[(&other, "fileserver.lan", "network")]);
 
-    let rendered =
-        helm_cli::run_smb_assist("nas.local", "Public", true, &opener).expect("open succeeds");
+    let err = helm_cli::run_smb_assist(
+        "nas.local",
+        "Public",
+        true,
+        Arc::clone(&opener) as Arc<dyn SystemOpener>,
+        Some(&fixture_path),
+    )
+    .expect_err("open without a matching Location must fail");
 
     assert_eq!(opener.opened_urls(), vec![expected.url]);
-    assert!(rendered.contains("handler: opened system file manager\n"));
-    assert!(!rendered.to_ascii_lowercase().contains("mounted"));
+    let text = err.to_string();
+    let lower = text.to_ascii_lowercase();
+    assert!(
+        lower.contains("did not appear"),
+        "typed missing-Location reason, got: {text}"
+    );
+    assert!(
+        !lower.contains("file manager opened") && !lower.contains("handler: opened"),
+        "must not print file-manager success on a miss, got: {text}"
+    );
+    assert!(!lower.contains("password"));
 }
 
 #[test]
@@ -112,23 +162,43 @@ fn binary_open_passes_the_canonical_url_as_the_only_handler_argument() {
     let argv_log = dir.path().join("url-opener-argv.txt");
     write_platform_recorder(dir.path(), &argv_log);
     let expected = plan_smb_mount("nas.local", "Team Files").expect("shared plan");
+    let fixture_path = dir.path().join("drives.json");
+    let other = non_matching_network_root(dir.path());
+    write_drives_fixture(&fixture_path, &[(&other, "fileserver.lan", "network")]);
 
     let output = helm_cli()
-        .args(["smb-assist", "nas.local", "Team Files", "--open"])
+        .args([
+            "smb-assist",
+            "nas.local",
+            "Team Files",
+            "--open",
+            "--drives-fixture",
+        ])
+        .arg(&fixture_path)
         .env("PATH", dir.path())
         .output()
         .expect("helm-cli runs");
 
     assert!(
-        output.status.success(),
-        "stderr:\n{}",
+        !output.status.success(),
+        "miss must fail the process; stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let argv = wait_for_argv(&argv_log, Duration::from_secs(2));
+    let argv = wait_for_argv(&argv_log, Duration::from_secs(3));
     assert_eq!(argv.lines().collect::<Vec<_>>(), vec![expected.url]);
-    let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
-    assert!(stdout.contains("handler: opened system file manager\n"));
-    assert!(!stdout.to_ascii_lowercase().contains("mounted"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let combined = format!("{stdout}\n{stderr}").to_ascii_lowercase();
+    assert!(
+        !combined.contains("file manager opened") && !combined.contains("handler: opened"),
+        "must not print file-manager success on a miss, stdout={stdout:?} stderr={stderr:?}"
+    );
+    assert!(
+        combined.contains("did not appear"),
+        "typed missing-Location reason, stderr={stderr:?}"
+    );
+    assert!(!combined.contains("password"));
 }
 
 #[test]

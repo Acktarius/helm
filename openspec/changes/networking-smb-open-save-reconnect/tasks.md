@@ -20,8 +20,8 @@
 
 ## 5. CLI
 
-- [ ] 5.1 `helm-cli connections save` accepts `--kind smb --share` and lists SMB rows without a password field.
-- [ ] 5.2 `smb-assist --open` and `connections connect` for SMB report Location success or typed failure; no “file manager opened” success on a miss.
+- [x] 5.1 `helm-cli connections save` accepts `--kind smb --share` and lists SMB rows without a password field.
+- [x] 5.2 `smb-assist --open` and `connections connect` for SMB report Location success or typed failure; no “file manager opened” success on a miss.
 
 ## 6. Add network location dialog
 

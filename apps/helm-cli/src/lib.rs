@@ -456,6 +456,26 @@ pub enum CliViewMode {
     Auto,
 }
 
+/// Connection kind accepted by `helm-cli connections save --kind`.
+///
+/// Mirrors [`helm_core::ConnectionKind`] lowercase strings without pulling
+/// clap into helm-core.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum CliConnectionKind {
+    #[default]
+    Sftp,
+    Smb,
+}
+
+impl From<CliConnectionKind> for ConnectionKind {
+    fn from(kind: CliConnectionKind) -> Self {
+        match kind {
+            CliConnectionKind::Sftp => Self::Sftp,
+            CliConnectionKind::Smb => Self::Smb,
+        }
+    }
+}
+
 /// Case transform accepted by `helm-cli multi-rename --case`.
 ///
 /// Mirrors [`helm_core::command::CaseArg`] lowercase wire strings without
@@ -1083,6 +1103,11 @@ Pane directives require the literal side `left` or `right`."
         /// Open the validated URL with the system file manager.
         #[arg(long)]
         open: bool,
+        /// JSON drive-fixture file injected as the workspace [`DriveCache`]
+        /// probe (CI / product-loop without a real NAS). Omitted → native OS
+        /// enumeration. See [`load_drives_fixture`].
+        #[arg(long, value_name = "FILE")]
+        drives_fixture: Option<PathBuf>,
     },
     /// Write stdin to `path`, replacing it atomically if it exists.
     Write {
@@ -1427,23 +1452,29 @@ pub enum ConnectionsAction {
         #[arg(long, value_name = "PATH")]
         store: Option<PathBuf>,
     },
-    /// Upsert a saved SFTP connection (no password — secrets stay in keychain).
+    /// Upsert a saved connection (no password — secrets stay in keychain).
     Save {
         /// Unique nickname within the store.
         #[arg(long)]
         nickname: String,
+        /// `sftp` (default) or `smb`.
+        #[arg(long, value_enum, default_value_t = CliConnectionKind::Sftp)]
+        kind: CliConnectionKind,
         /// Hostname or IP.
         #[arg(long)]
         host: String,
-        /// SSH username.
+        /// SSH username. Required for `--kind sftp`; omitted for SMB.
         #[arg(long)]
-        user: String,
-        /// TCP port (default 22).
+        user: Option<String>,
+        /// TCP port (default 22 for SFTP; unused for SMB).
         #[arg(long, default_value_t = 22)]
         port: u16,
-        /// Optional remote start path after connect.
+        /// Optional remote start path after connect (SFTP).
         #[arg(long)]
         remote_root: Option<String>,
+        /// SMB share name. Required for `--kind smb`.
+        #[arg(long)]
+        share: Option<String>,
         /// Flag this entry for auto-reconnect on workspace open.
         #[arg(long, default_value_t = false)]
         auto_reconnect: bool,
@@ -1484,6 +1515,11 @@ pub enum ConnectionsAction {
         /// Local pane root for the short-lived workspace (default: temp dir).
         #[arg(long, value_name = "DIR")]
         root: Option<PathBuf>,
+        /// JSON drive-fixture file injected as the workspace [`DriveCache`]
+        /// probe (CI / product-loop without a real NAS). Omitted → native OS
+        /// enumeration.
+        #[arg(long, value_name = "FILE")]
+        drives_fixture: Option<PathBuf>,
     },
 }
 
@@ -1753,8 +1789,19 @@ fn run_main_inner() -> Result<(), CliError> {
             print!("{out}");
             Ok(())
         }
-        Commands::SmbAssist { host, share, open } => {
-            let out = run_smb_assist(&host, &share, open, &OsSystemOpener::new())?;
+        Commands::SmbAssist {
+            host,
+            share,
+            open,
+            drives_fixture,
+        } => {
+            let out = run_smb_assist(
+                &host,
+                &share,
+                open,
+                Arc::new(OsSystemOpener::new()) as Arc<dyn SystemOpener>,
+                drives_fixture.as_deref(),
+            )?;
             print!("{out}");
             Ok(())
         }
@@ -4092,17 +4139,17 @@ fn format_discovered_locations(
     Ok(out)
 }
 
-/// Print one Location line (e.g. after `connections connect`). Field values
-/// are space-free by convention in fixtures; roots may still contain spaces
-/// and are therefore last.
-fn print_location(loc: &helm_core::Location) {
-    println!(
-        "location: id={} kind={} label={} root={}",
+/// One Location line (e.g. after `connections connect` or `smb-assist --open`).
+/// Field values are space-free by convention in fixtures; roots may still
+/// contain spaces and are therefore last.
+fn format_location_line(loc: &helm_core::Location) -> String {
+    format!(
+        "location: id={} kind={} label={} root={}\n",
         loc.id,
         format_location_kind(loc.kind),
         loc.label,
         loc.root.display()
-    );
+    )
 }
 
 /// Run a scripted `helm-cli workspace --root <DIR>` session (Tasks 8.1-8.3):
@@ -4625,17 +4672,25 @@ fn hotlist_cli_error(error: helm_core::CoreError) -> CliError {
 /// Format one saved connection for `connections list` stdout from the wire
 /// [`ConnectionInfo`] shape. Status flags (`connected`, `credential_present`)
 /// are intentionally omitted — the CLI list line predates them and scripts
-/// assert the nickname/host/port/user fields only.
+/// assert the nickname/host/port/user fields only. SMB rows print `share`
+/// and omit unused SFTP fields; neither kind prints a password field.
 fn format_connection_info(c: &ConnectionInfo) -> String {
-    let remote_root = c.remote_root.as_deref().unwrap_or("/");
-    let kind = match c.kind {
-        helm_api::ConnectionKind::Sftp => "sftp",
-        helm_api::ConnectionKind::Smb => "smb",
-    };
-    format!(
-        "connection: nickname={} kind={} host={} port={} user={} remote_root={} auto_reconnect={}\n",
-        c.nickname, kind, c.host, c.port, c.username, remote_root, c.auto_reconnect
-    )
+    match c.kind {
+        helm_api::ConnectionKind::Sftp => {
+            let remote_root = c.remote_root.as_deref().unwrap_or("/");
+            format!(
+                "connection: nickname={} kind=sftp host={} port={} user={} remote_root={} auto_reconnect={}\n",
+                c.nickname, c.host, c.port, c.username, remote_root, c.auto_reconnect
+            )
+        }
+        helm_api::ConnectionKind::Smb => {
+            let share = c.share.as_deref().unwrap_or("");
+            format!(
+                "connection: nickname={} kind=smb host={} share={} auto_reconnect={}\n",
+                c.nickname, c.host, share, c.auto_reconnect
+            )
+        }
+    }
 }
 
 /// Drive `helm-cli connections` subcommands.
@@ -4663,24 +4718,49 @@ pub fn run_connections(action: ConnectionsAction) -> Result<(), CliError> {
         }
         ConnectionsAction::Save {
             nickname,
+            kind,
             host,
             user,
             port,
             remote_root,
+            share,
             auto_reconnect,
             store,
         } => {
             let store = connection_store_from_flag(store)?;
-            store.save(SavedConnection {
-                nickname: nickname.clone(),
-                kind: ConnectionKind::Sftp,
-                host,
-                port,
-                username: user,
-                remote_root,
-                share: None,
-                auto_reconnect,
-            })?;
+            let saved = match kind {
+                CliConnectionKind::Sftp => {
+                    let username = user.ok_or_else(|| {
+                        CliError::Msg("--user is required for --kind sftp".to_owned())
+                    })?;
+                    SavedConnection {
+                        nickname: nickname.clone(),
+                        kind: ConnectionKind::Sftp,
+                        host,
+                        port,
+                        username,
+                        remote_root,
+                        share: None,
+                        auto_reconnect,
+                    }
+                }
+                CliConnectionKind::Smb => {
+                    let share = share.ok_or_else(|| {
+                        CliError::Msg("--share is required for --kind smb".to_owned())
+                    })?;
+                    SavedConnection {
+                        nickname: nickname.clone(),
+                        kind: ConnectionKind::Smb,
+                        host,
+                        port: 0,
+                        username: user.unwrap_or_default(),
+                        remote_root: None,
+                        share: Some(share),
+                        auto_reconnect,
+                    }
+                }
+            };
+            store.save(saved)?;
             println!("saved: nickname={nickname}");
             Ok(())
         }
@@ -4698,15 +4778,22 @@ pub fn run_connections(action: ConnectionsAction) -> Result<(), CliError> {
             accept_new_host_key,
             known_hosts,
             root,
-        } => run_connections_connect(
-            &nickname,
-            store,
-            password.as_ref(),
-            insecure_accept_any_host_key,
-            accept_new_host_key,
-            known_hosts.as_deref(),
-            root.as_deref(),
-        ),
+            drives_fixture,
+        } => {
+            let out = run_connections_connect(
+                &nickname,
+                store,
+                password.as_ref(),
+                insecure_accept_any_host_key,
+                accept_new_host_key,
+                known_hosts.as_deref(),
+                root.as_deref(),
+                drives_fixture.as_deref(),
+                None,
+            )?;
+            print!("{out}");
+            Ok(())
+        }
     }
 }
 
@@ -4973,6 +5060,7 @@ fn sort_direction_str(direction: ApiSortDirection) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_connections_connect(
     nickname: &str,
     store: Option<PathBuf>,
@@ -4981,7 +5069,9 @@ fn run_connections_connect(
     accept_new_host_key: bool,
     known_hosts: Option<&Path>,
     root: Option<&Path>,
-) -> Result<(), CliError> {
+    drives_fixture: Option<&Path>,
+    opener: Option<Arc<dyn SystemOpener>>,
+) -> Result<String, CliError> {
     let store = connection_store_from_flag(store)?;
     let _ephemeral_root;
     let root_path = match root {
@@ -4996,7 +5086,14 @@ fn run_connections_connect(
         }
     };
 
-    let (mut ws, _ctx) = open_workspace_pair(root_path)?;
+    let drives = match drives_fixture {
+        Some(path) => load_drives_fixture(path)?,
+        None => DriveCache::native(),
+    };
+    let (mut ws, _ctx) = open_workspace_pair_with_drives(root_path, drives, None)?;
+    if let Some(opener) = opener {
+        ws.set_system_opener(opener);
+    }
     ws.set_connection_store(store);
 
     if let Some(pass) = password {
@@ -5019,13 +5116,13 @@ fn run_connections_connect(
             known_hosts_path: known_hosts.map(Path::to_path_buf),
         },
     )?;
-    println!("connected: nickname={nickname} id={id}");
+    let mut out = format!("connected: nickname={nickname} id={id}\n");
     for loc in ws.list_locations(false) {
-        if loc.kind == LocationKind::Remote {
-            print_location(&loc);
+        if loc.id == id {
+            out.push_str(&format_location_line(&loc));
         }
     }
-    Ok(())
+    Ok(out)
 }
 
 /// Start the embedded SFTP fixture server and print connection parameters.
@@ -5496,22 +5593,61 @@ pub fn run_discover(
     Ok(out)
 }
 
-/// Render the shared SMB assistance plan and optionally hand its validated
-/// URL to the injected system opener.
+/// Render the shared SMB assistance plan and optionally run the same Open
+/// sequence as `locations.open_smb_assist` (no pane): URL handler, refresh
+/// Locations, success only when a matching network Location is listed.
 pub fn run_smb_assist(
     host: &str,
     share: &str,
     open: bool,
-    opener: &dyn SystemOpener,
+    opener: Arc<dyn SystemOpener>,
+    drives_fixture: Option<&Path>,
 ) -> Result<String, CliError> {
     let plan = plan_smb_mount(host, share)?;
     let mut output = format!(
         "os: {}\nurl: {}\ncommand: {}\n",
         plan.os, plan.url, plan.command
     );
-    if open {
-        opener.open_url(&plan.url)?;
-        output.push_str("handler: opened system file manager\n");
+    if !open {
+        return Ok(output);
+    }
+
+    let drives = match drives_fixture {
+        Some(path) => load_drives_fixture(path)?,
+        None => DriveCache::native(),
+    };
+    let root = tempfile::tempdir()
+        .map_err(|e| CliError::Msg(format!("temp root for smb-assist --open: {e}")))?;
+    let marker = root.path().join(".helm-cli-root");
+    std::fs::write(&marker, b"")?;
+    let (mut ws, ctx) = open_workspace_pair_with_drives(root.path(), drives, None)?;
+    ws.set_system_opener(opener);
+    handle_command(
+        &mut ws,
+        &ctx.registry,
+        Command::Execute {
+            id: "locations.open_smb_assist".into(),
+            args: serde_json::json!({ "host": host, "share": share }),
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+
+    let host_needle = host.to_ascii_lowercase();
+    let mut named = false;
+    for loc in ws.list_locations(false) {
+        if loc.kind != LocationKind::Network {
+            continue;
+        }
+        let haystack = format!("{} {}", loc.label, loc.root.display()).to_ascii_lowercase();
+        if haystack.contains(&host_needle) {
+            output.push_str(&format_location_line(&loc));
+            named = true;
+        }
+    }
+    if !named {
+        return Err(CliError::Msg(format!(
+            "SMB share `{share}` on `{host}` did not appear as a network Location"
+        )));
     }
     Ok(output)
 }
@@ -9353,6 +9489,387 @@ mod tests {
         assert!(
             out.contains("remote_root=/ "),
             "absent remote_root must print `/`, got: {out}"
+        );
+    }
+
+    /// SMB list rows must name kind and share and must not grow a password field.
+    #[test]
+    fn format_connection_info_smb_lists_share_without_password() {
+        use helm_api::{ConnectionInfo, ConnectionKind, LocationAvailability};
+        let nickname = "media";
+        let host = "atheneum";
+        let share = "multimedia";
+        let info = ConnectionInfo {
+            nickname: nickname.into(),
+            kind: ConnectionKind::Smb,
+            host: host.into(),
+            port: 0,
+            username: String::new(),
+            remote_root: None,
+            auto_reconnect: true,
+            share: Some(share.into()),
+            location_id: format!("loc:smb:{host}/{share}"),
+            connected: false,
+            availability: LocationAvailability::Unknown,
+            credential_present: false,
+        };
+        let out = format_connection_info(&info);
+        let expected = format!(
+            "connection: nickname={nickname} kind=smb host={host} share={share} auto_reconnect=true\n"
+        );
+        assert_eq!(out, expected);
+        let lower = out.to_ascii_lowercase();
+        assert!(
+            !lower.contains("password") && !lower.contains("passwd"),
+            "SMB list line must not print a password field, got: {out}"
+        );
+    }
+
+    /// `connections save --kind smb --share` must parse without `--user` / `--password`.
+    #[test]
+    fn connections_save_accepts_kind_smb_and_share_without_user_or_password() {
+        let nickname = "media";
+        let host = "atheneum";
+        let share = "multimedia";
+        let parsed = Cli::try_parse_from([
+            "helm-cli",
+            "connections",
+            "save",
+            "--nickname",
+            nickname,
+            "--host",
+            host,
+            "--kind",
+            "smb",
+            "--share",
+            share,
+            "--auto-reconnect",
+            "--store",
+            "/tmp/connections.toml",
+        ]);
+        assert!(
+            parsed.is_ok(),
+            "SMB save must parse --kind smb --share without --user/--password, got {parsed:?}"
+        );
+        let Ok(Cli {
+            command: Commands::Connections { action },
+        }) = parsed
+        else {
+            panic!("expected connections save");
+        };
+        let line = format!("{action:?}");
+        assert!(
+            line.to_ascii_lowercase().contains("smb"),
+            "parsed save must carry kind=smb, got {action:?}"
+        );
+        assert!(
+            line.contains(share),
+            "parsed save must carry share={share}, got {action:?}"
+        );
+        assert!(
+            !line.to_ascii_lowercase().contains("password"),
+            "parsed save must not carry a password field, got {action:?}"
+        );
+    }
+
+    /// `connections save --kind smb --share` then list shows kind/share and no password.
+    #[test]
+    fn format_connection_info_smb_save_and_list_round_trip() {
+        use helm_api::ConnectionKind;
+        let nickname = "media";
+        let host = "atheneum";
+        let share = "multimedia";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = dir.path().join("connections.toml");
+        run_connections(ConnectionsAction::Save {
+            nickname: nickname.into(),
+            kind: CliConnectionKind::Smb,
+            host: host.into(),
+            user: None,
+            port: 22,
+            remote_root: None,
+            share: Some(share.into()),
+            auto_reconnect: true,
+            store: Some(store.clone()),
+        })
+        .expect("save smb");
+
+        let on_disk = std::fs::read_to_string(&store).expect("read toml");
+        assert!(
+            on_disk.contains("kind = \"smb\""),
+            "TOML kind must be smb, got:\n{on_disk}"
+        );
+        assert!(
+            on_disk.contains(&format!("share = \"{share}\"")),
+            "TOML must persist share, got:\n{on_disk}"
+        );
+        assert!(
+            !on_disk.to_ascii_lowercase().contains("password"),
+            "on-disk TOML must not contain a password field, got:\n{on_disk}"
+        );
+
+        let (mut ws, ctx, _root) =
+            open_connections_workspace(Some(store)).expect("open connections workspace");
+        let result = handle_query(
+            Some(&mut ws),
+            &ctx.registry,
+            &ctx.keymap,
+            Query::Connections,
+        )
+        .expect("query connections");
+        let QueryResult::Connections(infos) = result else {
+            panic!("expected QueryResult::Connections, got {result:?}");
+        };
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].kind, ConnectionKind::Smb);
+        assert_eq!(infos[0].share.as_deref(), Some(share));
+        let out = format_connection_info(&infos[0]);
+        let expected = format!(
+            "connection: nickname={nickname} kind=smb host={host} share={share} auto_reconnect=true\n"
+        );
+        assert_eq!(out, expected);
+        let lower = out.to_ascii_lowercase();
+        assert!(
+            !lower.contains("password") && !lower.contains("passwd"),
+            "listed SMB row must not print a password field, got: {out}"
+        );
+    }
+
+    #[test]
+    fn run_smb_assist_open_fails_without_matching_location() {
+        use helm_platform::opener::FakeOpener;
+        let host = "nas.local";
+        let share = "Public";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fixture_path = dir.path().join("drives.json");
+        let other_root = dir.path().join("mnt").join("fileserver.lan").join("docs");
+        std::fs::create_dir_all(&other_root).expect("other root");
+        let fixture = serde_json::json!([
+            {
+                "root": other_root,
+                "label": "fileserver.lan",
+                "kind": "network"
+            }
+        ]);
+        std::fs::write(
+            &fixture_path,
+            serde_json::to_vec(&fixture).expect("serialize fixture"),
+        )
+        .expect("write drives fixture");
+        let opener = Arc::new(FakeOpener::new());
+        let err = run_smb_assist(
+            host,
+            share,
+            true,
+            Arc::clone(&opener) as Arc<dyn SystemOpener>,
+            Some(&fixture_path),
+        )
+        .expect_err("open without a matching Location must fail");
+        let text = err.to_string();
+        let lower = text.to_ascii_lowercase();
+        assert!(
+            lower.contains("did not appear"),
+            "typed missing-Location reason, got: {text}"
+        );
+        assert!(
+            !lower.contains("file manager opened") && !lower.contains("handler: opened"),
+            "must not report file-manager success on a miss, got: {text}"
+        );
+        assert!(
+            !lower.contains("password") && !lower.contains("passwd") && !text.contains('@'),
+            "SMB failure must stay secret-free, got: {text}"
+        );
+        let expected = plan_smb_mount(host, share).expect("shared plan");
+        assert_eq!(
+            opener.opened_urls(),
+            vec![expected.url],
+            "miss still invokes the URL handler"
+        );
+    }
+
+    #[test]
+    fn run_smb_assist_open_names_matching_network_location() {
+        use helm_platform::opener::FakeOpener;
+        let host = "nas.local";
+        let share = "Public";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fixture_path = dir.path().join("drives.json");
+        let matching_root = dir.path().join("mnt").join(host).join(share);
+        let other_root = dir.path().join("mnt").join("fileserver.lan").join("docs");
+        std::fs::create_dir_all(&matching_root).expect("matching root");
+        std::fs::create_dir_all(&other_root).expect("other root");
+        let fixture = serde_json::json!([
+            {
+                "root": other_root,
+                "label": "fileserver.lan",
+                "kind": "network"
+            },
+            {
+                "root": matching_root,
+                "label": host,
+                "kind": "network"
+            }
+        ]);
+        std::fs::write(
+            &fixture_path,
+            serde_json::to_vec(&fixture).expect("serialize fixture"),
+        )
+        .expect("write drives fixture");
+        let opener = Arc::new(FakeOpener::new());
+        let out = run_smb_assist(
+            host,
+            share,
+            true,
+            Arc::clone(&opener) as Arc<dyn SystemOpener>,
+            Some(&fixture_path),
+        )
+        .expect("open succeeds when a matching Location is listed");
+        assert!(
+            out.contains("kind=network"),
+            "success must name a network Location, got: {out}"
+        );
+        let matching_shown = matching_root.display().to_string();
+        assert!(
+            out.contains(&matching_shown),
+            "success must name the fixture Location root {matching_shown}, got: {out}"
+        );
+        assert!(
+            !out.contains(&other_root.display().to_string()),
+            "must not report the non-matching network Location, got: {out}"
+        );
+        let lower = out.to_ascii_lowercase();
+        assert!(
+            !lower.contains("file manager opened") && !lower.contains("handler: opened"),
+            "must not print the false handler-success line, got: {out}"
+        );
+        assert!(
+            !lower.contains("password") && !lower.contains("passwd") && !out.contains('@'),
+            "SMB success must stay secret-free, got: {out}"
+        );
+        assert!(
+            opener.opened_urls().is_empty(),
+            "already-listed matching Location must not spawn the URL handler, got {:?}",
+            opener.opened_urls()
+        );
+    }
+
+    #[test]
+    fn run_smb_assist_open_reports_opener_failure() {
+        use helm_platform::opener::FakeOpener;
+        let host = "nas.local";
+        let share = "Public";
+        let expected = plan_smb_mount(host, share).expect("shared plan");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fixture_path = dir.path().join("drives.json");
+        std::fs::write(&fixture_path, b"[]").expect("empty drives fixture");
+        let opener = Arc::new(FakeOpener::new());
+        opener.fail_url_with(&expected.url, "gvfs: host unreachable");
+        let err = run_smb_assist(
+            host,
+            share,
+            true,
+            Arc::clone(&opener) as Arc<dyn SystemOpener>,
+            Some(&fixture_path),
+        )
+        .expect_err("opener failure must fail the process");
+        let text = err.to_string();
+        let lower = text.to_ascii_lowercase();
+        assert!(
+            lower.contains("gvfs") || lower.contains("unreachable") || lower.contains("failed"),
+            "typed opener reason, got: {text}"
+        );
+        assert!(
+            !lower.contains("file manager opened") && !lower.contains("handler: opened"),
+            "must not print a success line on opener failure, got: {text}"
+        );
+        assert!(
+            !lower.contains("password") && !lower.contains("passwd") && !text.contains('@'),
+            "SMB failure must stay secret-free, got: {text}"
+        );
+        assert!(
+            opener.opened_urls().is_empty(),
+            "failed URL must not record a successful open"
+        );
+    }
+
+    #[test]
+    fn smb_assist_connections_connect_lists_network_location_without_password() {
+        use helm_platform::opener::FakeOpener;
+        let nickname = "media";
+        let host = "atheneum";
+        let share = "multimedia";
+        let expected = plan_smb_mount(host, share).expect("shared plan");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = dir.path().join("connections.toml");
+        let fixture_path = dir.path().join("drives.json");
+        let matching_root = dir.path().join("mnt").join(host).join(share);
+        let other_root = dir.path().join("mnt").join("fileserver.lan").join("docs");
+        std::fs::create_dir_all(&matching_root).expect("matching root");
+        std::fs::create_dir_all(&other_root).expect("other root");
+        let fixture = serde_json::json!([
+            {
+                "root": other_root,
+                "label": "fileserver.lan",
+                "kind": "network"
+            },
+            {
+                "root": matching_root,
+                "label": host,
+                "kind": "network"
+            }
+        ]);
+        std::fs::write(
+            &fixture_path,
+            serde_json::to_vec(&fixture).expect("serialize fixture"),
+        )
+        .expect("write drives fixture");
+        run_connections(ConnectionsAction::Save {
+            nickname: nickname.into(),
+            kind: CliConnectionKind::Smb,
+            host: host.into(),
+            user: None,
+            port: 22,
+            remote_root: None,
+            share: Some(share.into()),
+            auto_reconnect: false,
+            store: Some(store.clone()),
+        })
+        .expect("save smb");
+        let opener = Arc::new(FakeOpener::new());
+        let out = run_connections_connect(
+            nickname,
+            Some(store),
+            None,
+            false,
+            false,
+            None,
+            None,
+            Some(&fixture_path),
+            Some(Arc::clone(&opener) as Arc<dyn SystemOpener>),
+        )
+        .expect("smb connect");
+        assert!(
+            out.contains("kind=network"),
+            "SMB connect must list the matching network Location, got: {out}"
+        );
+        let matching_shown = matching_root.display().to_string();
+        assert!(
+            out.contains(&matching_shown),
+            "connect must leave the fixture Location listed ({matching_shown}), got: {out}"
+        );
+        assert!(
+            !out.contains(&other_root.display().to_string()),
+            "must not report the non-matching network Location, got: {out}"
+        );
+        let lower = out.to_ascii_lowercase();
+        assert!(
+            !lower.contains("password") && !lower.contains("passwd") && !out.contains('@'),
+            "SMB connect must not require or print a password, got: {out}"
+        );
+        assert_eq!(opener.opened_urls(), vec![expected.url]);
+        assert!(
+            opener.mounted_urls().is_empty(),
+            "interactive connect must use the URL handler, not mount argv"
         );
     }
 }
