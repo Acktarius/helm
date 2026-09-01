@@ -55,6 +55,13 @@ export interface NetworkingAutorunFixture {
   assistedSmbShare?: string;
   sftpHost: string;
   sftpNickname: string;
+  manualSftpAddress: string;
+  manualSftpNickname: string;
+  manualSftpHost: string;
+  manualSftpPort: number;
+  manualSftpUsername: string;
+  manualSftpRemoteRoot: string;
+  manualSftpAutoReconnect: boolean;
   extraServiceType: string;
   extraHost: string;
   deviceLabel: string;
@@ -76,6 +83,21 @@ export interface NetworkingAutorunObservation {
   advisoryInert: boolean;
   partialError: boolean;
   sftpPrefill: boolean;
+  manualDialog: boolean;
+  manualAddressFilled: boolean;
+  manualSaved: boolean;
+  manualPaneUnchanged: boolean;
+  manualCredentialsPresent: boolean;
+  manualConnectionCountBefore: number;
+  manualConnectionCountAfter: number;
+  savedNickname: string | null;
+  savedHost: string | null;
+  savedPort: number | null;
+  savedUsername: string | null;
+  savedRemoteRoot: string | null;
+  savedAutoReconnect: boolean | null;
+  savedCredentialPresent: boolean | null;
+  savedConnected: boolean | null;
   assistedDialog?: boolean;
   assistedPlan?: boolean;
   assistedCopied?: boolean;
@@ -104,6 +126,21 @@ export function networkingAutorunSucceeded(
   observed: NetworkingAutorunObservation,
   fixture: NetworkingAutorunFixture,
 ): boolean {
+  const manualSucceeded = observed.manualDialog
+    && observed.manualAddressFilled
+    && observed.manualSaved
+    && observed.manualPaneUnchanged
+    && !observed.manualCredentialsPresent
+    && observed.manualConnectionCountBefore === 0
+    && observed.manualConnectionCountAfter === 1
+    && observed.savedNickname === fixture.manualSftpNickname
+    && observed.savedHost === fixture.manualSftpHost
+    && observed.savedPort === fixture.manualSftpPort
+    && observed.savedUsername === fixture.manualSftpUsername
+    && observed.savedRemoteRoot === fixture.manualSftpRemoteRoot
+    && observed.savedAutoReconnect === fixture.manualSftpAutoReconnect
+    && observed.savedCredentialPresent === false
+    && observed.savedConnected === false;
   const assistedSucceeded = fixture.assistedSmbHost == null || (
     observed.assistedDialog === true &&
     observed.assistedPlan === true &&
@@ -123,6 +160,7 @@ export function networkingAutorunSucceeded(
     observed.advisoryInert &&
     observed.partialError &&
     observed.sftpPrefill &&
+    manualSucceeded &&
     assistedSucceeded &&
     observed.discoveryCount === fixture.expectedDiscoveryCount &&
     observed.smbHost === fixture.smbHost &&

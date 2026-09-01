@@ -180,28 +180,32 @@ in and out with the normal F5/F6 path. `.rar` needs a build with the optional
 
 ## Connections and network locations
 
-**SFTP:** open the connection manager from the command palette
-(`connections.manager_open`), save a host, connect with password from the OS
-keychain and host-key TOFU when prompted. Browse and copy with the same panes
-and queue as local disks.
+Open **Locations** with **Alt+F1** or **Alt+F2**, then choose the visible
+**Add network location** action. One dialog has an explicit **SFTP** or **SMB** selector;
+the address is optional, so you can paste `sftp://user@host:2222/path` or
+`smb://host/share` / `\\host\share` to fill the visible fields, or enter them directly.
 
-**NAS / SMB:** Helm browses shares the **OS already mounted** and discovers
-candidates on the LAN. It does not mount SMB inside the app: for an unmounted
-candidate, Helm asks for the share, shows the exact OS command, and can open the
-validated `smb://` URL in the system file manager. The OS handles authentication and
-mounting. The menu shows mounted and saved rows
+**SFTP:** the dialog shows nickname, host, port, username, remote root, and
+auto-reconnect. **Save SFTP connection** stores only non-secret connection data and
+does not connect or change either pane. The password stays in the later explicit Connect
+and OS-keychain flow, including host-key TOFU when prompted. Open the connection manager
+from the command palette (`connections.manager_open`) to edit, connect, disconnect, or
+delete saved SFTP records. Once connected, browse and copy with the same panes and queue
+as local disks.
+
+**NAS / SMB:** select SMB in the same dialog and enter host and share. Helm previews
+the exact OS command so you can copy it, or opens the validated `smb://` URL in the
+system file manager. Helm does not execute the mount command or claim the share mounted;
+the OS owns credentials, authentication, and mounting. The menu shows mounted and saved rows
 immediately, followed by the current cached discovery results. Opening the menu does
 not start a network browse. While it stays open, late candidates appear and candidates
 that stop advertising disappear without closing or reopening it. A partial discovery
 error is shown on the Discovered section without hiding mounted, saved, or successful
 discovered rows.
 
-A discovered SFTP row opens an unsaved form with nickname, host, and port prefilled;
-username and password remain empty. A discovered SMB row opens its correlated
-OS-mounted Location; an unmounted row opens the assisted-mount dialog. Enter a share
-to copy the platform command or open the validated URL in the system file manager.
-The dialog has no credential fields and reports only that the OS handler started, not
-that the share mounted. AFP, NFS, and Windows Publication Services computer rows give
+A discovered SFTP row and an unmounted SMB row open this same typed dialog with known
+fields prefilled; neither route saves or connects automatically. A correlated mounted SMB row still opens directly.
+Neither SFTP setup nor SMB assistance shows credential fields. AFP, NFS, and Windows Publication Services computer rows give
 OS-mount advice. WebDAV, secure WebDAV, and FTP rows say **Use external client** but do
 not launch one. Matching device-info may improve a machine-like label and never adds
 its own row. Discovery never registers, mounts, logs in, saves, or reconnects a

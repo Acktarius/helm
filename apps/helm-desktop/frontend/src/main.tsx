@@ -1909,6 +1909,21 @@ function App(props: AppProps) {
       advisoryInert: false,
       partialError: false,
       sftpPrefill: false,
+      manualDialog: false,
+      manualAddressFilled: false,
+      manualSaved: false,
+      manualPaneUnchanged: false,
+      manualCredentialsPresent: false,
+      manualConnectionCountBefore: 0,
+      manualConnectionCountAfter: 0,
+      savedNickname: null,
+      savedHost: null,
+      savedPort: null,
+      savedUsername: null,
+      savedRemoteRoot: null,
+      savedAutoReconnect: null,
+      savedCredentialPresent: null,
+      savedConnected: null,
       assistedDialog: false,
       assistedPlan: false,
       assistedCopied: false,
@@ -2357,6 +2372,159 @@ function App(props: AppProps) {
       && observed.prefillHost === fixture.sftpHost
       && observed.prefillPort === 22
       && observed.prefillUsername === "";
+
+    sftpDialog
+      .querySelector<HTMLButtonElement>('[data-testid="network-location-close"]')
+      ?.click();
+    while (networkLocationDraft() != null && performance.now() < deadline) await sleep(50);
+
+    let manualWorkspaceBefore: WorkspaceSnapshot;
+    let manualConnectionsBefore: Awaited<ReturnType<typeof loadConnectionState>>;
+    try {
+      [manualWorkspaceBefore, manualConnectionsBefore] = await Promise.all([
+        loadWorkspace(),
+        loadConnectionState(),
+      ]);
+      observed.manualConnectionCountBefore = manualConnectionsBefore.length;
+      await execute("panel.drive_menu", { pane: "left" });
+      handleExecutedCommand("panel.drive_menu", "left");
+    } catch (error) {
+      console.error("networking autorun: could not prepare manual add", error);
+      await finish();
+      return;
+    }
+
+    let manualLocations: HTMLElement | null = null;
+    let manualAddButton: HTMLButtonElement | undefined;
+    while (manualAddButton == null && performance.now() < deadline) {
+      manualLocations = document.querySelector<HTMLElement>('[data-testid="locations-overlay"]');
+      manualAddButton = Array.from(
+        manualLocations?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+      ).find((button) => button.textContent?.trim() === "Add network location");
+      if (manualAddButton == null) await sleep(50);
+    }
+    if (manualAddButton == null) {
+      console.error("networking autorun: manual Add network location action missing");
+      await finish();
+      return;
+    }
+    manualAddButton.click();
+
+    let manualDialog: HTMLElement | null = null;
+    while (manualDialog == null && performance.now() < deadline) {
+      manualDialog = document.querySelector<HTMLElement>(
+        '[data-testid="add-network-location-overlay"]',
+      );
+      if (manualDialog == null) await sleep(50);
+    }
+    const manualType = manualDialog?.querySelector<HTMLSelectElement>(
+      '[data-testid="network-location-type"]',
+    );
+    const manualAddress = manualDialog?.querySelector<HTMLInputElement>(
+      '[data-testid="network-location-address"]',
+    );
+    const manualInputs = Array.from(
+      manualDialog?.querySelectorAll<HTMLInputElement>("input") ?? [],
+    );
+    observed.manualCredentialsPresent = manualInputs.some((input) => {
+      const identity = `${input.type} ${input.name} ${input.id}`.toLowerCase();
+      return identity.includes("password")
+        || identity.includes("credential")
+        || identity.includes("secret");
+    });
+    observed.manualDialog = manualDialog != null
+      && manualType?.value === "sftp"
+      && manualAddress != null
+      && !observed.manualCredentialsPresent
+      && !locationsOpen()
+      && document.querySelector('[data-testid="locations-overlay"]') == null;
+    if (!observed.manualDialog || manualDialog == null || manualAddress == null) {
+      console.error("networking autorun: manual action did not open secret-free SFTP form");
+      await finish();
+      return;
+    }
+
+    manualAddress.value = fixture.manualSftpAddress;
+    manualAddress.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    manualAddress.closest("form")?.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
+    const manualNickname = manualDialog.querySelector<HTMLInputElement>(
+      '[data-testid="network-location-nickname"]',
+    );
+    const manualHost = manualDialog.querySelector<HTMLInputElement>(
+      '[data-testid="network-location-host"]',
+    );
+    const manualPort = manualDialog.querySelector<HTMLInputElement>(
+      '[data-testid="network-location-port"]',
+    );
+    const manualUsername = manualDialog.querySelector<HTMLInputElement>(
+      '[data-testid="network-location-username"]',
+    );
+    const manualRemoteRoot = manualDialog.querySelector<HTMLInputElement>(
+      '[data-testid="network-location-remote-root"]',
+    );
+    const manualAutoReconnect = manualDialog.querySelector<HTMLInputElement>(
+      '[data-testid="network-location-auto-reconnect"]',
+    );
+    observed.manualAddressFilled = manualAddress.value === fixture.manualSftpAddress
+      && manualHost?.value === fixture.manualSftpHost
+      && Number.parseInt(manualPort?.value ?? "", 10) === fixture.manualSftpPort
+      && manualUsername?.value === fixture.manualSftpUsername
+      && manualRemoteRoot?.value === fixture.manualSftpRemoteRoot;
+    if (
+      !observed.manualAddressFilled
+      || manualNickname == null
+      || manualAutoReconnect == null
+    ) {
+      console.error("networking autorun: manual SFTP address did not fill the visible fields");
+      await finish();
+      return;
+    }
+
+    manualNickname.value = fixture.manualSftpNickname;
+    manualNickname.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    manualAutoReconnect.checked = fixture.manualSftpAutoReconnect;
+    manualAutoReconnect.dispatchEvent(new Event("change", { bubbles: true }));
+    manualDialog
+      .querySelector<HTMLButtonElement>('[data-testid="network-location-sftp-save"]')
+      ?.click();
+    while (networkLocationDraft() != null && performance.now() < deadline) await sleep(50);
+
+    try {
+      const [manualWorkspaceAfter, manualConnectionsAfter] = await Promise.all([
+        loadWorkspace(),
+        loadConnectionState(),
+      ]);
+      observed.manualConnectionCountAfter = manualConnectionsAfter.length;
+      const saved = manualConnectionsAfter.find(
+        (connection) => connection.nickname === fixture.manualSftpNickname,
+      );
+      observed.savedNickname = saved?.nickname ?? null;
+      observed.savedHost = saved?.host ?? null;
+      observed.savedPort = saved?.port ?? null;
+      observed.savedUsername = saved?.username ?? null;
+      observed.savedRemoteRoot = saved?.remote_root ?? null;
+      observed.savedAutoReconnect = saved?.auto_reconnect ?? null;
+      observed.savedCredentialPresent = saved?.credential_present ?? null;
+      observed.savedConnected = saved?.connected ?? null;
+      observed.manualPaneUnchanged = networkingAdvisoryStateUnchanged(
+        captureNetworkingAdvisoryState(0, manualWorkspaceBefore, []),
+        captureNetworkingAdvisoryState(0, manualWorkspaceAfter, []),
+      );
+      observed.manualSaved = observed.manualConnectionCountAfter
+          === observed.manualConnectionCountBefore + 1
+        && observed.savedNickname === fixture.manualSftpNickname
+        && observed.savedHost === fixture.manualSftpHost
+        && observed.savedPort === fixture.manualSftpPort
+        && observed.savedUsername === fixture.manualSftpUsername
+        && observed.savedRemoteRoot === fixture.manualSftpRemoteRoot
+        && observed.savedAutoReconnect === fixture.manualSftpAutoReconnect
+        && observed.savedCredentialPresent === false
+        && observed.savedConnected === false;
+    } catch (error) {
+      console.error("networking autorun: fresh manual SFTP query failed", error);
+      await finish();
+      return;
+    }
 
     await finish();
   }

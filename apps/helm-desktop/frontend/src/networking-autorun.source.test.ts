@@ -35,6 +35,12 @@ describe("networking desktop autorun wiring", () => {
     expect(autorun).toContain('query("Connections")');
     expect(autorun).toContain("requestAnimationFrame");
     expect(autorun).toContain("sftpRow.click()");
+    expect(autorun).toContain('button.textContent?.trim() === "Add network location"');
+    expect(autorun).toContain("manualAddButton.click()");
+    expect(autorun).toContain("fixture.manualSftpAddress");
+    expect(autorun).toContain('[data-testid="network-location-sftp-save"]');
+    expect(autorun).toContain("manualConnectionsAfter");
+    expect(autorun).toContain("manualPaneUnchanged");
     expect(autorun).not.toContain("activateLocationItem(");
     expect(autorun).not.toContain("setLocationsOpen(false)");
     expect(locationsOverlay).not.toContain('execute("locations.discover"');
@@ -51,6 +57,8 @@ describe("networking desktop autorun wiring", () => {
     expect(rustAutorun).toContain("CompositeDiscoveryProbe::new");
     expect(rustAutorun).toContain("bridge::ask");
     expect(rustAutorun).toContain("Query::DiscoveredLocations");
+    expect(rustAutorun).toContain("Query::Connections");
+    expect(rustAutorun).toContain("NETWORKING_ADD_LOCATION_OK");
     expect(rustAutorun).toContain("NETWORKING_BROADER_DISCOVERY_OK");
     expect(acceptance).toContain('value == "networking"');
   });

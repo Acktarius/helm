@@ -158,35 +158,35 @@
       "file": "networking-autorun.ts",
       "local": "invoke",
       "command": "networking_autorun_fixture",
-      "line": 154,
+      "line": 192,
       "column": 10
     },
     {
       "file": "networking-autorun.ts",
       "local": "invoke",
       "command": "networking_autorun_requested",
-      "line": 143,
+      "line": 181,
       "column": 18
     },
     {
       "file": "networking-autorun.ts",
       "local": "invoke",
       "command": "networking_autorun_should_drive",
-      "line": 150,
+      "line": 188,
       "column": 10
     },
     {
       "file": "networking-autorun.ts",
       "local": "invoke",
       "command": "release_networking_discovery",
-      "line": 159,
+      "line": 197,
       "column": 9
     },
     {
       "file": "networking-autorun.ts",
       "local": "invoke",
       "command": "report_networking_result",
-      "line": 166,
+      "line": 204,
       "column": 9
     },
     {
@@ -512,63 +512,70 @@
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 1938,
+      "line": 1953,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2299,
+      "line": 2314,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2409,
+      "line": 2389,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2509,
+      "line": 2577,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2627,
+      "line": 2677,
+      "column": 13
+    },
+    {
+      "file": "main.tsx",
+      "imported": "execute",
+      "local": "execute",
+      "line": 2795,
       "column": 11
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2842,
+      "line": 3010,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2859,
+      "line": 3027,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2885,
+      "line": 3053,
       "column": 15
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 3020,
+      "line": 3188,
       "column": 13
     },
     {
@@ -773,35 +780,35 @@
       "file": "main.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 2132,
+      "line": 2147,
       "column": 9
     },
     {
       "file": "main.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 2144,
+      "line": 2159,
       "column": 11
     },
     {
       "file": "main.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 2146,
+      "line": 2161,
       "column": 11
     },
     {
       "file": "main.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 2153,
+      "line": 2168,
       "column": 9
     },
     {
       "file": "main.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 2270,
+      "line": 2285,
       "column": 11
     },
     {
@@ -822,7 +829,7 @@
       "file": "main.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 2405,
+      "line": 2573,
       "column": 61
     },
     {
@@ -836,21 +843,21 @@
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2675,
+      "line": 2843,
       "column": 7
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2690,
+      "line": 2858,
       "column": 7
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2809,
+      "line": 2977,
       "column": 5
     },
     {

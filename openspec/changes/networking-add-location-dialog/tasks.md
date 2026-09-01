@@ -11,5 +11,5 @@
 
 ## 3. Product proof and documentation
 
-- [ ] 3.1 Extend the existing desktop networking autorun/product loop to prove manual SFTP save through a fresh `Query::Connections` read and SMB preview/open through the core-owned assistance path; run `forge e2e run` green.
-- [ ] 3.2 Update the user guide and networking status document for the unified manual-add path, then run scoped frontend tests, typecheck/build, formatting, and affected Rust checks.
+- [x] 3.1 Extend the existing desktop networking autorun/product loop to prove manual SFTP save through a fresh `Query::Connections` read and SMB preview/open through the core-owned assistance path; run `forge e2e run` green.
+- [x] 3.2 Update the user guide and networking status document for the unified manual-add path, then run scoped frontend tests, typecheck/build, formatting, and affected Rust checks.

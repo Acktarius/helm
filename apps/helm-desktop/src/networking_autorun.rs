@@ -25,6 +25,12 @@ const ASSISTED_SMB_SHARE: &str = "Team Files";
 const ASSISTED_SMB_URL: &str = "smb://assist-nas.local/Team%20Files";
 const SFTP_INSTANCE: &str = "Build-SFTP";
 const SFTP_HOST: &str = "sftp-fixture.local.";
+const MANUAL_SFTP_ADDRESS: &str = "sftp://manual-user@manual-sftp.local:2202/incoming";
+const MANUAL_SFTP_NICKNAME: &str = "Manual SFTP";
+const MANUAL_SFTP_HOST: &str = "manual-sftp.local";
+const MANUAL_SFTP_PORT: u16 = 2202;
+const MANUAL_SFTP_USERNAME: &str = "manual-user";
+const MANUAL_SFTP_REMOTE_ROOT: &str = "/incoming";
 const EXTRA_HOST: &str = "archive-nas.local.";
 const DEVICE_LABEL: &str = "Acme Archive Appliance";
 const WSD_INSTANCE: &str = "Windows-Publication-Services";
@@ -32,6 +38,7 @@ const WSD_HOST: &str = "192.0.2.44";
 const PARTIAL_ERROR_SERVICE: &str = "ws-discovery";
 const NETWORKING_BROADER_DISCOVERY_OK: &str = "NETWORKING_BROADER_DISCOVERY_OK";
 const NETWORKING_ASSISTED_MOUNT_OK: &str = "NETWORKING_ASSISTED_MOUNT_OK";
+const NETWORKING_ADD_LOCATION_OK: &str = "NETWORKING_ADD_LOCATION_OK";
 
 #[derive(Clone)]
 struct FixedDriveProbe(DriveSnapshot);
@@ -262,6 +269,13 @@ pub(crate) struct NetworkingAutorunFixtureInfo {
     assisted_smb_share: String,
     sftp_host: String,
     sftp_nickname: String,
+    manual_sftp_address: String,
+    manual_sftp_nickname: String,
+    manual_sftp_host: String,
+    manual_sftp_port: u16,
+    manual_sftp_username: String,
+    manual_sftp_remote_root: String,
+    manual_sftp_auto_reconnect: bool,
     extra_service_type: String,
     extra_host: String,
     device_label: String,
@@ -286,6 +300,21 @@ pub(crate) struct NetworkingAutorunResult {
     advisory_inert: bool,
     partial_error: bool,
     sftp_prefill: bool,
+    manual_dialog: bool,
+    manual_address_filled: bool,
+    manual_saved: bool,
+    manual_pane_unchanged: bool,
+    manual_credentials_present: bool,
+    manual_connection_count_before: usize,
+    manual_connection_count_after: usize,
+    saved_nickname: Option<String>,
+    saved_host: Option<String>,
+    saved_port: Option<u16>,
+    saved_username: Option<String>,
+    saved_remote_root: Option<String>,
+    saved_auto_reconnect: Option<bool>,
+    saved_credential_present: Option<bool>,
+    saved_connected: Option<bool>,
     assisted_dialog: bool,
     assisted_plan: bool,
     assisted_copied: bool,
@@ -329,6 +358,10 @@ struct NetworkingVerdict {
     assisted_credentials_absent: bool,
     assisted_state_unchanged: bool,
     assisted_url: String,
+    manual_route: bool,
+    manual_frontend_saved: bool,
+    manual_domain_saved: bool,
+    secrets_absent: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -420,12 +453,35 @@ fn fresh_domain_verdict(
     }
 }
 
+fn fresh_connections(state: &crate::ShellState) -> Result<Vec<helm_api::ConnectionInfo>, String> {
+    match crate::bridge::ask(state, helm_api::Query::Connections)
+        .map_err(|error| format!("fresh connections query failed: {error:?}"))?
+    {
+        helm_api::QueryResult::Connections(connections) => Ok(connections),
+        other => Err(format!("fresh connections query returned {other:?}")),
+    }
+}
+
+fn manual_connection_saved(connections: &[helm_api::ConnectionInfo]) -> bool {
+    matches!(connections, [connection]
+        if connection.nickname == MANUAL_SFTP_NICKNAME
+            && connection.kind == helm_api::ConnectionKind::Sftp
+            && connection.host == MANUAL_SFTP_HOST
+            && connection.port == MANUAL_SFTP_PORT
+            && connection.username == MANUAL_SFTP_USERNAME
+            && connection.remote_root.as_deref() == Some(MANUAL_SFTP_REMOTE_ROOT)
+            && connection.auto_reconnect
+            && !connection.connected
+            && !connection.credential_present)
+}
+
 fn judge(
     result: &NetworkingAutorunResult,
     fixture: &FixtureFacts,
     domain: &DomainVerdict,
     plan: &helm_api::SmbMountAssistance,
     opened_urls: &[String],
+    connections: &[helm_api::ConnectionInfo],
 ) -> NetworkingVerdict {
     let smb_correlated = domain.smb_correlated
         && result.smb_host.as_deref() == Some(fixture.smb_host.as_str())
@@ -460,6 +516,24 @@ fn judge(
     let assisted_opened = result.assisted_opened
         && opened_urls.len() == 1
         && opened_urls.first().map(String::as_str) == Some(plan.url.as_str());
+    let manual_route = result.manual_dialog
+        && result.manual_address_filled
+        && result.manual_saved
+        && result.manual_pane_unchanged
+        && result.manual_connection_count_before == 0
+        && result.manual_connection_count_after == 1;
+    let manual_frontend_saved = result.saved_nickname.as_deref() == Some(MANUAL_SFTP_NICKNAME)
+        && result.saved_host.as_deref() == Some(MANUAL_SFTP_HOST)
+        && result.saved_port == Some(MANUAL_SFTP_PORT)
+        && result.saved_username.as_deref() == Some(MANUAL_SFTP_USERNAME)
+        && result.saved_remote_root.as_deref() == Some(MANUAL_SFTP_REMOTE_ROOT)
+        && result.saved_auto_reconnect == Some(true)
+        && result.saved_credential_present == Some(false)
+        && result.saved_connected == Some(false);
+    let manual_domain_saved = manual_connection_saved(connections);
+    let secrets_absent = !result.manual_credentials_present
+        && assisted_credentials_absent
+        && result.saved_credential_present == Some(false);
     let passed = result.ok
         && result.late_arrival
         && result.event_query
@@ -483,7 +557,11 @@ fn judge(
         && assisted_copied
         && assisted_opened
         && assisted_credentials_absent
-        && result.assisted_state_unchanged;
+        && result.assisted_state_unchanged
+        && manual_route
+        && manual_frontend_saved
+        && manual_domain_saved
+        && secrets_absent;
     NetworkingVerdict {
         passed,
         mdns_extra,
@@ -502,6 +580,10 @@ fn judge(
         assisted_credentials_absent,
         assisted_state_unchanged: result.assisted_state_unchanged,
         assisted_url: plan.url.clone(),
+        manual_route,
+        manual_frontend_saved,
+        manual_domain_saved,
+        secrets_absent,
     }
 }
 
@@ -527,6 +609,13 @@ pub(crate) fn networking_autorun_fixture() -> Result<NetworkingAutorunFixtureInf
         assisted_smb_share: fixture.assisted_smb_share.clone(),
         sftp_host: fixture.sftp_host.clone(),
         sftp_nickname: fixture.sftp_instance.clone(),
+        manual_sftp_address: MANUAL_SFTP_ADDRESS.to_owned(),
+        manual_sftp_nickname: MANUAL_SFTP_NICKNAME.to_owned(),
+        manual_sftp_host: MANUAL_SFTP_HOST.to_owned(),
+        manual_sftp_port: MANUAL_SFTP_PORT,
+        manual_sftp_username: MANUAL_SFTP_USERNAME.to_owned(),
+        manual_sftp_remote_root: MANUAL_SFTP_REMOTE_ROOT.to_owned(),
+        manual_sftp_auto_reconnect: true,
         extra_service_type: fixture.extra_service_type.clone(),
         extra_host: fixture.extra_host.clone(),
         device_label: fixture.device_label.clone(),
@@ -552,9 +641,10 @@ pub(crate) fn report_networking_result(
     let evaluated = with_fixture(|fixture| {
         let domain = fresh_domain_verdict(&state, fixture)?;
         let plan = fresh_assistance(&state, fixture)?;
+        let connections = fresh_connections(&state)?;
         let opened_urls = fixture.opener.opened_urls();
         Ok::<_, String>((
-            judge(&result, fixture, &domain, &plan, &opened_urls),
+            judge(&result, fixture, &domain, &plan, &opened_urls, &connections),
             fixture.clone(),
         ))
     })
@@ -600,6 +690,17 @@ pub(crate) fn report_networking_result(
                 verdict.assisted_state_unchanged,
                 verdict.assisted_discovered,
                 verdict.assisted_url,
+            );
+            println!(
+                "{NETWORKING_ADD_LOCATION_OK} manual={} sftp_saved={} smb_plan={} \
+                 smb_opened={} secrets={} pane_unchanged={} connection_count={}",
+                verdict.manual_route,
+                verdict.manual_frontend_saved && verdict.manual_domain_saved,
+                verdict.assisted_plan,
+                verdict.assisted_opened,
+                !verdict.secrets_absent,
+                result.manual_pane_unchanged,
+                result.manual_connection_count_after,
             );
         }
         Ok((verdict, _)) => eprintln!(
@@ -675,6 +776,21 @@ mod tests {
             advisory_inert: true,
             partial_error: true,
             sftp_prefill: true,
+            manual_dialog: true,
+            manual_address_filled: true,
+            manual_saved: true,
+            manual_pane_unchanged: true,
+            manual_credentials_present: false,
+            manual_connection_count_before: 0,
+            manual_connection_count_after: 1,
+            saved_nickname: Some(MANUAL_SFTP_NICKNAME.to_owned()),
+            saved_host: Some(MANUAL_SFTP_HOST.to_owned()),
+            saved_port: Some(MANUAL_SFTP_PORT),
+            saved_username: Some(MANUAL_SFTP_USERNAME.to_owned()),
+            saved_remote_root: Some(MANUAL_SFTP_REMOTE_ROOT.to_owned()),
+            saved_auto_reconnect: Some(true),
+            saved_credential_present: Some(false),
+            saved_connected: Some(false),
             assisted_dialog: true,
             assisted_plan: true,
             assisted_copied: true,
@@ -735,6 +851,45 @@ mod tests {
         }
     }
 
+    fn passing_manual_connection() -> helm_api::ConnectionInfo {
+        helm_api::ConnectionInfo {
+            nickname: MANUAL_SFTP_NICKNAME.to_owned(),
+            kind: helm_api::ConnectionKind::Sftp,
+            host: MANUAL_SFTP_HOST.to_owned(),
+            port: MANUAL_SFTP_PORT,
+            username: MANUAL_SFTP_USERNAME.to_owned(),
+            remote_root: Some(MANUAL_SFTP_REMOTE_ROOT.to_owned()),
+            auto_reconnect: true,
+            location_id: "loc:sftp:manual-user@manual-sftp.local:2202/incoming".to_owned(),
+            connected: false,
+            availability: helm_api::LocationAvailability::Unknown,
+            credential_present: false,
+        }
+    }
+
+    #[test]
+    fn fresh_connection_verdict_requires_one_exact_secret_free_saved_record() {
+        assert!(manual_connection_saved(&[passing_manual_connection()]));
+
+        let mut wrong = passing_manual_connection();
+        wrong.nickname = "wrong".to_owned();
+        assert!(!manual_connection_saved(&[wrong]));
+
+        let mut credential = passing_manual_connection();
+        credential.credential_present = true;
+        assert!(!manual_connection_saved(&[credential]));
+
+        let mut connected = passing_manual_connection();
+        connected.connected = true;
+        assert!(!manual_connection_saved(&[connected]));
+
+        assert!(!manual_connection_saved(&[]));
+        assert!(!manual_connection_saved(&[
+            passing_manual_connection(),
+            passing_manual_connection(),
+        ]));
+    }
+
     fn judge_passing(
         result: &NetworkingAutorunResult,
         fixture: &FixtureFacts,
@@ -742,7 +897,14 @@ mod tests {
     ) -> NetworkingVerdict {
         let plan = passing_plan();
         let opened = vec![plan.url.clone()];
-        judge(result, fixture, domain, &plan, &opened)
+        judge(
+            result,
+            fixture,
+            domain,
+            &plan,
+            &opened,
+            &[passing_manual_connection()],
+        )
     }
 
     #[test]

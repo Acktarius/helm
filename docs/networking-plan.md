@@ -10,9 +10,10 @@
   [user-guide.md](user-guide.md) § Connections and network locations
 
 This document records where Helm's networking stands today and the proposed later
-slices. Slices 1–7 now ship: visible discovery, truthful remote pane identity, cached
+slices. Slices 1–8 now ship: visible discovery, truthful remote pane identity, cached
 network availability, a live desktop discovery cache, broader DNS-SD plus bounded
-WS-Discovery, OS-assisted SMB handoff, and reconnect-before-restore under ADR-0091.
+WS-Discovery, OS-assisted SMB handoff, reconnect-before-restore under ADR-0091, and one
+typed manual/discovered network-location setup surface.
 Saved SFTP reconnect precedes session restore, and missing remote mounts fail closed
 instead of resolving through a same-shaped local path.
 
@@ -33,7 +34,7 @@ who owns the mount.
 | Credentials | OS keychain via `crates/helm-platform/src/credentials.rs`, host-key TOFU — ADR-0037 |
 | Saved hosts | `crates/helm-core/src/connections.rs` → `<data_dir>/connections.toml`, ADR-0040 |
 | Mount / unmount | `Workspace::connect_sftp` / `disconnect_location` in `crates/helm-core/src/workspace/locations.rs` |
-| Desktop UI | `apps/helm-desktop/frontend/src/overlays/ConnectionsOverlay.tsx` + `connections.ts` |
+| Desktop UI | `AddNetworkLocationOverlay.tsx` for new manual/discovered setup; `ConnectionsOverlay.tsx` + `connections.ts` for saved-record management and connect |
 | Test fixture | `crates/helm-vfs/src/sftp_fixture.rs`, autorun harness `apps/helm-desktop/src/connections_autorun.rs` |
 
 A connected SFTP host becomes a `LocationKind::Remote` on the mount table and
@@ -86,11 +87,11 @@ authenticates, saves, launches an external client, or reconnects a Location.
 | Desktop Locations menu | `apps/helm-desktop/frontend/src/overlays/locations.ts`, `LocationsOverlay.tsx` | Reads the cache on open and re-queries while open; never starts a browse |
 | CLI | `apps/helm-cli` `discover` | Performs one bounded browse and exits |
 
-An SFTP candidate opens the existing connection form with nickname, host, and port
-prefilled; it does not fill credentials or save anything. A correlated SMB candidate
-opens its already-mounted Network Location. An unmounted SMB candidate opens the
-assisted-mount dialog, where the user supplies a share and can copy the OS command or
-open the validated URL in the system file manager. AFP, NFS, and Publication Services
+An SFTP candidate opens the typed **Add network location** dialog with nickname, host,
+and port prefilled; it does not fill credentials or save anything. A correlated SMB
+candidate opens its already-mounted Network Location. An unmounted SMB candidate opens
+the same dialog in SMB mode, where the user supplies a share and can copy the OS command
+or open the validated URL in the system file manager. AFP, NFS, and Publication Services
 computers give OS-mount advice. WebDAV, secure WebDAV, and FTP say **Use external
 client** and remain inert. Same-host device-info may improve a machine-like label but
 never creates a row.
@@ -215,15 +216,15 @@ While the cache read is in flight, the section temporarily says
 **Loading cached network services…**. That message does not mean the menu started a
 network browse.
 
-Mounted SMB opens immediately. SFTP opens an unsaved prefilled connection form.
-Unmounted SMB opens the assisted-mount dialog; it never asks Helm for credentials or
-claims that starting the OS handler completed a mount.
+Mounted SMB opens immediately. Discovered SFTP and unmounted SMB open the same typed
+**Add network location** dialog. It never claims that starting the OS handler completed
+a mount.
 
 ### 4.2 Connecting from a discovered host
 
-Enter on an SFTP candidate opens the connection form prefilled with host, port,
-and a nickname derived from the DNS-SD instance name. The user supplies username
-and password, nothing else.
+Enter on an SFTP candidate opens the unified dialog prefilled with host, port, and a
+nickname derived from the DNS-SD instance name. The user supplies the remaining
+non-secret fields. Password entry belongs to the later explicit Connect/keychain flow.
 
 The form follows the existing explicit Save action. Discovery finding a box on the
 LAN is not consent to store it, so no record or credentials are created automatically.
@@ -244,11 +245,19 @@ Helm reports only that the handler started, not that the share mounted. This
 refines rather than reverses ADR-0038: Helm never invokes a mount executable,
 holds SMB credentials, or owns mount lifecycle.
 
-### 4.4 Manual add stays first-class
+### 4.4 Manual add is first-class and shipped
 
-The connection manager form remains canonical. Add a URL/UNC bar above it that
-parses `sftp://user@host:2222/path` and `\\server\share` into a filled form.
-Power users type; everyone else picks a row from Discovered.
+Locations has a visible **Add network location** action. It opens one typed **Add network location** dialog
+with an explicit SFTP/SMB selector and an optional address field that parses
+`sftp://user@host:2222/path`, `smb://server/share`, or `\\server\share` into the visible
+fields.
+
+SFTP shows nickname, host, port, username, remote root, and auto-reconnect. Save stores
+only those non-secret values and does not connect or navigate a pane. The connection manager remains the place to edit, connect, disconnect, and delete saved records; the
+password stays in that later explicit Connect/keychain flow. SMB shows host and share,
+then previews/copies the core-owned OS command or opens the validated URL. The OS owns
+credentials and mount lifecycle. Discovered SFTP and unmounted SMB use this same dialog;
+correlated mounted SMB still opens directly.
 
 ### 4.5 Availability and reconnect-before-restore shipped
 
@@ -294,10 +303,11 @@ ADR-0036; none of it is surfaced today.
 | 3 | Cached network-location availability (§4.5) | **Shipped** | — |
 | 4 | Continuous browse + `LocationsChanged` events (§3.3) | **Shipped** | ADR-0086 |
 | 5 | Extra service types + WS-Discovery probe (§3.1, §3.2) | **Shipped** | Slice 4 |
-| 6 | Assisted-mount dialog (§4.3) | **Shipped** | ADR-0090 |
+| 6 | OS-owned SMB preview/open handoff (§4.3) | **Shipped** | ADR-0090 |
 | 7 | `auto_reconnect` before session restore (§4.5, ADR-0091) | **Shipped** | Nothing; interacts with slice 3 |
+| 8 | Unified manual/discovered Add network location dialog (§4.4) | **Shipped** | Slices 1, 6 |
 
-Slices 1–7 are shipped; the numbered networking plan is complete. Live
+Slices 1–8 are shipped; the numbered networking plan is complete. Live
 reconnect/status chrome remains later work and is not part of these slices.
 
 ---

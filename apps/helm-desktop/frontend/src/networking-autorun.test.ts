@@ -17,6 +17,13 @@ const fixture: NetworkingAutorunFixture = {
   smbHost: "office-nas.local.",
   sftpHost: "sftp-fixture.local.",
   sftpNickname: "Build-SFTP",
+  manualSftpAddress: "sftp://manual-user@manual-sftp.local:2202/incoming",
+  manualSftpNickname: "Manual SFTP",
+  manualSftpHost: "manual-sftp.local",
+  manualSftpPort: 2202,
+  manualSftpUsername: "manual-user",
+  manualSftpRemoteRoot: "/incoming",
+  manualSftpAutoReconnect: true,
   extraServiceType: "_webdav._tcp.local.",
   extraHost: "archive-nas.local.",
   deviceLabel: "Acme Archive Appliance",
@@ -38,6 +45,21 @@ const observed = (): NetworkingAutorunObservation => ({
   advisoryInert: true,
   partialError: true,
   sftpPrefill: true,
+  manualDialog: true,
+  manualAddressFilled: true,
+  manualSaved: true,
+  manualPaneUnchanged: true,
+  manualCredentialsPresent: false,
+  manualConnectionCountBefore: 0,
+  manualConnectionCountAfter: 1,
+  savedNickname: fixture.manualSftpNickname,
+  savedHost: fixture.manualSftpHost,
+  savedPort: fixture.manualSftpPort,
+  savedUsername: fixture.manualSftpUsername,
+  savedRemoteRoot: fixture.manualSftpRemoteRoot,
+  savedAutoReconnect: fixture.manualSftpAutoReconnect,
+  savedCredentialPresent: false,
+  savedConnected: false,
   discoveryCount: fixture.expectedDiscoveryCount,
   smbHost: fixture.smbHost,
   smbLocationId: fixture.reachableLocationId,
@@ -181,6 +203,32 @@ describe("networking autorun verdict", () => {
       const broken = { ...broaderObserved };
       breakFact(broken);
       expect(networkingAutorunSucceeded(broken, broaderFixture)).toBe(false);
+    }
+  });
+
+  it("requires the manual route and exact fresh secret-free SFTP record", () => {
+    expect(networkingAutorunSucceeded(observed(), fixture)).toBe(true);
+
+    for (const breakFact of [
+      (value: NetworkingAutorunObservation) => { value.manualDialog = false; },
+      (value: NetworkingAutorunObservation) => { value.manualAddressFilled = false; },
+      (value: NetworkingAutorunObservation) => { value.manualSaved = false; },
+      (value: NetworkingAutorunObservation) => { value.manualPaneUnchanged = false; },
+      (value: NetworkingAutorunObservation) => { value.manualCredentialsPresent = true; },
+      (value: NetworkingAutorunObservation) => { value.manualConnectionCountBefore = 1; },
+      (value: NetworkingAutorunObservation) => { value.manualConnectionCountAfter = 0; },
+      (value: NetworkingAutorunObservation) => { value.savedNickname = "wrong"; },
+      (value: NetworkingAutorunObservation) => { value.savedHost = "wrong"; },
+      (value: NetworkingAutorunObservation) => { value.savedPort = 22; },
+      (value: NetworkingAutorunObservation) => { value.savedUsername = "wrong"; },
+      (value: NetworkingAutorunObservation) => { value.savedRemoteRoot = "/wrong"; },
+      (value: NetworkingAutorunObservation) => { value.savedAutoReconnect = false; },
+      (value: NetworkingAutorunObservation) => { value.savedCredentialPresent = true; },
+      (value: NetworkingAutorunObservation) => { value.savedConnected = true; },
+    ]) {
+      const broken = observed();
+      breakFact(broken);
+      expect(networkingAutorunSucceeded(broken, fixture)).toBe(false);
     }
   });
 });

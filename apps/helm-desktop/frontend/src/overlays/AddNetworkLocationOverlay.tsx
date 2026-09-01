@@ -202,7 +202,12 @@ export function AddNetworkLocationOverlay(
               bump();
             }}
           />
-          <button type="submit" class="shell-overlay__btn" disabled={busy()}>
+          <button
+            type="submit"
+            class="shell-overlay__btn"
+            data-testid="network-location-fill-fields"
+            disabled={busy()}
+          >
             Fill fields
           </button>
         </form>

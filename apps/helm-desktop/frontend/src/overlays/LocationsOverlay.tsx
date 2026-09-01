@@ -391,6 +391,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
         <button
           type="button"
           class="shell-overlay__btn"
+          data-testid="add-network-location-action"
           onKeyDown={(event) =>
             handleManualNetworkLocationKey(event, addNetworkLocation)
           }
