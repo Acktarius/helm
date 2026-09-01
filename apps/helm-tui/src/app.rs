@@ -6362,6 +6362,7 @@ auto_reconnect = true
             username: "alice".into(),
             remote_root: Some("/srv/files".into()),
             auto_reconnect: true,
+            share: None,
             location_id: format!("sftp:{nickname}"),
             connected,
             availability: if connected {

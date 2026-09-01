@@ -38,6 +38,9 @@ pub struct SmbMountPlan {
     pub url: String,
     /// Copyable platform command for display only.
     pub command: String,
+    /// Structured argv Helm may spawn without a shell. Not parsed from
+    /// [`Self::command`].
+    pub invoke: Vec<String>,
 }
 
 /// Validation or platform-selection failures from SMB assistance planning.
@@ -77,6 +80,14 @@ pub fn plan_smb_mount_for(
 
     let encoded_share = encode_url_segment(share);
     let url = format!("smb://{}/{encoded_share}", validated_host.url);
+    let invoke = match os {
+        SmbMountOs::Linux => vec!["gio".to_owned(), "mount".to_owned(), url.clone()],
+        SmbMountOs::MacOs => vec!["open".to_owned(), url.clone()],
+        SmbMountOs::Windows => vec![
+            "explorer.exe".to_owned(),
+            format!(r"\\{}\{share}", validated_host.windows_unc),
+        ],
+    };
     let command = match os {
         SmbMountOs::Linux => format!("gio mount '{url}'"),
         SmbMountOs::MacOs => format!("open '{url}'"),
@@ -88,6 +99,7 @@ pub fn plan_smb_mount_for(
         os: os.label().to_owned(),
         url,
         command,
+        invoke,
     })
 }
 
@@ -239,4 +251,65 @@ fn encode_url_segment(value: &str) -> String {
         }
     }
     encoded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invoke_is_structured_argv_not_parsed_from_the_quoted_command() {
+        let cases = [
+            (
+                SmbMountOs::Linux,
+                vec!["gio", "mount", "smb://nas.local/Team%20Files"],
+            ),
+            (
+                SmbMountOs::MacOs,
+                vec!["open", "smb://nas.local/Team%20Files"],
+            ),
+            (
+                SmbMountOs::Windows,
+                vec!["explorer.exe", r"\\nas.local\Team Files"],
+            ),
+        ];
+        for (os, invoke) in cases {
+            let plan = plan_smb_mount_for(os, "nas.local", "Team Files").expect("valid plan");
+            assert_eq!(plan.invoke, invoke);
+            assert!(
+                plan.command.contains('\'') || plan.command.contains('"'),
+                "display command stays quoted so a naive split would keep delimiters"
+            );
+            assert!(
+                plan.invoke
+                    .iter()
+                    .all(|part| !part.contains('\'') && !part.contains('"')),
+                "invoke must not carry display quotes: {:?}",
+                plan.invoke
+            );
+        }
+    }
+
+    #[test]
+    fn linux_invoke_keeps_the_encoded_url_as_one_argument() {
+        let plan = plan_smb_mount_for(SmbMountOs::Linux, "2001:db8::1", "Skupno č").unwrap();
+        assert_eq!(
+            plan.invoke,
+            vec!["gio", "mount", "smb://[2001:db8::1]/Skupno%20%C4%8D"]
+        );
+    }
+
+    #[test]
+    fn windows_invoke_uses_the_unc_path_not_the_smb_url() {
+        let plan = plan_smb_mount_for(SmbMountOs::Windows, "2001:db8::1", "Public").unwrap();
+        assert_eq!(
+            plan.invoke,
+            vec!["explorer.exe", r"\\2001-db8--1.ipv6-literal.net\Public"]
+        );
+        assert_eq!(plan.url, "smb://[2001:db8::1]/Public");
+        assert_ne!(
+            plan.invoke.last().map(String::as_str),
+            Some(plan.url.as_str())
+        );
+    }
 }

@@ -96,7 +96,7 @@ expression: rendered
         },
         "kind": {
           "default": "sftp",
-          "description": "Connection kind wire form (MVP: `\"sftp\"`).",
+          "description": "Connection kind wire form (`\"sftp\"` or `\"smb\"`).",
           "type": "string"
         },
         "nickname": {
@@ -118,15 +118,22 @@ expression: rendered
             "null"
           ]
         },
+        "share": {
+          "description": "SMB share name. Present for `kind=smb`; omitted for SFTP.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "username": {
-          "description": "SSH username.",
+          "default": "",
+          "description": "Login username. Optional on the wire for SMB (defaults empty).",
           "type": "string"
         }
       },
       "required": [
         "host",
-        "nickname",
-        "username"
+        "nickname"
       ],
       "title": "ConnectionsSaveArgs",
       "type": "object"
@@ -984,11 +991,43 @@ expression: rendered
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
+      "definitions": {
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
       "description": "Explicit SMB endpoint for `locations.open_smb_assist`.\n\nThe command rebuilds the canonical URL from these fields. Unknown fields are refused so a caller cannot smuggle an arbitrary URL to the OS opener.",
       "properties": {
         "host": {
           "description": "SMB server hostname or IP address.",
           "type": "string"
+        },
+        "pane": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PaneSide"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional pane whose active tab should navigate after a successful assist."
         },
         "share": {
           "description": "Explicit share name on that server.",

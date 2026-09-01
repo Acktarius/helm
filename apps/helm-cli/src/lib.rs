@@ -4630,6 +4630,7 @@ fn format_connection_info(c: &ConnectionInfo) -> String {
     let remote_root = c.remote_root.as_deref().unwrap_or("/");
     let kind = match c.kind {
         helm_api::ConnectionKind::Sftp => "sftp",
+        helm_api::ConnectionKind::Smb => "smb",
     };
     format!(
         "connection: nickname={} kind={} host={} port={} user={} remote_root={} auto_reconnect={}\n",
@@ -9310,6 +9311,7 @@ mod tests {
             username: "alice".into(),
             remote_root: Some("/data".into()),
             auto_reconnect: true,
+            share: None,
             location_id: "loc:sftp:alice@sftp.example:2222/data".into(),
             connected: true,
             availability: LocationAvailability::Available,
@@ -9339,6 +9341,7 @@ mod tests {
             username: "u".into(),
             remote_root: None,
             auto_reconnect: false,
+            share: None,
             location_id: "loc:sftp:u@h:22/".into(),
             connected: false,
             availability: LocationAvailability::Unknown,

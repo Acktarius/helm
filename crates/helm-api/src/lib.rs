@@ -684,19 +684,22 @@ pub enum LocationAvailability {
     Unknown,
 }
 
-/// Connection kind on the wire (MVP: SFTP only).
+/// Connection kind on the wire (SFTP or SMB).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ConnectionKind {
     /// SFTP remote.
     Sftp,
+    /// SMB share.
+    Smb,
 }
 
 /// One saved remote connection — answers part of [`Query::Connections`].
 ///
 /// Non-secret fields only (nickname, kind, host, port, username, remote root,
-/// auto-reconnect, shared location identity) plus separate availability,
-/// connected, and credential-presence facts. Secrets MUST NEVER appear here.
+/// optional SMB share, auto-reconnect, shared location identity) plus separate
+/// availability, connected, and credential-presence facts. Secrets MUST NEVER
+/// appear here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ConnectionInfo {
     pub nickname: String,
@@ -706,6 +709,9 @@ pub struct ConnectionInfo {
     pub username: String,
     pub remote_root: Option<String>,
     pub auto_reconnect: bool,
+    /// SMB share name. Present for `kind=smb`; omitted for SFTP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share: Option<String>,
     /// Deterministic id shared with this connection's mounted [`LocationInfo`].
     pub location_id: String,
     /// True when a remote [`LocationInfo`] matching this connection is mounted.
@@ -3265,19 +3271,36 @@ mod tests {
                     apply_job_completed: false,
                 },
             ),
-            query_result_connections: QueryResult::Connections(vec![ConnectionInfo {
-                nickname: "nas".into(),
-                kind: ConnectionKind::Sftp,
-                host: "nas.local".into(),
-                port: 22,
-                username: "alice".into(),
-                remote_root: Some("/media".into()),
-                auto_reconnect: true,
-                location_id: "loc:sftp:alice@nas.local:22/media".into(),
-                connected: false,
-                availability: LocationAvailability::Unknown,
-                credential_present: true,
-            }]),
+            query_result_connections: QueryResult::Connections(vec![
+                ConnectionInfo {
+                    nickname: "nas".into(),
+                    kind: ConnectionKind::Sftp,
+                    host: "nas.local".into(),
+                    port: 22,
+                    username: "alice".into(),
+                    remote_root: Some("/media".into()),
+                    auto_reconnect: true,
+                    share: None,
+                    location_id: "loc:sftp:alice@nas.local:22/media".into(),
+                    connected: false,
+                    availability: LocationAvailability::Unknown,
+                    credential_present: true,
+                },
+                ConnectionInfo {
+                    nickname: "team".into(),
+                    kind: ConnectionKind::Smb,
+                    host: "nas.local".into(),
+                    port: 445,
+                    username: String::new(),
+                    remote_root: None,
+                    auto_reconnect: false,
+                    share: Some("Team".into()),
+                    location_id: "loc:smb:nas.local/Team".into(),
+                    connected: false,
+                    availability: LocationAvailability::Unknown,
+                    credential_present: false,
+                },
+            ]),
             job_submission: JobSubmission::Copy {
                 sources: vec![VPathRepr::from("/a.txt")],
                 destination: VPathRepr::from("/dst"),
@@ -4181,6 +4204,60 @@ mod tests {
         let schema = schemars::schema_for!(PublicApiSurface);
         let rendered =
             serde_json::to_string_pretty(&schema).expect("schema should serialize to JSON");
+        let value: Value =
+            serde_json::from_str(&rendered).expect("public API schema JSON is parseable");
+        let kinds: Vec<&str> = value
+            .pointer("/definitions/ConnectionKind/oneOf")
+            .and_then(Value::as_array)
+            .expect("ConnectionKind oneOf")
+            .iter()
+            .filter_map(|variant| variant.pointer("/enum/0").and_then(Value::as_str))
+            .collect();
+        assert!(
+            kinds.contains(&"smb"),
+            "ConnectionKind must include smb, got {kinds:?}"
+        );
+        assert!(
+            value
+                .pointer("/definitions/ConnectionInfo/properties/share")
+                .is_some(),
+            "ConnectionInfo must carry optional share"
+        );
+        assert!(
+            value
+                .pointer("/definitions/ConnectionInfo/properties/password")
+                .is_none(),
+            "ConnectionInfo must not include a password field"
+        );
         insta::assert_snapshot!(rendered);
+    }
+
+    #[test]
+    fn smb_connection_info_round_trips_share_without_password() {
+        let info = ConnectionInfo {
+            nickname: "team".into(),
+            kind: ConnectionKind::Smb,
+            host: "nas.local".into(),
+            port: 445,
+            username: String::new(),
+            remote_root: None,
+            auto_reconnect: false,
+            share: Some("Team".into()),
+            location_id: "loc:smb:nas.local/Team".into(),
+            connected: false,
+            availability: LocationAvailability::Unknown,
+            credential_present: false,
+        };
+        let encoded = serde_json::to_value(&info).expect("SMB ConnectionInfo serializes");
+        assert_eq!(encoded.get("kind"), Some(&json!("smb")));
+        assert_eq!(encoded.get("share"), Some(&json!("Team")));
+        assert_eq!(encoded.get("credential_present"), Some(&json!(false)));
+        assert!(
+            encoded.get("password").is_none(),
+            "SMB ConnectionInfo must not emit a password field, got {encoded}"
+        );
+        let round_tripped: ConnectionInfo =
+            serde_json::from_value(encoded).expect("SMB ConnectionInfo deserializes");
+        assert_eq!(round_tripped, info);
     }
 }

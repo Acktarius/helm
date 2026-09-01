@@ -527,6 +527,7 @@ pub(crate) fn project_connections(
             nickname: connection.nickname.clone(),
             kind: match connection.kind {
                 ConnectionKind::Sftp => "SFTP".into(),
+                ConnectionKind::Smb => "SMB".into(),
             },
             endpoint: format!(
                 "{}@{}:{}",
@@ -571,6 +572,7 @@ mod tests {
             username: format!("{nickname}-user"),
             remote_root: connected.then(|| "/srv/connected".into()),
             auto_reconnect: connected,
+            share: None,
             location_id: format!("sftp:{nickname}"),
             connected,
             availability: if connected {

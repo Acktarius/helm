@@ -1,0 +1,70 @@
+<!-- forge-brief-specs-hash:f03218273c386086 -->
+<!-- forge-brief-specs-hash:pending -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Helm — SMB Open, save, reconnect</title>
+  <style>
+    :root { color-scheme: light; font-family: ui-sans-serif, system-ui, sans-serif; background: #f7f8fa; color: #172033; }
+    body { max-width: 48rem; margin: 0 auto; padding: 2.5rem 1.5rem 4rem; line-height: 1.55; }
+    h1 { font-size: 2rem; line-height: 1.15; } h2 { margin-top: 2rem; font-size: 1.25rem; }
+    p, li { max-width: 70ch; } code { font-size: .92em; }
+    .boundary { padding: 1rem; background: #e9eef8; border-radius: .5rem; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>Open an SMB share in the pane, then remember it</h1>
+
+  <h2>TL;DR</h2>
+  <p>The Add network location dialog will stop asking you to Preview, then pretending the system file manager “opened.” <strong>Open</strong> will put the share in the pane you were using when the OS mount appears, show a real error when it does not, and let you save that share like an SFTP connection — including connect at startup.</p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>One <strong>Open</strong> button. No Preview click.</li>
+    <li>If GVfs or the opener fails, the dialog shows that error and stays put.</li>
+    <li>If the share is already mounted, or mounts in time, the active pane goes there and the dialog closes.</li>
+    <li>Optional nickname and “connect at startup” save an SMB row with no password.</li>
+    <li>Those rows show in Connections / Locations. Connect does not ask Helm for an SMB password.</li>
+    <li>At app start, flagged SMB rows ask the OS to remount quietly (<code>gio mount</code> on Linux).</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>Helm still does not speak SMB. The OS mounts the share. Helm lists that mount as a network location and navigates to it. Interactive Open uses the system handler so a login window can appear. Startup remount runs the same command the dialog already showed, as a real process argument list — not a shell string, and not a Helm password.</p>
+  <pre class="mermaid">
+flowchart TD
+  A[Open] --> B{Already mounted?}
+  B -->|yes| C[Open in active pane]
+  B -->|no| D[Ask OS handler]
+  D --> E{Error or share appears?}
+  E -->|error| F[Show error in dialog]
+  E -->|appears| C
+  E -->|neither| G[Share did not appear]
+  C --> H[Optional save SMB connection]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <p>Discovered unmounted SMB still opens this dialog so you can type the share name. After a successful Open, you browse in Helm, not in the system file manager. CLI <code>connections save --kind smb</code> and <code>smb-assist --open</code> follow the same rules.</p>
+
+  <h2>Risks and open questions</h2>
+  <p>If the OS password window is slow, Helm may say the share did not appear. Authenticate there, then Open again. Startup remount can fail into the existing startup error list; the app still opens. No open product questions remain in this scope.</p>
+
+  <h2>Out of scope</h2>
+  <div class="boundary">No in-app SMB client, no Helm-stored SMB passwords, no NFS/WebDAV saved kinds, no connection-manager visual redesign beyond listing and connecting SMB rows.</div>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Platform opener wait and mount argv — 2 tasks.</li>
+    <li>API contracts — 2 tasks.</li>
+    <li>Saved SMB connections — 2 tasks.</li>
+    <li>Open sequence — 2 tasks.</li>
+    <li>CLI — 2 tasks.</li>
+    <li>Add network location dialog — 2 tasks.</li>
+    <li>Connection manager — 1 task.</li>
+    <li>Product loop and docs — 2 tasks.</li>
+  </ul>
+</body>
+</html>

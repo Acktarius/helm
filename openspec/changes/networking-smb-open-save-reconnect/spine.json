@@ -1,0 +1,42 @@
+{
+  "change": "networking-smb-open-save-reconnect",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "system-open / SMB URL bounded wait",
+      "library": "crates/helm-platform/src/opener.rs",
+      "runtimeOwner": "Workspace locations.open_smb_assist and helm-cli smb-assist --open",
+      "writes": "typed opener success or stderr/exit failure for a validated SMB URL",
+      "reads": "canonical smb:// URL rebuilt from host/share",
+      "uiConsumer": "desktop Add network location dialog alert and CLI stderr",
+      "evidence": "helm-platform opener tests plus helm-cli smb-assist and Forge e2e"
+    },
+    {
+      "capability": "assisted-network-mount / Open sequence",
+      "library": "crates/helm-core/src/workspace/open_system.rs and helm-platform smb_mount argv",
+      "runtimeOwner": "locations.open_smb_assist registered command",
+      "writes": "pane navigation to a matching network Location, or typed miss/opener error",
+      "reads": "host/share, optional pane, OS drive list after refresh",
+      "uiConsumer": "desktop dialog Open and helm-cli smb-assist --open",
+      "evidence": "helm-core SMB assist tests with FakeOpener and drive fixture"
+    },
+    {
+      "capability": "connection-manager / saved SMB kind",
+      "library": "crates/helm-core/src/connections.rs and workspace/connections.rs",
+      "runtimeOwner": "connections.save / connections.connect / run_auto_reconnect and helm-cli connections",
+      "writes": "kind=smb rows in connections.toml and auto-reconnect mount-argv invokes",
+      "reads": "nickname, host, share, auto_reconnect; no password",
+      "uiConsumer": "Query::Connections, Locations menu, connection manager, CLI list",
+      "evidence": "core store tests, CLI connections SMB loop, Forge e2e"
+    },
+    {
+      "capability": "desktop-overlays / SMB Open dialog",
+      "library": "apps/helm-desktop/frontend/src/overlays/addNetworkLocation.ts and AddNetworkLocationOverlay.tsx",
+      "runtimeOwner": "helm-desktop Locations menu Add network location overlay",
+      "writes": "connections.save for named SMB and locations.open_smb_assist with pane",
+      "reads": "visible SMB draft and typed core errors",
+      "uiConsumer": "Add network location dialog",
+      "evidence": "frontend controller tests plus networking autorun / Forge e2e"
+    }
+  ]
+}

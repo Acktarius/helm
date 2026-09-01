@@ -1357,8 +1357,9 @@ mod tests {
         assert!(
             save_rendered.contains("\"nickname\"")
                 && save_rendered.contains("\"host\"")
+                && save_rendered.contains("\"share\"")
                 && !save_rendered.contains("\"password\""),
-            "connections.save must name nickname/host and omit password, got {save_rendered}"
+            "connections.save must name nickname/host/share and omit password, got {save_rendered}"
         );
     }
 
@@ -1661,5 +1662,52 @@ mod tests {
         let args_schema =
             schemars::gen::SchemaGenerator::default().into_root_schema_for::<TabActivateArgs>();
         assert_eq!(meta.args_schema, args_schema);
+    }
+
+    #[test]
+    fn open_smb_assist_args_include_optional_pane() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|meta| meta.id.as_str() == "locations.open_smb_assist")
+            .expect("locations.open_smb_assist must be catalogued");
+
+        let schema = serde_json::to_value(&meta.args_schema).expect("schema serializes");
+        let properties = schema["properties"]
+            .as_object()
+            .expect("command args schema has object properties");
+        let mut property_names: Vec<_> = properties.keys().map(String::as_str).collect();
+        property_names.sort_unstable();
+        assert_eq!(property_names, ["host", "pane", "share"]);
+        assert_eq!(schema["required"], serde_json::json!(["host", "share"]));
+
+        assert!(
+            serde_json::from_value::<LocationsOpenSmbAssistArgs>(serde_json::json!({
+                "host": "nas.local",
+                "share": "Team Files",
+                "url": "smb://attacker.invalid/other"
+            }))
+            .is_err(),
+            "an arbitrary URL must not fit the registered host/share/pane arguments"
+        );
+
+        let parsed = serde_json::from_value::<LocationsOpenSmbAssistArgs>(serde_json::json!({
+            "host": "nas.local",
+            "share": "Team Files",
+            "pane": "left"
+        }))
+        .expect("host+share+pane=left must deserialize");
+        assert_eq!(parsed.host, "nas.local");
+        assert_eq!(parsed.share, "Team Files");
+        assert_eq!(parsed.pane, Some(crate::PaneSide::Left));
+
+        let without_pane =
+            serde_json::from_value::<LocationsOpenSmbAssistArgs>(serde_json::json!({
+                "host": "nas.local",
+                "share": "Team Files"
+            }))
+            .expect("host+share without pane must still deserialize");
+        assert_eq!(without_pane.pane, None);
     }
 }

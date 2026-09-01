@@ -30,11 +30,17 @@
 //! [`crate::editor`].
 
 use std::ffi::OsStr;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use thiserror::Error;
+
+/// Bound for SMB URL-handler and mount-argv waits. Success does not mean the
+/// share is mounted.
+pub const SMB_URL_WAIT_BUDGET: Duration = Duration::from_secs(2);
 
 /// Failures from launching the system opener.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -81,6 +87,17 @@ pub enum OpenerError {
     /// The launcher refused a URL without recording a successful open.
     #[error("system-open URL launch refused for `{url}`: {reason}")]
     UrlRefused { url: String, reason: String },
+
+    /// The URL handler started, then exited non-zero or printed an error.
+    #[error("system opener `{opener}` failed for URL `{url}`: {reason}")]
+    UrlFailed {
+        /// Display form of the opener program.
+        opener: String,
+        /// URL that was handed to the opener.
+        url: String,
+        /// Human-readable failure from exit status or captured stderr.
+        reason: String,
+    },
 }
 
 /// Injectable seam for handing a local OS path to the platform's default
@@ -104,6 +121,19 @@ pub trait SystemOpener: Send + Sync {
     /// Start the platform opener as a detached child with `url` as one exact
     /// argument. Success reports only that the handler started.
     fn open_url(&self, url: &str) -> Result<(), OpenerError>;
+
+    /// Open `url` with a bounded wait. Production captures stderr; a test
+    /// double must not spawn. The default delegates to [`Self::open_url`].
+    fn open_url_wait(&self, url: &str, budget: Duration) -> Result<(), OpenerError> {
+        let _ = budget;
+        self.open_url(url)
+    }
+
+    /// Invoke the platform SMB mount argv for `url` with the same wait rules
+    /// as [`Self::open_url_wait`]. The default delegates to that method.
+    fn mount_smb_url(&self, url: &str, budget: Duration) -> Result<(), OpenerError> {
+        self.open_url_wait(url, budget)
+    }
 }
 
 /// Production system opener: detached `std::process::Command` spawn of the
@@ -146,6 +176,22 @@ impl SystemOpener for OsSystemOpener {
                 url: url.to_owned(),
                 reason: err.to_string(),
             })
+    }
+
+    fn open_url_wait(&self, url: &str, budget: Duration) -> Result<(), OpenerError> {
+        let cmd = url_opener_command(url).ok_or_else(|| OpenerError::UrlNotConfigured {
+            url: url.to_owned(),
+            hint: "no system URL opener is defined for this platform".to_owned(),
+        })?;
+        wait_spawned_command(cmd, budget, url_opener_program_name(), url)
+    }
+
+    fn mount_smb_url(&self, url: &str, budget: Duration) -> Result<(), OpenerError> {
+        let cmd = smb_mount_command(url).ok_or_else(|| OpenerError::UrlNotConfigured {
+            url: url.to_owned(),
+            hint: "no SMB mount opener is defined for this platform".to_owned(),
+        })?;
+        wait_spawned_command(cmd, budget, smb_mount_program_name(), url)
     }
 }
 
@@ -255,6 +301,135 @@ fn url_opener_program_name() -> &'static str {
     }
 }
 
+fn smb_mount_command(url: &str) -> Option<Command> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut command = Command::new("gio");
+        command.arg("mount").arg(url);
+        Some(command)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Some(url_opener_command_with("open", url))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Some(windows_url_opener_command(url))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = url;
+        None
+    }
+}
+
+fn smb_mount_program_name() -> &'static str {
+    #[cfg(target_os = "linux")]
+    {
+        "gio"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "open"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "explorer.exe"
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        "system-opener"
+    }
+}
+
+fn wait_spawned_command(
+    mut cmd: Command,
+    budget: Duration,
+    opener: &str,
+    url: &str,
+) -> Result<(), OpenerError> {
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::null());
+    cmd.stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|err| OpenerError::UrlSpawn {
+        opener: opener.to_owned(),
+        url: url.to_owned(),
+        reason: err.to_string(),
+    })?;
+
+    let stderr_reader = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = String::new();
+            let _ = pipe.read_to_string(&mut buf);
+            buf
+        })
+    });
+
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stderr = stderr_reader
+                    .map(|handle| handle.join().unwrap_or_default())
+                    .unwrap_or_default();
+                return map_waited_child(status, stderr, opener, url);
+            }
+            Ok(None) => {
+                if started.elapsed() >= budget {
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => {
+                return Err(OpenerError::UrlFailed {
+                    opener: opener.to_owned(),
+                    url: url.to_owned(),
+                    reason: err.to_string(),
+                });
+            }
+        }
+    }
+}
+
+fn map_waited_child(
+    status: ExitStatus,
+    stderr: String,
+    opener: &str,
+    url: &str,
+) -> Result<(), OpenerError> {
+    let error_text = stderr_looks_like_error(&stderr);
+    if status.success() && !error_text {
+        return Ok(());
+    }
+    let trimmed = stderr.trim();
+    let reason = if !trimmed.is_empty() {
+        trimmed.to_owned()
+    } else if let Some(code) = status.code() {
+        format!("exit status {code}")
+    } else {
+        "terminated by signal".to_owned()
+    };
+    Err(OpenerError::UrlFailed {
+        opener: opener.to_owned(),
+        url: url.to_owned(),
+        reason,
+    })
+}
+
+fn stderr_looks_like_error(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    let trimmed = lower.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    ["error", "fail", "unable", "denied", "cannot", "couldn't"]
+        .iter()
+        .any(|marker| trimmed.contains(marker))
+}
+
 /// In-memory opener double for tests: records opened paths and can refuse
 /// configured paths without spawning.
 #[derive(Debug, Default)]
@@ -272,6 +447,10 @@ struct FakeOpenerState {
     opened_urls: Vec<String>,
     /// URLs that return [`OpenerError::UrlRefused`] without recording.
     refuse_urls: Vec<String>,
+    /// URLs that return [`OpenerError::UrlFailed`] on wait/mount.
+    fail_urls: Vec<(String, String)>,
+    /// Successfully invoked mount URLs, in call order.
+    mounted_urls: Vec<String>,
 }
 
 impl FakeOpener {
@@ -317,6 +496,24 @@ impl FakeOpener {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.opened_urls.clone()
     }
+
+    /// Configure `url` to fail wait/mount with `reason` without spawning.
+    pub fn fail_url_with(&self, url: impl Into<String>, reason: impl Into<String>) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.fail_urls.push((url.into(), reason.into()));
+    }
+
+    /// URLs from successful mount-argv invokes, in call order.
+    pub fn mounted_urls(&self) -> Vec<String> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.mounted_urls.clone()
+    }
 }
 
 impl SystemOpener for FakeOpener {
@@ -351,6 +548,47 @@ impl SystemOpener for FakeOpener {
         guard.opened_urls.push(url.to_owned());
         Ok(())
     }
+
+    fn open_url_wait(&self, url: &str, _budget: Duration) -> Result<(), OpenerError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(reason) = fake_url_failure(&guard, url) {
+            return Err(reason);
+        }
+        guard.opened_urls.push(url.to_owned());
+        Ok(())
+    }
+
+    fn mount_smb_url(&self, url: &str, _budget: Duration) -> Result<(), OpenerError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(reason) = fake_url_failure(&guard, url) {
+            return Err(reason);
+        }
+        guard.mounted_urls.push(url.to_owned());
+        Ok(())
+    }
+}
+
+fn fake_url_failure(guard: &FakeOpenerState, url: &str) -> Option<OpenerError> {
+    if let Some((_, reason)) = guard.fail_urls.iter().find(|(failed, _)| failed == url) {
+        return Some(OpenerError::UrlFailed {
+            opener: "FakeOpener".to_owned(),
+            url: url.to_owned(),
+            reason: reason.clone(),
+        });
+    }
+    if guard.refuse_urls.iter().any(|refused| refused == url) {
+        return Some(OpenerError::UrlRefused {
+            url: url.to_owned(),
+            reason: "FakeOpener configured to refuse this URL".to_owned(),
+        });
+    }
+    None
 }
 
 #[cfg(test)]
@@ -434,6 +672,124 @@ mod tests {
         assert_eq!(fake.opened_urls(), vec![accepted.to_owned()]);
     }
 
+    #[test]
+    fn fake_opener_fail_url_with_wait_returns_configured_reason_and_does_not_record() {
+        let fake = FakeOpener::new();
+        let url = "smb://nas.local/Broken";
+        let reason = "Error mounting location: volume doesn't exist";
+        fake.fail_url_with(url, reason);
+
+        let err = fake
+            .open_url_wait(url, Duration::from_secs(2))
+            .expect_err("configured URL failure must fail the wait");
+        match err {
+            OpenerError::UrlFailed {
+                url: err_url,
+                reason: err_reason,
+                ..
+            } => {
+                assert_eq!(err_url, url);
+                assert_eq!(err_reason, reason);
+            }
+            other => panic!("expected OpenerError::UrlFailed, got {other:?}"),
+        }
+        assert!(
+            fake.opened_urls().is_empty(),
+            "failed wait must not record a successful URL open"
+        );
+        assert!(
+            fake.mounted_urls().is_empty(),
+            "failed wait must not record a mount invoke"
+        );
+    }
+
+    #[test]
+    fn fake_opener_fail_url_with_mount_returns_configured_reason_and_does_not_record() {
+        let fake = FakeOpener::new();
+        let url = "smb://nas.local/Offline";
+        let reason = "gio: smb://nas.local/Offline: Location is already mounted";
+        fake.fail_url_with(url, reason);
+
+        let err = fake
+            .mount_smb_url(url, Duration::from_millis(5))
+            .expect_err("configured URL failure must fail the mount invoke");
+        match err {
+            OpenerError::UrlFailed {
+                url: err_url,
+                reason: err_reason,
+                ..
+            } => {
+                assert_eq!(err_url, url);
+                assert_eq!(
+                    err_reason, reason,
+                    "mount failure must keep the wait reason, not a generic refuse"
+                );
+            }
+            other => panic!("expected OpenerError::UrlFailed, got {other:?}"),
+        }
+        assert!(
+            fake.mounted_urls().is_empty(),
+            "failed mount must not record a successful invoke"
+        );
+        assert!(
+            fake.opened_urls().is_empty(),
+            "failed mount must not record a handler open"
+        );
+    }
+
+    #[test]
+    fn fake_opener_records_waited_urls_and_mount_invokes_separately() {
+        let fake = FakeOpener::new();
+        let waited = "smb://nas.local/Public";
+        let mounted = "smb://nas.local/Media";
+
+        fake.open_url_wait(waited, Duration::from_secs(2))
+            .expect("unconfigured wait should succeed");
+        fake.mount_smb_url(mounted, Duration::from_secs(2))
+            .expect("unconfigured mount should succeed");
+
+        assert_eq!(fake.opened_urls(), vec![waited.to_owned()]);
+        assert_eq!(fake.mounted_urls(), vec![mounted.to_owned()]);
+    }
+
+    #[test]
+    fn fake_opener_url_fail_is_distinct_from_refuse_and_does_not_affect_other_urls() {
+        let fake = FakeOpener::new();
+        let refused = "smb://nas.local/Private";
+        let failed = "smb://nas.local/Missing";
+        let ok = "smb://nas.local/Public";
+        fake.refuse_url(refused);
+        fake.fail_url_with(failed, "gvfsd: timeout");
+
+        assert!(matches!(
+            fake.open_url(refused),
+            Err(OpenerError::UrlRefused { url, .. }) if url == refused
+        ));
+        assert!(matches!(
+            fake.open_url_wait(failed, Duration::from_millis(1)),
+            Err(OpenerError::UrlFailed { reason, .. }) if reason == "gvfsd: timeout"
+        ));
+        fake.open_url_wait(ok, Duration::from_millis(1))
+            .expect("unrelated URL must still succeed");
+        fake.mount_smb_url(ok, Duration::from_millis(1))
+            .expect("unrelated URL must still mount");
+
+        assert_eq!(fake.opened_urls(), vec![ok.to_owned()]);
+        assert_eq!(fake.mounted_urls(), vec![ok.to_owned()]);
+    }
+
+    #[test]
+    fn fake_opener_fire_and_forget_open_url_does_not_count_as_mount() {
+        let fake = FakeOpener::new();
+        let url = "smb://nas.local/Public";
+        fake.open_url(url).expect("fire-and-forget URL open");
+        assert_eq!(fake.opened_urls(), vec![url.to_owned()]);
+        assert!(
+            fake.mounted_urls().is_empty(),
+            "open_url must not record a mount-argv invoke"
+        );
+    }
+
     /// Compile-time + runtime proof that [`SystemOpener`] is object-safe and
     /// `Send + Sync`, via a tiny refuse-all double.
     #[test]
@@ -509,5 +865,126 @@ mod tests {
         assert_eq!(cmd.get_program(), "explorer.exe");
         let args: Vec<_> = cmd.get_args().collect();
         assert_eq!(args, vec![OsStr::new(url)]);
+    }
+
+    #[test]
+    fn smb_url_wait_budget_is_two_seconds() {
+        assert_eq!(SMB_URL_WAIT_BUDGET, Duration::from_secs(2));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn smb_mount_command_is_gio_mount_with_url_as_one_argument() {
+        let url = "smb://nas.local/Team%20Files";
+        let cmd = smb_mount_command(url).expect("linux has a documented SMB mount argv");
+        assert_eq!(cmd.get_program(), "gio");
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, vec!["mount".to_owned(), url.to_owned()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_spawned_command_fails_on_nonzero_exit_with_typed_url_failed() {
+        let err = wait_spawned_command(
+            Command::new("false"),
+            Duration::from_secs(2),
+            "false",
+            "smb://nas.local/Missing",
+        )
+        .expect_err("nonzero exit must be UrlFailed, not spawn success");
+        match err {
+            OpenerError::UrlFailed {
+                opener,
+                url,
+                reason,
+            } => {
+                assert_eq!(opener, "false");
+                assert_eq!(url, "smb://nas.local/Missing");
+                assert!(
+                    reason.contains('1') || reason.to_ascii_lowercase().contains("exit"),
+                    "reason must name the exit status, got: {reason}"
+                );
+            }
+            other => panic!("expected UrlFailed, got {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_spawned_command_fails_on_error_stderr_even_when_exit_is_zero() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg("echo 'Error mounting location: volume does not exist' >&2; exit 0");
+        let err = wait_spawned_command(cmd, Duration::from_secs(2), "sh", "smb://nas.local/Broken")
+            .expect_err("error-looking stderr must fail even on exit 0");
+        match err {
+            OpenerError::UrlFailed { reason, url, .. } => {
+                assert_eq!(url, "smb://nas.local/Broken");
+                assert!(
+                    reason.contains("Error mounting location: volume does not exist"),
+                    "reason must carry the captured stderr, got: {reason}"
+                );
+            }
+            other => panic!("expected UrlFailed, got {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_spawned_command_ignores_benign_stderr_when_exit_is_zero() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg("echo 'gtk: loaded theme' >&2; exit 0");
+        wait_spawned_command(cmd, Duration::from_secs(2), "sh", "smb://nas.local/Public")
+            .expect("benign stderr must not be treated as an opener failure");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_spawned_command_succeeds_on_zero_exit_and_empty_stderr() {
+        wait_spawned_command(
+            Command::new("true"),
+            Duration::from_secs(2),
+            "true",
+            "smb://nas.local/Public",
+        )
+        .expect("clean success must not be UrlFailed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_spawned_command_maps_missing_binary_to_url_spawn_not_url_failed() {
+        let err = wait_spawned_command(
+            Command::new("helm-opener-no-such-binary-9f3a2c"),
+            Duration::from_secs(2),
+            "helm-opener-no-such-binary-9f3a2c",
+            "smb://nas.local/Public",
+        )
+        .expect_err("missing binary is a spawn failure");
+        match err {
+            OpenerError::UrlSpawn { opener, url, .. } => {
+                assert_eq!(opener, "helm-opener-no-such-binary-9f3a2c");
+                assert_eq!(url, "smb://nas.local/Public");
+            }
+            other => panic!("expected UrlSpawn, got {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_spawned_command_detaches_when_child_outlives_the_budget() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let done = dir.path().join("done");
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg(format!("sleep 30; touch '{}'", done.display()));
+        wait_spawned_command(cmd, Duration::from_millis(80), "sh", "smb://nas.local/Slow")
+            .expect("timeout must detach, not fail");
+        assert!(
+            !done.exists(),
+            "caller must return before the child writes its completion marker"
+        );
     }
 }

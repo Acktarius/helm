@@ -860,6 +860,7 @@ mod tests {
             username: MANUAL_SFTP_USERNAME.to_owned(),
             remote_root: Some(MANUAL_SFTP_REMOTE_ROOT.to_owned()),
             auto_reconnect: true,
+            share: None,
             location_id: "loc:sftp:manual-user@manual-sftp.local:2202/incoming".to_owned(),
             connected: false,
             availability: helm_api::LocationAvailability::Unknown,

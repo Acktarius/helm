@@ -1376,7 +1376,7 @@ expression: rendered
       ]
     },
     "ConnectionInfo": {
-      "description": "One saved remote connection — answers part of [`Query::Connections`].\n\nNon-secret fields only (nickname, kind, host, port, username, remote root, auto-reconnect, shared location identity) plus separate availability, connected, and credential-presence facts. Secrets MUST NEVER appear here.",
+      "description": "One saved remote connection — answers part of [`Query::Connections`].\n\nNon-secret fields only (nickname, kind, host, port, username, remote root, optional SMB share, auto-reconnect, shared location identity) plus separate availability, connected, and credential-presence facts. Secrets MUST NEVER appear here.",
       "type": "object",
       "required": [
         "auto_reconnect",
@@ -1434,19 +1434,33 @@ expression: rendered
             "null"
           ]
         },
+        "share": {
+          "description": "SMB share name. Present for `kind=smb`; omitted for SFTP.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "username": {
           "type": "string"
         }
       }
     },
     "ConnectionKind": {
-      "description": "Connection kind on the wire (MVP: SFTP only).",
+      "description": "Connection kind on the wire (SFTP or SMB).",
       "oneOf": [
         {
           "description": "SFTP remote.",
           "type": "string",
           "enum": [
             "sftp"
+          ]
+        },
+        {
+          "description": "SMB share.",
+          "type": "string",
+          "enum": [
+            "smb"
           ]
         }
       ]

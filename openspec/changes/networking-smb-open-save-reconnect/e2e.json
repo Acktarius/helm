@@ -1,0 +1,12 @@
+{
+  "change": "networking-smb-open-save-reconnect",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "cli-smb-open-save-reconnect-loop",
+      "cmd": "bash openspec/changes/networking-smb-open-save-reconnect/scripts/e2e-smb-open-save-reconnect.sh",
+      "expect": "SMB_OPEN_SAVE_RECONNECT_OK .*saved=true .*listed=true .*connected=true .*opener_failed=true .*autoreconnect=true .*secrets=false",
+      "timeoutMs": 180000
+    }
+  ]
+}

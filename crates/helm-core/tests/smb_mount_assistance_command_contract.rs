@@ -2,7 +2,7 @@ use helm_core::{phase2a_commands, Category, LocationsOpenSmbAssistArgs};
 use serde_json::{json, Value};
 
 #[test]
-fn open_smb_assist_is_registered_with_host_and_share_only() {
+fn open_smb_assist_is_registered_with_host_share_and_optional_pane() {
     let command = phase2a_commands()
         .into_iter()
         .find(|meta| meta.id.as_str() == "locations.open_smb_assist")
@@ -24,7 +24,7 @@ fn open_smb_assist_is_registered_with_host_and_share_only() {
         .expect("command args schema has object properties");
     let mut property_names: Vec<_> = properties.keys().map(String::as_str).collect();
     property_names.sort_unstable();
-    assert_eq!(property_names, ["host", "share"]);
+    assert_eq!(property_names, ["host", "pane", "share"]);
 
     assert!(
         serde_json::from_value::<LocationsOpenSmbAssistArgs>(json!({
@@ -33,6 +33,14 @@ fn open_smb_assist_is_registered_with_host_and_share_only() {
             "url": "smb://attacker.invalid/other"
         }))
         .is_err(),
-        "an arbitrary URL must not fit the registered host/share arguments"
+        "an arbitrary URL must not fit the registered host/share/pane arguments"
     );
+
+    let parsed = serde_json::from_value::<LocationsOpenSmbAssistArgs>(json!({
+        "host": "nas.local",
+        "share": "Team Files",
+        "pane": "left"
+    }))
+    .expect("host+share+pane=left must deserialize");
+    assert_eq!(parsed.pane, Some(helm_core::PaneSide::Left));
 }

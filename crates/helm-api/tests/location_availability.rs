@@ -46,6 +46,7 @@ fn location_and_connection_keep_availability_separate_from_action_facts() {
         username: "alice".into(),
         remote_root: Some("/".into()),
         auto_reconnect: false,
+        share: None,
         location_id: location.id.clone(),
         connected: true,
         availability: LocationAvailability::Available,
@@ -56,6 +57,7 @@ fn location_and_connection_keep_availability_separate_from_action_facts() {
     assert_eq!(value.pointer("/0/availability"), Some(&json!("Available")));
     assert_eq!(value.pointer("/1/location_id"), Some(&json!(location.id)));
     assert_eq!(value.pointer("/1/connected"), Some(&json!(true)));
+    assert!(value.pointer("/1/share").is_none());
     assert!(value.pointer("/1/action").is_none());
     assert!(value.pointer("/1/offline").is_none());
 }

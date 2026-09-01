@@ -683,6 +683,9 @@ pub struct LocationsOpenSmbAssistArgs {
     pub host: String,
     /// Explicit share name on that server.
     pub share: String,
+    /// Optional pane whose active tab should navigate after a successful assist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<PaneSide>,
 }
 
 /// SFTP connection parameters for `locations.connect`.
@@ -778,17 +781,21 @@ pub struct ConnectionsSaveArgs {
     pub nickname: String,
     /// Hostname or IP.
     pub host: String,
-    /// SSH username.
+    /// Login username. Optional on the wire for SMB (defaults empty).
+    #[serde(default)]
     pub username: String,
     /// TCP port (defaults to 22).
     #[serde(default = "default_sftp_port")]
     pub port: u16,
-    /// Connection kind wire form (MVP: `"sftp"`).
+    /// Connection kind wire form (`"sftp"` or `"smb"`).
     #[serde(default = "default_connection_kind")]
     pub kind: String,
     /// Optional remote start path after connect.
     #[serde(default)]
     pub remote_root: Option<String>,
+    /// SMB share name. Present for `kind=smb`; omitted for SFTP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share: Option<String>,
     /// When true, workspace open may attempt a best-effort reconnect.
     #[serde(default)]
     pub auto_reconnect: bool,

@@ -1596,6 +1596,7 @@ fn connections_snapshot(workspace: &Workspace) -> Result<Vec<ConnectionInfo>> {
             username: conn.username,
             remote_root: conn.remote_root,
             auto_reconnect: conn.auto_reconnect,
+            share: None,
             location_id,
             connected,
             availability: crate::connection_availability(connected),
