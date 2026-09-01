@@ -4,17 +4,25 @@
 Saved remote connections (nickname + non-secret connect params) persisted as TOML under the platform data dir; CLI/core list/save/delete/connect-by-nickname and optional auto-reconnect on workspace open; secrets stay in the OS keychain.
 ## Requirements
 ### Requirement: Saved connections persist non-secret fields
-Helm SHALL persist saved remote connections as structured TOML containing at
-least nickname, kind, host, port, username, optional remote_root, and optional
-auto_reconnect. The store MUST NOT contain passwords or other secrets.
-Default path SHALL be under the platform data directory
-(`connections.toml`); loaders MUST accept an injectable path for tests.
+Helm SHALL persist saved remote connections as structured TOML containing
+nickname, kind, host, optional port, optional username, optional remote_root,
+optional share, and optional auto_reconnect. Kind SHALL be `sftp` or `smb`.
+SMB entries MUST include share and MUST NOT require username or port. The store
+MUST NOT contain passwords or other secrets. Default path SHALL be under the
+platform data directory (`connections.toml`); loaders MUST accept an injectable
+path for tests.
 
 #### Scenario: Round-trip save and list
 - **WHEN** a connection is saved with nickname, sftp kind, host, port, username,
   and auto_reconnect
 - **THEN** a subsequent list returns the same non-secret fields and the on-disk
   TOML contains no password field
+
+#### Scenario: SMB round-trip save and list
+- **WHEN** a connection is saved with nickname, smb kind, host, share, and
+  auto_reconnect
+- **THEN** a subsequent list returns those fields, the TOML kind is `smb`, and
+  the file contains no password field
 
 #### Scenario: Missing store is empty
 - **WHEN** the connections file is absent
@@ -27,8 +35,8 @@ Default path SHALL be under the platform data directory
 ### Requirement: Nickname uniquely identifies a saved connection
 Nicknames SHALL be unique within the store. Save with an existing nickname
 SHALL replace that entry (upsert). Delete by unknown nickname SHALL return a
-typed not-found error. MVP kind MUST be `sftp`; unknown kinds MUST fail at load
-or save.
+typed not-found error. Supported kinds MUST be `sftp` and `smb`; unknown kinds
+MUST fail at load or save.
 
 #### Scenario: Upsert by nickname
 - **WHEN** save is called twice with the same nickname and different host
@@ -39,20 +47,28 @@ or save.
 - **THEN** list no longer includes that nickname
 
 #### Scenario: Unknown kind rejected
-- **WHEN** a store entry or save request uses a kind other than `sftp`
+- **WHEN** a store entry or save request uses a kind other than `sftp` or `smb`
 - **THEN** the operation fails with a typed error
 
 ### Requirement: Connect by nickname mounts via existing SFTP path
-`connections.connect` SHALL resolve a nickname to saved params and mount an
-SFTP Location using the same connect semantics as `locations.connect`
-(including keychain password resolution). Password MUST NOT be read from the
-connections store.
+`connections.connect` SHALL resolve a nickname to saved params. For `sftp` it
+SHALL mount an SFTP Location using the same connect semantics as
+`locations.connect` (including keychain password resolution). For `smb` it
+SHALL run the Open sequence for the saved host/share (URL handler, bounded
+wait, matching network Location, optional pane). Password MUST NOT be read
+from the connections store. SMB connect MUST NOT send a password argument.
 
 #### Scenario: Connect mounts remote Location
 - **WHEN** a saved sftp connection exists and keychain (or test store) has the
   password
 - **THEN** `connections.connect` with that nickname results in
   `locations.list` including a remote Location for that host/user
+
+#### Scenario: SMB connect opens a matching network Location
+- **WHEN** a saved smb connection exists and a matching network Location is
+  listed after the Open sequence
+- **THEN** `connections.connect` with that nickname results in that Location
+  being listed as connected and, when a pane is supplied, opened in that pane
 
 #### Scenario: Unknown nickname fails
 - **WHEN** connect is requested for a nickname not in the store
@@ -61,17 +77,24 @@ connections store.
 ### Requirement: Auto-reconnect on workspace open
 The workspace SHALL attempt to connect each saved entry with
 `auto_reconnect = true` when a connections store is configured and
-auto-reconnect is not disabled. The attempt MUST run before a configured session
-snapshot restores its tabs, so a successful connection registers the remote Location
-before the saved remote path is opened. Failures MUST NOT prevent the workspace from
-opening; successes MUST register remote Locations as for an explicit connect, and
-failures MUST remain available to the caller as a bounded, secret-free report.
+auto-reconnect is not disabled. SFTP attempts SHALL run before a configured
+session snapshot restores its tabs. SMB attempts SHALL use the mount-argv
+Open sequence without navigating a pane. Failures MUST NOT prevent the
+workspace from opening; successes MUST register Locations as for an explicit
+connect, and failures MUST remain available to the caller as a bounded,
+secret-free report.
 
 #### Scenario: Flagged entries connect on open
 - **WHEN** the store has one auto_reconnect entry with reachable fixture
   credentials and workspace opens with auto-reconnect enabled
 - **THEN** `locations.list` includes that remote Location without an explicit
   connect command
+
+#### Scenario: Flagged SMB remounts on open
+- **WHEN** the store has one auto_reconnect SMB entry and a matching network
+  Location can be listed after the mount argv
+- **THEN** that nickname is recorded as connected in the auto-reconnect report
+  without an explicit connect command
 
 #### Scenario: Reconnect precedes session tab restore
 - **WHEN** a session contains a tab below the mount root of a reachable flagged SFTP connection
@@ -87,11 +110,18 @@ failures MUST remain available to the caller as a bounded, secret-free report.
 
 ### Requirement: Headless CLI manages saved connections
 `helm-cli` SHALL expose list, save, delete, and connect-by-nickname for the
-connections store, and MUST prove the product loop against a fixture SFTP
-server without a public network host.
+connections store, including `kind=smb` with `--share`, and MUST prove the
+product loop against a fixture SFTP server without a public network host and
+against a fake opener plus drives fixture for SMB.
 
 #### Scenario: CLI CRUD and connect e2e
 - **WHEN** the e2e script saves a connection, lists it, connects by nickname
   against the fixture, and deletes it
 - **THEN** list/connect/delete domain effects match and the script exits
   successfully
+
+#### Scenario: CLI SMB save and connect
+- **WHEN** the operator saves an smb connection and connects it against a fake
+  opener whose matching network Location is listed
+- **THEN** list shows `kind=smb` and connect leaves that Location listed
+

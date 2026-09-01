@@ -1,10 +1,11 @@
 # 0090. SMB assistance hands validated URLs to the OS opener
 
-- **Status**: Accepted
+- **Status**: Accepted — **Open success, wait, and quiet remount argv amended by
+  ADR-0092**
 - **Date**: 2026-08-31
 - **Area**: helm-platform / helm-core / frontend API / assisted network mount
 - **Related**: openspec/changes/archive/2026-08-31-networking-assisted-mount/, ADR-0038,
-  ADR-0039, ADR-0089
+  ADR-0039, ADR-0089, ADR-0092
 
 ## Context
 
@@ -26,9 +27,10 @@ argument to the OS default handler, without shell joining or waiting for mount
 completion. Core and CLI callers supply only host and share; the command boundary
 rebuilds the plan so an arbitrary caller-provided URL cannot reach the opener.
 
-The handoff never requests, carries, or stores credentials; invokes no mount
-executable; and reports only that the OS handler started. It does not prove that
-authentication succeeded, that a share mounted, or that a Location now exists.
+The handoff never requests, carries, or stores credentials. Interactive Open
+still uses the OS URL handler, not a mount executable. Quiet startup remount
+via planner argv is ADR-0092. The handoff does not prove authentication
+succeeded unless a matching network Location is listed (ADR-0092).
 ADR-0038's no in-app SMB provider and OS-owned mount policy remain in force.
 
 ## Alternatives considered

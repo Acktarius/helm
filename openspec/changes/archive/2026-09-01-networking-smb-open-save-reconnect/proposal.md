@@ -32,3 +32,16 @@ None.
 ## Impact
 
 Core, platform opener, `helm-api` snapshots, `helm-cli` connections/`smb-assist`, desktop add-location and connection-manager UI, autorun/e2e, user guide and networking docs. No new crates. No in-app SMB provider. No SMB secrets in TOML or the API.
+
+## Leftovers (final review)
+
+Not blocking READY; not deferred wiring.
+
+- `connections.connect` / auto-reconnect still invoke then fail-closed on opener error *before* matching a Location. `locations.open_smb_assist` skips spawn when already listed and prefers a matching Location after invoke. `gio mount` on an already-mounted share can therefore look like auto-reconnect failure.
+- `connections.connect` has no `pane`; desktop Locations `{ nickname, pane }` is dropped. Dialog Open uses `locations.open_smb_assist` pane and is fine.
+- Playwright `networking-assisted-mount.spec.ts` still clicks Preview (out of this change).
+- CLI `--open` help still describes the system file manager rather than a listed Location.
+
+## Decision record
+
+This change is recorded as ADR-0092 (docs/adr/0092-smb-open-waits-for-location-saved-smb-uses-planner-argv.md). It amends ADR-0090 (handler-start is no longer success; Helm may spawn planner argv for quiet remount) and ADR-0040 (saved `kind=smb` without a Helm password).

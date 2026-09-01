@@ -1,10 +1,11 @@
 # 0040. Connection manager: TOML under data_dir; secrets stay keychain; CLI/core before UI
 
-- **Status**: Accepted
+- **Status**: Accepted — **SMB saved kind and secret-free connect added by
+  ADR-0092**
 - **Date**: 2026-08-02
 - **Area**: helm-core / helm-cli / Phase 5 connection-manager
 - **Related**: openspec/changes/archive/2026-08-02-phase-5-connection-manager/, ADR-0034, ADR-0037,
-  ADR-0039, MVP-PLAN Phase 5 connection manager
+  ADR-0039, ADR-0092, MVP-PLAN Phase 5 connection manager
 
 ## Context
 
@@ -69,7 +70,8 @@ params.
 ### Neutral
 - Desktop/TUI connection-manager chrome and continuous mDNS browse remain
   follow-ups.
-- In-app SMB saved kinds remain out of scope (ADR-0038).
+- In-app SMB **provider** remains out of scope (ADR-0038). Saved `kind=smb`
+  (host/share, no password) and argv remount are ADR-0092.
 
 ## References
 
