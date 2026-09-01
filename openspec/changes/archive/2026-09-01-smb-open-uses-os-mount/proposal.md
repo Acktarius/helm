@@ -26,3 +26,7 @@ None.
 ## Impact
 
 `helm-platform` opener wait budget, `helm-core` Open/connect, `helm-cli` `--open` and connections tests, desktop networking autorun judge, user/operator docs, ADR-0092. Headless e2e PATH-hijacks `gio` for both Open and auto-reconnect. No new crates, no SMB secrets, no API shape change.
+
+## Decision record
+
+This change is recorded as ADR-0092 (docs/adr/0092-smb-open-waits-for-location-saved-smb-uses-planner-argv.md). It amends that ADR so interactive Open uses the OS mount argv, not `xdg-open`.
