@@ -508,6 +508,7 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                 port: args.port,
                 username: args.username,
                 remote_root: args.remote_root,
+                share: args.share,
                 auto_reconnect: args.auto_reconnect,
             })
         },

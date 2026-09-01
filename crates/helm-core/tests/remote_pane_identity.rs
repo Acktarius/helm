@@ -39,6 +39,7 @@ fn saved_connection(
         port: server.addr().port(),
         username: FIXTURE_USER.to_owned(),
         remote_root: Some(remote_root.to_owned()),
+        share: None,
         auto_reconnect,
     }
 }

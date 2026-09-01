@@ -1,9 +1,10 @@
 //! Saved remote connections store (TOML under the platform data dir).
 //!
-//! Persists non-secret connection fields — nickname, kind, host, port,
-//! username, optional remote root, optional auto-reconnect. Passwords MUST
-//! NOT appear in this file; credentials stay in the OS keychain
-//! (ADR-0037).
+//! Persists non-secret connection fields — nickname, kind, host, optional
+//! port, optional username, optional remote root, optional share, optional
+//! auto-reconnect. Passwords MUST NOT appear in this file; credentials stay
+//! in the OS keychain (ADR-0037). Kind is `sftp` or `smb`. SMB entries
+//! require `share` and omit unused SFTP fields.
 //!
 //! # Schema
 //! ```toml
@@ -14,6 +15,13 @@
 //! port = 22
 //! username = "user"
 //! remote_root = "/media"
+//! auto_reconnect = true
+//!
+//! [[connection]]
+//! nickname = "media"
+//! kind = "smb"
+//! host = "atheneum"
+//! share = "multimedia"
 //! auto_reconnect = true
 //! ```
 //!
@@ -28,11 +36,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, Result};
 
-/// MVP connection kinds. Only SFTP is supported.
+/// Saved connection kinds. Unknown values fail at parse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConnectionKind {
-    /// SFTP remote (Phase 5 MVP).
+    /// SFTP remote.
     Sftp,
+    /// SMB share (OS-mounted; Helm does not store an SMB password).
+    Smb,
 }
 
 impl ConnectionKind {
@@ -40,6 +50,7 @@ impl ConnectionKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Sftp => "sftp",
+            Self::Smb => "smb",
         }
     }
 
@@ -47,6 +58,7 @@ impl ConnectionKind {
     pub fn parse(raw: &str) -> Result<Self> {
         match raw {
             "sftp" => Ok(Self::Sftp),
+            "smb" => Ok(Self::Smb),
             other => Err(CoreError::ConnectionsKind {
                 kind: other.to_owned(),
             }),
@@ -59,16 +71,18 @@ impl ConnectionKind {
 pub struct SavedConnection {
     /// Unique nickname within the store.
     pub nickname: String,
-    /// Connection kind (MVP: SFTP only).
+    /// Connection kind (`sftp` or `smb`).
     pub kind: ConnectionKind,
     /// Hostname or IP.
     pub host: String,
-    /// TCP port.
+    /// TCP port. Unused for SMB (stored as `0`, omitted from TOML).
     pub port: u16,
-    /// Login username.
+    /// Login username. Unused for SMB (stored empty, omitted from TOML).
     pub username: String,
-    /// Optional remote start path after connect.
+    /// Optional remote start path after connect (SFTP).
     pub remote_root: Option<String>,
+    /// SMB share name. Required for `kind=smb`; omitted for SFTP.
+    pub share: Option<String>,
     /// When true, workspace open may attempt a best-effort reconnect.
     pub auto_reconnect: bool,
 }
@@ -120,7 +134,7 @@ impl ConnectionStore {
 
     /// Insert or replace by nickname, then persist.
     pub fn save(&self, connection: SavedConnection) -> Result<()> {
-        // `ConnectionKind` is SFTP-only today; load path still validates raw strings.
+        validate_kind_fields(&connection)?;
         let mut entries = self.list()?;
         if let Some(existing) = entries
             .iter_mut()
@@ -157,16 +171,49 @@ struct RawConnection {
     nickname: String,
     kind: String,
     host: String,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
     port: u16,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     username: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     remote_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    share: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     auto_reconnect: bool,
 }
 
 fn is_false(v: &bool) -> bool {
     !*v
+}
+
+fn is_zero_u16(v: &u16) -> bool {
+    *v == 0
+}
+
+fn nonempty_share(share: Option<String>) -> Option<String> {
+    share.filter(|value| !value.trim().is_empty())
+}
+
+fn validate_kind_fields(connection: &SavedConnection) -> Result<()> {
+    match connection.kind {
+        ConnectionKind::Sftp => Ok(()),
+        ConnectionKind::Smb => {
+            if connection
+                .share
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|share| !share.is_empty())
+            {
+                Ok(())
+            } else {
+                Err(CoreError::ConnectionsSyntax(format!(
+                    "SMB connection `{}` is missing required field `share`",
+                    connection.nickname
+                )))
+            }
+        }
+    }
 }
 
 fn read_store_file(path: &Path) -> Result<Option<String>> {
@@ -192,15 +239,18 @@ fn parse_connections_toml(source: &str) -> Result<Vec<SavedConnection>> {
                 raw.nickname
             )));
         }
-        out.push(SavedConnection {
+        let saved = SavedConnection {
             nickname: raw.nickname,
             kind,
             host: raw.host,
             port: raw.port,
             username: raw.username,
             remote_root: raw.remote_root,
+            share: nonempty_share(raw.share),
             auto_reconnect: raw.auto_reconnect,
-        });
+        };
+        validate_kind_fields(&saved)?;
+        out.push(saved);
     }
 
     Ok(out)
@@ -252,6 +302,7 @@ fn write_connections_toml(path: &Path, entries: &[SavedConnection]) -> Result<()
                 port: c.port,
                 username: c.username.clone(),
                 remote_root: c.remote_root.clone(),
+                share: c.share.clone(),
                 auto_reconnect: c.auto_reconnect,
             })
             .collect(),
@@ -275,6 +326,7 @@ mod tests {
             port: 22,
             username: "user".to_owned(),
             remote_root: Some("/media".to_owned()),
+            share: None,
             auto_reconnect: true,
         }
     }
@@ -298,6 +350,80 @@ mod tests {
         assert!(
             !on_disk.to_lowercase().contains("password"),
             "on-disk TOML must not contain a password field, got:\n{on_disk}"
+        );
+    }
+
+    #[test]
+    fn smb_round_trip_save_and_list_preserves_share_without_password() {
+        let (_dir, store) = temp_store();
+        let saved = SavedConnection {
+            nickname: "media".to_owned(),
+            kind: ConnectionKind::Smb,
+            host: "atheneum".to_owned(),
+            port: 0,
+            username: String::new(),
+            remote_root: None,
+            share: Some("multimedia".to_owned()),
+            auto_reconnect: true,
+        };
+        store.save(saved.clone()).expect("save");
+
+        let listed = store.list().expect("list");
+        assert_eq!(listed, vec![saved.clone()]);
+        assert_eq!(listed[0].kind, ConnectionKind::Smb);
+        assert_eq!(listed[0].share.as_deref(), Some("multimedia"));
+        assert!(listed[0].auto_reconnect);
+
+        let on_disk = fs::read_to_string(store.path()).expect("read toml");
+        assert!(
+            on_disk.contains("kind = \"smb\""),
+            "TOML kind must be smb, got:\n{on_disk}"
+        );
+        assert!(
+            on_disk.contains("share = \"multimedia\""),
+            "TOML must persist share, got:\n{on_disk}"
+        );
+        assert!(
+            !on_disk.to_lowercase().contains("password"),
+            "on-disk TOML must not contain a password field, got:\n{on_disk}"
+        );
+        assert!(
+            !on_disk.contains("port"),
+            "SMB TOML must omit unused SFTP port, got:\n{on_disk}"
+        );
+        assert!(
+            !on_disk.contains("username"),
+            "SMB TOML must omit unused SFTP username, got:\n{on_disk}"
+        );
+        assert!(
+            !on_disk.contains("remote_root"),
+            "SMB TOML must omit unused SFTP remote_root, got:\n{on_disk}"
+        );
+    }
+
+    #[test]
+    fn smb_without_share_fails_loud() {
+        let (_dir, store) = temp_store();
+        fs::write(
+            store.path(),
+            r#"
+[[connection]]
+nickname = "media"
+kind = "smb"
+host = "atheneum"
+auto_reconnect = true
+"#,
+        )
+        .expect("write");
+        let err = store.list().expect_err("SMB without share must fail");
+        assert!(
+            matches!(err, CoreError::ConnectionsSyntax(_)),
+            "expected ConnectionsSyntax for missing share, got {err:?}"
+        );
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains("share"),
+            "error should name the missing field, got {rendered}"
         );
     }
 
@@ -415,17 +541,17 @@ password = "secret"
             store.path(),
             r#"
 [[connection]]
-nickname = "smb-share"
-kind = "smb"
+nickname = "nfs-share"
+kind = "nfs"
 host = "nas.local"
-port = 445
+port = 2049
 username = "user"
 "#,
         )
         .expect("write");
         let err = store.list().expect_err("unknown kind must fail");
         match err {
-            CoreError::ConnectionsKind { kind } => assert_eq!(kind, "smb"),
+            CoreError::ConnectionsKind { kind } => assert_eq!(kind, "nfs"),
             other => panic!("expected ConnectionsKind, got {other:?}"),
         }
     }

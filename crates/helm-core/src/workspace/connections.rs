@@ -7,10 +7,13 @@
 
 use std::path::PathBuf;
 
+use helm_platform::opener::SMB_URL_WAIT_BUDGET;
+use helm_platform::smb_mount::plan_smb_mount;
 use helm_vfs::SftpConnectOptions;
 
 use crate::connections::{ConnectionKind, ConnectionStore, SavedConnection};
 use crate::error::{CoreError, Result};
+use crate::locations::matching_smb_network_location;
 
 use super::Workspace;
 
@@ -85,22 +88,71 @@ impl Workspace {
             None => return Err(CoreError::ConnectionsNotFound(nickname.to_owned())),
         };
         match saved.kind {
-            ConnectionKind::Sftp => {}
+            ConnectionKind::Sftp => self.connect_sftp_labelled(
+                SftpConnectOptions {
+                    host: saved.host,
+                    port: saved.port,
+                    username: saved.username,
+                    password: String::new(),
+                    remote_root: saved.remote_root.unwrap_or_else(|| "/".to_owned()),
+                    insecure_accept_any_host_key: opts.insecure_accept_any_host_key,
+                    accept_new_host_key: opts.accept_new_host_key,
+                    known_hosts_path: opts.known_hosts_path.clone(),
+                },
+                false,
+                Some(saved.nickname),
+            ),
+            ConnectionKind::Smb => self.connect_saved_smb(saved, SmbOpenInvoke::UrlHandler, true),
         }
-        self.connect_sftp_labelled(
-            SftpConnectOptions {
-                host: saved.host,
-                port: saved.port,
-                username: saved.username,
-                password: String::new(),
-                remote_root: saved.remote_root.unwrap_or_else(|| "/".to_owned()),
-                insecure_accept_any_host_key: opts.insecure_accept_any_host_key,
-                accept_new_host_key: opts.accept_new_host_key,
-                known_hosts_path: opts.known_hosts_path.clone(),
-            },
-            false,
-            Some(saved.nickname),
-        )
+    }
+
+    /// Open sequence for a saved SMB row. Password is never read.
+    ///
+    /// `open_pane` opens a matching network Location in the workspace active
+    /// pane (CLI `connections.connect` has no pane argument). Auto-reconnect
+    /// passes `false`.
+    fn connect_saved_smb(
+        &mut self,
+        saved: SavedConnection,
+        invoke: SmbOpenInvoke,
+        open_pane: bool,
+    ) -> Result<String> {
+        let share = require_smb_share(&saved)?;
+        let plan =
+            plan_smb_mount(&saved.host, share).map_err(|err| CoreError::InvalidArguments {
+                id: "connections.connect".to_owned(),
+                message: err.to_string(),
+            })?;
+        let opener_result = match invoke {
+            SmbOpenInvoke::UrlHandler => self
+                .system_opener
+                .open_url_wait(&plan.url, SMB_URL_WAIT_BUDGET),
+            SmbOpenInvoke::MountArgv => self
+                .system_opener
+                .invoke_wait(&plan.invoke, SMB_URL_WAIT_BUDGET),
+        };
+        opener_result.map_err(|err| CoreError::SystemOpenLaunch {
+            reason: err.to_string(),
+        })?;
+
+        let id = self.match_smb_after_refresh(&saved.host, share)?;
+        if open_pane {
+            let pane = self.active_side();
+            self.open_location(&id, pane)?;
+        }
+        Ok(id)
+    }
+
+    fn match_smb_after_refresh(&self, host: &str, share: &str) -> Result<String> {
+        let locations = self.list_locations(true);
+        matching_smb_network_location(host, Some(share), &locations)
+            .map(|location| location.id.clone())
+            .ok_or_else(|| CoreError::InvalidArguments {
+                id: "connections.connect".to_owned(),
+                message: format!(
+                    "SMB share `{share}` on `{host}` did not appear as a network Location"
+                ),
+            })
     }
 
     /// Best-effort connect for every saved entry with `auto_reconnect = true`.
@@ -124,13 +176,39 @@ impl Workspace {
         let mut report = AutoReconnectReport::default();
         for saved in flagged {
             let nickname = saved.nickname.clone();
-            match self.connect_saved(&nickname, opts) {
+            let result = match saved.kind {
+                ConnectionKind::Sftp => self.connect_saved(&nickname, opts),
+                ConnectionKind::Smb => {
+                    self.connect_saved_smb(saved, SmbOpenInvoke::MountArgv, false)
+                }
+            };
+            match result {
                 Ok(_) => report.connected_nicknames.push(nickname),
                 Err(err) => report.failures.push((nickname, err.to_string())),
             }
         }
         report
     }
+}
+
+fn require_smb_share(saved: &SavedConnection) -> Result<&str> {
+    saved
+        .share
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| CoreError::InvalidArguments {
+            id: "connections.connect".to_owned(),
+            message: format!(
+                "SMB connection `{}` is missing required field `share`",
+                saved.nickname
+            ),
+        })
+}
+
+enum SmbOpenInvoke {
+    UrlHandler,
+    MountArgv,
 }
 
 #[cfg(test)]
@@ -147,6 +225,8 @@ mod tests {
     use helm_platform::drives::{
         DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
     };
+    use helm_platform::opener::{FakeOpener, SystemOpener};
+    use helm_platform::smb_mount::plan_smb_mount;
     use helm_testkit::FakeVfs;
     use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
     use helm_vfs::{MountTable, VPath};
@@ -224,6 +304,7 @@ mod tests {
             port: 22,
             username: "user".to_owned(),
             remote_root: Some("/".to_owned()),
+            share: None,
             auto_reconnect,
         }
     }
@@ -384,6 +465,7 @@ mod tests {
                 port,
                 username: FIXTURE_USER.to_owned(),
                 remote_root: Some("/".to_owned()),
+                share: None,
                 auto_reconnect: false,
             })
             .expect("seed connections.toml");
@@ -465,6 +547,7 @@ mod tests {
                 port,
                 username: FIXTURE_USER.to_owned(),
                 remote_root: Some("/".to_owned()),
+                share: None,
                 auto_reconnect: true,
             })
             .expect("save auto");
@@ -476,6 +559,7 @@ mod tests {
                 port: 9,
                 username: "nobody".to_owned(),
                 remote_root: None,
+                share: None,
                 auto_reconnect: false,
             })
             .expect("save manual");
@@ -552,6 +636,7 @@ mod tests {
                 port: 9,
                 username: "nobody".to_owned(),
                 remote_root: None,
+                share: None,
                 auto_reconnect: true,
             })
             .expect("save");
@@ -567,5 +652,343 @@ mod tests {
         assert_eq!(report.failures[0].0, "dead");
         // Workspace remains usable.
         assert!(!ws.list_locations(false).is_empty());
+    }
+
+    fn sample_smb(
+        nickname: &str,
+        host: &str,
+        share: &str,
+        auto_reconnect: bool,
+    ) -> SavedConnection {
+        SavedConnection {
+            nickname: nickname.to_owned(),
+            kind: ConnectionKind::Smb,
+            host: host.to_owned(),
+            port: 0,
+            username: String::new(),
+            remote_root: None,
+            share: Some(share.to_owned()),
+            auto_reconnect,
+        }
+    }
+
+    /// Discriminating pair: two Network roots, only `matching` contains `host`.
+    fn smb_network_roots(host: &str, share: &str) -> (String, String) {
+        let matching = format!("/mnt/{host}/{share}");
+        let other = "/mnt/fileserver.lan/docs".to_owned();
+        assert!(
+            !other
+                .to_ascii_lowercase()
+                .contains(&host.to_ascii_lowercase()),
+            "other root must not contain host `{host}`"
+        );
+        (matching, other)
+    }
+
+    fn assert_secret_free(text: &str) {
+        let lower = text.to_ascii_lowercase();
+        assert!(
+            !lower.contains("password") && !lower.contains("passwd") && !text.contains('@'),
+            "SMB failure must stay secret-free, got: {text}"
+        );
+    }
+
+    #[test]
+    fn connect_saved_smb_opens_matching_network_location_without_password() {
+        let host = "atheneum";
+        let share = "multimedia";
+        let plan = plan_smb_mount(host, share).expect("fixture plan");
+        let (matching_root, other_root) = smb_network_roots(host, share);
+
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![
+                    entry("/", "/", VolumeKind::System),
+                    entry(&other_root, "fileserver.lan", VolumeKind::Network),
+                    entry(&matching_root, host, VolumeKind::Network),
+                ],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/home")
+            .dir("/mnt")
+            .dir("/mnt/fileserver.lan")
+            .dir(&other_root)
+            .dir("/mnt/atheneum")
+            .dir(&matching_root)
+            .build();
+        let mut ws = workspace_with_drives(vfs, "/home", "/home", DriveCache::new(Box::new(probe)));
+        let fake = Arc::new(FakeOpener::new());
+        ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
+
+        let (_dir, store) = temp_connection_store();
+        store
+            .save(sample_smb("media", host, share, false))
+            .expect("save smb");
+        ws.set_connection_store(store);
+
+        let id = ws
+            .connect_saved("media", &AutoReconnectOptions::default())
+            .expect("smb connect");
+
+        assert_eq!(
+            fake.opened_urls(),
+            vec![plan.url.clone()],
+            "interactive connect must use the URL handler with the planner URL"
+        );
+        assert!(
+            fake.mounted_urls().is_empty(),
+            "interactive connect must not invoke mount argv"
+        );
+        assert!(
+            !plan.url.contains('@'),
+            "planner URL must stay credential-free, got {}",
+            plan.url
+        );
+
+        let matching = ws
+            .list_locations(false)
+            .into_iter()
+            .find(|location| {
+                location.kind == LocationKind::Network
+                    && location.root == std::path::Path::new(&matching_root)
+            })
+            .expect("matching network Location after Open sequence");
+        let other = ws
+            .list_locations(false)
+            .into_iter()
+            .find(|location| location.root == std::path::Path::new(&other_root))
+            .expect("non-matching network Location stays listed");
+        assert_eq!(id, matching.id, "connect must return the matching Location");
+        assert_ne!(id, other.id, "must not pick the first Network Location");
+
+        assert_eq!(
+            ws.column(ws.active_side()).active().path(),
+            &vp(&matching_root),
+            "CLI connect opens the matching Location in the active pane"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Right).active().path(),
+            &vp("/home"),
+            "inactive pane must stay put"
+        );
+    }
+
+    #[test]
+    fn connect_saved_smb_opener_failure_is_typed_without_matching_drive() {
+        let host = "offline.example";
+        let share = "Missing";
+        let plan = plan_smb_mount(host, share).expect("fixture plan");
+        let reason = "Error mounting location: volume doesn't exist";
+
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![entry("/", "/", VolumeKind::System)],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder().dir("/").dir("/home").build();
+        let mut ws = workspace_with_drives(vfs, "/home", "/home", DriveCache::new(Box::new(probe)));
+        let fake = Arc::new(FakeOpener::new());
+        fake.fail_url_with(&plan.url, reason);
+        ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
+
+        let (_dir, store) = temp_connection_store();
+        store
+            .save(sample_smb("dead-smb", host, share, false))
+            .expect("save smb");
+        ws.set_connection_store(store);
+
+        let err = ws
+            .connect_saved("dead-smb", &AutoReconnectOptions::default())
+            .expect_err("opener failure must fail connect");
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains(reason),
+            "typed error must carry the opener reason, got {rendered}"
+        );
+        assert_secret_free(&rendered);
+        assert!(
+            fake.opened_urls().is_empty() && fake.mounted_urls().is_empty(),
+            "failed wait must not record a successful invoke"
+        );
+        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/home"));
+        assert!(ws
+            .list_locations(false)
+            .iter()
+            .all(|location| location.kind != LocationKind::Network));
+    }
+
+    #[test]
+    fn auto_reconnect_smb_invokes_mount_argv_not_url_handler() {
+        let host = "atheneum";
+        let share = "multimedia";
+        let plan = plan_smb_mount(host, share).expect("fixture plan");
+        let (matching_root, other_root) = smb_network_roots(host, share);
+
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![
+                    entry("/", "/", VolumeKind::System),
+                    entry(&other_root, "fileserver.lan", VolumeKind::Network),
+                    entry(&matching_root, host, VolumeKind::Network),
+                ],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/mnt")
+            .dir("/mnt/fileserver.lan")
+            .dir(&other_root)
+            .dir("/mnt/atheneum")
+            .dir(&matching_root)
+            .build();
+        let mut ws = workspace_with_drives(vfs, "/", "/", DriveCache::new(Box::new(probe)));
+        let fake = Arc::new(FakeOpener::new());
+        ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
+
+        let (_dir, store) = temp_connection_store();
+        store
+            .save(sample_smb("media", host, share, true))
+            .expect("save flagged smb");
+        store
+            .save(sample_smb("manual-smb", host, share, false))
+            .expect("save unflagged smb");
+        ws.set_connection_store(store);
+
+        let report = ws.run_auto_reconnect(&AutoReconnectOptions::default());
+        assert_eq!(report.connected_nicknames, vec!["media".to_owned()]);
+        assert!(
+            report.failures.is_empty(),
+            "flagged SMB remount should succeed, failures={:?}",
+            report.failures
+        );
+        let expected_mount_target = plan
+            .invoke
+            .iter()
+            .find(|part| part.starts_with("smb://"))
+            .or_else(|| plan.invoke.last())
+            .cloned()
+            .expect("mount argv has a target");
+        assert_eq!(
+            fake.mounted_urls(),
+            vec![expected_mount_target],
+            "startup remount must invoke mount argv for the planner URL"
+        );
+        assert_eq!(
+            fake.mounted_invokes(),
+            vec![plan.invoke.clone()],
+            "startup remount must spawn the structured invoke argv, not a shell command"
+        );
+        assert!(
+            fake.opened_urls().is_empty(),
+            "startup remount must not use the URL handler, opened={:?}",
+            fake.opened_urls()
+        );
+        assert!(
+            ws.list_locations(false).iter().any(|location| {
+                location.kind == LocationKind::Network
+                    && location.root == std::path::Path::new(&matching_root)
+            }),
+            "matching network Location must remain listed after remount"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &vp("/"),
+            "auto-reconnect must not navigate a pane"
+        );
+        assert_eq!(ws.column(PaneSide::Right).active().path(), &vp("/"));
+        assert!(!report
+            .connected_nicknames
+            .iter()
+            .any(|name| name == "manual-smb"));
+    }
+
+    #[test]
+    fn connect_saved_smb_missing_location_after_wait_is_typed_failure() {
+        let host = "ghost.example";
+        let share = "Public";
+        let plan = plan_smb_mount(host, share).expect("fixture plan");
+
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![entry("/", "/", VolumeKind::System)],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder().dir("/").dir("/home").build();
+        let mut ws = workspace_with_drives(vfs, "/home", "/home", DriveCache::new(Box::new(probe)));
+        let fake = Arc::new(FakeOpener::new());
+        ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
+
+        let (_dir, store) = temp_connection_store();
+        store
+            .save(sample_smb("ghost", host, share, false))
+            .expect("save smb");
+        ws.set_connection_store(store);
+
+        let err = ws
+            .connect_saved("ghost", &AutoReconnectOptions::default())
+            .expect_err("missing Location after wait must fail");
+        let rendered = err.to_string();
+        assert!(
+            rendered.to_ascii_lowercase().contains("did not appear")
+                || rendered.to_ascii_lowercase().contains("network location"),
+            "typed miss must name the missing Location, got {rendered}"
+        );
+        assert_secret_free(&rendered);
+        assert_eq!(fake.opened_urls(), vec![plan.url.clone()]);
+        assert!(fake.mounted_urls().is_empty());
+        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/home"));
+    }
+
+    #[test]
+    fn auto_reconnect_smb_failure_is_collected_secret_free() {
+        let host = "offline.example";
+        let share = "Missing";
+        let plan = plan_smb_mount(host, share).expect("fixture plan");
+        let reason = "Error mounting location: volume doesn't exist";
+
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![entry("/", "/", VolumeKind::System)],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace_with_drives(vfs, "/", "/", DriveCache::new(Box::new(probe)));
+        let fake = Arc::new(FakeOpener::new());
+        fake.fail_url_with(&plan.url, reason);
+        ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
+
+        let (_dir, store) = temp_connection_store();
+        store
+            .save(sample_smb("dead-smb", host, share, true))
+            .expect("save flagged smb");
+        ws.set_connection_store(store);
+
+        let report = ws.run_auto_reconnect(&AutoReconnectOptions::default());
+        assert!(report.connected_nicknames.is_empty());
+        assert_eq!(report.failures.len(), 1);
+        assert_eq!(report.failures[0].0, "dead-smb");
+        assert!(
+            report.failures[0].1.contains(reason),
+            "failure report must carry the opener reason, got {:?}",
+            report.failures[0].1
+        );
+        assert_secret_free(&report.failures[0].1);
+        assert!(fake.opened_urls().is_empty());
+        assert!(fake.mounted_urls().is_empty());
+        assert!(fake.mounted_invokes().is_empty());
+        assert!(!ws.list_locations(false).is_empty());
+        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/"));
     }
 }

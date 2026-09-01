@@ -358,6 +358,54 @@ fn machine_like_label(label: &str, normalized_host: &str) -> bool {
     !label.is_empty() && (label == normalized_host || label == short_host)
 }
 
+fn network_location_haystack(location: &Location) -> String {
+    format!(
+        "{} {}",
+        location.label.to_ascii_lowercase(),
+        location.root.to_string_lossy().to_ascii_lowercase()
+    )
+}
+
+fn normalize_smb_needle(raw: &str) -> String {
+    raw.trim().trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Best-effort: a Network Location whose label or root contains `host`.
+/// When `share` is present, a location that also contains the share is preferred.
+pub(crate) fn matching_smb_network_location<'a>(
+    host: &str,
+    share: Option<&str>,
+    locations: &'a [Location],
+) -> Option<&'a Location> {
+    let host = normalize_smb_needle(host);
+    if host.is_empty() {
+        return None;
+    }
+    let share = share
+        .map(normalize_smb_needle)
+        .filter(|value| !value.is_empty());
+
+    let mut host_only = None;
+    for location in locations {
+        if location.kind != LocationKind::Network {
+            continue;
+        }
+        let haystack = network_location_haystack(location);
+        if !haystack.contains(&host) {
+            continue;
+        }
+        if let Some(share) = share.as_deref() {
+            if haystack.contains(share) {
+                return Some(location);
+            }
+        }
+        if host_only.is_none() {
+            host_only = Some(location);
+        }
+    }
+    host_only
+}
+
 /// Best-effort: case-insensitive contains of instance name or host in a
 /// Network Location's label or root. First match wins.
 fn correlate_smb_network_location(
@@ -367,9 +415,7 @@ fn correlate_smb_network_location(
     let needles: Vec<String> = [service.instance_name.as_str(), service.host.as_str()]
         .into_iter()
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_ascii_lowercase())
-        // Strip trailing DNS dots so `nas.lan.local.` can still match paths.
-        .map(|s| s.trim_end_matches('.').to_owned())
+        .map(normalize_smb_needle)
         .filter(|s| !s.is_empty())
         .collect();
     if needles.is_empty() {
@@ -379,11 +425,7 @@ fn correlate_smb_network_location(
         if loc.kind != LocationKind::Network {
             continue;
         }
-        let haystack = format!(
-            "{} {}",
-            loc.label.to_ascii_lowercase(),
-            loc.root.to_string_lossy().to_ascii_lowercase()
-        );
+        let haystack = network_location_haystack(loc);
         if needles.iter().any(|n| haystack.contains(n)) {
             return Some(loc.id.clone());
         }

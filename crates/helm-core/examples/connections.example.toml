@@ -2,7 +2,9 @@
 #
 # Passwords MUST NOT appear here — store them in the OS keychain
 # (`locations.connect` / `connections.connect` resolve credentials separately).
-# MVP kind is `sftp` only; unknown kinds fail at load.
+# Supported kinds are `sftp` and `smb`; unknown kinds fail at load.
+# SMB entries require `share` and omit unused SFTP fields (port, username,
+# remote_root). Helm never stores an SMB password.
 
 [[connection]]
 nickname = "nas-media"
@@ -11,4 +13,11 @@ host = "nas.local"
 port = 22
 username = "user"
 remote_root = "/media"
+auto_reconnect = true
+
+[[connection]]
+nickname = "media"
+kind = "smb"
+host = "atheneum"
+share = "multimedia"
 auto_reconnect = true

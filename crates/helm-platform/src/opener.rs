@@ -134,6 +134,18 @@ pub trait SystemOpener: Send + Sync {
     fn mount_smb_url(&self, url: &str, budget: Duration) -> Result<(), OpenerError> {
         self.open_url_wait(url, budget)
     }
+
+    /// Spawn a planner `SmbMountPlan.invoke` argv with the same wait bound as
+    /// [`Self::open_url_wait`]. Callers MUST pass structured argv, never a
+    /// shell-parsed display command. The default reports an empty argv as
+    /// not configured; production and test doubles override this.
+    fn invoke_wait(&self, argv: &[String], budget: Duration) -> Result<(), OpenerError> {
+        let _ = budget;
+        Err(OpenerError::UrlNotConfigured {
+            url: argv.last().cloned().unwrap_or_default(),
+            hint: "SMB mount invoke is not implemented".to_owned(),
+        })
+    }
 }
 
 /// Production system opener: detached `std::process::Command` spawn of the
@@ -193,6 +205,23 @@ impl SystemOpener for OsSystemOpener {
         })?;
         wait_spawned_command(cmd, budget, smb_mount_program_name(), url)
     }
+
+    fn invoke_wait(&self, argv: &[String], budget: Duration) -> Result<(), OpenerError> {
+        spawn_invoke_wait(argv, budget)
+    }
+}
+
+fn spawn_invoke_wait(argv: &[String], budget: Duration) -> Result<(), OpenerError> {
+    let Some((program, args)) = argv.split_first() else {
+        return Err(OpenerError::UrlNotConfigured {
+            url: String::new(),
+            hint: "SMB mount invoke argv is empty".to_owned(),
+        });
+    };
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    let target = args.last().map(String::as_str).unwrap_or(program.as_str());
+    wait_spawned_command(cmd, budget, program, target)
 }
 
 /// Build the platform opener [`Command`] for `path`, or `None` on a build
@@ -451,6 +480,8 @@ struct FakeOpenerState {
     fail_urls: Vec<(String, String)>,
     /// Successfully invoked mount URLs, in call order.
     mounted_urls: Vec<String>,
+    /// Successfully invoked mount argv vectors, in call order.
+    mounted_invokes: Vec<Vec<String>>,
 }
 
 impl FakeOpener {
@@ -514,6 +545,16 @@ impl FakeOpener {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.mounted_urls.clone()
     }
+
+    /// Structured mount argv vectors from successful [`SystemOpener::invoke_wait`]
+    /// calls, in call order.
+    pub fn mounted_invokes(&self) -> Vec<Vec<String>> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.mounted_invokes.clone()
+    }
 }
 
 impl SystemOpener for FakeOpener {
@@ -572,6 +613,30 @@ impl SystemOpener for FakeOpener {
         guard.mounted_urls.push(url.to_owned());
         Ok(())
     }
+
+    fn invoke_wait(&self, argv: &[String], _budget: Duration) -> Result<(), OpenerError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for part in argv {
+            if let Some(reason) = fake_url_failure(&guard, part) {
+                return Err(reason);
+            }
+        }
+        guard.mounted_invokes.push(argv.to_vec());
+        if let Some(url) = mounted_url_from_argv(argv) {
+            guard.mounted_urls.push(url);
+        }
+        Ok(())
+    }
+}
+
+fn mounted_url_from_argv(argv: &[String]) -> Option<String> {
+    argv.iter()
+        .find(|part| part.starts_with("smb://"))
+        .cloned()
+        .or_else(|| argv.last().cloned())
 }
 
 fn fake_url_failure(guard: &FakeOpenerState, url: &str) -> Option<OpenerError> {
@@ -704,6 +769,33 @@ mod tests {
     }
 
     #[test]
+    fn fake_opener_fail_url_with_invoke_wait_returns_configured_reason_and_does_not_record() {
+        let fake = FakeOpener::new();
+        let url = "smb://nas.local/Offline";
+        let reason = "gio: smb://nas.local/Offline: Location is already mounted";
+        fake.fail_url_with(url, reason);
+        let invoke = vec!["gio".to_owned(), "mount".to_owned(), url.to_owned()];
+
+        let err = fake
+            .invoke_wait(&invoke, Duration::from_millis(5))
+            .expect_err("configured URL failure must fail the mount argv");
+        match err {
+            OpenerError::UrlFailed {
+                url: err_url,
+                reason: err_reason,
+                ..
+            } => {
+                assert_eq!(err_url, url);
+                assert_eq!(err_reason, reason);
+            }
+            other => panic!("expected OpenerError::UrlFailed, got {other:?}"),
+        }
+        assert!(fake.mounted_invokes().is_empty());
+        assert!(fake.mounted_urls().is_empty());
+        assert!(fake.opened_urls().is_empty());
+    }
+
+    #[test]
     fn fake_opener_fail_url_with_mount_returns_configured_reason_and_does_not_record() {
         let fake = FakeOpener::new();
         let url = "smb://nas.local/Offline";
@@ -750,6 +842,26 @@ mod tests {
 
         assert_eq!(fake.opened_urls(), vec![waited.to_owned()]);
         assert_eq!(fake.mounted_urls(), vec![mounted.to_owned()]);
+    }
+
+    #[test]
+    fn fake_opener_invoke_wait_records_argv_and_url_separately_from_handler() {
+        let fake = FakeOpener::new();
+        let waited = "smb://nas.local/Public";
+        let invoke = vec![
+            "gio".to_owned(),
+            "mount".to_owned(),
+            "smb://nas.local/Media".to_owned(),
+        ];
+
+        fake.open_url_wait(waited, Duration::from_secs(2))
+            .expect("handler wait");
+        fake.invoke_wait(&invoke, Duration::from_secs(2))
+            .expect("mount argv");
+
+        assert_eq!(fake.opened_urls(), vec![waited.to_owned()]);
+        assert_eq!(fake.mounted_invokes(), vec![invoke.clone()]);
+        assert_eq!(fake.mounted_urls(), vec![invoke[2].clone()]);
     }
 
     #[test]

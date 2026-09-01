@@ -1574,34 +1574,61 @@ fn connections_snapshot(workspace: &Workspace) -> Result<Vec<ConnectionInfo>> {
 
     let mut out = Vec::with_capacity(saved.len());
     for conn in saved {
-        let root_for_id = conn.remote_root.as_deref().unwrap_or("/");
-        let location_id = sftp_location_id(&conn.username, &conn.host, conn.port, root_for_id);
-        let connected = remote_ids.contains(&location_id);
+        let info = match conn.kind {
+            CoreConnectionKind::Sftp => {
+                let root_for_id = conn.remote_root.as_deref().unwrap_or("/");
+                let location_id =
+                    sftp_location_id(&conn.username, &conn.host, conn.port, root_for_id);
+                let connected = remote_ids.contains(&location_id);
 
-        let account = sftp_account(&conn.username, &conn.host, conn.port);
-        let credential_present = match workspace.credentials().has(SFTP_SERVICE, &account) {
-            Ok(present) => present,
-            Err(err) => {
-                return Err(CoreError::Vfs(helm_vfs::VfsError::Other {
-                    message: format!("credential store error: {err}"),
-                }));
+                let account = sftp_account(&conn.username, &conn.host, conn.port);
+                let credential_present = match workspace.credentials().has(SFTP_SERVICE, &account) {
+                    Ok(present) => present,
+                    Err(err) => {
+                        return Err(CoreError::Vfs(helm_vfs::VfsError::Other {
+                            message: format!("credential store error: {err}"),
+                        }));
+                    }
+                };
+
+                ConnectionInfo {
+                    nickname: conn.nickname,
+                    kind: to_api_connection_kind(conn.kind),
+                    host: conn.host,
+                    port: conn.port,
+                    username: conn.username,
+                    remote_root: conn.remote_root,
+                    auto_reconnect: conn.auto_reconnect,
+                    share: None,
+                    location_id,
+                    connected,
+                    availability: crate::connection_availability(connected),
+                    credential_present,
+                }
+            }
+            CoreConnectionKind::Smb => {
+                let share = conn.share.clone();
+                let location_id = match share.as_deref() {
+                    Some(share) => format!("loc:smb:{}/{}", conn.host, share),
+                    None => format!("loc:smb:{}", conn.host),
+                };
+                ConnectionInfo {
+                    nickname: conn.nickname,
+                    kind: to_api_connection_kind(conn.kind),
+                    host: conn.host,
+                    port: 0,
+                    username: String::new(),
+                    remote_root: None,
+                    auto_reconnect: conn.auto_reconnect,
+                    share,
+                    location_id,
+                    connected: false,
+                    availability: crate::connection_availability(false),
+                    credential_present: false,
+                }
             }
         };
-
-        out.push(ConnectionInfo {
-            nickname: conn.nickname,
-            kind: to_api_connection_kind(conn.kind),
-            host: conn.host,
-            port: conn.port,
-            username: conn.username,
-            remote_root: conn.remote_root,
-            auto_reconnect: conn.auto_reconnect,
-            share: None,
-            location_id,
-            connected,
-            availability: crate::connection_availability(connected),
-            credential_present,
-        });
+        out.push(info);
     }
     Ok(out)
 }
@@ -1609,6 +1636,7 @@ fn connections_snapshot(workspace: &Workspace) -> Result<Vec<ConnectionInfo>> {
 fn to_api_connection_kind(kind: CoreConnectionKind) -> ApiConnectionKind {
     match kind {
         CoreConnectionKind::Sftp => ApiConnectionKind::Sftp,
+        CoreConnectionKind::Smb => ApiConnectionKind::Smb,
     }
 }
 
@@ -2991,6 +3019,7 @@ mod dispatch_tests {
                 port,
                 username: FIXTURE_USER.to_owned(),
                 remote_root: Some("/".to_owned()),
+                share: None,
                 auto_reconnect: false,
             })
             .expect("save live");
@@ -3002,6 +3031,7 @@ mod dispatch_tests {
                 port: 2222,
                 username: "cold-user".to_owned(),
                 remote_root: Some("/srv".to_owned()),
+                share: None,
                 auto_reconnect: true,
             })
             .expect("save cold");

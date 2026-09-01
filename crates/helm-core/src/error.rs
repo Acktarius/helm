@@ -223,8 +223,8 @@ pub enum CoreError {
     /// A connections store nickname was not found (delete/get/connect).
     #[error("no saved connection named `{0}`")]
     ConnectionsNotFound(String),
-    /// A saved connection used a kind other than the MVP-supported set (`sftp`).
-    #[error("unsupported connection kind `{kind}` (MVP supports `sftp` only)")]
+    /// A saved connection used a kind other than the supported set (`sftp`, `smb`).
+    #[error("unsupported connection kind `{kind}` (supported kinds are `sftp` and `smb`)")]
     ConnectionsKind {
         /// The unsupported kind string from the store or save request.
         kind: String,
@@ -804,7 +804,7 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
         CoreError::ConnectionsKind { kind } => (
             Kind::ConnectionsKind,
             Some(kind.clone()),
-            Some("use kind `sftp` (MVP)"),
+            Some("use kind `sftp` or `smb`"),
         ),
         CoreError::ConnectionsIo(_) => (
             Kind::ConnectionsIo,

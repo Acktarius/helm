@@ -10,8 +10,8 @@
 
 ## 3. Saved SMB connections
 
-- [ ] 3.1 Load and save `kind=smb` in `connections.toml` (share required; omit unused SFTP fields; unknown kinds still fail loud).
-- [ ] 3.2 `connections.connect` and `run_auto_reconnect` branch on kind: SMB uses the Open sequence (connect = URL handler; auto-reconnect = mount argv) with secret-free failures.
+- [x] 3.1 Load and save `kind=smb` in `connections.toml` (share required; omit unused SFTP fields; unknown kinds still fail loud).
+- [x] 3.2 `connections.connect` and `run_auto_reconnect` branch on kind: SMB uses the Open sequence (connect = URL handler; auto-reconnect = mount argv) with secret-free failures.
 
 ## 4. Open sequence
 

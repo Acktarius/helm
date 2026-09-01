@@ -4678,6 +4678,7 @@ pub fn run_connections(action: ConnectionsAction) -> Result<(), CliError> {
                 port,
                 username: user,
                 remote_root,
+                share: None,
                 auto_reconnect,
             })?;
             println!("saved: nickname={nickname}");
@@ -8084,6 +8085,7 @@ mod tests {
                 port: server.addr().port(),
                 username: FIXTURE_USER.to_owned(),
                 remote_root: Some("/".to_owned()),
+                share: None,
                 auto_reconnect: true,
             })
             .expect("save connection");
