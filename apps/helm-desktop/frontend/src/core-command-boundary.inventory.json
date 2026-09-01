@@ -519,63 +519,63 @@
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2314,
+      "line": 2326,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2389,
+      "line": 2401,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2577,
+      "line": 2589,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2677,
+      "line": 2689,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2795,
+      "line": 2807,
       "column": 11
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 3010,
+      "line": 3022,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 3027,
+      "line": 3039,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 3053,
+      "line": 3065,
       "column": 15
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 3188,
+      "line": 3200,
       "column": 13
     },
     {
@@ -808,7 +808,7 @@
       "file": "main.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 2285,
+      "line": 2293,
       "column": 11
     },
     {
@@ -829,7 +829,7 @@
       "file": "main.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 2573,
+      "line": 2585,
       "column": 61
     },
     {
@@ -843,21 +843,21 @@
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2843,
+      "line": 2855,
       "column": 7
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2858,
+      "line": 2870,
       "column": 7
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2977,
+      "line": 2989,
       "column": 5
     },
     {
@@ -871,21 +871,21 @@
       "file": "overlays/AddNetworkLocationOverlay.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 51,
+      "line": 52,
       "column": 62
     },
     {
       "file": "overlays/AddNetworkLocationOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 62,
+      "line": 63,
       "column": 47
     },
     {
       "file": "overlays/ConnectionsOverlay.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 47,
+      "line": 49,
       "column": 62
     },
     {

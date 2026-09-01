@@ -5507,8 +5507,10 @@ mod tests {
         use std::sync::Arc;
 
         use crossterm::event::{KeyCode, KeyEvent};
-        use helm_platform::drives::{DriveCache, DriveProbe, DriveSnapshot};
-        use helm_platform::opener::{FakeOpener, SystemOpener};
+        use helm_platform::{
+            drives::{DriveCache, DriveProbe, DriveSnapshot},
+            opener as handler,
+        };
 
         struct FixedProbe(DriveSnapshot);
         impl DriveProbe for FixedProbe {
@@ -5550,7 +5552,9 @@ mod tests {
                 entries: vec![loser_entry, winner_entry],
                 errors: Vec::new(),
             }))));
-            ws.set_system_opener(Arc::new(FakeOpener::new()) as Arc<dyn SystemOpener>);
+            ws.set_system_opener(
+                Arc::new(handler::FakeOpener::new()) as Arc<dyn handler::SystemOpener>
+            );
         });
         app.execute_command(
             "connections.save",
