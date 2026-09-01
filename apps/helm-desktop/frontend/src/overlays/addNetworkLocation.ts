@@ -29,6 +29,8 @@ export interface SmbNetworkLocationDraft {
   type: "smb";
   host: string;
   share: string;
+  nickname?: string;
+  auto_reconnect?: boolean;
 }
 
 export type NetworkLocationDraft =
@@ -179,6 +181,8 @@ export interface AddNetworkLocationDialogDependencies {
   writeClipboard?: ClipboardWrite;
   executeCommand: SmbMountExecute;
   onMutation?: (commandId: "connections.save") => void;
+  onOpened?: () => void;
+  pane?: "left" | "right";
 }
 
 export function createAddNetworkLocationDialogController(
@@ -200,6 +204,12 @@ export function createAddNetworkLocationDialogController(
     smbActionGate.setShare(next.share);
   }
   seedSmbShare(draft);
+
+  function maybeAutoQuery() {
+    if (draft.type !== "smb") return;
+    if (validateNetworkLocationDraft(draft) != null) return;
+    void smbController.preview();
+  }
 
   function resetSmbRuntime(next: NetworkLocationDraft) {
     smbController.dispose();
@@ -264,6 +274,7 @@ export function createAddNetworkLocationDialogController(
       draft = nextDraft;
       formError = null;
       resetSmbRuntime(nextDraft);
+      maybeAutoQuery();
     },
     switchType: (type) => {
       if (draft.type === type) return;
@@ -282,12 +293,15 @@ export function createAddNetworkLocationDialogController(
       const next: SmbNetworkLocationDraft = { ...previous, ...partial };
       draft = next;
       formError = null;
+      const endpointChanged =
+        next.host !== previous.host || next.share !== previous.share;
       if (next.host !== previous.host) {
         resetSmbRuntime(next);
-      } else {
+      } else if (next.share !== previous.share) {
         smbController.setShare(next.share);
         smbActionGate.setShare(next.share);
       }
+      if (endpointChanged) maybeAutoQuery();
     },
     saveSftp: async () => {
       if (draft.type !== "sftp" || validationError() != null) return;
@@ -316,16 +330,31 @@ export function createAddNetworkLocationDialogController(
       );
     },
     openSmb: async () => {
-      if (draft.type !== "smb" || smbController.snapshot().plan == null) return;
+      if (draft.type !== "smb" || validationError() != null) return;
       await runSmbAction(
         "open",
-        () =>
-          openSmbMountAssistance(
-            draft.type === "smb" ? draft.host : "",
-            draft.type === "smb" ? draft.share : "",
+        async () => {
+          if (draft.type !== "smb") return;
+          const nickname = (draft.nickname ?? "").trim();
+          if (nickname !== "") {
+            await deps.executeCommand("connections.save", {
+              auto_reconnect: draft.auto_reconnect ?? false,
+              host: draft.host,
+              kind: "smb",
+              nickname,
+              share: draft.share,
+            });
+            deps.onMutation?.("connections.save");
+          }
+          await openSmbMountAssistance(
+            draft.host,
+            draft.share,
             deps.executeCommand,
-          ),
-        "System file manager opened.",
+            deps.pane,
+          );
+          deps.onOpened?.();
+        },
+        "",
       );
     },
     dispose: () => {

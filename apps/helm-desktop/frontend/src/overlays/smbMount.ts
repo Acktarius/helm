@@ -107,13 +107,17 @@ export async function copySmbMountCommand(
   await writeText(command);
 }
 
-/** Ask core to rebuild and open the plan from host/share only. */
+/** Ask core to rebuild and open the plan from host/share, targeting a pane when given. */
 export async function openSmbMountAssistance(
   host: string,
   share: string,
   execute: SmbMountExecute,
+  pane?: "left" | "right",
 ): Promise<void> {
-  await execute("locations.open_smb_assist", { host, share });
+  await execute(
+    "locations.open_smb_assist",
+    pane == null ? { host, share } : { host, share, pane },
+  );
 }
 
 export function createSmbMountAssistanceController(

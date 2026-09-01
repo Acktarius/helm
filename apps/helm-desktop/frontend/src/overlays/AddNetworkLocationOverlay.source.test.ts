@@ -32,6 +32,7 @@ describe("AddNetworkLocationOverlay production structure", () => {
     expect(component).toContain('when={draft().type === "sftp"}');
     for (const field of [
       "network-location-nickname",
+      "network-location-smb-nickname",
       "network-location-host",
       "network-location-port",
       "network-location-username",
@@ -49,8 +50,10 @@ describe("AddNetworkLocationOverlay production structure", () => {
     const ids = [
       "network-location-address",
       "network-location-type",
+      "network-location-smb-nickname",
       "network-location-smb-host",
       "network-location-share",
+      "network-location-smb-auto-reconnect",
       "network-location-nickname",
       "network-location-sftp-host",
       "network-location-port",
@@ -98,9 +101,11 @@ describe("AddNetworkLocationOverlay production structure", () => {
     expect(component).toContain('class="add-network-location-overlay__announcement"');
     expect(component).toContain('aria-live="polite"');
     expect(component).toContain("Save SFTP connection");
-    expect(component).toContain("Preview");
+    expect(component).not.toContain("Preview");
     expect(component).toContain("Copy command");
-    expect(component).toContain("Open in system file manager");
+    expect(component).toContain(': "Open"');
+    expect(component).not.toContain("Open in system file manager");
+    expect(component).not.toContain("System file manager opened.");
     expect(component).not.toMatch(/share (?:was )?mounted/i);
   });
 

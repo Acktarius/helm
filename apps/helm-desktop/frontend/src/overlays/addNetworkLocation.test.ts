@@ -319,6 +319,9 @@ describe("add network location dialog controller", () => {
       draft: { host: "nas.local", share: "Team Files", type: "smb" },
       error: null,
     });
+    expect(test.query).toHaveBeenCalledWith({
+      SmbMountAssistance: { host: "nas.local", share: "Team Files" },
+    });
 
     test.controller.setAddress(String.raw`\\archive.local\Records`);
     test.controller.fillFields();
@@ -326,7 +329,11 @@ describe("add network location dialog controller", () => {
       draft: { host: "archive.local", share: "Records", type: "smb" },
       error: null,
     });
+    expect(test.query).toHaveBeenCalledWith({
+      SmbMountAssistance: { host: "archive.local", share: "Records" },
+    });
 
+    test.query.mockClear();
     test.controller.setAddress("ftp://files.example/share");
     test.controller.fillFields();
     expect(test.controller.snapshot().error).toBe(
@@ -350,7 +357,7 @@ describe("add network location dialog controller", () => {
     expect(test.onMutation).not.toHaveBeenCalled();
   });
 
-  it("blocks invalid SFTP saves and SMB previews before dispatch", async () => {
+  it("blocks invalid SFTP saves and SMB Open before dispatch", async () => {
     const test = harness();
 
     await test.controller.saveSftp();
@@ -359,7 +366,7 @@ describe("add network location dialog controller", () => {
 
     test.controller.switchType("smb");
     test.controller.setSmb({ host: "nas.local" });
-    await test.controller.previewSmb();
+    await test.controller.openSmb();
     expect(test.controller.snapshot().error).toBe("Enter an SMB share.");
     expect(test.query).not.toHaveBeenCalled();
     expect(test.executeCommand).not.toHaveBeenCalled();
@@ -390,24 +397,26 @@ describe("add network location dialog controller", () => {
     expect(test.controller.snapshot().error).toBeNull();
   });
 
-  it("delegates SMB preview, exact copy, and registered open with honest feedback", async () => {
+  it("auto-queries SMB, copies the command, and opens without claiming the file manager opened", async () => {
     const plan: SmbMountAssistance = {
       command: "gio mount 'smb://nas.local/Team%20Files'",
       os: "linux",
       url: "smb://nas.local/Team%20Files",
     };
     const test = harness({
-      host: "nas.local",
-      share: "Team Files",
+      host: "",
+      share: "",
       type: "smb",
     });
     test.query.mockResolvedValue({ SmbMountAssistance: plan });
 
-    await test.controller.previewSmb();
+    test.controller.setSmb({ host: "nas.local", share: "Team Files" });
     expect(test.query).toHaveBeenCalledWith({
       SmbMountAssistance: { host: "nas.local", share: "Team Files" },
     });
-    expect(test.controller.snapshot().plan).toEqual(plan);
+    await vi.waitFor(() => {
+      expect(test.controller.snapshot().plan).toEqual(plan);
+    });
 
     await test.controller.copySmbCommand();
     expect(test.writeClipboard).toHaveBeenCalledWith(plan.command);
@@ -418,12 +427,14 @@ describe("add network location dialog controller", () => {
       "locations.open_smb_assist",
       { host: "nas.local", share: "Team Files" },
     );
-    expect(test.controller.snapshot().announcement).toBe(
+    expect(test.controller.snapshot().announcement).not.toBe(
       "System file manager opened.",
     );
+    expect(test.controller.snapshot().announcement).toBe("");
+    expect(test.controller.snapshot().error).toBeNull();
   });
 
-  it("disposes endpoint state so an old preview cannot publish after reset", async () => {
+  it("disposes endpoint state so an old plan query cannot publish after reset", async () => {
     const old = deferred<QueryResult>();
     const current = deferred<QueryResult>();
     const query = vi
@@ -484,7 +495,6 @@ describe("add network location dialog controller", () => {
       plan: null,
     });
 
-    const currentPreview = controller.previewSmb();
     current.resolve({
       SmbMountAssistance: {
         command: "current",
@@ -492,7 +502,8 @@ describe("add network location dialog controller", () => {
         url: "smb://current.local/Current",
       },
     });
-    await currentPreview;
-    expect(controller.snapshot().plan?.command).toBe("current");
+    await vi.waitFor(() => {
+      expect(controller.snapshot().plan?.command).toBe("current");
+    });
   });
 });

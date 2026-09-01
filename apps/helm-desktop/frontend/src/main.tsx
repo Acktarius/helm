@@ -2207,22 +2207,30 @@ function App(props: AppProps) {
     const assistedType = networkDialog?.querySelector<HTMLSelectElement>(
       '[data-testid="network-location-type"]',
     );
+    const assistedNickname = networkDialog?.querySelector<HTMLInputElement>(
+      '[data-testid="network-location-smb-nickname"]',
+    );
     const assistedHost = networkDialog?.querySelector<HTMLInputElement>(
       '[data-testid="network-location-host"]',
     );
     const assistedShare = networkDialog?.querySelector<HTMLInputElement>(
       '[data-testid="network-location-share"]',
     );
+    const assistedAutoReconnect = networkDialog?.querySelector<HTMLInputElement>(
+      '[data-testid="network-location-auto-reconnect"]',
+    );
     const modalInputs = Array.from(
       networkDialog?.querySelectorAll<HTMLInputElement>("input") ?? [],
     );
     observed.assistedCredentialsPresent = modalInputs.some(
-      (input) => input !== assistedAddress && input !== assistedHost && input !== assistedShare,
+      (input) => input.type === "password",
     );
     observed.assistedDialog = networkDialog != null
-      && modalInputs.length === 3
       && assistedAddress != null
       && modalInputs.includes(assistedAddress)
+      && assistedNickname != null
+      && modalInputs.includes(assistedNickname)
+      && assistedNickname.required !== true
       && assistedType?.value === "smb"
       && assistedHost != null
       && modalInputs.includes(assistedHost)
@@ -2233,6 +2241,9 @@ function App(props: AppProps) {
       && modalInputs.includes(assistedShare)
       && assistedShare?.value === ""
       && assistedShare.required
+      && assistedAutoReconnect != null
+      && modalInputs.includes(assistedAutoReconnect)
+      && assistedAutoReconnect.type === "checkbox"
       && document.activeElement === assistedShare;
     if (!observed.assistedDialog || assistedShare == null || networkDialog == null) {
       console.error("networking autorun: unmounted SMB row did not open the focused dialog");
@@ -2242,9 +2253,6 @@ function App(props: AppProps) {
 
     assistedShare.value = assistedSmbShare;
     assistedShare.dispatchEvent(new InputEvent("input", { bubbles: true }));
-    networkDialog
-      .querySelector<HTMLButtonElement>('[data-testid="network-location-smb-preview"]')
-      ?.click();
     let plan: HTMLElement | null = null;
     while (plan == null && performance.now() < deadline) {
       plan = networkDialog.querySelector<HTMLElement>(
@@ -2263,7 +2271,7 @@ function App(props: AppProps) {
       && observed.assistedPlanUrl != null
       && observed.assistedPlanCommand != null;
     if (!observed.assistedPlan) {
-      console.error("networking autorun: preview query did not render a plan");
+      console.error("networking autorun: assistance plan did not render");
       await finish();
       return;
     }
@@ -2284,11 +2292,13 @@ function App(props: AppProps) {
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     await coreCommands.awaitIdle();
     while (
-      !networkDialog.textContent?.includes("System file manager opened.")
+      document.querySelector('[data-testid="add-network-location-overlay"]') === networkDialog
+      && networkDialog.querySelector('[role="alert"]') == null
       && performance.now() < deadline
     ) await sleep(50);
-    observed.assistedOpened = networkDialog.textContent?.includes("System file manager opened.") === true
-      && document.querySelector('[data-testid="add-network-location-overlay"]') === networkDialog;
+    const overlayAfterOpen = document.querySelector('[data-testid="add-network-location-overlay"]');
+    observed.assistedOpened = overlayAfterOpen !== networkDialog
+      || networkDialog.querySelector('[role="alert"]') != null;
 
     try {
       const [workspaceAfter, connectionsAfter] = await Promise.all([
@@ -2306,9 +2316,11 @@ function App(props: AppProps) {
       return;
     }
 
-    networkDialog
-      .querySelector<HTMLButtonElement>('[data-testid="network-location-close"]')
-      ?.click();
+    if (document.querySelector('[data-testid="add-network-location-overlay"]') === networkDialog) {
+      networkDialog
+        .querySelector<HTMLButtonElement>('[data-testid="network-location-close"]')
+        ?.click();
+    }
     while (networkLocationDraft() != null && performance.now() < deadline) await sleep(50);
     try {
       await execute("panel.drive_menu", { pane: "left" });
@@ -3669,6 +3681,7 @@ function App(props: AppProps) {
         {(draft) => (
           <AddNetworkLocationOverlay
             initialDraft={draft()}
+            pane={locationsPane()}
             writeClipboard={networkingAutorunActive()
               ? async (text) => {
                 setNetworkingClipboard(text);

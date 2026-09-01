@@ -42,6 +42,7 @@ export interface AddNetworkLocationOverlayProps {
   createSmbActionGate?: () => SmbMountActionGate;
   writeClipboard?: ClipboardWrite;
   executeCommand?: SmbMountExecute;
+  pane?: "left" | "right";
 }
 
 export function AddNetworkLocationOverlay(
@@ -61,6 +62,8 @@ export function AddNetworkLocationOverlay(
         createSmbMountAssistanceController(host, query),
       executeCommand: props.executeCommand ?? execute,
       onMutation: props.onMutation,
+      onOpened: () => closeShellDialog(dialogRef),
+      pane: props.pane,
       writeClipboard: props.writeClipboard,
     });
   const [tick, setTick] = createSignal(0);
@@ -233,12 +236,25 @@ export function AddNetworkLocationOverlay(
           when={draft().type === "sftp"}
           fallback={
             <form
+              id="network-location-smb-form"
               class="add-network-location-overlay__fields"
               onSubmit={(event) => {
                 event.preventDefault();
-                run(() => dialogController.previewSmb());
+                run(() => dialogController.openSmb());
               }}
             >
+              <label for="network-location-smb-nickname">Nickname</label>
+              <input
+                ref={nicknameInputRef}
+                id="network-location-smb-nickname"
+                data-testid="network-location-smb-nickname"
+                class="shell-overlay__filter"
+                value={(draft() as SmbNetworkLocationDraft).nickname ?? ""}
+                disabled={busy()}
+                onInput={(event) =>
+                  updateSmb({ nickname: event.currentTarget.value })
+                }
+              />
               <label for="network-location-smb-host">Host</label>
               <input
                 ref={smbHostInputRef}
@@ -263,14 +279,22 @@ export function AddNetworkLocationOverlay(
                 disabled={busy()}
                 onInput={(event) => updateSmb({ share: event.currentTarget.value })}
               />
-              <button
-                type="submit"
-                class="shell-overlay__btn"
-                data-testid="network-location-smb-preview"
-                disabled={busy()}
+              <label
+                for="network-location-smb-auto-reconnect"
+                class="add-network-location-overlay__checkbox"
               >
-                {busyAction() === "preview" ? "Preparing…" : "Preview"}
-              </button>
+                <input
+                  id="network-location-smb-auto-reconnect"
+                  data-testid="network-location-auto-reconnect"
+                  type="checkbox"
+                  checked={(draft() as SmbNetworkLocationDraft).auto_reconnect === true}
+                  disabled={busy()}
+                  onChange={(event) =>
+                    updateSmb({ auto_reconnect: event.currentTarget.checked })
+                  }
+                />
+                Connect at startup
+              </label>
             </form>
           }
         >
@@ -434,15 +458,13 @@ export function AddNetworkLocationOverlay(
             {busyAction() === "copy" ? "Copying…" : "Copy command"}
           </button>
           <button
-            type="button"
+            type="submit"
+            form="network-location-smb-form"
             class="shell-overlay__btn shell-overlay__btn--primary"
             data-testid="network-location-smb-open"
-            disabled={plan() == null || busy()}
-            onClick={() => run(() => dialogController.openSmb())}
+            disabled={busy()}
           >
-            {busyAction() === "open"
-              ? "Opening…"
-              : "Open in system file manager"}
+            {busyAction() === "open" ? "Opening…" : "Open"}
           </button>
         </Show>
       </div>

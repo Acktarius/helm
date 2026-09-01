@@ -25,8 +25,8 @@
 
 ## 6. Add network location dialog
 
-- [ ] 6.1 Controller: auto-query plan when host+share are valid; Open runs save (if nickname set) then `locations.open_smb_assist` with pane; opener/missing-Location errors fill the alert; drop the false success announcement.
-- [ ] 6.2 Overlay: remove Preview; primary button **Open**; SMB nickname + connect-at-startup; keep Copy command; keyboard/alert structure; update overlay tests and autorun selectors.
+- [x] 6.1 Controller: auto-query plan when host+share are valid; Open runs save (if nickname set) then `locations.open_smb_assist` with pane; opener/missing-Location errors fill the alert; drop the false success announcement.
+- [x] 6.2 Overlay: remove Preview; primary button **Open**; SMB nickname + connect-at-startup; keep Copy command; keyboard/alert structure; update overlay tests and autorun selectors.
 
 ## 7. Connection manager
 
