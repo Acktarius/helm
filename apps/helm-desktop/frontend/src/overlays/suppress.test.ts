@@ -11,6 +11,7 @@ function closed(): OverlayChordState {
     hotlistOpen: false,
     historyOpen: false,
     locationsOpen: false,
+    addNetworkLocationOpen: false,
     settingsOpen: false,
     confirmDeleteOpen: false,
     viewerOpen: false,
@@ -33,6 +34,7 @@ describe("shouldSuppressChords", () => {
     ["hotlist", { hotlistOpen: true }],
     ["history", { historyOpen: true }],
     ["locations", { locationsOpen: true }],
+    ["add network location", { addNetworkLocationOpen: true }],
     ["settings", { settingsOpen: true }],
     ["permanent-delete confirmation", { confirmDeleteOpen: true }],
     ["viewer", { viewerOpen: true }],
@@ -82,6 +84,27 @@ describe("shouldSuppressChords", () => {
         state.findOpen ||
         state.multiRenameOpen ||
         state.connectionsOpen,
+    ).toBe(false);
+  });
+
+  it("suppresses when only the add-network-location dialog is open", () => {
+    const state = closed();
+    state.addNetworkLocationOpen = true;
+    expect(shouldSuppressChords(state)).toBe(true);
+    expect(
+      state.introOpen ||
+        state.namePromptOpen ||
+        state.paletteOpen ||
+        state.hotlistOpen ||
+        state.historyOpen ||
+        state.locationsOpen ||
+        state.settingsOpen ||
+        state.confirmDeleteOpen ||
+        state.viewerOpen ||
+        state.findOpen ||
+        state.multiRenameOpen ||
+        state.connectionsOpen ||
+        state.contextMenuOpen,
     ).toBe(false);
   });
 

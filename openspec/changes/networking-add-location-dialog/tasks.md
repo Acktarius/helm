@@ -5,9 +5,9 @@
 
 ## 2. Locations and shell wiring
 
-- [ ] 2.1 Add a keyboard-reachable **Add network location** action to the pane Locations menu and cover its no-navigation callback contract.
-- [ ] 2.2 Replace the separate discovered SFTP/SMB setup routes with one shell-owned typed draft, wire the unified modal and chord suppression, and remove presentation code made unreachable by that replacement.
-- [ ] 2.3 Match the existing desktop form/control vocabulary at wide and narrow sizes and add structural accessibility guards for the native dialog, explicit type selector, labels, alerts, and focus target.
+- [x] 2.1 Add a keyboard-reachable **Add network location** action to the pane Locations menu and cover its no-navigation callback contract.
+- [x] 2.2 Replace the separate discovered SFTP/SMB setup routes with one shell-owned typed draft, wire the unified modal and chord suppression, and remove presentation code made unreachable by that replacement.
+- [x] 2.3 Match the existing desktop form/control vocabulary at wide and narrow sizes and add structural accessibility guards for the native dialog, explicit type selector, labels, alerts, and focus target.
 
 ## 3. Product proof and documentation
 

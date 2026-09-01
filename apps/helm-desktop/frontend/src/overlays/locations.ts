@@ -15,7 +15,10 @@ import {
   locationRowAriaLabel,
   type LocationStripItem,
 } from "../panel/paneLocations";
-import type { ConnectionFormPrefill } from "./connections";
+import {
+  defaultSftpNetworkLocationDraft,
+  type NetworkLocationDraft,
+} from "./addNetworkLocation";
 
 export interface DiscoveredLocationMenuItem {
   source: "discovered";
@@ -47,14 +50,35 @@ export type LocationActivation =
       commandId: "locations.open" | "connections.connect";
     }
   | {
-      kind: "connection-prefill";
-      prefill: ConnectionFormPrefill;
-    }
-  | {
-      kind: "smb-assist";
-      host: string;
+      kind: "network-location";
+      draft: NetworkLocationDraft;
     }
   | null;
+
+export interface LocationActivationHandlers {
+  onCancel: () => void;
+  onCommand: (commandId: "locations.open" | "connections.connect") => void;
+  onNetworkLocation: (draft: NetworkLocationDraft) => void;
+}
+
+/** Send every close outcome through one explicit parent callback. */
+export function routeLocationActivation(
+  outcome: LocationActivation,
+  handlers: LocationActivationHandlers,
+): void {
+  if (outcome?.kind === "command") handlers.onCommand(outcome.commandId);
+  else if (outcome?.kind === "network-location") {
+    handlers.onNetworkLocation(outcome.draft);
+  } else handlers.onCancel();
+}
+
+/** Manual setup starts with a secret-free, empty SFTP draft. */
+export function manualNetworkLocationActivation(): LocationActivation {
+  return {
+    draft: defaultSftpNetworkLocationDraft(),
+    kind: "network-location",
+  };
+}
 
 export interface LocationMenuFlowSink {
   onBase: (items: LocationStripItem[]) => void;
@@ -244,20 +268,23 @@ export async function activateLocationItem(
   if (isDiscoveredLocationItem(item)) {
     if (item.action === "sftp-prefill") {
       return {
-        kind: "connection-prefill",
-        prefill: {
+        kind: "network-location",
+        draft: {
+          type: "sftp",
           nickname: item.candidate.instance_name,
           host: item.candidate.host,
           port: item.candidate.port,
           username: "",
           remote_root: "/",
           auto_reconnect: false,
-          kind: "sftp",
         },
       };
     }
     if (item.action === "smb-assist") {
-      return { kind: "smb-assist", host: item.host };
+      return {
+        kind: "network-location",
+        draft: { type: "smb", host: item.host, share: "" },
+      };
     }
     if (isInertDiscoveredLocationItem(item)) return null;
     const locationId = item.candidate.location_id;
@@ -285,6 +312,17 @@ export interface LocationsOverlayKeyActions {
   confirm: () => void;
   moveDown: () => void;
   moveUp: () => void;
+}
+
+/** Keep footer Enter from becoming a row confirmation in the dialog handler. */
+export function handleManualNetworkLocationKey(
+  event: LocationsOverlayKeyEvent,
+  activate: () => void,
+): void {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  event.stopPropagation();
+  activate();
 }
 
 /** Keep all owned key events away from workspace chords without blocking typing. */

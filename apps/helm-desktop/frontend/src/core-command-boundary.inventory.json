@@ -283,6 +283,20 @@
       "column": 34
     },
     {
+      "file": "overlays/AddNetworkLocationOverlay.tsx",
+      "imported": "dispatch",
+      "local": "dispatch",
+      "line": 9,
+      "column": 10
+    },
+    {
+      "file": "overlays/AddNetworkLocationOverlay.tsx",
+      "imported": "execute",
+      "local": "execute",
+      "line": 9,
+      "column": 20
+    },
+    {
       "file": "overlays/appearance.ts",
       "imported": "dispatch",
       "local": "dispatch",
@@ -364,13 +378,6 @@
       "imported": "dispatch",
       "local": "dispatch",
       "line": 37,
-      "column": 10
-    },
-    {
-      "file": "overlays/SmbMountOverlay.tsx",
-      "imported": "execute",
-      "local": "execute",
-      "line": 11,
       "column": 10
     },
     {
@@ -512,56 +519,56 @@
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2273,
+      "line": 2299,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2369,
+      "line": 2409,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2469,
+      "line": 2509,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2587,
+      "line": 2627,
       "column": 11
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2802,
+      "line": 2842,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2819,
+      "line": 2859,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2845,
+      "line": 2885,
       "column": 15
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2980,
+      "line": 3020,
       "column": 13
     },
     {
@@ -666,21 +673,21 @@
       "file": "overlays/locations.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 141,
+      "line": 165,
       "column": 9
     },
     {
       "file": "overlays/locations.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 146,
+      "line": 170,
       "column": 9
     },
     {
       "file": "overlays/locations.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 65,
+      "line": 89,
       "column": 9
     },
     {
@@ -794,7 +801,7 @@
       "file": "main.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 2246,
+      "line": 2270,
       "column": 11
     },
     {
@@ -815,7 +822,7 @@
       "file": "main.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 2365,
+      "line": 2405,
       "column": 61
     },
     {
@@ -829,21 +836,21 @@
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2635,
+      "line": 2675,
       "column": 7
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2650,
+      "line": 2690,
       "column": 7
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2769,
+      "line": 2809,
       "column": 5
     },
     {
@@ -852,6 +859,20 @@
       "local": "execute",
       "line": 661,
       "column": 51
+    },
+    {
+      "file": "overlays/AddNetworkLocationOverlay.tsx",
+      "imported": "dispatch",
+      "local": "dispatch",
+      "line": 51,
+      "column": 62
+    },
+    {
+      "file": "overlays/AddNetworkLocationOverlay.tsx",
+      "imported": "execute",
+      "local": "execute",
+      "line": 62,
+      "column": 47
     },
     {
       "file": "overlays/ConnectionsOverlay.tsx",
@@ -880,13 +901,6 @@
       "local": "execute",
       "line": 39,
       "column": 7
-    },
-    {
-      "file": "overlays/SmbMountOverlay.tsx",
-      "imported": "execute",
-      "local": "execute",
-      "line": 102,
-      "column": 33
     },
     {
       "file": "overlays/ViewerOverlay.tsx",

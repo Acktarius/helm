@@ -2270,54 +2270,85 @@ body {
   border-top: 1px solid var(--border-subtle);
 }
 
-/* SMB assistance reuses the shared modal, input, button, loading, and error
-   states. These rules only arrange its two fields and selectable plan text. */
-.smb-mount-overlay__body {
+/* ---- Add network location ---- */
+.shell-overlay.add-network-location-overlay {
+  width: min(40rem, 92vw);
+}
+
+.add-network-location-overlay__body {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
 }
 
-.smb-mount-overlay__form {
+.add-network-location-overlay__address {
   display: grid;
-  grid-template-columns: minmax(5rem, auto) minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.add-network-location-overlay__type-field,
+.add-network-location-overlay__fields {
+  display: grid;
+  grid-template-columns: minmax(6rem, auto) minmax(0, 1fr);
   align-items: center;
   gap: var(--space-2) var(--space-3);
+}
+
+.add-network-location-overlay__type-field label,
+.add-network-location-overlay__fields > label {
   color: var(--text-secondary);
   font-size: var(--text-sm);
 }
 
-.smb-mount-overlay__form .shell-overlay__btn {
+.add-network-location-overlay__select,
+.add-network-location-overlay__fields .shell-overlay__filter {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  background: var(--surface-base);
+}
+
+.add-network-location-overlay__fields > .shell-overlay__btn {
   grid-column: 2;
   justify-self: end;
 }
 
-.smb-mount-overlay__plan {
+.add-network-location-overlay__checkbox {
+  grid-column: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.add-network-location-overlay__plan {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   margin: 0;
   padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: var(--surface-sunken);
 }
 
-.smb-mount-overlay__plan > div {
+.add-network-location-overlay__plan > div {
   display: grid;
-  grid-template-columns: 5rem minmax(0, 1fr);
+  grid-template-columns: 6rem minmax(0, 1fr);
   gap: var(--space-3);
 }
 
-.smb-mount-overlay__plan dt {
+.add-network-location-overlay__plan dt {
   color: var(--text-secondary);
   font-size: var(--text-xs);
 }
 
-.smb-mount-overlay__plan dd {
+.add-network-location-overlay__plan dd {
   margin: 0;
 }
 
-.smb-mount-overlay__value {
+.add-network-location-overlay__plan-value {
   overflow-wrap: anywhere;
   color: var(--text-primary);
   font-family: var(--font-mono);
@@ -2325,22 +2356,41 @@ body {
   user-select: text;
 }
 
-.smb-mount-overlay__announcement {
+.add-network-location-overlay__announcement {
   min-height: 1.25rem;
   margin: 0;
   color: var(--text-secondary);
   font-size: var(--text-sm);
 }
 
-@media (max-width: 30rem) {
-  .smb-mount-overlay__form,
-  .smb-mount-overlay__plan > div {
+.add-network-location-overlay__actions {
+  align-items: center;
+}
+
+.locations-menu__footer {
+  display: flex;
+  justify-content: flex-end;
+  padding: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
+@media (max-width: 36rem) {
+  .add-network-location-overlay__address,
+  .add-network-location-overlay__type-field,
+  .add-network-location-overlay__fields,
+  .add-network-location-overlay__plan > div {
     grid-template-columns: 1fr;
     gap: var(--space-1);
   }
 
-  .smb-mount-overlay__form .shell-overlay__btn {
+  .add-network-location-overlay__fields > .shell-overlay__btn,
+  .add-network-location-overlay__checkbox {
     grid-column: 1;
+  }
+
+  .add-network-location-overlay__actions {
+    align-items: stretch;
+    flex-direction: column;
   }
 }
 

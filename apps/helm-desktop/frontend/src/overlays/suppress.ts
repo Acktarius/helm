@@ -16,8 +16,8 @@ export interface OverlayChordState {
   hotlistOpen: boolean;
   historyOpen: boolean;
   locationsOpen: boolean;
-  /** Assisted SMB handoff modal. */
-  smbMountOpen?: boolean;
+  /** Unified SFTP/SMB setup modal. */
+  addNetworkLocationOpen?: boolean;
   /** The Config UI overlay (group 3) — a keystroke aimed at its section
    *  list or a placeholder section must never also drive the panes. */
   settingsOpen: boolean;
@@ -54,7 +54,7 @@ export function shouldSuppressChords(state: OverlayChordState): boolean {
     state.hotlistOpen ||
     state.historyOpen ||
     state.locationsOpen ||
-    state.smbMountOpen === true ||
+    state.addNetworkLocationOpen === true ||
     state.settingsOpen ||
     state.confirmDeleteOpen ||
     state.viewerOpen ||

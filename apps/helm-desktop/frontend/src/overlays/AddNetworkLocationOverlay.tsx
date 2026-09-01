@@ -168,19 +168,22 @@ export function AddNetworkLocationOverlay(
       ref={dialogRef}
       class="shell-overlay add-network-location-overlay"
       data-testid="add-network-location-overlay"
-      aria-label="Add network location"
+      aria-labelledby="add-network-location-title"
       onClose={props.onClose}
       onKeyDown={(event) => event.stopPropagation()}
     >
       <header class="shell-overlay__header">
-        <h2 class="shell-overlay__title">Add network location</h2>
+        <h2 id="add-network-location-title" class="shell-overlay__title">
+          Add network location
+        </h2>
         <p class="shell-overlay__hint">
           Fill the visible fields directly, or paste a supported address first.
         </p>
       </header>
 
-      <div class="shell-overlay__body">
+      <div class="shell-overlay__body add-network-location-overlay__body">
         <form
+          class="add-network-location-overlay__address"
           onSubmit={(event) => {
             event.preventDefault();
             fillFields();
@@ -204,24 +207,28 @@ export function AddNetworkLocationOverlay(
           </button>
         </form>
 
-        <label for="network-location-type">Type</label>
-        <select
-          id="network-location-type"
-          data-testid="network-location-type"
-          value={draft().type}
-          disabled={busy()}
-          onChange={(event) =>
-            changeType(event.currentTarget.value as NetworkLocationType)
-          }
-        >
-          <option value="sftp">SFTP</option>
-          <option value="smb">SMB</option>
-        </select>
+        <div class="add-network-location-overlay__type-field">
+          <label for="network-location-type">Type</label>
+          <select
+            id="network-location-type"
+            data-testid="network-location-type"
+            class="shell-overlay__filter add-network-location-overlay__select"
+            value={draft().type}
+            disabled={busy()}
+            onChange={(event) =>
+              changeType(event.currentTarget.value as NetworkLocationType)
+            }
+          >
+            <option value="sftp">SFTP</option>
+            <option value="smb">SMB</option>
+          </select>
+        </div>
 
         <Show
           when={draft().type === "sftp"}
           fallback={
             <form
+              class="add-network-location-overlay__fields"
               onSubmit={(event) => {
                 event.preventDefault();
                 run(() => dialogController.previewSmb());
@@ -263,6 +270,7 @@ export function AddNetworkLocationOverlay(
           }
         >
           <form
+            class="add-network-location-overlay__fields"
             onSubmit={(event) => {
               event.preventDefault();
               run(() => dialogController.saveSftp(), true);
@@ -328,7 +336,10 @@ export function AddNetworkLocationOverlay(
               disabled={busy()}
               onInput={(event) => updateSftp({ remote_root: event.currentTarget.value })}
             />
-            <label for="network-location-auto-reconnect">
+            <label
+              for="network-location-auto-reconnect"
+              class="add-network-location-overlay__checkbox"
+            >
               <input
                 id="network-location-auto-reconnect"
                 data-testid="network-location-auto-reconnect"
@@ -354,18 +365,31 @@ export function AddNetworkLocationOverlay(
 
         <Show when={plan()}>
           {(current) => (
-            <dl data-testid="network-location-smb-plan">
+            <dl
+              class="add-network-location-overlay__plan"
+              data-testid="network-location-smb-plan"
+            >
               <div>
                 <dt>System</dt>
-                <dd>{current().os}</dd>
+                <dd class="add-network-location-overlay__plan-value">
+                  {current().os}
+                </dd>
               </div>
               <div>
                 <dt>URL</dt>
-                <dd data-testid="network-location-smb-url">{current().url}</dd>
+                <dd
+                  class="add-network-location-overlay__plan-value"
+                  data-testid="network-location-smb-url"
+                >
+                  {current().url}
+                </dd>
               </div>
               <div>
                 <dt>Command</dt>
-                <dd data-testid="network-location-smb-command">
+                <dd
+                  class="add-network-location-overlay__plan-value"
+                  data-testid="network-location-smb-command"
+                >
                   {current().command}
                 </dd>
               </div>
@@ -380,17 +404,25 @@ export function AddNetworkLocationOverlay(
             </p>
           )}
         </Show>
-        <p aria-live="polite">{snap().announcement}</p>
+        <p class="add-network-location-overlay__announcement" aria-live="polite">
+          {snap().announcement}
+        </p>
       </div>
 
-      <div class="shell-overlay__actions">
-        <button type="button" class="shell-overlay__btn" onClick={requestClose}>
+      <div class="shell-overlay__actions add-network-location-overlay__actions">
+        <button
+          type="button"
+          class="shell-overlay__btn"
+          data-testid="network-location-close"
+          onClick={requestClose}
+        >
           Close
         </button>
         <Show when={draft().type === "smb"}>
           <button
             type="button"
             class="shell-overlay__btn"
+            data-testid="network-location-smb-copy"
             disabled={plan() == null || busy()}
             onClick={() => run(() => dialogController.copySmbCommand())}
           >
@@ -399,6 +431,7 @@ export function AddNetworkLocationOverlay(
           <button
             type="button"
             class="shell-overlay__btn shell-overlay__btn--primary"
+            data-testid="network-location-smb-open"
             disabled={plan() == null || busy()}
             onClick={() => run(() => dialogController.openSmb())}
           >

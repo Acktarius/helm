@@ -277,7 +277,7 @@ describe("discovered sections and filtering", () => {
 });
 
 describe("discovered candidate activation", () => {
-  it("returns only a secret-free SFTP form prefill", async () => {
+  it("returns only a secret-free SFTP network-location draft", async () => {
     const toDiscoveredLocationItems = requiredFunction<(values: DiscoveredLocationCandidate[]) => unknown[]>(
       "toDiscoveredLocationItems",
     );
@@ -290,22 +290,22 @@ describe("discovered candidate activation", () => {
     const [item] = toDiscoveredLocationItems([fixture]);
     const outcome = await activateLocationItem(item, "right") as {
       kind: string;
-      prefill: Record<string, unknown>;
+      draft: Record<string, unknown>;
     };
 
     expect(outcome).toEqual({
-      kind: "connection-prefill",
-      prefill: {
+      kind: "network-location",
+      draft: {
         auto_reconnect: false,
         host: fixture.host,
-        kind: "sftp",
         nickname: fixture.instance_name,
         port: fixture.port,
         remote_root: "/",
+        type: "sftp",
         username: "",
       },
     });
-    expect(outcome.prefill).not.toHaveProperty("password");
+    expect(outcome.draft).not.toHaveProperty("password");
     expect(executeMock).not.toHaveBeenCalled();
   });
 
@@ -331,7 +331,7 @@ describe("discovered candidate activation", () => {
     });
   });
 
-  it("hands an unmounted SMB host to assistance without running a command", async () => {
+  it("hands an unmounted SMB draft to the unified dialog without running a command", async () => {
     const toDiscoveredLocationItems = requiredFunction<(values: DiscoveredLocationCandidate[]) => unknown[]>(
       "toDiscoveredLocationItems",
     );
@@ -349,8 +349,12 @@ describe("discovered candidate activation", () => {
     expect(item.action).toBe("smb-assist");
     expect(item.actionCopy).toBe("Mount with OS");
     await expect(activateLocationItem(item, "right")).resolves.toEqual({
-      host: "build-box.local.",
-      kind: "smb-assist",
+      draft: {
+        host: "build-box.local.",
+        share: "",
+        type: "smb",
+      },
+      kind: "network-location",
     });
     expect(executeMock).not.toHaveBeenCalled();
   });
@@ -404,6 +408,119 @@ describe("discovered candidate activation", () => {
     await expect(activateLocationItem(items[0], "left")).resolves.toBeNull();
     await expect(activateLocationItem(items[1], "right")).resolves.toBeNull();
     expect(executeMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("manual network-location activation", () => {
+  it("routes an empty SFTP draft without any navigation, save, or discovery work", () => {
+    const manualNetworkLocationActivation = requiredFunction<() => unknown>(
+      "manualNetworkLocationActivation",
+    );
+    const routeLocationActivation = requiredFunction<(
+      outcome: unknown,
+      handlers: {
+        onCancel: () => void;
+        onCommand: (commandId: string) => void;
+        onNetworkLocation: (draft: unknown) => void;
+      },
+    ) => void>("routeLocationActivation");
+    if (!manualNetworkLocationActivation || !routeLocationActivation) return;
+
+    const handlers = {
+      onCancel: vi.fn(),
+      onCommand: vi.fn(),
+      onNetworkLocation: vi.fn(),
+    };
+    const outcome = manualNetworkLocationActivation();
+
+    routeLocationActivation(outcome, handlers);
+
+    expect(outcome).toEqual({
+      draft: {
+        auto_reconnect: false,
+        host: "",
+        nickname: "",
+        port: 22,
+        remote_root: "/",
+        type: "sftp",
+        username: "",
+      },
+      kind: "network-location",
+    });
+    expect(handlers.onNetworkLocation).toHaveBeenCalledOnce();
+    expect(handlers.onNetworkLocation).toHaveBeenCalledWith(
+      (outcome as { draft: unknown }).draft,
+    );
+    expect(handlers.onCommand).not.toHaveBeenCalled();
+    expect(handlers.onCancel).not.toHaveBeenCalled();
+    expect(executeMock).not.toHaveBeenCalled();
+    expect(queryMock).not.toHaveBeenCalled();
+  });
+
+  it("uses Enter on the focused footer action without confirming a row", () => {
+    const handleManualNetworkLocationKey = requiredFunction<(
+      event: {
+        key: string;
+        preventDefault: () => void;
+        stopPropagation: () => void;
+      },
+      activate: () => void,
+    ) => void>("handleManualNetworkLocationKey");
+    const handleLocationsOverlayKey = requiredFunction<(
+      event: { key: string; preventDefault: () => void; stopPropagation: () => void },
+      actions: Record<string, () => void>,
+    ) => void>("handleLocationsOverlayKey");
+    const manualNetworkLocationActivation = requiredFunction<() => unknown>(
+      "manualNetworkLocationActivation",
+    );
+    const routeLocationActivation = requiredFunction<(
+      outcome: unknown,
+      handlers: {
+        onCancel: () => void;
+        onCommand: (commandId: string) => void;
+        onNetworkLocation: (draft: unknown) => void;
+      },
+    ) => void>("routeLocationActivation");
+    if (
+      !handleManualNetworkLocationKey ||
+      !handleLocationsOverlayKey ||
+      !manualNetworkLocationActivation ||
+      !routeLocationActivation
+    ) return;
+
+    let propagationStopped = false;
+    const event = {
+      key: "Enter",
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(() => {
+        propagationStopped = true;
+      }),
+    };
+    const rowActions = {
+      cancel: vi.fn(),
+      confirm: vi.fn(),
+      moveDown: vi.fn(),
+      moveUp: vi.fn(),
+    };
+    const handlers = {
+      onCancel: vi.fn(),
+      onCommand: vi.fn(),
+      onNetworkLocation: vi.fn(),
+    };
+
+    handleManualNetworkLocationKey(event, () => {
+      routeLocationActivation(manualNetworkLocationActivation(), handlers);
+    });
+    if (!propagationStopped) handleLocationsOverlayKey(event, rowActions);
+
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    expect(event.stopPropagation).toHaveBeenCalledOnce();
+    expect(handlers.onNetworkLocation).toHaveBeenCalledOnce();
+    expect(handlers.onCommand).not.toHaveBeenCalled();
+    expect(handlers.onCancel).not.toHaveBeenCalled();
+    expect(rowActions.confirm).not.toHaveBeenCalled();
+    expect(executeMock).not.toHaveBeenCalled();
+    expect(queryMock).not.toHaveBeenCalled();
   });
 });
 

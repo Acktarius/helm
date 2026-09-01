@@ -54,7 +54,8 @@ import { ChordResolver, type ExecutedPane } from "./keys/resolver";
 import { HistoryOverlay } from "./overlays/HistoryOverlay";
 import { HotlistOverlay } from "./overlays/HotlistOverlay";
 import { LocationsOverlay } from "./overlays/LocationsOverlay";
-import { SmbMountOverlay } from "./overlays/SmbMountOverlay";
+import { AddNetworkLocationOverlay } from "./overlays/AddNetworkLocationOverlay";
+import { type NetworkLocationDraft } from "./overlays/addNetworkLocation";
 import { loadHotlist } from "./overlays/hotlist";
 import { executePaletteCommand, loadPaletteCommands } from "./overlays/palette";
 import { PaletteOverlay } from "./overlays/PaletteOverlay";
@@ -93,7 +94,6 @@ import {
   createConnectionsController,
   dismissConnections,
   sftpLocationId,
-  type ConnectionFormPrefill,
 } from "./overlays/connections";
 import { ConnectionsOverlay } from "./overlays/ConnectionsOverlay";
 import {
@@ -570,7 +570,8 @@ function App(props: AppProps) {
   const [hotlistOpen, setHotlistOpen] = createSignal(false);
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [locationsOpen, setLocationsOpen] = createSignal(false);
-  const [smbMountHost, setSmbMountHost] = createSignal<string | null>(null);
+  const [networkLocationDraft, setNetworkLocationDraft] =
+    createSignal<NetworkLocationDraft | null>(null);
   const [networkingAutorunActive, setNetworkingAutorunActive] = createSignal(false);
   const [networkingClipboard, setNetworkingClipboard] = createSignal<string | null>(null);
   const [locationsRevision, setLocationsRevision] = createSignal(0);
@@ -596,7 +597,6 @@ function App(props: AppProps) {
   // Connection manager (phase-7-iii). Palette-opened via connections.manager_open;
   // no default chord (V2 D12).
   const [connectionsOpen, setConnectionsOpen] = createSignal(false);
-  const [connectionPrefill, setConnectionPrefill] = createSignal<ConnectionFormPrefill | null>(null);
   // Ctrl+Q quick-view (first-class-file-preview): enablement is CORE
   // workspace state, read from the snapshot — no local flag to drift or be
   // lost on restart. The shell keeps only a reload revision the inactive
@@ -2179,31 +2179,47 @@ function App(props: AppProps) {
     }
 
     assistedSmbRow.click();
-    let smbDialog: HTMLElement | null = null;
-    while (smbDialog == null && performance.now() < deadline) {
-      smbDialog = document.querySelector<HTMLElement>('[data-testid="smb-mount-overlay"]');
-      if (smbDialog == null) await sleep(50);
+    let networkDialog: HTMLElement | null = null;
+    while (networkDialog == null && performance.now() < deadline) {
+      networkDialog = document.querySelector<HTMLElement>(
+        '[data-testid="add-network-location-overlay"]',
+      );
+      if (networkDialog == null) await sleep(50);
     }
-    const assistedHost = smbDialog?.querySelector<HTMLInputElement>('[data-testid="smb-mount-host"]');
-    const assistedShare = smbDialog?.querySelector<HTMLInputElement>('[data-testid="smb-mount-share"]');
+    const assistedAddress = networkDialog?.querySelector<HTMLInputElement>(
+      '[data-testid="network-location-address"]',
+    );
+    const assistedType = networkDialog?.querySelector<HTMLSelectElement>(
+      '[data-testid="network-location-type"]',
+    );
+    const assistedHost = networkDialog?.querySelector<HTMLInputElement>(
+      '[data-testid="network-location-host"]',
+    );
+    const assistedShare = networkDialog?.querySelector<HTMLInputElement>(
+      '[data-testid="network-location-share"]',
+    );
     const modalInputs = Array.from(
-      smbDialog?.querySelectorAll<HTMLInputElement>("input") ?? [],
+      networkDialog?.querySelectorAll<HTMLInputElement>("input") ?? [],
     );
     observed.assistedCredentialsPresent = modalInputs.some(
-      (input) => input !== assistedHost && input !== assistedShare,
+      (input) => input !== assistedAddress && input !== assistedHost && input !== assistedShare,
     );
-    observed.assistedDialog = smbDialog != null
-      && modalInputs.length === 2
+    observed.assistedDialog = networkDialog != null
+      && modalInputs.length === 3
+      && assistedAddress != null
+      && modalInputs.includes(assistedAddress)
+      && assistedType?.value === "smb"
       && assistedHost != null
       && modalInputs.includes(assistedHost)
       && assistedHost?.value === assistedSmbHost
-      && assistedHost.readOnly
+      && assistedHost.required
+      && !assistedHost.readOnly
       && assistedShare != null
       && modalInputs.includes(assistedShare)
       && assistedShare?.value === ""
       && assistedShare.required
       && document.activeElement === assistedShare;
-    if (!observed.assistedDialog || assistedShare == null || smbDialog == null) {
+    if (!observed.assistedDialog || assistedShare == null || networkDialog == null) {
       console.error("networking autorun: unmounted SMB row did not open the focused dialog");
       await finish();
       return;
@@ -2211,17 +2227,21 @@ function App(props: AppProps) {
 
     assistedShare.value = assistedSmbShare;
     assistedShare.dispatchEvent(new InputEvent("input", { bubbles: true }));
-    smbDialog.querySelector<HTMLButtonElement>('[data-testid="smb-mount-preview"]')?.click();
+    networkDialog
+      .querySelector<HTMLButtonElement>('[data-testid="network-location-smb-preview"]')
+      ?.click();
     let plan: HTMLElement | null = null;
     while (plan == null && performance.now() < deadline) {
-      plan = smbDialog.querySelector<HTMLElement>('[data-testid="smb-mount-plan"]');
+      plan = networkDialog.querySelector<HTMLElement>(
+        '[data-testid="network-location-smb-plan"]',
+      );
       if (plan == null) await sleep(50);
     }
-    observed.assistedPlanUrl = smbDialog
-      .querySelector<HTMLElement>('[data-testid="smb-mount-url"]')
+    observed.assistedPlanUrl = networkDialog
+      .querySelector<HTMLElement>('[data-testid="network-location-smb-url"]')
       ?.textContent ?? null;
-    observed.assistedPlanCommand = smbDialog
-      .querySelector<HTMLElement>('[data-testid="smb-mount-command"]')
+    observed.assistedPlanCommand = networkDialog
+      .querySelector<HTMLElement>('[data-testid="network-location-smb-command"]')
       ?.textContent ?? null;
     observed.assistedPlan = plan != null
       && assistedShare.value === assistedSmbShare
@@ -2233,23 +2253,27 @@ function App(props: AppProps) {
       return;
     }
 
-    smbDialog.querySelector<HTMLButtonElement>('[data-testid="smb-mount-copy"]')?.click();
-    while (!smbDialog.textContent?.includes("Command copied.") && performance.now() < deadline) {
+    networkDialog
+      .querySelector<HTMLButtonElement>('[data-testid="network-location-smb-copy"]')
+      ?.click();
+    while (!networkDialog.textContent?.includes("Command copied.") && performance.now() < deadline) {
       await sleep(50);
     }
     observed.assistedCopiedCommand = networkingClipboard();
-    observed.assistedCopied = smbDialog.textContent?.includes("Command copied.") === true
+    observed.assistedCopied = networkDialog.textContent?.includes("Command copied.") === true
       && observed.assistedCopiedCommand === observed.assistedPlanCommand;
 
-    smbDialog.querySelector<HTMLButtonElement>('[data-testid="smb-mount-open"]')?.click();
+    networkDialog
+      .querySelector<HTMLButtonElement>('[data-testid="network-location-smb-open"]')
+      ?.click();
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     await coreCommands.awaitIdle();
     while (
-      !smbDialog.textContent?.includes("System file manager opened.")
+      !networkDialog.textContent?.includes("System file manager opened.")
       && performance.now() < deadline
     ) await sleep(50);
-    observed.assistedOpened = smbDialog.textContent?.includes("System file manager opened.") === true
-      && document.querySelector('[data-testid="smb-mount-overlay"]') === smbDialog;
+    observed.assistedOpened = networkDialog.textContent?.includes("System file manager opened.") === true
+      && document.querySelector('[data-testid="add-network-location-overlay"]') === networkDialog;
 
     try {
       const [workspaceAfter, connectionsAfter] = await Promise.all([
@@ -2267,8 +2291,10 @@ function App(props: AppProps) {
       return;
     }
 
-    smbDialog.querySelector<HTMLButtonElement>('[data-testid="smb-mount-close"]')?.click();
-    while (smbMountHost() != null && performance.now() < deadline) await sleep(50);
+    networkDialog
+      .querySelector<HTMLButtonElement>('[data-testid="network-location-close"]')
+      ?.click();
+    while (networkLocationDraft() != null && performance.now() < deadline) await sleep(50);
     try {
       await execute("panel.drive_menu", { pane: "left" });
       handleExecutedCommand("panel.drive_menu", "left");
@@ -2292,26 +2318,40 @@ function App(props: AppProps) {
       return;
     }
     sftpRow.click();
-    let connectionsOverlay: HTMLElement | null = null;
-    while (connectionsOverlay == null && performance.now() < deadline) {
-      connectionsOverlay = document.querySelector<HTMLElement>('[data-testid="connections-overlay"]');
-      if (connectionsOverlay == null) await sleep(50);
+    let sftpDialog: HTMLElement | null = null;
+    while (sftpDialog == null && performance.now() < deadline) {
+      sftpDialog = document.querySelector<HTMLElement>(
+        '[data-testid="add-network-location-overlay"]',
+      );
+      if (sftpDialog == null) await sleep(50);
     }
-    if (connectionsOverlay == null) {
-      console.error("networking autorun: SFTP row did not open Connections");
+    if (sftpDialog == null) {
+      console.error("networking autorun: SFTP row did not open the unified dialog");
       await finish();
       return;
     }
-    const nickname = connectionsOverlay.querySelector<HTMLInputElement>('[data-testid="connections-nickname"]');
-    const host = connectionsOverlay.querySelector<HTMLInputElement>('[data-testid="connections-host"]');
-    const port = connectionsOverlay.querySelector<HTMLInputElement>('[data-testid="connections-port"]');
-    const username = connectionsOverlay.querySelector<HTMLInputElement>('[data-testid="connections-username"]');
+    const sftpType = sftpDialog.querySelector<HTMLSelectElement>(
+      '[data-testid="network-location-type"]',
+    );
+    const nickname = sftpDialog.querySelector<HTMLInputElement>(
+      '[data-testid="network-location-nickname"]',
+    );
+    const host = sftpDialog.querySelector<HTMLInputElement>(
+      '[data-testid="network-location-host"]',
+    );
+    const port = sftpDialog.querySelector<HTMLInputElement>(
+      '[data-testid="network-location-port"]',
+    );
+    const username = sftpDialog.querySelector<HTMLInputElement>(
+      '[data-testid="network-location-username"]',
+    );
     observed.prefillNickname = nickname?.value ?? null;
     observed.prefillHost = host?.value ?? null;
     observed.prefillPort = port == null ? null : Number.parseInt(port.value, 10);
     observed.prefillUsername = username?.value ?? null;
     observed.sftpPrefill = !locationsOpen()
-      && connectionsOpen()
+      && networkLocationDraft() != null
+      && sftpType?.value === "sftp"
       && document.querySelector('[data-testid="locations-overlay"]') == null
       && observed.prefillNickname === fixture.sftpNickname
       && observed.prefillHost === fixture.sftpHost
@@ -2999,7 +3039,7 @@ function App(props: AppProps) {
         hotlistOpen: hotlistOpen(),
         historyOpen: historyOpen(),
         locationsOpen: locationsOpen(),
-        smbMountOpen: smbMountHost() != null,
+        addNetworkLocationOpen: networkLocationDraft() != null,
         settingsOpen: settingsOpen(),
         viewerOpen: viewerOpen(),
         findOpen: findOpen(),
@@ -3450,28 +3490,26 @@ function App(props: AppProps) {
             setLocationsOpen(false);
             handleExecutedCommand(commandId);
           }}
-          onConnectionPrefill={(prefill) => {
+          onNetworkLocation={(draft) => {
             setLocationsOpen(false);
-            setConnectionPrefill(prefill);
-            setConnectionsOpen(true);
-          }}
-          onSmbAssist={(host) => {
-            setLocationsOpen(false);
-            setSmbMountHost(host);
+            setNetworkLocationDraft(draft);
           }}
           onCancel={() => setLocationsOpen(false)}
         />
       </Show>
-      <Show when={smbMountHost()}>
-        {(host) => (
-          <SmbMountOverlay
-            host={host()}
+      <Show when={networkLocationDraft()}>
+        {(draft) => (
+          <AddNetworkLocationOverlay
+            initialDraft={draft()}
             writeClipboard={networkingAutorunActive()
               ? async (text) => {
                 setNetworkingClipboard(text);
               }
               : undefined}
-            onClose={() => setSmbMountHost(null)}
+            onMutation={(id) =>
+              handleExecutedCommand(id, undefined, { refresh: false })
+            }
+            onClose={() => setNetworkLocationDraft(null)}
           />
         )}
       </Show>
@@ -3513,8 +3551,6 @@ function App(props: AppProps) {
       <Show when={connectionsOpen()}>
         <ConnectionsOverlay
           resumeOnMount
-          prefill={connectionPrefill()}
-          onPrefillConsumed={() => setConnectionPrefill(null)}
           onMutation={(id) =>
             handleExecutedCommand(id, undefined, { refresh: false })
           }

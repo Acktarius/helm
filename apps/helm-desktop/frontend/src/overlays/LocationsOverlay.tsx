@@ -27,17 +27,20 @@ import {
   createDiscoverySnapshotRefresh,
   filterLocationItems,
   groupLocationItems,
+  handleManualNetworkLocationKey,
   handleLocationsOverlayKey,
   isDiscoveredLocationItem,
   isInertDiscoveredLocationItem,
   loadLocationMenu,
   loadLocationMenuFlow,
   locationMenuItemAriaLabel,
+  manualNetworkLocationActivation,
+  routeLocationActivation,
   toDiscoveredLocationItems,
   type LocationActivation,
   type LocationMenuItem,
 } from "./locations";
-import type { ConnectionFormPrefill } from "./connections";
+import type { NetworkLocationDraft } from "./addNetworkLocation";
 
 export interface LocationsOverlayProps {
   /** Pane the drive-menu button / chord targeted. */
@@ -48,10 +51,8 @@ export interface LocationsOverlayProps {
   onLoaded: () => void;
   /** After a successful open/connect — parent closes + refetches workspace. */
   onConfirm: (commandId: "locations.open" | "connections.connect") => void;
-  /** A discovered SFTP service opens a new, unsaved connection form. */
-  onConnectionPrefill: (prefill: ConnectionFormPrefill) => void;
-  /** An unmounted SMB service asks for its explicit share in a modal. */
-  onSmbAssist: (host: string) => void;
+  /** Manual and discovered setup open the same typed network-location form. */
+  onNetworkLocation: (draft: NetworkLocationDraft) => void;
   onCancel: () => void;
 }
 
@@ -169,13 +170,19 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
     void pick(entry);
   }
 
+  function addNetworkLocation() {
+    confirmed = manualNetworkLocationActivation();
+    requestClose();
+  }
+
   function onDialogClose() {
     const outcome = confirmed;
     confirmed = null;
-    if (outcome?.kind === "command") props.onConfirm(outcome.commandId);
-    else if (outcome?.kind === "connection-prefill") props.onConnectionPrefill(outcome.prefill);
-    else if (outcome?.kind === "smb-assist") props.onSmbAssist(outcome.host);
-    else props.onCancel();
+    routeLocationActivation(outcome, {
+      onCancel: props.onCancel,
+      onCommand: props.onConfirm,
+      onNetworkLocation: props.onNetworkLocation,
+    });
   }
 
   function onKeyDown(event: KeyboardEvent) {
@@ -379,6 +386,18 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
         <Show when={error()}>
           {(text) => <p class="locations-menu__error" role="alert">{text()}</p>}
         </Show>
+      </div>
+      <div class="locations-menu__footer">
+        <button
+          type="button"
+          class="shell-overlay__btn"
+          onKeyDown={(event) =>
+            handleManualNetworkLocationKey(event, addNetworkLocation)
+          }
+          onClick={addNetworkLocation}
+        >
+          Add network location
+        </button>
       </div>
       <Show when={busy()}>
         <p class="locations-menu__busy" role="status">Working…</p>

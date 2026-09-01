@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 
 const overlay = readFileSync(new URL("./LocationsOverlay.tsx", import.meta.url), "utf8");
 const locations = readFileSync(new URL("./locations.ts", import.meta.url), "utf8");
-const connectionsOverlay = readFileSync(new URL("./ConnectionsOverlay.tsx", import.meta.url), "utf8");
 const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
 
 describe("LocationsOverlay discovery production wiring", () => {
@@ -41,18 +40,44 @@ describe("LocationsOverlay discovery production wiring", () => {
   });
 });
 
-describe("SFTP prefill production handoff", () => {
-  it("closes Locations, opens Connections, and consumes the one-shot prefill", () => {
-    expect(main).toContain("connectionPrefill");
-    expect(main).toContain("onConnectionPrefill");
-    expect(main).toContain("setLocationsOpen(false)");
-    expect(main).toContain("setConnectionsOpen(true)");
-    expect(main).toContain("onPrefillConsumed");
+describe("unified network-location handoff", () => {
+  it("routes manual and discovered setup through the one close callback", () => {
+    expect(overlay).toContain("onNetworkLocation: (draft: NetworkLocationDraft) => void");
+    expect(overlay).toContain("confirmed = manualNetworkLocationActivation()");
+    expect(overlay).toContain("requestClose()");
+    expect(overlay).toContain("routeLocationActivation(outcome");
+    expect(overlay).toContain("onNetworkLocation: props.onNetworkLocation");
+    expect(overlay).not.toContain("props.onNetworkLocation(manualNetworkLocationActivation().draft)");
   });
 
-  it("resets a fresh connection form before applying the prefill", () => {
-    expect(connectionsOverlay).toContain("applyConnectionPrefill");
-    expect(connectionsOverlay).toContain("props.prefill");
-    expect(connectionsOverlay).toContain("props.onPrefillConsumed");
+  it("renders the native manual action after scrollable content and outside both listboxes", () => {
+    const bodyEnd = overlay.indexOf('</div>\n      <div class="locations-menu__footer">');
+    const addButton = overlay.indexOf("<button", bodyEnd);
+    expect(bodyEnd).toBeGreaterThan(overlay.indexOf('aria-label="Discovered services"'));
+    expect(addButton).toBeGreaterThan(bodyEnd);
+    expect(overlay.slice(addButton)).toContain("Add network location");
+    expect(overlay.slice(addButton)).toContain("onClick={addNetworkLocation}");
+    expect(overlay.slice(addButton)).toContain(
+      "handleManualNetworkLocationKey(event, addNetworkLocation)",
+    );
+    expect(overlay.slice(addButton)).not.toContain('role="listbox"');
+  });
+
+  it("uses main.tsx as the one production owner and caller of the typed draft", () => {
+    expect(main).toContain('import { AddNetworkLocationOverlay } from "./overlays/AddNetworkLocationOverlay"');
+    expect(main).toContain("type NetworkLocationDraft");
+    expect(main).toContain(
+      "createSignal<NetworkLocationDraft | null>(null)",
+    );
+    expect(main).toContain("onNetworkLocation={(draft) =>");
+    expect(main).toContain("setNetworkLocationDraft(draft)");
+    expect(main.match(/<AddNetworkLocationOverlay/g)).toHaveLength(1);
+    expect(main).toContain("initialDraft={draft()}");
+    expect(main).toContain("onClose={() => setNetworkLocationDraft(null)}");
+    expect(main).toContain(
+      'handleExecutedCommand(id, undefined, { refresh: false })',
+    );
+    expect(main).not.toContain("connectionPrefill");
+    expect(main).not.toContain("smbMountHost");
   });
 });
