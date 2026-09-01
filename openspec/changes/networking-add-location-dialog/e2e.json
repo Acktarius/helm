@@ -1,0 +1,12 @@
+{
+  "change": "networking-add-location-dialog",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "desktop-unified-network-location-loop",
+      "cmd": "bash openspec/changes/networking-add-location-dialog/scripts/e2e-networking-add-location.sh",
+      "expect": "NETWORKING_ADD_LOCATION_OK .*manual=true .*sftp_saved=true .*smb_plan=true .*smb_opened=true .*secrets=false",
+      "timeoutMs": 600000
+    }
+  ]
+}

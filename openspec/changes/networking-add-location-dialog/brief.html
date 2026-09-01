@@ -1,0 +1,55 @@
+<!-- forge-brief-specs-hash:667a9715fe727ddd -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Helm — Add network location</title>
+  <style>
+    :root { color-scheme: light; font-family: ui-sans-serif, system-ui, sans-serif; background: #f7f8fa; color: #172033; }
+    body { max-width: 48rem; margin: 0 auto; padding: 2.5rem 1.5rem 4rem; line-height: 1.55; }
+    h1 { font-size: 2rem; line-height: 1.15; } h2 { margin-top: 2rem; font-size: 1.25rem; }
+    p, li { max-width: 70ch; } code { font-size: .92em; } .boundary { padding: 1rem; background: #e9eef8; border-radius: .5rem; }
+  </style>
+</head>
+<body>
+  <h1>Add SFTP or SMB from one place</h1>
+
+  <h2>TL;DR</h2>
+  <p>The Locations menu will gain a visible <strong>Add network location</strong> action. It opens one keyboard-ready dialog where the user chooses SFTP or SMB, reviews normal fields, and uses Helm's existing save or operating-system handoff path.</p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>Manual network setup from either pane's Locations menu.</li>
+    <li>An explicit SFTP/SMB selector that shows only relevant fields.</li>
+    <li>Optional paste support for <code>sftp://</code>, <code>smb://</code>, and <code>\\server\share</code>.</li>
+    <li>The same dialog prefilled from discovered SFTP and unmounted SMB rows.</li>
+    <li>Inline validation and errors without silent saves, mounts, or launches.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>The shell turns a manual click or supported discovery row into a typed draft. The dialog may fill that draft from a pasted address, but every parsed value stays visible and editable. SFTP calls the current secret-free connection save path. SMB calls the current planner, clipboard, and validated URL opener.</p>
+  <pre>Locations menu / discovered row
+            │
+            ▼
+    Add network location
+       ├── SFTP → save connection → existing Connect flow
+       └── SMB  → preview plan → copy command or open OS handler</pre>
+
+  <h2>What changes for you</h2>
+  <p>You no longer need discovery to start SMB assistance, and manual SFTP entry is available next to mounted and saved locations. Pasting an address fills ordinary form controls; it never performs the action by itself.</p>
+
+  <h2>Risks and open questions</h2>
+  <p>The main risk is stale feedback when users switch types during an in-flight preview. The dialog will invalidate old work and keep errors attached to the current fields. There are no open product choices in the approved SFTP/SMB scope.</p>
+
+  <h2>Out of scope</h2>
+  <div class="boundary">No NFS, WebDAV, FTP, in-app SMB client, SMB credentials, automatic connection after SFTP save, or claim that an OS handoff mounted a share.</div>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Typed dialog state and parsing — 2 tasks.</li>
+    <li>Locations and shell wiring — 3 tasks.</li>
+    <li>Product proof and documentation — 2 tasks.</li>
+  </ul>
+</body>
+</html>

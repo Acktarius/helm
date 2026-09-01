@@ -1,0 +1,33 @@
+{
+  "change": "networking-add-location-dialog",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "desktop-overlays / unified SFTP manual add",
+      "library": "apps/helm-desktop/frontend/src/overlays/addNetworkLocation.ts and existing connections.ts controller",
+      "runtimeOwner": "helm-desktop main shell opens AddNetworkLocationOverlay and dispatches connections.save",
+      "writes": "secret-free SFTP connection record in connections.toml",
+      "reads": "visible SFTP draft or parsed sftp:// address",
+      "uiConsumer": "desktop Locations menu and connection manager read Query::Connections",
+      "evidence": "frontend parser/controller tests plus networking-add-location desktop autorun and Forge e2e results"
+    },
+    {
+      "capability": "desktop-overlays / unified SMB assisted handoff",
+      "library": "apps/helm-desktop/frontend/src/overlays/addNetworkLocation.ts over existing smbMount.ts controllers",
+      "runtimeOwner": "helm-desktop main shell opens AddNetworkLocationOverlay and CoreCommandGateway calls locations.open_smb_assist",
+      "writes": "rendered canonical assistance plan, clipboard command, and validated OS URL-open request",
+      "reads": "visible SMB host/share draft or parsed smb:// or UNC address",
+      "uiConsumer": "desktop Add network location dialog",
+      "evidence": "frontend parser/controller tests plus networking-add-location desktop autorun and Forge e2e results"
+    },
+    {
+      "capability": "desktop-discoverability / manual and discovered setup routing",
+      "library": "apps/helm-desktop/frontend/src/overlays/LocationsOverlay.tsx and main.tsx",
+      "runtimeOwner": "pane drive-menu callback routes manual, SFTP discovery, and unmounted SMB intents into one shell-owned typed draft",
+      "writes": "modal draft and rendered Add network location dialog; no pane navigation for setup actions",
+      "reads": "manual Add action or normalized discovered candidates",
+      "uiConsumer": "keyboard users of either pane Locations menu",
+      "evidence": "Locations overlay/source tests plus real desktop networking-add-location product loop"
+    }
+  ]
+}
