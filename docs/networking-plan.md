@@ -1,6 +1,6 @@
 # Networking plan — discovery, connections, and remote-pane UX
 
-- **Status**: Complete — Slices 1–7 shipped
+- **Status**: Complete — Slices 1–8 shipped
 - **Date**: 2026-08-31
 - **Area**: `helm-platform` discovery/drives · `helm-core` locations/connections ·
   `helm-desktop` drive menu + pane chrome
