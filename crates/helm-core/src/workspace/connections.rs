@@ -13,7 +13,6 @@ use helm_vfs::SftpConnectOptions;
 
 use crate::connections::{ConnectionKind, ConnectionStore, SavedConnection};
 use crate::error::{CoreError, Result};
-use crate::locations::matching_smb_network_location;
 
 use super::Workspace;
 
@@ -144,9 +143,7 @@ impl Workspace {
     }
 
     fn match_smb_after_refresh(&self, host: &str, share: &str) -> Result<String> {
-        let locations = self.list_locations(true);
-        matching_smb_network_location(host, Some(share), &locations)
-            .map(|location| location.id.clone())
+        self.matching_smb_location_after_refresh(host, share)
             .ok_or_else(|| CoreError::InvalidArguments {
                 id: "connections.connect".to_owned(),
                 message: format!(

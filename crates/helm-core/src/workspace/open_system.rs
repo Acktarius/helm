@@ -2,11 +2,13 @@
 
 use std::sync::Arc;
 
-use helm_platform::opener::{OpenerError, OsSystemOpener, SystemOpener};
+use helm_platform::opener::{OpenerError, OsSystemOpener, SystemOpener, SMB_URL_WAIT_BUDGET};
 use helm_platform::smb_mount::plan_smb_mount;
 use helm_vfs::{VPath, VfsError};
 
+use crate::command::PaneSide;
 use crate::error::{CoreError, Result};
+use crate::locations::matching_smb_network_location;
 
 use super::Workspace;
 
@@ -54,18 +56,67 @@ impl Workspace {
             .map_err(map_open_system_launch)
     }
 
-    /// Validate an SMB endpoint and hand its canonical URL to the OS.
-    ///
-    /// The command accepts only `host` and `share`; the trusted platform
-    /// planner constructs the URL here immediately before it is opened.
-    pub fn open_smb_assist(&mut self, host: &str, share: &str) -> Result<()> {
+    /// Open sequence: rebuild the plan from host/share, skip spawn when a
+    /// matching network Location is already listed, otherwise invoke the URL
+    /// handler with a bounded wait, refresh Locations, and open the pane when
+    /// provided. A typed opener error or a missing Location leaves the pane
+    /// unchanged.
+    pub fn open_smb_assist(
+        &mut self,
+        host: &str,
+        share: &str,
+        pane: Option<PaneSide>,
+    ) -> Result<()> {
         let plan = plan_smb_mount(host, share).map_err(|err| CoreError::InvalidArguments {
             id: "locations.open_smb_assist".to_owned(),
             message: err.to_string(),
         })?;
-        self.system_opener
-            .open_url(&plan.url)
-            .map_err(map_open_system_launch)
+        if let Some(id) = self.matching_listed_smb_location(host, share) {
+            return self.open_smb_location_in_pane(&id, pane);
+        }
+        let opener_result = self
+            .system_opener
+            .open_url_wait(&plan.url, SMB_URL_WAIT_BUDGET);
+        if let Some(id) = self.matching_smb_location_after_refresh(host, share) {
+            return self.open_smb_location_in_pane(&id, pane);
+        }
+        opener_result.map_err(map_open_system_launch)?;
+        Err(smb_share_did_not_appear(host, share))
+    }
+
+    /// Network Location already listed for this host/share, if any.
+    fn matching_listed_smb_location(&self, host: &str, share: &str) -> Option<String> {
+        matching_smb_among(&self.list_locations(false), host, share)
+    }
+
+    pub(super) fn matching_smb_location_after_refresh(
+        &self,
+        host: &str,
+        share: &str,
+    ) -> Option<String> {
+        matching_smb_among(&self.list_locations(true), host, share)
+    }
+
+    fn open_smb_location_in_pane(&mut self, id: &str, pane: Option<PaneSide>) -> Result<()> {
+        if let Some(pane) = pane {
+            self.open_location(id, pane)?;
+        }
+        Ok(())
+    }
+}
+
+fn matching_smb_among(
+    locations: &[crate::locations::Location],
+    host: &str,
+    share: &str,
+) -> Option<String> {
+    matching_smb_network_location(host, Some(share), locations).map(|location| location.id.clone())
+}
+
+fn smb_share_did_not_appear(host: &str, share: &str) -> CoreError {
+    CoreError::InvalidArguments {
+        id: "locations.open_smb_assist".to_owned(),
+        message: format!("SMB share `{share}` on `{host}` did not appear as a network Location"),
     }
 }
 
@@ -84,12 +135,19 @@ pub(super) fn default_system_opener() -> Arc<dyn SystemOpener> {
 mod tests {
     use super::*;
     use crate::command::PaneSide;
+    use crate::locations::LocationKind;
     use crate::workspace::commands::build_registry;
+    use helm_platform::drives::{
+        DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
+    };
     use helm_platform::opener::FakeOpener;
+    use helm_platform::smb_mount::plan_smb_mount;
     use helm_testkit::FakeVfs;
     use helm_vfs::{LocalProvider, MountTable, VfsProvider};
     use serde_json::json;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
     fn vp(s: &str) -> VPath {
@@ -115,6 +173,55 @@ mod tests {
         wait_listing(ws.column(PaneSide::Left).active().session());
         wait_listing(ws.column(PaneSide::Right).active().session());
         ws
+    }
+
+    fn drive_entry(root: &str, label: &str, kind: VolumeKind) -> DriveEntry {
+        DriveEntry {
+            root: PathBuf::from(root),
+            label: label.to_owned(),
+            kind,
+            access: DriveAccess::Unknown,
+            total_bytes: None,
+            available_bytes: None,
+        }
+    }
+
+    struct FixedProbe {
+        snapshot: Mutex<DriveSnapshot>,
+        calls: AtomicUsize,
+    }
+
+    impl DriveProbe for FixedProbe {
+        fn probe(&self) -> DriveSnapshot {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.snapshot.lock().expect("probe lock").clone()
+        }
+    }
+
+    fn workspace_with_drives(
+        vfs: FakeVfs,
+        left: &str,
+        right: &str,
+        drives: DriveCache,
+    ) -> Workspace {
+        let ws = Workspace::new_with_drives(mounts(vfs), vp(left), vp(right), drives)
+            .expect("workspace must open");
+        wait_listing(ws.column(PaneSide::Left).active().session());
+        wait_listing(ws.column(PaneSide::Right).active().session());
+        ws
+    }
+
+    /// Discriminating pair: two Network roots, only `matching` contains `host`.
+    fn smb_network_roots(host: &str, share: &str) -> (String, String) {
+        let matching = format!("/mnt/{host}/{share}");
+        let other = "/mnt/fileserver.lan/docs".to_owned();
+        assert!(
+            !other
+                .to_ascii_lowercase()
+                .contains(&host.to_ascii_lowercase()),
+            "other root must not contain host `{host}`"
+        );
+        (matching, other)
     }
 
     fn set_cursor_named(ws: &mut Workspace, name: &str) {
@@ -407,6 +514,339 @@ mod tests {
             PathBuf::from(&opened[0]),
             expected_os,
             "sanity: still a single PathBuf equal to the expected OS path"
+        );
+    }
+
+    /// Already-listed network Location + pane: open that Location, do not spawn.
+    #[test]
+    fn open_smb_assist_already_mounted_opens_pane_without_spawn() {
+        let host = "atheneum";
+        let share = "multimedia";
+        let plan = plan_smb_mount(host, share).expect("fixture plan");
+        let (matching_root, other_root) = smb_network_roots(host, share);
+        let left_start = "/home";
+        let right_start = "/tmp";
+
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![
+                    drive_entry("/", "/", VolumeKind::System),
+                    drive_entry(&other_root, "fileserver.lan", VolumeKind::Network),
+                    drive_entry(&matching_root, host, VolumeKind::Network),
+                ],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir(left_start)
+            .dir(right_start)
+            .dir("/mnt")
+            .dir("/mnt/fileserver.lan")
+            .dir(&other_root)
+            .dir("/mnt/atheneum")
+            .dir(&matching_root)
+            .build();
+        let mut ws = workspace_with_drives(
+            vfs,
+            left_start,
+            right_start,
+            DriveCache::new(Box::new(probe)),
+        );
+        let fake = Arc::new(FakeOpener::new());
+        ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(
+                &mut ws,
+                "locations.open_smb_assist",
+                json!({
+                    "host": host,
+                    "share": share,
+                    "pane": "left"
+                }),
+            )
+            .expect("already-mounted assist must succeed");
+
+        let matching = ws
+            .list_locations(false)
+            .into_iter()
+            .find(|location| {
+                location.kind == LocationKind::Network
+                    && location.root == std::path::Path::new(&matching_root)
+            })
+            .expect("matching network Location must stay listed");
+        let other = ws
+            .list_locations(false)
+            .into_iter()
+            .find(|location| location.root == std::path::Path::new(&other_root))
+            .expect("non-matching network Location must stay listed");
+        assert_ne!(
+            matching.id, other.id,
+            "fixture must keep matching and loser Locations distinct"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &vp(&matching_root),
+            "supplied pane must open the matching Location, not {other_root}"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Right).active().path(),
+            &vp(right_start),
+            "inactive pane must stay put"
+        );
+        assert!(
+            fake.opened_urls().is_empty(),
+            "already-mounted assist must not spawn the URL handler, opened={:?} plan={}",
+            fake.opened_urls(),
+            plan.url
+        );
+        assert!(
+            fake.mounted_urls().is_empty() && fake.mounted_invokes().is_empty(),
+            "already-mounted assist must not invoke mount argv"
+        );
+        assert!(fake.opened().is_empty(), "must not use the path opener");
+    }
+
+    #[test]
+    fn open_smb_assist_missing_location_after_wait_is_typed_failure() {
+        let host = "ghost.example";
+        let share = "Public";
+        let plan = plan_smb_mount(host, share).expect("fixture plan");
+        let left_start = "/home";
+        let right_start = "/tmp";
+
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![drive_entry("/", "/", VolumeKind::System)],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir(left_start)
+            .dir(right_start)
+            .build();
+        let mut ws = workspace_with_drives(
+            vfs,
+            left_start,
+            right_start,
+            DriveCache::new(Box::new(probe)),
+        );
+        let fake = Arc::new(FakeOpener::new());
+        ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
+        let registry = build_registry().expect("registry");
+
+        let err = registry
+            .dispatch(
+                &mut ws,
+                "locations.open_smb_assist",
+                json!({
+                    "host": host,
+                    "share": share,
+                    "pane": "left"
+                }),
+            )
+            .expect_err("missing Location after wait must fail");
+        let rendered = err.to_string();
+        assert!(
+            rendered.to_ascii_lowercase().contains("did not appear")
+                || rendered.to_ascii_lowercase().contains("network location"),
+            "typed miss must name the missing Location, got {rendered}"
+        );
+        match &err {
+            CoreError::InvalidArguments { id, .. } => {
+                assert_eq!(id, "locations.open_smb_assist");
+            }
+            other => panic!("expected InvalidArguments for a miss, got {other:?}"),
+        }
+        assert_eq!(
+            fake.opened_urls(),
+            vec![plan.url.clone()],
+            "miss after wait must still have invoked the URL handler"
+        );
+        assert!(
+            fake.mounted_urls().is_empty() && fake.mounted_invokes().is_empty(),
+            "assist must not invoke mount argv"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &vp(left_start),
+            "left pane path must stay unchanged on a miss"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Right).active().path(),
+            &vp(right_start),
+            "right pane path must stay unchanged on a miss"
+        );
+    }
+
+    #[test]
+    fn open_smb_assist_opener_failure_is_typed_without_changing_pane() {
+        let host = "offline.example";
+        let share = "Missing";
+        let plan = plan_smb_mount(host, share).expect("fixture plan");
+        let reason = "Error mounting location: volume doesn't exist";
+        let left_start = "/home";
+        let right_start = "/tmp";
+
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![drive_entry("/", "/", VolumeKind::System)],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir(left_start)
+            .dir(right_start)
+            .build();
+        let mut ws = workspace_with_drives(
+            vfs,
+            left_start,
+            right_start,
+            DriveCache::new(Box::new(probe)),
+        );
+        let fake = Arc::new(FakeOpener::new());
+        fake.fail_url_with(&plan.url, reason);
+        ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
+        let registry = build_registry().expect("registry");
+
+        let err = registry
+            .dispatch(
+                &mut ws,
+                "locations.open_smb_assist",
+                json!({
+                    "host": host,
+                    "share": share,
+                    "pane": "left"
+                }),
+            )
+            .expect_err("opener failure must fail assist");
+        let rendered = err.to_string();
+        assert!(
+            matches!(err, CoreError::SystemOpenLaunch { .. }),
+            "expected SystemOpenLaunch, got {err:?}"
+        );
+        assert!(
+            rendered.contains(reason),
+            "typed error must carry the opener reason, got {rendered}"
+        );
+        assert!(
+            fake.opened_urls().is_empty() && fake.mounted_urls().is_empty(),
+            "failed wait must not record a successful invoke"
+        );
+        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp(left_start));
+        assert_eq!(ws.column(PaneSide::Right).active().path(), &vp(right_start));
+    }
+
+    /// Matching Location is absent on the first probe (already-mounted check)
+    /// and appears only on refresh after the URL handler returns.
+    struct AppearOnRefreshProbe {
+        matching: DriveEntry,
+        base: DriveSnapshot,
+        calls: AtomicUsize,
+    }
+
+    impl DriveProbe for AppearOnRefreshProbe {
+        fn probe(&self) -> DriveSnapshot {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            let mut snapshot = self.base.clone();
+            if n >= 1 {
+                snapshot.entries.push(self.matching.clone());
+            }
+            snapshot
+        }
+    }
+
+    #[test]
+    fn open_smb_assist_successful_handoff_opens_pane() {
+        let host = "nas.local";
+        let share = "Public";
+        let plan = plan_smb_mount(host, share).expect("fixture plan");
+        let (matching_root, other_root) = smb_network_roots(host, share);
+        let left_start = "/home";
+        let right_start = "/tmp";
+
+        let probe = AppearOnRefreshProbe {
+            matching: drive_entry(&matching_root, host, VolumeKind::Network),
+            base: DriveSnapshot {
+                entries: vec![
+                    drive_entry("/", "/", VolumeKind::System),
+                    drive_entry(&other_root, "fileserver.lan", VolumeKind::Network),
+                ],
+                errors: Vec::new(),
+            },
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir(left_start)
+            .dir(right_start)
+            .dir("/mnt")
+            .dir("/mnt/fileserver.lan")
+            .dir(&other_root)
+            .dir("/mnt/nas.local")
+            .dir(&matching_root)
+            .build();
+        let mut ws = workspace_with_drives(
+            vfs,
+            left_start,
+            right_start,
+            DriveCache::new(Box::new(probe)),
+        );
+        let fake = Arc::new(FakeOpener::new());
+        ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(
+                &mut ws,
+                "locations.open_smb_assist",
+                json!({
+                    "host": host,
+                    "share": share,
+                    "pane": "left"
+                }),
+            )
+            .expect("successful handoff must open the matching Location");
+
+        let matching = ws
+            .list_locations(false)
+            .into_iter()
+            .find(|location| {
+                location.kind == LocationKind::Network
+                    && location.root == std::path::Path::new(&matching_root)
+            })
+            .expect("matching network Location after Open sequence");
+        let other = ws
+            .list_locations(false)
+            .into_iter()
+            .find(|location| location.root == std::path::Path::new(&other_root))
+            .expect("non-matching network Location stays listed");
+        assert_ne!(matching.id, other.id, "must not pick the loser Location");
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &vp(&matching_root),
+            "supplied pane must open the matching Location that appeared after refresh"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Right).active().path(),
+            &vp(right_start),
+            "inactive pane must stay put"
+        );
+        assert_eq!(
+            fake.opened_urls(),
+            vec![plan.url.clone()],
+            "handoff must invoke the URL handler with the planner URL"
+        );
+        assert!(
+            fake.mounted_urls().is_empty() && fake.mounted_invokes().is_empty(),
+            "assist must use the URL handler, not mount argv"
         );
     }
 }

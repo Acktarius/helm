@@ -70,17 +70,24 @@ fn registered_command_rebuilds_and_opens_only_the_validated_url() {
     ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
     let registry = build_registry().expect("registry");
 
-    registry
+    let err = registry
         .dispatch(
             &mut ws,
             "locations.open_smb_assist",
             json!({"host": "nas.local", "share": "Team Files"}),
         )
-        .expect("registered assistance command");
+        .expect_err("no matching Location after wait must not report success");
+    assert!(matches!(
+        err,
+        helm_core::CoreError::InvalidArguments { ref id, ref message }
+            if id == "locations.open_smb_assist"
+                && message.to_ascii_lowercase().contains("did not appear")
+    ));
 
     assert_eq!(
         fake.opened_urls(),
-        vec!["smb://nas.local/Team%20Files".to_owned()]
+        vec!["smb://nas.local/Team%20Files".to_owned()],
+        "the command must still hand only the planner URL to the opener"
     );
     assert!(fake.opened().is_empty(), "URL must not use the path port");
 }

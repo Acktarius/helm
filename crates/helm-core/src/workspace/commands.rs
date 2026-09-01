@@ -459,7 +459,9 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     )?;
     registry.attach_handler::<LocationsOpenSmbAssistArgs, _>(
         CommandId::new("locations.open_smb_assist"),
-        |ws, args: LocationsOpenSmbAssistArgs| ws.open_smb_assist(&args.host, &args.share),
+        |ws, args: LocationsOpenSmbAssistArgs| {
+            ws.open_smb_assist(&args.host, &args.share, args.pane)
+        },
     )?;
     registry.attach_handler::<LocationsConnectArgs, _>(
         CommandId::new("locations.connect"),

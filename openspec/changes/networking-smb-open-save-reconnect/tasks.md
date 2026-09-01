@@ -15,8 +15,8 @@
 
 ## 4. Open sequence
 
-- [ ] 4.1 If a matching network Location already exists, `locations.open_smb_assist` opens the pane and does not spawn.
-- [ ] 4.2 After a handler invoke, refresh Locations: matching Location + pane → navigate; opener error or missing Location → typed failure, pane unchanged.
+- [x] 4.1 If a matching network Location already exists, `locations.open_smb_assist` opens the pane and does not spawn.
+- [x] 4.2 After a handler invoke, refresh Locations: matching Location + pane → navigate; opener error or missing Location → typed failure, pane unchanged.
 
 ## 5. CLI
 
