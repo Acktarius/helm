@@ -30,7 +30,7 @@
 
 ## 7. Connection manager
 
-- [ ] 7.1 List SMB rows with share and no credential badge; Connect dispatches `connections.connect` with no password prompt.
+- [x] 7.1 List SMB rows with share and no credential badge; Connect dispatches `connections.connect` with no password prompt.
 
 ## 8. Product loop and docs
 

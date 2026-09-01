@@ -225,6 +225,8 @@ pub struct App {
     job_error_cache: std::collections::HashMap<JobId, JobErrorWindow>,
     #[cfg(test)]
     query_counts: std::cell::Cell<QueryCounts>,
+    #[cfg(test)]
+    last_locations_open_id: Option<String>,
 }
 
 #[cfg(test)]
@@ -288,6 +290,8 @@ impl App {
             job_error_cache: std::collections::HashMap::new(),
             #[cfg(test)]
             query_counts: std::cell::Cell::new(QueryCounts::default()),
+            #[cfg(test)]
+            last_locations_open_id: None,
         }
     }
 
@@ -1264,7 +1268,7 @@ impl App {
         else {
             return FeedOutcome::Ignored;
         };
-        if !connection.credential_present {
+        if crate::connections::connect_needs_password(&connection) {
             if let Some(connections) = self.connections.as_mut() {
                 connections.prompt = Some(crate::connections::NestedPrompt::password(
                     connection.nickname,
@@ -1343,7 +1347,16 @@ impl App {
             return self.record_connection_failure(error);
         }
         match self.refresh_connections_after_mutation(id) {
-            FeedOutcome::Executed { .. } => self.open_connection_location(location_id),
+            FeedOutcome::Executed { .. } => {
+                let location_id = self
+                    .connections
+                    .as_ref()
+                    .and_then(ConnectionManagerState::selected_connection)
+                    .filter(|connection| connection.kind == helm_api::ConnectionKind::Smb)
+                    .map(|connection| connection.location_id.clone())
+                    .unwrap_or(location_id);
+                self.open_connection_location(location_id)
+            }
             failed => failed,
         }
     }
@@ -1431,6 +1444,10 @@ impl App {
     }
 
     fn open_connection_location(&mut self, location_id: String) -> FeedOutcome {
+        #[cfg(test)]
+        {
+            self.last_locations_open_id = Some(location_id.clone());
+        }
         let pane = match self.workspace_snapshot() {
             Ok(snapshot) => snapshot.active_side,
             Err(error) => return self.record_connection_failure(error),
@@ -3211,23 +3228,8 @@ impl App {
         } else {
             frame.render_widget(
                 List::new(projection.rows.into_iter().map(|row| {
-                    let marker = if row.selected { ">" } else { " " };
-                    let connected = if row.connected {
-                        "connected"
-                    } else {
-                        "disconnected"
-                    };
-                    let credential = if row.credential_present {
-                        "credential"
-                    } else {
-                        "no credential"
-                    };
-                    let auto = if row.auto_reconnect { " [auto]" } else { "" };
                     ListItem::new(Line::styled(
-                        format!(
-                            "{marker} {} [{}] {} {} [{connected}] [{credential}]{auto} {}",
-                            row.nickname, row.kind, row.endpoint, row.root, row.availability
-                        ),
+                        crate::connections::format_connection_row(&row),
                         if row.selected {
                             theme.cursor
                         } else {
@@ -5487,6 +5489,148 @@ mod tests {
         let saved = std::fs::read_to_string(connections_path(&app)).expect("saved connections");
         assert!(!saved.contains(FIXTURE_PASS));
         assert!(!saved.to_ascii_lowercase().contains("password"));
+    }
+
+    fn smb_network_drive(root: &std::path::Path, label: &str) -> helm_platform::drives::DriveEntry {
+        helm_platform::drives::DriveEntry {
+            root: root.to_path_buf(),
+            label: label.to_owned(),
+            kind: helm_platform::drives::VolumeKind::Network,
+            access: helm_platform::drives::DriveAccess::Reachable,
+            total_bytes: None,
+            available_bytes: None,
+        }
+    }
+
+    #[test]
+    fn smb_connect_opens_query_network_location_without_password() {
+        use std::sync::Arc;
+
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_platform::drives::{DriveCache, DriveProbe, DriveSnapshot};
+        use helm_platform::opener::{FakeOpener, SystemOpener};
+
+        struct FixedProbe(DriveSnapshot);
+        impl DriveProbe for FixedProbe {
+            fn probe(&self) -> DriveSnapshot {
+                self.0.clone()
+            }
+        }
+
+        let host = "atheneum";
+        let share = "multimedia";
+        let fixture = fixture();
+        let matching_root = fixture.path().join("mnt").join(host).join(share);
+        let loser_root = fixture.path().join("mnt").join(host).join("docs");
+        std::fs::create_dir_all(&matching_root).expect("matching share root");
+        std::fs::create_dir_all(&loser_root).expect("loser network root");
+
+        let loser_entry = smb_network_drive(&loser_root, &format!("{host}-docs"));
+        let winner_entry = smb_network_drive(&matching_root, host);
+        let winner = helm_core::Location::from_drive_entry(&winner_entry);
+        let loser = helm_core::Location::from_drive_entry(&loser_entry);
+        let sftp_loser = helm_core::sftp_location_id("", host, 0, "/");
+        assert_ne!(
+            winner.id, loser.id,
+            "fixture: loser and winner Location ids must differ"
+        );
+        assert_ne!(
+            winner.id, sftp_loser,
+            "fixture: Network Location id must not equal the empty-user SFTP id Connect used to open"
+        );
+        assert!(
+            !winner.id.starts_with("loc:sftp:"),
+            "fixture: Network Location id must not be an SFTP id, got {}",
+            winner.id
+        );
+
+        let mut app = open_app(fixture.path());
+        app.shell.with_workspace_mut(|ws, _| {
+            ws.set_drive_cache(DriveCache::new(Box::new(FixedProbe(DriveSnapshot {
+                entries: vec![loser_entry, winner_entry],
+                errors: Vec::new(),
+            }))));
+            ws.set_system_opener(Arc::new(FakeOpener::new()) as Arc<dyn SystemOpener>);
+        });
+        app.execute_command(
+            "connections.save",
+            serde_json::json!({
+                "nickname": "media",
+                "kind": "smb",
+                "host": host,
+                "share": share,
+                "auto_reconnect": false
+            }),
+        )
+        .expect("save SMB connection");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        let listed = app.connections.as_ref().expect("manager").connections();
+        assert_eq!(listed[0].kind, helm_api::ConnectionKind::Smb);
+        assert_eq!(listed[0].location_id, winner.id);
+
+        let outcome = app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+
+        assert!(
+            app.connections
+                .as_ref()
+                .and_then(|manager| manager.prompt.as_ref())
+                .is_none(),
+            "SMB Connect must not open a password prompt, prompt={:?}",
+            app.connections
+                .as_ref()
+                .and_then(|manager| manager.prompt.as_ref())
+        );
+        let opened_id = app.last_locations_open_id.as_deref();
+        assert!(
+            opened_id != Some(sftp_loser.as_str())
+                && opened_id.is_none_or(|id| !id.starts_with("loc:sftp:")),
+            "post-connect locations.open must not target an SFTP id, opened={opened_id:?}, sftp_loser={sftp_loser}"
+        );
+        let refreshed = app
+            .query_connections()
+            .expect("Query::Connections after SMB connect");
+        let network_id = &refreshed[0].location_id;
+        assert_eq!(
+            network_id, &winner.id,
+            "expected Location id must come from the Query::Connections Network row"
+        );
+        assert_ne!(
+            network_id, &loser.id,
+            "must not pick the first Network Location"
+        );
+        match opened_id {
+            Some(id) => assert_eq!(
+                id,
+                network_id.as_str(),
+                "Connect must open the Query::Connections Network location_id"
+            ),
+            None => {
+                let pane_path = app
+                    .workspace_snapshot()
+                    .expect("workspace after connect")
+                    .left
+                    .tabs
+                    .iter()
+                    .find(|tab| {
+                        tab.tab == app.workspace_snapshot().expect("workspace").left.active_tab
+                    })
+                    .expect("active left tab")
+                    .path
+                    .as_str()
+                    .to_owned();
+                let expected_path = helm_vfs::VPath::from_os_path(&matching_root)
+                    .expect("matching root")
+                    .to_string();
+                assert_eq!(
+                    pane_path, expected_path,
+                    "skipping locations.open is allowed only when connect already opened the Network Location"
+                );
+            }
+        }
+        assert!(
+            matches!(outcome, FeedOutcome::Executed { .. }),
+            "SMB Connect must succeed without UnknownLocation, got {outcome:?}"
+        );
     }
 
     #[test]

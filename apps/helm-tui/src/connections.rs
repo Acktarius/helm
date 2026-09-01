@@ -480,6 +480,7 @@ pub(crate) struct ConnectionRow {
     pub(crate) connected: bool,
     pub(crate) availability: String,
     pub(crate) credential_present: bool,
+    pub(crate) show_credential_badge: bool,
     pub(crate) selected: bool,
 }
 
@@ -529,11 +530,19 @@ pub(crate) fn project_connections(
                 ConnectionKind::Sftp => "SFTP".into(),
                 ConnectionKind::Smb => "SMB".into(),
             },
-            endpoint: format!(
-                "{}@{}:{}",
-                connection.username, connection.host, connection.port
-            ),
-            root: connection.remote_root.clone().unwrap_or_else(|| "/".into()),
+            endpoint: match connection.kind {
+                ConnectionKind::Sftp => format!(
+                    "{}@{}:{}",
+                    connection.username, connection.host, connection.port
+                ),
+                ConnectionKind::Smb => connection.host.clone(),
+            },
+            root: match connection.kind {
+                ConnectionKind::Sftp => {
+                    connection.remote_root.clone().unwrap_or_else(|| "/".into())
+                }
+                ConnectionKind::Smb => connection.share.clone().unwrap_or_default(),
+            },
             auto_reconnect: connection.auto_reconnect,
             connected: connection.connected,
             availability: match connection.availability {
@@ -543,6 +552,7 @@ pub(crate) fn project_connections(
             }
             .into(),
             credential_present: connection.credential_present,
+            show_credential_badge: connection.kind != ConnectionKind::Smb,
             selected: state.selected == Some(index),
         })
         .collect();
@@ -554,13 +564,41 @@ pub(crate) fn project_connections(
     }
 }
 
+pub(crate) fn format_connection_row(row: &ConnectionRow) -> String {
+    let marker = if row.selected { ">" } else { " " };
+    let connected = if row.connected {
+        "connected"
+    } else {
+        "disconnected"
+    };
+    let credential = if row.show_credential_badge {
+        if row.credential_present {
+            " [credential]"
+        } else {
+            " [no credential]"
+        }
+    } else {
+        ""
+    };
+    let auto = if row.auto_reconnect { " [auto]" } else { "" };
+    format!(
+        "{marker} {} [{}] {} {} [{connected}]{credential}{auto} {}",
+        row.nickname, row.kind, row.endpoint, row.root, row.availability
+    )
+}
+
+pub(crate) fn connect_needs_password(connection: &ConnectionInfo) -> bool {
+    connection.kind != ConnectionKind::Smb && !connection.credential_present
+}
+
 #[cfg(test)]
 mod tests {
     use helm_api::{ConnectionInfo, ConnectionKind, LocationAvailability};
 
     use super::{
-        project_connections, ConnectionForm, ConnectionLayout, ConnectionManagerState,
-        NestedPrompt, PendingConnect, MAX_RETAINED_CONNECTIONS,
+        connect_needs_password, format_connection_row, project_connections, ConnectionForm,
+        ConnectionLayout, ConnectionManagerState, NestedPrompt, PendingConnect,
+        MAX_RETAINED_CONNECTIONS,
     };
 
     fn connection(nickname: &str, host: &str, connected: bool) -> ConnectionInfo {
@@ -581,6 +619,27 @@ mod tests {
                 LocationAvailability::Unknown
             },
             credential_present: !connected,
+        }
+    }
+
+    fn smb_connection(nickname: &str, host: &str, share: &str, connected: bool) -> ConnectionInfo {
+        ConnectionInfo {
+            nickname: nickname.into(),
+            kind: ConnectionKind::Smb,
+            host: host.into(),
+            port: 0,
+            username: "should-not-appear".into(),
+            remote_root: Some("/should-not-appear".into()),
+            auto_reconnect: false,
+            share: Some(share.into()),
+            location_id: format!("loc:/mnt/{host}/{share}"),
+            connected,
+            availability: if connected {
+                LocationAvailability::Available
+            } else {
+                LocationAvailability::Unknown
+            },
+            credential_present: false,
         }
     }
 
@@ -611,6 +670,67 @@ mod tests {
         assert!(row.connected);
         assert!(!row.credential_present);
         assert!(row.selected);
+    }
+
+    #[test]
+    fn smb_row_shows_share_without_sftp_endpoint_or_credential_badge() {
+        let host = "atheneum";
+        let share = "multimedia";
+        let sftp = connection("alpha-discriminating", "alpha.example", false);
+        let smb = smb_connection("media", host, share, true);
+        let mut state = ConnectionManagerState::default();
+        state.apply_result(vec![sftp.clone(), smb.clone()]);
+        state.row_down();
+
+        let projection = project_connections(&state, ConnectionLayout::for_size(100, 16));
+        let row = projection
+            .rows
+            .iter()
+            .find(|row| row.nickname == smb.nickname)
+            .expect("SMB fixture row");
+        assert_eq!(row.kind, "SMB");
+        assert_eq!(row.endpoint, host);
+        assert_eq!(row.root, share);
+        assert!(!row.endpoint.contains('@'));
+        assert!(
+            !row.endpoint.contains(&format!(":{}", smb.port)),
+            "SMB endpoint must not use the SFTP host:port form, got {}",
+            row.endpoint
+        );
+        assert_ne!(
+            row.endpoint,
+            format!("{}@{}:{}", sftp.username, sftp.host, sftp.port)
+        );
+        assert!(!row.credential_present);
+        assert!(!row.show_credential_badge);
+        let line = format_connection_row(row);
+        assert!(
+            line.contains(share),
+            "list line must show share, got {line}"
+        );
+        assert!(
+            !line.to_ascii_lowercase().contains("credential"),
+            "SMB list line must not show a Helm credential badge, got {line}"
+        );
+
+        let sftp_row = projection
+            .rows
+            .iter()
+            .find(|row| row.nickname == sftp.nickname)
+            .expect("SFTP fixture row");
+        assert!(sftp_row.show_credential_badge);
+        let sftp_line = format_connection_row(sftp_row);
+        assert!(
+            sftp_line.to_ascii_lowercase().contains("credential"),
+            "SFTP list line still shows credential state, got {sftp_line}"
+        );
+        assert!(row.selected);
+        assert!(row.connected);
+        assert!(!connect_needs_password(&smb));
+        let mut sftp_first_time = sftp.clone();
+        sftp_first_time.credential_present = false;
+        assert!(connect_needs_password(&sftp_first_time));
+        assert!(!connect_needs_password(&sftp));
     }
 
     #[test]

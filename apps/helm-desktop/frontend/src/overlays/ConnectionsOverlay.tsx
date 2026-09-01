@@ -19,7 +19,9 @@ import { closeShellDialog } from "./dialog";
 import {
   applyConnectionPrefill,
   canAcceptHostKey,
+  connectionRowSubtitle,
   createConnectionsController,
+  showsCredentialBadge,
   type ConnectionFormPrefill,
   type ConnectionsController,
   type ConnectionsSnapshot,
@@ -545,8 +547,7 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
                   <span class="shell-overlay__row-main">
                     <span class="shell-overlay__row-title">{entry.nickname}</span>
                     <span class="shell-overlay__row-id">
-                      {entry.kind} · {entry.username}@{entry.host}:{entry.port}
-                      {entry.remote_root ? ` · ${entry.remote_root}` : ""}
+                      {connectionRowSubtitle(entry)}
                     </span>
                   </span>
                   <span class="connections-badges">
@@ -558,7 +559,7 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
                         connected
                       </span>
                     </Show>
-                    <Show when={entry.credential_present}>
+                    <Show when={showsCredentialBadge(entry)}>
                       <span
                         class="connections-badge connections-badge--credential"
                         data-testid={`connections-badge-credential-${entry.nickname}`}

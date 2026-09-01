@@ -133,6 +133,28 @@ function normalizeRemoteRoot(root: string): string {
     : trimmed;
 }
 
+/** Kind-specific list subtitle: SFTP endpoint vs SMB host + share. */
+export function connectionRowSubtitle(c: ConnectionInfo): string {
+  if (c.kind === "smb") {
+    const share = c.share?.trim();
+    return share
+      ? `${c.kind} · ${c.host} · ${share}`
+      : `${c.kind} · ${c.host}`;
+  }
+  const extra = c.remote_root ? ` · ${c.remote_root}` : "";
+  return `${c.kind} · ${c.username}@${c.host}:${c.port}${extra}`;
+}
+
+/** Helm keychain badge is SFTP-only; SMB never shows one. */
+export function showsCredentialBadge(c: ConnectionInfo): boolean {
+  return c.kind !== "smb" && c.credential_present;
+}
+
+/** First-time SFTP needs a password prompt; SMB Open does not. */
+export function connectNeedsPassword(c: ConnectionInfo): boolean {
+  return c.kind !== "smb" && !c.credential_present;
+}
+
 function kindObject(
   kind: ApiErrorKind,
 ): Record<string, { host: string; port: number }> | null {
@@ -413,21 +435,21 @@ export function createConnectionsController(deps: {
       hostKeyPrompt: null,
       passwordPrompt: null,
     };
-    if (entry.credential_present) {
-      await dispatchKeychainConnect(nickname, false);
+    if (connectNeedsPassword(entry)) {
+      state = {
+        ...state,
+        loading: false,
+        passwordPrompt: {
+          nickname: entry.nickname,
+          host: entry.host,
+          port: entry.port,
+          username: entry.username,
+          remote_root: entry.remote_root ?? "/",
+        },
+      };
       return;
     }
-    state = {
-      ...state,
-      loading: false,
-      passwordPrompt: {
-        nickname: entry.nickname,
-        host: entry.host,
-        port: entry.port,
-        username: entry.username,
-        remote_root: entry.remote_root ?? "/",
-      },
-    };
+    await dispatchKeychainConnect(nickname, false);
   }
 
   async function submitPassword(password: string): Promise<void> {

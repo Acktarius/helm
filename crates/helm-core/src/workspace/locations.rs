@@ -371,6 +371,11 @@ impl Workspace {
         &self.drives
     }
 
+    /// Replace the drive cache (tests inject a fake [`helm_platform::drives::DriveProbe`]).
+    pub fn set_drive_cache(&mut self, drives: DriveCache) {
+        self.drives = drives;
+    }
+
     /// One-shot LAN discovery via the injected [`DiscoveryProbe`](helm_platform::discovery::DiscoveryProbe).
     ///
     /// Maps supported services to [`DiscoveredLocationCandidate`] values and

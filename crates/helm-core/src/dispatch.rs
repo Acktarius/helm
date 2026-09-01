@@ -83,7 +83,7 @@ use crate::keymap::{
     Keymap, KeymapSources, Resolution,
 };
 use crate::listing::{SortDirection as CoreSortDirection, SortKey as CoreSortKey};
-use crate::locations::sftp_location_id;
+use crate::locations::{matching_smb_network_location, sftp_location_id};
 use crate::workspace::{PaneColumn, Tab, TaggedEvent, Workspace, WorkspaceEvent};
 
 /// Map helm-api's wire [`ApiSortKey`] onto the engine's [`CoreSortKey`].
@@ -1565,11 +1565,11 @@ fn connections_snapshot(workspace: &Workspace) -> Result<Vec<ConnectionInfo>> {
     use std::collections::HashSet;
 
     let saved = workspace.list_saved_connections()?;
-    let remote_ids: HashSet<String> = workspace
-        .list_locations(false)
-        .into_iter()
+    let locations = workspace.list_locations(false);
+    let remote_ids: HashSet<String> = locations
+        .iter()
         .filter(|loc| loc.kind == crate::LocationKind::Remote)
-        .map(|loc| loc.id)
+        .map(|loc| loc.id.clone())
         .collect();
 
     let mut out = Vec::with_capacity(saved.len());
@@ -1608,10 +1608,16 @@ fn connections_snapshot(workspace: &Workspace) -> Result<Vec<ConnectionInfo>> {
             }
             CoreConnectionKind::Smb => {
                 let share = conn.share.clone();
-                let location_id = match share.as_deref() {
-                    Some(share) => format!("loc:smb:{}/{}", conn.host, share),
-                    None => format!("loc:smb:{}", conn.host),
-                };
+                let matched =
+                    matching_smb_network_location(&conn.host, share.as_deref(), &locations);
+                let connected = matched.is_some();
+                let location_id =
+                    matched
+                        .map(|location| location.id.clone())
+                        .unwrap_or_else(|| match share.as_deref() {
+                            Some(share) => format!("loc:smb:{}/{}", conn.host, share),
+                            None => format!("loc:smb:{}", conn.host),
+                        });
                 ConnectionInfo {
                     nickname: conn.nickname,
                     kind: to_api_connection_kind(conn.kind),
@@ -1622,8 +1628,8 @@ fn connections_snapshot(workspace: &Workspace) -> Result<Vec<ConnectionInfo>> {
                     auto_reconnect: conn.auto_reconnect,
                     share,
                     location_id,
-                    connected: false,
-                    availability: crate::connection_availability(false),
+                    connected,
+                    availability: crate::connection_availability(connected),
                     credential_present: false,
                 }
             }
@@ -3207,6 +3213,212 @@ mod dispatch_tests {
             }
             other => panic!("expected QueryResult::Connections, got {other:?}"),
         }
+    }
+
+    /// SMB connected identity is the matching Network Location, not a synthetic
+    /// `loc:smb:…` Remote id. A loser Network row listed first must not win.
+    #[test]
+    fn query_connections_smb_matches_network_location() {
+        use crate::connections::{ConnectionKind, ConnectionStore, SavedConnection};
+        use crate::locations::Location;
+        use helm_platform::drives::{
+            DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
+        };
+        use std::path::PathBuf;
+        use std::sync::Mutex;
+
+        struct FixedProbe {
+            snapshot: Mutex<DriveSnapshot>,
+        }
+        impl DriveProbe for FixedProbe {
+            fn probe(&self) -> DriveSnapshot {
+                self.snapshot.lock().expect("probe lock").clone()
+            }
+        }
+
+        fn drive(root: &str, label: &str, kind: VolumeKind) -> DriveEntry {
+            DriveEntry {
+                root: PathBuf::from(root),
+                label: label.to_owned(),
+                kind,
+                access: DriveAccess::Reachable,
+                total_bytes: None,
+                available_bytes: None,
+            }
+        }
+
+        let host = "atheneum";
+        let share = "multimedia";
+        let connected_nick = "media";
+        let cold_nick = "offline";
+        let cold_host = "offline.example";
+        let cold_share = "Nope";
+
+        let loser_entry = drive("/mnt/atheneum/docs", "atheneum-docs", VolumeKind::Network);
+        let winner_entry = drive(&format!("/mnt/{host}/{share}"), host, VolumeKind::Network);
+        let loser = Location::from_drive_entry(&loser_entry);
+        let winner = Location::from_drive_entry(&winner_entry);
+        assert_ne!(
+            loser.id, winner.id,
+            "fixture: loser and winner Location ids must differ"
+        );
+        let synthetic_id = format!("loc:smb:{host}/{share}");
+        assert_ne!(
+            winner.id, synthetic_id,
+            "fixture: Network Location id must not be the synthetic SMB Remote id"
+        );
+        assert!(
+            loser.label.to_ascii_lowercase().contains(host)
+                || loser
+                    .root
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .contains(host),
+            "fixture: loser must contain host so a first-Network / host-only matcher would pick it"
+        );
+        assert!(
+            !loser
+                .root
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .contains(&share.to_ascii_lowercase())
+                && !loser
+                    .label
+                    .to_ascii_lowercase()
+                    .contains(&share.to_ascii_lowercase()),
+            "fixture: loser must not contain the share"
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn_store = ConnectionStore::at(dir.path().join("connections.toml"));
+        conn_store
+            .save(SavedConnection {
+                nickname: connected_nick.to_owned(),
+                kind: ConnectionKind::Smb,
+                host: host.to_owned(),
+                port: 0,
+                username: String::new(),
+                remote_root: None,
+                share: Some(share.to_owned()),
+                auto_reconnect: false,
+            })
+            .expect("save connected smb");
+        conn_store
+            .save(SavedConnection {
+                nickname: cold_nick.to_owned(),
+                kind: ConnectionKind::Smb,
+                host: cold_host.to_owned(),
+                port: 0,
+                username: String::new(),
+                remote_root: None,
+                share: Some(cold_share.to_owned()),
+                auto_reconnect: false,
+            })
+            .expect("save cold smb");
+
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![
+                    drive("/", "/", VolumeKind::System),
+                    loser_entry,
+                    winner_entry,
+                ],
+                errors: Vec::new(),
+            }),
+        };
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = Workspace::new_with_drives(
+            mounts(vfs),
+            vp("/"),
+            vp("/"),
+            DriveCache::new(Box::new(probe)),
+        )
+        .expect("workspace must open");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(ws.column(PaneSide::Right).active().session());
+        ws.set_connection_store(conn_store);
+
+        let listed: Vec<_> = ws.list_locations(false);
+        let listed_winner = listed
+            .iter()
+            .find(|location| location.id == winner.id)
+            .expect("fixture: matching Network Location must be listed");
+        assert_eq!(listed_winner.kind, crate::LocationKind::Network);
+        assert!(
+            listed.iter().any(|location| location.id == loser.id),
+            "fixture: loser Network Location must be listed"
+        );
+        assert!(
+            !listed.iter().any(|location| location.id == synthetic_id),
+            "fixture: synthetic loc:smb id must not appear as a listed Location"
+        );
+
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Connections)
+            .expect("Query::Connections must succeed");
+        let infos = match result {
+            QueryResult::Connections(infos) => infos,
+            other => panic!("expected QueryResult::Connections, got {other:?}"),
+        };
+
+        let media = infos
+            .iter()
+            .find(|c| c.nickname == connected_nick)
+            .expect("connected smb nickname");
+        let offline = infos
+            .iter()
+            .find(|c| c.nickname == cold_nick)
+            .expect("cold smb nickname");
+
+        assert_eq!(media.kind, helm_api::ConnectionKind::Smb);
+        assert_eq!(media.host, host);
+        assert_eq!(media.share.as_deref(), Some(share));
+        assert_eq!(
+            media.location_id, winner.id,
+            "SMB location_id must be the matching Network Location, got {media:?}"
+        );
+        assert_ne!(
+            media.location_id, loser.id,
+            "must not pick the first Network Location, got {media:?}"
+        );
+        assert_ne!(
+            media.location_id, synthetic_id,
+            "must not use a synthetic loc:smb Remote id, got {media:?}"
+        );
+        assert!(
+            media.connected,
+            "SMB must be connected when a matching Network Location is listed, got {media:?}"
+        );
+        assert_eq!(
+            media.availability,
+            helm_api::LocationAvailability::Available
+        );
+        assert!(
+            !media.credential_present,
+            "SMB must not report a Helm credential badge, got {media:?}"
+        );
+
+        assert_eq!(offline.kind, helm_api::ConnectionKind::Smb);
+        assert_eq!(offline.host, cold_host);
+        assert_eq!(offline.share.as_deref(), Some(cold_share));
+        assert!(
+            !offline.connected,
+            "SMB without a matching Network Location must stay disconnected, got {offline:?}"
+        );
+        assert_ne!(
+            offline.location_id, winner.id,
+            "cold SMB must not inherit the other connection's Network id, got {offline:?}"
+        );
+        assert!(
+            !offline.credential_present,
+            "SMB must not report a Helm credential badge, got {offline:?}"
+        );
+        assert_eq!(
+            offline.availability,
+            helm_api::LocationAvailability::Unknown
+        );
+        assert_ne!(media.connected, offline.connected);
     }
 
     /// frontend-api "Tab history stacks are queryable": after navigations
