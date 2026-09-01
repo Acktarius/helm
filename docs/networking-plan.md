@@ -50,9 +50,10 @@ Windows drive types and UNC roots — classifies network filesystems as
 `VolumeKind::Network`, and Helm lists them as `LocationKind::Network` opened
 through `LocalProvider`.
 
-Consequence in the product today: Helm can validate a server/share and show the exact
-OS command and open the canonical `smb://` URL in the system file manager. The OS
-still authenticates and mounts the share; there is no in-app SMB client.
+Consequence in the product today: Helm can validate a server/share, show the exact
+OS command, and **Open** the canonical `smb://` URL with the OS handler. Success is a
+matching network Location (opened in the pane when one is given), not a claim that Helm
+mounted the share. The OS still authenticates and mounts; there is no in-app SMB client.
 
 ### 1.3 Discovery — headless and desktop
 
@@ -90,8 +91,9 @@ authenticates, saves, launches an external client, or reconnects a Location.
 An SFTP candidate opens the typed **Add network location** dialog with nickname, host,
 and port prefilled; it does not fill credentials or save anything. A correlated SMB
 candidate opens its already-mounted Network Location. An unmounted SMB candidate opens
-the same dialog in SMB mode, where the user supplies a share and can copy the OS command
-or open the validated URL in the system file manager. AFP, NFS, and Publication Services
+the same dialog in SMB mode, where the user supplies a share, can copy the OS command,
+and **Open**s the validated URL (pane navigation when the mount appears; typed failure
+otherwise). AFP, NFS, and Publication Services
 computers give OS-mount advice. WebDAV, secure WebDAV, and FTP say **Use external
 client** and remain inert. Same-host device-info may improve a machine-like label but
 never creates a row.
@@ -236,14 +238,21 @@ privilege or policy. But "go mount it yourself" is a dead end inside a dialog.
 ADR-0090 accepts this boundary for Slice 6:
 
 - A pure platform planner validates an explicit host/share and returns the OS,
-  canonical `smb://host/share` URL, and exact copyable command text.
-- **Copy command** copies that text; Helm never executes it.
-- **Open in system file manager** passes only the validated URL as one argument
-  to the injected OS default handler. The OS handles authentication and mounting.
+  canonical `smb://host/share` URL, exact copyable command text, and structured
+  mount argv.
+- **Copy command** copies that text; Helm never executes the copyable string.
+- **Open** (no Preview click) passes the validated URL to the OS handler. If a
+  matching network Location is already listed, Helm opens it and does not spawn.
+  After a handler wait, a matching Location opens in the invoking pane; an opener
+  error or missing Location is a typed failure with the pane unchanged.
+- **Connect at startup** for a flagged saved `kind=smb` row spawns the planner
+  mount argv (`gio mount <url>` on Linux), not the URL handler. Helm still does
+  not claim it mounted the share.
 
-Helm reports only that the handler started, not that the share mounted. This
-refines rather than reverses ADR-0038: Helm never invokes a mount executable,
-holds SMB credentials, or owns mount lifecycle.
+Success is “a matching network Location is listed (and opened when a pane is
+given),” not “the handler started.” This refines rather than reverses ADR-0038:
+Helm does not hold SMB credentials or own mount lifecycle. Interactive Open uses
+the URL handler; startup remount uses mount argv.
 
 ### 4.4 Manual add is first-class and shipped
 
@@ -255,7 +264,8 @@ fields.
 SFTP shows nickname, host, port, username, remote root, and auto-reconnect. Save stores
 only those non-secret values and does not connect or navigate a pane. The connection manager remains the place to edit, connect, disconnect, and delete saved records; the
 password stays in that later explicit Connect/keychain flow. SMB shows host and share,
-then previews/copies the core-owned OS command or opens the validated URL. The OS owns
+optional nickname and Connect at startup, copies the core-owned OS command, and uses
+**Open** on the validated URL. Saved SMB rows are `kind=smb` with share and no password. The OS owns
 credentials and mount lifecycle. Discovered SFTP and unmounted SMB use this same dialog;
 correlated mounted SMB still opens directly.
 
@@ -266,8 +276,9 @@ correlated mounted SMB still opens directly.
   **Unavailable** while retaining the row and typed error, and absent or inconclusive
   evidence stays **Unknown**. Queries never probe the mount again.
 - **Slice 7 (shipped, ADR-0091):** build the safe-root workspace, attach the
-  existing connection and credential stores, reconnect enabled saved SFTP entries,
-  then apply the session snapshot to that workspace. A saved `/remote/sftp` path may
+  existing connection and credential stores, reconnect enabled saved SFTP entries
+  and remount flagged SMB rows via planner argv, then apply the session snapshot
+  to that workspace. A saved `/remote/sftp` path may
   open only through a covering registered remote Location; otherwise it falls back
   visibly to the safe root and never to a same-shaped local directory.
 

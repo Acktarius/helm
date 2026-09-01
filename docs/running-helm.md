@@ -108,7 +108,7 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli watch [PATH] [--take N]` | Print live `ListingUpdated` events as the directory changes |
 | `helm-cli drives` | Enumerate mount roots with available/total capacity (`--kind`, `--require-network`, optional `--drives-fixture`) |
 | `helm-cli discover` | Browse LAN DNS-SD for SMB/SFTP (`--discovery-fixture`, optional `--drives-fixture`, `--timeout-ms`) |
-| `helm-cli smb-assist <HOST> <SHARE> [--open]` | Preview the validated OS-owned SMB handoff; `--open` explicitly starts the system handler |
+| `helm-cli smb-assist <HOST> <SHARE> [--open]` | Print the validated OS-owned SMB plan; `--open` runs Open (URL handler, then a matching network Location or a typed failure) |
 | `helm-cli connections` | Saved remotes: `list` / `save` / `delete` / `connect` (`--store`, passwords stay in keychain) |
 | `helm-cli settings [set <FIELD> <VALUE>]` | Show settings (bare) or set one field against `settings.toml` (`--store`, default `data_dir()/settings.toml`); no desktop shell required (P2) — see § Settings fields for every field and value |
 | `helm-cli find [--root PATH] [--name PATTERN] [--content NEEDLE]` | Recursive name (+ optional UTF-8 content) find; prints a bounded hit window |
@@ -659,18 +659,22 @@ MVP browses a NAS by **mounting with the OS**, then opening the Network Location
 in Helm. There is no in-app SMB client in the default build (spike:
 `spikes/smb-viability/`; decision: ADR-0038).
 
-For an explicit, non-secret handoff, preview the shared platform plan without opening
-anything, or add `--open` to pass the validated URL as one argument to the OS handler:
+For an explicit, non-secret handoff, print the shared platform plan without opening
+anything, or add `--open` to run the same Open sequence as the dialog (URL handler,
+refresh Locations, success only when a matching network Location is listed):
 
 ```bash
 helm-cli smb-assist nas.example "Team Files"
 helm-cli smb-assist nas.example "Team Files" --open
 ```
 
-The desktop exposes the same plan from an unmounted SMB discovery row. Copying the
-command never executes it. Opening reports only that the handler started; Helm never
-collects SMB credentials, invokes a mount executable, or owns mount lifecycle
-(ADR-0090).
+The desktop **Add network location** SMB form uses **Open** (no Preview click) and the
+same plan. Copying the command never executes it. Open navigates the pane when the OS
+mount appears as a network Location; opener or missing-Location failures stay typed and
+do not claim success. Helm never collects SMB credentials or owns mount lifecycle
+(ADR-0090). Interactive Open uses the platform URL handler; Connect at startup for a
+flagged `kind=smb` row spawns the planner mount argv (`gio mount <url>` on Linux). Helm
+does not claim it mounted the share itself.
 
 **Linux (CIFS/SMB example):**
 
@@ -782,8 +786,9 @@ printing `NETWORKING_VISIBLE_DISCOVERY_OK`.
 
 ### Saved connections (Phase 5 — connection manager CLI/core)
 
-Nicknamed SFTP remotes persist as a small TOML file under the platform data
-dir — **not** passwords (those stay in the OS keychain; ADR-0037 / ADR-0040).
+Nicknamed SFTP and SMB remotes persist as a small TOML file under the platform data
+dir — **not** passwords (SFTP secrets stay in the OS keychain; SMB has no password
+field; ADR-0037 / ADR-0040).
 Command ids `connections.list` / `connections.save` / `connections.delete` /
 `connections.connect` are palette-ready. **Desktop chrome (Phase 7-iii):** the
 connection manager overlay opens from the palette via `connections.manager_open`
@@ -823,11 +828,18 @@ port = 22
 username = "user"
 remote_root = "/media"
 auto_reconnect = true
+
+[[connection]]
+nickname = "media"
+kind = "smb"
+host = "atheneum"
+share = "multimedia"
+auto_reconnect = true
 ```
 
-MVP `kind` is `sftp` only. There is **no** password field — put secrets in the
+`kind` is `sftp` or `smb`. There is **no** password field — SFTP secrets stay in the
 keychain (`--sftp-store-password` after a successful connect, or resolve on
-connect when the password is omitted).
+connect when the password is omitted). SMB rows store host and share only.
 
 **CLI:**
 
@@ -838,8 +850,13 @@ helm-cli connections save \
   --port 22 --remote-root /media --auto-reconnect \
   --store /path/to/connections.toml   # optional; default = data_dir()
 
+helm-cli connections save \
+  --nickname media --kind smb --host atheneum --share multimedia \
+  --auto-reconnect --store /path/to/connections.toml
+
 helm-cli connections list [--store PATH]
-helm-cli connections connect nas-media [--store PATH]   # password from keychain
+helm-cli connections connect nas-media [--store PATH]   # SFTP password from keychain
+helm-cli connections connect media [--store PATH]       # SMB: URL handler, no password
 helm-cli connections delete nas-media [--store PATH]
 ```
 
@@ -852,14 +869,16 @@ Fixture / CI connect without Secret Service: pass `--password` on
 **Workspace open:** attaches the store (flag or default data_dir path). Entries
 with `auto_reconnect = true` connect best-effort; failures print
 `auto-reconnect failed nickname=…` and the session continues. Opt out with
-`--no-auto-reconnect`. Slice 7 makes this ordering explicit:
+`--no-auto-reconnect`. SFTP reconnects in-app; flagged SMB rows ask the OS to remount
+via the planner argv (not the URL handler) and never claim Helm mounted the share.
+Slice 7 makes this ordering explicit:
 reconnect first, then restore saved tabs on the same workspace. Successful remote
 tabs therefore open through SFTP; failed reconnects or remote restores use the safe
 root and report the nickname/path without credentials. In-session:
 
 ```bash
 exec connections.connect {"nickname":"nas-media"}
-query locations   # expect kind=remote
+query locations   # SFTP → kind=remote; SMB → kind=network
 ```
 
 Product loop:

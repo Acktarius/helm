@@ -190,13 +190,18 @@ auto-reconnect. **Save SFTP connection** stores only non-secret connection data 
 does not connect or change either pane. The password stays in the later explicit Connect
 and OS-keychain flow, including host-key TOFU when prompted. Open the connection manager
 from the command palette (`connections.manager_open`) to edit, connect, disconnect, or
-delete saved SFTP records. Once connected, browse and copy with the same panes and queue
+delete saved SFTP and SMB records. Once connected, browse and copy with the same panes and queue
 as local disks.
 
-**NAS / SMB:** select SMB in the same dialog and enter host and share. Helm previews
-the exact OS command so you can copy it, or opens the validated `smb://` URL in the
-system file manager. Helm does not execute the mount command or claim the share mounted;
-the OS owns credentials, authentication, and mounting. The menu shows mounted and saved rows
+**NAS / SMB:** select SMB in the same dialog and enter host and share. **Open** is the
+primary action (there is no Preview click). Helm shows the exact OS command so you can
+copy it; Open hands the validated `smb://` URL to the OS handler. If a matching network
+Location appears, Helm opens it in the pane that invoked the dialog. If the handler fails
+or the share never appears, the dialog shows that typed error and the pane stays put —
+Helm does not announce that a file manager opened. Optional nickname plus **Connect at
+startup** saves a `kind=smb` row with host and share and **no** password. Startup remount
+asks the OS (`gio mount` on Linux) for that URL; Helm still does not mount the share
+itself. The OS owns credentials, authentication, and mounting. The menu shows mounted and saved rows
 immediately, followed by the current cached discovery results. Opening the menu does
 not start a network browse. While it stays open, late candidates appear and candidates
 that stop advertising disappear without closing or reopening it. A partial discovery
@@ -220,12 +225,13 @@ Connect.
 An SFTP pane chip uses the saved nickname, or `user@host[:port]` for a direct
 connection. Network and SFTP chips use a remote accent. Desktop discovery repeats one
 bounded DNS-SD + IPv4 local-link WS-Discovery probe; `helm-cli discover` performs one
-probe and exits. `helm-cli smb-assist HOST SHARE` previews the same validated handoff;
-`--open` explicitly starts the OS handler. Automatic remote-tab restore shipped in
-Slice 7: enabled saved SFTP connections reconnect before tabs restore,
-and a failed remote tab returns visibly to the safe local root instead of opening a
-same-shaped local `/remote/sftp` path. Live reconnect/status indicators remain later
-work.
+probe and exits. `helm-cli smb-assist HOST SHARE` prints the same validated plan without
+launching anything; `--open` runs the Open sequence and succeeds only when a matching
+network Location is listed (otherwise it exits non-zero with the typed reason). Automatic
+remote-tab restore shipped in Slice 7: enabled saved SFTP connections reconnect before
+tabs restore; flagged SMB rows ask the OS to remount; and a failed remote tab returns
+visibly to the safe local root instead of opening a same-shaped local `/remote/sftp`
+path. Live reconnect/status indicators remain later work.
 
 ## Settings and keymap
 

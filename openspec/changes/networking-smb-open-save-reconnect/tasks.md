@@ -34,5 +34,5 @@
 
 ## 8. Product loop and docs
 
-- [ ] 8.1 Headless e2e: fake opener + drives fixture proves SMB save, Open/connect pane-or-Location success, opener failure, and auto-reconnect mount argv; `forge e2e run` green.
-- [ ] 8.2 Update user guide, running-helm, networking-plan, and MVP notes so Open/saved SMB/connect-at-startup match shipped behavior.
+- [x] 8.1 Headless e2e: fake opener + drives fixture proves SMB save, Open/connect pane-or-Location success, opener failure, and auto-reconnect mount argv; `forge e2e run` green.
+- [x] 8.2 Update user guide, running-helm, networking-plan, and MVP notes so Open/saved SMB/connect-at-startup match shipped behavior.
