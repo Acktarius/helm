@@ -7,6 +7,27 @@ expression: rendered
     "id": "connections.connect",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
       "description": "Connect by saved nickname (`connections.connect`). Password is never an argument — the workspace keychain resolves it (empty password path).",
       "properties": {
         "accept_new_host_key": {
@@ -30,6 +51,18 @@ expression: rendered
         "nickname": {
           "description": "Saved connection nickname.",
           "type": "string"
+        },
+        "pane": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PaneSide"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Drive-menu target pane. Omitted → workspace active pane (CLI)."
         }
       },
       "required": [

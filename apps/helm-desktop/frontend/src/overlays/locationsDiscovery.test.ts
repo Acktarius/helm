@@ -110,7 +110,7 @@ describe("locations discovery loading", () => {
       expect(queryMock).toHaveBeenCalledWith("DiscoveredLocations");
     });
 
-    expect(executeMock).toHaveBeenNthCalledWith(1, "locations.list", { refresh: false });
+    expect(executeMock).toHaveBeenNthCalledWith(1, "locations.list", { refresh: true });
     expect(executeMock).not.toHaveBeenCalledWith("locations.discover", {});
     expect(published.map((entry) => entry.kind)).toEqual(["base"]);
     expect((published[0]!.value as Array<{ label: string }>).map((item) => item.label)).toEqual([

@@ -2265,6 +2265,9 @@ dependencies = [
 name = "helm-desktop"
 version = "2.2.0"
 dependencies = [
+ "gio",
+ "glib",
+ "gtk",
  "helm-api",
  "helm-core",
  "helm-ops",

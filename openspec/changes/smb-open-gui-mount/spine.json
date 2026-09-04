@@ -1,0 +1,33 @@
+{
+  "change": "smb-open-gui-mount",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "system-open / Linux desktop GTK MountOperation",
+      "library": "apps/helm-desktop/src (Linux SystemOpener)",
+      "runtimeOwner": "helm-desktop locations.open_smb_assist via injected GTK/GIO opener",
+      "writes": "GVfs mount request with GTK MountOperation; pane opens a matching Location or typed GIO error",
+      "reads": "rebuilt smb:// URL from host/share; GTK main context",
+      "uiConsumer": "desktop Add network location Open",
+      "evidence": "helm-desktop Linux opener tests plus operator rebuild"
+    },
+    {
+      "capability": "assisted-network-mount / CLI TTY gio mount",
+      "library": "crates/helm-platform/src/opener.rs",
+      "runtimeOwner": "helm-cli smb-assist --open",
+      "writes": "gio mount child with inherited stdio; Location listed or typed miss",
+      "reads": "planner invoke argv",
+      "uiConsumer": "helm-cli",
+      "evidence": "Forge e2e PATH-hijack asserting gio stdin is not /dev/null"
+    },
+    {
+      "capability": "assisted-network-mount / Linux GVfs smb-share Locations",
+      "library": "crates/helm-platform/src/drives.rs",
+      "runtimeOwner": "locations.list / locations.open_smb_assist skip-if-listed",
+      "writes": "Network Location for each GVfs smb-share: child; pane open or auto-reconnect success",
+      "reads": "/proc/mounts fuse.gvfsd-fuse root plus smb-share: directories",
+      "uiConsumer": "desktop Add network location Open; startup auto-reconnect",
+      "evidence": "helm-platform drives GVfs expander tests; helm-core GVfs skip-if-listed Open"
+    }
+  ]
+}

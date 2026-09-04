@@ -5,7 +5,7 @@
 //! a later change, and eventually a `helm-cli drives` subcommand) go
 //! through [`DriveCache`] and never branch on OS themselves.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::PlatformError;
@@ -401,6 +401,77 @@ fn is_linux_network_fs(fs_type: &str) -> bool {
     matches!(fs_type, "nfs" | "nfs4" | "cifs") || fs_type.starts_with("smb")
 }
 
+/// GVfs FUSE daemon (Cinnamon/Nemo `gio mount`). The share itself is a child
+/// directory, not this mount point.
+#[cfg(any(target_os = "linux", test))]
+fn is_linux_gvfs_fuse(fs_type: &str) -> bool {
+    matches!(fs_type, "fuse.gvfsd-fuse" | "fuse.gvfs-fuse-daemon")
+}
+
+/// GVfs SMB share directories under a `fuse.gvfsd-fuse` root.
+///
+/// Cinnamon mounts `smb://host/share` here as `smb-share:server=…,share=…`.
+/// Those must be Network Locations so Open can skip a remount.
+#[cfg(any(target_os = "linux", test))]
+fn gvfs_smb_share_entries(gvfs_root: &Path) -> Vec<DriveEntry> {
+    let Ok(read) = std::fs::read_dir(gvfs_root) else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    for child in read.flatten() {
+        let name = child.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with("smb-share:") {
+            continue;
+        }
+        let root = child.path();
+        if !root.is_dir() {
+            continue;
+        }
+        entries.push(DriveEntry {
+            root: root.clone(),
+            label: name.to_owned(),
+            kind: VolumeKind::Network,
+            access: DriveAccess::Unknown,
+            total_bytes: None,
+            available_bytes: None,
+        });
+    }
+    entries
+}
+
+/// Mount points from `/proc/mounts` that are GVfs FUSE roots.
+#[cfg(any(target_os = "linux", test))]
+fn linux_gvfs_fuse_roots_from_proc_mounts(contents: &str) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut fields = line.split_whitespace();
+        let Some(_device) = fields.next() else {
+            continue;
+        };
+        let Some(mount_raw) = fields.next() else {
+            continue;
+        };
+        let Some(fs_type) = fields.next() else {
+            continue;
+        };
+        if !is_linux_gvfs_fuse(fs_type) {
+            continue;
+        }
+        let mount_point = unescape_proc_mounts_field(mount_raw);
+        if !mount_point.is_empty() {
+            roots.push(PathBuf::from(mount_point));
+        }
+    }
+    roots
+}
+
 /// Unescape `/proc/mounts` octal sequences (`\040` → space, `\011` → tab, …).
 #[cfg(any(target_os = "linux", test))]
 fn unescape_proc_mounts_field(raw: &str) -> String {
@@ -470,7 +541,7 @@ fn linux_drives_from_proc_mounts(contents: &str) -> Vec<DriveEntry> {
         let Some(fs_type) = fields.next() else {
             continue;
         };
-        if is_linux_pseudo_fs(fs_type) {
+        if is_linux_pseudo_fs(fs_type) || is_linux_gvfs_fuse(fs_type) {
             continue;
         }
 
@@ -645,7 +716,11 @@ impl DriveProbe for UnixDriveProbe {
         {
             match std::fs::read_to_string("/proc/mounts") {
                 Ok(contents) => {
-                    snapshot_from_parsed_mounts(linux_drives_from_proc_mounts(&contents))
+                    let mut entries = linux_drives_from_proc_mounts(&contents);
+                    for gvfs_root in linux_gvfs_fuse_roots_from_proc_mounts(&contents) {
+                        entries.extend(gvfs_smb_share_entries(&gvfs_root));
+                    }
+                    snapshot_from_parsed_mounts(entries)
                 }
                 Err(_) => probe_unix_root_only(),
             }
@@ -1672,6 +1747,62 @@ nas:/export /mnt/nas nfs rw 0 0
         assert_eq!(entries[0].kind, VolumeKind::System);
         assert_eq!(entries[1].root, Path::new("/mnt/nas"));
         assert_eq!(entries[1].kind, VolumeKind::Network);
+    }
+
+    /// GVfs FUSE is not a Network Location; Open matches the SMB share child.
+    #[test]
+    fn linux_proc_mounts_omits_gvfs_fuse_root() {
+        let fixture = "\
+/dev/sda1 / ext4 rw,relatime 0 0
+gvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw,nosuid,nodev,relatime 0 0
+";
+        let entries = linux_drives_from_proc_mounts(fixture);
+        let roots: Vec<_> = entries.iter().map(|e| e.root.as_path()).collect();
+        assert!(
+            roots.contains(&Path::new("/")),
+            "system root must remain: {entries:?}"
+        );
+        assert!(
+            !roots.iter().any(|r| r.as_os_str() == "/run/user/1000/gvfs"),
+            "GVfs FUSE root must not be a Location: {entries:?}"
+        );
+        let gvfs_roots = linux_gvfs_fuse_roots_from_proc_mounts(fixture);
+        assert_eq!(gvfs_roots, vec![PathBuf::from("/run/user/1000/gvfs")]);
+    }
+
+    /// Already-mounted `gio mount` shares live as `smb-share:` children.
+    #[test]
+    fn gvfs_smb_share_children_are_network_locations() {
+        let dir = tempfile::tempdir().expect("gvfs root");
+        let share = dir
+            .path()
+            .join("smb-share:server=atheneum.local.,share=storage");
+        std::fs::create_dir(&share).expect("smb-share dir");
+        std::fs::create_dir(dir.path().join("dav:host=example.com")).expect("dav decoy");
+        std::fs::write(
+            dir.path().join("smb-share:server=file,share=not-a-dir"),
+            b"x",
+        )
+        .expect("file decoy");
+
+        let entries = gvfs_smb_share_entries(dir.path());
+        assert_eq!(
+            entries.len(),
+            1,
+            "only directory smb-share children, got {entries:?}"
+        );
+        assert_eq!(entries[0].root, share);
+        assert_eq!(entries[0].kind, VolumeKind::Network);
+        assert!(
+            entries[0].label.contains("atheneum.local"),
+            "label must keep host for Open matching, got {}",
+            entries[0].label
+        );
+        assert!(
+            entries[0].label.contains("storage"),
+            "label must keep share for Open matching, got {}",
+            entries[0].label
+        );
     }
 
     /// `/proc/mounts` escapes spaces as `\040`; the parser must unescape.

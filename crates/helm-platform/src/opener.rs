@@ -199,7 +199,7 @@ impl SystemOpener for OsSystemOpener {
             url: url.to_owned(),
             hint: "no system URL opener is defined for this platform".to_owned(),
         })?;
-        wait_spawned_command(cmd, budget, url_opener_program_name(), url)
+        wait_spawned_command(cmd, budget, url_opener_program_name(), url, false)
     }
 
     fn mount_smb_url(&self, url: &str, budget: Duration) -> Result<(), OpenerError> {
@@ -207,15 +207,33 @@ impl SystemOpener for OsSystemOpener {
             url: url.to_owned(),
             hint: "no SMB mount opener is defined for this platform".to_owned(),
         })?;
-        wait_spawned_command(cmd, budget, smb_mount_program_name(), url)
+        wait_spawned_command(cmd, budget, smb_mount_program_name(), url, false)
     }
 
     fn invoke_wait(&self, argv: &[String], budget: Duration) -> Result<(), OpenerError> {
-        spawn_invoke_wait(argv, budget)
+        if budget >= SMB_INTERACTIVE_MOUNT_WAIT {
+            invoke_wait_stdio(argv, budget, true)
+        } else {
+            spawn_invoke_wait(argv, budget)
+        }
     }
 }
 
-fn spawn_invoke_wait(argv: &[String], budget: Duration) -> Result<(), OpenerError> {
+/// Spawn planner argv and wait with stdin/stdout discarded (no TTY prompt).
+///
+/// Desktop auto-reconnect and short-budget `OsSystemOpener::invoke_wait`
+/// use this silent path. Interactive Linux desktop Open must not call this
+/// — it uses GTK `MountOperation` instead. CLI `--open` inherits stdio via
+/// `OsSystemOpener::invoke_wait` only when `budget >= SMB_INTERACTIVE_MOUNT_WAIT`.
+pub fn spawn_invoke_wait(argv: &[String], budget: Duration) -> Result<(), OpenerError> {
+    invoke_wait_stdio(argv, budget, false)
+}
+
+fn invoke_wait_stdio(
+    argv: &[String],
+    budget: Duration,
+    inherit_stdio: bool,
+) -> Result<(), OpenerError> {
     let Some((program, args)) = argv.split_first() else {
         return Err(OpenerError::UrlNotConfigured {
             url: String::new(),
@@ -225,7 +243,7 @@ fn spawn_invoke_wait(argv: &[String], budget: Duration) -> Result<(), OpenerErro
     let mut cmd = Command::new(program);
     cmd.args(args);
     let target = args.last().map(String::as_str).unwrap_or(program.as_str());
-    wait_spawned_command(cmd, budget, program, target)
+    wait_spawned_command(cmd, budget, program, target, inherit_stdio)
 }
 
 /// Build the platform opener [`Command`] for `path`, or `None` on a build
@@ -380,23 +398,34 @@ fn wait_spawned_command(
     budget: Duration,
     opener: &str,
     url: &str,
+    inherit_stdio: bool,
 ) -> Result<(), OpenerError> {
-    cmd.stdin(Stdio::null());
-    cmd.stdout(Stdio::null());
-    cmd.stderr(Stdio::piped());
+    if inherit_stdio {
+        cmd.stdin(Stdio::inherit());
+        cmd.stdout(Stdio::inherit());
+        cmd.stderr(Stdio::inherit());
+    } else {
+        cmd.stdin(Stdio::null());
+        cmd.stdout(Stdio::null());
+        cmd.stderr(Stdio::piped());
+    }
     let mut child = cmd.spawn().map_err(|err| OpenerError::UrlSpawn {
         opener: opener.to_owned(),
         url: url.to_owned(),
         reason: err.to_string(),
     })?;
 
-    let stderr_reader = child.stderr.take().map(|mut pipe| {
-        std::thread::spawn(move || {
-            let mut buf = String::new();
-            let _ = pipe.read_to_string(&mut buf);
-            buf
+    let stderr_reader = if inherit_stdio {
+        None
+    } else {
+        child.stderr.take().map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut buf = String::new();
+                let _ = pipe.read_to_string(&mut buf);
+                buf
+            })
         })
-    });
+    };
 
     let started = Instant::now();
     loop {
@@ -445,11 +474,19 @@ fn map_waited_child(
     } else {
         "terminated by signal".to_owned()
     };
+    if already_mounted_reason(&reason) {
+        return Ok(());
+    }
     Err(OpenerError::UrlFailed {
         opener: opener.to_owned(),
         url: url.to_owned(),
         reason,
     })
+}
+
+/// `gio mount` / GVfs exits non-zero when the share is already mounted.
+fn already_mounted_reason(reason: &str) -> bool {
+    reason.to_ascii_lowercase().contains("already mounted")
 }
 
 fn stderr_looks_like_error(stderr: &str) -> bool {
@@ -1026,6 +1063,7 @@ mod tests {
             Duration::from_secs(2),
             "false",
             "smb://nas.local/Missing",
+            false,
         )
         .expect_err("nonzero exit must be UrlFailed, not spawn success");
         match err {
@@ -1045,14 +1083,37 @@ mod tests {
         }
     }
 
+    /// `gio mount` exits 2 with this text when the share is already mounted.
+    #[cfg(unix)]
+    #[test]
+    fn wait_spawned_command_treats_already_mounted_as_success() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg("echo 'gio: smb://nas.local/Share: Location is already mounted' >&2; exit 2");
+        wait_spawned_command(
+            cmd,
+            Duration::from_secs(2),
+            "gio",
+            "smb://nas.local/Share",
+            false,
+        )
+        .expect("already mounted must not fail Open or auto-reconnect");
+    }
+
     #[cfg(unix)]
     #[test]
     fn wait_spawned_command_fails_on_error_stderr_even_when_exit_is_zero() {
         let mut cmd = Command::new("sh");
         cmd.arg("-c")
             .arg("echo 'Error mounting location: volume does not exist' >&2; exit 0");
-        let err = wait_spawned_command(cmd, Duration::from_secs(2), "sh", "smb://nas.local/Broken")
-            .expect_err("error-looking stderr must fail even on exit 0");
+        let err = wait_spawned_command(
+            cmd,
+            Duration::from_secs(2),
+            "sh",
+            "smb://nas.local/Broken",
+            false,
+        )
+        .expect_err("error-looking stderr must fail even on exit 0");
         match err {
             OpenerError::UrlFailed { reason, url, .. } => {
                 assert_eq!(url, "smb://nas.local/Broken");
@@ -1070,8 +1131,14 @@ mod tests {
     fn wait_spawned_command_ignores_benign_stderr_when_exit_is_zero() {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg("echo 'gtk: loaded theme' >&2; exit 0");
-        wait_spawned_command(cmd, Duration::from_secs(2), "sh", "smb://nas.local/Public")
-            .expect("benign stderr must not be treated as an opener failure");
+        wait_spawned_command(
+            cmd,
+            Duration::from_secs(2),
+            "sh",
+            "smb://nas.local/Public",
+            false,
+        )
+        .expect("benign stderr must not be treated as an opener failure");
     }
 
     #[cfg(unix)]
@@ -1082,6 +1149,7 @@ mod tests {
             Duration::from_secs(2),
             "true",
             "smb://nas.local/Public",
+            false,
         )
         .expect("clean success must not be UrlFailed");
     }
@@ -1094,6 +1162,7 @@ mod tests {
             Duration::from_secs(2),
             "helm-opener-no-such-binary-9f3a2c",
             "smb://nas.local/Public",
+            false,
         )
         .expect_err("missing binary is a spawn failure");
         match err {
@@ -1113,11 +1182,108 @@ mod tests {
         let mut cmd = Command::new("sh");
         cmd.arg("-c")
             .arg(format!("sleep 30; touch '{}'", done.display()));
-        wait_spawned_command(cmd, Duration::from_millis(80), "sh", "smb://nas.local/Slow")
-            .expect("timeout must detach, not fail");
+        wait_spawned_command(
+            cmd,
+            Duration::from_millis(80),
+            "sh",
+            "smb://nas.local/Slow",
+            false,
+        )
+        .expect("timeout must detach, not fail");
         assert!(
             !done.exists(),
             "caller must return before the child writes its completion marker"
+        );
+    }
+
+    /// Interactive CLI Open (`OsSystemOpener::invoke_wait` with
+    /// [`SMB_INTERACTIVE_MOUNT_WAIT`]) must inherit stdin so a TTY can prompt.
+    /// Short-budget auto-reconnect (`SMB_URL_WAIT_BUDGET`) and
+    /// [`spawn_invoke_wait`] must keep stdin on `/dev/null` even when the
+    /// parent has a real stdin (otherwise `gio mount` can prompt).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn os_invoke_wait_inherits_stdin_spawn_invoke_wait_stays_null() {
+        use std::os::unix::io::AsRawFd;
+
+        struct RestoreStdin {
+            saved_fd: libc::c_int,
+        }
+
+        impl Drop for RestoreStdin {
+            fn drop(&mut self) {
+                unsafe {
+                    libc::dup2(self.saved_fd, 0);
+                    libc::close(self.saved_fd);
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let stdin_standin = dir.path().join("stdin-standin");
+        std::fs::write(&stdin_standin, b"cli-tty-standin").expect("write stdin stand-in");
+        let inherit_marker = dir.path().join("inherit-stdin");
+        let short_marker = dir.path().join("short-stdin");
+        let silent_marker = dir.path().join("silent-stdin");
+
+        let standin = std::fs::File::open(&stdin_standin).expect("open stdin stand-in");
+        let saved_fd = unsafe { libc::dup(0) };
+        assert!(saved_fd >= 0, "dup current stdin");
+        let rc = unsafe { libc::dup2(standin.as_raw_fd(), 0) };
+        assert!(rc >= 0, "point stdin at the stand-in file");
+        let _restore = RestoreStdin { saved_fd };
+
+        let inherit_argv = vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            format!("readlink /proc/self/fd/0 > '{}'", inherit_marker.display()),
+        ];
+        let short_argv = vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            format!("readlink /proc/self/fd/0 > '{}'", short_marker.display()),
+        ];
+        let silent_argv = vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            format!("readlink /proc/self/fd/0 > '{}'", silent_marker.display()),
+        ];
+
+        OsSystemOpener
+            .invoke_wait(&inherit_argv, SMB_INTERACTIVE_MOUNT_WAIT)
+            .expect("inherit helper must exit 0");
+        OsSystemOpener
+            .invoke_wait(&short_argv, SMB_URL_WAIT_BUDGET)
+            .expect("short-budget helper must exit 0");
+        spawn_invoke_wait(&silent_argv, SMB_URL_WAIT_BUDGET).expect("silent helper must exit 0");
+
+        drop(_restore);
+        drop(standin);
+
+        let inherited = std::fs::read_to_string(&inherit_marker)
+            .expect("inherit helper must record stdin")
+            .trim()
+            .to_owned();
+        let short = std::fs::read_to_string(&short_marker)
+            .expect("short-budget helper must record stdin")
+            .trim()
+            .to_owned();
+        let silent = std::fs::read_to_string(&silent_marker)
+            .expect("silent helper must record stdin")
+            .trim()
+            .to_owned();
+
+        assert_ne!(
+            inherited, "/dev/null",
+            "OsSystemOpener::invoke_wait with SMB_INTERACTIVE_MOUNT_WAIT must inherit stdin so CLI --open can prompt"
+        );
+        assert_eq!(
+            short, "/dev/null",
+            "OsSystemOpener::invoke_wait with SMB_URL_WAIT_BUDGET must discard stdin so auto-reconnect stays silent"
+        );
+        assert_eq!(
+            silent, "/dev/null",
+            "spawn_invoke_wait must keep stdin discarded so desktop auto-reconnect stays silent"
         );
     }
 }

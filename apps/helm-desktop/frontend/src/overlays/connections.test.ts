@@ -551,6 +551,36 @@ describe("createConnectionsController", () => {
       },
     }]));
   });
+
+  it("disconnect uses the query location_id so SMB does not invent an SFTP id", async () => {
+    const locationId = "loc:/run/user/1000/gvfs/smb-share:server=atheneum.local.,share=storage";
+    h.setList([
+      conn({
+        nickname: "Storage",
+        kind: "smb",
+        host: "atheneum.local.",
+        share: "storage",
+        username: "",
+        port: 0,
+        connected: true,
+        location_id: locationId,
+      }),
+    ]);
+    await c.refresh();
+    await c.disconnect("Storage");
+    expect(h.commands).toEqual(expect.arrayContaining([{
+      Execute: {
+        id: "locations.disconnect",
+        args: { id: locationId },
+      },
+    }]));
+    expect(h.commands).not.toEqual(expect.arrayContaining([{
+      Execute: {
+        id: "locations.disconnect",
+        args: { id: sftpLocationId("", "atheneum.local.", 0, "/") },
+      },
+    }]));
+  });
 });
 
 describe("sftpLocationId", () => {

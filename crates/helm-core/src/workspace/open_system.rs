@@ -633,6 +633,82 @@ mod tests {
         assert!(fake.opened().is_empty(), "must not use the path opener");
     }
 
+    /// Linux GVfs lists the share as `smb-share:server=…,share=…`, not a cifs mount.
+    #[test]
+    fn open_smb_assist_gvfs_smb_share_location_opens_without_spawn() {
+        let host = "atheneum.local.";
+        let share = "storage";
+        let matching_root = "/run/user/1000/gvfs/smb-share:server=atheneum.local.,share=storage";
+        let other_root = "/mnt/fileserver.lan/docs";
+        let left_start = "/home";
+        let right_start = "/tmp";
+
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![
+                    drive_entry("/", "/", VolumeKind::System),
+                    drive_entry(other_root, "fileserver.lan", VolumeKind::Network),
+                    drive_entry(
+                        matching_root,
+                        "smb-share:server=atheneum.local.,share=storage",
+                        VolumeKind::Network,
+                    ),
+                ],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir(left_start)
+            .dir(right_start)
+            .dir("/mnt")
+            .dir("/mnt/fileserver.lan")
+            .dir(other_root)
+            .dir("/run")
+            .dir("/run/user")
+            .dir("/run/user/1000")
+            .dir("/run/user/1000/gvfs")
+            .dir(matching_root)
+            .build();
+        let mut ws = workspace_with_drives(
+            vfs,
+            left_start,
+            right_start,
+            DriveCache::new(Box::new(probe)),
+        );
+        let fake = Arc::new(FakeOpener::new());
+        ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(
+                &mut ws,
+                "locations.open_smb_assist",
+                json!({
+                    "host": host,
+                    "share": share,
+                    "pane": "left"
+                }),
+            )
+            .expect("already-mounted GVfs share must open without remounting");
+
+        assert_eq!(
+            ws.column(PaneSide::Left).active().path(),
+            &vp(matching_root),
+            "supplied pane must open the GVfs smb-share Location"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Right).active().path(),
+            &vp(right_start),
+            "inactive pane must stay put"
+        );
+        assert!(
+            fake.mounted_urls().is_empty() && fake.mounted_invokes().is_empty(),
+            "listed GVfs share must skip mount argv"
+        );
+    }
+
     #[test]
     fn open_smb_assist_missing_location_after_wait_is_typed_failure() {
         let host = "ghost.example";

@@ -522,13 +522,14 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<ConnectionsConnectArgs, _>(
         CommandId::new("connections.connect"),
         |ws, args: ConnectionsConnectArgs| {
-            let _id = ws.connect_saved(
+            let _id = ws.connect_saved_with_pane(
                 &args.nickname,
                 &AutoReconnectOptions {
                     insecure_accept_any_host_key: args.insecure_accept_any_host_key,
                     accept_new_host_key: args.accept_new_host_key,
                     known_hosts_path: args.known_hosts_path.map(std::path::PathBuf::from),
                 },
+                args.pane,
             )?;
             Ok(())
         },

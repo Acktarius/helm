@@ -823,6 +823,9 @@ pub struct ConnectionsConnectArgs {
     /// OpenSSH-format known_hosts path. Omitted → `~/.ssh/known_hosts`.
     #[serde(default)]
     pub known_hosts_path: Option<String>,
+    /// Drive-menu target pane. Omitted → workspace active pane (CLI).
+    #[serde(default)]
+    pub pane: Option<PaneSide>,
 }
 
 /// Start a recursive find (`find.start`).

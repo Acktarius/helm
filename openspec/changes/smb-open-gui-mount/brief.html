@@ -1,0 +1,60 @@
+<!-- forge-brief-specs-hash:66d42c8aa9c9d145 -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Helm — OS login dialog for SMB Open</title>
+  <style>
+    :root { color-scheme: light; font-family: ui-sans-serif, system-ui, sans-serif; background: #f7f8fa; color: #172033; }
+    body { max-width: 48rem; margin: 0 auto; padding: 2.5rem 1.5rem 4rem; line-height: 1.55; }
+    h1 { font-size: 2rem; line-height: 1.15; } h2 { margin-top: 2rem; font-size: 1.25rem; }
+    p, li { max-width: 70ch; } code { font-size: .92em; }
+    .boundary { padding: 1rem; background: #e9eef8; border-radius: .5rem; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>OS login dialog for SMB Open</h1>
+
+  <h2>TL;DR</h2>
+  <p>Clicking <strong>Open</strong> on Linux desktop will show the same kind of system login window Nemo uses. Helm will not ask you to type in a terminal, and it still will not store an SMB password.</p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li>The Cinnamon/GVfs “Authentication Required” window from Open, not a red <code>gio</code> exit-2 error.</li>
+    <li>After you sign in (or cancel), Helm only moves the pane when the share is listed as a network location.</li>
+    <li>Already-mounted shares still just open — no extra dialog.</li>
+    <li>Connect at startup still remounts quietly and will not pop a password window at launch.</li>
+    <li>CLI <code>smb-assist --open</code> can still prompt in the terminal, because that is a terminal tool.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>The desktop asks GVfs to mount the share and lets GTK show the login window. That is how Nemo does it. Helm never sees the password. The grey “command” line can still show <code>gio mount</code> for copy/paste; Open itself does not run that child with closed input.</p>
+  <pre class="mermaid">
+flowchart TD
+  A[Open] --> B{Already mounted?}
+  B -->|yes| C[Open in active pane]
+  B -->|no| D[GVfs + GTK login window]
+  D --> E{Share appears?}
+  E -->|yes| C
+  E -->|cancel / error| F[Show the OS error, pane stays put]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <p>Rebuild the desktop (frontend dist plus Rust). Open an unmounted share. You should get the system login window, not a terminal command. After a successful mount, the Helm pane shows that share.</p>
+
+  <h2>Risks and open questions</h2>
+  <p>Open stays busy until you finish or cancel the system dialog (up to five minutes). Automated tests cannot click that dialog; you prove it by rebuilding and trying a real share. Connect at startup will not wait for a password.</p>
+
+  <h2>Out of scope</h2>
+  <div class="boundary">No in-app SMB client, no Helm-stored SMB passwords, no NFS/WebDAV kinds, no dialog layout redesign, no macOS/Windows change.</div>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Desktop Linux GTK mount — 1 task.</li>
+    <li>CLI TTY inherit, silent auto-reconnect, docs — 1 task.</li>
+  </ul>
+</body>
+</html>

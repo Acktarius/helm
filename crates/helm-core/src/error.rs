@@ -627,6 +627,24 @@ impl From<crate::HotlistError> for CoreError {
     }
 }
 
+/// Local `file.open_system` keeps the xdg-open hint. GVfs/GTK/SMB mount
+/// failures must not tell the user to install that helper.
+fn system_open_launch_action(reason: &str) -> &'static str {
+    if system_open_reason_is_gvfs_mount(reason) {
+        "check the GVfs/SMB share and try again"
+    } else {
+        "check that a system opener (e.g. xdg-open) is installed and try again"
+    }
+}
+
+fn system_open_reason_is_gvfs_mount(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    lower.contains("gvfs")
+        || lower.contains("gtk")
+        || lower.contains("`gio`")
+        || lower.contains("smb://")
+}
+
 /// Machine-readable classification for [`From<CoreError> for ApiError`] —
 /// every [`CoreError`] variant maps to its own [`helm_api::ApiErrorKind`],
 /// per the group-7 brief's "map them faithfully, do not collapse everything
@@ -906,10 +924,10 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some(path.clone()),
             Some("use a local path, or copy the file out first"),
         ),
-        CoreError::SystemOpenLaunch { .. } => (
+        CoreError::SystemOpenLaunch { reason } => (
             Kind::SystemOpenLaunch,
             None,
-            Some("check that a system opener (e.g. xdg-open) is installed and try again"),
+            Some(system_open_launch_action(reason)),
         ),
         CoreError::MultiRenameCollision => (
             Kind::MultiRenameCollision,

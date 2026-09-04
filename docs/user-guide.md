@@ -195,13 +195,17 @@ as local disks.
 
 **NAS / SMB:** select SMB in the same dialog and enter host and share. **Open** is the
 primary action (there is no Preview click). Helm shows the exact OS command so you can
-copy it; Open runs that command (`gio mount` on Linux) so the OS can show its login
-dialog. If a matching network Location appears, Helm opens it in the pane that invoked
-the dialog. If the mount fails or the share never appears, the dialog shows that typed
-error and the pane stays put — Helm does not announce that a file manager opened.
-Optional nickname plus **Connect at startup** saves a `kind=smb` row with host and share
-and **no** password. Startup remount asks the OS for that URL with a short wait; Helm
-still does not mount the share itself. The OS owns credentials, authentication, and
+copy it. On Linux desktop, Open asks GVfs to mount and the OS shows its login dialog
+(GTK/GVfs); you do not run `gio mount` in a terminal to authenticate. If the share is
+already mounted, Open just goes there — Helm does not treat “already mounted” as an
+error. `helm-cli smb-assist --open` may prompt in that terminal instead. If a matching
+network Location
+appears, Helm opens it in the pane that invoked the dialog. If the mount fails or the
+share never appears, the dialog shows that typed error and the pane stays put — Helm
+does not announce that a file manager opened. Optional nickname plus **Connect at
+startup** saves a `kind=smb` row with host and share and **no** password. Startup remount
+asks the OS for that URL with a short silent wait and no login dialog; Helm still does
+not mount the share itself. The OS owns credentials, authentication, and
 mounting. The menu shows mounted and saved rows
 immediately, followed by the current cached discovery results. Opening the menu does
 not start a network browse. While it stays open, late candidates appear and candidates

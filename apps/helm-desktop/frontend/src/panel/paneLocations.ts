@@ -112,8 +112,11 @@ export function composeLocationStrip(locations: readonly LocationInfo[], connect
       availabilityCopy: availabilityCopy(location.availability), action: "open", actionCopy: "Open", locationIdForOpen: location.id });
   }
   for (const connection of connections) {
-    if (seen.has(connection.location_id)) continue;
-    seen.add(connection.location_id);
+    const mounted = items.find((item) => item.action === "open" && item.locationId === connection.location_id);
+    if (mounted && mounted.action === "open") {
+      mounted.label = connection.nickname;
+      continue;
+    }
     const common = { locationId: connection.location_id, label: connection.nickname, availability: connection.availability,
       availabilityCopy: availabilityCopy(connection.availability) };
     items.push(connection.connected

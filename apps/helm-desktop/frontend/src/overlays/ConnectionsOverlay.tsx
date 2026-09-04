@@ -582,23 +582,21 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
                     >
                       Edit
                     </button>
-                    <Show
-                      when={entry.connected}
-                      fallback={
-                        <button
-                          type="button"
-                          class="shell-overlay__btn"
-                          data-testid={`connections-connect-${entry.nickname}`}
-                          disabled={busy()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onConnect(entry.nickname);
-                          }}
-                        >
-                          Connect
-                        </button>
-                      }
-                    >
+                    <Show when={!entry.connected}>
+                      <button
+                        type="button"
+                        class="shell-overlay__btn"
+                        data-testid={`connections-connect-${entry.nickname}`}
+                        disabled={busy()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onConnect(entry.nickname);
+                        }}
+                      >
+                        Connect
+                      </button>
+                    </Show>
+                    <Show when={entry.connected && entry.kind !== "smb"}>
                       <button
                         type="button"
                         class="shell-overlay__btn"

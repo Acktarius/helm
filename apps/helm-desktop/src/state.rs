@@ -261,6 +261,9 @@ impl ShellState {
             workspace.set_credential_store(Arc::new(FakeCredentialStore::new()));
         }
 
+        #[cfg(target_os = "linux")]
+        crate::gvfs_mount::attach_linux_gvfs_opener(&mut workspace);
+
         let auto_reconnect =
             workspace.run_auto_reconnect(&helm_core::AutoReconnectOptions::default());
         let (session_error, session_load_error, tab_failures) = match resolve_session_store() {

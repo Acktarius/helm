@@ -26,6 +26,7 @@
 //! | [`session_file`] | session file path policy (`HELM_SESSION_FILE` / platform default) |
 //! | [`bridge`] | the only place the renderer meets `helm-api` — forwards, never decides |
 //! | [`events`] | forwarding core's invalidation events to the webview |
+//! | [`gvfs_mount`] | Linux-only GIO/GTK `SystemOpener` for SMB Open |
 //! | [`webkit`] | the Linux blank-window workaround R9 found |
 //! | [`e2e_bridge`] | feature-gated Playwright ↔ WebKitGTK control server |
 //! | [`error`] | what a failure looks like on the wire |
@@ -38,6 +39,8 @@ pub mod connections_file;
 mod e2e_bridge;
 mod error;
 mod events;
+#[cfg(target_os = "linux")]
+mod gvfs_mount;
 pub mod hotlist_file;
 pub mod keymap_file;
 mod networking_autorun;

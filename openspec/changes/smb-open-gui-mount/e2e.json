@@ -1,0 +1,12 @@
+{
+  "change": "smb-open-gui-mount",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "cli-smb-open-inherits-stdio",
+      "cmd": "bash openspec/changes/smb-open-gui-mount/scripts/e2e-smb-open-gui-mount.sh",
+      "expect": "SMB_OPEN_GUI_MOUNT_OK .*gio_stdin_not_null=true .*skip_listed=true .*secrets=false",
+      "timeoutMs": 180000
+    }
+  ]
+}

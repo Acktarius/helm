@@ -545,4 +545,37 @@ mod tests {
         assert_ne!(nested.id, a.id);
         assert!(nested.root.ends_with("home/helm"));
     }
+
+    /// Cinnamon GVfs mounts the share as `smb-share:server=…,share=…`, not a cifs row.
+    #[test]
+    fn matching_smb_network_location_accepts_linux_gvfs_smb_share_root() {
+        let loc = Location::from_drive_entry(&entry(
+            "/run/user/1000/gvfs/smb-share:server=atheneum.local.,share=storage",
+            "smb-share:server=atheneum.local.,share=storage",
+            VolumeKind::Network,
+        ));
+        let hit = matching_smb_network_location(
+            "atheneum.local.",
+            Some("storage"),
+            std::slice::from_ref(&loc),
+        )
+        .expect("GVfs smb-share path must match host and share");
+        assert_eq!(hit.id, loc.id);
+    }
+
+    /// The GVfs FUSE parent is Local and has neither host nor share.
+    #[test]
+    fn matching_smb_network_location_ignores_local_gvfs_fuse_parent() {
+        let loc =
+            Location::from_drive_entry(&entry("/run/user/1000/gvfs", "gvfs", VolumeKind::Local));
+        assert!(
+            matching_smb_network_location(
+                "atheneum.local.",
+                Some("storage"),
+                std::slice::from_ref(&loc),
+            )
+            .is_none(),
+            "Local GVfs FUSE root must not match an SMB Open"
+        );
+    }
 }

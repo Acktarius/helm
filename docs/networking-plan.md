@@ -45,7 +45,8 @@ holds non-secret fields only; passwords never touch TOML.
 
 ADR-0038 decided against an in-app SMB client for MVP: no GPL `libsmbclient`, no
 0.x pure-Rust SMB crate in the default build. Instead `crates/helm-platform/src/drives.rs`
-enumerates what the OS already mounted — Linux `/proc/mounts`, macOS `mount(8)`,
+enumerates what the OS already mounted — Linux `/proc/mounts` (including GVfs
+`smb-share:` directories under `fuse.gvfsd-fuse`), macOS `mount(8)`,
 Windows drive types and UNC roots — classifies network filesystems as
 `VolumeKind::Network`, and Helm lists them as `LocationKind::Network` opened
 through `LocalProvider`.
@@ -241,19 +242,22 @@ ADR-0090 accepts this boundary for Slice 6:
   canonical `smb://host/share` URL, exact copyable command text, and structured
   mount argv.
 - **Copy command** copies that text; Helm never executes the copyable string.
-- **Open** (no Preview click) runs the planner mount argv (`gio mount` on Linux)
-  so the OS can show its credential dialog. If a matching network Location is
-  already listed, Helm opens it and does not spawn. After the wait, a matching
-  Location opens in the invoking pane; an opener error or missing Location is a
-  typed failure with the pane unchanged.
-- **Connect at startup** for a flagged saved `kind=smb` row uses the same argv
-  with a short wait so launch is not blocked on a password dialog. Helm still does
-  not claim it mounted the share.
+- **Open** (no Preview click): on Linux desktop, GIO `mount_enclosing_volume`
+  with GTK `MountOperation` so the OS credential dialog can appear (not “spawn
+  `gio mount` so a dialog appears”). CLI `--open` spawns planner `gio mount`
+  with inherited stdio. If a matching network Location is already listed, Helm
+  opens it and does not spawn. After the wait, a matching Location opens in the
+  invoking pane; an opener error or missing Location is a typed failure with the
+  pane unchanged. Preview/Copy may still show `gio mount` as the copyable command.
+- **Connect at startup** for a flagged saved `kind=smb` row uses a silent short
+  spawn of the planner argv (stdin discarded, no GTK dialog) so launch is not
+  blocked on a password dialog. Helm still does not claim it mounted the share.
 
 Success is “a matching network Location is listed (and opened when a pane is
 given),” not “the handler started.” This refines rather than reverses ADR-0038:
-Helm does not hold SMB credentials or own mount lifecycle. Interactive Open and
-startup remount both use mount argv; startup uses a shorter wait.
+Helm does not hold SMB credentials or own mount lifecycle. Linux desktop Open
+uses the GTK/GVfs dialog; CLI Open inherits a TTY; startup remount is a silent
+short spawn.
 
 ### 4.4 Manual add is first-class and shipped
 

@@ -30,7 +30,7 @@ describe("location strip composer", () => {
     const saved = connection({ location_id: "shared", connected: true, nickname: "duplicate" });
     const disconnected = connection({ location_id: "saved", nickname: "saved" });
     expect(composeLocationStrip([mounted, local], [disconnected, saved])).toEqual([
-      { locationId: "shared", label: "Mounted", kind: "Remote", root: "/", totalBytes: null, availableBytes: null, capacityCopy: "Space unknown", usedRatio: null, availability: "Available", availabilityCopy: "Available", action: "open", actionCopy: "Open", locationIdForOpen: "shared" },
+      { locationId: "shared", label: "duplicate", kind: "Remote", root: "/", totalBytes: null, availableBytes: null, capacityCopy: "Space unknown", usedRatio: null, availability: "Available", availabilityCopy: "Available", action: "open", actionCopy: "Open", locationIdForOpen: "shared" },
       { locationId: local.id, label: "Home", kind: "Local", root: "/", totalBytes: null, availableBytes: null, capacityCopy: "Space unknown", usedRatio: null, availability: "Available", availabilityCopy: "Available", action: "open", actionCopy: "Open", locationIdForOpen: local.id },
       { locationId: "saved", label: "saved", availability: "Unknown", availabilityCopy: "Availability unknown", action: "connect", actionCopy: "Disconnected — Connect", nickname: "saved" },
     ]);
@@ -63,5 +63,28 @@ describe("location strip composer", () => {
       ...locations.map((item) => item.id), ...connections.slice(5).map((item) => item.location_id),
     ]);
     expect(items.at(-1)).toMatchObject({ locationId: "c39", action: "connect" });
+  });
+  it("uses a saved SMB nickname on the matching GVfs network Location so Open stays clickable", () => {
+    const gvfs = location({
+      id: "loc:/run/user/1000/gvfs/smb-share:server=atheneum.local.,share=storage",
+      label: "smb-share:server=atheneum.local.,share=storage",
+      kind: "Network",
+      root: "/run/user/1000/gvfs/smb-share:server=atheneum.local.,share=storage",
+    });
+    const storage = connection({
+      nickname: "Storage",
+      kind: "smb",
+      host: "atheneum.local.",
+      share: "storage",
+      connected: true,
+      location_id: gvfs.id,
+    });
+    const items = composeLocationStrip([gvfs], [storage]);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      label: "Storage",
+      action: "open",
+      locationIdForOpen: gvfs.id,
+    });
   });
 });

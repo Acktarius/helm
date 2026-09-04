@@ -499,12 +499,7 @@ export function createConnectionsController(deps: {
     if (entry == null) {
       throw new Error(`unknown connection: ${nickname}`);
     }
-    const id = sftpLocationId(
-      entry.username,
-      entry.host,
-      entry.port,
-      entry.remote_root ?? "/",
-    );
+    const id = entry.location_id;
     state = { ...state, loading: true, error: null };
     try {
       await deps.dispatch({

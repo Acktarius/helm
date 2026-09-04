@@ -3,6 +3,8 @@
 - **Status**: Accepted
 - **Date**: 2026-09-01
 - **Amended**: 2026-09-01 (interactive Open uses mount argv, not `xdg-open`)
+- **Amended**: 2026-09-01 (Linux desktop Open is GIO + GTK `MountOperation`; CLI `--open` inherits stdio; auto-reconnect is a silent short spawn)
+- **Amended**: 2026-09-01 (Linux GVfs `smb-share:` Locations; “already mounted” is success)
 - **Area**: helm-platform / helm-core / helm-cli / desktop / connection-manager
 - **Related**: openspec/changes/archive/2026-09-01-networking-smb-open-save-reconnect/,
   openspec/changes/archive/2026-09-01-smb-open-uses-os-mount/,
@@ -25,18 +27,27 @@ do not reach the opener.
 
 Revise the handoff:
 
-- **Interactive Open / connect** spawns the planner’s structured mount argv
-  (Linux: `gio mount <url>`; macOS `open`; Windows `explorer` UNC) and waits
-  until the child exits or five minutes, then detaches. That is what lets the
-  OS show its login dialog. Success is a matching OS **network Location**
-  opened in the caller pane when provided. Already-listed matches MUST NOT
-  spawn. A matching Location after invoke wins even if the child exited
-  non-zero. Opener error with no Location, or a missing Location after a
-  successful child, is a typed failure; the pane stays put. Helm MUST NOT
-  claim it mounted the share or that a file manager opened.
+- **Interactive Open / connect (Linux desktop)** mounts via GIO
+  `mount_enclosing_volume` with GTK `MountOperation` (five-minute bound). That
+  is the OS login dialog. Helm does not spawn `gio mount` as the way to show
+  it, and never reads the password.
+- **Interactive Open (CLI / TTY)** spawns the planner’s structured mount argv
+  (Linux: `gio mount <url>`; macOS `open`; Windows `explorer` UNC) with
+  **inherited stdio** so a terminal can prompt, and waits until the child
+  exits or five minutes, then detaches.
+- Success is a matching OS **network Location** opened in the caller pane when
+  provided. Already-listed matches MUST NOT spawn. A matching Location after
+  invoke wins even if the child exited non-zero. On Linux, GVfs FUSE
+  `smb-share:server=…,share=…` directories are those network Locations;
+  `gio`/`GIO` “already mounted” is treated as opener success, not a typed
+  failure. Opener error with no Location,
+  or a missing Location after a successful child, is a typed failure; the pane
+  stays put. Helm MUST NOT claim it mounted the share or that a file manager
+  opened.
 - **Startup auto-reconnect** for saved `kind=smb` with `auto_reconnect = true`
-  uses the same sequence with the short (~2s) wait bound and does not open a
-  pane, so workspace open is not blocked on a password dialog.
+  uses a silent short (~2s) spawn of the planner argv (stdin/stdout discarded,
+  no GTK dialog) and does not open a pane, so workspace open is not blocked on
+  a password dialog.
 - **Saved kind `smb`** is first-class in `connections.toml`: nickname, host,
   share, `auto_reconnect`. No SMB password in Helm, the API, or the keychain
   path used for SFTP.
@@ -61,8 +72,8 @@ Local `file.open_system` stays detached.
 
 ### Positive
 
-- Open means the pane, or an honest error, and Linux users see the OS login
-  dialog.
+- Open means the pane, or an honest error. Linux desktop users see the OS
+  (GVfs/GTK) login dialog; CLI `--open` can prompt on a TTY.
 - Saved SMB places reconnect at startup without a Helm password prompt.
 - CLI, desktop dialog, and connection manager share one planner and one Open
   sequence for `locations.open_smb_assist`.

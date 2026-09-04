@@ -669,12 +669,14 @@ helm-cli smb-assist nas.example "Team Files" --open
 ```
 
 The desktop **Add network location** SMB form uses **Open** (no Preview click) and the
-same plan. Copying the command never executes it. Open navigates the pane when the OS
-mount appears as a network Location; opener or missing-Location failures stay typed and
-do not claim success. Helm never collects SMB credentials or owns mount lifecycle
-(ADR-0090 / ADR-0092). Interactive Open and connect spawn the planner mount argv
-(`gio mount <url>` on Linux) so the OS credential dialog can appear. Connect at
-startup for a flagged `kind=smb` row uses the same argv with a short wait. Helm
+same plan. Copying the command never executes it. On Linux desktop, Open asks GVfs to
+mount via GTK `MountOperation` so the OS credential dialog can appear; spawning
+`gio mount` is not how that dialog is shown. `helm-cli smb-assist --open` runs the
+planner `gio mount` argv with inherited stdio so a TTY can prompt. Open navigates the
+pane when the OS mount appears as a network Location; opener or missing-Location
+failures stay typed and do not claim success. Helm never collects SMB credentials or
+owns mount lifecycle (ADR-0090 / ADR-0092). Connect at startup for a flagged
+`kind=smb` row uses a silent short spawn of the planner argv (no GTK dialog). Helm
 does not claim it mounted the share itself.
 
 **Linux (CIFS/SMB example):**

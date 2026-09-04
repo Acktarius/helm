@@ -145,7 +145,7 @@ describe("loadLocationMenu", () => {
 
     const loading = loadLocationMenu();
     await vi.waitFor(() => {
-      expect(executeMock).toHaveBeenCalledWith("locations.list", { refresh: false });
+      expect(executeMock).toHaveBeenCalledWith("locations.list", { refresh: true });
     });
     expect(queryMock).not.toHaveBeenCalled();
 

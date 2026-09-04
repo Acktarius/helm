@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use helm_platform::opener::{SMB_INTERACTIVE_MOUNT_WAIT, SMB_URL_WAIT_BUDGET};
 use helm_vfs::SftpConnectOptions;
 
+use crate::command::PaneSide;
 use crate::connections::{ConnectionKind, ConnectionStore, SavedConnection};
 use crate::error::{CoreError, Result};
 
@@ -81,6 +82,16 @@ impl Workspace {
     /// [`CoreError::ConnectionsNotFound`] for unknown nicknames (or no store);
     /// same connect errors as [`Self::connect_sftp`].
     pub fn connect_saved(&mut self, nickname: &str, opts: &AutoReconnectOptions) -> Result<String> {
+        self.connect_saved_with_pane(nickname, opts, None)
+    }
+
+    /// Same as [`Self::connect_saved`], with an optional drive-menu pane.
+    pub fn connect_saved_with_pane(
+        &mut self,
+        nickname: &str,
+        opts: &AutoReconnectOptions,
+        pane: Option<PaneSide>,
+    ) -> Result<String> {
         let saved = match &self.connection_store {
             Some(store) => store.get(nickname)?,
             None => return Err(CoreError::ConnectionsNotFound(nickname.to_owned())),
@@ -105,26 +116,28 @@ impl Workspace {
                 SMB_INTERACTIVE_MOUNT_WAIT,
                 true,
                 "connections.connect",
+                pane,
             ),
         }
     }
 
     /// Open sequence for a saved SMB row. Password is never read.
     ///
-    /// `open_pane` opens a matching network Location in the workspace active
-    /// pane (CLI `connections.connect` has no pane argument). Auto-reconnect
-    /// passes `false` and the short wait bound.
+    /// `open_pane` opens a matching network Location. `pane` overrides the
+    /// workspace active side when the drive menu named one. Auto-reconnect
+    /// passes `open_pane = false` and the short wait bound.
     fn connect_saved_smb(
         &mut self,
         saved: SavedConnection,
         budget: std::time::Duration,
         open_pane: bool,
         command_id: &str,
+        pane: Option<PaneSide>,
     ) -> Result<String> {
         let share = require_smb_share(&saved)?;
         let id = self.ensure_smb_network_location(&saved.host, share, budget, command_id)?;
         if open_pane {
-            let pane = self.active_side();
+            let pane = pane.unwrap_or_else(|| self.active_side());
             self.open_location(&id, pane)?;
         }
         Ok(id)
@@ -153,9 +166,13 @@ impl Workspace {
             let nickname = saved.nickname.clone();
             let result = match saved.kind {
                 ConnectionKind::Sftp => self.connect_saved(&nickname, opts),
-                ConnectionKind::Smb => {
-                    self.connect_saved_smb(saved, SMB_URL_WAIT_BUDGET, false, "connections.connect")
-                }
+                ConnectionKind::Smb => self.connect_saved_smb(
+                    saved,
+                    SMB_URL_WAIT_BUDGET,
+                    false,
+                    "connections.connect",
+                    None,
+                ),
             };
             match result {
                 Ok(_) => report.connected_nicknames.push(nickname),

@@ -268,6 +268,9 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
         />
       </div>
       <div class="locations-menu__body">
+        <Show when={error()}>
+          {(text) => <p class="locations-menu__error" role="alert">{text()}</p>}
+        </Show>
         <Show when={loadError()}>
           {(text) => <p class="locations-menu__error" role="alert">{text()}</p>}
         </Show>
@@ -382,9 +385,6 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
               </ul>
             </Show>
           </section>
-        </Show>
-        <Show when={error()}>
-          {(text) => <p class="locations-menu__error" role="alert">{text()}</p>}
         </Show>
       </div>
       <div class="locations-menu__footer">
