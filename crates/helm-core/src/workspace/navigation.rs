@@ -132,12 +132,15 @@ impl Workspace {
     /// history bookkeeping.
     ///
     /// # Ordering (Task 5.3)
-    /// `target` is resolved and a brand new session is opened FIRST; the
-    /// tab is only ever touched once that has already succeeded. A failed
-    /// `open_session` returns here with the tab completely untouched — its
-    /// path, session, cursor, selection, and history are exactly what they
-    /// were before this call. See [`Tab::apply_navigation`]'s doc comment
-    /// for the rest of this guarantee.
+    /// `target` is resolved and a brand new session is opened FIRST; the tab
+    /// is only touched once that has succeeded. Local targets also complete
+    /// their metadata/directory check before this point, so a missing or
+    /// non-directory Local target returns with path, session, cursor,
+    /// selection, and history untouched. Network targets intentionally skip
+    /// that synchronous check: navigation replaces the tab immediately and
+    /// a provider list error makes the new session `Failed` in the
+    /// background. See [`Tab::apply_navigation`]'s doc comment for the state
+    /// reset after a successful replacement.
     pub(super) fn navigate_tab(
         &mut self,
         side: PaneSide,
@@ -155,9 +158,15 @@ impl Workspace {
             })?
             .id();
 
-        // The fallible step: resolve + open. Nothing about the tab has been
-        // touched yet, and nothing below can fail.
-        let locations = self.cached_drive_locations();
+        // The synchronous fallible step: resolve + open (plus Local metadata
+        // preflight). Nothing about the tab has been touched yet, and nothing
+        // below can fail. A Network list failure belongs to the new session's
+        // asynchronous state and does not return through this call.
+        let locations: Vec<_> = self
+            .cached_locations_with_access()
+            .into_iter()
+            .map(|(location, _)| location)
+            .collect();
         let new_session = open_session(&self.mounts, &target, &self.clock, &locations)?;
 
         self.bus.spawn_pump(side, tab_id, new_session.events());
@@ -753,38 +762,102 @@ mod tests {
         local_gate.release();
     }
 
-    /// workspace-session spec scenario: a tab at `/a` navigating to a
-    /// nonexistent path returns a typed error and still reports `/a` with
-    /// its prior contents. This is the mutation-tested guard: swap the
-    /// production ordering (replace-then-open) and this must fail.
+    /// Local navigation keeps its fail-before-replace contract for both a
+    /// missing target and a file target. Every piece of tab state survives:
+    /// path, listing, cursor, selection, and both history stacks.
     #[test]
-    fn failed_navigation_leaves_the_tab_on_its_original_path_with_prior_contents() {
-        let vfs = FakeVfs::builder().dir("/a").file("/a/keep.txt", 1).build();
-        let mut ws = workspace(vfs, "/a", "/a");
+    fn failed_local_navigation_leaves_all_tab_state_unchanged() {
+        let vfs = FakeVfs::builder()
+            .dir("/prior")
+            .dir("/a")
+            .file("/a/keep.txt", 1)
+            .file("/a/selected.txt", 2)
+            .file("/not-a-directory", 3)
+            .build();
+        let mut ws = workspace(vfs, "/prior", "/a");
+        ws.navigate(PaneSide::Left, vp("/a"))
+            .expect("seed one back-history entry");
+        wait_tab_complete(&ws, PaneSide::Left);
 
-        let err = ws
-            .navigate(PaneSide::Left, vp("/a/does-not-exist"))
-            .expect_err("navigating to a nonexistent path must fail");
-        assert!(matches!(err, CoreError::Vfs(_)));
-
-        let tab = ws.column(PaneSide::Left).active();
-        assert_eq!(
-            tab.path(),
-            &vp("/a"),
-            "the tab must still be on its original path"
-        );
-        let names: Vec<String> = tab
+        let keep_id = ws
+            .column(PaneSide::Left)
+            .active()
             .session()
-            .query_window(0, 10)
-            .rows
+            .view_ids()
             .into_iter()
-            .map(|r| r.name)
-            .collect();
-        assert_eq!(
-            names,
-            vec!["keep.txt".to_owned()],
-            "the tab's prior contents must be intact after a failed navigation"
-        );
+            .find(|id| {
+                ws.column(PaneSide::Left)
+                    .active()
+                    .session()
+                    .entry(*id)
+                    .is_some_and(|row| row.name == "keep.txt")
+            })
+            .expect("keep.txt id");
+        let selected_id = ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .view_ids()
+            .into_iter()
+            .find(|id| {
+                ws.column(PaneSide::Left)
+                    .active()
+                    .session()
+                    .entry(*id)
+                    .is_some_and(|row| row.name == "selected.txt")
+            })
+            .expect("selected.txt id");
+        {
+            let tab = ws.column_mut(PaneSide::Left).active_mut();
+            tab.set_cursor(Some(keep_id));
+            tab.selection_mut().insert(selected_id);
+        }
+
+        let before = {
+            let tab = ws.column(PaneSide::Left).active();
+            (
+                tab.path().clone(),
+                tab.query_window(0, 10),
+                tab.cursor(),
+                tab.selection().clone(),
+                tab.history().clone(),
+            )
+        };
+
+        for (target, expected) in [
+            (
+                "/does-not-exist",
+                helm_vfs::VfsError::NotFound {
+                    path: "/does-not-exist".to_owned(),
+                },
+            ),
+            (
+                "/not-a-directory",
+                helm_vfs::VfsError::NotADirectory {
+                    path: "/not-a-directory".to_owned(),
+                },
+            ),
+        ] {
+            let err = ws
+                .navigate(PaneSide::Left, vp(target))
+                .expect_err("invalid local target must fail before replacing the tab");
+            assert_eq!(err, CoreError::Vfs(expected));
+
+            let tab = ws.column(PaneSide::Left).active();
+            assert_eq!(tab.path(), &before.0, "path changed after {target}");
+            assert_eq!(
+                tab.query_window(0, 10),
+                before.1,
+                "listing changed after {target}"
+            );
+            assert_eq!(tab.cursor(), before.2, "cursor changed after {target}");
+            assert_eq!(
+                tab.selection(),
+                &before.3,
+                "selection changed after {target}"
+            );
+            assert_eq!(tab.history(), &before.4, "history changed after {target}");
+        }
     }
 
     /// workspace-session spec scenario: parent on `/a/b` navigates to `/a`.

@@ -151,6 +151,11 @@ use crate::viewer::ViewerSession;
 /// nested SFTP mount, …) — matching a Location's root against that
 /// shortened path can never find it, even when the untouched logical `path`
 /// plainly falls under it.
+///
+/// That same class controls the synchronous preflight. Local targets must
+/// pass `metadata` and be directories before a caller may replace a tab.
+/// Network targets skip metadata and start their listing immediately; a bad
+/// target is then reported by the background listing as `Failed`.
 fn open_session(
     mounts: &MountedProvider,
     path: &VPath,
@@ -158,7 +163,16 @@ fn open_session(
     locations: &[Location],
 ) -> Result<ListingSession> {
     let (provider, relative) = mounts.resolve(path)?;
-    let policy = resolve_listing_policy(provider.kind(), path, locations);
+    let class = crate::listing_deadline::classify_listing_budget(provider.kind(), path, locations);
+    let policy = crate::ListingBudgets::default().for_class(class);
+    if class == crate::listing_deadline::ListingBudgetClass::Local {
+        let meta = provider.metadata(&relative).map_err(CoreError::from)?;
+        if !meta.is_dir() {
+            return Err(CoreError::Vfs(helm_vfs::VfsError::NotADirectory {
+                path: relative.display(),
+            }));
+        }
+    }
     open_resolved_session(provider, relative, clock, policy)
 }
 
@@ -179,25 +193,16 @@ fn resolve_listing_policy(
 /// — remote restore ([`session_persist::open_sftp_session`]) computes its own,
 /// since its provider kind is already known to be remote before it gets
 /// here). Remote restore uses this after checking the provider kind so the
-/// check and open cannot resolve through different mounts.
+/// check and open cannot resolve through different mounts. This function
+/// deliberately performs no metadata call: ordinary callers preflight Local
+/// targets in [`open_session`], while this function's other caller has
+/// already proved that its provider is remote.
 fn open_resolved_session(
     provider: Arc<dyn helm_vfs::VfsProvider + Send + Sync>,
     relative: VPath,
     clock: &Arc<dyn Clock>,
     policy: crate::ListingDeadlinePolicy,
 ) -> Result<ListingSession> {
-    // Fail closed for missing / non-directory targets *before* replacing a
-    // tab session. `ListingSession::open*` no longer waits on `list`, so
-    // this cheap metadata probe restores navigate's "open fails → tab
-    // untouched" contract without stalling on a hung readdir. (A hung
-    // `metadata` call is a separate hostility; listing deadlines cover
-    // the enumerate path.)
-    let meta = provider.metadata(&relative).map_err(CoreError::from)?;
-    if !meta.is_dir() {
-        return Err(CoreError::Vfs(helm_vfs::VfsError::NotADirectory {
-            path: relative.display(),
-        }));
-    }
     ListingSession::open_with_watch_and_deadlines(provider, relative, Arc::clone(clock), policy)
 }
 

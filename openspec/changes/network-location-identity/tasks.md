@@ -13,10 +13,10 @@
 
 ## 3. Non-blocking network preflight
 
-- [ ] 3.1 Refactor `open_session` / `open_resolved_session` so the existing budget classification decides whether metadata preflight is required: Local keeps the synchronous directory check; Network and Remote open the background `ListingSession` without calling `provider.metadata()` first
-- [ ] 3.2 Prove with a blocking fake provider that network navigation returns after starting the listing, reaches the existing stalled state under the injected clock, and remains cancellable; assert the blocking metadata method was never entered
-- [ ] 3.3 Preserve the local contract with regressions for nonexistent and non-directory targets: return a typed error and leave path, listing, cursor, selection, and history untouched
-- [ ] 3.4 Prove a network missing/non-directory/provider failure becomes a failed listing rather than false success, and document the deliberate local/network navigation difference in the workspace-session spec
+- [x] 3.1 Refactor `open_session` / `open_resolved_session` so the existing budget classification decides whether metadata preflight is required: Local keeps the synchronous directory check; Network and Remote open the background `ListingSession` without calling `provider.metadata()` first
+- [x] 3.2 Prove with a blocking fake provider that network navigation returns after starting the listing, reaches the existing stalled state under the injected clock, and remains cancellable; assert the blocking metadata method was never entered
+- [x] 3.3 Preserve the local contract with regressions for nonexistent and non-directory targets: return a typed error and leave path, listing, cursor, selection, and history untouched
+- [x] 3.4 Prove a network missing/non-directory/provider failure becomes a failed listing rather than false success, and document the deliberate local/network navigation difference in the workspace-session spec
 
 ## 4. Locations overlay noise
 
