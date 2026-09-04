@@ -119,3 +119,16 @@ export function refreshPane(
     Execute: { id: "nav.refresh" },
   });
 }
+
+/**
+ * Stop one pane's active tab's in-flight enumeration. `Command::CancelListing`
+ * is a unit variant — it serializes as the bare string `"CancelListing"`, no
+ * tab field, because `gateway.addressed` already activates the pane's tab
+ * before dispatching the mutation.
+ */
+export function cancelPaneListing(
+  gateway: CoreCommandGateway,
+  intent: PaneChromeActionIntent,
+): Promise<AddressedOutcome> {
+  return addressedProjection(gateway, intent, "CancelListing");
+}

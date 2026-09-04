@@ -31,8 +31,8 @@ import { createFilePanelForcedRefreshEffect } from "./filePanelForcedRefresh";
 import { HELM_DRAG_MIME, type DragSource } from "./dragDrop";
 import { createStatusController, filterMatchStatus } from "./quickFilter";
 import { registerQuickFilter } from "./quickFilterFocus";
-import { panelEmptyCopy, panelState, panelStatus } from "./panelState";
-import { paneBreadcrumbTestId, paneDriveMenuTestId, paneRefreshTestId, paneRowsTestId, paneSortTestId } from "./paneTestIds";
+import { panelEmptyCopy, panelState, panelStatus, panelWorkingIndicator } from "./panelState";
+import { paneBreadcrumbTestId, paneCancelTestId, paneDriveMenuTestId, paneProgressTestId, paneRefreshTestId, paneRetryTestId, paneRowsTestId, paneSortTestId } from "./paneTestIds";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { paneCapacityPresentation } from "./paneCapacity";
 import { providerChipClass, providerGlyph, providerPresentation } from "./paneLocations";
@@ -431,7 +431,7 @@ export function FilePanel(props: FilePanelProps) {
     const s = state();
     return s.kind === "failed" ? s.message : null;
   };
-  const listingBusy = () => ["loading", "streaming", "slow"].includes(state().kind);
+  const listingBusy = () => ["loading", "streaming", "slow", "stalled"].includes(state().kind);
   const emptyCopy = () => panelEmptyCopy(chrome()?.filter ?? null);
   const paneLabel = () => `${props.side === "left" ? "Left" : "Right"} pane`;
   const capacityPending = () => props.capacityPending || capacityRevision() !== settledCapacityRevision();
@@ -492,6 +492,11 @@ export function FilePanel(props: FilePanelProps) {
   async function refreshCurrentPane() {
     const request = held() ?? windowFor(currentViewport(), listingTotal());
     await sortOrchestrator.refresh(request);
+  }
+
+  async function cancelCurrentPaneListing() {
+    const request = held() ?? windowFor(currentViewport(), listingTotal());
+    await sortOrchestrator.cancel(request);
   }
 
   function openKeyboardContextMenu(event: KeyboardEvent) {
@@ -667,7 +672,7 @@ export function FilePanel(props: FilePanelProps) {
         class="panel__status"
         classList={{
           "panel__status--streaming": state().kind === "streaming",
-          "panel__status--slow": state().kind === "slow",
+          "panel__status--slow": state().kind === "slow" || state().kind === "stalled",
         }}
         data-testid={`pane-${props.side}-status`}
         data-announcement-count={announcementCount()}
@@ -675,6 +680,26 @@ export function FilePanel(props: FilePanelProps) {
         aria-live="polite"
         aria-atomic="true"
       >{statusMessage()}</p>
+      <Show when={panelWorkingIndicator(state())}>
+        <div
+          class="progress-strip__track panel__progress"
+          data-testid={paneProgressTestId(props.side)}
+          role="progressbar"
+          aria-label={`${paneLabel()} listing progress`}
+        >
+          <div class="progress-strip__bar progress-strip__bar--indeterminate" />
+        </div>
+      </Show>
+      <Show when={state().kind === "stalled"}>
+        <button
+          type="button"
+          class="panel__cancel"
+          data-testid={paneCancelTestId(props.side)}
+          onClick={() => void cancelCurrentPaneListing()}
+        >
+          Cancel
+        </button>
+      </Show>
       <div class="panel__sort" role="group" aria-label={`${paneLabel()} sort controls`}>
         <For each={headers()}>
           {(header) => (
@@ -694,6 +719,16 @@ export function FilePanel(props: FilePanelProps) {
       </div>
       <Show when={failureMessage()}>
         {(message) => <p class="panel__error" role="alert" data-testid={`pane-${props.side}-listing-error`}>{message()}</p>}
+      </Show>
+      <Show when={state().kind === "failed" || state().kind === "cancelled"}>
+        <button
+          type="button"
+          class="panel__retry"
+          data-testid={paneRetryTestId(props.side)}
+          onClick={() => void refreshCurrentPane()}
+        >
+          Retry
+        </button>
       </Show>
       {/* The scroller stays mounted in every state — `fetchWindow` reads its
           `clientHeight` to size the first request, so it must exist before

@@ -868,6 +868,52 @@ body {
   font-weight: 600;
 }
 
+/* Indeterminate working indicator: the shared progress-strip track/bar,
+   under the status line instead of flexing in a row. `.panel` is a column
+   flex container, so the shared `.progress-strip__track` rule's `flex: 1`
+   (written for a row layout) would grow this to share the pane's free
+   *height* with `.panel__scroller` — the same main-axis hazard
+   `.find-overlay__progress` guards against with `flex: none`.
+   Cross axis differs from that precedent, though: this rule has *inline*
+   margins (`--space-3` gutters either side), where
+   `.find-overlay__progress` only has `margin-block`. Pairing inline
+   margins with `width: 100%` (as a first pass here did) over-constrains
+   the cross axis — the margin box becomes `100% + 2 × --space-3` inside a
+   `100%` line, and nothing in `.panel`/`.pane` clips the overflow, so the
+   indicator spills into the neighbouring pane. Leaving `width` undeclared
+   keeps the cross size `auto`, and `align-items: stretch` sizes the margin
+   box to the line instead — the 12px gutter this rule actually wants. */
+.panel__progress {
+  flex: none;
+  margin: 0 var(--space-3) var(--space-1);
+}
+
+/* Stalled-only Cancel and Failed-or-Cancelled Retry: same small bordered
+   control, only their placement/gating differs. */
+.panel__cancel,
+.panel__retry {
+  margin: 0 var(--space-3) var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+
+.panel__cancel:hover,
+.panel__cancel:focus-visible,
+.panel__retry:hover,
+.panel__retry:focus-visible {
+  color: var(--accent);
+  background: var(--row-hover);
+}
+
 .panel__sort {
   display: grid;
   grid-template-columns: var(--panel-columns);

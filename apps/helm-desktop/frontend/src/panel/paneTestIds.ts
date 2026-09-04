@@ -36,3 +36,18 @@ export function paneDriveMenuTestId(side: PaneSide): string {
 export function paneRefreshTestId(side: PaneSide): string {
   return `pane-${side}-refresh`;
 }
+
+/** Indeterminate working-indicator strip, shown while Slow or Stalled. */
+export function paneProgressTestId(side: PaneSide): string {
+  return `pane-${side}-progress`;
+}
+
+/** Cancel-listing control, shown only while Stalled. */
+export function paneCancelTestId(side: PaneSide): string {
+  return `pane-${side}-cancel`;
+}
+
+/** Retry control, shown in the Failed and Cancelled states. */
+export function paneRetryTestId(side: PaneSide): string {
+  return `pane-${side}-retry`;
+}

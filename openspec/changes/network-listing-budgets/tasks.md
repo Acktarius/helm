@@ -38,10 +38,12 @@
 
 ## 6. Desktop frontend
 
-- [ ] 6.1 Regenerate `generated/api.ts`, then add `stalled` and `cancelled` kinds to `panelState` with status copy, proving stalled and cancelled never route through the failure branch **and never fall through to the empty/ready branch** — a rows-less **stalled or cancelled** pane must not render as "This folder is empty", which would present an unfinished or user-stopped listing as a finished one (see finding F105)
-- [ ] 6.2 Render the indeterminate working indicator for `slow` and `stalled` reusing `progress-strip__bar--indeterminate`, absent for listings that settle before the indicator threshold, and static under `prefers-reduced-motion`
-- [ ] 6.3 Render the Cancel control only in `stalled` and dispatch `Command::CancelListing` for the pane's active tab
-- [ ] 6.4 Render a Retry control in both `failed` and `cancelled` that issues the existing pane refresh, with the failed state showing its typed error alongside Retry
+- [x] 6.1 Regenerate `generated/api.ts`, then add `stalled` and `cancelled` kinds to `panelState` with status copy, proving stalled and cancelled never route through the failure branch **and never fall through to the empty/ready branch** — a rows-less **stalled or cancelled** pane must not render as "This folder is empty", which would present an unfinished or user-stopped listing as a finished one (see finding F105)
+- [x] 6.2 Render the indeterminate working indicator for `slow` and `stalled` reusing `progress-strip__bar--indeterminate`, absent for listings that settle before the indicator threshold, and static under `prefers-reduced-motion`
+- [x] 6.3 Render the Cancel control only in `stalled` and dispatch `Command::CancelListing` for the pane's active tab
+- [x] 6.4 Render a Retry control in both `failed` and `cancelled` that issues the existing pane refresh, with the failed state showing its typed error alongside Retry
+- [x] 6.5 Fix the render-layer defects the panel's unit tests cannot see: `.panel__progress` inherits `flex: 1` from the shared track rule, which in the panel's column flex context grows the 4 px indicator to roughly half the pane and resizes the scroller `fetchWindow` measures; `listingBusy` omits `stalled`, so a stalled pane shows a progressbar while reporting `aria-busy="false"`; and the status line has no stalled treatment, so the state that asks the user to act is quieter than the one that does not. Add a `base.css` source test so the flex regression cannot return
+- [x] 6.6 Drop `width: 100%` from `.panel__progress` — combined with its inline margins it over-constrained the cross axis, spilling the indicator past the pane edge into the neighbouring pane (the `.find-overlay__progress` precedent is safe only because it uses `margin-block`, with no inline margins). Extend the style guard to pin the cross axis, which is the half that let the regression through
 
 ## 7. Stall seam for the product loop
 

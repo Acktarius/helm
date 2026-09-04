@@ -23,6 +23,8 @@ export type PanelState =
   | { kind: "loading" }
   | { kind: "streaming" }
   | { kind: "slow" }
+  | { kind: "stalled" }
+  | { kind: "cancelled" }
   | { kind: "empty" }
   | { kind: "ready" };
 
@@ -45,6 +47,12 @@ export function panelState(
   if (window.enumeration_phase === "Slow") {
     return { kind: "slow" };
   }
+  if (window.enumeration_phase === "Stalled") {
+    return { kind: "stalled" };
+  }
+  if (window.enumeration_phase === "Cancelled") {
+    return { kind: "cancelled" };
+  }
   if (window.enumeration_phase === "Streaming") {
     return { kind: "streaming" };
   }
@@ -63,6 +71,17 @@ export function panelEmptyCopy(committedFilter: string | null): PanelEmptyCopy {
     : { title: "This folder is empty", hint: "Nothing here yet — new files will appear automatically." };
 }
 
+/**
+ * Whether to show the indeterminate working indicator. True only once the
+ * engine has already classified this listing as Slow or Stalled — those
+ * kinds are themselves threshold-gated (500 ms / 1 s local / 5 s network
+ * past last progress), so a fast directory reaches `streaming` or `ready`
+ * and never this branch. No separate debounce is needed here.
+ */
+export function panelWorkingIndicator(state: PanelState): boolean {
+  return state.kind === "slow" || state.kind === "stalled";
+}
+
 /** Copy for the pane's one polite region; failures use the separate alert. */
 export function panelStatus(state: PanelState, matchStatus: string): string {
   const withMatch = (message: string) => matchStatus.length > 0
@@ -78,6 +97,10 @@ export function panelStatus(state: PanelState, matchStatus: string): string {
       return withMatch("Still reading…");
     case "slow":
       return withMatch("Reading is taking longer than usual…");
+    case "stalled":
+      return withMatch("Reading has stalled.");
+    case "cancelled":
+      return withMatch("Reading cancelled.");
     case "empty":
       return matchStatus.length > 0 ? matchStatus : "This folder is empty";
     case "ready":
