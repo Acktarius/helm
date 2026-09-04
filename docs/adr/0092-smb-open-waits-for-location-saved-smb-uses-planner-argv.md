@@ -8,6 +8,7 @@
 - **Area**: helm-platform / helm-core / helm-cli / desktop / connection-manager
 - **Related**: openspec/changes/archive/2026-09-01-networking-smb-open-save-reconnect/,
   openspec/changes/archive/2026-09-01-smb-open-uses-os-mount/,
+  openspec/changes/archive/2026-09-04-smb-open-gui-mount/,
   ADR-0038, ADR-0040, ADR-0090
 
 ## Context
@@ -93,6 +94,7 @@ Local `file.open_system` stays detached.
 
 - Change: `openspec/changes/archive/2026-09-01-networking-smb-open-save-reconnect/`
 - Follow-up: `openspec/changes/archive/2026-09-01-smb-open-uses-os-mount/`
+- GUI mount follow-up: `openspec/changes/archive/2026-09-04-smb-open-gui-mount/`
 - Specs: `openspec/specs/assisted-network-mount/spec.md`,
   `openspec/specs/system-open/spec.md`,
   `openspec/specs/connection-manager/spec.md`

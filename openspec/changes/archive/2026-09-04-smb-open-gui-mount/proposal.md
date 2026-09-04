@@ -37,3 +37,8 @@ None.
 `helm-desktop` (Linux GTK 0.18 already in the lockfile via WebKitGTK),
 `helm-platform` CLI stdio for `invoke_wait`, error mapping, ADR-0092 and user
 docs. No API shape change, no SMB password field, no GTK in helm-core.
+
+## Decision record
+
+This change amends ADR-0092
+(`docs/adr/0092-smb-open-waits-for-location-saved-smb-uses-planner-argv.md`).
