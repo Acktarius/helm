@@ -1,0 +1,34 @@
+{
+  "change": "network-listing-budgets",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-frontend",
+      "cmd": "cd apps/helm-desktop/frontend && npm run build",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "build-desktop-e2e",
+      "cmd": "cargo build -p helm-desktop --features e2e-testing",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "core-listing-survives-stall",
+      "cmd": "cargo test -p helm-core listing_deadline -- --nocapture",
+      "expect": "test result: ok",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "stall-loop-autorun",
+      "cmd": "xvfb-run -a env HELM_UI_AUTORUN=listing-stall target/debug/helm-desktop",
+      "expect": "LISTING_STALL_UI_OK.*indicator=1.*cancel=1.*cancelled=1.*retry=1.*rows_after_retry=[1-9]",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "stall-loop-webview",
+      "cmd": "cd apps/helm-desktop/frontend && npx playwright test -c e2e/playwright.config.ts listing-stall.spec.ts",
+      "expect": "1 passed",
+      "timeoutMs": 600000
+    }
+  ]
+}

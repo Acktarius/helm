@@ -1,0 +1,177 @@
+<!-- forge-brief-specs-hash:17b89d3cbe5a576d -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Helm — Network listing budgets</title>
+<style>
+  :root { color-scheme: light; }
+  body { max-width: 48rem; margin: 3rem auto; padding: 0 1.25rem;
+         font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+         color: #1c1c1e; background: #fff; }
+  h1 { font-size: 1.75rem; margin-bottom: .25rem; }
+  h2 { font-size: 1.15rem; margin-top: 2.25rem; border-bottom: 1px solid #e5e5e7; padding-bottom: .3rem; }
+  .sub { color: #6b6b70; margin-top: 0; }
+  ul { padding-left: 1.25rem; }
+  li { margin: .4rem 0; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: .95rem; }
+  th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid #e5e5e7; vertical-align: top; }
+  th { background: #fafafa; font-weight: 600; }
+  code { background: #f4f4f5; padding: .1rem .3rem; border-radius: 3px; font-size: .9em; }
+  .callout { background: #fff8e6; border-left: 3px solid #e0a800; padding: .75rem 1rem; margin: 1.25rem 0; }
+  .mermaid { margin: 1.5rem 0; }
+  .muted { color: #6b6b70; font-size: .92rem; }
+</style>
+</head>
+<body>
+
+<h1>Network shares that actually list</h1>
+<p class="sub">Change: <code>network-listing-budgets</code></p>
+
+<h2>TL;DR</h2>
+<p>
+Helm gives up on any folder that hasn't produced its first file within 200 milliseconds.
+Network shares almost never make that deadline, so mounted SMB drives frequently show
+<em>"listing timed out"</em> and nothing else. This change stops treating slowness as failure:
+slow folders now show a moving progress indicator and keep loading, and you can stop them
+yourself if you'd rather not wait.
+</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>A network share whose first file takes two seconds now <strong>lists successfully</strong>, instead of showing an error.</li>
+  <li>Within half a second of a slow folder, a <strong>moving progress bar</strong> tells you Helm is still working — no more staring at a blank pane wondering.</li>
+  <li>When something really is dragging, the pane says so plainly and offers a <strong>Cancel</strong> button. Nothing gives up behind your back.</li>
+  <li>Errors and cancelled listings both get a <strong>Retry</strong> button. Today an error is a dead end — the only way out is knowing to press Ctrl+R.</li>
+  <li>A slow folder that turns out to be <strong>empty</strong> now says "This folder is empty" instead of reporting a timeout.</li>
+  <li>Very large folders on slow connections stop being <strong>silently cut short</strong> at 30 seconds.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>
+Two thresholds replace the old deadline. At <strong>half a second</strong> with nothing to show,
+the pane starts a progress indicator. At <strong>one second</strong> for a local disk, or
+<strong>five seconds</strong> for anything over the network, the pane admits it's slow and offers
+Cancel. Past that it simply keeps going. Nothing on a clock ever fails a listing again — only the
+drive or server itself reporting an actual error does that.
+</p>
+<p>
+The tricky part is knowing which folders are "over the network". When your desktop mounts an SMB
+share, it appears to Helm as an ordinary local folder — there is no flag on it that says
+"network". Helm already keeps a list of your drives and knows which of them are network drives,
+because it uses exactly that list to label the pane header. This change reuses that same lookup to
+pick the right patience level. No extra checking, no new bookkeeping, no slowdown.
+</p>
+
+<pre class="mermaid">
+stateDiagram-v2
+    [*] --> Reading
+    Reading --> Slow: 0.5s, still nothing
+    Slow --> Stalled: 1s local / 5s network
+    Reading --> Done: files arrive
+    Slow --> Done: files arrive
+    Stalled --> Done: files arrive
+    Stalled --> Cancelled: you press Cancel
+    Reading --> Error: drive reports a real failure
+    Cancelled --> Reading: you press Retry
+    Error --> Reading: you press Retry
+    Done --> [*]
+</pre>
+
+<p class="muted">
+The old design had one more arrow that this diagram deliberately lacks: a line from
+<em>Reading</em> straight to <em>Error</em> after 200 milliseconds. Removing that arrow is the
+whole change.
+</p>
+
+<h2>What changes for you</h2>
+<table>
+  <tr><th>Situation</th><th>Today</th><th>After</th></tr>
+  <tr>
+    <td>Opening a mounted SMB share</td>
+    <td>Often "listing timed out before enumeration finished", no files</td>
+    <td>Progress bar, then your files</td>
+  </tr>
+  <tr>
+    <td>A folder taking a while</td>
+    <td>Blank pane, no sign of life</td>
+    <td>Moving indicator from half a second</td>
+  </tr>
+  <tr>
+    <td>A share that is genuinely unreachable</td>
+    <td>A misleading "timed out" message</td>
+    <td>"Taking longer than usual" plus a Cancel button</td>
+  </tr>
+  <tr>
+    <td>After an error</td>
+    <td>Error text only; you must know Ctrl+R</td>
+    <td>Error text plus a Retry button</td>
+  </tr>
+  <tr>
+    <td>A huge folder on a slow link</td>
+    <td>Quietly truncated after 30 seconds</td>
+    <td>Loads completely</td>
+  </tr>
+</table>
+<p>
+Cancel is a button in the pane only. No keyboard shortcut is added, so none of your existing key
+bindings change.
+</p>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>
+    <strong>A dead server now waits instead of erroring.</strong> That is the deliberate trade, and
+    it is why Cancel is required rather than optional. The old behaviour announced a timeout it had
+    never actually confirmed; the new one tells you it is waiting and hands you the exit.
+  </li>
+  <li>
+    <strong>Two new states travel across Helm's internal contract</strong>, so the terminal app, the
+    command-line tool, and the desktop all need updating together. All are in this repository and
+    the compiler flags every place that needs attention.
+  </li>
+  <li>
+    <strong>Deliberately deferred:</strong> Helm still briefly checks a folder exists before opening
+    it, and that check has no patience limit of its own. On a completely wedged mount it can still
+    hang. It is a different fix, and it is recorded as a tracked finding rather than quietly rolled
+    into this work.
+  </li>
+</ul>
+
+<div class="callout">
+  <strong>Worth knowing:</strong> the 30-second cut-off being removed was never doing the job it
+  appeared to. The thread that actually gets stuck on a broken mount sits inside the operating
+  system call and never notices the timer. All the cut-off achieved in practice was truncating
+  large, perfectly healthy listings.
+</div>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>
+    The <strong>naming and path mess</strong> around network shares — the raw
+    <code>smb-share:server=…,share=…</code> text in the pane header, the breadcrumb showing four
+    meaningless folders before the real one, stray system mounts appearing as drives, the same share
+    listed twice, and the permanent red reconnect message. That is a separate change, planned next.
+  </li>
+  <li>Search behaviour. Search shares some of the same plumbing but keeps its current timing exactly.</li>
+  <li>Any new keyboard shortcut.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>Size</th><th>What it covers</th></tr>
+  <tr><td>Internal contract</td><td>3 tasks</td><td>Add the two new states and the cancel command, refresh the contract snapshot</td></tr>
+  <tr><td>Timing rules</td><td>4 tasks</td><td>New thresholds; slowness stops failing listings; remove the 30-second cut-off; leave search untouched</td></tr>
+  <tr><td>Cancel</td><td>3 tasks</td><td>Stop a listing on demand, keep the files already found, ignore a cancel that arrives too late</td></tr>
+  <tr><td>Local vs network</td><td>3 tasks</td><td>Work out which patience level a folder gets, and feed it through every place folders are opened</td></tr>
+  <tr><td>Terminal and CLI</td><td>2 tasks</td><td>Teach the other two front-ends about the new states</td></tr>
+  <tr><td>Desktop pane</td><td>4 tasks</td><td>Progress indicator, Cancel button, Retry button, new status wording</td></tr>
+  <tr><td>Test seam</td><td>2 tasks</td><td>A way to make a folder genuinely slow on demand, for testing only — never in a shipped build</td></tr>
+  <tr><td>Proof</td><td>2 tasks</td><td>Drive the whole loop against the real app: slow folder, indicator, cancel, retry</td></tr>
+</table>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>
