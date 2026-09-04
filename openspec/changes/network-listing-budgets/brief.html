@@ -1,4 +1,4 @@
-<!-- forge-brief-specs-hash:3ed41421f63a83b3 -->
+<!-- forge-brief-specs-hash:a5ae69e79bdd06cb -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -34,24 +34,24 @@
 Helm gives up on any folder that hasn't produced its first file within 200 milliseconds.
 Network shares almost never make that deadline, so mounted SMB drives frequently show
 <em>"listing timed out"</em> and nothing else. This change stops treating slowness as failure:
-slow folders now show a moving progress indicator and keep loading, and you can stop them
-yourself if you'd rather not wait.
+slow folders now show a small, quiet indicator in the middle of the affected pane and keep
+loading, and you can stop them yourself if you'd rather not wait.
 </p>
 
 <h2>What you'll get</h2>
 <ul>
   <li>A network share whose first file takes two seconds now <strong>lists successfully</strong>, instead of showing an error.</li>
-  <li>Within half a second of a slow folder, a <strong>moving progress bar</strong> tells you Helm is still working — no more staring at a blank pane wondering.</li>
-  <li>When something really is dragging, the pane says so plainly and offers a <strong>Cancel</strong> button. Nothing gives up behind your back.</li>
-  <li>Errors and cancelled listings both get a <strong>Retry</strong> button. Today an error is a dead end — the only way out is knowing to press Ctrl+R.</li>
+  <li>From the moment a folder starts loading, a <strong>small centred indicator</strong> tells you which pane is working — no more blank pane and no oversized progress shape.</li>
+  <li>When something really is dragging, the centred state says so plainly and offers a compact <strong>Cancel</strong> button. Nothing gives up behind your back.</li>
+  <li>Errors get <strong>Retry</strong>. A cancelled listing keeps its path and any files already received, then offers <strong>Retry</strong> and <strong>Back</strong> to the previous directory.</li>
   <li>A slow folder that turns out to be <strong>empty</strong> now says "This folder is empty" instead of reporting a timeout.</li>
   <li>Very large folders on slow connections stop being <strong>silently cut short</strong> at 30 seconds.</li>
 </ul>
 
 <h2>How it works</h2>
 <p>
-Two thresholds replace the old deadline. After <strong>half a second</strong> without progress,
-the pane starts a progress indicator. At <strong>one second</strong> for a local disk, or
+Two thresholds replace the old deadline. The pane shows a quiet loading indicator immediately;
+after <strong>half a second</strong> without progress it changes the status wording. At <strong>one second</strong> for a local disk, or
 <strong>five seconds</strong> over the network, the pane admits it's slow and offers
 Cancel. Past that it simply keeps going. Nothing on a clock ever fails a listing again — only the
 drive or server itself reporting an actual error does that.
@@ -82,6 +82,7 @@ stateDiagram-v2
     Slow --> Reading: more files arrive
     Stalled --> Reading: more files arrive
     Stalled --> Cancelled: you press Cancel
+    Cancelled --> Reading: you press Back and history exists
     Reading --> Error: drive reports a real failure
     Cancelled --> Reading: you press Retry
     Error --> Reading: you press Retry
@@ -100,12 +101,12 @@ whole change.
   <tr>
     <td>Opening a mounted SMB share</td>
     <td>Often "listing timed out before enumeration finished", no files</td>
-    <td>Progress bar, then your files</td>
+    <td>Small centred indicator, then your files</td>
   </tr>
   <tr>
     <td>A folder taking a while</td>
     <td>Blank pane, no sign of life</td>
-    <td>Moving indicator from half a second</td>
+    <td>Quiet centred indicator from the start</td>
   </tr>
   <tr>
     <td>A share that hands over a few files then stops</td>
@@ -123,14 +124,20 @@ whole change.
     <td>Error text plus a Retry button</td>
   </tr>
   <tr>
+    <td>After you cancel</td>
+    <td>No cancel action exists</td>
+    <td>Stay in context with partial rows, Retry, and Back to the previous directory</td>
+  </tr>
+  <tr>
     <td>A huge folder on a slow link</td>
     <td>Quietly truncated after 30 seconds</td>
     <td>Loads completely</td>
   </tr>
 </table>
 <p>
-Cancel is a button in the pane only. No keyboard shortcut is added, so none of your existing key
-bindings change.
+Cancel is a button in the pane only. It does not jump elsewhere automatically. Back uses the
+existing directory history and safely leaves the pane where it is if there is no previous entry.
+No keyboard shortcut is added, so none of your existing key bindings change.
 </p>
 
 <h2>Risks and open questions</h2>
@@ -183,6 +190,7 @@ bindings change.
   <tr><td>Desktop pane</td><td>4 tasks</td><td>Progress indicator, Cancel button, Retry button, new status wording</td></tr>
   <tr><td>Test seam</td><td>2 tasks</td><td>A way to make a folder genuinely slow on demand, for testing only — never in a shipped build</td></tr>
   <tr><td>Proof</td><td>2 tasks</td><td>Drive the whole loop against the real app: slow folder, indicator, cancel, retry</td></tr>
+  <tr><td>Quiet loading state</td><td>3 tasks</td><td>Centre and bound the indicator, keep it for the full load, add the cancelled Retry/Back fallback, and prove the layout in the real webview</td></tr>
 </table>
 
 <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>

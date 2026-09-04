@@ -32,7 +32,7 @@ import { HELM_DRAG_MIME, type DragSource } from "./dragDrop";
 import { createStatusController, filterMatchStatus } from "./quickFilter";
 import { registerQuickFilter } from "./quickFilterFocus";
 import { panelEmptyCopy, panelState, panelStatus, panelWorkingIndicator } from "./panelState";
-import { paneBreadcrumbTestId, paneCancelTestId, paneDriveMenuTestId, paneProgressTestId, paneRefreshTestId, paneRetryTestId, paneRowsTestId, paneSortTestId } from "./paneTestIds";
+import { paneBackTestId, paneBreadcrumbTestId, paneCancelTestId, paneDriveMenuTestId, paneListingStateTestId, paneProgressTestId, paneRefreshTestId, paneRetryTestId, paneRowsTestId, paneSortTestId } from "./paneTestIds";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { paneCapacityPresentation } from "./paneCapacity";
 import { providerChipClass, providerGlyph, providerPresentation } from "./paneLocations";
@@ -494,6 +494,11 @@ export function FilePanel(props: FilePanelProps) {
     await sortOrchestrator.refresh(request);
   }
 
+  async function historyBackCurrentPane() {
+    const request = held() ?? windowFor(currentViewport(), listingTotal());
+    await sortOrchestrator.historyBack(request);
+  }
+
   async function cancelCurrentPaneListing() {
     const request = held() ?? windowFor(currentViewport(), listingTotal());
     await sortOrchestrator.cancel(request);
@@ -680,26 +685,6 @@ export function FilePanel(props: FilePanelProps) {
         aria-live="polite"
         aria-atomic="true"
       >{statusMessage()}</p>
-      <Show when={panelWorkingIndicator(state())}>
-        <div
-          class="progress-strip__track panel__progress"
-          data-testid={paneProgressTestId(props.side)}
-          role="progressbar"
-          aria-label={`${paneLabel()} listing progress`}
-        >
-          <div class="progress-strip__bar progress-strip__bar--indeterminate" />
-        </div>
-      </Show>
-      <Show when={state().kind === "stalled"}>
-        <button
-          type="button"
-          class="panel__cancel"
-          data-testid={paneCancelTestId(props.side)}
-          onClick={() => void cancelCurrentPaneListing()}
-        >
-          Cancel
-        </button>
-      </Show>
       <div class="panel__sort" role="group" aria-label={`${paneLabel()} sort controls`}>
         <For each={headers()}>
           {(header) => (
@@ -720,7 +705,7 @@ export function FilePanel(props: FilePanelProps) {
       <Show when={failureMessage()}>
         {(message) => <p class="panel__error" role="alert" data-testid={`pane-${props.side}-listing-error`}>{message()}</p>}
       </Show>
-      <Show when={state().kind === "failed" || state().kind === "cancelled"}>
+      <Show when={state().kind === "failed"}>
         <button
           type="button"
           class="panel__retry"
@@ -733,110 +718,167 @@ export function FilePanel(props: FilePanelProps) {
       {/* The scroller stays mounted in every state — `fetchWindow` reads its
           `clientHeight` to size the first request, so it must exist before
           any row has ever landed, not only once there is content to scroll. */}
-      <div
-        class="panel__scroller"
-        data-testid={paneRowsTestId(props.side)}
-        role="listbox"
-        aria-label={`${paneLabel()} files`}
-        aria-busy={listingBusy()}
-        aria-multiselectable="true"
-        aria-activedescendant={renderedCursorOptionId()}
-        ref={scroller}
-        onScroll={() => void fetchWindow()}
-        onKeyDown={openKeyboardContextMenu}
-        tabindex="0"
-      >
-        <Show
-          when={state().kind === "empty"}
-          fallback={
-            /* Full-height spacer: the scrollbar reflects the whole directory
-               while only a window of rows exists in the DOM. */
-            <div class="panel__spacer" style={{ height: `${listingTotal() * rowHeight()}px` }}>
-              <div
-                class="panel__rows"
-                style={{ transform: `translateY(${(held()?.offset ?? 0) * rowHeight()}px)` }}
-              >
-                {/* `<Index>`, not `<For>`: row identity is positional here,
-                    so the DOM nodes survive a re-fetch and only their
-                    contents update. With `<For>` every window response
-                    re-created every row (new object identities), and the
-                    hover indicator visibly blinked on each cursor move. */}
-                <Index each={positioned()}>
-                  {(entry) => (
-                    <div
-                      class="row"
-                      draggable="true"
-                      role="option"
-                      id={virtualOptionMetadata(props.side, entry(), listingTotal()).id}
-                      aria-selected={entry().row.selected}
-                      aria-posinset={virtualOptionMetadata(props.side, entry(), listingTotal()).posInSet}
-                      aria-setsize={virtualOptionMetadata(props.side, entry(), listingTotal()).setSize}
-                      /* One diffed effect owns every dynamic class. A reactive
-                         `class` alongside `classList` clobbers: when a reused
-                         row's role changes (dir → file on entering a
-                         directory), re-setting className wipes the classes
-                         whose classList inputs did not change — the cursor
-                         paint vanished exactly there. */
-                      classList={{
-                        [roleClass(entry().row)]: true,
-                        "row--selected": entry().row.selected,
-                        "row--cursor": displayedCursorIndex() === entry().index,
-                        "row--hidden": entry().row.is_hidden,
-                      }}
-                      style={{ height: `${rowHeight()}px` }}
-                      onDragStart={(event) => {
-                        const generation = window_()?.generation;
-                        if (generation == null || event.dataTransfer == null) {
-                          event.preventDefault();
-                          return;
-                        }
-                        event.dataTransfer.effectAllowed = "copyMove";
-                        event.dataTransfer.setData(HELM_DRAG_MIME, "1");
-                        props.onDragStart({
-                          pane: props.side,
-                          tab: props.tab,
-                          index: entry().index,
-                          generation,
-                        });
-                      }}
-                      onDragEnd={() => props.onDragEnd()}
-                      onMouseDown={(event) => openRightPointerContextMenu(event, entry().index)}
-                      onMouseUp={(event) => {
-                        if (event.button === 2) rightPointerMenuIndex = null;
-                      }}
-                      onClick={(event) => {
-                        if (event.button !== 0) return;
-                        props.onRowClick(entry().index, {
-                          ctrl: event.ctrlKey,
-                          shift: event.shiftKey,
-                        });
-                      }}
-                      onDblClick={() => props.onRowActivate(entry().index)}
-                      onContextMenu={(event) => openNativeContextMenu(event, entry().index)}
-                    >
-                      <span class="row__name-cell">
-                        <EntryIcon row={entry().row} />
-                        <span class="row__name">{entry().row.name}</span>
-                      </span>
-                      <span class="row__size">{formatSize(entry().row)}</span>
-                      <span class="row__modified">{formatModified(entry().row.mtime)}</span>
-                    </div>
-                  )}
-                </Index>
+      <div class="panel__listing-viewport">
+        <div
+          class="panel__scroller"
+          data-testid={paneRowsTestId(props.side)}
+          role="listbox"
+          aria-label={`${paneLabel()} files`}
+          aria-busy={listingBusy()}
+          aria-multiselectable="true"
+          aria-activedescendant={renderedCursorOptionId()}
+          ref={scroller}
+          onScroll={() => void fetchWindow()}
+          onKeyDown={openKeyboardContextMenu}
+          tabindex="0"
+        >
+          <Show
+            when={state().kind === "empty"}
+            fallback={
+              /* Full-height spacer: the scrollbar reflects the whole directory
+                 while only a window of rows exists in the DOM. */
+              <div class="panel__spacer" style={{ height: `${listingTotal() * rowHeight()}px` }}>
+                <div
+                  class="panel__rows"
+                  style={{ transform: `translateY(${(held()?.offset ?? 0) * rowHeight()}px)` }}
+                >
+                  {/* `<Index>`, not `<For>`: row identity is positional here,
+                      so the DOM nodes survive a re-fetch and only their
+                      contents update. With `<For>` every window response
+                      re-created every row (new object identities), and the
+                      hover indicator visibly blinked on each cursor move. */}
+                  <Index each={positioned()}>
+                    {(entry) => (
+                      <div
+                        class="row"
+                        draggable="true"
+                        role="option"
+                        id={virtualOptionMetadata(props.side, entry(), listingTotal()).id}
+                        aria-selected={entry().row.selected}
+                        aria-posinset={virtualOptionMetadata(props.side, entry(), listingTotal()).posInSet}
+                        aria-setsize={virtualOptionMetadata(props.side, entry(), listingTotal()).setSize}
+                        /* One diffed effect owns every dynamic class. A reactive
+                           `class` alongside `classList` clobbers: when a reused
+                           row's role changes (dir → file on entering a
+                           directory), re-setting className wipes the classes
+                           whose classList inputs did not change — the cursor
+                           paint vanished exactly there. */
+                        classList={{
+                          [roleClass(entry().row)]: true,
+                          "row--selected": entry().row.selected,
+                          "row--cursor": displayedCursorIndex() === entry().index,
+                          "row--hidden": entry().row.is_hidden,
+                        }}
+                        style={{ height: `${rowHeight()}px` }}
+                        onDragStart={(event) => {
+                          const generation = window_()?.generation;
+                          if (generation == null || event.dataTransfer == null) {
+                            event.preventDefault();
+                            return;
+                          }
+                          event.dataTransfer.effectAllowed = "copyMove";
+                          event.dataTransfer.setData(HELM_DRAG_MIME, "1");
+                          props.onDragStart({
+                            pane: props.side,
+                            tab: props.tab,
+                            index: entry().index,
+                            generation,
+                          });
+                        }}
+                        onDragEnd={() => props.onDragEnd()}
+                        onMouseDown={(event) => openRightPointerContextMenu(event, entry().index)}
+                        onMouseUp={(event) => {
+                          if (event.button === 2) rightPointerMenuIndex = null;
+                        }}
+                        onClick={(event) => {
+                          if (event.button !== 0) return;
+                          props.onRowClick(entry().index, {
+                            ctrl: event.ctrlKey,
+                            shift: event.shiftKey,
+                          });
+                        }}
+                        onDblClick={() => props.onRowActivate(entry().index)}
+                        onContextMenu={(event) => openNativeContextMenu(event, entry().index)}
+                      >
+                        <span class="row__name-cell">
+                          <EntryIcon row={entry().row} />
+                          <span class="row__name">{entry().row.name}</span>
+                        </span>
+                        <span class="row__size">{formatSize(entry().row)}</span>
+                        <span class="row__modified">{formatModified(entry().row.mtime)}</span>
+                      </div>
+                    )}
+                  </Index>
+                </div>
+              </div>
+            }
+          >
+            {/* Empty directory, enumeration complete: the shared empty-state
+                pattern (icon, one-line title, one-line hint) rather than a
+                bare zero-row listing — the panel's own long-standing comment
+                about a partial listing being indistinguishable from an empty
+                one is what this state resolves, now that it renders `complete`
+                instead of only reasoning about it in a comment. */}
+            <div class="empty-state">
+              <EmptyDirectoryIcon />
+              <p class="empty-state__title">{emptyCopy().title}</p>
+              <p class="empty-state__hint">{emptyCopy().hint}</p>
+            </div>
+          </Show>
+        </div>
+        <Show when={panelWorkingIndicator(state())}>
+          <div
+            class="panel__listing-state"
+            data-testid={paneListingStateTestId(props.side)}
+          >
+            <div class="panel__listing-state-content">
+              <span
+                class="panel__listing-spinner"
+                data-testid={paneProgressTestId(props.side)}
+                role="progressbar"
+                aria-label={`${paneLabel()} listing progress`}
+              />
+              <Show when={state().kind === "stalled"}>
+                <div class="panel__listing-actions">
+                  <button
+                    type="button"
+                    class="panel__cancel"
+                    data-testid={paneCancelTestId(props.side)}
+                    onClick={() => void cancelCurrentPaneListing()}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </Show>
+            </div>
+          </div>
+        </Show>
+        <Show when={state().kind === "cancelled"}>
+          <div
+            class="panel__listing-state"
+            data-testid={paneListingStateTestId(props.side)}
+          >
+            <div class="panel__listing-state-content">
+              <span class="panel__listing-stopped">Loading stopped</span>
+              <div class="panel__listing-actions">
+                <button
+                  type="button"
+                  class="panel__retry"
+                  data-testid={paneRetryTestId(props.side)}
+                  onClick={() => void refreshCurrentPane()}
+                >
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  class="panel__back"
+                  data-testid={paneBackTestId(props.side)}
+                  onClick={() => void historyBackCurrentPane()}
+                >
+                  Back
+                </button>
               </div>
             </div>
-          }
-        >
-          {/* Empty directory, enumeration complete: the shared empty-state
-              pattern (icon, one-line title, one-line hint) rather than a
-              bare zero-row listing — the panel's own long-standing comment
-              about a partial listing being indistinguishable from an empty
-              one is what this state resolves, now that it renders `complete`
-              instead of only reasoning about it in a comment. */}
-          <div class="empty-state">
-            <EmptyDirectoryIcon />
-            <p class="empty-state__title">{emptyCopy().title}</p>
-            <p class="empty-state__hint">{emptyCopy().hint}</p>
           </div>
         </Show>
       </div>

@@ -120,6 +120,16 @@ export function refreshPane(
   });
 }
 
+/** Return one pane's active tab through its existing history stack. */
+export function historyBackPane(
+  gateway: CoreCommandGateway,
+  intent: PaneChromeActionIntent,
+): Promise<AddressedOutcome> {
+  return addressedProjection(gateway, intent, {
+    Execute: { id: "nav.history_back" },
+  });
+}
+
 /**
  * Stop one pane's active tab's in-flight enumeration. `Command::CancelListing`
  * is a unit variant — it serializes as the bare string `"CancelListing"`, no

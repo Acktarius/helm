@@ -37,7 +37,12 @@ export function paneRefreshTestId(side: PaneSide): string {
   return `pane-${side}-refresh`;
 }
 
-/** Indeterminate working-indicator strip, shown while Slow or Stalled. */
+/** Centred listing-state overlay inside the pane's row viewport. */
+export function paneListingStateTestId(side: PaneSide): string {
+  return `pane-${side}-listing-state`;
+}
+
+/** Small indeterminate working indicator shown while listing is unfinished. */
 export function paneProgressTestId(side: PaneSide): string {
   return `pane-${side}-progress`;
 }
@@ -50,4 +55,9 @@ export function paneCancelTestId(side: PaneSide): string {
 /** Retry control, shown in the Failed and Cancelled states. */
 export function paneRetryTestId(side: PaneSide): string {
   return `pane-${side}-retry`;
+}
+
+/** Back control shown beside Retry after a listing is cancelled. */
+export function paneBackTestId(side: PaneSide): string {
+  return `pane-${side}-back`;
 }

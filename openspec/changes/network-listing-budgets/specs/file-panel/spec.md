@@ -33,23 +33,29 @@ wait or a user action as a fault.
 
 ## ADDED Requirements
 
-### Requirement: A working indicator shows that a slow listing is progressing
-The panel SHALL present a visible, animated indeterminate indicator whenever
-enumeration is Slow or Stalled, alongside the existing status text. The
-indicator MUST NOT appear for enumerations that settle before the indicator
-threshold, so ordinary fast directories do not flicker.
+### Requirement: A quiet in-panel indicator shows that a listing is progressing
+The panel SHALL present a small indeterminate indicator centred in the affected
+pane's file-list viewport from the initial Loading or Streaming phase through
+Slow and Stalled. It SHALL remain visible until enumeration reaches Complete,
+Failed, or Cancelled, so a pane never looks blank while its directory is being
+read.
 
-The indicator SHALL reuse the application's existing indeterminate progress
-presentation rather than introducing a new visual vocabulary, and SHALL respect
-`prefers-reduced-motion` by presenting a static form when motion is reduced.
+The indicator SHALL be visually bounded and unobtrusive rather than stretching
+across or displacing the pane. Rows that land before completion SHALL remain
+visible beneath the centred overlay. Motion SHALL be limited to the indicator
+and SHALL become static under `prefers-reduced-motion`.
 
-#### Scenario: Indicator appears for a slow listing
-- **WHEN** enumeration is Slow or Stalled
+#### Scenario: Indicator appears while a listing is unfinished
+- **WHEN** enumeration is Loading, Streaming, Slow, or Stalled
 - **THEN** the panel renders the indeterminate working indicator
 
-#### Scenario: Fast listing shows no indicator
-- **WHEN** enumeration reaches Complete without ever reporting Slow
-- **THEN** the panel never rendered the working indicator
+#### Scenario: Indicator remains until a terminal outcome
+- **WHEN** rows land while enumeration is still unfinished
+- **THEN** the panel retains the rows and continues presenting the centred indicator until Complete, Failed, or Cancelled
+
+#### Scenario: Terminal listing shows no indicator
+- **WHEN** enumeration is Complete, Failed, or Cancelled
+- **THEN** the panel does not render the working indicator
 
 #### Scenario: Reduced motion suppresses animation
 - **WHEN** the working indicator is rendered and reduced motion is preferred
@@ -59,6 +65,9 @@ presentation rather than introducing a new visual vocabulary, and SHALL respect
 The panel SHALL present a Cancel control whenever enumeration is Stalled, and
 SHALL NOT present it in any other state. Activating it SHALL dispatch the typed
 cancel-listing command for that pane's active tab.
+
+The Cancel control SHALL sit with the centred loading presentation rather than
+occupying the full pane width or displacing the file list.
 
 Cancel SHALL be reachable as a pane control only; this requirement adds no
 command registry entry and no key binding.
@@ -91,3 +100,26 @@ than the error text alone.
 #### Scenario: Retry re-opens the tab
 - **WHEN** the Retry control is activated
 - **THEN** the panel issues the existing pane refresh, replacing the failed or cancelled listing with a fresh enumeration
+
+### Requirement: A cancelled listing offers a safe way back
+The Cancelled state SHALL remain in the current pane, retain any rows that had
+already landed, and present a quiet centred "Loading stopped" state with Retry
+and Back actions. Back SHALL use the existing addressed `nav.history_back`
+command so it returns to the previous directory when one exists. If the tab has
+no back-history entry, Back SHALL safely leave the cancelled pane in place.
+
+The panel SHALL NOT navigate automatically when Cancel is activated: an
+automatic jump would discard the user's context and hide which load was
+stopped.
+
+#### Scenario: Cancel retains context and offers recovery
+- **WHEN** a user cancels a stalled listing after some rows have landed
+- **THEN** those rows remain visible and the centred stopped state offers Retry and Back
+
+#### Scenario: Back returns to the previous directory
+- **WHEN** a cancelled tab has a back-history entry and the user activates Back
+- **THEN** the pane navigates to that previous directory through `nav.history_back`
+
+#### Scenario: Back with no history is safe
+- **WHEN** a cancelled tab has no back-history entry and the user activates Back
+- **THEN** the pane remains on the cancelled directory without reporting an error

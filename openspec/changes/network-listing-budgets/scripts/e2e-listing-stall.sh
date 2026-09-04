@@ -6,8 +6,10 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 DESKTOP="$REPO_ROOT/target/debug/helm-desktop"
 test -x "$DESKTOP"
 
+PLAYWRIGHT_SOCKET="/tmp/helm-playwright.sock"
 WORKDIR="$(mktemp -d /tmp/helm-listing-stall.XXXXXX)"
 cleanup() {
+  rm -f -- "$PLAYWRIGHT_SOCKET"
   case "$WORKDIR" in
     /tmp/helm-listing-stall.*) rm -rf -- "$WORKDIR" ;;
     *) echo "refusing to remove unexpected workdir: $WORKDIR" >&2 ;;
@@ -31,9 +33,18 @@ elif ! command -v xdpyinfo >/dev/null 2>&1 || ! xdpyinfo >/dev/null 2>&1; then
   exit 1
 fi
 
+# A developer may already have Helm or another WebKit app on the desktop
+# session bus. Keep the real-display fallback on its own bus so those apps
+# cannot make GTK startup intermittently wait forever. CI uses xvfb instead.
+session_runner=()
+if [ "${#display_runner[@]}" -eq 0 ] && command -v dbus-run-session >/dev/null 2>&1; then
+  session_runner=(dbus-run-session --)
+fi
+
 OUTPUT="$WORKDIR/desktop.out"
+rm -f -- "$PLAYWRIGHT_SOCKET"
 set +e
-timeout 120 "${display_runner[@]}" env \
+timeout 120 "${display_runner[@]}" "${session_runner[@]}" env \
   HELM_SESSION_FILE="$STORE/session.toml" \
   HELM_SETTINGS_FILE="$STORE/settings.toml" \
   HELM_KEYMAP_FILE="$STORE/keymap.toml" \

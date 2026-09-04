@@ -125,6 +125,27 @@ require a command registry entry and regenerate the keymap snapshot, which the
 emits. It is a no-op on an already-terminal session, so a cancel racing a
 completing enumeration cannot rewrite the outcome.
 
+### D6 — Loading lives in the pane; cancellation keeps context
+
+The progress strip below the status line is replaced by a small centred loading
+state inside the file-list viewport. It is present for every unfinished phase,
+including the initial request, and remains until the listing reaches a terminal
+phase. Landed rows are retained beneath it, so the indicator neither makes the
+pane look empty nor blocks streaming results.
+
+Cancellation does not navigate automatically. The cancelled pane keeps its
+path and any rows already received, then offers Retry and Back. Back dispatches
+the existing addressed `nav.history_back`; it returns to the previous directory
+when history exists and is a safe no-op for a tab launched directly at the
+stalled directory. This preserves context while giving the user an immediate
+escape route.
+
+*Superseded presentation.* The earlier plan placed a wide indeterminate strip
+in pane chrome and delayed it until Slow. Real rendering showed that the shared
+row-layout progress style could consume much of a column pane and leave the
+file viewport looking empty. The user's follow-up explicitly replaced that
+choice with the centred, quiet presentation above.
+
 ## Risks / Trade-offs
 
 - **A genuinely dead host now waits forever instead of erroring** → This is the

@@ -54,3 +54,9 @@
 
 - [x] 8.1 Add the Playwright spec covering the same loop against the real webview: stalled pane shows the working indicator and Cancel, Cancel yields a cancelled pane with Retry, and Retry re-lists
 - [x] 8.2 Product-loop acceptance — run the loop end to end against the real app and record a green `forge e2e run` whose steps assert `LISTING_STALL_UI_OK`
+
+## 9. Quiet in-panel loading and cancel fallback
+
+- [x] 9.1 Replace the pane-chrome progress strip with a small, quiet indicator centred in the file-list viewport. Show it from the initial Loading/Streaming phases through Slow/Stalled, keep it visible until the listing completes, fails, or is cancelled, and freeze its motion under `prefers-reduced-motion`; rows that have already landed remain visible beneath the unobtrusive overlay
+- [x] 9.2 Move the stalled Cancel action into the centred loading state and present Cancelled as a centred "Loading stopped" state with Retry plus Back. Back uses the existing addressed `nav.history_back` path to return to the previous directory when history exists; with empty history it safely stays on the cancelled pane, and already-landed rows remain retained
+- [x] 9.3 Update the real-WebKit listing-stall loop to assert the indicator is bounded and centred inside the affected pane, remains visible until Cancel, disappears in Cancelled, and leaves Retry/Back available; then rerun and record the complete product-loop acceptance

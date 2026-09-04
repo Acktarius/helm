@@ -1,8 +1,11 @@
 /** Cancel and retry a genuinely stalled listing in the packaged Tauri webview. */
-import { rm } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
 
 import {
+  paneBackTestId,
   paneCancelTestId,
+  paneListingStateTestId,
   paneProgressTestId,
   paneRetryTestId,
   paneRowsTestId,
@@ -18,11 +21,21 @@ const ASSERT_TIMEOUT_MS = 30_000;
 let desktop: RunningDesktop | undefined;
 let fixture: SmokeFixture | undefined;
 
+async function captureState(page: { screenshot(options: { path: string }): Promise<Buffer> }, name: string) {
+  const directory = process.env.HELM_E2E_SCREENSHOT_DIR;
+  if (!directory) return;
+  await mkdir(directory, { recursive: true });
+  await page.screenshot({ path: join(directory, name) });
+}
+
 test.beforeAll(async () => {
+  const selectedBinary = process.env.HELM_DESKTOP_BIN;
+  if (!selectedBinary) throw new Error("HELM_DESKTOP_BIN must select the exact debug e2e binary");
   fixture = await createSmokeFixture();
   desktop = await startDesktopWithFixture(fixture, ATTACH_TIMEOUT_MS, {
     HELM_E2E_LIST_STALL_PATH: fixture.root,
   });
+  expect(resolve(desktop.binary)).toBe(resolve(selectedBinary));
 });
 
 test.afterAll(async () => {
@@ -48,23 +61,94 @@ test.describe("stalled listing in the real WebKit product", () => {
     const leftPane = page.getByTestId(paneTestId("left"));
     await expect(leftPane).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
 
+    const scroller = leftPane.getByTestId(paneRowsTestId("left"));
+    const listingState = leftPane.getByTestId(paneListingStateTestId("left"));
+    const progress = listingState.getByTestId(paneProgressTestId("left"));
+    await expect(scroller.locator("button")).toHaveCount(0);
     await expect(
-      leftPane.getByTestId(paneProgressTestId("left")),
+      progress,
       "the path-scoped provider must visibly enter the working state",
     ).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
 
-    const cancel = leftPane.getByTestId(paneCancelTestId("left"));
+    const cancel = listingState.getByTestId(paneCancelTestId("left"));
     await expect(cancel).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
     await expect(cancel).toHaveText("Cancel");
+
+    const scrollerBox = await scroller.boundingBox();
+    const stateBox = await listingState.boundingBox();
+    const progressBox = await progress.boundingBox();
+    expect(scrollerBox, "left pane scroller must have a layout box").not.toBeNull();
+    expect(stateBox, "listing-state overlay must have a layout box").not.toBeNull();
+    expect(progressBox, "listing spinner must have a layout box").not.toBeNull();
+    expect(progressBox!.width).toBeLessThanOrEqual(24);
+    expect(progressBox!.height).toBeLessThanOrEqual(24);
+    expect(Math.abs(
+      stateBox!.x + stateBox!.width / 2 - (scrollerBox!.x + scrollerBox!.width / 2),
+    )).toBeLessThanOrEqual(1);
+    expect(Math.abs(
+      stateBox!.y + stateBox!.height / 2 - (scrollerBox!.y + scrollerBox!.height / 2),
+    )).toBeLessThanOrEqual(1);
+    expect(Math.abs(
+      progressBox!.x + progressBox!.width / 2 - (scrollerBox!.x + scrollerBox!.width / 2),
+    )).toBeLessThanOrEqual(1);
+    expect(Math.abs(
+      progressBox!.y + progressBox!.height / 2 - (scrollerBox!.y + scrollerBox!.height / 2),
+    )).toBeLessThanOrEqual(32);
+
+    const scrollTop = (await page.evaluate(`(() => {
+      const scroller = document.querySelector('[data-testid="${paneRowsTestId("left")}"]');
+      if (!(scroller instanceof HTMLElement)) throw new Error('missing left pane scroller');
+      const spacer = scroller.querySelector('.panel__spacer');
+      if (!(spacer instanceof HTMLElement)) throw new Error('missing left pane spacer');
+      spacer.style.height = (scroller.clientHeight + 512) + 'px';
+      scroller.scrollTop = 192;
+      return scroller.scrollTop;
+    })()`)) as number;
+    expect(scrollTop).toBeGreaterThan(0);
+
+    const scrolledScrollerBox = await scroller.boundingBox();
+    const scrolledStateBox = await listingState.boundingBox();
+    const scrolledProgressBox = await progress.boundingBox();
+    expect(scrolledScrollerBox).not.toBeNull();
+    expect(scrolledStateBox).not.toBeNull();
+    expect(scrolledProgressBox).not.toBeNull();
+    expect(Math.abs(
+      scrolledStateBox!.y + scrolledStateBox!.height / 2
+        - (scrolledScrollerBox!.y + scrolledScrollerBox!.height / 2),
+    )).toBeLessThanOrEqual(1);
+    expect(Math.abs(
+      scrolledProgressBox!.x + scrolledProgressBox!.width / 2
+        - (scrolledScrollerBox!.x + scrolledScrollerBox!.width / 2),
+    )).toBeLessThanOrEqual(1);
+    expect(Math.abs(
+      scrolledProgressBox!.y + scrolledProgressBox!.height / 2
+        - (scrolledScrollerBox!.y + scrolledScrollerBox!.height / 2),
+    )).toBeLessThanOrEqual(32);
+    await captureState(page, "listing-stall-centred.png");
+
     await cancel.click();
 
     await expect(leftPane.getByTestId("pane-left-status")).toContainText(
       "Reading cancelled.",
       { timeout: ASSERT_TIMEOUT_MS },
     );
-    const retry = leftPane.getByTestId(paneRetryTestId("left"));
+    await expect(progress).toHaveCount(0);
+    await expect(listingState).toContainText("Loading stopped");
+    const retry = listingState.getByTestId(paneRetryTestId("left"));
+    const back = listingState.getByTestId(paneBackTestId("left"));
     await expect(retry).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
     await expect(retry).toHaveText("Retry");
+    await expect(back).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
+    await expect(back).toHaveText("Back");
+    await captureState(page, "listing-cancelled-recovery.png");
+
+    await back.click();
+    await expect(leftPane.getByTestId("pane-left-status")).toContainText(
+      "Reading cancelled.",
+      { timeout: ASSERT_TIMEOUT_MS },
+    );
+    await expect(listingState).toContainText("Loading stopped");
+    await expect(progress).toHaveCount(0);
 
     const released = (await page.evaluate(
       'window.__TAURI_INTERNALS__.invoke("release_listing_stall_fault")',

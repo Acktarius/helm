@@ -42,10 +42,10 @@
       "capability": "file-panel — working indicator, cancel, and retry",
       "library": "apps/helm-desktop/frontend/src/panel/panelState.ts, FilePanel.tsx, styles/base.css",
       "runtimeOwner": "FilePanel component rendered per pane by apps/helm-desktop/frontend/src/main.tsx",
-      "writes": "rendered pane chrome: indeterminate indicator, Cancel control, Retry control",
+      "writes": "rendered file-list viewport: bounded centred indeterminate indicator, compact Cancel control, and cancelled Retry/Back recovery",
       "reads": "WindowResult.enumeration_phase / listing_error from the ListWindow query",
       "uiConsumer": "the desktop pane itself — user-visible",
-      "evidence": "panelState + FilePanel unit tests (tasks 6.1-6.4); Playwright and executed e2e.json product loop (tasks 8.1-8.2)"
+      "evidence": "panelState + FilePanel unit tests (tasks 6.1-6.4 and 9.1-9.2); Playwright geometry/lifecycle assertions and executed e2e.json product loop (tasks 8.1-8.2 and 9.3)"
     }
   ]
 }

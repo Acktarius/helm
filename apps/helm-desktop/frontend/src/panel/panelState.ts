@@ -72,14 +72,12 @@ export function panelEmptyCopy(committedFilter: string | null): PanelEmptyCopy {
 }
 
 /**
- * Whether to show the indeterminate working indicator. True only once the
- * engine has already classified this listing as Slow or Stalled — those
- * kinds are themselves threshold-gated (500 ms / 1 s local / 5 s network
- * past last progress), so a fast directory reaches `streaming` or `ready`
- * and never this branch. No separate debounce is needed here.
+ * Whether to show the indeterminate working indicator. Every unfinished
+ * listing keeps the quiet in-panel cue until it completes, fails, or is
+ * cancelled, including before the first window response arrives.
  */
 export function panelWorkingIndicator(state: PanelState): boolean {
-  return state.kind === "slow" || state.kind === "stalled";
+  return ["loading", "streaming", "slow", "stalled"].includes(state.kind);
 }
 
 /** Copy for the pane's one polite region; failures use the separate alert. */

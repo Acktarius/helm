@@ -25,15 +25,16 @@ guarding the case that already works.
   GVfs/CIFS shares — which look `Local` to the VFS — are recognised.
 - **Slowness no longer fails a listing.** The first-batch failure deadline is
   removed. Only a provider error fails a pane.
-- A working indicator appears at 500 ms; at 1 s (local) / 5 s (network) the pane
-  escalates and offers **Cancel**.
+- A small working indicator is centred in the affected file-list viewport for
+  the full unfinished listing lifecycle; at 1 s (local) / 5 s (network) the
+  pane escalates and offers **Cancel**.
 - `ListingSession` gains an explicit cancel, reachable from the UI through a new
   `Command::CancelListing`. Rows already landed survive a cancel.
 - The 30 s hard abort stops applying to directory listings, so large listings
   over slow links are no longer silently truncated. Find keeps its own
   no-progress deadline unchanged.
-- Failed and cancelled panes gain a **Retry** affordance instead of today's bare
-  error paragraph.
+- Failed panes gain **Retry**. Cancelled panes keep their path and partial rows
+  and offer **Retry** plus **Back** to the previous directory when available.
 
 ## Capabilities
 
