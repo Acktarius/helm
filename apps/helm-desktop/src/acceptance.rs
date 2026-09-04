@@ -141,6 +141,9 @@ pub(crate) const MULTI_RENAME_UI_OK: &str = "MULTI_RENAME_UI_OK";
 /// verified via fresh queries, and host-key-mismatch refusal observed.
 pub(crate) const CONNECTIONS_UI_OK: &str = "CONNECTIONS_UI_OK";
 
+/// Machine-readable success token for `HELM_UI_AUTORUN=listing-stall`.
+pub(crate) const LISTING_STALL_UI_OK: &str = "LISTING_STALL_UI_OK";
+
 /// Machine-readable success token for `HELM_UI_AUTORUN=context-menu`.
 pub(crate) const CONTEXT_MENU_OK: &str = "CONTEXT_MENU_OK";
 
@@ -257,6 +260,9 @@ pub(crate) enum AutorunMode {
     /// → disconnect → delete, plus host-key-mismatch refusal, before printing
     /// [`CONNECTIONS_UI_OK`].
     Connections,
+    /// List-stall product loop: rendered stall → Cancel → cancelled → Retry
+    /// → non-empty rows from the healed provider.
+    ListingStall,
     /// Networking-visible-discovery product loop: deterministic drive and
     /// discovery fixtures, a real correlated SMB action, and fresh queries.
     Networking,
@@ -348,6 +354,7 @@ pub(crate) fn autorun_mode() -> AutorunMode {
         Ok(value) if value == "find" => AutorunMode::Find,
         Ok(value) if value == "multi-rename" => AutorunMode::MultiRename,
         Ok(value) if value == "connections" => AutorunMode::Connections,
+        Ok(value) if value == "listing-stall" => AutorunMode::ListingStall,
         Ok(value) if value == "networking" => AutorunMode::Networking,
         Ok(value) if value == "context-menu" => AutorunMode::ContextMenu,
         _ => AutorunMode::Off,
@@ -1190,6 +1197,9 @@ mod tests {
 
         std::env::set_var(AUTORUN_VAR, "connections");
         assert_eq!(autorun_mode(), AutorunMode::Connections);
+
+        std::env::set_var(AUTORUN_VAR, "listing-stall");
+        assert_eq!(autorun_mode(), AutorunMode::ListingStall);
 
         std::env::set_var(AUTORUN_VAR, "nope");
         assert_eq!(autorun_mode(), AutorunMode::Off);

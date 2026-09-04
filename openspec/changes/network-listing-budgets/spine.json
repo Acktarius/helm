@@ -1,0 +1,51 @@
+{
+  "change": "network-listing-budgets",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "listing-deadlines — thresholds mark states and never fail a listing",
+      "library": "crates/helm-core/src/listing_deadline.rs, crates/helm-core/src/session.rs (apply_deadlines, batch_loop)",
+      "runtimeOwner": "crates/helm-core/src/workspace/mod.rs open_session — the single funnel for tab.new, every nav.* navigation, and session restore",
+      "writes": "ListingSession phase (Slow / Stalled) + generation bump observable on WindowResult.enumeration_phase",
+      "reads": "VfsProvider::list stream items; injected Clock",
+      "uiConsumer": "PaneChrome/ListWindow query -> apps/helm-desktop/frontend/src/panel/panelState.ts; apps/helm-tui/src/search.rs; apps/helm-cli",
+      "evidence": "crates/helm-core/src/session.rs clock-injected phase tests (tasks 2.2-2.4); e2e.json step 'stalled listing shows working indicator'"
+    },
+    {
+      "capability": "listing-deadlines — listing budgets are provider-aware",
+      "library": "crates/helm-core/src/listing_deadline.rs (ListingBudgets, budget_for)",
+      "runtimeOwner": "crates/helm-core/src/workspace/mod.rs open_session / open_resolved_session, fed cached Locations from Workspace::cached_drive_locations",
+      "writes": "the ListingDeadlinePolicy applied to each opened ListingSession",
+      "reads": "resolved VfsProviderKind + cached Location registry (no filesystem probing)",
+      "uiConsumer": "N/A — selects the budget behind the phases the panel already renders",
+      "evidence": "crates/helm-core budget classification unit tests (task 4.1) + workspace-level open test (task 4.3)"
+    },
+    {
+      "capability": "listing-engine — enumeration is cancellable by the caller",
+      "library": "crates/helm-core/src/session.rs ListingSession::cancel_enumeration",
+      "runtimeOwner": "Command::CancelListing dispatched via crates/helm-core/src/dispatch.rs to the addressed tab's session",
+      "writes": "ListingSession Cancelled phase with landed rows retained and no listing error recorded",
+      "reads": "the addressed tab's live ListingSession",
+      "uiConsumer": "Cancel control in apps/helm-desktop/frontend/src/panel/FilePanel.tsx (stalled state only)",
+      "evidence": "session cancel tests (tasks 3.1-3.2) + dispatch test (task 3.3); e2e.json step 'cancel yields cancelled pane with retry'"
+    },
+    {
+      "capability": "frontend-api — stalled/cancelled phases and CancelListing are on the wire",
+      "library": "crates/helm-api/src/lib.rs (EnumerationPhase, Command::CancelListing)",
+      "runtimeOwner": "Tauri command bridge in apps/helm-desktop/src/lib.rs serving Query::ListWindow and Command dispatch",
+      "writes": "public API schema snapshot + WindowResult.enumeration_phase values",
+      "reads": "core ListingSession phase",
+      "uiConsumer": "apps/helm-desktop/frontend/src/generated/api.ts consumed by panelState.ts; apps/helm-tui/src/search.rs; apps/helm-cli",
+      "evidence": "wire round-trip + schema snapshot tests (tasks 1.1-1.3)"
+    },
+    {
+      "capability": "file-panel — working indicator, cancel, and retry",
+      "library": "apps/helm-desktop/frontend/src/panel/panelState.ts, FilePanel.tsx, styles/base.css",
+      "runtimeOwner": "FilePanel component rendered per pane by apps/helm-desktop/frontend/src/main.tsx",
+      "writes": "rendered pane chrome: indeterminate indicator, Cancel control, Retry control",
+      "reads": "WindowResult.enumeration_phase / listing_error from the ListWindow query",
+      "uiConsumer": "the desktop pane itself — user-visible",
+      "evidence": "panelState + FilePanel unit tests (tasks 6.1-6.4); Playwright and executed e2e.json product loop (tasks 8.1-8.2)"
+    }
+  ]
+}

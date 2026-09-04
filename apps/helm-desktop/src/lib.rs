@@ -43,6 +43,7 @@ mod events;
 mod gvfs_mount;
 pub mod hotlist_file;
 pub mod keymap_file;
+mod listing_stall_autorun;
 mod networking_autorun;
 pub mod queue_dir;
 mod queue_loop;
@@ -84,6 +85,10 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             .map_err(|err| ShellError::Startup(format!("no working directory: {err}")))?,
     };
     let mode = acceptance::autorun_mode();
+    #[cfg(feature = "e2e-testing")]
+    if matches!(mode, acceptance::AutorunMode::ListingStall) {
+        listing_stall_autorun::prepare_path_for_autorun(&root).map_err(ShellError::Startup)?;
+    }
     // Connections autorun must prepare the SFTP fixture + isolated store
     // *before* ShellState::open attaches them.
     let _connections_cleanup = if matches!(mode, acceptance::AutorunMode::Connections) {
@@ -185,6 +190,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
                 | acceptance::AutorunMode::Find
                 | acceptance::AutorunMode::MultiRename
                 | acceptance::AutorunMode::Connections
+                | acceptance::AutorunMode::ListingStall
                 | acceptance::AutorunMode::Networking => {
                     // Fixtures seeded before ShellState::open (above). Frontend
                     // drives the product loop and reports via the matching
@@ -229,6 +235,9 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             connections_autorun::connections_autorun_requested,
             connections_autorun::connections_autorun_fixture,
             connections_autorun::report_connections_result,
+            listing_stall_autorun::listing_stall_autorun_requested,
+            listing_stall_autorun::release_listing_stall_fault,
+            listing_stall_autorun::report_listing_stall_result,
             networking_autorun::networking_autorun_requested,
             networking_autorun::networking_autorun_should_drive,
             networking_autorun::networking_autorun_fixture,

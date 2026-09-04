@@ -38,6 +38,8 @@ use crate::settings_file::resolve_settings_store;
 /// already runs on `helm-core`'s own workers.
 pub struct ShellState {
     inner: Mutex<Inner>,
+    #[cfg(feature = "e2e-testing")]
+    listing_stall_fault: Option<crate::listing_stall_autorun::ListingStallFault>,
     /// Resolved queue directory after a successful prepare, if any.
     queue_dir: Option<PathBuf>,
     /// Actionable reason the queue could not be resolved, prepared, or attached.
@@ -231,8 +233,17 @@ impl ShellState {
         let resolved_settings = resolve_settings_store();
         let settings_store = resolved_settings.as_ref().ok().cloned();
 
+        #[cfg(feature = "e2e-testing")]
+        let (mounts, listing_stall_fault) = {
+            let mut mounts = MountTable::platform_local();
+            let fault = crate::listing_stall_autorun::install_from_env(&mut mounts)
+                .map_err(ShellError::Startup)?;
+            (mounts, fault)
+        };
+        #[cfg(not(feature = "e2e-testing"))]
+        let mounts = MountTable::platform_local();
         let mut workspace = Workspace::new_with_drives_and_settings(
-            MountTable::platform_local(),
+            mounts,
             vpath.clone(),
             vpath.clone(),
             drives,
@@ -420,6 +431,8 @@ impl ShellState {
                 registry: build_registry().map_err(|err| ShellError::Startup(err.to_string()))?,
                 keymap: composed.keymap,
             }),
+            #[cfg(feature = "e2e-testing")]
+            listing_stall_fault,
             queue_dir,
             queue_error,
             hotlist_error,
@@ -431,6 +444,14 @@ impl ShellState {
             discovery_error,
             keymap_settings_store: settings_store,
             keymap_user_store: keymap_user_store_for_recompose,
+        })
+    }
+
+    #[cfg(feature = "e2e-testing")]
+    pub(crate) fn release_listing_stall_fault(&self) -> bool {
+        self.listing_stall_fault.as_ref().is_some_and(|fault| {
+            fault.release();
+            true
         })
     }
 

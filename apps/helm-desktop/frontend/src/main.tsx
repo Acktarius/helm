@@ -102,6 +102,10 @@ import {
   reportConnectionsResult,
 } from "./connections-autorun";
 import {
+  listingStallAutorunRequested,
+  runListingStallAutorun,
+} from "./listing-stall-autorun";
+import {
   captureNetworkingAdvisoryState,
   loadNetworkingAutorunFixture,
   networkingAdvisoryStateUnchanged,
@@ -3383,6 +3387,13 @@ function App(props: AppProps) {
     void connectionsAutorunRequested().then((wanted) => {
       if (!wanted) return;
       void runConnectionsAutorun();
+    });
+
+    // A real path-scoped provider hang must render Stalled before this driver
+    // can activate Cancel and Retry and count the resulting DOM rows.
+    void listingStallAutorunRequested().then((wanted) => {
+      if (!wanted) return;
+      void runListingStallAutorun();
     });
 
     // Networking-visible-discovery: deterministic drive/discovery fixtures,

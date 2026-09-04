@@ -22,6 +22,7 @@ helm-api = { path = "../../crates/helm-api" }
 helm-core = { path = "../../crates/helm-core" }
 helm-ops = { path = "../../crates/helm-ops" }
 helm-platform = { path = "../../crates/helm-platform" }
+helm-testkit = { path = "../../crates/helm-testkit", optional = true }
 helm-vfs = { path = "../../crates/helm-vfs" }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -36,7 +37,7 @@ glib = "0.18"
 [features]
 # Default-off: enables the Playwright ↔ WebKitGTK control-server bridge for
 # e2e/CI only. Interactive builds leave the bridge uninitialised.
-e2e-testing = ["dep:tauri-plugin-playwright"]
+e2e-testing = ["dep:tauri-plugin-playwright", "dep:helm-testkit"]
 
 [dev-dependencies]
 helm-testkit = { path = "../../crates/helm-testkit" }

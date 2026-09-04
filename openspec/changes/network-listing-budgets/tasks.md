@@ -47,8 +47,8 @@
 
 ## 7. Stall seam for the product loop
 
-- [ ] 7.1 Expose the existing helm-testkit list-latency fault to the desktop binary behind the `e2e-testing` cargo feature, scoped to a caller-supplied path, and prove it is absent from a build without that feature
-- [ ] 7.2 Add a `HELM_UI_AUTORUN=listing-stall` mode following the existing acceptance-autorun pattern: point a pane at the latency-faulted path, observe indicator then Cancel, activate Cancel, observe the cancelled pane with Retry, then print `LISTING_STALL_UI_OK`
+- [x] 7.1 Expose the existing helm-testkit list-latency fault to the desktop binary behind the `e2e-testing` cargo feature, scoped to a caller-supplied path, and prove it is absent from a build without that feature
+- [x] 7.2 Add a `HELM_UI_AUTORUN=listing-stall` mode following the existing acceptance-autorun pattern: point a pane at the latency-faulted path, observe indicator then Cancel, activate Cancel, observe the cancelled pane with Retry, then print `LISTING_STALL_UI_OK`
 
 ## 8. Product loop
 
