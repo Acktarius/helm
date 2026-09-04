@@ -223,6 +223,20 @@ pub enum Command {
     /// engine; the dispatch layer passes it straight through with no
     /// special-casing at the API level.
     SetFilter { pattern: String },
+    /// Cancel the active tab's in-flight enumeration.
+    ///
+    /// A mutation variant, not an `Execute { id }` — cancelling requires no
+    /// command-registry entry and no key binding (frontend-api spec,
+    /// "Typed command cancels a tab's listing"). Carries no field: like
+    /// [`Self::Navigate`]/[`Self::SetSort`]/[`Self::SetFilter`], it acts on
+    /// the workspace's currently active pane's active tab rather than
+    /// naming one explicitly.
+    ///
+    /// Wire contract only as of this variant landing (network-listing-ux,
+    /// group 1) — dispatching it fails closed with
+    /// [`ApiErrorKind::CommandNotWired`] until a later task attaches real
+    /// cancellation behaviour.
+    CancelListing,
     /// Dispatch a registered command by id (e.g. `"nav.parent"`) — the wire
     /// entry point onto `helm_core::Registry<Workspace>::dispatch`.
     ///
@@ -1194,6 +1208,16 @@ pub enum EnumerationPhase {
     Complete,
     /// Timed out or provider `list` failed; no further rows will land.
     Failed,
+    /// Still running and has produced nothing past the stall threshold.
+    /// **Not** an error and **not** complete — carries no
+    /// [`WindowResult::listing_error`]. This is the state in which a UI
+    /// offers a Cancel control (see [`crate::Command::CancelListing`]).
+    Stalled,
+    /// The caller explicitly stopped enumeration via
+    /// [`crate::Command::CancelListing`]. Terminal, but carries no
+    /// [`WindowResult::listing_error`] — a cancel is a caller decision, not
+    /// a failure. Rows that had already landed are retained.
+    Cancelled,
 }
 
 /// Bounded listing window returned for [`Query::ListWindow`].
@@ -4197,6 +4221,51 @@ mod tests {
         );
         let round_tripped: QueryResult = serde_json::from_value(value).expect("deserialize");
         assert_eq!(round_tripped, result);
+    }
+
+    #[test]
+    fn enumeration_phase_stalled_and_cancelled_round_trip_and_carry_no_error() {
+        for phase in [EnumerationPhase::Stalled, EnumerationPhase::Cancelled] {
+            let value = serde_json::to_value(phase).expect("phase should serialize");
+            let round_tripped: EnumerationPhase =
+                serde_json::from_value(value.clone()).expect("phase should deserialize");
+            assert_eq!(
+                round_tripped, phase,
+                "phase must round-trip unchanged: {value:?}"
+            );
+        }
+
+        let stalled = WindowResult {
+            rows: vec![],
+            total: 0,
+            generation: 1,
+            cursor_index: None,
+            complete: false,
+            enumeration_phase: EnumerationPhase::Stalled,
+            listing_error: None,
+        };
+        let stalled_value = serde_json::to_value(&stalled).expect("WindowResult should serialize");
+        assert_eq!(stalled_value["enumeration_phase"], json!("Stalled"));
+        assert_eq!(stalled_value["listing_error"], json!(null));
+        assert_eq!(
+            stalled_value["complete"],
+            json!(false),
+            "Stalled must not report completion"
+        );
+
+        let cancelled = WindowResult {
+            rows: vec![],
+            total: 0,
+            generation: 1,
+            cursor_index: None,
+            complete: true,
+            enumeration_phase: EnumerationPhase::Cancelled,
+            listing_error: None,
+        };
+        let cancelled_value =
+            serde_json::to_value(&cancelled).expect("WindowResult should serialize");
+        assert_eq!(cancelled_value["enumeration_phase"], json!("Cancelled"));
+        assert_eq!(cancelled_value["listing_error"], json!(null));
     }
 
     #[test]

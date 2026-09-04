@@ -37,23 +37,29 @@ from failed, and carries no listing error.
 ## ADDED Requirements
 
 ### Requirement: Typed command cancels a tab's listing
-The frontend API SHALL expose a typed `Command::CancelListing` addressed to a
-tab, which cancels that tab's in-flight enumeration. It SHALL be a mutation
-variant rather than a registry `Execute` id, so cancelling requires no command
-registry entry and no key binding.
+The frontend API SHALL expose a typed `Command::CancelListing` that cancels the
+active pane's active tab's in-flight enumeration. It SHALL be a mutation variant
+rather than a registry `Execute` id, so cancelling requires no command registry
+entry and no key binding.
+
+It SHALL carry no tab field, matching every sibling mutation variant
+(`Navigate`, `SetSort`, `SetFilter`), which all act on the active tab. Callers
+that target a specific tab SHALL use the existing addressing mechanism — activate
+the tab, then dispatch the mutation — under which an unknown tab already fails
+with the typed unknown-tab error at the activation step. Adding a tab field here
+would fork the addressing model for one command.
 
 Cancelling a tab whose enumeration has already finished SHALL succeed as a
-no-op. Addressing an unknown tab SHALL return the existing typed unknown-tab
-error.
+no-op.
 
 #### Scenario: Cancel stops a stalled tab's enumeration
-- **WHEN** `Command::CancelListing` is dispatched against a tab whose enumeration is stalled
-- **THEN** the tab's enumeration stops and a subsequent window query reports the cancelled phase
+- **WHEN** `Command::CancelListing` is dispatched while the active tab's enumeration is stalled
+- **THEN** that tab's enumeration stops and a subsequent window query reports the cancelled phase
 
 #### Scenario: Cancel is in the schema snapshot
 - **WHEN** the public API schema snapshot is generated
 - **THEN** it includes the cancel-listing command variant
 
-#### Scenario: Cancelling an unknown tab is a typed error
-- **WHEN** `Command::CancelListing` names a tab that is not open
-- **THEN** the response is the typed unknown-tab error
+#### Scenario: Cancel fails closed until a handler is attached
+- **WHEN** `Command::CancelListing` is dispatched before its real handler exists
+- **THEN** dispatch returns the existing typed not-wired error rather than reporting success

@@ -185,6 +185,8 @@ fn fresh_status(result: &FindResult) -> String {
             Some(error) => format!("Failed · {}", typed_error(error)),
             None => "Failed".into(),
         },
+        EnumerationPhase::Stalled => format!("Stalled · {total} hits"),
+        EnumerationPhase::Cancelled => "Cancelled".into(),
     }
 }
 

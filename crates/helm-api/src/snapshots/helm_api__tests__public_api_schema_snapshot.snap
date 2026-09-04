@@ -895,6 +895,13 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Cancel the active tab's in-flight enumeration.\n\nA mutation variant, not an `Execute { id }` — cancelling requires no command-registry entry and no key binding (frontend-api spec, \"Typed command cancels a tab's listing\"). Carries no field: like [`Self::Navigate`]/[`Self::SetSort`]/[`Self::SetFilter`], it acts on the workspace's currently active pane's active tab rather than naming one explicitly.\n\nWire contract only as of this variant landing (network-listing-ux, group 1) — dispatching it fails closed with [`ApiErrorKind::CommandNotWired`] until a later task attaches real cancellation behaviour.",
+          "type": "string",
+          "enum": [
+            "CancelListing"
+          ]
+        },
+        {
           "description": "Dispatch a registered command by id (e.g. `\"nav.parent\"`) — the wire entry point onto `helm_core::Registry<Workspace>::dispatch`.\n\n`args` is validated by the registry itself (deserialized into the command's registered argument type); an unregistered `id`, an id with no handler attached, or arguments that don't fit the handler's type all surface as a typed [`ApiError`] rather than running anything. Omitting `args` is equivalent to `null` — the shape every no-argument command (`helm_core::NoArgs`) expects.",
           "type": "object",
           "required": [
@@ -1638,6 +1645,20 @@ expression: rendered
           "type": "string",
           "enum": [
             "Failed"
+          ]
+        },
+        {
+          "description": "Still running and has produced nothing past the stall threshold. **Not** an error and **not** complete — carries no [`WindowResult::listing_error`]. This is the state in which a UI offers a Cancel control (see [`crate::Command::CancelListing`]).",
+          "type": "string",
+          "enum": [
+            "Stalled"
+          ]
+        },
+        {
+          "description": "The caller explicitly stopped enumeration via [`crate::Command::CancelListing`]. Terminal, but carries no [`WindowResult::listing_error`] — a cancel is a caller decision, not a failure. Rows that had already landed are retained.",
+          "type": "string",
+          "enum": [
+            "Cancelled"
           ]
         }
       ]

@@ -6064,6 +6064,8 @@ fn format_listing_status(window: &WindowResult) -> String {
         EnumerationPhase::Slow => "Slow",
         EnumerationPhase::Complete => "Complete",
         EnumerationPhase::Failed => "Failed",
+        EnumerationPhase::Stalled => "Stalled",
+        EnumerationPhase::Cancelled => "Cancelled",
     };
     let error = match window.listing_error.as_ref() {
         Some(err) => format!("{:?}", err.kind),

@@ -218,6 +218,12 @@ fn handle_command_core(
             workspace.quick_filter(&pattern)?;
             Ok(None)
         }
+        // Wire contract only (network-listing-ux, group 1): no handler is
+        // attached yet, so this fails closed with the same typed error the
+        // registry uses for a registered-but-unwired command
+        // (`CoreError::CommandNotWired`) rather than a silent no-op success.
+        // Real cancellation lands in a later task (3.3).
+        Command::CancelListing => Err(CoreError::CommandNotWired("CancelListing".to_owned())),
         Command::Execute { id, args } => {
             registry.dispatch(workspace, &id, args)?;
             Ok(None)
@@ -2060,6 +2066,26 @@ mod dispatch_tests {
             .expect("query must succeed"),
         );
         assert_eq!(cleared.total, 2);
+    }
+
+    /// `Command::CancelListing` (network-listing-ux, group 1: wire contract
+    /// only) has no handler wired yet — dispatch MUST fail closed with the
+    /// same typed "registered but not wired" error the registry uses for a
+    /// command with no attached handler ([`CoreError::CommandNotWired`]),
+    /// never a silent success. Wiring real cancellation is a later task
+    /// (3.3).
+    #[test]
+    fn cancel_listing_command_fails_closed_until_wired() {
+        let vfs = FakeVfs::builder()
+            .dir("/docs")
+            .file("/docs/a.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/docs", "/docs");
+        let registry = build_registry().expect("registry must build");
+
+        let err = handle_command(&mut ws, &registry, Command::CancelListing)
+            .expect_err("CancelListing must not silently succeed before it is wired");
+        assert_eq!(err.kind, ApiErrorKind::CommandNotWired);
     }
 
     /// Task 7.3 / frontend-api spec: `Command::Navigate` for a valid
