@@ -5,7 +5,8 @@ use helm_vfs::{ProviderKind as VfsProviderKind, VPath};
 
 use crate::dispatch::{to_api_sort_direction, to_api_sort_key};
 use crate::error::{CoreError, Result};
-use crate::provider_identity::provider_identity;
+use crate::provider_identity::{longest_prefix_location, provider_identity};
+use crate::LocationKind;
 
 use super::{TabId, Workspace};
 
@@ -62,10 +63,23 @@ impl Workspace {
             _ => Vec::new(),
         };
         let provider = provider_identity(base_kind, &path, &locations);
+        let breadcrumb_location = longest_prefix_location(&locations, &path, |location| {
+            matches!(location.kind, LocationKind::Network | LocationKind::Remote)
+        })
+        .and_then(|location| {
+            VPath::from_os_path(&location.root)
+                .ok()
+                .map(|root| (location.label.as_str(), root))
+        });
 
         Ok(PaneChromeSnapshot {
             path: VPathRepr::from(path.display()),
-            breadcrumbs: breadcrumbs(&path),
+            breadcrumbs: breadcrumbs(
+                &path,
+                breadcrumb_location
+                    .as_ref()
+                    .map(|(label, root)| (*label, root)),
+            ),
             provider_kind: provider.kind,
             provider_label: provider.label,
             capacity: provider.capacity,
@@ -78,14 +92,26 @@ impl Workspace {
     }
 }
 
-fn breadcrumbs(path: &VPath) -> Vec<BreadcrumbItem> {
+fn breadcrumbs(path: &VPath, location: Option<(&str, &VPath)>) -> Vec<BreadcrumbItem> {
     let mut items = Vec::with_capacity(path.segments().len() + 1);
-    items.push(BreadcrumbItem {
-        label: "/".to_owned(),
-        target: VPathRepr::from(VPath::root().display()),
-    });
+    let first_child_depth = match location {
+        Some((label, root)) => {
+            items.push(BreadcrumbItem {
+                label: label.to_owned(),
+                target: VPathRepr::from(root.display()),
+            });
+            root.segments().len() + 1
+        }
+        None => {
+            items.push(BreadcrumbItem {
+                label: "/".to_owned(),
+                target: VPathRepr::from(VPath::root().display()),
+            });
+            1
+        }
+    };
 
-    for depth in 1..=path.segments().len() {
+    for depth in first_child_depth..=path.segments().len() {
         let target = VPath::from_segments(path.segments()[..depth].to_vec());
         items.push(BreadcrumbItem {
             label: path.segments()[depth - 1].display(),

@@ -6,10 +6,10 @@
 
 ## 2. Breadcrumbs rooted at the share
 
-- [ ] 2.1 Root `breadcrumbs` (`crates/helm-core/src/workspace/chrome.rs`) at the longest-prefix cached `Location`, using its label as the first crumb, **reusing `longest_prefix_location`** rather than writing a second prefix match — the pane header, the listing budget and the trail must never disagree about which Location covers a path
-- [ ] 2.2 Prove every crumb's target is still the full cumulative logical path, so rooting is display-only and no navigation changes; and that a path under no Location still starts at the filesystem root
-- [ ] 2.3 Prove the deepest Location wins when two nest, and that classification adds no filesystem probing — `pane_chrome` already holds `cached_drive_locations()` for `provider_identity`, so this must add no new I/O
-- [ ] 2.4 Update the `PaneChromeSnapshot.breadcrumbs` doc comment and refresh the schema snapshot; trace the in-repo consumers (`helm-tui`, `helm-cli`, desktop frontend) for any that assumed the first crumb is always `/`
+- [x] 2.1 Root `breadcrumbs` (`crates/helm-core/src/workspace/chrome.rs`) at the longest-prefix cached `Location`, using its label as the first crumb, **reusing `longest_prefix_location`** rather than writing a second prefix match — the pane header, the listing budget and the trail must never disagree about which Location covers a path
+- [x] 2.2 Prove every crumb's target is still the full cumulative logical path, so rooting is display-only and no navigation changes; and that a path under no Location still starts at the filesystem root
+- [x] 2.3 Prove the deepest Location wins when two nest, and that classification adds no filesystem probing — `pane_chrome` already holds `cached_drive_locations()` for `provider_identity`, so this must add no new I/O
+- [x] 2.4 Update the `PaneChromeSnapshot.breadcrumbs` doc comment and refresh the schema snapshot; trace the in-repo consumers (`helm-tui`, `helm-cli`, desktop frontend) for any that assumed the first crumb is always `/`
 
 ## 3. Non-blocking network preflight
 

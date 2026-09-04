@@ -111,6 +111,13 @@ export function auditFilePanelChromeWiring(panelSource: string, orchestratorSour
   const breadcrumb = breadcrumbBody == null ? undefined : openingElements(panel, breadcrumbBody).find((element) =>
     element.tagName.getText(panel) === "button"
       && attr(panel, element, "data-testid")?.includes("paneBreadcrumbTestId"));
+  const exactSeparator = '{index()>1||(index()===1&&snapshot().breadcrumbs[0]?.label!=="/")}';
+  const locationAwareSeparators = breadcrumbBody == null ? [] : openingElements(panel, breadcrumbBody).filter((element) =>
+    element.tagName.getText(panel) === "Show"
+      && compact(attr(panel, element, "when") ?? "") === exactSeparator);
+  if (locationAwareSeparators.length !== 1) {
+    issues.push("breadcrumb separator must handle both filesystem and named Location roots");
+  }
   if (breadcrumb == null || compact(attr(panel, breadcrumb, "data-target") ?? "") !== "{crumb.target}"
     || compact(attr(panel, breadcrumb, "onClick") ?? "") !== "{()=>voidnavigateBreadcrumb(crumb.target)}") {
     issues.push("live breadcrumb For button must echo the typed crumb target to navigate");

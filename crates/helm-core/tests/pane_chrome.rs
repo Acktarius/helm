@@ -304,6 +304,229 @@ fn pane_chrome_reports_longest_mounted_capacity_without_refresh() {
 }
 
 #[test]
+fn pane_chrome_roots_location_breadcrumbs_at_cached_network_location() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().to_path_buf();
+    let network = root.join("network share");
+    let child = network.join("reports");
+    std::fs::create_dir_all(&child).expect("pane path");
+    let root_vpath = VPath::from_os_path(&root).expect("root vpath");
+    let network_vpath = VPath::from_os_path(&network).expect("network vpath");
+    let child_vpath = VPath::from_os_path(&child).expect("child vpath");
+
+    let local: Arc<dyn VfsProvider + Send + Sync> = Arc::new(LocalProvider::new(root));
+    let mut mounts = MountTable::new();
+    mounts.mount(root_vpath, local);
+
+    let cache = DriveCache::new(Box::new(CountingProbe {
+        calls: Arc::new(AtomicUsize::new(0)),
+        snapshot: DriveSnapshot {
+            entries: vec![DriveEntry {
+                root: network,
+                label: "Team share".into(),
+                kind: VolumeKind::Network,
+                access: DriveAccess::Reachable,
+                total_bytes: None,
+                available_bytes: None,
+            }],
+            errors: vec![],
+        },
+    }));
+    let _ = cache.read();
+    let workspace =
+        Workspace::new_with_drives(mounts, child_vpath.clone(), child_vpath.clone(), cache)
+            .expect("workspace opens");
+    let tab = workspace.column(PaneSide::Left).active().id();
+
+    let chrome = workspace.pane_chrome(tab).expect("chrome");
+    let network_display = network_vpath.display();
+    let child_display = child_vpath.display();
+    let crumbs: Vec<(&str, &str)> = chrome
+        .breadcrumbs
+        .iter()
+        .map(|crumb| (crumb.label.as_str(), crumb.target.as_str()))
+        .collect();
+    assert_eq!(
+        crumbs,
+        vec![
+            ("Team share", network_display.as_str()),
+            ("reports", child_display.as_str()),
+        ]
+    );
+}
+
+#[test]
+fn rooted_breadcrumb_targets_are_full_and_system_local_locations_keep_root() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().to_path_buf();
+    let local = root.join("local disk");
+    let local_child = local.join("documents");
+    let network = root.join("network share");
+    let reports = network.join("reports");
+    let network_child = reports.join("2026");
+    std::fs::create_dir_all(&local_child).expect("local pane path");
+    std::fs::create_dir_all(&network_child).expect("network pane path");
+    let root_vpath = VPath::from_os_path(&root).expect("root vpath");
+    let local_child_vpath = VPath::from_os_path(&local_child).expect("local child vpath");
+    let network_vpath = VPath::from_os_path(&network).expect("network vpath");
+    let reports_vpath = VPath::from_os_path(&reports).expect("reports vpath");
+    let network_child_vpath = VPath::from_os_path(&network_child).expect("network child vpath");
+
+    let provider: Arc<dyn VfsProvider + Send + Sync> = Arc::new(LocalProvider::new(root.clone()));
+    let mut mounts = MountTable::new();
+    mounts.mount(root_vpath, provider);
+    let cache = DriveCache::new(Box::new(CountingProbe {
+        calls: Arc::new(AtomicUsize::new(0)),
+        snapshot: DriveSnapshot {
+            entries: vec![
+                DriveEntry {
+                    root: root.clone(),
+                    label: "System root".into(),
+                    kind: VolumeKind::System,
+                    access: DriveAccess::Reachable,
+                    total_bytes: None,
+                    available_bytes: None,
+                },
+                DriveEntry {
+                    root: local,
+                    label: "Local disk".into(),
+                    kind: VolumeKind::Local,
+                    access: DriveAccess::Reachable,
+                    total_bytes: None,
+                    available_bytes: None,
+                },
+                DriveEntry {
+                    root: network,
+                    label: "Team share".into(),
+                    kind: VolumeKind::Network,
+                    access: DriveAccess::Reachable,
+                    total_bytes: None,
+                    available_bytes: None,
+                },
+            ],
+            errors: vec![],
+        },
+    }));
+    let _ = cache.read();
+    let mut workspace = Workspace::new_with_drives(
+        mounts,
+        network_child_vpath.clone(),
+        network_child_vpath.clone(),
+        cache,
+    )
+    .expect("workspace opens");
+    let tab = workspace.column(PaneSide::Left).active().id();
+
+    let rooted = workspace.pane_chrome(tab).expect("network chrome");
+    let rooted_targets: Vec<&str> = rooted
+        .breadcrumbs
+        .iter()
+        .map(|crumb| crumb.target.as_str())
+        .collect();
+    let network_display = network_vpath.display();
+    let reports_display = reports_vpath.display();
+    let network_child_display = network_child_vpath.display();
+    assert_eq!(
+        rooted_targets,
+        vec![
+            network_display.as_str(),
+            reports_display.as_str(),
+            network_child_display.as_str(),
+        ],
+        "every target remains a full cumulative logical path"
+    );
+
+    workspace
+        .navigate(PaneSide::Left, local_child_vpath)
+        .expect("navigate to System/Local-only path");
+    let local = workspace.pane_chrome(tab).expect("local chrome");
+    assert_eq!(local.breadcrumbs[0].label, "/");
+    assert_eq!(local.breadcrumbs[0].target.as_str(), "/");
+}
+
+#[test]
+fn deepest_eligible_cached_location_roots_breadcrumbs_without_a_probe() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().to_path_buf();
+    let outer_network = root.join("outer network");
+    let nested_network = outer_network.join("nested network");
+    let deeper_local = nested_network.join("local mount");
+    let pane_path = deeper_local.join("reports");
+    std::fs::create_dir_all(&pane_path).expect("pane path");
+    let root_vpath = VPath::from_os_path(&root).expect("root vpath");
+    let nested_network_vpath = VPath::from_os_path(&nested_network).expect("nested network vpath");
+    let deeper_local_vpath = VPath::from_os_path(&deeper_local).expect("deeper local vpath");
+    let pane_vpath = VPath::from_os_path(&pane_path).expect("pane vpath");
+
+    let provider: Arc<dyn VfsProvider + Send + Sync> = Arc::new(LocalProvider::new(root.clone()));
+    let mut mounts = MountTable::new();
+    mounts.mount(root_vpath, provider);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let losing_label = "Outer share";
+    let winning_label = "Nested share";
+    let cache = DriveCache::new(Box::new(CountingProbe {
+        calls: Arc::clone(&calls),
+        snapshot: DriveSnapshot {
+            entries: vec![
+                DriveEntry {
+                    root: outer_network,
+                    label: losing_label.into(),
+                    kind: VolumeKind::Network,
+                    access: DriveAccess::Reachable,
+                    total_bytes: None,
+                    available_bytes: None,
+                },
+                DriveEntry {
+                    root: nested_network,
+                    label: winning_label.into(),
+                    kind: VolumeKind::Network,
+                    access: DriveAccess::Reachable,
+                    total_bytes: None,
+                    available_bytes: None,
+                },
+                DriveEntry {
+                    root: deeper_local,
+                    label: "Deeper local disk".into(),
+                    kind: VolumeKind::Local,
+                    access: DriveAccess::Reachable,
+                    total_bytes: None,
+                    available_bytes: None,
+                },
+            ],
+            errors: vec![],
+        },
+    }));
+    let _ = cache.read();
+    calls.store(0, Ordering::SeqCst);
+    let workspace =
+        Workspace::new_with_drives(mounts, pane_vpath.clone(), pane_vpath.clone(), cache)
+            .expect("workspace opens");
+    let tab = workspace.column(PaneSide::Left).active().id();
+
+    let chrome = workspace.pane_chrome(tab).expect("chrome");
+    let crumbs: Vec<(&str, &str)> = chrome
+        .breadcrumbs
+        .iter()
+        .map(|crumb| (crumb.label.as_str(), crumb.target.as_str()))
+        .collect();
+    let nested_network_display = nested_network_vpath.display();
+    let deeper_local_display = deeper_local_vpath.display();
+    let pane_display = pane_vpath.display();
+    assert_eq!(
+        (calls.load(Ordering::SeqCst), crumbs),
+        (
+            0,
+            vec![
+                (winning_label, nested_network_display.as_str()),
+                ("local mount", deeper_local_display.as_str()),
+                ("reports", pane_display.as_str()),
+            ]
+        ),
+        "breadcrumb matching must pick the deepest eligible cached Location without probing"
+    );
+}
+
+#[test]
 fn pane_chrome_omits_capacity_when_longest_match_is_unknown() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path().to_path_buf();

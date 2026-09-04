@@ -1425,9 +1425,11 @@ pub struct PaneChromeSnapshot {
     /// [`ListingKind::FindResults`] mode this stays the tab's real directory
     /// (the listing underneath the overlay).
     pub path: VPathRepr,
-    /// Root plus one cumulative typed target per logical path segment. In
-    /// find-results mode these still target the real directory — a
-    /// breadcrumb navigation exits the overlay back to it.
+    /// Breadcrumbs begin at the deepest cached Network or Remote Location
+    /// covering the path, using its label and full root target. Paths with no
+    /// such Location begin at `/`. Every later target is the full cumulative
+    /// logical path. In find-results mode these still target the real
+    /// directory — a breadcrumb navigation exits the overlay back to it.
     pub breadcrumbs: Vec<BreadcrumbItem>,
     pub provider_kind: ProviderKind,
     pub provider_label: String,

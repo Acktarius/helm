@@ -374,6 +374,16 @@ fn pane_chrome_reports_longest_mounted_capacity_in_binary_product_loop() {
         "total_bytes": fixture[1]["total_bytes"],
         "available_bytes": fixture[1]["available_bytes"]
     });
+    let expected_rooted_breadcrumbs = serde_json::json!([
+        {
+            "label": fixture[1]["label"],
+            "target": fixture[1]["root"]
+        },
+        {
+            "label": pane_path.file_name().expect("pane directory name").to_string_lossy(),
+            "target": pane_path
+        }
+    ]);
 
     let output = fresh_workspace(
         &pane_path,
@@ -409,6 +419,8 @@ fn pane_chrome_reports_longest_mounted_capacity_in_binary_product_loop() {
     assert_eq!(chrome[0]["provider_kind"], "Local");
     assert_eq!(chrome[0]["provider_label"], "Local");
     assert!(chrome[0].get("capacity").is_none());
+    assert_eq!(chrome[0]["breadcrumbs"][0]["label"], "/");
+    assert_eq!(chrome[0]["breadcrumbs"][0]["target"], "/");
     assert_exact_keys(
         &chrome[1],
         &[
@@ -429,6 +441,7 @@ fn pane_chrome_reports_longest_mounted_capacity_in_binary_product_loop() {
     assert_eq!(chrome[1]["provider_kind"], "Network");
     assert_eq!(chrome[1]["provider_label"], fixture[1]["label"]);
     assert_eq!(chrome[1]["capacity"], expected_capacity);
+    assert_eq!(chrome[1]["breadcrumbs"], expected_rooted_breadcrumbs);
 }
 
 #[test]

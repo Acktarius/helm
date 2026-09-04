@@ -156,7 +156,7 @@ fn saved_connect_and_auto_reconnect_keep_the_nickname_on_the_mounted_location() 
 }
 
 #[test]
-fn pane_chrome_query_uses_the_longest_mounted_sftp_location_below_its_root() {
+fn pane_chrome_roots_location_breadcrumbs_at_longest_mounted_sftp_location() {
     let server = FixtureServer::start(&[(
         "nested",
         FixtureNode::Dir(&[("child", FixtureNode::Dir(&[]))]),
@@ -217,6 +217,20 @@ fn pane_chrome_query_uses_the_longest_mounted_sftp_location_below_its_root() {
     assert_eq!(chrome.path.as_str(), child_path.display());
     assert_eq!(chrome.provider_kind, ProviderKind::Sftp);
     assert_eq!(chrome.provider_label, nickname);
+    let nested_display = nested.root.to_string_lossy();
+    let child_display = child_path.display();
+    let crumbs: Vec<(&str, &str)> = chrome
+        .breadcrumbs
+        .iter()
+        .map(|crumb| (crumb.label.as_str(), crumb.target.as_str()))
+        .collect();
+    assert_eq!(
+        crumbs,
+        vec![
+            (nickname, nested_display.as_ref()),
+            ("child", child_display.as_str())
+        ]
+    );
 }
 
 #[test]
