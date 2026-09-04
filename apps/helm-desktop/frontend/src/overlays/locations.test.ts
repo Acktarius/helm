@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ConnectionInfo, LocationInfo } from "../generated/api";
+import type {
+  ConnectionInfo,
+  DiscoveredLocationCandidate,
+  LocationInfo,
+} from "../generated/api";
 import type { LocationStripItem } from "../panel/paneLocations";
 
 const queryMock = vi.fn();
@@ -21,6 +25,7 @@ const {
   loadLocationMenu,
   loadLocations,
   openLocation,
+  toDiscoveredLocationItems,
 } = await import("./locations");
 
 beforeEach(() => {
@@ -238,6 +243,57 @@ describe("groupLocationItems", () => {
     expect(sections.find((section) => section.title === "System")?.items).toEqual([systemItem]);
     expect(sections.find((section) => section.title === "Connections")?.items).toEqual([connectItem, connectedItem]);
     expect(groupLocationItems([])).toEqual([]);
+  });
+});
+
+describe("toDiscoveredLocationItems", () => {
+  it("omits only a discovered SMB correlated to a mounted Location", () => {
+    const mountedNetworkItem: LocationStripItem = {
+      ...openItem,
+      kind: "Network",
+      label: "Mounted NAS",
+      locationId: "network-nas",
+      locationIdForOpen: "network-nas",
+      root: "/run/user/1000/gvfs/nas",
+    };
+    const candidates: DiscoveredLocationCandidate[] = [
+      {
+        hint: "Already mounted",
+        host: "nas.local.",
+        instance_name: "Mounted NAS discovery",
+        kind: "smb",
+        location_id: mountedNetworkItem.locationId,
+        port: 445,
+        service_type: "_smb._tcp.local.",
+      },
+      {
+        hint: "Connection id is not a mounted Location id",
+        host: "saved.local.",
+        instance_name: "Saved connection discovery",
+        kind: "smb",
+        location_id: connectedItem.locationId,
+        port: 445,
+        service_type: "_smb._tcp.local.",
+      },
+      {
+        hint: "Not correlated",
+        host: "new.local.",
+        instance_name: "New NAS",
+        kind: "smb",
+        location_id: null,
+        port: 445,
+        service_type: "_smb._tcp.local.",
+      },
+    ];
+    const snapshotBefore = structuredClone(candidates);
+
+    const items = toDiscoveredLocationItems(candidates, [mountedNetworkItem, connectedItem]);
+
+    expect(items.map((item) => item.label)).toEqual([
+      "Saved connection discovery",
+      "New NAS",
+    ]);
+    expect(candidates).toEqual(snapshotBefore);
   });
 });
 

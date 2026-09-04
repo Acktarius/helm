@@ -218,40 +218,50 @@ export function groupLocationItems(items: readonly LocationMenuItem[]): Location
   return sections;
 }
 
-/** Convert non-secret discovery transport records into menu rows. */
+/** Convert discovery records into rows, omitting SMB already represented by a mounted row. */
 export function toDiscoveredLocationItems(
   candidates: readonly DiscoveredLocationCandidate[],
+  baseItems: readonly LocationStripItem[] = [],
 ): DiscoveredLocationMenuItem[] {
-  return candidates.map((candidate) => {
-    const action = candidate.kind === "sftp"
-      ? "sftp-prefill" as const
-      : candidate.kind === "smb" && candidate.location_id != null
-        ? "open-smb" as const
-        : candidate.kind === "smb"
-          ? "smb-assist" as const
-        : candidate.kind === "external"
-          ? "inert-external" as const
-          : "inert-os-mount" as const;
-    const actionCopy = action === "sftp-prefill"
-      ? "Set up SFTP" as const
-      : action === "open-smb"
-        ? "Open mounted share" as const
-        : action === "inert-external"
-          ? "Use external client" as const
-          : "Mount with OS" as const;
-    return {
-      source: "discovered",
-      locationId: candidate.location_id
-        ?? `discovered:${candidate.kind}:${candidate.host}:${candidate.port}:${candidate.instance_name}`,
-      label: candidate.instance_name,
-      host: candidate.host,
-      port: candidate.port,
-      serviceType: candidate.service_type,
-      candidate,
-      action,
-      actionCopy,
-    };
-  });
+  const mountedLocationIds = new Set(
+    baseItems
+      .filter((item) => item.action === "open")
+      .map((item) => item.locationId),
+  );
+  return candidates
+    .filter((candidate) => candidate.kind !== "smb"
+      || candidate.location_id == null
+      || !mountedLocationIds.has(candidate.location_id))
+    .map((candidate) => {
+      const action = candidate.kind === "sftp"
+        ? "sftp-prefill" as const
+        : candidate.kind === "smb" && candidate.location_id != null
+          ? "open-smb" as const
+          : candidate.kind === "smb"
+            ? "smb-assist" as const
+          : candidate.kind === "external"
+            ? "inert-external" as const
+            : "inert-os-mount" as const;
+      const actionCopy = action === "sftp-prefill"
+        ? "Set up SFTP" as const
+        : action === "open-smb"
+          ? "Open mounted share" as const
+          : action === "inert-external"
+            ? "Use external client" as const
+            : "Mount with OS" as const;
+      return {
+        source: "discovered",
+        locationId: candidate.location_id
+          ?? `discovered:${candidate.kind}:${candidate.host}:${candidate.port}:${candidate.instance_name}`,
+        label: candidate.instance_name,
+        host: candidate.host,
+        port: candidate.port,
+        serviceType: candidate.service_type,
+        candidate,
+        action,
+        actionCopy,
+      };
+    });
 }
 
 /** Accessible copy includes the endpoint facts that filtering exposes. */

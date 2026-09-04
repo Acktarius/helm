@@ -97,7 +97,10 @@ function MountedLocationDetails(props: { location: MountedLocationItem }) {
 export function LocationsOverlay(props: LocationsOverlayProps) {
   const [entries, setEntries] = createSignal<LocationStripItem[] | null>(null);
   const [discovery, setDiscovery] = createSignal<DiscoveredLocations>({ candidates: [], errors: [] });
-  const discoveredItems = createMemo(() => toDiscoveredLocationItems(discovery().candidates));
+  const discoveredItems = createMemo(() => toDiscoveredLocationItems(
+    discovery().candidates,
+    entries() ?? [],
+  ));
   const [discoveryState, setDiscoveryState] = createSignal<"idle" | "loading" | "complete" | "error">("idle");
   const [loadError, setLoadError] = createSignal<string | null>(null);
   const [discoveryError, setDiscoveryError] = createSignal<string | null>(null);

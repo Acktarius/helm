@@ -20,9 +20,9 @@
 
 ## 4. Locations overlay noise
 
-- [ ] 4.1 Exclude `fuse.portal`, `fuse.squashfuse`, `fuse.dwarfs`, and AppImage-generated `fuse.<bundle>.AppImage` filesystem types from drive enumeration by extending the existing `is_linux_pseudo_fs` predicate (`drives.rs`), renaming it if the widened meaning no longer reads right, and prove a fixture containing portal and AppImage mounts alongside a real ext4 mount yields only the ext4 root
-- [ ] 4.2 Confirm `is_linux_gvfs_fuse` stays a separate predicate — it identifies the GVfs *root* whose children are the real shares, which is a different question and must not be folded into the exclusion
-- [ ] 4.3 Drop a discovered SMB candidate from the locations menu when its `location_id` names a Location already in the list (`apps/helm-desktop/frontend/src/overlays/locations.ts`), keying on the id core returned rather than a fresh string comparison, and prove an uncorrelated service is still offered
+- [x] 4.1 Exclude `fuse.portal`, `fuse.squashfuse`, `fuse.dwarfs`, and AppImage-generated `fuse.<bundle>.AppImage` filesystem types from drive enumeration by extending the existing `is_linux_pseudo_fs` predicate (`drives.rs`), renaming it if the widened meaning no longer reads right, and prove a fixture containing portal and AppImage mounts alongside a real ext4 mount yields only the ext4 root
+- [x] 4.2 Confirm `is_linux_gvfs_fuse` stays a separate predicate — it identifies the GVfs *root* whose children are the real shares, which is a different question and must not be folded into the exclusion
+- [x] 4.3 Drop a discovered SMB candidate from the locations menu when its `location_id` names a Location already in the list (`apps/helm-desktop/frontend/src/overlays/locations.ts`), keying on the id core returned rather than a fresh string comparison, and prove an uncorrelated service is still offered
 
 ## 5. Auto-reconnect reporting
 

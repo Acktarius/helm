@@ -361,12 +361,13 @@ fn unix_capacity(root: &std::path::Path) -> std::result::Result<(u64, u64), Stri
     ))
 }
 
-/// Pseudo / ephemeral filesystem types omitted from ordinary locations.
+/// Filesystem types omitted from ordinary locations.
 ///
-/// Matches the common kernel virtual FS set (proc, sysfs, tmpfs, …). Real
-/// disk and network mounts (ext4, xfs, nfs, cifs, …) are kept.
+/// Matches the common kernel virtual FS set (proc, sysfs, tmpfs, …) and FUSE
+/// mounts that serve one application. Real disk and network mounts (ext4,
+/// xfs, nfs, cifs, …) are kept.
 #[cfg(any(target_os = "linux", test))]
-fn is_linux_pseudo_fs(fs_type: &str) -> bool {
+fn is_linux_ordinary_drive_excluded_fs(fs_type: &str) -> bool {
     matches!(
         fs_type,
         "proc"
@@ -392,7 +393,13 @@ fn is_linux_pseudo_fs(fs_type: &str) -> bool {
             | "nfsd"
             | "ramfs"
             | "none"
-    )
+            | "fuse.portal"
+            | "fuse.squashfuse"
+            | "fuse.dwarfs"
+    ) || fs_type
+        .strip_prefix("fuse.")
+        .and_then(|bundle| bundle.strip_suffix(".AppImage"))
+        .is_some_and(|bundle| !bundle.is_empty())
 }
 
 /// Network filesystem types exposed by the Linux VFS (NFS / CIFS / SMB*).
@@ -562,7 +569,7 @@ fn linux_drives_from_proc_mounts(contents: &str) -> Vec<DriveEntry> {
         let Some(fs_type) = fields.next() else {
             continue;
         };
-        if is_linux_pseudo_fs(fs_type) || is_linux_gvfs_fuse(fs_type) {
+        if is_linux_ordinary_drive_excluded_fs(fs_type) || is_linux_gvfs_fuse(fs_type) {
             continue;
         }
 
@@ -1752,6 +1759,22 @@ cgroup2 /sys/fs/cgroup cgroup2 rw 0 0
         assert_eq!(entries[1].kind, VolumeKind::Local);
     }
 
+    #[test]
+    fn linux_proc_mounts_omits_application_fuse_mounts() {
+        let fixture = "\
+/dev/sda1 / ext4 rw,relatime 0 0
+portal /run/user/1000/doc fuse.portal rw,nosuid,nodev 0 0
+helm.AppImage /tmp/.mount_helm fuse.squashfuse ro,nosuid,nodev 0 0
+archive.AppImage /tmp/.mount_archive fuse.dwarfs ro,nosuid,nodev 0 0
+tool.AppImage /tmp/.mount_tool fuse.tool.AppImage ro,nosuid,nodev 0 0
+";
+        let entries = linux_drives_from_proc_mounts(fixture);
+        let roots: Vec<_> = entries.iter().map(|entry| entry.root.as_path()).collect();
+
+        assert_eq!(roots, vec![Path::new("/")]);
+        assert_eq!(entries[0].kind, VolumeKind::System);
+    }
+
     /// Individual malformed lines are skipped; good lines still produce entries.
     #[test]
     fn linux_proc_mounts_degrades_on_bad_lines() {
@@ -1789,6 +1812,29 @@ gvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw,nosuid,nodev,relatime 0 0
         );
         let gvfs_roots = linux_gvfs_fuse_roots_from_proc_mounts(fixture);
         assert_eq!(gvfs_roots, vec![PathBuf::from("/run/user/1000/gvfs")]);
+    }
+
+    #[test]
+    fn linux_gvfs_fuse_root_stays_separate_from_drive_exclusion() {
+        let fs_type = "fuse.gvfsd-fuse";
+        let gvfs_root = PathBuf::from("/run/user/1000/gvfs");
+        let fixture = format!(
+            "/dev/sda1 / ext4 rw,relatime 0 0\n\
+             gvfsd-fuse {} {fs_type} rw,nosuid,nodev,relatime 0 0\n",
+            gvfs_root.display(),
+        );
+
+        assert!(is_linux_gvfs_fuse(fs_type));
+        assert!(!is_linux_ordinary_drive_excluded_fs(fs_type));
+        assert_eq!(
+            linux_gvfs_fuse_roots_from_proc_mounts(&fixture),
+            vec![gvfs_root]
+        );
+        let drive_roots: Vec<_> = linux_drives_from_proc_mounts(&fixture)
+            .into_iter()
+            .map(|entry| entry.root)
+            .collect();
+        assert_eq!(drive_roots, vec![PathBuf::from("/")]);
     }
 
     /// Already-mounted `gio mount` shares live as `smb-share:` children.
