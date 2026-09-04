@@ -4577,7 +4577,8 @@ fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
     let skipped = pane.scroll_top.saturating_sub(pane.request.offset);
     let skip = usize::try_from(skipped).unwrap_or(usize::MAX);
     let cursor = pane.window.cursor_index;
-    pane.window
+    let mut items = pane
+        .window
         .rows
         .iter()
         .skip(skip)
@@ -4589,7 +4590,19 @@ fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
             let is_cursor = cursor == Some(index);
             ListItem::new(format_row(row, is_cursor, theme))
         })
-        .collect()
+        .collect::<Vec<_>>();
+    if pane.window.enumeration_phase == EnumerationPhase::Failed {
+        if let Some(error) = pane.window.listing_error.as_ref() {
+            items.insert(
+                0,
+                ListItem::new(Line::styled(
+                    format!("Failed · {}", format_typed_api_error(error)),
+                    theme.failure,
+                )),
+            );
+        }
+    }
+    items
 }
 
 fn format_row(row: &Row, is_cursor: bool, theme: &TuiTheme) -> Line<'static> {
@@ -4925,7 +4938,7 @@ mod tests {
     }
 
     #[test]
-    fn task_3_1_manual_refresh_failure_takes_priority_over_older_action_error() {
+    fn task_3_1_manual_refresh_failure_has_no_stale_async_open_action_error() {
         use crossterm::event::{KeyCode, KeyEvent};
 
         let fixture = fixture();
@@ -4933,32 +4946,41 @@ mod tests {
         save_connection_fixture(&mut app, "priority", "remote.example");
         register_fixture_remote(&app, true);
         app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
-        let open_failure = app.handle_key(KeyEvent::from(KeyCode::Char('o')));
-        assert!(matches!(
-            open_failure,
-            FeedOutcome::Failed { ref message } if message.contains("fixture open denied")
-        ));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('o'))),
+            FeedOutcome::Executed {
+                id: "locations.open".into()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+        let snapshot = app.workspace_snapshot().expect("workspace after open");
+        let pane = pane_snapshot(&snapshot, snapshot.active_side);
+        let window = task_4_4_query_window(&app, pane.active_tab);
+        assert_eq!(window.enumeration_phase, EnumerationPhase::Failed);
+        assert!(window
+            .listing_error
+            .as_ref()
+            .is_some_and(|error| error.reason.contains("fixture open denied")));
 
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
         std::fs::write(connections_path(&app), "newer refresh = [")
             .expect("corrupt connection fixture");
-        app.handle_key(KeyEvent::from(KeyCode::Char('r')));
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('r'))),
+            FeedOutcome::Failed { ref message } if message.contains("Connections")
+        ));
 
         let manager = app.connections.as_ref().expect("manager remains open");
+        assert!(manager.connections()[0].connected);
         assert_eq!(manager.connections()[0].nickname, "priority");
         let projection = crate::connections::project_connections(
             manager,
             crate::connections::ConnectionLayout::for_size(100, 16),
         );
         assert!(projection.stale);
-        let error = projection.error.expect("combined error context");
-        let query_index = error.find("Connections").expect("query error first");
-        let action_index = error
-            .find("fixture open denied")
-            .expect("older action context retained");
-        assert!(
-            query_index < action_index,
-            "new query error must have priority: {error}"
-        );
+        let error = projection.error.expect("refresh error context");
+        assert!(error.contains("Connections") && error.contains("TOML"));
+        assert!(!error.contains("fixture open denied"));
     }
 
     #[test]
@@ -5283,7 +5305,7 @@ mod tests {
         if fail_open {
             remote.schedule(
                 FaultRule::fail(
-                    OpKind::Metadata,
+                    OpKind::List,
                     VfsError::Other {
                         message: "fixture open denied".into(),
                     },
@@ -5370,7 +5392,7 @@ mod tests {
     }
 
     #[test]
-    fn task_3_4_failed_open_keeps_current_connected_truth_visible() {
+    fn task_3_4_async_failed_open_keeps_current_connected_truth_queryable() {
         use crossterm::event::{KeyCode, KeyEvent};
 
         let fixture = fixture();
@@ -5380,28 +5402,29 @@ mod tests {
         app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
         assert!(app.connections.as_ref().expect("manager").connections()[0].connected);
 
-        let failed = app.handle_key(KeyEvent::from(KeyCode::Char('o')));
-
-        assert!(matches!(
-            failed,
-            FeedOutcome::Failed { ref message } if message.contains("fixture open denied")
-        ));
-        assert_eq!(app.mode(), &UiMode::Connections);
-        let manager = app.connections.as_ref().expect("manager remains open");
-        assert!(manager.connections()[0].connected);
-        let projection = crate::connections::project_connections(
-            manager,
-            crate::connections::ConnectionLayout::for_size(100, 16),
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('o'))),
+            FeedOutcome::Executed {
+                id: "locations.open".into()
+            }
         );
-        assert!(!projection.stale);
-        assert!(projection
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("fixture open denied")));
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(app.connections.is_none());
+        let snapshot = app.workspace_snapshot().expect("workspace after open");
+        let pane = pane_snapshot(&snapshot, snapshot.active_side);
+        let window = task_4_4_query_window(&app, pane.active_tab);
+        assert_eq!(window.enumeration_phase, EnumerationPhase::Failed);
+        assert!(window
+            .listing_error
+            .as_ref()
+            .is_some_and(|error| error.reason.contains("fixture open denied")));
+        let rendered = buffer_text(&render_buffer(&mut app, 100, 16));
+        assert!(rendered.contains("Failed · Vfs: fixture open denied"));
+        assert!(app.query_connections().expect("fresh connected truth")[0].connected);
     }
 
     #[test]
-    fn task_3_4_failed_open_and_failed_followup_query_keep_both_errors_and_last_good() {
+    fn task_3_4_async_failed_open_and_followup_query_keep_last_good_and_query_error() {
         use crossterm::event::{KeyCode, KeyEvent};
 
         let fixture = fixture();
@@ -5410,14 +5433,26 @@ mod tests {
         register_fixture_remote(&app, true);
         app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
         assert!(app.connections.as_ref().expect("manager").connections()[0].connected);
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('o'))),
+            FeedOutcome::Executed {
+                id: "locations.open".into()
+            }
+        );
+        let snapshot = app.workspace_snapshot().expect("workspace after open");
+        let pane = pane_snapshot(&snapshot, snapshot.active_side);
+        let window = task_4_4_query_window(&app, pane.active_tab);
+        assert!(window
+            .listing_error
+            .as_ref()
+            .is_some_and(|error| error.reason.contains("fixture open denied")));
+
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
         std::fs::write(connections_path(&app), "followup query = [")
             .expect("break follow-up query");
-
-        let failed = app.handle_key(KeyEvent::from(KeyCode::Char('o')));
-
         assert!(matches!(
-            failed,
-            FeedOutcome::Failed { ref message } if message.contains("fixture open denied")
+            app.handle_key(KeyEvent::from(KeyCode::Char('r'))),
+            FeedOutcome::Failed { ref message } if message.contains("Connections")
         ));
         let manager = app.connections.as_ref().expect("manager remains open");
         assert_eq!(manager.connections()[0].nickname, "dual-failure");
@@ -5427,9 +5462,9 @@ mod tests {
             crate::connections::ConnectionLayout::for_size(100, 16),
         );
         assert!(projection.stale);
-        let error = projection.error.expect("both failures visible");
+        let error = projection.error.expect("query failure visible");
         assert!(error.contains("Connections") && error.contains("TOML"));
-        assert!(error.contains("fixture open denied"));
+        assert!(!error.contains("fixture open denied"));
     }
 
     #[test]
@@ -6341,7 +6376,7 @@ auto_reconnect = true
     }
 
     #[test]
-    fn task_4_4_auto_open_failure_keeps_connected_manager_truth_and_error() {
+    fn task_4_4_auto_open_failure_keeps_connected_truth_and_failed_pane() {
         use crossterm::event::{KeyCode, KeyEvent};
         use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
         use helm_vfs::sftp_fixture::{FixtureServer, FIXTURE_PASS, FIXTURE_USER};
@@ -6370,26 +6405,24 @@ auto_reconnect = true
             .expect("seed stored credential");
         app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
 
-        let failed = app.handle_key(KeyEvent::from(KeyCode::Char('c')));
-
-        assert!(
-            matches!(
-                failed,
-                FeedOutcome::Failed { ref message } if message.contains("path not found")
-            ),
-            "unexpected open failure: {failed:?}"
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
+            FeedOutcome::Executed {
+                id: "locations.open".into()
+            }
         );
-        assert_eq!(app.mode(), &UiMode::Connections);
-        let manager = app.connections.as_ref().expect("manager remains visible");
-        assert!(manager.connections()[0].connected);
-        let projection = crate::connections::project_connections(
-            manager,
-            crate::connections::ConnectionLayout::for_size(100, 16),
-        );
-        assert!(projection
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("path not found")));
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(app.connections.is_none());
+        let snapshot = app.workspace_snapshot().expect("workspace after auto-open");
+        let pane = pane_snapshot(&snapshot, snapshot.active_side);
+        let window = task_4_4_query_window(&app, pane.active_tab);
+        assert_eq!(window.enumeration_phase, EnumerationPhase::Failed);
+        assert!(window
+            .listing_error
+            .as_ref()
+            .is_some_and(|error| error.reason.contains("path not found")));
+        let rendered = buffer_text(&render_buffer(&mut app, 100, 16));
+        assert!(rendered.contains("Failed · Vfs: path not found"));
         assert!(app.query_connections().expect("fresh connected truth")[0].connected);
     }
 
@@ -11475,6 +11508,40 @@ auto_reconnect = true
             (8u64..35).collect::<Vec<_>>(),
             "rendering must start at scroll_top (8), skipping the 3 overscan rows above it"
         );
+    }
+
+    #[test]
+    fn pane_rows_show_typed_listing_failure() {
+        let window = WindowResult {
+            rows: Vec::new(),
+            total: 0,
+            generation: 1,
+            cursor_index: None,
+            complete: true,
+            enumeration_phase: EnumerationPhase::Failed,
+            listing_error: Some(ApiError {
+                kind: helm_api::ApiErrorKind::Vfs,
+                target: Some("/fixture".into()),
+                reason: "open denied".into(),
+                action: Some("check access".into()),
+            }),
+        };
+        let pane = PaneRender {
+            tab: helm_api::TabId::new(1),
+            path: "/fixture".to_string(),
+            filter: None,
+            active: true,
+            request: WindowRequest { offset: 0, len: 10 },
+            scroll_top: 0,
+            body_height: 10,
+            window,
+        };
+        let theme = TuiTheme::from_choice(ThemeChoice::System);
+
+        let buffer = render_items_buffer(&pane_rows(&pane, &theme));
+        let text = buffer_text(&buffer);
+
+        assert!(text.contains("Failed · Vfs: open denied"), "{text}");
     }
 
     /// Render `items` through a TestBackend list and return the buffer.
