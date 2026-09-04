@@ -26,9 +26,10 @@
 
 ## 4. Provider-aware budgets
 
-- [ ] 4.1 Add `budget_for`: network when the resolved provider kind is remote or the longest-prefix cached `Location` has kind `Network`/`Remote`, local otherwise — unit-tested for OS-mounted share, remote provider, plain local path, and the no-cached-locations fallback, with no filesystem probing
-- [ ] 4.2 Thread `&[Location]` through `open_session` and `open_resolved_session` and all 8 call sites in `mod.rs`, `navigation.rs`, `lifecycle.rs`, and `session_persist.rs`
-- [ ] 4.3 Prove end to end in core that a session opened under a cached `Network` Location applies the network stall threshold while a plain local path applies the local one
+- [x] 4.1 Add `budget_for`: network when the resolved provider kind is remote or the longest-prefix cached `Location` has kind `Network`/`Remote`, local otherwise — unit-tested for OS-mounted share, remote provider, plain local path, and the no-cached-locations fallback, with no filesystem probing
+- [x] 4.2 Thread `&[Location]` through `open_session` and `open_resolved_session` and all 7 call sites in `mod.rs`, `navigation.rs`, `lifecycle.rs`, and `session_persist.rs` (the plan originally said 8; the real count was verified during implementation)
+- [x] 4.3 Prove end to end in core that a session opened under a cached `Network` Location applies the network stall threshold while a plain local path applies the local one
+- [x] 4.4 Review cleanups: shorten two 5 s negative-assertion waits to 500 ms (the injected clock never advances during them, so length proves nothing extra), rename a test whose fixture contradicted its name and add the genuinely plain case spec scenario 3 describes, and replace hardcoded `&[]` at the two pre-construction call sites with the `read_cached` accessor so the code stays correct if a caller ever pre-warms
 
 ## 5. TUI and CLI consumers
 

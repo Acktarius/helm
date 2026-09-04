@@ -19,7 +19,8 @@ impl Workspace {
     /// tab).
     pub fn new_tab(&mut self, side: PaneSide) -> Result<()> {
         let path = self.column(side).active().path().clone();
-        let session = open_session(&self.mounts, &path, &self.clock)?;
+        let locations = self.cached_drive_locations();
+        let session = open_session(&self.mounts, &path, &self.clock, &locations)?;
         // workspace-session spec, Task 5.4 (show_hidden) + Task 6.3 (sort
         // key/direction): a tab being CREATED (this is `tab.new`'s entry
         // point) adopts the configured `[panel]` defaults — unlike a tab
@@ -213,6 +214,154 @@ mod tests {
         assert_eq!(column.tabs().len(), 2);
         assert_eq!(column.active_index(), 1);
         assert_eq!(column.active().path(), &vp("/a"));
+    }
+
+    /// Task 4.2: `tab.new` must thread the workspace's cached `Location`
+    /// registry into classification, not silently open every new tab under
+    /// the local budget. Proven end-to-end through the real `tab.new`
+    /// command (4.1 already covers the classifier directly): a clock past
+    /// the local stall threshold but short of the network one must stall
+    /// the plain local-path tab while leaving `new_tab`'s duplicate on the
+    /// cached-Network-Location path un-stalled. If the plumbing dropped the
+    /// locations (e.g. passed `&[]` instead of
+    /// `self.cached_drive_locations()`), the new tab would wrongly apply
+    /// the local threshold and both sides would stall together.
+    #[test]
+    fn new_tab_on_a_cached_network_location_path_applies_the_network_stall_threshold() {
+        use crate::clock::test_support::LocalTestClock;
+        use crate::clock::Clock;
+        use helm_platform::drives::{
+            DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
+        };
+        use helm_testkit::{FaultRule, OpKind};
+        use std::path::PathBuf;
+
+        // The injected clock never advances during a `wait_for` spin — only
+        // real wall time does — so the negative assertion below (the
+        // Network session must NOT reach `Stalled`) always burns the full
+        // timeout with no chance of a false pass from waiting longer:
+        // 500 ms proves exactly what 5 s would. Every OTHER wait here
+        // (gate entry, the positive local-stall check) resolves within a
+        // few milliseconds — `session.rs`'s `IDLE_POLL_TICK` is 5 ms — so
+        // 500 ms stays generous headroom for those, not a tight budget.
+        const POLL_TIMEOUT: Duration = Duration::from_millis(500);
+
+        fn wait_for(mut predicate: impl FnMut() -> bool, timeout: Duration) -> bool {
+            let deadline = Instant::now() + timeout;
+            loop {
+                if predicate() {
+                    return true;
+                }
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::yield_now();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        struct FixedProbe(DriveSnapshot);
+        impl DriveProbe for FixedProbe {
+            fn probe(&self) -> DriveSnapshot {
+                self.0.clone()
+            }
+        }
+
+        // Two INDEPENDENT `FakeVfs` instances, each mounted directly at its
+        // target path, not one shared instance: `FakeVfs::check` holds its
+        // fault-schedule mutex across `HangGate::await_release` (see
+        // `FaultRule::hang`'s doc comment), so a permanently-hung call on a
+        // shared instance would block every other call into it too —
+        // including the metadata pre-check `new_tab`'s own open needs.
+        let vfs_net = FakeVfs::builder().build();
+        // The left pane's initial open at `/mnt/nas` (call 1) passes through
+        // untouched — it's `new_tab`'s duplicate (call 2) that must hang, so
+        // the session under test never reaches Complete before the clock is
+        // driven past the local threshold.
+        let (net_rule, net_gate) = FaultRule::hang(OpKind::List);
+        vfs_net.schedule(net_rule.on_path(&VPath::root()).after_calls(1));
+
+        let vfs_local = FakeVfs::builder().build();
+        // The right pane's plain local-path session hangs from its one and
+        // only open — the sanity comparison that proves the polling
+        // mechanism itself works within this test's real-time budget.
+        let (local_rule, local_gate) = FaultRule::hang(OpKind::List);
+        vfs_local.schedule(local_rule.on_path(&VPath::root()));
+
+        let mut table = MountTable::new();
+        table.mount(vp("/mnt/nas"), Arc::new(vfs_net));
+        table.mount(vp("/local"), Arc::new(vfs_local));
+
+        let drives = DriveCache::new(Box::new(FixedProbe(DriveSnapshot {
+            entries: vec![DriveEntry {
+                root: PathBuf::from("/mnt/nas"),
+                label: "nas".to_owned(),
+                kind: VolumeKind::Network,
+                access: DriveAccess::Reachable,
+                total_bytes: None,
+                available_bytes: None,
+            }],
+            errors: Vec::new(),
+        })));
+
+        let clock = LocalTestClock::new();
+        let mut ws = Workspace::new_with_clock_and_drives(
+            table,
+            vp("/mnt/nas"),
+            vp("/local"),
+            Arc::new(clock.clone()) as Arc<dyn Clock>,
+            drives,
+        )
+        .expect("workspace must open");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+
+        // Warm the drive cache so `cached_drive_locations` sees the Network
+        // entry (classification only ever reads this cache, never probes).
+        ws.list_locations(false);
+
+        ws.new_tab(PaneSide::Left).expect("new tab must succeed");
+
+        assert!(
+            net_gate.wait_until_entered(POLL_TIMEOUT),
+            "new_tab's duplicate session on the Network Location path must enter list()"
+        );
+        assert!(
+            local_gate.wait_until_entered(POLL_TIMEOUT),
+            "the right pane's plain local-path session must enter list()"
+        );
+
+        let budgets = crate::ListingBudgets::default();
+        // Past the local stall threshold, short of the network one.
+        clock.advance(budgets.local.stall_after + Duration::from_millis(1));
+
+        assert!(
+            wait_for(
+                || ws
+                    .column(PaneSide::Right)
+                    .active()
+                    .session()
+                    .enumeration_phase()
+                    == crate::EnumerationPhase::Stalled,
+                POLL_TIMEOUT,
+            ),
+            "sanity: the plain local-path session must stall at the local threshold"
+        );
+        assert!(
+            !wait_for(
+                || ws
+                    .column(PaneSide::Left)
+                    .tab(1)
+                    .expect("tab 1")
+                    .session()
+                    .enumeration_phase()
+                    == crate::EnumerationPhase::Stalled,
+                POLL_TIMEOUT,
+            ),
+            "new_tab's session on a cached Network Location path must not stall at the local threshold"
+        );
+
+        net_gate.release();
+        local_gate.release();
     }
 
     #[test]

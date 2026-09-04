@@ -240,11 +240,21 @@ impl Workspace {
         let bus = super::events::EventBus::new();
         let mut next_tab_id = 0u64;
 
+        // No drive snapshot exists yet at this point in construction, the
+        // same reasoning as `Workspace::new_with_clock_drives_and_settings`'s
+        // initial two tabs — this reads back empty today. Reading the cache
+        // here rather than hardcoding `&[]` means this stays correct if a
+        // caller ever pre-warms `drives` before construction.
+        let initial_locations = drives.read_cached().map_or_else(Vec::new, |snapshot| {
+            crate::locations::locations_from_snapshot(&snapshot)
+        });
+
         let (left, right, _) = restore_panes(
             &mounts,
             &bus,
             &clock,
             &std::collections::HashMap::new(),
+            &initial_locations,
             &safe_root,
             &snapshot,
             &mut next_tab_id,
@@ -332,6 +342,7 @@ impl Workspace {
             &self.bus,
             &self.clock,
             &self.remote_locations,
+            &self.cached_drive_locations(),
             &safe_root,
             &snapshot,
             &mut self.next_tab_id,
@@ -456,6 +467,7 @@ fn restore_panes(
     bus: &EventBus,
     clock: &Arc<dyn Clock>,
     remote_locations: &std::collections::HashMap<String, crate::Location>,
+    locations: &[crate::Location],
     safe_root: &VPath,
     snapshot: &Session,
     next_tab_id: &mut u64,
@@ -475,6 +487,7 @@ fn restore_panes(
                 bus,
                 clock,
                 remote_locations,
+                locations,
                 safe_root,
                 side,
                 tab_session,
@@ -504,6 +517,7 @@ fn open_restored_tab(
     bus: &EventBus,
     clock: &Arc<dyn Clock>,
     remote_locations: &std::collections::HashMap<String, crate::Location>,
+    locations: &[crate::Location],
     safe_root: &VPath,
     side: PaneSide,
     tab_session: &TabSession,
@@ -525,15 +539,15 @@ fn open_restored_tab(
     let (path, session, opened_saved_path, failure) = if is_reserved_remote && !registered_remote {
         (
             safe_root.clone(),
-            open_session(mounts, safe_root, clock)?,
+            open_session(mounts, safe_root, clock, locations)?,
             false,
             Some("no registered remote provider covers the saved SFTP path".to_owned()),
         )
     } else {
         let opened = if is_reserved_remote {
-            open_sftp_session(mounts, &preferred, clock)
+            open_sftp_session(mounts, &preferred, clock, locations)
         } else {
-            open_session(mounts, &preferred, clock)
+            open_session(mounts, &preferred, clock, locations)
         };
         match opened {
             Ok(session) => (preferred, session, saved_path_parsed, None),
@@ -543,7 +557,7 @@ fn open_restored_tab(
                 });
                 (
                     safe_root.clone(),
-                    open_session(mounts, safe_root, clock)?,
+                    open_session(mounts, safe_root, clock, locations)?,
                     false,
                     failure,
                 )
@@ -588,6 +602,7 @@ fn open_sftp_session(
     mounts: &MountedProvider,
     path: &VPath,
     clock: &Arc<dyn Clock>,
+    locations: &[crate::Location],
 ) -> Result<crate::ListingSession> {
     let (provider, relative) = mounts.resolve(path)?;
     if provider.kind() != ProviderKind::Sftp {
@@ -598,7 +613,12 @@ fn open_sftp_session(
             ),
         }));
     }
-    open_resolved_session(provider, relative, clock)
+    // Already known remote (checked above), so this always resolves to the
+    // network budget — computed through the same classifier as every other
+    // call site rather than reached for directly, so a future change to
+    // what counts as "remote" only has one place to change.
+    let policy = super::resolve_listing_policy(provider.kind(), path, locations);
+    open_resolved_session(provider, relative, clock, policy)
 }
 
 fn is_reserved_sftp_path(path: &VPath) -> bool {

@@ -157,7 +157,8 @@ impl Workspace {
 
         // The fallible step: resolve + open. Nothing about the tab has been
         // touched yet, and nothing below can fail.
-        let new_session = open_session(&self.mounts, &target, &self.clock)?;
+        let locations = self.cached_drive_locations();
+        let new_session = open_session(&self.mounts, &target, &self.clock, &locations)?;
 
         self.bus.spawn_pump(side, tab_id, new_session.events());
         // `tab_id` was already validated above, and nothing between then and
@@ -598,6 +599,158 @@ mod tests {
             .map(|r| r.name)
             .collect();
         assert_eq!(names, vec!["only.txt".to_owned()]);
+    }
+
+    /// Task 4.3: the headline claim of this whole change — network shares
+    /// get seconds where local paths get milliseconds — proven end-to-end
+    /// through the real navigation path (`nav.enter` / `Workspace::navigate`
+    /// funnels through `navigate_tab`, the "every navigation" funnel named
+    /// in this module's doc comment). A clock driven past the local stall
+    /// threshold but short of the network one must stall a plain
+    /// local-path tab while leaving a tab navigated onto a cached `Network`
+    /// Location path un-stalled. This is a single assertion, not two
+    /// separate claims: if the workspace failed to thread its cached
+    /// `Location` registry into classification (e.g. passed `&[]`), the
+    /// network-path tab would wrongly apply the local threshold and stall
+    /// right alongside the local one.
+    #[test]
+    fn navigating_onto_a_cached_network_location_path_applies_the_network_stall_threshold() {
+        use crate::clock::test_support::LocalTestClock;
+        use crate::clock::Clock;
+        use helm_platform::drives::{
+            DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
+        };
+        use helm_testkit::{FaultRule, OpKind};
+        use helm_vfs::MountTable;
+        use std::path::PathBuf;
+
+        // The injected clock never advances during a `wait_for` spin — only
+        // real wall time does — so the negative assertion below (the
+        // Network-Location tab must NOT reach `Stalled`) always burns the
+        // full timeout with no chance of a false pass from waiting longer:
+        // 500 ms proves exactly what 5 s would. Every OTHER wait here
+        // (gate entry, the positive local-stall check) resolves within a
+        // few milliseconds — `session.rs`'s `IDLE_POLL_TICK` is 5 ms — so
+        // 500 ms stays generous headroom for those, not a tight budget.
+        const POLL_TIMEOUT: Duration = Duration::from_millis(500);
+
+        fn wait_for(mut predicate: impl FnMut() -> bool, timeout: Duration) -> bool {
+            let deadline = Instant::now() + timeout;
+            loop {
+                if predicate() {
+                    return true;
+                }
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::yield_now();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        struct FixedProbe(DriveSnapshot);
+        impl DriveProbe for FixedProbe {
+            fn probe(&self) -> DriveSnapshot {
+                self.0.clone()
+            }
+        }
+
+        // Three INDEPENDENT `FakeVfs` instances, each mounted directly at
+        // its own path, not shared: `FakeVfs::check` holds its
+        // fault-schedule mutex across `HangGate::await_release` (see
+        // `FaultRule::hang`'s doc comment), so a permanently-hung call on a
+        // shared instance would block every other call into it too.
+        let init_vfs = FakeVfs::builder()
+            .dir("/init-left")
+            .dir("/init-right")
+            .build();
+
+        let net_vfs = FakeVfs::builder().build();
+        let (net_rule, net_gate) = FaultRule::hang(OpKind::List);
+        net_vfs.schedule(net_rule.on_path(&VPath::root()));
+
+        let local_vfs = FakeVfs::builder().build();
+        let (local_rule, local_gate) = FaultRule::hang(OpKind::List);
+        local_vfs.schedule(local_rule.on_path(&VPath::root()));
+
+        let mut table = MountTable::new();
+        table.mount(VPath::from_segments(Vec::new()), Arc::new(init_vfs));
+        table.mount(vp("/mnt/nas"), Arc::new(net_vfs));
+        table.mount(vp("/local"), Arc::new(local_vfs));
+
+        let drives = DriveCache::new(Box::new(FixedProbe(DriveSnapshot {
+            entries: vec![DriveEntry {
+                root: PathBuf::from("/mnt/nas"),
+                label: "nas".to_owned(),
+                kind: VolumeKind::Network,
+                access: DriveAccess::Reachable,
+                total_bytes: None,
+                available_bytes: None,
+            }],
+            errors: Vec::new(),
+        })));
+
+        let clock = LocalTestClock::new();
+        let mut ws = Workspace::new_with_clock_and_drives(
+            table,
+            vp("/init-left"),
+            vp("/init-right"),
+            Arc::new(clock.clone()) as Arc<dyn Clock>,
+            drives,
+        )
+        .expect("workspace must open");
+        wait_tab_complete(&ws, PaneSide::Left);
+        wait_tab_complete(&ws, PaneSide::Right);
+
+        // Warm the drive cache so `cached_drive_locations` sees the Network
+        // entry (classification only ever reads this cache, never probes).
+        ws.list_locations(false);
+
+        ws.navigate(PaneSide::Left, vp("/mnt/nas"))
+            .expect("navigate to the Network Location path must succeed");
+        ws.navigate(PaneSide::Right, vp("/local"))
+            .expect("navigate to the plain local path must succeed");
+
+        assert!(
+            net_gate.wait_until_entered(POLL_TIMEOUT),
+            "the Network Location path session must enter list()"
+        );
+        assert!(
+            local_gate.wait_until_entered(POLL_TIMEOUT),
+            "the plain local-path session must enter list()"
+        );
+
+        let budgets = crate::ListingBudgets::default();
+        // Past the local stall threshold, short of the network one.
+        clock.advance(budgets.local.stall_after + Duration::from_millis(1));
+
+        assert!(
+            wait_for(
+                || ws
+                    .column(PaneSide::Right)
+                    .active()
+                    .session()
+                    .enumeration_phase()
+                    == crate::EnumerationPhase::Stalled,
+                POLL_TIMEOUT,
+            ),
+            "sanity: the plain local-path tab must stall at the local threshold"
+        );
+        assert!(
+            !wait_for(
+                || ws
+                    .column(PaneSide::Left)
+                    .active()
+                    .session()
+                    .enumeration_phase()
+                    == crate::EnumerationPhase::Stalled,
+                POLL_TIMEOUT,
+            ),
+            "the Network Location path tab must not stall at the local threshold"
+        );
+
+        net_gate.release();
+        local_gate.release();
     }
 
     /// workspace-session spec scenario: a tab at `/a` navigating to a

@@ -10,6 +10,11 @@
 
 use std::time::Duration;
 
+use helm_vfs::{ProviderKind as VfsProviderKind, VPath};
+
+use crate::locations::{Location, LocationKind};
+use crate::provider_identity::longest_prefix_location;
+
 /// Configurable timers for a [`crate::ListingSession`] enumeration.
 ///
 /// All fields are inclusive thresholds measured from enumeration start via
@@ -51,7 +56,8 @@ impl Default for ListingDeadlinePolicy {
 /// 1 s for a local provider, 5 s for a network one, since a network mount's
 /// first `readdir` routinely crosses the wire.
 ///
-/// Defined here; a later unit resolves and wires the per-session choice.
+/// [`classify_listing_budget`] resolves which of these a session should use;
+/// [`Self::for_class`] then picks it out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListingBudgets {
     pub local: ListingDeadlinePolicy,
@@ -67,6 +73,53 @@ impl Default for ListingBudgets {
                 ..ListingDeadlinePolicy::default()
             },
         }
+    }
+}
+
+impl ListingBudgets {
+    /// Pick `self.local` or `self.network` for a [`ListingBudgetClass`]
+    /// already resolved by [`classify_listing_budget`].
+    #[must_use]
+    pub(crate) fn for_class(&self, class: ListingBudgetClass) -> ListingDeadlinePolicy {
+        match class {
+            ListingBudgetClass::Local => self.local,
+            ListingBudgetClass::Network => self.network,
+        }
+    }
+}
+
+/// Which of [`ListingBudgets`]' two policies a session should use —
+/// resolved once per session open by [`classify_listing_budget`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListingBudgetClass {
+    Local,
+    Network,
+}
+
+/// Choose [`ListingBudgetClass::Network`] when either holds: `provider_kind`
+/// is a remote VFS kind (`Sftp`), or the longest-prefix cached `Location` in
+/// `locations` covering `path` has kind [`LocationKind::Network`] or
+/// [`LocationKind::Remote`]. Otherwise [`ListingBudgetClass::Local`].
+///
+/// The Location-prefix check exists because an OS-mounted network share
+/// (GVfs, CIFS) is served by the *local* VFS provider across a FUSE mount —
+/// nothing about `provider_kind` or the path shape distinguishes it from an
+/// ordinary local directory, so provider kind alone is not enough. It reuses
+/// [`crate::provider_identity`]'s longest-prefix match
+/// ([`longest_prefix_location`]) rather than a second implementation of
+/// "which Location covers this path", and reads only the already-cached
+/// `locations` slice — no filesystem probing, no Location refresh.
+pub(crate) fn classify_listing_budget(
+    provider_kind: VfsProviderKind,
+    path: &VPath,
+    locations: &[Location],
+) -> ListingBudgetClass {
+    if provider_kind == VfsProviderKind::Sftp {
+        return ListingBudgetClass::Network;
+    }
+    match longest_prefix_location(locations, path, |_| true).map(|location| location.kind) {
+        Some(LocationKind::Network | LocationKind::Remote) => ListingBudgetClass::Network,
+        _ => ListingBudgetClass::Local,
     }
 }
 
@@ -199,5 +252,89 @@ mod tests {
                 "phase {phase:?} must round-trip through from_u8"
             );
         }
+    }
+
+    fn path(value: &str) -> VPath {
+        VPath::parse(value).expect("valid test path")
+    }
+
+    fn location(root: &str, kind: LocationKind) -> Location {
+        Location {
+            id: format!("loc:{root}"),
+            label: root.to_owned(),
+            kind,
+            root: std::path::PathBuf::from(root),
+            total_bytes: None,
+            available_bytes: None,
+        }
+    }
+
+    /// Task 4.1: an OS-mounted network share (GVfs/CIFS) is served by the
+    /// *local* VFS provider — indistinguishable from an ordinary local path
+    /// by provider kind alone — so this must come from the longest-prefix
+    /// cached Location, not from `provider_kind`. The fixture also has a
+    /// shallower Local location so a classifier that just checks "is ANY
+    /// Network location present" rather than the longest prefix would still
+    /// pass; only the correct longest-prefix winner produces `Network` here.
+    #[test]
+    fn os_mounted_network_share_gets_network_budget() {
+        let locations = [
+            location("/mnt", LocationKind::Local),
+            location("/mnt/nas", LocationKind::Network),
+        ];
+        let class =
+            classify_listing_budget(VfsProviderKind::Local, &path("/mnt/nas/photos"), &locations);
+        assert_eq!(class, ListingBudgetClass::Network);
+    }
+
+    /// Remote provider kind always gets the network budget, independent of
+    /// the Location registry (even empty).
+    #[test]
+    fn remote_provider_kind_gets_network_budget() {
+        let class = classify_listing_budget(VfsProviderKind::Sftp, &path("/remote/sftp/a"), &[]);
+        assert_eq!(class, ListingBudgetClass::Network);
+    }
+
+    /// A deeper Local location overrides a shallower Network one — proves
+    /// longest-prefix selection, not "any Network location matches". Note
+    /// this fixture DOES contain a Network location; it is deliberately the
+    /// losing (shallower) candidate, which is what makes this a real test
+    /// of the longest-prefix rule rather than of "no Network location
+    /// exists" (see `ordinary_local_path_under_no_network_location_gets_
+    /// local_budget` below for that plainer case).
+    #[test]
+    fn deeper_local_location_overrides_a_shallower_network_one_gets_local_budget() {
+        let locations = [
+            location("/mnt/nas", LocationKind::Network),
+            location("/mnt/nas/archive", LocationKind::Local),
+        ];
+        let class = classify_listing_budget(
+            VfsProviderKind::Local,
+            &path("/mnt/nas/archive/reports"),
+            &locations,
+        );
+        assert_eq!(class, ListingBudgetClass::Local);
+    }
+
+    /// Spec scenario "Ordinary local path gets the local budget": a path
+    /// covered by a Local (not Network) cached Location, with no Network
+    /// location anywhere in the registry.
+    #[test]
+    fn ordinary_local_path_under_no_network_location_gets_local_budget() {
+        let locations = [location("/mnt", LocationKind::Local)];
+        let class = classify_listing_budget(
+            VfsProviderKind::Local,
+            &path("/mnt/work/reports"),
+            &locations,
+        );
+        assert_eq!(class, ListingBudgetClass::Local);
+    }
+
+    /// No cached locations at all (e.g. before any drive snapshot) must
+    /// fall back to local rather than failing or probing.
+    #[test]
+    fn no_cached_locations_falls_back_to_local_budget() {
+        let class = classify_listing_budget(VfsProviderKind::Local, &path("/mnt/nas/photos"), &[]);
+        assert_eq!(class, ListingBudgetClass::Local);
     }
 }

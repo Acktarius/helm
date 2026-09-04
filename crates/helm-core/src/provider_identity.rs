@@ -38,16 +38,9 @@ pub fn provider_identity(
 }
 
 fn remote_identity(path: &VPath, locations: &[Location]) -> ProviderIdentity {
-    let matching = locations
-        .iter()
-        .filter(|location| location.kind == LocationKind::Remote)
-        .filter_map(|location| {
-            let root = VPath::from_os_path(&location.root).ok()?;
-            is_segment_prefix(root.segments(), path.segments())
-                .then_some((root.segments().len(), location))
-        })
-        .max_by_key(|(depth, _)| *depth)
-        .map(|(_, location)| location);
+    let matching = longest_prefix_location(locations, path, |location| {
+        location.kind == LocationKind::Remote
+    });
 
     match matching {
         Some(location) => ProviderIdentity {
@@ -60,16 +53,9 @@ fn remote_identity(path: &VPath, locations: &[Location]) -> ProviderIdentity {
 }
 
 fn local_identity(path: &VPath, locations: &[Location]) -> ProviderIdentity {
-    let matching = locations
-        .iter()
-        .filter(|location| location.kind != LocationKind::Remote)
-        .filter_map(|location| {
-            let root = VPath::from_os_path(&location.root).ok()?;
-            is_segment_prefix(root.segments(), path.segments())
-                .then_some((root.segments().len(), location))
-        })
-        .max_by_key(|(depth, _)| *depth)
-        .map(|(_, location)| location);
+    let matching = longest_prefix_location(locations, path, |location| {
+        location.kind != LocationKind::Remote
+    });
 
     let Some(location) = matching else {
         return fallback(ApiProviderKind::Local, "Local");
@@ -104,4 +90,31 @@ fn fallback(kind: ApiProviderKind, label: &str) -> ProviderIdentity {
 
 fn is_segment_prefix(prefix: &[helm_vfs::VfsName], path: &[helm_vfs::VfsName]) -> bool {
     prefix.len() <= path.len() && prefix.iter().zip(path).all(|(left, right)| left == right)
+}
+
+/// The longest-prefix cached `Location` matching `predicate` that covers
+/// `path`, or `None` if none does. Malformed/non-VFS roots are skipped via
+/// `VPath::from_os_path(...).ok()?` rather than causing the search to fail.
+///
+/// Shared by [`local_identity`]/[`remote_identity`] above and by
+/// [`crate::listing_deadline`]'s provider-aware budget classifier — both
+/// need "which Location covers this path", and a second independent
+/// implementation of that question could drift from this one, which would
+/// let a pane's header disagree with its own listing budget about what kind
+/// of thing is being looked at.
+pub(crate) fn longest_prefix_location<'a>(
+    locations: &'a [Location],
+    path: &VPath,
+    predicate: impl Fn(&Location) -> bool,
+) -> Option<&'a Location> {
+    locations
+        .iter()
+        .filter(|location| predicate(location))
+        .filter_map(|location| {
+            let root = VPath::from_os_path(&location.root).ok()?;
+            is_segment_prefix(root.segments(), path.segments())
+                .then_some((root.segments().len(), location))
+        })
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, location)| location)
 }

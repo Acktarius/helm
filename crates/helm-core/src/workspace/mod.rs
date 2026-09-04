@@ -133,22 +133,58 @@ use crate::viewer::ViewerSession;
 /// plain enumeration for a provider that doesn't (or whose `watch()` call
 /// itself fails), so this is safe to call unconditionally rather than
 /// branching on `provider.capabilities().watch` here too.
+///
+/// `locations` is the workspace's already-cached `Location` registry
+/// (`Workspace::cached_drive_locations`, plus connected remotes where a
+/// caller has them) — read-only input to
+/// [`crate::listing_deadline::classify_listing_budget`], which this
+/// function consults (against `path`, the LOGICAL path given here — see
+/// below for why it must be this one and not the provider-relative path
+/// [`open_resolved_session`] goes on to use) to choose the local or network
+/// listing budget. Never probed or refreshed here: see that function's doc
+/// comment.
+///
+/// Classification happens here rather than in [`open_resolved_session`]
+/// because a cached `Location`'s root is a full logical path, and
+/// [`MountedProvider::resolve`] can hand back a relative path shorter than
+/// that root for any mount that isn't at the VPath root (an archive, a
+/// nested SFTP mount, …) — matching a Location's root against that
+/// shortened path can never find it, even when the untouched logical `path`
+/// plainly falls under it.
 fn open_session(
     mounts: &MountedProvider,
     path: &VPath,
     clock: &Arc<dyn Clock>,
+    locations: &[Location],
 ) -> Result<ListingSession> {
     let (provider, relative) = mounts.resolve(path)?;
-    open_resolved_session(provider, relative, clock)
+    let policy = resolve_listing_policy(provider.kind(), path, locations);
+    open_resolved_session(provider, relative, clock, policy)
+}
+
+/// [`crate::ListingBudgets`]'s local or network [`ListingDeadlinePolicy`]
+/// for a session on `path`, served by a provider of kind `provider_kind`,
+/// given the workspace's cached `Location` registry.
+fn resolve_listing_policy(
+    provider_kind: helm_vfs::ProviderKind,
+    path: &VPath,
+    locations: &[Location],
+) -> crate::ListingDeadlinePolicy {
+    let class = crate::listing_deadline::classify_listing_budget(provider_kind, path, locations);
+    crate::ListingBudgets::default().for_class(class)
 }
 
 /// Open a listing through a provider already selected by one mount-table
-/// resolution. Remote restore uses this after checking the provider kind so
-/// the check and open cannot resolve through different mounts.
+/// resolution, applying an already-resolved `policy` ([`resolve_listing_policy`]
+/// — remote restore ([`session_persist::open_sftp_session`]) computes its own,
+/// since its provider kind is already known to be remote before it gets
+/// here). Remote restore uses this after checking the provider kind so the
+/// check and open cannot resolve through different mounts.
 fn open_resolved_session(
     provider: Arc<dyn helm_vfs::VfsProvider + Send + Sync>,
     relative: VPath,
     clock: &Arc<dyn Clock>,
+    policy: crate::ListingDeadlinePolicy,
 ) -> Result<ListingSession> {
     // Fail closed for missing / non-directory targets *before* replacing a
     // tab session. `ListingSession::open*` no longer waits on `list`, so
@@ -162,7 +198,7 @@ fn open_resolved_session(
             path: relative.display(),
         }));
     }
-    ListingSession::open_with_watch(provider, relative, Arc::clone(clock))
+    ListingSession::open_with_watch_and_deadlines(provider, relative, Arc::clone(clock), policy)
 }
 
 /// Apply configured `[panel]` defaults (`show_hidden`, `sort_key`/
@@ -491,8 +527,19 @@ impl Workspace {
             .as_ref()
             .and_then(|store| store.load().ok());
 
+        // No drive snapshot exists yet at this point in construction —
+        // `drives` was just received as a parameter and nothing has called
+        // `.read()`/`.refresh()` on it — so this reads back empty and both
+        // initial tabs classify as local, the correct answer for a fresh
+        // launch root. Reading the cache here rather than hardcoding `&[]`
+        // means this stays correct if a caller ever pre-warms `drives`
+        // before construction, instead of silently going stale.
+        let initial_locations = drives.read_cached().map_or_else(Vec::new, |snapshot| {
+            crate::locations::locations_from_snapshot(&snapshot)
+        });
+
         let mut open_tab = |side: PaneSide, path: VPath| -> Result<Tab> {
-            let session = open_session(&mounts, &path, &clock)?;
+            let session = open_session(&mounts, &path, &clock, &initial_locations)?;
             if let Some(settings) = &configured_settings {
                 apply_configured_panel_defaults(&session, settings);
             }
@@ -886,6 +933,7 @@ mod tests {
             &MountedProvider::new(mounts(vfs2)),
             &vp("/a/sub"),
             &(Arc::new(SystemClock) as Arc<dyn Clock>),
+            &[],
         )
         .expect("open");
         wait_complete(&session);
