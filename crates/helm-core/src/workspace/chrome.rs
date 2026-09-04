@@ -63,14 +63,15 @@ impl Workspace {
             _ => Vec::new(),
         };
         let provider = provider_identity(base_kind, &path, &locations);
-        let breadcrumb_location = longest_prefix_location(&locations, &path, |location| {
-            matches!(location.kind, LocationKind::Network | LocationKind::Remote)
-        })
-        .and_then(|location| {
-            VPath::from_os_path(&location.root)
-                .ok()
-                .map(|root| (location.label.as_str(), root))
-        });
+        let breadcrumb_location = longest_prefix_location(&locations, &path, |_| true)
+            .filter(|location| {
+                matches!(location.kind, LocationKind::Network | LocationKind::Remote)
+            })
+            .and_then(|location| {
+                VPath::from_os_path(&location.root)
+                    .ok()
+                    .map(|root| (location.label.as_str(), root))
+            });
 
         Ok(PaneChromeSnapshot {
             path: VPathRepr::from(path.display()),

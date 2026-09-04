@@ -445,7 +445,7 @@ fn rooted_breadcrumb_targets_are_full_and_system_local_locations_keep_root() {
 }
 
 #[test]
-fn deepest_eligible_cached_location_roots_breadcrumbs_without_a_probe() {
+fn deepest_cached_location_controls_breadcrumb_root_without_a_probe() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path().to_path_buf();
     let outer_network = root.join("outer network");
@@ -455,7 +455,6 @@ fn deepest_eligible_cached_location_roots_breadcrumbs_without_a_probe() {
     std::fs::create_dir_all(&pane_path).expect("pane path");
     let root_vpath = VPath::from_os_path(&root).expect("root vpath");
     let nested_network_vpath = VPath::from_os_path(&nested_network).expect("nested network vpath");
-    let deeper_local_vpath = VPath::from_os_path(&deeper_local).expect("deeper local vpath");
     let pane_vpath = VPath::from_os_path(&pane_path).expect("pane vpath");
 
     let provider: Arc<dyn VfsProvider + Send + Sync> = Arc::new(LocalProvider::new(root.clone()));
@@ -498,31 +497,40 @@ fn deepest_eligible_cached_location_roots_breadcrumbs_without_a_probe() {
     }));
     let _ = cache.read();
     calls.store(0, Ordering::SeqCst);
-    let workspace =
-        Workspace::new_with_drives(mounts, pane_vpath.clone(), pane_vpath.clone(), cache)
-            .expect("workspace opens");
+    let mut workspace = Workspace::new_with_drives(
+        mounts,
+        nested_network_vpath.clone(),
+        nested_network_vpath.clone(),
+        cache,
+    )
+    .expect("workspace opens");
     let tab = workspace.column(PaneSide::Left).active().id();
 
-    let chrome = workspace.pane_chrome(tab).expect("chrome");
-    let crumbs: Vec<(&str, &str)> = chrome
+    let network_chrome = workspace.pane_chrome(tab).expect("network chrome");
+    let network_crumbs: Vec<(&str, &str)> = network_chrome
         .breadcrumbs
         .iter()
         .map(|crumb| (crumb.label.as_str(), crumb.target.as_str()))
         .collect();
     let nested_network_display = nested_network_vpath.display();
-    let deeper_local_display = deeper_local_vpath.display();
-    let pane_display = pane_vpath.display();
     assert_eq!(
-        (calls.load(Ordering::SeqCst), crumbs),
+        network_crumbs,
+        vec![(winning_label, nested_network_display.as_str())],
+        "the deeper of two cached Network Locations must root the trail"
+    );
+
+    workspace
+        .navigate(PaneSide::Left, pane_vpath)
+        .expect("navigate into deeper Local Location");
+    let local_chrome = workspace.pane_chrome(tab).expect("local chrome");
+    assert_eq!(
         (
-            0,
-            vec![
-                (winning_label, nested_network_display.as_str()),
-                ("local mount", deeper_local_display.as_str()),
-                ("reports", pane_display.as_str()),
-            ]
+            calls.load(Ordering::SeqCst),
+            local_chrome.breadcrumbs[0].label.as_str(),
+            local_chrome.breadcrumbs[0].target.as_str(),
         ),
-        "breadcrumb matching must pick the deepest eligible cached Location without probing"
+        (0, "/", "/"),
+        "the effective deeper Local Location must keep the filesystem-rooted trail without probing"
     );
 }
 
