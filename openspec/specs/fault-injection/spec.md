@@ -48,9 +48,25 @@ Faults SHALL be expressible over a sequence of operations, so a test can specify
 - **THEN** the first three files complete, the fourth fails on its second write, and the remainder of the sequence is unaffected except as the caller decides
 
 ### Requirement: List latency and hang faults for deadline tests
-`helm-testkit` / FakeVfs SHALL support injecting delay or hang behavior on directory `list` (or stream production) so listing-deadline tests can advance an injected clock and observe slow/timeout without real network mounts.
+`helm-testkit` / FakeVfs SHALL support injecting delay or hang behavior on
+directory `list` (or stream production) so listing-deadline tests can advance an
+injected clock and observe the slow and stalled phases without real network
+mounts.
 
-#### Scenario: Delayed list trips slow then timeout under TestClock
-- **WHEN** FakeVfs is configured to delay `list` beyond the session slow and first-batch thresholds and the test clock advances past those thresholds
-- **THEN** the listing session reports slow then fails with listing timeout as specified by listing-deadlines
+The same latency fault SHALL be reachable from the desktop binary when it is
+built with the `e2e-testing` feature, scoped to a caller-supplied path, so the
+product loop can drive a genuinely stalled listing through the real application
+entry points. It MUST NOT be reachable in a release build.
+
+#### Scenario: Delayed list trips slow then stalled under TestClock
+- **WHEN** FakeVfs is configured to delay `list` beyond the session indicator and stall thresholds and the test clock advances past those thresholds
+- **THEN** the listing session reports slow then stalled, remains incomplete, and records no listing error, as specified by listing-deadlines
+
+#### Scenario: Delayed list yields its rows once the delay elapses
+- **WHEN** a delayed `list` finally produces entries after the stall threshold has passed
+- **THEN** those entries land in the session and the session completes normally
+
+#### Scenario: Latency fault is absent from a release build
+- **WHEN** the desktop binary is built without the `e2e-testing` feature
+- **THEN** no configuration can install a list-latency fault
 

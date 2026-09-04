@@ -82,3 +82,8 @@ no external consumers exist.
 
 The command registry and its keymap snapshot: cancel ships as a mutation variant
 (the `SetFilter` precedent), not an `Execute` id, so no binding is added.
+
+## Decision record
+
+This change is recorded as ADR-0093
+(`docs/adr/0093-listing-slowness-is-state-not-failure.md`).
