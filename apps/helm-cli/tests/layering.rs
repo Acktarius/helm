@@ -677,6 +677,9 @@ fn nested_function_declarations() -> Vec<(String, String)> {
 /// walk stops finding is as much a lie as a nested `fn` the walk finds that
 /// is not written down.
 const NESTED_FUNCTION_DECLARATIONS: &[(&str, &str)] = &[
+    // Local `WindowResult` fixture builder scoped to the phase-rendering
+    // regression test.
+    ("lib.rs", "window"),
     // Local fold helper scoped inside `summarize_counterbalanced_pairs`,
     // where it derives one ratio while counterbalanced results are folded.
     ("copy_tree.rs", "ratio_for"),
