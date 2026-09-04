@@ -97,3 +97,8 @@ frontend.
 
 Listing thresholds, cancel semantics, and the working indicator — all owned by
 `network-listing-budgets`. Restored-tab startup budget hydration is also deferred.
+
+## Decision record
+
+This change is recorded as ADR-0094
+(`docs/adr/0094-network-opens-skip-metadata-preflight.md`).
