@@ -1,8 +1,8 @@
 ## 1. Human labels for mounted shares
 
-- [ ] 1.1 Parse the GVfs SMB mount name's own `server=` / `share=` fields into a human label in `gvfs_smb_share_entries` (`crates/helm-platform/src/drives.rs`), stripping a trailing mDNS dot from the host, and prove an unparseable name still enumerates with the raw name as its label rather than being dropped
-- [ ] 1.2 Prove the entry's `root` and the resulting `Location`'s id are unchanged by relabelling, so saved sessions, hotlist entries and tab restore keep resolving — identity derives from the normalized root, not the label
-- [ ] 1.3 Prove the human label reaches the pane header and the Locations overlay through the existing `DriveEntry::label` -> `Location::label` path, with no formatting added at either consumer
+- [x] 1.1 Parse the GVfs SMB mount name's own `server=` / `share=` fields into a human label in `gvfs_smb_share_entries` (`crates/helm-platform/src/drives.rs`), stripping a trailing mDNS dot from the host, and prove an unparseable name still enumerates with the raw name as its label rather than being dropped
+- [x] 1.2 Prove the entry's `root` and the resulting `Location`'s id are unchanged by relabelling, so saved sessions, hotlist entries and tab restore keep resolving — identity derives from the normalized root, not the label
+- [x] 1.3 Prove the human label reaches the pane header and the Locations overlay through the existing `DriveEntry::label` -> `Location::label` path, with no formatting added at either consumer
 
 ## 2. Breadcrumbs rooted at the share
 
