@@ -3,16 +3,22 @@
 ### Requirement: Listing session enforces deadline policy
 `ListingSession` SHALL apply a configurable threshold policy backed by an
 injected `Clock`. The policy SHALL define an **indicator** threshold after which
-a still-empty enumeration is marked slow, and a **stall** threshold after which
-a still-empty enumeration is marked stalled and a caller-visible cancel becomes
-appropriate. Default values SHALL be an indicator threshold of 500 ms for every
-provider, and a stall threshold of 1 s for local budgets and 5 s for network
-budgets.
+an enumeration that has made no progress is marked slow, and a **stall**
+threshold after which an enumeration that has made no progress is marked stalled
+and a caller-visible cancel becomes appropriate. Default values SHALL be an
+indicator threshold of 500 ms for every provider, and a stall threshold of 1 s
+for local budgets and 5 s for network budgets.
 
-Elapsed time alone SHALL NOT fail an enumeration. A session that has produced no
-rows SHALL remain in the stalled phase indefinitely until rows land, the provider
-stream ends, the provider reports an error, or the caller cancels. Tests MUST
-prove these thresholds using the injected clock, not host wall-clock.
+Both thresholds SHALL be measured from the enumeration's **last progress** — the
+later of enumeration start and the most recent landed batch — not from
+enumeration start alone. A provider that yields some entries and then stops
+responding is as stalled as one that never yielded any, and the caller needs the
+same indicator and the same cancel in both cases.
+
+Elapsed time alone SHALL NOT fail an enumeration. An enumeration that has made no
+progress SHALL remain in the stalled phase indefinitely until rows land, the
+provider stream ends, the provider reports an error, or the caller cancels. Tests
+MUST prove these thresholds using the injected clock, not host wall-clock.
 
 #### Scenario: Slow phase before first batch
 - **WHEN** a provider yields no listing batches and the injected clock advances past the indicator threshold
@@ -29,6 +35,14 @@ prove these thresholds using the injected clock, not host wall-clock.
 #### Scenario: Slow empty directory completes as empty
 - **WHEN** a provider's stream ends without yielding any entry, after the injected clock has advanced past every threshold
 - **THEN** the session ends complete with zero rows and no listing error
+
+#### Scenario: Enumeration that stops mid-listing is marked stalled
+- **WHEN** a provider lands one or more batches and then yields nothing while the injected clock advances past the stall threshold
+- **THEN** the session reports the stalled phase, retains the rows already landed, remains incomplete, and records no listing error
+
+#### Scenario: Progress resets the thresholds
+- **WHEN** a provider lands a batch while the session is marked slow or stalled
+- **THEN** the session returns to streaming, and the thresholds are measured afresh from that batch
 
 #### Scenario: Late first batch is kept
 - **WHEN** a provider yields its first entry only after the injected clock has advanced past the stall threshold

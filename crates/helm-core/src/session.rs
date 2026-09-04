@@ -440,6 +440,13 @@ struct Shared {
     complete: AtomicBool,
     /// [`EnumerationPhase`] as `u8` — see [`EnumerationPhase::from_u8`].
     phase: AtomicU8,
+    /// Bumped once per landed batch — never for anything else (unlike
+    /// [`Self::generation`], which also bumps on view-only changes). This
+    /// is the enumeration's progress signal: [`apply_deadlines`] measures
+    /// its indicator/stall thresholds from the last time this changed, not
+    /// from enumeration start, so a provider that lands rows and then
+    /// wedges is caught exactly like one that never produced anything.
+    progress: AtomicU64,
     errors: Mutex<ErrorLog>,
     /// Sender half of the `ListingUpdated` channel (Task 4.6). `Sender` is
     /// `Send + Sync` (unlike `Receiver`), so it's stored bare, not behind a
@@ -572,6 +579,7 @@ fn new_shared() -> Arc<Shared> {
         cancel: AtomicBool::new(false),
         complete: AtomicBool::new(false),
         phase: AtomicU8::new(EnumerationPhase::Streaming as u8),
+        progress: AtomicU64::new(0),
         errors: Mutex::new(ErrorLog::default()),
         event_tx,
         event_rx: Mutex::new(Some(event_rx)),
@@ -599,11 +607,12 @@ impl ListingSession {
     ///
     /// Returns as soon as the worker is spawned — it does **not** wait for
     /// `provider.list` or the first stream item. A hung or slow `list` is
-    /// observed as [`EnumerationPhase::Slow`] / [`EnumerationPhase::Failed`]
+    /// observed as [`EnumerationPhase::Slow`] then [`EnumerationPhase::Stalled`]
     /// on the session (under [`ListingDeadlinePolicy::default`] and
-    /// [`SystemClock`]), never as a blocked `open`. Immediate provider
-    /// errors (e.g. `NotFound`) likewise land asynchronously as
-    /// [`EnumerationPhase::Failed`] with the error in [`Self::first_error`].
+    /// [`SystemClock`]), never as a blocked `open` — elapsed time alone
+    /// never fails a listing. Immediate provider errors (e.g. `NotFound`)
+    /// land asynchronously as [`EnumerationPhase::Failed`] with the error
+    /// in [`Self::first_error`].
     ///
     /// Never starts a watch worker, even if the provider supports watching —
     /// use [`Self::open_with_watch`] for that.
@@ -808,9 +817,13 @@ impl ListingSession {
             EnumerationPhase::Slow => ApiEnumerationPhase::Slow,
             EnumerationPhase::Complete => ApiEnumerationPhase::Complete,
             EnumerationPhase::Failed => ApiEnumerationPhase::Failed,
+            EnumerationPhase::Stalled => ApiEnumerationPhase::Stalled,
+            EnumerationPhase::Cancelled => ApiEnumerationPhase::Cancelled,
         };
         result.listing_error = match self.enumeration_phase() {
             EnumerationPhase::Failed => self.first_error().map(ApiError::from),
+            // Stalled/Cancelled are not errors — elapsed time and an
+            // explicit cancel both carry no listing_error.
             _ => None,
         };
     }
@@ -1324,9 +1337,10 @@ impl Drop for ListingSession {
 /// split pump/batch across threads under [`ListingDeadlinePolicy`].
 ///
 /// `provider.list` runs here (not on the `open` caller) so a hung mount
-/// cannot stall `ListingSession::open`. While waiting for the first batch,
-/// [`batch_loop`] polls the injected [`Clock`] for slow / first-batch
-/// thresholds; after the first batch, for the hard deadline.
+/// cannot stall `ListingSession::open`. [`batch_loop`] polls the injected
+/// [`Clock`] for the indicator/stall thresholds throughout, measured from
+/// the enumeration's last progress rather than from this `started` instant
+/// (Task 2.7) — `started` only seeds that clock before anything has landed.
 fn enumerate_worker(
     shared: &Arc<Shared>,
     provider: Arc<dyn VfsProvider + Send + Sync>,
@@ -1390,7 +1404,9 @@ fn pump_loop(stream: ListingStream, tx: &SyncSender<helm_vfs::Result<DirEntry>>)
 ///   provider that trickles just fast enough to never look idle;
 /// - the stream ends (channel disconnects), which also marks the session
 ///   complete;
-/// - a listing deadline fires (slow mark / first-batch fail / hard abort).
+/// - the provider has already failed the enumeration ([`Shared::fail_enumeration`])
+///   — `apply_deadlines`'s terminal-phase check stops the loop; elapsed
+///   time alone never does (see that function's docs).
 ///
 /// Per-entry stream errors are recorded into `shared.errors` immediately;
 /// they never enter a batch and never delay a flush.
@@ -1408,26 +1424,31 @@ fn batch_loop(
     // the timed receive below expired".
     let mut batch_opened: Option<Instant> = None;
     let mut first_batch_landed = false;
+    // (progress count, instant of last progress) — `apply_deadlines`
+    // measures its thresholds from `.1`, reset whenever `.0` changes (Task
+    // 2.7). Seeded at `started` so, before anything lands, thresholds are
+    // measured from enumeration start exactly as before.
+    let mut last_progress: (u64, Instant) = (0, started);
 
     loop {
         if shared.cancel.load(Ordering::SeqCst) {
-            // Land any partial buffer before exiting on cancel/timeout so
-            // hard-abort keeps already-accepted rows that hadn't flushed yet.
+            // Land any partial buffer before exiting on cancel so
+            // already-accepted rows survive a dropped session.
             if !buffer.is_empty() {
                 land_batch(shared, &mut buffer);
             }
             return;
         }
 
-        // Land any buffered rows before deadline checks so first-batch
-        // timeout cannot fire while entries already arrived but sit
-        // unflushed (TestClock jumps / large BATCH_SIZE).
+        // Land any buffered rows before the deadline check so it cannot
+        // fire while entries have already arrived but not yet landed
+        // (TestClock jumps / large BATCH_SIZE).
         if !first_batch_landed && !buffer.is_empty() {
             land_batch(shared, &mut buffer);
             first_batch_landed = true;
         }
 
-        if apply_deadlines(shared, clock, policy, started, first_batch_landed) {
+        if apply_deadlines(shared, clock, policy, &mut last_progress) {
             if !buffer.is_empty() {
                 land_batch(shared, &mut buffer);
             }
@@ -1482,38 +1503,88 @@ fn batch_loop(
     }
 }
 
-/// Apply slow / first-batch / hard deadline policy. Returns `true` when the
-/// batch loop should stop (first-batch timeout or hard abort).
+/// Apply the indicator/stall threshold policy, measured from the
+/// enumeration's **last progress** — the later of enumeration start and the
+/// most recent landed batch (Task 2.7) — never from enumeration start
+/// alone. `last_progress` is `batch_loop`'s persistent `(progress count,
+/// instant)` pair; this function updates it in place whenever
+/// `shared.progress` (bumped once per landed batch — see [`land_batch`])
+/// has moved since the last call, exactly mirroring
+/// `find::engine::apply_deadlines`'s `last_progress: (scanned, Instant)`
+/// shape.
+///
+/// A provider that lands rows and then wedges is therefore caught exactly
+/// like one that never produced anything: past the indicator threshold
+/// since last progress it marks Slow, past the stall threshold it marks
+/// Stalled, and landing another batch (`land_batch`) clears either back to
+/// Streaming and resets the thresholds again. This can happen more than
+/// once per session — a provider trickling one row every few seconds
+/// genuinely does alternate between progressing and stalling, and that
+/// oscillation is intentional here; damping it (if ever wanted) is a UI
+/// concern, not this function's.
+///
+/// Elapsed time alone never fails a listing (see module docs): the only
+/// `true` this returns is the pre-existing terminal-phase short-circuit
+/// above, for a provider error already recorded by [`Shared::fail_enumeration`].
+///
+/// # Race safety (Task 2.9)
+/// [`Shared::fail_enumeration`] can run concurrently on the pump thread
+/// while this runs on the batch thread, and both take `shared.table`'s
+/// lock before writing `phase`. Reading `phase` *before* attempting that
+/// lock (then writing unconditionally once woken) is not safe: this
+/// function could read `Streaming`, block acquiring the lock,
+/// `fail_enumeration` could run to completion and set `Failed` while it
+/// waits, and it would then overwrite `Failed` with `Stalled`/`Slow` on
+/// wake — a provider error presented as a slow, error-free listing, which
+/// is exactly the state confusion this whole policy exists to prevent.
+/// Every phase read that gates a write here happens while already holding
+/// the same lock the write itself takes, so there is no window between
+/// "decide to write" and "write" for another lock holder to invalidate the
+/// decision.
 fn apply_deadlines(
     shared: &Arc<Shared>,
     clock: &dyn Clock,
     policy: ListingDeadlinePolicy,
-    started: Instant,
-    first_batch_landed: bool,
+    last_progress: &mut (u64, Instant),
 ) -> bool {
     if shared.phase() == EnumerationPhase::Failed || shared.phase() == EnumerationPhase::Complete {
         return shared.phase() == EnumerationPhase::Failed;
     }
 
-    let elapsed = clock.now().saturating_duration_since(started);
+    let now = clock.now();
+    let progress = shared.progress.load(Ordering::SeqCst);
+    if progress != last_progress.0 {
+        *last_progress = (progress, now);
+    }
+    let elapsed = now.saturating_duration_since(last_progress.1);
 
-    if !first_batch_landed {
-        if elapsed >= policy.first_batch_by {
-            shared.fail_enumeration(CoreError::ListingTimeout);
-            return true;
+    // Task 2.9: the phase that gates each write is re-read HERE, inside
+    // the same table-lock hold the write itself takes — not before it (see
+    // this function's doc comment for why a stale outside-lock read is
+    // unsafe: `fail_enumeration` takes this same lock, and a read that
+    // happens before we block trying to acquire it can be arbitrarily
+    // stale by the time we get it). The allowed *source* phases are also
+    // an explicit allowlist (`Streaming | Slow`), not merely "not already
+    // the target" — the old `!= Stalled` form was satisfied by `Failed`
+    // too, which is exactly the state a concurrent `fail_enumeration`
+    // could have just set.
+    if elapsed >= policy.stall_after {
+        let table = lock_or_recover(&shared.table);
+        if matches!(
+            shared.phase(),
+            EnumerationPhase::Streaming | EnumerationPhase::Slow
+        ) {
+            shared.set_phase(EnumerationPhase::Stalled);
+            shared.bump_and_emit_locked(&table);
         }
-        if elapsed >= policy.slow_after && shared.phase() == EnumerationPhase::Streaming {
-            let table = lock_or_recover(&shared.table);
+    } else if elapsed >= policy.slow_after {
+        let table = lock_or_recover(&shared.table);
+        if shared.phase() == EnumerationPhase::Streaming {
             shared.set_phase(EnumerationPhase::Slow);
             shared.bump_and_emit_locked(&table);
         }
-        return false;
     }
 
-    if elapsed >= policy.hard_deadline {
-        shared.fail_enumeration(CoreError::ListingTimeout);
-        return true;
-    }
     false
 }
 
@@ -1552,14 +1623,22 @@ fn accept(
 
 /// The stream ended: land whatever is still buffered, mark the session
 /// complete, and emit the final [`ListingUpdated`].
+///
+/// # Race safety (Task 2.9)
+/// Same discipline as [`apply_deadlines`]: the `phase == Failed` guard is
+/// re-checked *inside* the table-lock hold, not before it, so a concurrent
+/// [`Shared::fail_enumeration`] — which takes the same lock — cannot set
+/// `Failed` in the window between an outside-lock read here and this
+/// function's own write, only for that stale read to let this overwrite it
+/// with `Complete` on wake.
 fn finish(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
     if !buffer.is_empty() {
         land_batch(shared, buffer);
     }
+    let table = lock_or_recover(&shared.table);
     if shared.phase() == EnumerationPhase::Failed {
         return;
     }
-    let table = lock_or_recover(&shared.table);
     shared.set_phase(EnumerationPhase::Complete);
     shared.complete.store(true, Ordering::SeqCst);
     shared.bump_and_emit_locked(&table);
@@ -1590,7 +1669,13 @@ fn finish(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
 fn land_batch(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
     let mut table = lock_or_recover(&shared.table);
     table.insert_batch(buffer.drain(..));
-    if shared.phase() == EnumerationPhase::Slow {
+    // This is the enumeration's progress signal (Task 2.7) — every landed
+    // batch resets the indicator/stall thresholds in `apply_deadlines`.
+    shared.progress.fetch_add(1, Ordering::SeqCst);
+    if matches!(
+        shared.phase(),
+        EnumerationPhase::Slow | EnumerationPhase::Stalled
+    ) {
         shared.set_phase(EnumerationPhase::Streaming);
     }
     shared.bump_and_emit_locked(&table);
@@ -3854,11 +3939,204 @@ mod tests {
         }
 
         fn short_policy() -> ListingDeadlinePolicy {
-            ListingDeadlinePolicy::new(
-                Duration::from_millis(50),
-                Duration::from_millis(200),
-                Duration::from_millis(500),
+            ListingDeadlinePolicy {
+                slow_after: Duration::from_millis(50),
+                stall_after: Duration::from_millis(200),
+                hard_deadline: Duration::from_millis(500),
+            }
+        }
+
+        /// `list()` blocks until released, then returns an error — models a
+        /// provider whose enumeration setup fails only after a delay (a
+        /// hung mount that eventually reports denial), which is what lets
+        /// a test put `fail_enumeration` on the pump thread at a
+        /// test-controlled moment (Task 2.9).
+        struct HangThenFailProvider {
+            gate: Arc<HangGate>,
+        }
+
+        impl HangThenFailProvider {
+            fn new() -> (Arc<Self>, Arc<HangGate>) {
+                let gate = HangGate::new();
+                (
+                    Arc::new(Self {
+                        gate: Arc::clone(&gate),
+                    }),
+                    gate,
+                )
+            }
+        }
+
+        impl VfsProvider for HangThenFailProvider {
+            fn capabilities(&self) -> Capabilities {
+                Capabilities {
+                    list: true,
+                    ..Capabilities::default()
+                }
+            }
+
+            fn list(&self, _path: &VPath, _opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+                self.gate.entered.store(true, Ordering::SeqCst);
+                self.gate.await_release();
+                Err(VfsError::Other {
+                    message: "injected list failure".into(),
+                })
+            }
+        }
+
+        /// [`GatedProvider`] whose `list()` also flags entry so a test can
+        /// wait for the worker to have called it (and therefore for
+        /// `enumerate_worker`'s `started` clock read, which happens before
+        /// `list()`'s call, to be in the past) before advancing the test
+        /// clock — the same synchronization [`HangGate`] gives the
+        /// `HangListProvider` tests, needed here because plain
+        /// [`GatedProvider`] returns from `list()` instantly with nothing
+        /// to poll.
+        struct EnteredGatedProvider {
+            entered: Arc<AtomicBool>,
+            receiver: Mutex<Option<mpsc::Receiver<GatedItem>>>,
+        }
+
+        impl EnteredGatedProvider {
+            fn new() -> (Arc<Self>, Sender<GatedItem>, Arc<AtomicBool>) {
+                let (tx, rx) = mpsc::channel();
+                let entered = Arc::new(AtomicBool::new(false));
+                (
+                    Arc::new(Self {
+                        entered: Arc::clone(&entered),
+                        receiver: Mutex::new(Some(rx)),
+                    }),
+                    tx,
+                    entered,
+                )
+            }
+        }
+
+        impl VfsProvider for EnteredGatedProvider {
+            fn capabilities(&self) -> Capabilities {
+                Capabilities {
+                    list: true,
+                    ..Capabilities::default()
+                }
+            }
+
+            fn list(&self, _path: &VPath, _opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+                self.entered.store(true, Ordering::SeqCst);
+                let rx = lock_or_recover(&self.receiver).take().unwrap_or_else(|| {
+                    panic!("EnteredGatedProvider::list called more than once in a test")
+                });
+                Ok(ListingStream::from_iter(GatedIter { rx }))
+            }
+        }
+
+        /// Task 2.2: elapsed time alone must never fail a listing. Proves,
+        /// with a stepped clock and no wall-clock sleeps, all four
+        /// scenarios from the `Listing session enforces deadline policy`
+        /// requirement in one continuous session: Slow at the indicator
+        /// threshold, Stalled at the stall threshold, no failure no matter
+        /// how far past the indicator/stall thresholds the clock advances,
+        /// and — the actually-reported bug — a first batch landing after
+        /// the stall threshold is still kept and the session proceeds to
+        /// Complete.
+        ///
+        /// Deliberately stays well under `hard_deadline`: the hard-deadline
+        /// abort that fires once a batch *has* landed is a separate,
+        /// still-standing behavior removed by task 2.3, not this one.
+        #[test]
+        fn elapsed_time_alone_never_fails_marks_slow_then_stalled_and_accepts_late_batch() {
+            let (provider, tx, entered) = EnteredGatedProvider::new();
+            let clock = LocalTestClock::new();
+            let policy = ListingDeadlinePolicy {
+                slow_after: Duration::from_millis(50),
+                stall_after: Duration::from_millis(200),
+                hard_deadline: Duration::from_secs(10),
+            };
+            let session = ListingSession::open_with_deadlines(
+                provider,
+                root(),
+                Arc::new(clock.clone()),
+                policy,
             )
+            .expect("open");
+
+            assert!(
+                wait_for(|| entered.load(Ordering::SeqCst), POLL_TIMEOUT),
+                "worker must have entered provider.list before we advance the clock"
+            );
+            assert_eq!(session.enumeration_phase(), EnumerationPhase::Streaming);
+
+            // Scenario: Slow phase before first batch.
+            clock.advance(policy.slow_after);
+            assert!(
+                wait_for(
+                    || session.enumeration_phase() == EnumerationPhase::Slow,
+                    POLL_TIMEOUT
+                ),
+                "must mark Slow past the indicator threshold with no batch landed"
+            );
+            assert!(!session.is_complete(), "Slow must stay incomplete");
+
+            // Scenario: Stalled phase after the stall threshold.
+            clock.advance(policy.stall_after - policy.slow_after);
+            assert!(
+                wait_for(
+                    || session.enumeration_phase() == EnumerationPhase::Stalled,
+                    POLL_TIMEOUT
+                ),
+                "must mark Stalled past the stall threshold with no batch landed, not Failed"
+            );
+            assert!(
+                !session.is_complete(),
+                "Stalled must stay incomplete — it is not terminal"
+            );
+            assert!(
+                session.first_error().is_none(),
+                "elapsed time must not record a listing error"
+            );
+            let window = session.query_window(0, 10);
+            assert_eq!(window.enumeration_phase, ApiEnumerationPhase::Stalled);
+            assert!(
+                window.listing_error.is_none(),
+                "Stalled must carry no listing_error on the wire"
+            );
+            assert!(!window.complete);
+
+            // Scenario: slowness alone never fails an enumeration, no
+            // matter how far past the indicator/stall thresholds the clock
+            // advances (kept comfortably under `hard_deadline` — see the
+            // function doc comment above).
+            clock.advance(policy.stall_after * 20);
+            assert!(
+                !wait_for(
+                    || session.enumeration_phase() == EnumerationPhase::Failed,
+                    Duration::from_millis(200)
+                ),
+                "elapsed time alone must never fail an enumeration"
+            );
+            assert_eq!(session.enumeration_phase(), EnumerationPhase::Stalled);
+            assert!(!session.is_complete());
+            assert!(session.first_error().is_none());
+
+            // Scenario: late first batch is kept — the actual reported bug.
+            tx.send(GatedItem::Entry(file_entry("late"))).unwrap();
+            assert!(
+                wait_for(|| session.len() == 1, POLL_TIMEOUT),
+                "a first batch arriving after every threshold must still land"
+            );
+            assert_eq!(names_in(&session), vec!["late"]);
+            assert_eq!(
+                session.enumeration_phase(),
+                EnumerationPhase::Streaming,
+                "landing a batch must clear Stalled back to Streaming"
+            );
+
+            drop(tx);
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "session must proceed to complete normally after the late batch"
+            );
+            assert_eq!(session.enumeration_phase(), EnumerationPhase::Complete);
+            assert!(session.first_error().is_none());
         }
 
         #[test]
@@ -3923,49 +4201,59 @@ mod tests {
             );
             assert!(
                 !session.is_complete(),
-                "Slow is still incomplete — first-batch deadline has not fired"
+                "Slow is still incomplete — elapsed time alone never fails a listing"
             );
 
             gate.release();
         }
 
+        /// Task 2.5: retargets the old `first_batch_timeout_fails_closed_
+        /// under_test_clock`, which asserted the now-removed `first_batch_by`
+        /// timeout (`Failed` + `ListingTimeout` past 200ms with no batch).
+        /// A hung `list` driven past both the indicator and stall thresholds
+        /// now reaches `Stalled`, not `Failed`: still incomplete, no
+        /// listing error, and — the most valuable assertion carried over
+        /// from the old test — `query_window` reports the wire `Stalled`
+        /// phase with `listing_error: None`, not a successful empty
+        /// listing (`complete` alone can't tell those apart).
         #[test]
-        fn first_batch_timeout_fails_closed_under_test_clock() {
+        fn hung_list_reaches_stalled_not_failed_under_test_clock() {
             let (provider, gate) = HangListProvider::hanging();
             let clock = LocalTestClock::new();
+            let policy = short_policy();
             let session = ListingSession::open_with_deadlines(
                 provider,
                 root(),
                 Arc::new(clock.clone()),
-                short_policy(),
+                policy,
             )
             .expect("open");
 
             assert!(gate.wait_until_entered(POLL_TIMEOUT));
-            clock.advance(Duration::from_millis(200));
+            clock.advance(policy.stall_after);
 
             assert!(
                 wait_for(
-                    || session.enumeration_phase() == EnumerationPhase::Failed,
+                    || session.enumeration_phase() == EnumerationPhase::Stalled,
                     POLL_TIMEOUT
                 ),
-                "session must Fail after first_batch_by with no batch"
+                "session must reach Stalled (not Failed) past the stall threshold with no batch"
             );
-            assert!(session.is_complete(), "Failed is terminal");
-            match session.first_error() {
-                Some(CoreError::ListingTimeout) => {}
-                other => panic!("expected ListingTimeout, got {other:?}"),
-            }
+            assert!(
+                !session.is_complete(),
+                "Stalled is not terminal — the session must stay incomplete"
+            );
+            assert!(
+                session.first_error().is_none(),
+                "elapsed time must not record a listing error"
+            );
 
-            // Wire: query_window must report Failed + ListingTimeout, not look
-            // like a successful empty listing (complete alone is true either way).
+            // Wire: query_window must report Stalled with no listing_error,
+            // not look like a Failed or a successful empty listing.
             let window = session.query_window(0, 10);
-            assert_eq!(window.enumeration_phase, ApiEnumerationPhase::Failed);
-            assert!(window.complete);
-            assert_eq!(
-                window.listing_error.as_ref().map(|e| e.kind.clone()),
-                Some(helm_api::ApiErrorKind::ListingTimeout)
-            );
+            assert_eq!(window.enumeration_phase, ApiEnumerationPhase::Stalled);
+            assert!(!window.complete);
+            assert!(window.listing_error.is_none());
 
             gate.release();
         }
@@ -4005,15 +4293,25 @@ mod tests {
             gate.release();
         }
 
+        /// Task 2.5: retargets the old `hard_abort_keeps_partial_rows`,
+        /// which asserted the now-removed hard-deadline abort (`Failed` +
+        /// `ListingTimeout` past `hard_deadline` once a batch had landed).
+        /// Its distinguishing value — already-landed rows survive — still
+        /// holds under the new contract; the session additionally now
+        /// isn't failed at all, and further entries keep landing (proven
+        /// end-to-end by `batches_keep_landing_past_hard_deadline_without_
+        /// self_abort`; this test keeps the narrower "rows survive"
+        /// angle the old one was written for).
         #[test]
-        fn hard_abort_keeps_partial_rows() {
+        fn landed_rows_survive_past_hard_deadline_without_failing() {
             let (provider, tx) = GatedProvider::new();
             let clock = LocalTestClock::new();
+            let policy = short_policy();
             let session = ListingSession::open_with_deadlines(
                 provider,
                 root(),
                 Arc::new(clock.clone()),
-                short_policy(),
+                policy,
             )
             .expect("open");
 
@@ -4024,29 +4322,242 @@ mod tests {
             );
             assert_eq!(names_in(&session), vec!["kept"]);
 
-            clock.advance(Duration::from_millis(500));
-            assert!(
-                wait_for(
-                    || session.enumeration_phase() == EnumerationPhase::Failed,
-                    POLL_TIMEOUT
-                ),
-                "hard deadline must fail the session"
+            clock.advance(policy.hard_deadline);
+            // No event to `wait_for` here — the point is that nothing
+            // happens. Give the old (now-removed) abort a fair chance to
+            // have fired before asserting it did not.
+            thread::sleep(Duration::from_millis(50));
+            assert_ne!(
+                session.enumeration_phase(),
+                EnumerationPhase::Failed,
+                "elapsed time past the old hard deadline must not fail the session"
             );
             assert_eq!(
                 names_in(&session),
                 vec!["kept"],
-                "already-landed rows must remain queryable after hard abort"
+                "already-landed rows must remain queryable past the old hard deadline"
             );
-            match session.first_error() {
-                Some(CoreError::ListingTimeout) => {}
-                other => panic!("expected ListingTimeout, got {other:?}"),
-            }
+            assert!(
+                session.first_error().is_none(),
+                "elapsed time must not record a listing error"
+            );
 
-            // Further entries must not land after abort.
-            tx.send(GatedItem::Entry(file_entry("too-late"))).unwrap();
-            thread::sleep(Duration::from_millis(50));
-            assert_eq!(names_in(&session), vec!["kept"]);
             drop(tx);
+        }
+
+        /// Task 2.3: directory listing no longer self-aborts on elapsed
+        /// time once a first batch has landed. A provider that keeps
+        /// producing entries well past the old `hard_deadline` must keep
+        /// having them accepted, never fail, and complete normally — the
+        /// abort never freed a wedged worker anyway (see module docs on
+        /// `Drop` as the real cancellation path).
+        #[test]
+        fn batches_keep_landing_past_hard_deadline_without_self_abort() {
+            let (provider, tx) = GatedProvider::new();
+            let clock = LocalTestClock::new();
+            let policy = ListingDeadlinePolicy {
+                slow_after: Duration::from_millis(50),
+                stall_after: Duration::from_millis(200),
+                hard_deadline: Duration::from_millis(500),
+            };
+            let session = ListingSession::open_with_deadlines(
+                provider,
+                root(),
+                Arc::new(clock.clone()),
+                policy,
+            )
+            .expect("open");
+
+            tx.send(GatedItem::Entry(file_entry("first"))).unwrap();
+            assert!(
+                wait_for(|| session.len() == 1, POLL_TIMEOUT),
+                "first batch never landed"
+            );
+
+            // Advance well past the old hard deadline while the provider is
+            // still healthy and producing entries — must not truncate or
+            // fail the session.
+            clock.advance(policy.hard_deadline * 10);
+            tx.send(GatedItem::Entry(file_entry("second"))).unwrap();
+            assert!(
+                wait_for(|| session.len() == 2, POLL_TIMEOUT),
+                "a batch landing after the old hard deadline must not be dropped or blocked"
+            );
+            assert_eq!(
+                session.enumeration_phase(),
+                EnumerationPhase::Streaming,
+                "must not self-abort past the old hard deadline"
+            );
+            assert!(session.first_error().is_none());
+
+            clock.advance(policy.hard_deadline * 10);
+            tx.send(GatedItem::Entry(file_entry("third"))).unwrap();
+            assert!(
+                wait_for(|| session.len() == 3, POLL_TIMEOUT),
+                "enumeration must keep going arbitrarily far past the old hard deadline"
+            );
+            assert_ne!(session.enumeration_phase(), EnumerationPhase::Failed);
+
+            drop(tx);
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "session must complete normally once the provider stream ends"
+            );
+            assert_eq!(session.enumeration_phase(), EnumerationPhase::Complete);
+            assert_eq!(names_in(&session).len(), 3);
+            assert!(session.first_error().is_none());
+        }
+
+        /// Task 2.7: thresholds measure from the enumeration's *last
+        /// progress* — the later of start and the most recent landed batch
+        /// — not from start alone. Covers both new scenarios in one
+        /// continuous session: "Enumeration that stops mid-listing is
+        /// marked stalled" and "Progress resets the thresholds" (proven
+        /// twice, so a reset isn't a one-shot). Before this task, once any
+        /// batch had landed the session could never re-enter Slow/Stalled —
+        /// a provider that yielded a few rows and then wedged reported
+        /// `Streaming` forever, with no indicator and no Cancel control.
+        #[test]
+        fn thresholds_measure_from_last_progress_not_from_start() {
+            let (provider, tx) = GatedProvider::new();
+            let clock = LocalTestClock::new();
+            let policy = ListingDeadlinePolicy {
+                slow_after: Duration::from_millis(50),
+                stall_after: Duration::from_millis(200),
+                hard_deadline: Duration::from_secs(10),
+            };
+            let session = ListingSession::open_with_deadlines(
+                provider,
+                root(),
+                Arc::new(clock.clone()),
+                policy,
+            )
+            .expect("open");
+
+            // Advance close to (but under) the stall threshold, then land a
+            // batch — progress must reset the thresholds, not merely delay
+            // a deadline still measured from start.
+            clock.advance(policy.stall_after - Duration::from_millis(1));
+            tx.send(GatedItem::Entry(file_entry("first"))).unwrap();
+            assert!(
+                wait_for(|| session.len() == 1, POLL_TIMEOUT),
+                "first batch never landed"
+            );
+            assert_eq!(
+                session.enumeration_phase(),
+                EnumerationPhase::Streaming,
+                "landing a batch must clear back to Streaming even this close to the old deadline"
+            );
+
+            // The provider goes quiet. Past slow_after since that landed
+            // batch (not since session start): Slow again.
+            clock.advance(policy.slow_after);
+            assert!(
+                wait_for(
+                    || session.enumeration_phase() == EnumerationPhase::Slow,
+                    POLL_TIMEOUT
+                ),
+                "must re-enter Slow measured from last progress, not from session start"
+            );
+
+            // Past the stall threshold since that same last progress:
+            // Stalled — not stuck in Streaming forever, which is the bug
+            // this task fixes.
+            clock.advance(policy.stall_after - policy.slow_after);
+            assert!(
+                wait_for(
+                    || session.enumeration_phase() == EnumerationPhase::Stalled,
+                    POLL_TIMEOUT
+                ),
+                "a provider that lands a batch and then wedges must reach Stalled, not stay Streaming forever"
+            );
+            assert!(!session.is_complete(), "Stalled must stay incomplete");
+            assert!(
+                session.first_error().is_none(),
+                "elapsed time must not record a listing error"
+            );
+            assert_eq!(
+                names_in(&session),
+                vec!["first"],
+                "already-landed rows must remain queryable while stalled"
+            );
+
+            // Progress resets the thresholds again — proving the reset is
+            // not a one-shot: a second late batch clears Stalled back to
+            // Streaming just like the first one did.
+            tx.send(GatedItem::Entry(file_entry("second"))).unwrap();
+            assert!(
+                wait_for(|| session.len() == 2, POLL_TIMEOUT),
+                "second batch never landed"
+            );
+            assert_eq!(
+                session.enumeration_phase(),
+                EnumerationPhase::Streaming,
+                "progress must clear Stalled back to Streaming a second time"
+            );
+
+            drop(tx);
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "session must proceed to complete normally"
+            );
+            assert_eq!(session.enumeration_phase(), EnumerationPhase::Complete);
+            assert!(session.first_error().is_none());
+        }
+
+        /// Task 2.4 (item 1): a directory that is genuinely empty — no
+        /// entry ever lands — must still complete normally, even once the
+        /// clock has advanced past every listing threshold first. Under the
+        /// removed `first_batch_by` requirement this used to fail with a
+        /// timeout, because an empty directory has no first batch to land
+        /// by construction.
+        #[test]
+        fn task_2_4_slow_but_empty_directory_completes_with_zero_rows_no_error() {
+            let (provider, tx, entered) = EnteredGatedProvider::new();
+            let clock = LocalTestClock::new();
+            let policy = ListingDeadlinePolicy {
+                slow_after: Duration::from_millis(50),
+                stall_after: Duration::from_millis(200),
+                hard_deadline: Duration::from_secs(10),
+            };
+            let session = ListingSession::open_with_deadlines(
+                provider,
+                root(),
+                Arc::new(clock.clone()),
+                policy,
+            )
+            .expect("open");
+
+            assert!(
+                wait_for(|| entered.load(Ordering::SeqCst), POLL_TIMEOUT),
+                "worker must have entered provider.list before we advance the clock"
+            );
+
+            // Past every threshold, still nothing has ever landed.
+            clock.advance(policy.stall_after * 5);
+            assert!(
+                wait_for(
+                    || session.enumeration_phase() == EnumerationPhase::Stalled,
+                    POLL_TIMEOUT
+                ),
+                "must be Stalled (not Failed) before the stream ends"
+            );
+
+            // Now the provider's stream ends with zero entries ever sent.
+            drop(tx);
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "a genuinely empty directory must still complete"
+            );
+            assert_eq!(session.enumeration_phase(), EnumerationPhase::Complete);
+            assert_eq!(session.len(), 0);
+            assert!(session.first_error().is_none());
+
+            let window = session.query_window(0, 10);
+            assert!(window.complete);
+            assert_eq!(window.enumeration_phase, ApiEnumerationPhase::Complete);
+            assert!(window.listing_error.is_none());
+            assert_eq!(window.total, 0);
         }
 
         #[test]
@@ -4077,10 +4588,121 @@ mod tests {
                 }
                 other => panic!("expected recorded Vfs Other, got {other:?}"),
             }
+
+            // Task 2.8: restores the only repo-level assertion that
+            // `query_window` reports `Failed` WITH a `Some` listing_error —
+            // every other listing_error assertion in this suite is
+            // `is_none()`, so `decorate_enumeration_observability`'s
+            // `Failed => self.first_error()` arm was otherwise untested at
+            // session level (an inverted/dropped arm would ship green).
+            let window = session.query_window(0, 10);
+            assert_eq!(window.enumeration_phase, ApiEnumerationPhase::Failed);
+            assert!(window.complete);
+            let err = window
+                .listing_error
+                .as_ref()
+                .expect("Failed phase must carry a Some listing_error on the wire");
+            assert!(
+                err.reason.contains("injected denial"),
+                "listing_error must name the underlying cause, got: {}",
+                err.reason
+            );
         }
 
+        /// Task 2.9: `apply_deadlines` used to read the phase, then
+        /// possibly block trying to acquire the table lock, then write
+        /// unconditionally on wake — a window in which a concurrent
+        /// `fail_enumeration` (which takes that same lock) could finish
+        /// setting `Failed` in between the read and the write, only for
+        /// the stale read to overwrite it back to `Stalled`.
+        ///
+        /// This forces exactly that interleaving instead of merely
+        /// asserting the fix exists: it takes the table lock from the test
+        /// thread itself, so both the batch thread's stall check and the
+        /// pump thread's `fail_enumeration` are genuinely queued on the
+        /// *same* lock at once when it releases — deliberately not
+        /// controlling which of them the OS wakes first. Under the fix the
+        /// final state is `Failed` either way (a concurrent `fail_enumeration`
+        /// always wins — either it already wrote `Failed` before the
+        /// stall write's now-locked re-check sees it and skips, or it
+        /// writes after and unconditionally overwrites `Stalled`), which
+        /// is exactly the property this test pins down; under the old
+        /// code the "stall write goes second" ordering left `Stalled`
+        /// standing over a session that had actually failed.
         #[test]
-        fn fake_vfs_list_hang_trips_slow_then_timeout_under_test_clock() {
+        fn concurrent_list_failure_during_stall_check_does_not_get_overwritten() {
+            let (provider, gate) = HangThenFailProvider::new();
+            let clock = LocalTestClock::new();
+            let policy = ListingDeadlinePolicy {
+                slow_after: Duration::from_millis(10),
+                stall_after: Duration::from_millis(20),
+                hard_deadline: Duration::from_secs(10),
+            };
+            let session = ListingSession::open_with_deadlines(
+                provider,
+                root(),
+                Arc::new(clock.clone()),
+                policy,
+            )
+            .expect("open");
+
+            assert!(
+                gate.wait_until_entered(POLL_TIMEOUT),
+                "worker must have entered provider.list"
+            );
+
+            // Take the table lock ourselves, then release the provider so
+            // the pump thread's `fail_enumeration` is the FIRST to queue
+            // on it (it blocks right after recording the error —
+            // `error_count() == 1` confirms it has reached that point).
+            let table_guard = lock_or_recover(&session.shared.table);
+            gate.release();
+            assert!(
+                wait_for(|| session.error_count() == 1, POLL_TIMEOUT),
+                "fail_enumeration must record the list error before blocking on the table lock"
+            );
+            thread::sleep(Duration::from_millis(50));
+
+            // Now advance the clock, so the batch thread's stall check —
+            // still reading the phase `fail_enumeration` hasn't yet had a
+            // chance to write, since it is blocked behind us — queues on
+            // the SAME lock SECOND, behind the pump thread.
+            clock.advance(policy.stall_after);
+            thread::sleep(Duration::from_millis(50));
+
+            // Release the lock: on a wait queue that wakes in arrival
+            // order (as observed on this host), the pump thread goes
+            // first and sets `Failed`; the batch thread's stall write then
+            // goes second, on the stale "still Streaming" read it made
+            // before it ever tried the lock. Under the fix that second
+            // write must not stand.
+            drop(table_guard);
+
+            assert!(
+                wait_for(
+                    || session.enumeration_phase() == EnumerationPhase::Failed,
+                    POLL_TIMEOUT
+                ),
+                "a provider error racing the stall check must still end in Failed, got {:?}",
+                session.enumeration_phase()
+            );
+            assert!(session.is_complete());
+            match session.first_error() {
+                Some(CoreError::Vfs(VfsError::Other { message })) => {
+                    assert_eq!(message, "injected list failure");
+                }
+                other => panic!("expected recorded Vfs Other, got {other:?}"),
+            }
+        }
+
+        /// Task 2.5: retargets the old `fake_vfs_list_hang_trips_slow_then_
+        /// timeout_under_test_clock`, which asserted the now-removed
+        /// `first_batch_by` timeout. Matches the `fault-injection`
+        /// capability spec's "Delayed list trips slow then stalled under
+        /// TestClock" scenario: slow then stalled, remains incomplete,
+        /// records no listing error.
+        #[test]
+        fn fake_vfs_list_hang_trips_slow_then_stalled_under_test_clock() {
             use helm_testkit::{FakeVfs, FaultRule, OpKind};
 
             // Hang is native on FakeVfs. The session clock is LocalTestClock —
@@ -4092,12 +4714,13 @@ mod tests {
             let (rule, gate) = FaultRule::hang(OpKind::List);
             vfs.schedule(rule.on_path(&root()));
             let clock = LocalTestClock::new();
+            let policy = short_policy();
 
             let session = ListingSession::open_with_deadlines(
                 Arc::new(vfs),
                 root(),
                 Arc::new(clock.clone()),
-                short_policy(),
+                policy,
             )
             .expect("open must return without waiting on hung list");
 
@@ -4107,7 +4730,7 @@ mod tests {
             );
             assert_eq!(session.enumeration_phase(), EnumerationPhase::Streaming);
 
-            clock.advance(Duration::from_millis(50));
+            clock.advance(policy.slow_after);
             assert!(
                 wait_for(
                     || session.enumeration_phase() == EnumerationPhase::Slow,
@@ -4116,23 +4739,74 @@ mod tests {
                 "session clock past slow_after must mark Slow"
             );
 
-            clock.advance(Duration::from_millis(150)); // total 200 = first_batch_by
+            clock.advance(policy.stall_after - policy.slow_after);
             assert!(
                 wait_for(
-                    || session.enumeration_phase() == EnumerationPhase::Failed,
+                    || session.enumeration_phase() == EnumerationPhase::Stalled,
                     POLL_TIMEOUT
                 ),
-                "session clock past first_batch_by must Fail"
+                "session clock past stall_after must mark Stalled, not Failed"
             );
-            match session.first_error() {
-                Some(CoreError::ListingTimeout) => {}
-                other => panic!("expected ListingTimeout, got {other:?}"),
-            }
+            assert!(!session.is_complete(), "Stalled must stay incomplete");
+            assert!(
+                session.first_error().is_none(),
+                "elapsed time must not record a listing error"
+            );
             let window = session.query_window(0, 10);
-            assert_eq!(window.enumeration_phase, ApiEnumerationPhase::Failed);
-            assert!(window.complete);
+            assert_eq!(window.enumeration_phase, ApiEnumerationPhase::Stalled);
+            assert!(!window.complete);
+            assert!(window.listing_error.is_none());
 
             gate.release();
+        }
+
+        /// `fault-injection` capability spec, "Delayed list yields its rows
+        /// once the delay elapses": once a hung `list` finally produces
+        /// entries — after the clock has already crossed the stall
+        /// threshold — those entries land and the session completes
+        /// normally, rather than staying wedged in `Stalled`.
+        #[test]
+        fn delayed_list_entries_land_and_complete_after_stall_threshold() {
+            use helm_testkit::{FakeVfs, FaultRule, OpKind};
+
+            let vfs = FakeVfs::builder().dir("/").file("/a.txt", 1).build();
+            let (rule, gate) = FaultRule::hang(OpKind::List);
+            vfs.schedule(rule.on_path(&root()));
+            let clock = LocalTestClock::new();
+            let policy = short_policy();
+
+            let session = ListingSession::open_with_deadlines(
+                Arc::new(vfs),
+                root(),
+                Arc::new(clock.clone()),
+                policy,
+            )
+            .expect("open must return without waiting on hung list");
+
+            assert!(
+                gate.wait_until_entered(POLL_TIMEOUT),
+                "FakeVfs hang must enter list"
+            );
+
+            clock.advance(policy.stall_after);
+            assert!(
+                wait_for(
+                    || session.enumeration_phase() == EnumerationPhase::Stalled,
+                    POLL_TIMEOUT
+                ),
+                "session clock past stall_after must mark Stalled before the delayed list resolves"
+            );
+
+            // The delayed list finally resolves and yields its entries.
+            gate.release();
+
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "session must proceed to complete normally once the delayed list yields"
+            );
+            assert_eq!(session.enumeration_phase(), EnumerationPhase::Complete);
+            assert_eq!(names_in(&session), vec!["a.txt".to_owned()]);
+            assert!(session.first_error().is_none());
         }
     }
 }

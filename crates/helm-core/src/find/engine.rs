@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::Duration;
 
 use helm_api::{ApiError, EnumerationPhase as ApiEnumerationPhase, Row, WindowResult};
 use helm_vfs::{DirEntry, FileType, ListOptions, VPath, VfsProvider};
@@ -240,21 +241,36 @@ impl std::fmt::Debug for FindSession {
     }
 }
 
+/// Find's own indicator (Slow) threshold, pinned independently of
+/// [`ListingDeadlinePolicy::default`] so a change to listing's default
+/// `slow_after` (Phase 5 network listing budgets) does not move find's Slow
+/// badge timing — find must keep behaving exactly as it did before that
+/// change. `stall_after` is unused by find's own `apply_deadlines` (which
+/// applies `hard_deadline` for a different, no-progress rule instead), so it
+/// is left at whatever [`ListingDeadlinePolicy::default`] carries.
+fn default_find_deadline_policy() -> ListingDeadlinePolicy {
+    ListingDeadlinePolicy {
+        slow_after: Duration::from_millis(50),
+        ..ListingDeadlinePolicy::default()
+    }
+}
+
 impl FindSession {
     /// Start a find with default options, system clock, and find deadline policy.
     ///
     /// Returns as soon as the worker is spawned — does not wait on `list`.
     ///
     /// Find reuses [`ListingDeadlinePolicy`] fields for Slow / hard-deadline
-    /// signalling, but does **not** apply listing's `first_batch_by` (see
-    /// worker `apply_deadlines`).
+    /// signalling, but does **not** apply listing's stall threshold (see
+    /// worker `apply_deadlines`), and pins its own indicator threshold — see
+    /// [`default_find_deadline_policy`].
     pub fn start(provider: Arc<dyn VfsProvider + Send + Sync>, query: FindQuery) -> Result<Self> {
         Self::start_with_options(
             provider,
             query,
             FindOptions::default(),
             Arc::new(SystemClock),
-            ListingDeadlinePolicy::default(),
+            default_find_deadline_policy(),
         )
     }
 
@@ -317,6 +333,10 @@ impl FindSession {
             EnumerationPhase::Slow => ApiEnumerationPhase::Slow,
             EnumerationPhase::Complete => ApiEnumerationPhase::Complete,
             EnumerationPhase::Failed => ApiEnumerationPhase::Failed,
+            // Find never sets these itself (no stall/cancel signalling yet);
+            // arms exist only because the core enum is shared with listing.
+            EnumerationPhase::Stalled => ApiEnumerationPhase::Stalled,
+            EnumerationPhase::Cancelled => ApiEnumerationPhase::Cancelled,
         };
         let listing_error = if phase == EnumerationPhase::Failed {
             lock_or_recover(&self.shared.first_error)
@@ -587,11 +607,12 @@ fn apply_deadlines(
     {
         shared.set_phase(EnumerationPhase::Slow);
     }
-    // Intentionally do NOT apply listing's `first_batch_by` (zero hits in
-    // ~200ms → Fail). That policy is for a single-directory readdir; a
-    // recursive find routinely spends longer walking before the first hit,
-    // and aborting mid-walk looks like a successful empty result to callers
-    // that only check `complete`. And the hard deadline measures STALL —
+    // Intentionally do NOT apply listing's stall threshold (zero hits past
+    // `stall_after` → Stalled). That policy is for a single-directory
+    // readdir; a recursive find routinely spends longer walking before the
+    // first hit, and marking a whole in-progress walk "stalled" over that
+    // looks wrong to callers that only check `complete`. And the hard
+    // deadline measures STALL —
     // time since the walk last advanced `scanned` — never total duration:
     // a long content search with live progress is healthy, and killing it
     // at listing's 30s wall-clock made every big find "Fail" mid-flight.
@@ -605,4 +626,31 @@ fn apply_deadlines(
         return true;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Task 2.4 (item 2): `FindSession::start` must construct its policy
+    /// with the pre-existing 50 ms indicator threshold regardless of
+    /// listing's own default — raising listing's `slow_after` (Phase 5
+    /// network listing budgets) must not silently move find's Slow badge
+    /// timing. The `assert_ne!` guards against this test passing vacuously
+    /// if listing's default ever again happens to equal find's pinned
+    /// value.
+    #[test]
+    fn task_2_4_default_find_deadline_policy_pins_legacy_indicator_threshold() {
+        let policy = default_find_deadline_policy();
+        assert_eq!(
+            policy.slow_after,
+            Duration::from_millis(50),
+            "find's indicator threshold must stay pinned at its historical value"
+        );
+        assert_ne!(
+            policy.slow_after,
+            ListingDeadlinePolicy::default().slow_after,
+            "this pin is only meaningful while it differs from listing's own default"
+        );
+    }
 }

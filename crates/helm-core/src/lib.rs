@@ -61,7 +61,7 @@ pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDi
 // doc comment).
 #[cfg(feature = "soak-diag")]
 pub use listing::ListingTableDiagSizes;
-pub use listing_deadline::{EnumerationPhase, ListingDeadlinePolicy};
+pub use listing_deadline::{EnumerationPhase, ListingBudgets, ListingDeadlinePolicy};
 pub use locations::{
     candidate_from_service, candidates_from_services, location_id, locations_from_snapshot,
     sftp_location_id, sftp_mount_root, DiscoveredKind, DiscoveredLocationCandidate, Location,

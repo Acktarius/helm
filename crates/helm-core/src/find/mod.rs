@@ -341,6 +341,30 @@ mod tests {
         wait_complete(&session);
     }
 
+    /// Task 2.4 (item 2): `FindSession::start` — the real public entry
+    /// point, whose `SystemClock` is not clock-injectable — must mark Slow
+    /// near its pinned ~50ms indicator threshold, not near listing's new
+    /// 500ms default. A 120ms real delay between listing root and its one
+    /// child sits comfortably past find's pin but well short of listing's
+    /// default, so this only distinguishes "pinned" from "drifted", not
+    /// exact timing; the 400ms wait bound is generous scheduling slack.
+    #[test]
+    fn task_2_4_find_start_marks_slow_near_its_pinned_threshold_not_listings_new_default() {
+        let provider = Arc::new(DelayedRootProvider {
+            delay: Duration::from_millis(120),
+        });
+        let session =
+            FindSession::start(provider, FindQuery::new(root(), "nomatch", None)).expect("start");
+
+        assert!(
+            wait_for(
+                || session.enumeration_phase() == EnumerationPhase::Slow,
+                Duration::from_millis(400),
+            ),
+            "find must mark Slow near its pinned ~50ms threshold, well before listing's 500ms default"
+        );
+    }
+
     /// Regression: listing's `first_batch_by` (~200ms, zero hits) must not
     /// abort a recursive find. Walk empty filler dirs past that threshold on
     /// a TestClock, then land the late hit — find must Complete with the hit
@@ -1458,6 +1482,44 @@ mod tests {
                 vec![]
             };
             Ok(ListingStream::from_entries(entries))
+        }
+    }
+
+    /// Every `list()` call sleeps `delay` first. Root returns one
+    /// subdirectory; every other path (that subdirectory included) returns
+    /// empty. `find_worker` only re-checks its deadline policy *between*
+    /// directory listings, never while one is in flight — so root's delay
+    /// is what pushes the SECOND deadline check (made just before the
+    /// subdirectory is listed) comfortably past a threshold, and the
+    /// subdirectory's own delay is what keeps the walk visibly in progress
+    /// long enough afterward for a poll to observe the phase that check
+    /// set, instead of racing straight through to Complete.
+    struct DelayedRootProvider {
+        delay: Duration,
+    }
+
+    impl VfsProvider for DelayedRootProvider {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                list: true,
+                ..Capabilities::default()
+            }
+        }
+
+        fn list(&self, path: &VPath, _opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+            thread::sleep(self.delay);
+            if path.display() != "/" {
+                return Ok(ListingStream::from_entries(vec![]));
+            }
+            Ok(ListingStream::from_entries(vec![DirEntry {
+                name: VfsName::from("child"),
+                metadata: Metadata {
+                    file_type: FileType::Dir,
+                    is_hidden: false,
+                    size: 0,
+                    mtime: None,
+                },
+            }]))
         }
     }
 

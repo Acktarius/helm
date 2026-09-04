@@ -213,8 +213,11 @@ pub enum CoreError {
         /// Typed preflight refusal rendered for a person.
         reason: String,
     },
-    /// Listing enumeration hit a deadline (first-batch or hard abort) before
-    /// finishing — see [`crate::ListingDeadlinePolicy`].
+    /// A recursive `find` walk stopped making progress for longer than its
+    /// [`crate::ListingDeadlinePolicy::hard_deadline`]. Directory listing
+    /// itself never raises this: elapsed time alone never fails a listing
+    /// (see the listing session's `apply_deadlines` docs) — only `find`
+    /// retains a no-progress hard deadline.
     #[error("listing timed out before enumeration finished")]
     ListingTimeout,
     /// Connections TOML could not be parsed for the saved-connection schema.

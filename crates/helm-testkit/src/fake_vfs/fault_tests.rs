@@ -515,15 +515,20 @@ fn list_hang_blocks_until_gate_released() {
     assert_all_fired(&vfs);
 }
 
-/// Listing deadlines: hang `list`, share `vfs.clock()` with the session, advance
-/// past slow then first-batch — Slow then Failed with ListingTimeout.
+/// Task 2.5: retargets the old `hung_list_trips_slow_then_timeout_under_
+/// shared_session_clock`, which asserted the now-removed `first_batch_by`
+/// timeout (Slow then Failed with `ListingTimeout`). Matches the
+/// `fault-injection` capability spec's "Delayed list trips slow then
+/// stalled under TestClock" scenario: hang `list`, share `vfs.clock()` with
+/// the session, advance past the indicator then the stall threshold — Slow
+/// then Stalled, remains incomplete, records no listing error.
 #[test]
-fn hung_list_trips_slow_then_timeout_under_shared_session_clock() {
+fn hung_list_trips_slow_then_stalled_under_shared_session_clock() {
     use std::sync::Arc;
     use std::thread;
     use std::time::Instant;
 
-    use helm_core::{CoreError, EnumerationPhase, ListingDeadlinePolicy, ListingSession};
+    use helm_core::{EnumerationPhase, ListingDeadlinePolicy, ListingSession};
     use helm_vfs::VPath;
 
     let vfs = FakeVfs::builder().dir("/").file("/a.txt", 1).build();
@@ -532,18 +537,18 @@ fn hung_list_trips_slow_then_timeout_under_shared_session_clock() {
     let root = VPath::parse("/").expect("root");
     vfs.schedule(rule.on_path(&root));
 
-    let policy = ListingDeadlinePolicy::new(
-        Duration::from_millis(50),
-        Duration::from_millis(200),
-        Duration::from_millis(500),
-    );
+    let policy = ListingDeadlinePolicy {
+        slow_after: Duration::from_millis(50),
+        stall_after: Duration::from_millis(200),
+        hard_deadline: Duration::from_millis(500),
+    };
     let session =
         ListingSession::open_with_deadlines(Arc::new(vfs), root, Arc::new(clock.clone()), policy)
             .expect("open");
 
     assert!(gate.wait_until_entered(Duration::from_secs(2)));
 
-    clock.advance(Duration::from_millis(50));
+    clock.advance(policy.slow_after);
     let deadline = Instant::now() + Duration::from_secs(2);
     while session.enumeration_phase() != EnumerationPhase::Slow {
         assert!(Instant::now() < deadline, "never reached Slow");
@@ -552,22 +557,24 @@ fn hung_list_trips_slow_then_timeout_under_shared_session_clock() {
     }
     assert!(!session.is_complete(), "Slow is still incomplete");
 
-    clock.advance(Duration::from_millis(150));
+    clock.advance(policy.stall_after - policy.slow_after);
     let deadline = Instant::now() + Duration::from_secs(2);
-    while session.enumeration_phase() != EnumerationPhase::Failed {
-        assert!(Instant::now() < deadline, "never reached Failed");
+    while session.enumeration_phase() != EnumerationPhase::Stalled {
+        assert!(Instant::now() < deadline, "never reached Stalled");
         thread::yield_now();
         thread::sleep(Duration::from_millis(1));
     }
-    assert!(session.is_complete());
-    match session.first_error() {
-        Some(CoreError::ListingTimeout) => {}
-        other => panic!("expected ListingTimeout, got {other:?}"),
-    }
-    // query_window stays non-blocking after failure
+    assert!(!session.is_complete(), "Stalled must stay incomplete");
+    assert!(
+        session.first_error().is_none(),
+        "elapsed time must not record a listing error"
+    );
+
+    // query_window stays non-blocking while stalled, and reports no error.
     let q_started = Instant::now();
-    let _ = session.query_window(0, 10);
+    let window = session.query_window(0, 10);
     assert!(q_started.elapsed() < Duration::from_millis(100));
+    assert!(window.listing_error.is_none());
 
     gate.release();
 }

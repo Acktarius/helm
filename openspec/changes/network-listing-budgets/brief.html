@@ -1,4 +1,4 @@
-<!-- forge-brief-specs-hash:17183a5345262638 -->
+<!-- forge-brief-specs-hash:2046c6d1ac19b6b4 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -50,11 +50,20 @@ yourself if you'd rather not wait.
 
 <h2>How it works</h2>
 <p>
-Two thresholds replace the old deadline. At <strong>half a second</strong> with nothing to show,
+Two thresholds replace the old deadline. After <strong>half a second</strong> without progress,
 the pane starts a progress indicator. At <strong>one second</strong> for a local disk, or
-<strong>five seconds</strong> for anything over the network, the pane admits it's slow and offers
+<strong>five seconds</strong> over the network, the pane admits it's slow and offers
 Cancel. Past that it simply keeps going. Nothing on a clock ever fails a listing again — only the
 drive or server itself reporting an actual error does that.
+</p>
+<p>
+"Without progress" is the important word, and it is a correction we made partway through building
+this. The thresholds are measured from the last time files actually arrived, not from when the
+folder was opened. A share that hands over three files and then stops responding is just as stuck
+as one that never answered at all &mdash; so it gets the same indicator and the same Cancel button.
+An earlier version of this design only watched folders that had produced <em>nothing</em>, which
+would have left you staring at three files and a spinner with no way out. Each batch of files that
+arrives resets the clock.
 </p>
 <p>
 The tricky part is knowing which folders are "over the network". When your desktop mounts an SMB
@@ -67,11 +76,11 @@ pick the right patience level. No extra checking, no new bookkeeping, no slowdow
 <pre class="mermaid">
 stateDiagram-v2
     [*] --> Reading
-    Reading --> Slow: 0.5s, still nothing
+    Reading --> Slow: 0.5s without progress
     Slow --> Stalled: 1s local / 5s network
-    Reading --> Done: files arrive
-    Slow --> Done: files arrive
-    Stalled --> Done: files arrive
+    Reading --> Done: all files arrive
+    Slow --> Reading: more files arrive
+    Stalled --> Reading: more files arrive
     Stalled --> Cancelled: you press Cancel
     Reading --> Error: drive reports a real failure
     Cancelled --> Reading: you press Retry
@@ -97,6 +106,11 @@ whole change.
     <td>A folder taking a while</td>
     <td>Blank pane, no sign of life</td>
     <td>Moving indicator from half a second</td>
+  </tr>
+  <tr>
+    <td>A share that hands over a few files then stops</td>
+    <td>Spinner forever, or silently cut off at 30 seconds</td>
+    <td>Same indicator and Cancel button as a folder that never answered</td>
   </tr>
   <tr>
     <td>A share that is genuinely unreachable</td>
@@ -162,7 +176,7 @@ bindings change.
 <table>
   <tr><th>Group</th><th>Size</th><th>What it covers</th></tr>
   <tr><td>Internal contract</td><td>3 tasks</td><td>Add the two new states and the cancel command, refresh the contract snapshot</td></tr>
-  <tr><td>Timing rules</td><td>4 tasks</td><td>New thresholds; slowness stops failing listings; remove the 30-second cut-off; leave search untouched</td></tr>
+  <tr><td>Timing rules</td><td>8 tasks</td><td>New thresholds measured from the last files to arrive; slowness stops failing listings; remove the 30-second cut-off; leave search untouched; retarget the tests that pinned the old rules</td></tr>
   <tr><td>Cancel</td><td>3 tasks</td><td>Stop a listing on demand, keep the files already found, ignore a cancel that arrives too late</td></tr>
   <tr><td>Local vs network</td><td>3 tasks</td><td>Work out which patience level a folder gets, and feed it through every place folders are opened</td></tr>
   <tr><td>Terminal and CLI</td><td>2 tasks</td><td>Confirm the other two front-ends handle the new states, and check the terminal app's search keeps refreshing while stalled</td></tr>
