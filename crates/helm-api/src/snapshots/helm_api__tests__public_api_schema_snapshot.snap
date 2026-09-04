@@ -2475,7 +2475,7 @@ expression: rendered
       ],
       "properties": {
         "breadcrumbs": {
-          "description": "Breadcrumbs begin at the deepest cached Network or Remote Location covering the path, using its label and full root target. Paths with no such Location begin at `/`. Every later target is the full cumulative logical path. In find-results mode these still target the real directory — a breadcrumb navigation exits the overlay back to it.",
+          "description": "Breadcrumbs first choose the deepest cached Location covering the path. If that winner is Network or Remote, they begin at its label and full root target; if it is Local or System, or no Location covers the path, they begin at `/`. Every later target is the full cumulative logical path. In find-results mode these still target the real directory — a breadcrumb navigation exits the overlay back to it.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/BreadcrumbItem"

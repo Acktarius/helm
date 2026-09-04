@@ -82,9 +82,10 @@ calls. Rejected: it is the same drift risk one layer up, and it leaves
 
 ### D2 — Root breadcrumbs at the covering Location, reusing the existing match
 
-`breadcrumbs` gains access to the cached Location registry and starts the trail at
-the longest-prefix Network or Remote Location, labelled with that Location's label.
-System and Local paths keep the current filesystem-root trail.
+`breadcrumbs` gains access to the cached Location registry and first chooses the
+longest-prefix Location of any kind. When that winner is Network or Remote, the
+trail starts at its label; when it is System or Local, the trail keeps the current
+filesystem root. Paths with no covering Location also keep the filesystem root.
 
 *Why reuse.* `provider_identity` already answers "which Location covers this path"
 for the pane header, and `network-listing-budgets` extracted
