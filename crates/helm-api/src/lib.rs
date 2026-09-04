@@ -1195,19 +1195,18 @@ pub struct Row {
 /// can show a spinner (Slow) or error (Failed) without in-process access to
 /// `ListingSession` (ADR-0004). Prefer this over [`WindowResult::complete`]
 /// alone: Failed also sets `complete = true`, so `complete` cannot distinguish
-/// a successful empty directory from a timed-out listing.
+/// a successful empty directory from a provider failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum EnumerationPhase {
-    /// Enumeration in progress; not yet past the slow threshold (or a batch
-    /// has already landed).
+    /// Enumeration in progress; not yet past the no-progress slow threshold.
     Streaming,
-    /// Still empty past the session slow threshold — show a spinner.
+    /// No progress past the session slow threshold — show a spinner.
     Slow,
     /// Provider stream exhausted successfully.
     Complete,
-    /// Timed out or provider `list` failed; no further rows will land.
+    /// Provider enumeration failed; no further rows will land.
     Failed,
-    /// Still running and has produced nothing past the stall threshold.
+    /// Still running without recent progress past the stall threshold.
     /// **Not** an error and **not** complete — carries no
     /// [`WindowResult::listing_error`]. This is the state in which a UI
     /// offers a Cancel control (see [`crate::Command::CancelListing`]).

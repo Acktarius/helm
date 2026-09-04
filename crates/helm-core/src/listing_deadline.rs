@@ -2,9 +2,9 @@
 //!
 //! Thresholds are measured against an injected [`crate::Clock`], never against
 //! host wall-clock in tests. Elapsed time alone never fails an enumeration
-//! (see [`EnumerationPhase`]) — it only ever moves the *indicator* (still
-//! empty past [`ListingDeadlinePolicy::slow_after`], default 500 ms for every
-//! provider) and then the *stall* threshold (still empty past
+//! (see [`EnumerationPhase`]) — it only ever moves the *indicator* (no
+//! progress for [`ListingDeadlinePolicy::slow_after`], default 500 ms for every
+//! provider) and then the *stall* threshold (no progress for
 //! [`ListingDeadlinePolicy::stall_after`], which differs by provider kind —
 //! see [`ListingBudgets`]).
 
@@ -17,15 +17,16 @@ use crate::provider_identity::longest_prefix_location;
 
 /// Configurable timers for a [`crate::ListingSession`] enumeration.
 ///
-/// All fields are inclusive thresholds measured from enumeration start via
-/// the session's injected clock.
+/// All fields are inclusive thresholds measured from the enumeration's most
+/// recent progress (or from its start before the first batch) via the session's
+/// injected clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListingDeadlinePolicy {
-    /// Still-empty enumeration past this → [`EnumerationPhase::Slow`]. The
+    /// Enumeration without recent progress past this → [`EnumerationPhase::Slow`]. The
     /// *indicator* threshold: 500 ms for every provider (local and network
     /// alike) — see [`ListingBudgets`].
     pub slow_after: Duration,
-    /// Still-empty enumeration past this → [`EnumerationPhase::Stalled`],
+    /// Enumeration without recent progress past this → [`EnumerationPhase::Stalled`],
     /// the point past which a caller-visible cancel becomes appropriate.
     /// Differs by provider kind — see [`ListingBudgets`]. Elapsed time alone
     /// never fails an enumeration; `Stalled` is not an error.
@@ -130,10 +131,9 @@ pub(crate) fn classify_listing_budget(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum EnumerationPhase {
-    /// Enumeration in progress; not yet past the slow threshold (or a batch
-    /// has already landed).
+    /// Enumeration in progress; not yet past the no-progress slow threshold.
     Streaming = 0,
-    /// Still empty past [`ListingDeadlinePolicy::slow_after`].
+    /// No progress for [`ListingDeadlinePolicy::slow_after`].
     Slow = 1,
     /// Provider stream exhausted successfully.
     Complete = 2,
@@ -141,7 +141,7 @@ pub enum EnumerationPhase {
     /// enumeration; no further rows will land. Elapsed time alone never
     /// produces this phase.
     Failed = 3,
-    /// Still empty past [`ListingDeadlinePolicy::stall_after`]. **Not** an
+    /// No progress for [`ListingDeadlinePolicy::stall_after`]. **Not** an
     /// error and not complete — a caller-visible cancel becomes
     /// appropriate, but the session keeps accepting rows if the provider
     /// eventually produces any.
