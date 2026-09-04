@@ -16,10 +16,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/forge-triage-hook.mjs\""
-          },
-          {
-            "type": "command",
             "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/forge-prompt-hook.mjs\""
           }
         ]
@@ -43,6 +39,16 @@
             "type": "command",
             "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/forge-test-guard.mjs\"",
             "statusMessage": "Checking test-guard policy"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/forge-stop-hook.mjs\""
           }
         ]
       }

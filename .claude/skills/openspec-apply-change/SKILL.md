@@ -154,3 +154,17 @@ This skill supports the "actions on a change" model:
 
 - **Can be invoked anytime**: Before all artifacts are done (if tasks exist), after partial implementation, interleaved with other actions
 - **Allows artifact updates**: If implementation reveals design issues, suggest updating artifacts - not phase-locked, work fluidly
+
+---
+
+<!-- forgekit:openspec-overlay:start -->
+
+## Forge overlay (re-applied by `forge overlay`)
+
+**Do not implement tasks inline in coordinator context.**
+
+1. Prefer **`/forge:apply`** for OpenSpec implement + verify + review.
+2. Otherwise follow vendor steps 1–5 above, then **`.claude/skills/forge/phases/implement.md`** for step 6+.
+3. Re-apply this overlay after upgrading OpenSpec skills: `forge overlay`
+
+<!-- forgekit:openspec-overlay:end -->

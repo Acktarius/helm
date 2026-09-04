@@ -16,7 +16,7 @@ tags: [workflow, forge, retrospective]
 Then read for narrative context only:
 
 - `.forge/scorecards.jsonl` — per-session deductions, caps and incomplete reasons. `forge analyze` reports the grades; the *reasons* live here.
-- `.forge/sessions/*/` for sessions still on disk: `scorecard.md`, `verify-evidence.md`, `reviews/final-review.md`, `deferrals.json`, `session.json`, `metrics.json`.
+- `.forge/sessions/*/` for sessions still on disk: `scorecard.md`, `verify-evidence.md`, `spec-verify.md`, `openspec-verify.md`, `reviews/final-review.md`, `deferrals.json`, `session.json`, `metrics.json`.
 
 If `coverage.sessionsTotal` is 0, tell the user there is nothing to analyze yet and stop.
 
@@ -53,4 +53,4 @@ Write `.forge/reports/analysis-<YYYY-MM-DD>.md`:
 
 Then summarize the TL;DR to the user in chat.
 
-Reference: `~/.claude/skills/forge/docs/forge.md`
+Reference: `~/.agents/skills/forge/docs/forge.md`

@@ -62,12 +62,19 @@ Implement tasks from an OpenSpec change.
 
 6. **Implement tasks (loop until done or blocked)**
 
-   For each pending task:
-   - Show which task is being worked on
-   - Make the code changes required
+**REQUIRED (Forge):** Wrap this loop in the implement phase —
+`.claude/skills/forge/phases/implement.md`.
+Use bundled `skills/subagent-driven-development` + `skills/test-driven-development`.
+Prefer **`/forge:apply`** over bare `/opsx:apply` — same OpenSpec CLI steps plus verify and review.
+
+   Per pending `##` group in tasks.md (not per checkbox):
+   - Show which group is being worked on
+   - Dispatch one **implementer** for the group (tasks in order). Split 1:1 only when that task's own line is money/auth/contracts/migrations/secrets
+   - At group close: one **task reviewer**. Mid-group low-risk: coordinator self-check. Immediate review only for the high-risk task line — not because the change name matched
    - Keep changes minimal and focused
-   - Mark task complete in the tasks file: `- [ ]` → `- [x]`
-   - Continue to next task
+   - Mark each task complete in the tasks file: `- [ ]` → `- [x]` (Forge fleet/status derive progress from these checkboxes)
+   - Continue to the next group
+
 
    **Pause if:**
    - Task is unclear → ask for clarification
@@ -80,7 +87,7 @@ Implement tasks from an OpenSpec change.
    Display:
    - Tasks completed this session
    - Overall progress: "N/M tasks complete"
-   - If all done: suggest archive
+   - If all done: proceed to Forge [verify](.claude/skills/forge/phases/verify.md) and [review](.claude/skills/forge/phases/review.md) when in a Forge session (or user invoked `/forge:apply`), then suggest `/opsx:archive`
    - If paused: explain why and wait for guidance
 
 **Output During Implementation**
