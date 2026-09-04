@@ -418,6 +418,27 @@ impl Workspace {
             .set_sort(key, direction);
     }
 
+    /// `Command::CancelListing`: stop the active tab's in-flight
+    /// enumeration by calling through to
+    /// [`crate::session::ListingSession::cancel_enumeration`].
+    ///
+    /// Unlike [`Self::quick_filter`]/[`Self::set_sort`], this is NOT a
+    /// no-op in find-results mode: find hits are a view drawn OVER the
+    /// tab's own listing, and that listing's enumeration keeps running
+    /// underneath the overlay regardless of which mode is currently
+    /// displayed, so a cancel must still be able to reach it.
+    ///
+    /// A no-op — never an error — once the enumeration has already finished
+    /// (complete, failed, or already cancelled); see
+    /// [`crate::session::ListingSession::cancel_enumeration`]'s own
+    /// terminal-phase guard.
+    pub fn cancel_active_enumeration(&mut self) {
+        self.column(self.active_side)
+            .active()
+            .session()
+            .cancel_enumeration();
+    }
+
     /// `view.sort`: apply `key`/`direction` (helm-api's wire types, mapped
     /// onto the engine's own via [`to_core_sort_key`]/
     /// [`to_core_sort_direction`] — the same mapping

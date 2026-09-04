@@ -432,9 +432,14 @@ struct Shared {
     generation: AtomicU64,
     /// Bumped once per completed `Rescan` — see [`ListingSession::enumeration_epoch`].
     enumeration_epoch: AtomicU64,
-    /// Set by [`ListingSession::drop`]; checked by the worker(s) between
-    /// pulls (and between entries within a pulled batch) so they can stop
-    /// promptly without the dropper waiting on them.
+    /// Three setters: [`ListingSession::drop`], [`ListingSession::cancel_enumeration`],
+    /// and [`Shared::fail_enumeration`] (a failure also stops further pulls).
+    /// Two pollers: [`batch_loop`], between pulls (and between entries
+    /// within a pulled batch), and — if this session was opened with
+    /// [`ListingSession::open_with_watch`] — [`watch_worker_loop`], so it
+    /// stops taking `Rescan`s too. Never unset once `true`: there is no
+    /// "un-cancel", so a watch worker that observes it exits permanently,
+    /// not just for the enumeration in progress.
     cancel: AtomicBool,
     /// Set once enumeration finishes (success or failure). Never unset.
     complete: AtomicBool,
@@ -524,13 +529,43 @@ impl Shared {
     }
 
     /// Mark enumeration failed with `err`, complete the session, and notify.
-    /// Idempotent w.r.t. phase once already [`EnumerationPhase::Failed`].
+    /// A no-op once the session is already `Failed` or `Cancelled` (Task
+    /// 3.4 / review finding, Critical 1) — a cancel is a caller decision,
+    /// and a provider error surfacing after one must not resurrect it as a
+    /// failure with a listing error the user never caused.
+    ///
+    /// The phase is read and written under the SAME `Shared::table` lock
+    /// hold — not read first and locked afterward — for the same reason
+    /// [`apply_deadlines`]/`finish` do: a stale outside-lock read could
+    /// already be superseded (by a concurrent `cancel_enumeration`, here)
+    /// by the time this actually acquires the lock, letting an unconditional
+    /// write below overwrite an outcome another writer already committed.
+    ///
+    /// # Lock order: `table` before `errors` (Task 3.5)
+    /// This function takes `table`, THEN (only once past the no-op guard)
+    /// `errors` — nested, not sequential. That is not a new ordering
+    /// invented here: it is the SAME order [`ListingSession::query_window`]
+    /// (and [`ListingSession::query_window_with_ids`]) already establish,
+    /// holding `table` across a call into
+    /// [`ListingSession::decorate_enumeration_observability`] ->
+    /// [`ListingSession::first_error`], which takes `errors`. Every OTHER
+    /// `errors` acquisition in this file is unnested — a statement-level
+    /// temporary dropped at its semicolon (`accept`, `watch_worker_loop`,
+    /// `apply_watch_batch`, `rescan`'s error branch) or a bare accessor
+    /// (`error_count`, `first_error`) — so there is no `errors` -> `table`
+    /// path anywhere in the crate to conflict with `table` -> `errors`,
+    /// and therefore no lock-ordering cycle. Keep it that way: an
+    /// `errors`-held call into anything that takes `table` would be
+    /// exactly the missing edge that creates one.
     fn fail_enumeration(&self, err: CoreError) {
-        if self.phase() == EnumerationPhase::Failed {
+        let table = lock_or_recover(&self.table);
+        if matches!(
+            self.phase(),
+            EnumerationPhase::Failed | EnumerationPhase::Cancelled
+        ) {
             return;
         }
         lock_or_recover(&self.errors).record(err);
-        let table = lock_or_recover(&self.table);
         self.set_phase(EnumerationPhase::Failed);
         self.complete.store(true, Ordering::SeqCst);
         self.cancel.store(true, Ordering::SeqCst);
@@ -1309,6 +1344,73 @@ impl ListingSession {
         self.shared.phase()
     }
 
+    /// Explicit caller-initiated cancel (Task 3.1) — distinct from the
+    /// cancellation [`Drop`] already raises: it raises the same
+    /// `Shared::cancel` flag [`batch_loop`] polls (see the module docs'
+    /// "Cancellation / Drop" section), but the session handle itself is NOT
+    /// dropped, so every row already landed stays queryable through
+    /// [`Self::query_window`] afterwards.
+    ///
+    /// # What this does NOT stop
+    /// The `cancel` flag only reaches the BATCHING thread — [`pump_loop`]
+    /// never checks it (it can't: it's blocked inside `provider.list()`/
+    /// `stream.next()`, exactly the module docs' "hung network mount"
+    /// case). A wedged provider's pump thread keeps running, and its
+    /// eventual `Err` return is what [`Shared::fail_enumeration`] must
+    /// treat as a no-op against an already-`Cancelled` session (see that
+    /// function's doc comment) — cancel stops this session from accepting
+    /// more rows, it does not interrupt in-flight provider I/O.
+    ///
+    /// If this session was opened with [`Self::open_with_watch`], its watch
+    /// worker is not restarted either: [`Shared::cancel`] is a one-way
+    /// flag, never reset, so [`watch_worker_loop`] — which polls the same
+    /// flag — exits permanently. No `Rescan` will ever run on this session
+    /// again; a caller that wants to keep watching the directory has to
+    /// open a fresh session.
+    ///
+    /// # Observable effect
+    /// Moves the session to [`EnumerationPhase::Cancelled`] and marks it
+    /// [`Self::is_complete`] (see that variant's doc comment for why).
+    /// Records **no** listing error: a cancel is a caller decision, not a
+    /// provider failure — [`Self::decorate_enumeration_observability`]
+    /// already treats `Cancelled` like `Stalled` on that point
+    /// (`listing_error: None`).
+    ///
+    /// # No-op on an already-terminal session (Task 3.2)
+    /// A no-op — no flag flip, no phase write, no generation bump, no event
+    /// — once the session is already `Complete`, `Failed`, or `Cancelled`.
+    ///
+    /// This does NOT follow from "the mutex serialises every writer" alone
+    /// — a mutex only orders the writes; it does not make a loser's write
+    /// into a no-op. What actually makes this safe is that **every**
+    /// terminal writer on `Shared` — this one, [`Shared::fail_enumeration`],
+    /// and `finish` — tests phase against an explicit allowlist of the
+    /// source phases it may legally overwrite, INSIDE the same
+    /// `Shared::table` lock hold it writes in (never read first and locked
+    /// afterward): this one only proceeds from `Streaming`/`Slow`/`Stalled`
+    /// (i.e. not already `Complete`/`Failed`/`Cancelled`), `finish` only
+    /// from "not `Failed`/`Cancelled`", `fail_enumeration` only from "not
+    /// `Failed`/`Cancelled`". Whichever writer acquires the lock first sees
+    /// its own source phase still current and commits; every later writer
+    /// reads the NEW phase under that same lock, finds itself outside its
+    /// own allowlist, and returns without touching anything. Adding a
+    /// fourth terminal writer safely means giving it this same shape — an
+    /// explicit source-phase allowlist checked inside the lock it writes in
+    /// — not just "take the lock somewhere in the function".
+    pub fn cancel_enumeration(&self) {
+        let table = lock_or_recover(&self.shared.table);
+        if matches!(
+            self.shared.phase(),
+            EnumerationPhase::Complete | EnumerationPhase::Failed | EnumerationPhase::Cancelled
+        ) {
+            return;
+        }
+        self.shared.cancel.store(true, Ordering::SeqCst);
+        self.shared.set_phase(EnumerationPhase::Cancelled);
+        self.shared.complete.store(true, Ordering::SeqCst);
+        self.shared.bump_and_emit_locked(&table);
+    }
+
     /// Count of per-entry stream errors seen so far. A stream error never
     /// aborts enumeration — it's recorded here and the worker moves on to
     /// the next entry. Listing-setup / deadline failures are also recorded
@@ -1625,18 +1727,26 @@ fn accept(
 /// complete, and emit the final [`ListingUpdated`].
 ///
 /// # Race safety (Task 2.9)
-/// Same discipline as [`apply_deadlines`]: the `phase == Failed` guard is
-/// re-checked *inside* the table-lock hold, not before it, so a concurrent
-/// [`Shared::fail_enumeration`] — which takes the same lock — cannot set
-/// `Failed` in the window between an outside-lock read here and this
-/// function's own write, only for that stale read to let this overwrite it
-/// with `Complete` on wake.
+/// Same discipline as [`apply_deadlines`]: the guard is re-checked *inside*
+/// the table-lock hold, not before it, so a concurrent [`Shared::fail_enumeration`]
+/// or [`ListingSession::cancel_enumeration`] — both of which take the same
+/// lock — cannot set `Failed`/`Cancelled` in the window between an
+/// outside-lock read here and this function's own write, only for that
+/// stale read to let this overwrite it with `Complete` on wake.
+///
+/// The guard is `Failed | Cancelled` (Task 3.4 / review finding, Critical
+/// 2), not `Failed` alone: a stream disconnect noticed just after a cancel
+/// commits is exactly the "user pressed Cancel right as the enumeration
+/// finished" scenario, and it must not read back as `Complete`.
 fn finish(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
     if !buffer.is_empty() {
         land_batch(shared, buffer);
     }
     let table = lock_or_recover(&shared.table);
-    if shared.phase() == EnumerationPhase::Failed {
+    if matches!(
+        shared.phase(),
+        EnumerationPhase::Failed | EnumerationPhase::Cancelled
+    ) {
         return;
     }
     shared.set_phase(EnumerationPhase::Complete);
@@ -2361,6 +2471,235 @@ mod tests {
             ),
             "the worker must stop consuming after cancellation"
         );
+    }
+
+    /// Task 3.1 / listing-engine spec "Cancel keeps already-landed rows":
+    /// cancelling after some batches have landed must retain those rows,
+    /// move the session to `Cancelled`, and record no listing error.
+    #[test]
+    fn cancel_enumeration_after_batches_landed_retains_rows_reports_cancelled_and_no_error() {
+        let (provider, tx) = GatedProvider::new();
+        let session = ListingSession::open(provider, root()).expect("open must succeed");
+
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            tx.send(GatedItem::Entry(file_entry(name))).unwrap();
+        }
+        assert!(
+            wait_for(|| session.len() == 3, POLL_TIMEOUT),
+            "the first batch never landed"
+        );
+        let landed_names = names_in(&session);
+
+        session.cancel_enumeration();
+
+        assert_eq!(session.enumeration_phase(), EnumerationPhase::Cancelled);
+        assert!(
+            session.is_complete(),
+            "a cancelled session is terminal — no further rows will land"
+        );
+        assert!(
+            session.first_error().is_none(),
+            "a cancel is a caller decision, not a failure"
+        );
+        assert_eq!(
+            session.len(),
+            3,
+            "every row already landed must be retained"
+        );
+        assert_eq!(names_in(&session), landed_names);
+
+        let window = session.query_window(0, 10);
+        assert_eq!(window.enumeration_phase, ApiEnumerationPhase::Cancelled);
+        assert!(window.complete);
+        assert!(window.listing_error.is_none());
+        assert_eq!(
+            window
+                .rows
+                .iter()
+                .map(|r| r.name.clone())
+                .collect::<Vec<_>>(),
+            landed_names,
+            "query_window after a cancel must still return the retained rows"
+        );
+
+        drop(tx);
+    }
+
+    /// Task 3.1 / listing-engine spec "Cancel before any batch lands": a
+    /// session cancelled before anything landed must report `Cancelled`
+    /// with zero rows — never `Complete`, which is what a slow but genuinely
+    /// EMPTY directory now reports (group 2). The two states must stay
+    /// distinguishable.
+    #[test]
+    fn cancel_enumeration_before_any_batch_lands_reports_cancelled_with_zero_rows() {
+        let (provider, tx) = GatedProvider::new();
+        let session = ListingSession::open(provider, root()).expect("open must succeed");
+
+        session.cancel_enumeration();
+
+        assert_eq!(session.enumeration_phase(), EnumerationPhase::Cancelled);
+        assert_ne!(
+            session.enumeration_phase(),
+            EnumerationPhase::Complete,
+            "cancelling an empty-so-far listing must not read as a completed empty directory"
+        );
+        assert!(session.is_complete());
+        assert_eq!(session.len(), 0);
+        assert!(session.first_error().is_none());
+
+        let window = session.query_window(0, 10);
+        assert_eq!(window.enumeration_phase, ApiEnumerationPhase::Cancelled);
+        assert_eq!(window.total, 0);
+        assert!(window.rows.is_empty());
+
+        drop(tx);
+    }
+
+    /// Task 3.2 / listing-engine spec "Cancelling a finished session does
+    /// not rewrite its outcome": a cancel arriving after the session has
+    /// already completed successfully must be a no-op — the phase stays
+    /// `Complete`, not `Cancelled`, and nothing else about the session
+    /// (generation, retained rows) moves either.
+    ///
+    /// # Ordering guarantee this relies on
+    /// [`ListingSession::cancel_enumeration`] and `finish` both acquire
+    /// `Shared::table`'s lock BEFORE testing the current phase and write
+    /// the terminal phase inside that same lock hold (see
+    /// `cancel_enumeration`'s and `finish`'s doc comments). The mutex
+    /// therefore serialises the two: whichever of them acquires the lock
+    /// first commits its terminal phase, and the other — reading phase only
+    /// once it already holds the same lock — observes that terminal phase
+    /// already written and no-ops. This test exercises the deterministic
+    /// half of that guarantee (`finish` has already fully committed
+    /// `Complete` before `cancel_enumeration` is ever called), which is
+    /// exactly the "enumeration already completed, then the caller cancels"
+    /// scenario the spec names.
+    #[test]
+    fn cancel_enumeration_is_a_no_op_once_the_session_has_completed() {
+        let (provider, tx) = GatedProvider::new();
+        let session = ListingSession::open(provider, root()).expect("open must succeed");
+
+        tx.send(GatedItem::Entry(file_entry("only.txt"))).unwrap();
+        drop(tx);
+        assert!(
+            wait_for(|| session.is_complete(), POLL_TIMEOUT),
+            "session never reached completion"
+        );
+        assert_eq!(session.enumeration_phase(), EnumerationPhase::Complete);
+        let generation_before = session.generation();
+
+        session.cancel_enumeration();
+
+        assert_eq!(
+            session.enumeration_phase(),
+            EnumerationPhase::Complete,
+            "a cancel arriving after completion must not rewrite it"
+        );
+        assert!(session.is_complete());
+        assert_eq!(session.len(), 1, "the completed row must still be there");
+        assert_eq!(
+            session.generation(),
+            generation_before,
+            "a no-op cancel must not bump generation or emit an update"
+        );
+        assert_eq!(
+            session.query_window(0, 10).enumeration_phase,
+            ApiEnumerationPhase::Complete
+        );
+    }
+
+    /// Task 3.2 / listing-engine spec: cancelling an already-`Failed`
+    /// session must be a no-op too, keeping its recorded listing error
+    /// rather than replacing it with a cancel's "no error" semantics.
+    #[test]
+    fn cancel_enumeration_is_a_no_op_once_the_session_has_failed_and_keeps_its_error() {
+        use helm_testkit::{FakeVfs, Fault};
+
+        let mut vfs = FakeVfs::builder().dir("/").dir("/locked").build();
+        let path = VPath::parse("/locked").unwrap();
+        vfs.inject(
+            &path,
+            Fault::Error(VfsError::Other {
+                message: "injected denial".into(),
+            }),
+        );
+        let session = ListingSession::open(Arc::new(vfs), path).expect("open must return Ok");
+        assert!(
+            wait_for(|| session.is_complete(), POLL_TIMEOUT),
+            "failed session must complete"
+        );
+        assert_eq!(session.enumeration_phase(), EnumerationPhase::Failed);
+        let generation_before = session.generation();
+
+        session.cancel_enumeration();
+
+        assert_eq!(
+            session.enumeration_phase(),
+            EnumerationPhase::Failed,
+            "a cancel must not overwrite an already-failed outcome"
+        );
+        assert_eq!(
+            session.generation(),
+            generation_before,
+            "a no-op cancel must not bump generation"
+        );
+        match session.first_error() {
+            Some(CoreError::Vfs(VfsError::Other { message })) => {
+                assert_eq!(
+                    message, "injected denial",
+                    "the original listing error must survive a no-op cancel"
+                );
+            }
+            other => panic!("expected the original recorded error, got {other:?}"),
+        }
+    }
+
+    /// Task 3.4 / review finding (Critical 2): `finish` must treat an
+    /// already-`Cancelled` session as terminal too, not just `Failed`.
+    ///
+    /// Not a timing race to force: `batch_loop`'s own per-iteration cancel
+    /// check (checked before it would ever reach the stream-disconnected
+    /// branch that calls `finish`) already prevents `finish` from running
+    /// after a cancel in NORMAL control flow — the bug this guards against
+    /// is the thin window where a disconnect is noticed in the SAME
+    /// iteration a cancel commits behind it, which happens after
+    /// `batch_loop`'s cancel check already read `false` for that pass.
+    /// Reproducing that exact interleaving through real threads would be a
+    /// stress loop, not a deterministic test. Calling `finish` directly
+    /// against an already-cancelled `Shared` — the same free function
+    /// `batch_loop` calls on that path — asks the only question that
+    /// matters: does `finish`'s own terminal-phase guard hold, regardless
+    /// of how it got invoked.
+    #[test]
+    fn finish_does_not_overwrite_an_already_cancelled_session() {
+        let (provider, tx) = GatedProvider::new();
+        let session = ListingSession::open(provider, root()).expect("open must succeed");
+
+        tx.send(GatedItem::Entry(file_entry("a.txt"))).unwrap();
+        assert!(
+            wait_for(|| session.len() == 1, POLL_TIMEOUT),
+            "the batch never landed"
+        );
+
+        session.cancel_enumeration();
+        assert_eq!(session.enumeration_phase(), EnumerationPhase::Cancelled);
+
+        let mut buffer = Vec::new();
+        finish(&session.shared, &mut buffer);
+
+        assert_eq!(
+            session.enumeration_phase(),
+            EnumerationPhase::Cancelled,
+            "finish() must not overwrite an already-cancelled session with Complete"
+        );
+        assert!(session.is_complete());
+        assert_eq!(
+            session.len(),
+            1,
+            "the row landed before cancel must still be retained"
+        );
+
+        drop(tx);
     }
 
     #[test]
@@ -4616,19 +4955,36 @@ mod tests {
         /// setting `Failed` in between the read and the write, only for
         /// the stale read to overwrite it back to `Stalled`.
         ///
-        /// This forces exactly that interleaving instead of merely
-        /// asserting the fix exists: it takes the table lock from the test
-        /// thread itself, so both the batch thread's stall check and the
-        /// pump thread's `fail_enumeration` are genuinely queued on the
-        /// *same* lock at once when it releases — deliberately not
-        /// controlling which of them the OS wakes first. Under the fix the
-        /// final state is `Failed` either way (a concurrent `fail_enumeration`
-        /// always wins — either it already wrote `Failed` before the
-        /// stall write's now-locked re-check sees it and skips, or it
-        /// writes after and unconditionally overwrites `Stalled`), which
-        /// is exactly the property this test pins down; under the old
-        /// code the "stall write goes second" ordering left `Stalled`
-        /// standing over a session that had actually failed.
+        /// This is an OPPORTUNISTIC integration check, not the guard's
+        /// deterministic pin (Task 3.5 / review finding): it takes the
+        /// table lock from the test thread itself so both the batch
+        /// thread's stall check and the pump thread's `fail_enumeration`
+        /// are genuinely queued on the *same* lock at once when it
+        /// releases, but it deliberately does not — cannot — control which
+        /// of them wakes first. `std::sync::Mutex` is explicitly not a
+        /// fair lock, and on Linux the futex path lets a barging thread
+        /// take it ahead of a queued waiter, so there is no wake-order
+        /// guarantee here to lean on.
+        ///
+        /// The assertion below is written to hold under EITHER wake order,
+        /// and under no contention at all: a concurrent `fail_enumeration`
+        /// always ends in `Failed`, whether because it already wrote
+        /// `Failed` before the stall write's now-locked re-check sees it
+        /// and skips (the guard this test means to exercise, when the race
+        /// lands), or because it writes after and unconditionally
+        /// overwrites `Stalled` (still `Failed` in the end, but exercising
+        /// nothing — what happens if the sleeps below miss the window
+        /// under load). Under the pre-2.9 code the "stall write goes
+        /// second" ordering left `Stalled` standing over a session that
+        /// had actually failed.
+        ///
+        /// Because the assertion holds either way, this test can silently
+        /// degrade to the no-contention case and still pass — see
+        /// [`apply_deadlines_does_not_overwrite_an_already_terminal_phase`]
+        /// for the actual deterministic pin on the guard itself, which
+        /// needs no threads, no sleeps, and no wake-order luck. Kept here
+        /// anyway as a real (if opportunistic) integration exercise of the
+        /// same interleaving in the actual threaded worker.
         #[test]
         fn concurrent_list_failure_during_stall_check_does_not_get_overwritten() {
             let (provider, gate) = HangThenFailProvider::new();
@@ -4652,15 +5008,17 @@ mod tests {
             );
 
             // Take the table lock ourselves, then release the provider so
-            // the pump thread's `fail_enumeration` is the FIRST to queue
-            // on it (it blocks right after recording the error —
-            // `error_count() == 1` confirms it has reached that point).
+            // the pump thread's `fail_enumeration` starts trying to
+            // acquire this same lock immediately. Task 3.4 moved BOTH the
+            // phase guard and the error recording inside the lock hold (so
+            // a no-op `fail_enumeration` never leaves a stray recorded
+            // error behind for a session that stays `Cancelled`) — which
+            // means there is no longer any externally observable step
+            // `fail_enumeration` takes before reaching the lock to poll
+            // for. A fixed, generous sleep is what's left to let it queue
+            // on the lock before the clock advance below.
             let table_guard = lock_or_recover(&session.shared.table);
             gate.release();
-            assert!(
-                wait_for(|| session.error_count() == 1, POLL_TIMEOUT),
-                "fail_enumeration must record the list error before blocking on the table lock"
-            );
             thread::sleep(Duration::from_millis(50));
 
             // Now advance the clock, so the batch thread's stall check —
@@ -4670,12 +5028,10 @@ mod tests {
             clock.advance(policy.stall_after);
             thread::sleep(Duration::from_millis(50));
 
-            // Release the lock: on a wait queue that wakes in arrival
-            // order (as observed on this host), the pump thread goes
-            // first and sets `Failed`; the batch thread's stall write then
-            // goes second, on the stale "still Streaming" read it made
-            // before it ever tried the lock. Under the fix that second
-            // write must not stand.
+            // Release the lock. Whichever of the two waiters the OS wakes
+            // first, the assertion below holds — see the doc comment above
+            // for why neither wake order (nor no contention at all) can
+            // fail it, and for the actual deterministic guard pin.
             drop(table_guard);
 
             assert!(
@@ -4693,6 +5049,106 @@ mod tests {
                 }
                 other => panic!("expected recorded Vfs Other, got {other:?}"),
             }
+        }
+
+        /// Task 3.5 / review finding: the sibling test above is the only
+        /// coverage of `apply_deadlines`'s "must not overwrite a terminal
+        /// phase" guard, and it depends on a real thread race plus fixed
+        /// sleeps to land the interleaving it needs — every OTHER deadline
+        /// test in this module covers phase TRANSITIONS, not this guard.
+        /// A test whose target can silently stop being exercised (the
+        /// sibling's assertion holds even with no contention at all, so a
+        /// missed race window is invisible) is not a pin.
+        ///
+        /// This calls `apply_deadlines` directly — the same white-box
+        /// technique the `finish` regression test uses — against a bare
+        /// `Shared` already sitting in each terminal phase, with a stale
+        /// `last_progress` and a clock already past `stall_after`: exactly
+        /// the inputs that flip a non-terminal session to `Stalled`. No
+        /// threads, no sleeps, no wake-order assumption.
+        #[test]
+        fn apply_deadlines_does_not_overwrite_an_already_terminal_phase() {
+            for terminal in [EnumerationPhase::Failed, EnumerationPhase::Cancelled] {
+                let shared = new_shared();
+                shared.set_phase(terminal);
+                let generation_before = shared.generation.load(Ordering::SeqCst);
+
+                let clock = LocalTestClock::new();
+                let policy = ListingDeadlinePolicy {
+                    slow_after: Duration::from_millis(10),
+                    stall_after: Duration::from_millis(20),
+                    hard_deadline: Duration::from_secs(10),
+                };
+                // Stale and already well past `stall_after` — exactly what
+                // would flip a `Streaming`/`Slow` session to `Stalled`.
+                let mut last_progress = (
+                    0u64,
+                    clock.now() - policy.stall_after - Duration::from_millis(1),
+                );
+
+                apply_deadlines(&shared, &clock, policy, &mut last_progress);
+
+                assert_eq!(
+                    shared.phase(),
+                    terminal,
+                    "apply_deadlines must not move an already-{terminal:?} session to Stalled"
+                );
+                assert_eq!(
+                    shared.generation.load(Ordering::SeqCst),
+                    generation_before,
+                    "a no-op apply_deadlines must not bump generation or emit an update, \
+                     for {terminal:?}"
+                );
+            }
+        }
+
+        /// Task 3.4 / review finding (Critical 1): a provider's `list()`
+        /// call — wedged behind a hung mount — released only AFTER the
+        /// caller has already cancelled must not resurrect a listing
+        /// error. `fail_enumeration` must treat an already-`Cancelled`
+        /// session as terminal, the same as `Failed`.
+        ///
+        /// Unlike the sibling test above, this is not a race to force: the
+        /// provider is fully blocked inside `list()` (having touched
+        /// neither `shared.table` nor `shared.errors`) for the whole time
+        /// `cancel_enumeration` runs and commits `Cancelled`, so by the
+        /// time the gate is released there is no ambiguity left about
+        /// ordering — what's under test is purely `fail_enumeration`'s own
+        /// terminal-phase guard once it finally runs.
+        #[test]
+        fn a_list_error_released_after_cancel_does_not_resurrect_it_as_failed() {
+            let (provider, gate) = HangThenFailProvider::new();
+            let session = ListingSession::open(provider, root()).expect("open");
+
+            assert!(
+                gate.wait_until_entered(POLL_TIMEOUT),
+                "worker must have entered provider.list"
+            );
+
+            session.cancel_enumeration();
+            assert_eq!(session.enumeration_phase(), EnumerationPhase::Cancelled);
+
+            // The wedged mount's list() finally returns its error.
+            gate.release();
+
+            // A regression flips phase to Failed (and records the error)
+            // within microseconds of fail_enumeration running once
+            // unblocked — bounded-wait for that BAD outcome so a real
+            // regression fails fast rather than relying on a fixed sleep.
+            let regressed = wait_for(
+                || session.enumeration_phase() != EnumerationPhase::Cancelled,
+                Duration::from_millis(300),
+            );
+            assert!(
+                !regressed,
+                "a list() error released after cancel must not overwrite Cancelled, got {:?}",
+                session.enumeration_phase()
+            );
+            assert!(
+                session.first_error().is_none(),
+                "a cancel must keep reporting no listing error even after a late provider failure"
+            );
+            assert!(session.is_complete());
         }
 
         /// Task 2.5: retargets the old `fake_vfs_list_hang_trips_slow_then_

@@ -18,9 +18,11 @@
 
 ## 3. Session cancel
 
-- [ ] 3.1 Add `ListingSession::cancel_enumeration`: set the cancel flag, move to `Cancelled`, retain landed rows, record no listing error — with tests for cancel after batches and cancel before any batch. Settle explicitly whether a cancelled session reports `complete`, assert it, and document it on the variant rather than leaving it to a fixture's guess
-- [ ] 3.2 Make cancel a no-op on an already-terminal session (complete, failed, cancelled) and prove a cancel racing completion cannot rewrite the outcome
-- [ ] 3.3 Replace the fail-closed `CommandNotWired` arm for `Command::CancelListing` with real dispatch to the active tab's session, proving a stalled tab reaches the cancelled phase and that the not-wired error is gone
+- [x] 3.1 Add `ListingSession::cancel_enumeration`: set the cancel flag, move to `Cancelled`, retain landed rows, record no listing error — with tests for cancel after batches and cancel before any batch. Settle explicitly whether a cancelled session reports `complete`, assert it, and document it on the variant rather than leaving it to a fixture's guess
+- [x] 3.2 Make cancel a no-op on an already-terminal session (complete, failed, cancelled) and prove a cancel racing completion cannot rewrite the outcome
+- [x] 3.3 Replace the fail-closed `CommandNotWired` arm for `Command::CancelListing` with real dispatch to the active tab's session, proving a stalled tab reaches the cancelled phase and that the not-wired error is gone
+- [x] 3.4 Close two latent overwrite races the cancel phase exposes: `fail_enumeration` reads the phase outside the table lock and guards only on `Failed`, so a wedged mount's eventual `list()` error rewrites a cancelled session to `Failed` **with a provider error the user never caused**; and `finish` guards only on `Failed`, so a cancel landing in its ~4-5 ms pre-lock window is silently reverted to `Complete`. Guard both on `Failed | Cancelled`, read under the lock, and add one deterministic regression test per direction
+- [x] 3.5 Correct `fail_enumeration`'s deadlock justification, which is false as written: `query_window` already holds `table` across `first_error()`, so the crate does nest both locks. State the real invariant — `table` before `errors`, always, with no `errors`->`table` path anywhere — since "nothing holds both at once" invites exactly the call that would deadlock. Add a deterministic guard-level test that `apply_deadlines` cannot overwrite a terminal phase, which is currently pinned only by a sleep-dependent threaded test that can silently stop exercising it
 
 ## 4. Provider-aware budgets
 
@@ -35,7 +37,7 @@
 
 ## 6. Desktop frontend
 
-- [ ] 6.1 Regenerate `generated/api.ts`, then add `stalled` and `cancelled` kinds to `panelState` with status copy, proving stalled and cancelled never route through the failure branch **and never fall through to the empty/ready branch** — a rows-less stalled pane must not render as "This folder is empty", which would present an unfinished listing as a finished one (see finding F105)
+- [ ] 6.1 Regenerate `generated/api.ts`, then add `stalled` and `cancelled` kinds to `panelState` with status copy, proving stalled and cancelled never route through the failure branch **and never fall through to the empty/ready branch** — a rows-less **stalled or cancelled** pane must not render as "This folder is empty", which would present an unfinished or user-stopped listing as a finished one (see finding F105)
 - [ ] 6.2 Render the indeterminate working indicator for `slow` and `stalled` reusing `progress-strip__bar--indeterminate`, absent for listings that settle before the indicator threshold, and static under `prefers-reduced-motion`
 - [ ] 6.3 Render the Cancel control only in `stalled` and dispatch `Command::CancelListing` for the pane's active tab
 - [ ] 6.4 Render a Retry control in both `failed` and `cancelled` that issues the existing pane refresh, with the failed state showing its typed error alongside Retry

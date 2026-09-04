@@ -95,6 +95,14 @@ pub enum EnumerationPhase {
     Stalled = 4,
     /// The caller explicitly cancelled enumeration. Terminal, but not an
     /// error — rows already landed are retained.
+    ///
+    /// [`crate::ListingSession::is_complete`] reports `true` once
+    /// cancelled, the same as it does for [`Self::Failed`]: `complete`
+    /// means "no further rows will land", and that is exactly as true for
+    /// a cancel as it is for a failure or a successful finish — a consumer
+    /// polling "is this still going?" must be able to stop either way.
+    /// `false` would leave a cancelled listing indistinguishable, on that
+    /// one field, from one still genuinely streaming.
     Cancelled = 5,
 }
 

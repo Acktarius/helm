@@ -895,7 +895,7 @@ expression: rendered
           "additionalProperties": false
         },
         {
-          "description": "Cancel the active tab's in-flight enumeration.\n\nA mutation variant, not an `Execute { id }` — cancelling requires no command-registry entry and no key binding (frontend-api spec, \"Typed command cancels a tab's listing\"). Carries no field: like [`Self::Navigate`]/[`Self::SetSort`]/[`Self::SetFilter`], it acts on the workspace's currently active pane's active tab rather than naming one explicitly.\n\nWire contract only as of this variant landing (network-listing-ux, group 1) — dispatching it fails closed with [`ApiErrorKind::CommandNotWired`] until a later task attaches real cancellation behaviour.",
+          "description": "Cancel the active tab's in-flight enumeration.\n\nA mutation variant, not an `Execute { id }` — cancelling requires no command-registry entry and no key binding (frontend-api spec, \"Typed command cancels a tab's listing\"). Carries no field: like [`Self::Navigate`]/[`Self::SetSort`]/[`Self::SetFilter`], it acts on the workspace's currently active pane's active tab rather than naming one explicitly.\n\nCancelling a tab whose enumeration has already finished (complete, failed, or already cancelled) succeeds as a no-op rather than an error.",
           "type": "string",
           "enum": [
             "CancelListing"

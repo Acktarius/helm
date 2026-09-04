@@ -218,12 +218,17 @@ fn handle_command_core(
             workspace.quick_filter(&pattern)?;
             Ok(None)
         }
-        // Wire contract only (network-listing-ux, group 1): no handler is
-        // attached yet, so this fails closed with the same typed error the
-        // registry uses for a registered-but-unwired command
-        // (`CoreError::CommandNotWired`) rather than a silent no-op success.
-        // Real cancellation lands in a later task (3.3).
-        Command::CancelListing => Err(CoreError::CommandNotWired("CancelListing".to_owned())),
+        // Task 3.3: reaches the active pane's active tab's session via
+        // `Workspace::cancel_active_enumeration`, the same "current
+        // context" choke point `SetFilter`/`SetSort` use for their own
+        // tab-scoped mutation. A no-op (never an error) once that session
+        // has already finished — see
+        // `crate::session::ListingSession::cancel_enumeration`'s
+        // terminal-phase guard.
+        Command::CancelListing => {
+            workspace.cancel_active_enumeration();
+            Ok(None)
+        }
         Command::Execute { id, args } => {
             registry.dispatch(workspace, &id, args)?;
             Ok(None)
@@ -2068,24 +2073,129 @@ mod dispatch_tests {
         assert_eq!(cleared.total, 2);
     }
 
-    /// `Command::CancelListing` (network-listing-ux, group 1: wire contract
-    /// only) has no handler wired yet — dispatch MUST fail closed with the
-    /// same typed "registered but not wired" error the registry uses for a
-    /// command with no attached handler ([`CoreError::CommandNotWired`]),
-    /// never a silent success. Wiring real cancellation is a later task
-    /// (3.3).
+    /// Task 3.3 / frontend-api spec "Typed command cancels a tab's
+    /// listing": `Command::CancelListing` must reach the active pane's
+    /// active tab's session and actually stop its enumeration — not merely
+    /// answer `Ok`. The spec scenario's named precondition is a `Stalled`
+    /// tab specifically, so this drives an injected `TestClock` past the
+    /// (local) stall threshold and asserts the pre-cancel phase really is
+    /// `Stalled`, not merely "still in flight" — afterwards,
+    /// `Cancelled`/complete/no error, and the old fail-closed
+    /// `CommandNotWired` error must be gone.
+    ///
+    /// Both initial tabs are opened (and awaited to completion) on an
+    /// UN-hung path first, and the hang fault is scheduled only afterwards,
+    /// then entered by navigating the active tab into it. `FakeVfs` fires
+    /// every scheduled fault from inside one lock shared across the whole
+    /// instance (see `helm_testkit::fake_vfs::faults::before_call`), so a
+    /// hang in effect blocks *every* op on that instance, not just the
+    /// path it targets — starting both tabs against an already-hung `list`
+    /// would deadlock the inactive tab's own enumeration against the active
+    /// one's hang before this test ever got to dispatch anything.
     #[test]
-    fn cancel_listing_command_fails_closed_until_wired() {
-        let vfs = FakeVfs::builder()
-            .dir("/docs")
-            .file("/docs/a.txt", 1)
-            .build();
-        let mut ws = workspace(vfs, "/docs", "/docs");
-        let registry = build_registry().expect("registry must build");
+    fn cancel_listing_command_cancels_the_active_tabs_enumeration() {
+        use crate::clock::test_support::LocalTestClock;
+        use crate::listing_deadline::{
+            EnumerationPhase as CoreEnumerationPhase, ListingDeadlinePolicy,
+        };
+        use helm_testkit::{FaultRule, OpKind};
+        use helm_vfs::VfsProvider;
 
-        let err = handle_command(&mut ws, &registry, Command::CancelListing)
-            .expect_err("CancelListing must not silently succeed before it is wired");
-        assert_eq!(err.kind, ApiErrorKind::CommandNotWired);
+        let vfs = Arc::new(FakeVfs::builder().dir("/").dir("/slow").build());
+        let mut table = MountTable::new();
+        table.mount(
+            VPath::from_segments(Vec::new()),
+            Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>,
+        );
+        let clock = LocalTestClock::new();
+        let mut ws = Workspace::new_with_clock(table, vp("/"), vp("/"), Arc::new(clock.clone()))
+            .expect("workspace must open");
+        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(ws.column(PaneSide::Right).active().session());
+        assert_eq!(ws.active_side(), PaneSide::Left);
+
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+
+        let (rule, gate) = FaultRule::hang(OpKind::List);
+        vfs.schedule(rule.on_path(&vp("/slow")));
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Navigate {
+                path: "/slow".into(),
+            },
+        )
+        .expect("navigating into the hung directory must return without waiting on list()");
+
+        assert!(
+            gate.wait_until_entered(Duration::from_secs(2)),
+            "the active tab's enumeration must enter the hung list"
+        );
+
+        // Drive the injected clock past the stall threshold so the tab
+        // genuinely reaches `Stalled` — the spec scenario's named
+        // precondition — rather than merely being in-flight/`Streaming`.
+        clock.advance(ListingDeadlinePolicy::default().stall_after);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let phase = ws
+                .column(PaneSide::Left)
+                .active()
+                .session()
+                .enumeration_phase();
+            if phase == CoreEnumerationPhase::Stalled || Instant::now() >= deadline {
+                assert_eq!(
+                    phase,
+                    CoreEnumerationPhase::Stalled,
+                    "the active tab's enumeration must reach Stalled before cancelling"
+                );
+                break;
+            }
+            std::thread::yield_now();
+        }
+
+        let tab_id = ws.column(PaneSide::Left).active().id();
+
+        let before = expect_window(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                list_window(tab_id, 0, 10),
+            )
+            .expect("query must succeed"),
+        );
+        assert!(!before.complete, "the hung listing must still be in flight");
+        assert_eq!(
+            before.enumeration_phase,
+            helm_api::EnumerationPhase::Stalled
+        );
+
+        let result = handle_command(&mut ws, &registry, Command::CancelListing);
+        assert!(
+            result.is_ok(),
+            "CancelListing must no longer fail closed with CommandNotWired: {result:?}"
+        );
+
+        let after = expect_window(
+            handle_query(
+                Some(&mut ws),
+                &registry,
+                &keymap,
+                list_window(tab_id, 0, 10),
+            )
+            .expect("query must succeed"),
+        );
+        assert_eq!(
+            after.enumeration_phase,
+            helm_api::EnumerationPhase::Cancelled
+        );
+        assert!(after.complete, "a cancelled listing is terminal");
+        assert!(after.listing_error.is_none(), "a cancel is not a failure");
+
+        gate.release();
     }
 
     /// Task 7.3 / frontend-api spec: `Command::Navigate` for a valid

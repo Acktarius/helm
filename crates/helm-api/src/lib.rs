@@ -232,10 +232,9 @@ pub enum Command {
     /// the workspace's currently active pane's active tab rather than
     /// naming one explicitly.
     ///
-    /// Wire contract only as of this variant landing (network-listing-ux,
-    /// group 1) — dispatching it fails closed with
-    /// [`ApiErrorKind::CommandNotWired`] until a later task attaches real
-    /// cancellation behaviour.
+    /// Cancelling a tab whose enumeration has already finished (complete,
+    /// failed, or already cancelled) succeeds as a no-op rather than an
+    /// error.
     CancelListing,
     /// Dispatch a registered command by id (e.g. `"nav.parent"`) — the wire
     /// entry point onto `helm_core::Registry<Workspace>::dispatch`.
