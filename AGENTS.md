@@ -208,8 +208,12 @@ is fine; silence is not).
 
 **Keeping runs honest:**
 
-- Prefer package-scoped `cargo test -p …` while iterating; run `cargo test --workspace`
-  before claiming a cross-cutting change done.
+- Prefer package-scoped `cargo test -p …` while iterating. For routine cross-cutting
+  Forge verification, cover the workspace without the long-running CLI soak targets
+  (for example, `cargo test --workspace --exclude helm-cli`, then `cargo test -p
+  helm-cli --lib` plus the affected non-soak CLI integration targets). Run soak tests
+  only when the user explicitly asks for them; they are an on-demand
+  reliability/performance exercise, not a per-session completion gate.
 - Don’t “fix” a red product-loop assertion by relaxing it to match broken behavior.
 - A flaky test is a bug in code or harness — never quarantine indefinitely (P4).
 
