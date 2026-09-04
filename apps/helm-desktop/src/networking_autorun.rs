@@ -17,9 +17,11 @@ use helm_platform::drives::{
 use helm_platform::opener::FakeOpener;
 use helm_platform::PlatformError;
 
-const REACHABLE_LABEL: &str = "Office-NAS-mounted";
+const REACHABLE_LABEL: &str = "storage on atheneum.local";
+const REACHABLE_MOUNT_NAME: &str = "smb-share:server=atheneum.local.,share=storage";
+const REACHABLE_CHILD: &str = "projects";
 const UNAVAILABLE_LABEL: &str = "Offline-NAS";
-const SMB_HOST: &str = "office-nas.local.";
+const SMB_HOST: &str = "atheneum.local.";
 const ASSISTED_SMB_HOST: &str = "assist-nas.local";
 const ASSISTED_SMB_SHARE: &str = "Team Files";
 const ASSISTED_SMB_URL: &str = "smb://assist-nas.local/Team%20Files";
@@ -100,10 +102,16 @@ static FIXTURE: Mutex<Option<FixtureFacts>> = Mutex::new(None);
 
 /// Build drive and discovery fixtures before the workspace opens.
 pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjection, String> {
-    let reachable_root = root.join("office-nas");
+    let reachable_root = root.join(REACHABLE_MOUNT_NAME);
     let unavailable_root = root.join("offline-nas");
-    std::fs::create_dir_all(&reachable_root)
+    let reachable_child = reachable_root.join(REACHABLE_CHILD);
+    std::fs::create_dir_all(&reachable_child)
         .map_err(|error| format!("create networking reachable fixture: {error}"))?;
+    std::fs::write(
+        reachable_child.join("network-marker.txt"),
+        b"network fixture\n",
+    )
+    .map_err(|error| format!("write networking reachable fixture: {error}"))?;
 
     let entries = vec![
         DriveEntry {
@@ -146,7 +154,7 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
 
     let mdns_services = vec![
         DiscoveredService {
-            instance_name: "Office-NAS".to_owned(),
+            instance_name: "Atheneum-NAS".to_owned(),
             service_type: SERVICE_TYPE_SMB.to_owned(),
             host: SMB_HOST.to_owned(),
             port: 445,
@@ -824,8 +832,8 @@ mod tests {
             .expect("record assisted mount argv");
         FixtureFacts {
             reachable_label: REACHABLE_LABEL.to_owned(),
-            reachable_root: "/root/office-nas".to_owned(),
-            reachable_location_id: "loc:/root/office-nas".to_owned(),
+            reachable_root: format!("/root/{REACHABLE_MOUNT_NAME}"),
+            reachable_location_id: format!("loc:/root/{REACHABLE_MOUNT_NAME}"),
             unavailable_label: UNAVAILABLE_LABEL.to_owned(),
             smb_host: SMB_HOST.to_owned(),
             assisted_smb_host: ASSISTED_SMB_HOST.to_owned(),

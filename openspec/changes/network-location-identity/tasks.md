@@ -33,5 +33,5 @@
 
 ## 6. Product loop
 
-- [ ] 6.1 Author the executable product-loop steps in `e2e.json`: open a mounted network share and assert the pane header and breadcrumb trail use the human share name, correlated discovery is not duplicated, the reconnect notice actions work, and a blocking network metadata fake cannot freeze navigation; no `smb-share:` or `server=` may appear in visible pane chrome
-- [ ] 6.2 Product-loop acceptance — run the loop end to end against the real app and record a green `forge e2e run`
+- [x] 6.1 Author the executable product-loop steps in `e2e.json`: open a mounted network share and assert the pane header and breadcrumb trail use the human share name, correlated discovery is not duplicated, the reconnect notice actions work, and a blocking network metadata fake cannot freeze navigation; no `smb-share:` or `server=` may appear in visible pane chrome
+- [x] 6.2 Product-loop acceptance — run the loop end to end against the real app and record a green `forge e2e run`

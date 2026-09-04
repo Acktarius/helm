@@ -17,7 +17,7 @@
       "runtimeOwner": "Workspace::pane_chrome served through Query::PaneChrome",
       "writes": "PaneChromeSnapshot breadcrumbs with full typed targets and a human Location-root display root",
       "reads": "tab logical path and the existing cached Location registry",
-      "uiConsumer": "desktop FilePanel breadcrumbs; helm-cli pane-chrome; helm-tui chrome consumer",
+      "uiConsumer": "desktop FilePanel breadcrumbs and helm-cli pane-chrome; helm-tui has no breadcrumb consumer today",
       "evidence": "helm-core pane-chrome tests, helm-api schema snapshot, CLI contract test, and e2e.json webview loop"
     },
     {

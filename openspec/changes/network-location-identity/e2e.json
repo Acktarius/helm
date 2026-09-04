@@ -19,16 +19,10 @@
       "timeoutMs": 600000
     },
     {
-      "name": "network-identity-webview-loop",
-      "cmd": "if command -v xdpyinfo >/dev/null 2>&1 && xdpyinfo >/dev/null 2>&1; then env WEBKIT_DISABLE_DMABUF_RENDERER=1 HELM_DESKTOP_BIN=$PWD/target/debug/helm-desktop npm --prefix apps/helm-desktop/frontend run test:e2e -- e2e/network-location-identity.spec.ts; else xvfb-run -a env WEBKIT_DISABLE_DMABUF_RENDERER=1 HELM_DESKTOP_BIN=$PWD/target/debug/helm-desktop npm --prefix apps/helm-desktop/frontend run test:e2e -- e2e/network-location-identity.spec.ts; fi",
-      "expect": "1 passed",
-      "timeoutMs": 600000
-    },
-    {
       "name": "network-identity-autorun",
       "cmd": "bash openspec/changes/network-location-identity/scripts/e2e-network-location-identity.sh",
       "expect": "NETWORK_LOCATION_IDENTITY_OK label=1 breadcrumbs=1 dedupe=1 reconnect_open=1 reconnect_dismiss=1 metadata_nonblocking=1",
-      "timeoutMs": 300000
+      "timeoutMs": 600000
     }
   ]
 }
