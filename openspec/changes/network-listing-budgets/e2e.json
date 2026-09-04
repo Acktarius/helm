@@ -20,13 +20,13 @@
     },
     {
       "name": "stall-loop-autorun",
-      "cmd": "xvfb-run -a env HELM_UI_AUTORUN=listing-stall target/debug/helm-desktop",
-      "expect": "LISTING_STALL_UI_OK.*indicator=1.*cancel=1.*cancelled=1.*retry=1.*rows_after_retry=[1-9]",
+      "cmd": "bash openspec/changes/network-listing-budgets/scripts/e2e-listing-stall.sh",
+      "expect": "LISTING_STALL_UI_OK indicator=1 cancel=1 cancelled=1 retry=1 rows_after_retry=[1-9][0-9]*",
       "timeoutMs": 300000
     },
     {
       "name": "stall-loop-webview",
-      "cmd": "cd apps/helm-desktop/frontend && npx playwright test -c e2e/playwright.config.ts listing-stall.spec.ts",
+      "cmd": "if command -v xdpyinfo >/dev/null 2>&1 && xdpyinfo >/dev/null 2>&1; then env HELM_DESKTOP_BIN=$PWD/target/debug/helm-desktop npm --prefix apps/helm-desktop/frontend run test:e2e -- e2e/listing-stall.spec.ts; else xvfb-run -a env HELM_DESKTOP_BIN=$PWD/target/debug/helm-desktop npm --prefix apps/helm-desktop/frontend run test:e2e -- e2e/listing-stall.spec.ts; fi",
       "expect": "1 passed",
       "timeoutMs": 600000
     }

@@ -52,5 +52,5 @@
 
 ## 8. Product loop
 
-- [ ] 8.1 Add the Playwright spec covering the same loop against the real webview: stalled pane shows the working indicator and Cancel, Cancel yields a cancelled pane with Retry, and Retry re-lists
-- [ ] 8.2 Product-loop acceptance — run the loop end to end against the real app and record a green `forge e2e run` whose steps assert `LISTING_STALL_UI_OK`
+- [x] 8.1 Add the Playwright spec covering the same loop against the real webview: stalled pane shows the working indicator and Cancel, Cancel yields a cancelled pane with Retry, and Retry re-lists
+- [x] 8.2 Product-loop acceptance — run the loop end to end against the real app and record a green `forge e2e run` whose steps assert `LISTING_STALL_UI_OK`
