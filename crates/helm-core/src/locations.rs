@@ -502,6 +502,35 @@ mod tests {
     }
 
     #[test]
+    fn drive_entry_label_does_not_change_root_or_location_identity() {
+        let root =
+            PathBuf::from("/run/user/1000/gvfs/smb-share:server=atheneum.local.,share=storage");
+        let raw = DriveEntry {
+            root: root.clone(),
+            label: "smb-share:server=atheneum.local.,share=storage".to_owned(),
+            kind: VolumeKind::Network,
+            access: DriveAccess::Unknown,
+            total_bytes: None,
+            available_bytes: None,
+        };
+        let human = DriveEntry {
+            label: "storage on atheneum.local".to_owned(),
+            ..raw.clone()
+        };
+
+        let raw_location = Location::from_drive_entry(&raw);
+        let human_location = Location::from_drive_entry(&human);
+        let expected_id = location_id(&root);
+        assert_eq!(
+            [
+                (raw_location.root, raw_location.id),
+                (human_location.root, human_location.id),
+            ],
+            [(root.clone(), expected_id.clone()), (root, expected_id),]
+        );
+    }
+
+    #[test]
     fn kind_reflects_volume_classification() {
         let snapshot = DriveSnapshot {
             entries: vec![

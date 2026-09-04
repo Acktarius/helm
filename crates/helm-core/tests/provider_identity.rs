@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use helm_api::ProviderKind as ApiProviderKind;
 use helm_core::{provider_identity, Location, LocationKind};
+use helm_platform::drives::{DriveAccess, DriveEntry, VolumeKind};
 use helm_vfs::{ProviderKind as VfsProviderKind, VPath};
 
 fn path(value: &str) -> VPath {
@@ -92,4 +93,28 @@ fn only_local_is_refined_by_the_longest_matching_typed_location() {
         assert_ne!(identity.kind, ApiProviderKind::Network);
         assert_ne!(identity.label, "NAS share");
     }
+}
+
+#[test]
+fn human_drive_label_reaches_pane_provider_identity_unchanged() {
+    let label = "storage on atheneum.local";
+    let drive = DriveEntry {
+        root: PathBuf::from("/run/user/1000/gvfs/atheneum-storage"),
+        label: label.to_owned(),
+        kind: VolumeKind::Network,
+        access: DriveAccess::Reachable,
+        total_bytes: None,
+        available_bytes: None,
+    };
+    let network_location = Location::from_drive_entry(&drive);
+
+    let identity = provider_identity(
+        VfsProviderKind::Local,
+        &path("/run/user/1000/gvfs/atheneum-storage/photos"),
+        std::slice::from_ref(&network_location),
+    );
+
+    assert_eq!(network_location.label, drive.label);
+    assert_eq!(identity.kind, ApiProviderKind::Network);
+    assert_eq!(identity.label, drive.label);
 }

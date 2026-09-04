@@ -1,0 +1,51 @@
+{
+  "change": "network-location-identity",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "platform-drives — human GVfs labels and application-mount filtering",
+      "library": "crates/helm-platform/src/drives.rs",
+      "runtimeOwner": "UnixDriveProbe::probe through Workspace locations.list and the desktop drive-cache hydration",
+      "writes": "cached DriveEntry records with stable roots, human labels, and only user-meaningful mount candidates",
+      "reads": "/proc/mounts and GVfs smb-share child directory names",
+      "uiConsumer": "desktop Locations menu and pane provider chip; helm-cli locations",
+      "evidence": "helm-platform drive-parser tests plus e2e.json mounted-share product loop"
+    },
+    {
+      "capability": "frontend-api — Network/Remote Location-rooted breadcrumbs",
+      "library": "crates/helm-core/src/workspace/chrome.rs and crates/helm-api/src/lib.rs",
+      "runtimeOwner": "Workspace::pane_chrome served through Query::PaneChrome",
+      "writes": "PaneChromeSnapshot breadcrumbs with full typed targets and a human Location-root display root",
+      "reads": "tab logical path and the existing cached Location registry",
+      "uiConsumer": "desktop FilePanel breadcrumbs; helm-cli pane-chrome; helm-tui chrome consumer",
+      "evidence": "helm-core pane-chrome tests, helm-api schema snapshot, CLI contract test, and e2e.json webview loop"
+    },
+    {
+      "capability": "workspace-session — non-blocking Network/Remote navigation preflight",
+      "library": "crates/helm-core/src/workspace/mod.rs open_session and open_resolved_session",
+      "runtimeOwner": "Workspace::navigate_tab, the funnel for navigation commands and locations.open",
+      "writes": "a live ListingSession immediately for Network/Remote targets while preserving local fail-before-replace behavior",
+      "reads": "resolved provider, logical path, cached Location classification, and provider list result",
+      "uiConsumer": "all frontends through Workspace/ListWindow; desktop stalled/cancelled listing controls",
+      "evidence": "blocking-provider core regression tests plus e2e.json non-blocking navigation loop"
+    },
+    {
+      "capability": "locations — one menu row for a correlated mounted SMB share",
+      "library": "apps/helm-desktop/frontend/src/overlays/locations.ts",
+      "runtimeOwner": "LocationsOverlay composition after Query::Locations and Query::DiscoveredLocations",
+      "writes": "the rendered grouped Location menu with correlated discovered duplicates suppressed",
+      "reads": "mounted Location ids and core-supplied DiscoveredLocationCandidate.location_id",
+      "uiConsumer": "desktop Alt+F1/F2 Locations overlay",
+      "evidence": "frontend ID-dedupe unit tests and e2e.json webview menu assertion"
+    },
+    {
+      "capability": "desktop-connections — actionable dismissible reconnect notice",
+      "library": "crates/helm-core/src/workspace/session_persist.rs and apps/helm-desktop/frontend/src/overlays/diagnostics.ts",
+      "runtimeOwner": "ShellState startup restore report forwarded by config_diagnostics and rendered by main.tsx",
+      "writes": "a product-language status notice with Open Connections and per-launch Dismiss state",
+      "reads": "secret-free AutoReconnectReport failures retained by ShellState",
+      "uiConsumer": "desktop status bar and Settings General diagnostics",
+      "evidence": "core copy tests, frontend action/dismissal tests, and e2e.json webview notice loop"
+    }
+  ]
+}

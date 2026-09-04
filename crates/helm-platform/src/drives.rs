@@ -413,6 +413,27 @@ fn is_linux_gvfs_fuse(fs_type: &str) -> bool {
 /// Cinnamon mounts `smb://host/share` here as `smb-share:server=…,share=…`.
 /// Those must be Network Locations so Open can skip a remount.
 #[cfg(any(target_os = "linux", test))]
+fn gvfs_smb_share_label(name: &str) -> Option<String> {
+    let fields = name.strip_prefix("smb-share:")?;
+    let mut server = None;
+    let mut share = None;
+    for field in fields.split(',') {
+        let Some((key, value)) = field.split_once('=') else {
+            continue;
+        };
+        match key {
+            "server" if !value.is_empty() => server = Some(value),
+            "share" if !value.is_empty() => share = Some(value),
+            _ => {}
+        }
+    }
+    let server = server?;
+    let share = share?;
+    let server = server.strip_suffix('.').unwrap_or(server);
+    Some(format!("{share} on {server}"))
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn gvfs_smb_share_entries(gvfs_root: &Path) -> Vec<DriveEntry> {
     let Ok(read) = std::fs::read_dir(gvfs_root) else {
         return Vec::new();
@@ -432,7 +453,7 @@ fn gvfs_smb_share_entries(gvfs_root: &Path) -> Vec<DriveEntry> {
         }
         entries.push(DriveEntry {
             root: root.clone(),
-            label: name.to_owned(),
+            label: gvfs_smb_share_label(name).unwrap_or_else(|| name.to_owned()),
             kind: VolumeKind::Network,
             access: DriveAccess::Unknown,
             total_bytes: None,
@@ -1774,10 +1795,14 @@ gvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw,nosuid,nodev,relatime 0 0
     #[test]
     fn gvfs_smb_share_children_are_network_locations() {
         let dir = tempfile::tempdir().expect("gvfs root");
-        let share = dir
-            .path()
-            .join("smb-share:server=atheneum.local.,share=storage");
+        let server = "atheneum.local.";
+        let share_name = "storage";
+        let mount_name = format!("smb-share:server={server},share={share_name}");
+        let share = dir.path().join(&mount_name);
+        let raw_fallback_name = "smb-share:server=legacy-host";
+        let raw_fallback = dir.path().join(raw_fallback_name);
         std::fs::create_dir(&share).expect("smb-share dir");
+        std::fs::create_dir(&raw_fallback).expect("unparseable smb-share dir");
         std::fs::create_dir(dir.path().join("dav:host=example.com")).expect("dav decoy");
         std::fs::write(
             dir.path().join("smb-share:server=file,share=not-a-dir"),
@@ -1788,21 +1813,25 @@ gvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw,nosuid,nodev,relatime 0 0
         let entries = gvfs_smb_share_entries(dir.path());
         assert_eq!(
             entries.len(),
-            1,
+            2,
             "only directory smb-share children, got {entries:?}"
         );
-        assert_eq!(entries[0].root, share);
-        assert_eq!(entries[0].kind, VolumeKind::Network);
-        assert!(
-            entries[0].label.contains("atheneum.local"),
-            "label must keep host for Open matching, got {}",
-            entries[0].label
+        let parsed = entries
+            .iter()
+            .find(|entry| entry.root == share)
+            .expect("parsed share must remain enumerable");
+        assert_eq!(parsed.kind, VolumeKind::Network);
+        assert_eq!(
+            parsed.label,
+            format!("{share_name} on {}", server.trim_end_matches('.'))
         );
-        assert!(
-            entries[0].label.contains("storage"),
-            "label must keep share for Open matching, got {}",
-            entries[0].label
-        );
+
+        let fallback = entries
+            .iter()
+            .find(|entry| entry.root == raw_fallback)
+            .expect("unparseable share must remain enumerable");
+        assert_eq!(fallback.label, raw_fallback_name);
+        assert_eq!(fallback.kind, VolumeKind::Network);
     }
 
     /// `/proc/mounts` escapes spaces as `\040`; the parser must unescape.

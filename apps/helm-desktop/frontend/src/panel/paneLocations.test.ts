@@ -24,6 +24,15 @@ describe("pane chrome presentations", () => {
 });
 
 describe("location strip composer", () => {
+  it("keeps the human Location label unchanged in the mounted row", () => {
+    const humanLabel = "storage on atheneum.local";
+    const items = composeLocationStrip([
+      location({ id: "network-share", label: humanLabel, kind: "Network" }),
+    ], []);
+
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ label: humanLabel, action: "open" });
+  });
   it("preserves Location order, appends saved-only connections, dedupes by shared identity, and prefers mounted", () => {
     const mounted = location({ id: "shared", label: "Mounted", kind: "Remote" });
     const local = location();

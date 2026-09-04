@@ -1,0 +1,34 @@
+{
+  "change": "network-location-identity",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-frontend",
+      "cmd": "cd apps/helm-desktop/frontend && npm run build",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "build-desktop-e2e",
+      "cmd": "cargo build -p helm-desktop --features e2e-testing",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "headless-network-identity-contract",
+      "cmd": "cargo test -p helm-cli --test workspace_chrome_queries --test workspace_locations -- --nocapture",
+      "expect": "test result: ok",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "network-identity-webview-loop",
+      "cmd": "if command -v xdpyinfo >/dev/null 2>&1 && xdpyinfo >/dev/null 2>&1; then env WEBKIT_DISABLE_DMABUF_RENDERER=1 HELM_DESKTOP_BIN=$PWD/target/debug/helm-desktop npm --prefix apps/helm-desktop/frontend run test:e2e -- e2e/network-location-identity.spec.ts; else xvfb-run -a env WEBKIT_DISABLE_DMABUF_RENDERER=1 HELM_DESKTOP_BIN=$PWD/target/debug/helm-desktop npm --prefix apps/helm-desktop/frontend run test:e2e -- e2e/network-location-identity.spec.ts; fi",
+      "expect": "1 passed",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "network-identity-autorun",
+      "cmd": "bash openspec/changes/network-location-identity/scripts/e2e-network-location-identity.sh",
+      "expect": "NETWORK_LOCATION_IDENTITY_OK label=1 breadcrumbs=1 dedupe=1 reconnect_open=1 reconnect_dismiss=1 metadata_nonblocking=1",
+      "timeoutMs": 300000
+    }
+  ]
+}

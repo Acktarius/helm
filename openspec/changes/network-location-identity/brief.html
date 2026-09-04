@@ -1,0 +1,78 @@
+<!-- forge-brief-specs-hash:34576c8d6cef4828 -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Network location identity</title>
+  <style>
+    body { margin: 0; background: #f6f7f9; color: #20242a; font: 16px/1.55 system-ui, sans-serif; }
+    main { max-width: 48rem; margin: 2rem auto; padding: 2rem; background: white; border: 1px solid #dfe3e8; border-radius: 12px; }
+    h1, h2 { line-height: 1.2; }
+    h2 { margin-top: 2rem; }
+    code { background: #eef1f4; padding: .1rem .3rem; border-radius: 4px; }
+    li { margin: .45rem 0; }
+    .before { color: #8b2733; }
+    .after { color: #17643a; font-weight: 650; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Network location identity</h1>
+
+  <h2>TL;DR</h2>
+  <p>Mounted network shares will read like places a person recognises, not like
+    Linux mount internals. Navigation into a dead share will also remain responsive:
+    Helm will show its existing slow/stalled state instead of freezing before that
+    state can appear.</p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li><span class="before">Before:</span> <code>smb-share:server=atheneum.local.,share=storage</code><br>
+        <span class="after">After:</span> storage on atheneum.local</li>
+    <li>Share breadcrumbs begin at the share, hiding <code>/run/user/…/gvfs</code>.</li>
+    <li>Document portals and self-mounted AppImages no longer appear as drives.</li>
+    <li>An already-mounted discovered share appears once in the Locations menu.</li>
+    <li>Reconnect trouble has Open Connections and Dismiss actions.</li>
+    <li>A wedged network metadata call cannot freeze navigation.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>The platform drive reader turns GVfs mount fields into one human label while
+    keeping the real root path as identity. Core uses the already-cached Network or
+    Remote Location to root breadcrumbs and to decide that network navigation should
+    start its background listing without a blocking metadata check. The desktop uses
+    core's correlated Location id to remove only proven duplicate discovery rows.</p>
+
+  <h2>What changes for you</h2>
+  <p>No new command or setup step is added. Network panes and the Locations menu become
+    shorter and clearer. When startup cannot reconnect a saved connection, the status
+    bar lets you open the existing Connections window or dismiss the notice; the full
+    reason remains in Settings → General.</p>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>An unknown GVfs mount-name shape keeps today's raw label rather than hiding the drive.</li>
+    <li>A bad network target may open a failed pane instead of preserving the prior pane. This is deliberate: network I/O cannot safely enforce fail-before-replace without risking a frozen command.</li>
+    <li>There are no open design questions.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Restored-tab startup budget hydration.</li>
+    <li>Changes to listing thresholds, cancellation, or mount ownership.</li>
+    <li>User-editable Location labels, tab-title relabelling, or automatic reconnect retry.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li>Human share labels — 3 tasks</li>
+    <li>Location-rooted breadcrumbs — 4 tasks</li>
+    <li>Non-blocking network preflight — 4 tasks</li>
+    <li>Drive-menu cleanup and discovery dedupe — 3 tasks</li>
+    <li>Reconnect notice copy and actions — 4 tasks</li>
+    <li>Product-loop proof — 2 tasks</li>
+  </ul>
+</main>
+</body>
+</html>
