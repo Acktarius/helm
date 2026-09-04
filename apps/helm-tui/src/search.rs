@@ -399,6 +399,26 @@ mod tests {
                 "Failed",
             ),
             (
+                "stalled",
+                SearchProjectionState::Fresh(&find_result(
+                    fixture_rows.clone(),
+                    total,
+                    EnumerationPhase::Stalled,
+                    None,
+                )),
+                "Stalled",
+            ),
+            (
+                "cancelled",
+                SearchProjectionState::Fresh(&find_result(
+                    Vec::new(),
+                    0,
+                    EnumerationPhase::Cancelled,
+                    None,
+                )),
+                "Cancelled",
+            ),
+            (
                 "stale",
                 SearchProjectionState::Stale {
                     last_good: &find_result(
@@ -440,6 +460,40 @@ mod tests {
         );
         assert!(!failed.status.contains("Complete"));
         assert!(!failed.status.contains("No matches"));
+
+        // Spec requirement (network-listing-budgets, frontend-api): Stalled and
+        // Cancelled must each be distinguishable from Failed and from a
+        // finished (Complete) listing, not just present as *some* status text.
+        let stalled = project_search(
+            SearchProjectionState::Fresh(&find_result(
+                fixture_rows.clone(),
+                total,
+                EnumerationPhase::Stalled,
+                None,
+            )),
+            width,
+            height,
+        );
+        assert!(
+            stalled.status.contains(&total.to_string()),
+            "stalled status {:?} must still surface the hit count",
+            stalled.status
+        );
+        assert!(!stalled.status.contains("Failed"));
+        assert!(!stalled.status.contains("Complete"));
+
+        let cancelled = project_search(
+            SearchProjectionState::Fresh(&find_result(
+                Vec::new(),
+                0,
+                EnumerationPhase::Cancelled,
+                None,
+            )),
+            width,
+            height,
+        );
+        assert!(!cancelled.status.contains("Failed"));
+        assert!(!cancelled.status.contains("Complete"));
     }
 
     #[test]

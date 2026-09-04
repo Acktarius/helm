@@ -33,8 +33,8 @@
 
 ## 5. TUI and CLI consumers
 
-- [ ] 5.1 Assert the `Stalled`/`Cancelled` arms landed in `apps/helm-tui/src/search.rs` during group 1 as untested compile fixes, keeping find's presented states unchanged in behaviour. Also audit `apps/helm-tui/src/app.rs` (the search-refresh predicate `matches!(phase, Streaming | Slow)`): either prove find can never reach `Stalled` given task 2.4 pins find's own threshold, or add the arm so a stalled find session keeps refreshing
-- [ ] 5.2 Assert the `apps/helm-cli` phase-reporting arms landed in group 1 as untested compile fixes, and prove the CLI prints the new phases
+- [x] 5.1 Assert the `Stalled`/`Cancelled` arms landed in `apps/helm-tui/src/search.rs` during group 1 as untested compile fixes, keeping find's presented states unchanged in behaviour. Also audit `apps/helm-tui/src/app.rs` (the search-refresh predicate `matches!(phase, Streaming | Slow)`): either prove find can never reach `Stalled` given task 2.4 pins find's own threshold, or add the arm so a stalled find session keeps refreshing
+- [x] 5.2 Assert the `apps/helm-cli` phase-reporting arms landed in group 1 as untested compile fixes, and prove the CLI prints the new phases
 
 ## 6. Desktop frontend
 

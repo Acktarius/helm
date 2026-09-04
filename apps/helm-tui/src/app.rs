@@ -427,7 +427,9 @@ impl App {
                 && search.last_good.as_ref().is_none_or(|result| {
                     matches!(
                         result.window.enumeration_phase,
-                        EnumerationPhase::Streaming | EnumerationPhase::Slow
+                        EnumerationPhase::Streaming
+                            | EnumerationPhase::Slow
+                            | EnumerationPhase::Stalled
                     ) || search.last_good_offset != search.window_offset
                         || search.last_good_len != len
                 })
@@ -7878,6 +7880,49 @@ auto_reconnect = true
         minimum.handle_events(std::iter::empty());
         assert_eq!(minimum.query_counts().find, 0);
         assert_eq!(minimum.query_counts().list_window, 0);
+    }
+
+    #[test]
+    fn task_5_1_refresh_predicate_treats_stalled_search_as_still_live() {
+        // Guards the search-refresh predicate in `refresh_visible_search`
+        // against silently freezing a live search once it reports Stalled:
+        // https://openspec (network-listing-budgets) requires Stalled to be
+        // presentable, not a dead end. Find cannot produce Stalled today
+        // (see crates/helm-core/src/find/engine.rs), so this fixture forces
+        // it onto an otherwise-settled result to isolate the phase check
+        // from the offset/len drift check the predicate also uses.
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(&mut app, 100, 24);
+        app.search.as_mut().expect("search").drafts.name = "*.txt".to_string();
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Enter,
+        ));
+        wait_for_search_total(&mut app, 2);
+
+        let len = app.search_rows.get();
+        let search = app.search.as_mut().expect("search");
+        assert_eq!(
+            (search.last_good_offset, search.last_good_len),
+            (search.window_offset, len),
+            "fixture query must settle (offset/len in sync) before the phase \
+             override, so the phase check is the only remaining refresh trigger"
+        );
+        let result = search.last_good.as_mut().expect("completed find result");
+        result.window.enumeration_phase = EnumerationPhase::Stalled;
+        result.window.complete = false;
+        result.window.listing_error = None;
+
+        app.reset_query_counts();
+        app.handle_events(std::iter::empty());
+
+        assert_eq!(
+            app.query_counts().find,
+            1,
+            "a stalled live search must keep being refreshed, not silently \
+             freeze mid-walk"
+        );
     }
 
     #[test]

@@ -9876,4 +9876,73 @@ mod tests {
             opener.mounted_invokes()
         );
     }
+
+    /// `format_listing_status` (the render function behind `query
+    /// listing-status <pane>`) is the only place `EnumerationPhase` becomes
+    /// text in `helm-cli`. Group 1 added the `Stalled`/`Cancelled` arms
+    /// mechanically, with no test. Stalled/Cancelled cannot be produced
+    /// through the real CLI directive surface today — there is no
+    /// listing-cancel directive (only `Command::CancelListing`, which the
+    /// CLI's directive grammar never dispatches), and Stalled needs a real
+    /// stall threshold (1s local / 5s network) to elapse, which a fast unit
+    /// test should not wait on — so this calls the exact production
+    /// formatter directly, the same way `helm-tui`'s `search.rs` phase
+    /// tests build `FindResult` fixtures rather than driving a live search.
+    #[test]
+    fn task_5_2_format_listing_status_renders_every_enumeration_phase() {
+        fn window(phase: EnumerationPhase, error: Option<ApiError>) -> WindowResult {
+            WindowResult {
+                rows: Vec::new(),
+                total: 0,
+                generation: 0,
+                cursor_index: None,
+                complete: matches!(phase, EnumerationPhase::Complete | EnumerationPhase::Failed),
+                enumeration_phase: phase,
+                listing_error: error,
+            }
+        }
+
+        let error_free_cases = [
+            (EnumerationPhase::Streaming, "Streaming"),
+            (EnumerationPhase::Slow, "Slow"),
+            (EnumerationPhase::Complete, "Complete"),
+            (EnumerationPhase::Stalled, "Stalled"),
+            (EnumerationPhase::Cancelled, "Cancelled"),
+        ];
+        for (phase, expected_phase) in error_free_cases {
+            let rendered = format_listing_status(&window(phase, None));
+            assert_eq!(
+                rendered,
+                format!("enumeration_phase: {expected_phase}\nlisting_error: (none)\n"),
+                "phase {phase:?} must render as {expected_phase:?} with no listing error"
+            );
+        }
+
+        let failure = ApiError {
+            kind: ApiErrorKind::Vfs,
+            target: Some("/fixture".into()),
+            reason: "listing denied".into(),
+            action: Some("check access".into()),
+        };
+        let failed =
+            format_listing_status(&window(EnumerationPhase::Failed, Some(failure.clone())));
+        assert_eq!(
+            failed,
+            format!(
+                "enumeration_phase: Failed\nlisting_error: {:?}\n",
+                failure.kind
+            )
+        );
+
+        // Spec (network-listing-budgets, frontend-api): Stalled and
+        // Cancelled must each be distinguishable from Failed on the wire —
+        // neither is an error, and neither carries a listing_error.
+        let stalled = format_listing_status(&window(EnumerationPhase::Stalled, None));
+        assert!(!stalled.contains("Failed"));
+        assert!(stalled.contains("listing_error: (none)"));
+
+        let cancelled = format_listing_status(&window(EnumerationPhase::Cancelled, None));
+        assert!(!cancelled.contains("Failed"));
+        assert!(cancelled.contains("listing_error: (none)"));
+    }
 }
