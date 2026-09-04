@@ -5,8 +5,9 @@ use std::sync::Arc;
 use helm_api::{ProviderKind, Query, QueryResult};
 use helm_core::{
     build_registry, default_keymap, handle_query, sftp_location_id, sftp_mount_root,
-    AutoReconnectOptions, ConnectionKind, ConnectionStore, Location, LocationKind, PaneSession,
-    PaneSide, SavedConnection, Session, SessionStore, TabSession, Workspace,
+    AutoReconnectOptions, AutoReconnectReport, ConnectionKind, ConnectionStore, Location,
+    LocationKind, PaneSession, PaneSide, SavedConnection, Session, SessionStore, TabSession,
+    Workspace, WorkspaceRestoreReport,
 };
 use helm_platform::credentials::{
     sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
@@ -85,6 +86,43 @@ fn query_pane_chrome(
         QueryResult::PaneChrome(chrome) => chrome,
         other => panic!("expected PaneChrome, got {other:?}"),
     }
+}
+
+#[test]
+fn reconnect_diagnostic_names_the_saved_connection_without_field_syntax() {
+    let report = WorkspaceRestoreReport {
+        auto_reconnect: AutoReconnectReport {
+            connected_nicknames: Vec::new(),
+            failures: vec![("Offline Vault".to_owned(), "host is unreachable".to_owned())],
+        },
+        tab_failures: Vec::new(),
+    };
+
+    assert_eq!(
+        report.failure_messages(),
+        ["Saved connection \"Offline Vault\" could not reconnect: host is unreachable"]
+    );
+    assert!(!report.failure_messages()[0].contains("nickname="));
+}
+
+#[test]
+fn reconnect_diagnostic_says_when_the_saved_connection_needs_credentials() {
+    let report = WorkspaceRestoreReport {
+        auto_reconnect: AutoReconnectReport {
+            connected_nicknames: Vec::new(),
+            failures: vec![(
+                "Work Server".to_owned(),
+                "no credential found for SFTP account `alice@host.test:22`".to_owned(),
+            )],
+        },
+        tab_failures: Vec::new(),
+    };
+
+    assert_eq!(
+        report.failure_messages(),
+        ["Saved connection \"Work Server\" needs credentials to reconnect."]
+    );
+    assert_eq!(report.auto_reconnect.failures.len(), 1);
 }
 
 #[test]
@@ -588,6 +626,14 @@ fn malformed_connection_report_never_echoes_a_forbidden_password_value() {
     let debug = format!("{report:?}");
     let messages = report.failure_messages().join("\n");
     assert!(raw.contains("password"), "reason should name the field");
+    assert!(
+        messages.starts_with("Saved connections could not be loaded: "),
+        "store-level failure needs product copy: {messages}"
+    );
+    assert!(
+        !messages.contains("<store>"),
+        "internal store marker reached product copy: {messages}"
+    );
     for rendered in [raw.as_str(), debug.as_str(), messages.as_str()] {
         assert!(
             !rendered.contains(secret),

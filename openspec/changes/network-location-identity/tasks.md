@@ -26,10 +26,10 @@
 
 ## 5. Auto-reconnect reporting
 
-- [ ] 5.1 Replace the `auto-reconnect failed nickname={nickname}: {reason}` diagnostic (`crates/helm-core/src/workspace/session_persist.rs`) with product language naming the connection and the reason, and prove no `nickname=` or equivalent field syntax reaches the surface
-- [ ] 5.2 Report a missing credential as a connection needing credentials rather than as a failure — it is the normal state after a fresh install or a cleared keychain
-- [ ] 5.3 Render a compact desktop status-bar notice with **Open Connections** and **Dismiss**; opening uses the existing Connections overlay route, dismissal lasts for the current launch, and Settings -> General retains the full diagnostic
-- [ ] 5.4 Prove both actions are keyboard reachable, dismissal does not reappear during the launch, and opening Connections does not trigger an automatic retry
+- [x] 5.1 Replace the `auto-reconnect failed nickname={nickname}: {reason}` diagnostic (`crates/helm-core/src/workspace/session_persist.rs`) with product language naming the connection and the reason, and prove no `nickname=` or equivalent field syntax reaches the surface
+- [x] 5.2 Report a missing credential as a connection needing credentials rather than as a failure — it is the normal state after a fresh install or a cleared keychain
+- [x] 5.3 Render a compact desktop status-bar notice with **Open Connections** and **Dismiss**; opening uses the existing Connections overlay route, dismissal lasts for the current launch, and Settings -> General retains the full diagnostic
+- [x] 5.4 Prove both actions are keyboard reachable, dismissal does not reappear during the launch, and opening Connections does not trigger an automatic retry
 
 ## 6. Product loop
 

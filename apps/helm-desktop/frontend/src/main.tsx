@@ -96,6 +96,12 @@ import {
   sftpLocationId,
 } from "./overlays/connections";
 import { ConnectionsOverlay } from "./overlays/ConnectionsOverlay";
+import { ReconnectNotice } from "./overlays/ReconnectNotice";
+import {
+  dismissReconnectNotice,
+  initialReconnectNoticeState,
+  loadReconnectNotice,
+} from "./overlays/reconnectNoticeState";
 import {
   connectionsAutorunRequested,
   loadConnectionsAutorunFixture,
@@ -553,11 +559,14 @@ function App(props: AppProps) {
   // Shell queue attach status — surface prepare/attach failures in the statusbar.
   const [queueError, setQueueError] = createSignal<string | null>(null);
   const [writesAvailable, setWritesAvailable] = createSignal(true);
-  // Startup failures. The queue's reason keeps its own line just above;
-  // these are the other shell-owned diagnostics, which otherwise fail
+  // Startup failures. Queue and connections have dedicated surfaces;
+  // these are the remaining shell-owned diagnostics, which otherwise fail
   // completely silently — see `overlays/diagnostics.ts` for why the statusbar
   // and not only the Config UI.
   const [configProblems, setConfigProblems] = createSignal<ConfigProblem[]>([]);
+  // The saved-connection recovery notice is local to this process. Its state
+  // remembers dismissal even if diagnostics are read again during this launch.
+  const [reconnectNotice, setReconnectNotice] = createSignal(initialReconnectNoticeState());
   // The diagnostics *read* failing is its own fact, distinct from any store
   // having failed to load — see the catch in `onMount`.
   const [diagnosticsError, setDiagnosticsError] = createSignal<string | null>(null);
@@ -3303,7 +3312,12 @@ function App(props: AppProps) {
     // is itself reported rather than swallowed, since silence is the exact
     // problem this closes.
     void loadConfigDiagnostics()
-      .then((diagnostics) => setConfigProblems(statusbarConfigProblems(diagnostics)))
+      .then((diagnostics) => {
+        setConfigProblems(statusbarConfigProblems(diagnostics));
+        setReconnectNotice((state) =>
+          loadReconnectNotice(state, diagnostics.connectionsError),
+        );
+      })
       .catch((err: unknown) => {
         // Reported on its own line, not dressed up as one of the five store
         // failures: this is the bridge call itself failing, and claiming
@@ -3815,8 +3829,8 @@ function App(props: AppProps) {
             </span>
           )}
         </Show>
-        {/* Same treatment the queue reason already got, for the other four
-            stores: a malformed settings, keymap, or hotlist file is explained
+        {/* Same treatment the queue reason already got, for the other stores:
+            a malformed settings, keymap, or hotlist file is explained
             here at startup rather than only inside a settings
             screen the user had no reason to open. Nothing renders when every
             store loaded cleanly, and the text is the shell's own reason —
@@ -3828,6 +3842,15 @@ function App(props: AppProps) {
             </span>
           )}
         </For>
+        <Show when={reconnectNotice().reason}>
+          {(reason) => (
+            <ReconnectNotice
+              reason={reason()}
+              onOpenConnections={() => setConnectionsOpen(true)}
+              onDismiss={() => setReconnectNotice(dismissReconnectNotice)}
+            />
+          )}
+        </Show>
         <Show when={diagnosticsError()}>
           {(text) => (
             <span class="statusbar__error" data-config-status="unavailable">

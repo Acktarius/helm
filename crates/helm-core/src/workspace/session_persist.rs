@@ -65,7 +65,13 @@ impl WorkspaceRestoreReport {
                 .failures
                 .iter()
                 .map(|(nickname, reason)| {
-                    format!("auto-reconnect failed nickname={nickname}: {reason}")
+                    if nickname == "<store>" {
+                        format!("Saved connections could not be loaded: {reason}")
+                    } else if reason.starts_with("no credential found for SFTP account `") {
+                        format!("Saved connection \"{nickname}\" needs credentials to reconnect.")
+                    } else {
+                        format!("Saved connection \"{nickname}\" could not reconnect: {reason}")
+                    }
                 }),
         );
         messages.extend(self.tab_failures.iter().map(|failure| {

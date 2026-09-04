@@ -23,11 +23,8 @@
  * startup, and the General section then lists all seven
  * in one place for someone who *is* looking.
  *
- * `statusbarConfigProblems` exists for exactly one reason: `queue_error` is
- * the same string `QueueStatus` already carries (both read
- * `ShellState::queue_error`), and rendering it twice in the same statusbar
- * would be a duplicate line, not extra information. The queue stays reachable
- * through its existing line and through the Config UI's full list.
+ * `statusbarConfigProblems` leaves queue and connections to their dedicated
+ * statusbar surfaces. Both remain reachable through the Config UI's full list.
  *
  * Nothing here composes or interprets a reason: the text shown is the shell's
  * own message, verbatim, which is what makes it name the file and the
@@ -100,13 +97,15 @@ export function configProblems(diagnostics: ConfigDiagnostics | null): ConfigPro
 }
 
 /**
- * The subset the statusbar shows — everything but the queue, which already
- * has its own statusbar line fed by `QueueStatus` (see this file's header).
+ * The subset shown as permanent statusbar errors. Queue already has its own
+ * line, and connections use the dismissible reconnect notice.
  */
 export function statusbarConfigProblems(
   diagnostics: ConfigDiagnostics | null,
 ): ConfigProblem[] {
-  return configProblems(diagnostics).filter((problem) => problem.id !== "queue");
+  return configProblems(diagnostics).filter(
+    (problem) => problem.id !== "queue" && problem.id !== "connections",
+  );
 }
 
 /** Read the shell's diagnostics — `main.tsx` (statusbar) and

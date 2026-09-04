@@ -51,7 +51,7 @@ describe("configProblems", () => {
       queueError: "cannot create /tmp/helm-queue: permission denied",
       settingsError: "settings file `/cfg/settings.toml` could not be parsed: expected `=`",
       sessionError: "session file `/cfg/session.toml` declares unsupported version 99",
-      connectionsError: "auto-reconnect failed nickname=Vault: authentication failed",
+      connectionsError: "Saved connection \"Vault\" could not reconnect: authentication failed",
       keymapError: "keymap file `/cfg/keymap.toml` could not be parsed: unknown chord",
       hotlistError: "hotlist file `/cfg/hotlist.toml` could not be parsed: expected `]`",
       discoveryError: "cannot spawn discovery worker: resource unavailable",
@@ -90,7 +90,7 @@ describe("configProblems", () => {
 });
 
 describe("statusbarConfigProblems", () => {
-  it("leaves the queue to its existing statusbar line and shows every other diagnostic", () => {
+  it("leaves queue and connections to their dedicated statusbar surfaces", () => {
     const diagnostics: ConfigDiagnostics = {
       queueError: "cannot create /tmp/helm-queue: permission denied",
       settingsError: "settings file could not be parsed",
@@ -109,12 +109,12 @@ describe("statusbarConfigProblems", () => {
     expect(shown.map((problem) => problem.id)).toEqual([
       "settings",
       "session",
-      "connections",
       "keymap",
       "hotlist",
       "discovery",
     ]);
     expect(configProblems(diagnostics).map((p) => p.id)).toContain("queue");
+    expect(configProblems(diagnostics).map((p) => p.id)).toContain("connections");
   });
 
   it("shows nothing on a healthy start", () => {
