@@ -218,7 +218,7 @@ Each rendered tab label SHALL be an actionable native control that dispatches di
 - **THEN** that tab closes without first changing the active tab or active pane
 
 ### Requirement: Panel chrome renders core-owned sort and path state
-Each file panel SHALL preserve its existing virtualized list/listbox semantics and render a native sort-button group labelled for that pane with Name, Size, and Modified buttons. Every button SHALL expose `aria-pressed`, an accessible label naming key and current direction, and a visible direction indicator; `aria-sort` MUST NOT be used. Breadcrumbs SHALL be labelled pane-specific `nav` landmarks built from `PaneChromeSnapshot`, with the current crumb carrying `aria-current="location"`. The breadcrumb row SHALL end with a pane-labelled clockwise refresh button that names the existing `Ctrl+R` shortcut. Activating either pane's button SHALL address that pane's exact active tab through the workspace-wide `CoreCommandGateway`, dispatch registered `nav.refresh`, and publish only that pane's fresh bounded chrome and listing projection; it MUST NOT depend on which pane was focused before activation. Directly below the breadcrumb row and above quick filter, each pane SHALL render a compact fixed-height capacity strip from the same live `PaneChromeSnapshot`, outside the virtualized listing rows. The desktop SHALL start one drive-cache hydration after mounting without holding its workspace lock during native probing, show a pending state until that request settles, and then trigger the existing chrome-only refresh for both panes. Header actions dispatch registered `view.sort {key}` and breadcrumb actions dispatch typed navigation through the gateway. Extension sort SHALL remain visibly represented on Name.
+Each file panel SHALL preserve its existing virtualized list/listbox semantics and render a native sort-button group labelled for that pane with Name, Ext, Size, and Modified buttons. Every button SHALL expose `aria-pressed`, an accessible label naming key and current direction, and a visible direction indicator; `aria-sort` MUST NOT be used. Breadcrumbs SHALL be labelled pane-specific `nav` landmarks built from `PaneChromeSnapshot`, with the current crumb carrying `aria-current="location"`. The breadcrumb row SHALL end with a pane-labelled clockwise refresh button that names the existing `Ctrl+R` shortcut. Activating either pane's button SHALL address that pane's exact active tab through the workspace-wide `CoreCommandGateway`, dispatch registered `nav.refresh`, and publish only that pane's fresh bounded chrome and listing projection; it MUST NOT depend on which pane was focused before activation. Directly below the breadcrumb row and above quick filter, each pane SHALL render a compact fixed-height capacity strip from the same live `PaneChromeSnapshot`, outside the virtualized listing rows. The desktop SHALL start one drive-cache hydration after mounting without holding its workspace lock during native probing, show a pending state until that request settles, and then trigger the existing chrome-only refresh for both panes. Header actions dispatch registered `view.sort {key}` and breadcrumb actions dispatch typed navigation through the gateway. Extension sort SHALL be visibly represented on its own Ext button.
 
 #### Scenario: Header toggles core sort with valid semantics
 - **WHEN** a user activates a visible sort button
@@ -307,9 +307,9 @@ wait or a user action as a fault.
 - **THEN** the panel presents its empty-directory state rather than any error or wait state
 
 ### Requirement: Rows drag the chosen set to the opposite pane
-The desktop file panel SHALL expose each rendered file or directory row as an in-app drag source and the opposite pane as the only valid drop target. A valid drop SHALL target the destination pane's current active directory. It MUST NOT treat a hovered child directory as a nested destination, accept an external drag, or submit work for a same-pane drop.
+The desktop file panel SHALL expose each rendered file or directory row as an in-app drag source and the opposite pane as a valid drop target. A valid internal drop SHALL target the destination pane's current active directory. It MUST NOT treat a hovered child directory as a nested destination or submit internal transfer work for a same-pane drop. External OS file imports and native exports SHALL follow the `file-interchange` capability.
 
-The drag SHALL use the existing chosen-set rule: a non-empty core selection takes precedence; otherwise the dragged row is used after its current view index is resolved by core. Default and Ctrl-modified drops SHALL copy, Shift-modified drops SHALL move, and Ctrl SHALL win when both modifiers are held.
+The internal drag SHALL use the existing chosen-set rule: a non-empty core selection takes precedence; otherwise the dragged row is used after its current view index is resolved by core. Default and Ctrl-modified internal drops SHALL copy, Shift-modified drops SHALL move, and Ctrl SHALL win when both modifiers are held.
 
 #### Scenario: Unselected state copies the dragged row
 - **WHEN** the selection is empty and a rendered row is dragged to the opposite pane without Shift
@@ -324,7 +324,7 @@ The drag SHALL use the existing chosen-set rule: a non-empty core selection take
 - **THEN** `file.move` is submitted instead of `file.copy`
 
 #### Scenario: Invalid sources and targets do no work
-- **WHEN** a drag is external, malformed, or dropped in its source pane
+- **WHEN** an internal drag is malformed or dropped in its source pane, or an external drag fails file-interchange validation
 - **THEN** no file-operation job is submitted
 
 ### Requirement: Drag feedback is truthful and temporary
@@ -488,4 +488,26 @@ stopped.
 #### Scenario: Back with no history is safe
 - **WHEN** a cancelled tab has no back-history entry and the user activates Back
 - **THEN** the pane remains on the cancelled directory without reporting an error
+
+### Requirement: Deferred bounded file-type icons
+File rows SHALL show an immediate generic icon and enrich it with bundled file-type artwork from a deferred catalog. Resolution SHALL use only names/kinds already present in bounded listing windows, coalesce duplicate types, bound cache and scheduled work, and ignore stale deliveries after navigation or disposal. Icons MUST NOT add file metadata/content reads, per-entry native probes, whole-directory frontend state, blocking listing dependencies, or row-height changes.
+
+#### Scenario: Icons are slow or unavailable
+- **WHEN** the icon catalog is delayed or fails to load
+- **THEN** navigation, filtering and scrolling continue with generic icons and no unbounded retries
+
+#### Scenario: Many files share one type
+- **WHEN** a large directory contains repeated file extensions
+- **THEN** resolution work is limited by the visible window's distinct types and the bounded cache, not directory size
+
+### Requirement: Extension column reuses loaded names and existing sort
+Panes SHALL show Name, Ext, Size, and Modified columns with aligned headers and cells. For files the extension SHALL be the suffix after the last non-leading dot, and Name SHALL display the remaining base; directories and dotfiles without another dot SHALL retain their full name and an empty extension. Full filenames SHALL remain accessible and authoritative for paths, filters, selection, and activation. Ext sorting SHALL use existing core `SortKey::Ext`, with no extra I/O, listing fields, or full-list frontend processing.
+
+#### Scenario: Compound and hidden names
+- **WHEN** the pane contains `archive.tar.gz`, `.bashrc`, `.config.json`, and a directory named `folder.d`
+- **THEN** the cells follow the last non-leading dot rule for files while retaining complete directory names and exact accessible filenames
+
+#### Scenario: Extension sort is addressed
+- **WHEN** an Ext header is activated
+- **THEN** the existing addressed sort gateway sorts that pane through core, preserving current stale-window guards
 
