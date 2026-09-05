@@ -100,3 +100,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0094 | Network opens skip synchronous metadata preflight | Accepted | 2026-09-04 |
 | 0095 | OS-assisted SMB lifecycle uses exact share identity | Accepted | 2026-09-05 |
 | 0096 | Desktop file tools keep enrichment off listing | Accepted | 2026-09-05 |
+| 0097 | Properties delegates to the operating system, with Helm's dialog as the fallback | Accepted | 2026-09-06 |

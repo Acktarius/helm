@@ -150,9 +150,34 @@ but have no runtime verification yet.
 
 **Properties**, **Open With**, **Copy Path** and **Copy Names** are in the
 right-click menu and the command palette (**Ctrl+P**); none has a default chord.
-Properties shows what the system actually answered for the chosen files: a field
-it could not answer reads **Unavailable** rather than `0` or 1970, and directory
-sizes are never calculated. Open With lists installed applications for those
+
+**Properties** asks your operating system to show its own Properties window for
+the chosen files — the window your usual file manager shows, with its tabs,
+permissions and sharing controls. Helm only asks: it does not own that window,
+so where it opens, what it contains and when it closes are the system's business.
+Ask for several files and you may get several windows, which is why Helm stops at
+**32 items** in one request.
+
+Helm's own Properties dialog opens instead whenever the system one cannot be
+used, and the reason is printed at the top of it rather than left for you to
+guess. The usual reasons are an entry with no path on disk (an archive member or
+a remote file Helm has not downloaded), more than 32 items chosen, or a machine
+with no Properties route to ask at all. It is **all or nothing**: one archive
+member sends the whole selection to Helm's dialog, and nothing is quietly
+dropped or split off to make the system window apply to the rest.
+
+Helm's own dialog shows what the system actually answered for the chosen files:
+a field it could not answer reads **Unavailable** rather than `0` or 1970, and
+directory sizes are never calculated.
+
+Only the Linux route has been run against a real desktop, where Helm hands the
+files to whichever file manager answers on the session bus. The Windows and
+macOS routes compile and are covered by tests, but neither has been run on its
+own operating system yet. On macOS the first Properties after installing may
+raise the system's Automation prompt asking whether Helm may control Finder; an
+unanswered prompt counts as "not available" and Helm's own dialog opens instead.
+
+Open With lists installed applications for those
 files and launches the one you pick with their exact paths; you can also type the
 path of an executable yourself instead of picking from the list. Every chosen file
 needs an OS-accessible path, and nothing is downloaded to make one. What you type

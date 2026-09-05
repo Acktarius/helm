@@ -535,6 +535,10 @@ Exports and imports accept at most 16,384 entries and an 8 MiB encoded UTF-8 pay
 File imports scan storage on the queue's bounded workers, so a stalled source does not hold the workspace lock. Accepted requests survive restart even if planning was unfinished. Queue journals now use format 3; opening a v1/v2 journal appends a durable version transition before new records. Older Helm binaries refuse upgraded queues instead of interpreting pending plans as completed empty jobs.
 For rendered-row handoffs, use `query-api` with `ExportFiles` and the pane/tab plus `source_id` and `generation` from `ListWindow`, optional `fallback_index`, and explicit `require_native`. The source identity distinguishes replaced listings/searches even when their generation numbers match; legacy windows with no identity cannot authorize exports. Find-result exports use the hit's full path. Imports refuse a changed destination tab/path and do not target search-result overlays.
 
+`query properties-route left` answers which Properties dialog the pane's chosen set would open, and why, without opening anything: `{"route":"System","reason":null,"paths":[…]}` when every entry has an OS path, the set fits the 32-item bound and the platform route answers, otherwise `{"route":"Fallback","reason":"System dialog unavailable for these files: …","paths":[]}`. The path list is all or nothing — a mixed set is never split, and no entry is dropped to make the system route apply. Asking has no side effect: it opens no window, reads no file contents and changes nothing on disk, so the same question answers the same way twice. The equivalent typed call is `query-api {"PropertiesRoute":{"source":SOURCE,"probe_support":true}}`. `probe_support` decides whether the answer includes a **native availability probe** (bounded at 5 s on Linux — two session-bus questions at 2 s each plus grace); `helm-cli` sets it because a scripted session holds no UI lock, and the desktop leaves it `false` because that query is answered under its one workspace lock. It defaults to `false` for any client that omits it. Product-loop coverage lives in `openspec/changes/**/system-file-properties/scripts/e2e-system-file-properties.mjs`; the system-route case needs a session bus with an `org.freedesktop.FileManager1` implementation, while every fallback case is deterministic.
+
+The desktop shell asks the same query, then hands the reported paths to its `show_system_properties` command, which calls the platform port on a blocking worker — off the workspace lock, so a file manager that takes seconds to answer cannot stall navigation. That handoff is fire-and-forget: success means the platform accepted the request, never that a window is on screen, and Helm neither owns, tracks nor closes it. A rejected handoff carries the platform's own reason into Helm's bounded dialog, which is also how the desktop learns the route is missing at all.
+
 Properties and Open With use `command {"PrepareFileTool":{"source":SOURCE,"purpose":"Properties"}}` (replace `SOURCE` with the captured `source_id`, `pane`, `tab`, `generation`, and `fallback_index`; use `null` for the current cursor). `purpose` can also be `"OpenWith"`. The returned `FileToolStarted` contains `request_id` and the captured item count. `wait-file-tool ID` waits up to 30 seconds and prints the first result page; `query-api {"FileTool":{"request_id":ID,"offset":256,"len":256}}` reads subsequent pages without waiting. Both commands use the shared core API. Replace `ID` with the returned number.
 
 Metadata runs only on request, outside workspace/listing locks. Pages contain at most 256 rows; all retained results together stay within 8 MiB, including escaped names and error text. Each file has separate errors. `null` fields mean unavailable or not applicable; directory size is never calculated. Timestamps are Unix seconds (`created` is creation time, not Unix ctime). Unix permission bits and read-only attributes do not claim effective ACL access. Providers without native paths still report their available type, size and modified time.
@@ -1778,7 +1782,13 @@ the other configuration diagnostics.
   copied locally first
 - **Properties, Open With, Copy Path and Copy Names:** `file.properties`, `file.open_with`,
   `file.copy_path` and `file.copy_names` are in the right-click menu and the command palette,
-  with no default chord. Properties and Open With capture their files when the dialog opens —
+  with no default chord. `file.properties` asks the operating system for its own Properties
+  window for the chosen files, and falls back to Helm's bounded dialog — with the reason printed
+  in it — when an entry has no OS path, the set exceeds the platform's 32-item bound, or the
+  route is not reachable. The decision is all or nothing: one archive member or remote entry
+  sends the whole set to Helm's dialog, and nothing is dropped or split off to make the system
+  window apply. Helm never owns, positions or closes the system window. Properties' fallback and
+  Open With capture their files when the dialog opens —
   later selection changes and navigation do not move them — read metadata only on request, and
   mark fields the system could not answer `Unavailable` rather than `0` or the Unix epoch. The
   Open With dialog offers both the discovered installed applications and a typed executable
@@ -1802,11 +1812,21 @@ the other configuration diagnostics.
 - An in-Helm trash pane — recoverability is the OS trash / recycle bin. Command
   palette (`Ctrl+P`), hotlist picker (`Ctrl+D`), and per-pane history UI
   (`Alt+Down`) are wired on desktop; see the command table above.
-- Verified native interchange on Windows and macOS. Their clipboard and drag
-  adapters compile and are covered by unit tests, but every native round trip
-  proved so far — GTK clipboard, real XTest drag gestures against an external
-  GTK peer, and a real GIO application launch — was proved on Linux. A Helm Cut
-  marker also does not promise that Finder or Explorer will paste it as a move.
+- Verified native interchange on Windows and macOS. Their clipboard, drag and
+  system-Properties adapters compile and are covered by unit tests, but every
+  native round trip proved so far — GTK clipboard, real XTest drag gestures
+  against an external GTK peer, a real GIO application launch, and the
+  `org.freedesktop.FileManager1` Properties handoff against a running desktop —
+  was proved on Linux. A Helm Cut marker also does not promise that Finder or
+  Explorer will paste it as a move. On macOS the Properties route drives Finder
+  through `osascript`, so the first `support()` call may raise the system's
+  Automation prompt; an unanswered prompt reports unavailable and Helm falls
+  back to its own dialog.
+- A guarantee that Properties describes a row you can see. After a `Ctrl+F`
+  filter the cursor can still resolve to an entry the filtered view is hiding,
+  so Properties — like `F3`, rename and delete, which share the same
+  selection-or-cursor capture — can act on a file that is not on screen. Known
+  debt (finding F89), deliberately not fixed inside one command.
 
 ### Building without Node
 
