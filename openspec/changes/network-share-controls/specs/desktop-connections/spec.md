@@ -14,7 +14,7 @@ The overlay SHALL offer disconnect for connected SFTP locations and eligible SMB
 ## ADDED Requirements
 
 ### Requirement: Connect to server has one primary completion rule
-The manual/discovered setup dialog SHALL use Connect and open as its primary action for SMB and SFTP, preserving the invoking pane. Saving SHALL be an explicit unchecked-by-default choice with an editable generated name, and startup connection SHALL require saving. Save only SHALL remain available for setup without connecting. SMB credentials SHALL remain OS-owned; SFTP SHALL preserve existing credential/keychain and host-key verification semantics, including mismatch refusal.
+The manual/discovered setup dialog SHALL use Connect and open as its primary action for SMB and SFTP, preserving the invoking pane. Saving SHALL be an explicit unchecked-by-default choice. New saved locations SHALL receive an editable generated name. Editing an existing saved SMB location SHALL preserve its exact saved nickname as a read-only Name and restore its startup preference. Startup connection SHALL require saving. Save only SHALL remain available for setup without connecting. SMB credentials SHALL remain OS-owned; SFTP SHALL preserve existing credential/keychain and host-key verification semantics, including mismatch refusal.
 
 #### Scenario: Connect without saving
 - **WHEN** the user connects a valid endpoint without selecting Save this location
@@ -22,7 +22,7 @@ The manual/discovered setup dialog SHALL use Connect and open as its primary act
 
 #### Scenario: Save only
 - **WHEN** the user chooses Save only
-- **THEN** non-secret connection details are saved without connecting or changing the pane
+- **THEN** non-secret connection details are saved without connecting or changing the pane, and the dialog remains open with “Saved. Not connected.”
 
 #### Scenario: Startup requires persistence
 - **WHEN** Save this location is unchecked

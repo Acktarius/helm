@@ -13,7 +13,8 @@ This document records where Helm's networking stands today and the proposed late
 slices. Slices 1–8 now ship: visible discovery, truthful remote pane identity, cached
 network availability, a live desktop discovery cache, broader DNS-SD plus bounded
 WS-Discovery, OS-assisted SMB handoff, reconnect-before-restore under ADR-0091, and one
-typed manual/discovered network-location setup surface.
+typed manual/discovered network-location setup surface. Server/share controls now add
+explicit share browsing, separate per-share connection/disconnection, and opt-in saving.
 Saved SFTP reconnect precedes session restore, and missing remote mounts fail closed
 instead of resolving through a same-shaped local path.
 
@@ -51,8 +52,9 @@ Windows drive types and UNC roots — classifies network filesystems as
 `VolumeKind::Network`, and Helm lists them as `LocationKind::Network` opened
 through `LocalProvider`.
 
-Consequence in the product today: Helm can validate a server/share, show the exact
-OS command, and **Open** the canonical `smb://` URL with the OS handler. Success is a
+Helm can validate a server/share, browse shares through a separate OS service,
+show the exact OS command, and **Connect and open** the canonical `smb://` URL.
+Normal disconnect targets one eligible mount; it never forces or disconnects a server. Success is a
 matching network Location (opened in the pane when one is given), not a claim that Helm
 mounted the share. The OS still authenticates and mounts; there is no in-app SMB client.
 
@@ -89,12 +91,12 @@ authenticates, saves, launches an external client, or reconnects a Location.
 | Desktop Locations menu | `apps/helm-desktop/frontend/src/overlays/locations.ts`, `LocationsOverlay.tsx` | Reads the cache on open and re-queries while open; never starts a browse |
 | CLI | `apps/helm-cli` `discover` | Performs one bounded browse and exits |
 
-An SFTP candidate opens the typed **Add network location** dialog with nickname, host,
-and port prefilled; it does not fill credentials or save anything. A correlated SMB
-candidate opens its already-mounted Network Location. An unmounted SMB candidate opens
-the same dialog in SMB mode, where the user supplies a share, can copy the OS command,
-and **Open**s the validated URL (pane navigation when the mount appears; typed failure
-otherwise). AFP, NFS, and Publication Services
+An SFTP candidate opens **Connect to server** with a suggested name, host,
+and port prefilled; it does not fill credentials or save anything. An SMB candidate
+opens its server share browser even when shares are mounted. Connected share rows
+open their exact Location; other shares offer Connect. Actions includes eligible
+disconnect and shortcut management. Manual share entry remains available.
+AFP, NFS, and Publication Services
 computers give OS-mount advice. WebDAV, secure WebDAV, and FTP say **Use external
 client** and remain inert. Same-host device-info may improve a machine-like label but
 never creates a row.
@@ -105,7 +107,8 @@ never creates a row.
 `ProviderKind` + label + capacity. The desktop renders it as a small chip in the
 pane header (`FilePanel.tsx:560`) with a per-kind Phosphor glyph
 (`panel/paneLocations.ts`). The Alt+F1/F2 drive menu groups rows into
-System / Local / Network / Remote / Connections (`overlays/locations.ts:64`).
+System / Local / Network / Remote / Connections, with server/share controls
+composed by `NetworkPlaces.tsx`.
 
 Network and SFTP chips now use a remote-family accent. Core labels a saved SFTP mount
 with its nickname and a direct mount with `user@host` (including a non-default port),
@@ -199,38 +202,19 @@ cached discovered rows follow, and later snapshots update only the Discovered se
 
 ### 4.1 Where they are visible
 
-The Alt+F1/F2 drive menu now appends **Discovered** after mounted and saved rows.
-Every row says what Enter will do:
-
-```
-Network
-  > nas-media (/mnt/nas)          2.1 TiB free of 4.0 TiB    Open
-Remote
-  > user@nas.local:/media         Connected                  Open
-Connections
-  > work-box                      Disconnected               Connect
-Discovered
-  > office-nas       _smb._tcp    nas.local:445              Open mounted share
-  > new-nas          _smb._tcp    new.local:445              Mount with OS
-  > pi.local         _sftp-ssh    pi.local:22                 Set up SFTP
-```
-
-While the cache read is in flight, the section temporarily says
-**Loading cached network services…**. That message does not mean the menu started a
-network browse.
-
-Mounted SMB opens immediately. Discovered SFTP and unmounted SMB open the same typed
-**Add network location** dialog. It never claims that starting the OS handler completed
-a mount.
+The Alt+F1/F2 menu keeps servers and share shortcuts distinct. Choosing a server
+opens its share browser; mounting Storage does not hide the server or its Public share.
+Connected share rows open on click or Enter without a redundant Open caption.
+Unconnected rows offer Connect, with other operations under Actions; Back returns to Places.
+Cached discovery updates do not start a synchronous network scan.
 
 ### 4.2 Connecting from a discovered host
 
-Enter on an SFTP candidate opens the unified dialog prefilled with host, port, and a
-nickname derived from the DNS-SD instance name. The user supplies the remaining
-non-secret fields. Password entry belongs to the later explicit Connect/keychain flow.
-
-The form follows the existing explicit Save action. Discovery finding a box on the
-LAN is not consent to store it, so no record or credentials are created automatically.
+SFTP discovery prefills **Connect to server** with host, port, and a suggested name.
+The user supplies the username and connects through the existing password/keychain and
+host-key flow. Unknown keys require consent; changed keys are refused. Discovery itself
+neither connects nor saves. SMB discovery opens the server share browser, which retains
+known mounted/saved shares if enumeration fails or is unsupported.
 
 ### 4.3 Mounting a discovered SMB share
 
@@ -242,7 +226,7 @@ ADR-0090 accepts this boundary for Slice 6:
   canonical `smb://host/share` URL, exact copyable command text, and structured
   mount argv.
 - **Copy command** copies that text; Helm never executes the copyable string.
-- **Open** (no Preview click): on Linux desktop, GIO `mount_enclosing_volume`
+- **Connect and open** (no Preview click): on Linux desktop, GIO `mount_enclosing_volume`
   with GTK `MountOperation` so the OS credential dialog can appear (not “spawn
   `gio mount` so a dialog appears”). CLI `--open` spawns planner `gio mount`
   with inherited stdio. If a matching network Location is already listed, Helm
@@ -255,24 +239,45 @@ ADR-0090 accepts this boundary for Slice 6:
 
 Success is “a matching network Location is listed (and opened when a pane is
 given),” not “the handler started.” This refines rather than reverses ADR-0038:
-Helm does not hold SMB credentials or own mount lifecycle. Linux desktop Open
+Helm does not hold SMB credentials or mount privilege. Linux desktop connection
 uses the GTK/GVfs dialog; CLI Open inherits a TTY; startup remount is a silent
 short spawn.
 
 ### 4.4 Manual add is first-class and shipped
 
-Locations has a visible **Add network location** action. It opens one typed **Add network location** dialog
-with an explicit SFTP/SMB selector and an optional address field that parses
-`sftp://user@host:2222/path`, `smb://server/share`, or `\\server\share` into the visible
-fields.
+Locations has a visible **Connect to server** action opening one typed dialog with
+an SFTP/SMB selector. Server or address accepts explicit URLs/UNC paths automatically;
+bare hosts keep the protocol editable. Protocol switches preserve drafts. SFTP Port
+and Starting folder live under Advanced, and OS command details are secondary.
 
-SFTP shows nickname, host, port, username, remote root, and auto-reconnect. Save stores
-only those non-secret values and does not connect or navigate a pane. The connection manager remains the place to edit, connect, disconnect, and delete saved records; the
-password stays in that later explicit Connect/keychain flow. SMB shows host and share,
-optional nickname and Connect at startup, copies the core-owned OS command, and uses
-**Open** on the validated URL. Saved SMB rows are `kind=smb` with share and no password. The OS owns
-credentials and mount lifecycle. Discovered SFTP and unmounted SMB use this same dialog;
-correlated mounted SMB still opens directly.
+Both protocols use **Connect and open** in the invoking pane. **Save this location**
+defaults off; new saved names are generated and editable, and Connect at startup requires
+saving. **Save only** stores non-secret fields without connecting or pane movement and
+leaves the dialog open with **Saved. Not connected.** Editing a saved SMB shortcut restores
+its exact nickname and startup flag; Name is read-only because save upserts by nickname.
+The connection manager remains the place to edit, connect, disconnect, and delete saved
+records too. SFTP retains keychain/password and host-key policies; SMB credentials stay OS-owned.
+
+### Platform support and exact endpoint identity
+
+A server, share, OS mount, and saved shortcut have separate identities and lifetimes.
+Connection reuse requires authoritative complete host/share metadata from mount sources,
+GVfs, or UNC. Labels, mount-folder names, substring matches, and guessed short-host/FQDN
+aliases cannot authorize reuse. Unknown metadata leaves a Location openable but cannot
+prove it is the requested share. Display addresses remain readable independently of OS URL escaping.
+
+| Platform | Explicit share browsing | Normal selected-mount disconnect |
+| -------- | ----------------------- | -------------------------------- |
+| Linux | GIO with installed GVfs SMB backend and a suitable session; desktop injects GTK authentication | Exact GVfs share only; kernel/privileged mounts require OS tools |
+| Windows | NetShareEnum through the OS network service | Exact mapped drive via WNet; device-less UNC is unsupported |
+| macOS | Unsupported: `smbutil` text cannot prove unambiguous share names; use manual/known shares | Revalidated SMB mount via normal `umount` |
+
+Browse requests bound time and result count. Unsupported, authentication, permission,
+busy, cancellation, timeout, and changed-mount failures stay explicit; known shares remain
+usable. Disconnect never forces or falls back to a broader server disconnect, and keeps
+saved shortcuts. Removing a shortcut does not unmount. Linux `helm-platform` now needs
+GLib/GIO development libraries even for headless builds; GTK remains desktop-only
+(see [running-helm.md](running-helm.md#1-build)).
 
 ### 4.5 Availability and reconnect-before-restore shipped
 
@@ -321,7 +326,7 @@ ADR-0036; none of it is surfaced today.
 | 5 | Extra service types + WS-Discovery probe (§3.1, §3.2) | **Shipped** | Slice 4 |
 | 6 | OS-owned SMB preview/open handoff (§4.3) | **Shipped** | ADR-0090 |
 | 7 | `auto_reconnect` before session restore (§4.5, ADR-0091) | **Shipped** | Nothing; interacts with slice 3 |
-| 8 | Unified manual/discovered Add network location dialog (§4.4) | **Shipped** | Slices 1, 6 |
+| 8 | Unified manual/discovered connection dialog (§4.4) | **Shipped** | Slices 1, 6 |
 
 Slices 1–8 are shipped; the numbered networking plan is complete. Live
 reconnect/status chrome remains later work and is not part of these slices.

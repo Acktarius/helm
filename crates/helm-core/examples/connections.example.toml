@@ -3,6 +3,10 @@
 # Passwords MUST NOT appear here — store them in the OS keychain
 # (`locations.connect` / `connections.connect` resolve credentials separately).
 # Supported kinds are `sftp` and `smb`; unknown kinds fail at load.
+# nickname is the saved-record key, not proof of server/share or mount identity.
+# Desktop saves only when explicitly selected; Save only never connects.
+# auto_reconnect opts a saved record into startup connection. Disconnect keeps
+# this record; deleting it does not unmount an active share.
 # SMB entries require `share` and omit unused SFTP fields (port, username,
 # remote_root). Helm never stores an SMB password.
 

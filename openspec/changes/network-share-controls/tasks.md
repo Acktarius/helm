@@ -24,4 +24,4 @@
 
 ## 7. Documentation and contracts
 
-- [ ] 7.1 Update networking/user/developer guides and examples for the completed behavior and platform limitations, reconcile all touched capability specs and compatibility notes, and record verification and ADR inputs without unrelated cleanup.
+- [x] 7.1 Update networking/user/developer guides and examples for the completed behavior and platform limitations, reconcile all touched capability specs and compatibility notes, and record verification and ADR inputs without unrelated cleanup.

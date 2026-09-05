@@ -76,6 +76,10 @@ boxes under Playwright's test results, and checks native listing markers.
 For a deliberate failure check, set `HELM_NETWORK_EXPECTED_MARKER=wrong-marker`
 on the command; the default expected Storage marker is `storage-marker.txt`.
 This optional test-only variable changes the expected evidence, never app state.
+These checks prove fixture-backed product wiring, not live NAS authentication or native
+OS enumeration/unmount support. Keyboard input uses synthetic handlers through the
+shim; default browser Enter activation is not tested natively. Direct DOM clicks and
+source/controller tests cover the action route.
 
 ## Failure modes (no false green)
 

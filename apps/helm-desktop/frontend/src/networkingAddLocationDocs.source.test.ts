@@ -10,19 +10,23 @@ describe("add network location documentation", () => {
     const plan = doc("../../../../docs/networking-plan.md");
 
     for (const required of [
-      "**Add network location**",
+      "**Connect to server**",
       "explicit **SFTP** or **SMB** selector",
-      "address is optional",
+      "**Connect and open**",
       "only non-secret connection data",
-      "password stays in the later explicit Connect",
-      "correlated mounted SMB row still opens directly",
+      "**Saved. Not connected.**",
+      "A changed host key is refused",
+      "opening Public\ncannot reuse Storage",
+      "unknown endpoint metadata remains openable",
+      "macOS can disconnect",
     ]) {
       expect(guide).toContain(required);
     }
 
     expect(plan).toContain("`AddNetworkLocationOverlay.tsx`");
-    expect(plan).toContain("one typed **Add network location** dialog");
-    expect(plan).toContain("connection manager remains the place to edit, connect, disconnect");
+    expect(plan).toContain("**Save this location**");
+    expect(plan).toContain("The connection manager remains the place to edit, connect, disconnect");
+    expect(plan).toContain("kernel/privileged mounts require OS tools");
     expect(plan).not.toContain("The connection manager form remains canonical");
     expect(plan).not.toContain("unmounted SMB opens the assisted-mount dialog");
   });

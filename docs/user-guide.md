@@ -180,46 +180,63 @@ in and out with the normal F5/F6 path. `.rar` needs a build with the optional
 
 ## Connections and network locations
 
-Open **Locations** with **Alt+F1** or **Alt+F2**, then choose the visible
-**Add network location** action. One dialog has an explicit **SFTP** or **SMB** selector;
-the address is optional, so you can paste `sftp://user@host:2222/path` or
-`smb://host/share` / `\\host\share` to fill the visible fields, or enter them directly.
+Open **Locations** with **Alt+F1** or **Alt+F2**, then choose **Connect to server**.
+The dialog starts at **Server or address**, with an explicit **SFTP** or **SMB** selector.
+Paste `sftp://user@host:2222/path`, `smb://host/share`, or `\\host\share` to fill the
+editable fields automatically, or enter a bare host and choose the protocol.
+Switching protocol keeps each draft. Errors leave your entered fields intact.
 
-**SFTP:** the dialog shows nickname, host, port, username, remote root, and
-auto-reconnect. **Save SFTP connection** stores only non-secret connection data and
-does not connect or change either pane. The password stays in the later explicit Connect
-and OS-keychain flow, including host-key TOFU when prompted. Open the connection manager
-from the command palette (`connections.manager_open`) to edit, connect, disconnect, or
-delete saved SFTP and SMB records. Once connected, browse and copy with the same panes and queue
-as local disks.
+**Connect and open** connects into the pane that opened the dialog. **Save this
+location** starts unchecked: a one-time connection creates no saved shortcut.
+Select it to edit the generated **Name** and optionally enable **Connect at startup**.
+Startup connection requires saving. **Save only** stores only non-secret connection data,
+keeps the dialog open with **Saved. Not connected.**, and does not connect or move a pane.
+Editing a saved SMB shortcut restores its exact Name and startup preference; its Name
+is read-only while you edit its connection details.
 
-**NAS / SMB:** select SMB in the same dialog and enter host and share. **Open** is the
-primary action (there is no Preview click). Helm shows the exact OS command so you can
-copy it. On Linux desktop, Open asks GVfs to mount and the OS shows its login dialog
-(GTK/GVfs); you do not run `gio mount` in a terminal to authenticate. If the share is
-already mounted, Open just goes there — Helm does not treat “already mounted” as an
-error. `helm-cli smb-assist --open` may prompt in that terminal instead. If a matching
-network Location
-appears, Helm opens it in the pane that invoked the dialog. If the mount fails or the
-share never appears, the dialog shows that typed error and the pane stays put — Helm
-does not announce that a file manager opened. Optional nickname plus **Connect at
-startup** saves a `kind=smb` row with host and share and **no** password. Startup remount
-asks the OS for that URL with a short silent wait and no login dialog; Helm still does
-not mount the share itself. The OS owns credentials, authentication, and
-mounting. The menu shows mounted and saved rows
-immediately, followed by the current cached discovery results. Opening the menu does
-not start a network browse. While it stays open, late candidates appear and candidates
-that stop advertising disappear without closing or reopening it. A partial discovery
-error is shown on the Discovered section without hiding mounted, saved, or successful
-discovered rows.
+**SFTP:** enter the username; **Advanced** contains Port and Starting folder.
+Connect uses the existing password/keychain flow and asks before trusting an unknown
+host key. A changed host key is refused; there is no accept-any-key shortcut.
+Passwords are never saved in the connection file. The connection manager
+(`connections.manager_open` in the command palette) also edits, connects, disconnects,
+and deletes saved records. Once connected, browse and copy with the same panes and
+queue as local disks.
 
-A discovered SFTP row and an unmounted SMB row open this same typed dialog with known
-fields prefilled; neither route saves or connects automatically. A correlated mounted SMB row still opens directly.
-Neither SFTP setup nor SMB assistance shows credential fields. AFP, NFS, and Windows Publication Services computer rows give
-OS-mount advice. WebDAV, secure WebDAV, and FTP rows say **Use external client** but do
-not launch one. Matching device-info may improve a machine-like label and never adds
-its own row. Discovery never registers, mounts, logs in, saves, or reconnects a
-Location automatically.
+**NAS / SMB:** choose a server to open its share browser, even when one of its shares
+is already mounted. Connected share rows open on click or Enter; unconnected shares
+have **Connect**, and **Actions** contains the other operations. You can browse shares
+or enter a share manually in setup. Each share connects independently: opening Public
+cannot reuse Storage on the same server. Back returns from the share browser to Places.
+
+Helm matches the complete server and share from OS mount metadata. Friendly labels,
+local mount-folder names, and similar hostnames do not prove a match. A mount with
+unknown endpoint metadata remains openable as a Location, but cannot satisfy an explicit
+SMB connection request. Readable addresses such as `smb://nas.local/Team Files` are
+separate from display names and the escaped URL used by the OS.
+
+SMB credentials and mounts belong to the OS. On Linux desktop, connection can show the
+GTK/GVfs login dialog; `helm-cli smb-assist --open` can prompt in its terminal.
+**Connection details** let you copy the command without running it. Success requires
+the exact share to appear as a network Location before Helm opens it. Failure leaves
+the pane in place. Startup remount uses a short silent OS request without a login dialog.
+
+**Disconnect** acts only on the selected eligible mount and keeps its saved shortcut.
+Deleting a shortcut is separate from disconnecting. Busy, denied, timed-out, or changed
+mounts show an error instead of claiming success; Helm never forces an unmount.
+Linux share browsing needs GVfs SMB support, and disconnect supports GVfs shares,
+not kernel/privileged mounts. Windows browsing uses the OS network service; disconnect
+supports exact mapped drives, not device-less UNC connections. macOS can disconnect a
+selected SMB mount but cannot enumerate shares safely; use known shares or manual entry.
+Known mounted and saved shares stay usable when browsing is unsupported or fails.
+
+Locations shows mounted and saved entries immediately and reads cached discoveries.
+Opening the menu starts no network browse. Late arrivals and removals update the open
+menu; partial discovery errors do not hide useful rows. SFTP discoveries prefill setup
+without saving or connecting, while SMB discoveries open the server share browser.
+AFP, NFS, and Windows Publication Services computer rows give OS-mount advice.
+WebDAV, secure WebDAV, and FTP say **Use external client** without launching one.
+Device-info may improve a label but never adds its own row. Discovery never mounts,
+logs in, saves, or reconnects automatically.
 
 Location reachability and action are separate. **Available** means the cached drive
 inspection succeeded, **Unavailable** means it deterministically could not access

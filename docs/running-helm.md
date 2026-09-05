@@ -84,6 +84,13 @@ Full CLI reference follows in the sections below.
 cargo build --release -p helm-cli
 ```
 
+On Linux, `helm-platform` uses GLib/GIO for OS SMB share controls, including headless
+CLI/core builds. Install `pkg-config` and the GLib/GIO development package first
+(Debian/Ubuntu: `sudo apt install pkg-config libglib2.0-dev`; Fedora:
+`sudo dnf install pkgconf-pkg-config glib2-devel`). GTK/WebKit dependencies remain
+specific to desktop. At runtime, share enumeration needs GVfs SMB support and a
+suitable session; missing support produces an explicit unsupported result.
+
 The binary lands at `./target/release/helm-cli`. A debug build works too (`cargo build -p
 helm-cli`) but is much slower on large directories — use release for anything real.
 
@@ -627,8 +634,9 @@ locations overlay from `Query::Locations`. Mounted and saved rows render first, 
 the overlay reads the bounded `Query::DiscoveredLocations` cache. While it stays open,
 `LocationsChanged` invalidations make it re-query that cache, so late arrivals and
 removals appear without reopening. Opening the overlay does not start network I/O.
-Correlated SMB candidates route through `locations.open`; SFTP candidates prefill the
-unsaved connection form; unmounted SMB rows open the assisted-mount dialog. Headless
+SMB server candidates open a share browser even when shares are mounted; connected
+share shortcuts route through `locations.open`. SFTP candidates prefill the unsaved
+Connect to server form, and manual SMB share entry uses that same form. Headless
 `exec panel.drive_menu` succeeds with no UI; product path for navigation remains
 `query locations` + `locations.open`.
 
@@ -671,16 +679,40 @@ helm-cli smb-assist nas.example "Team Files"
 helm-cli smb-assist nas.example "Team Files" --open
 ```
 
-The desktop **Add network location** SMB form uses **Open** (no Preview click) and the
-same plan. Copying the command never executes it. On Linux desktop, Open asks GVfs to
-mount via GTK `MountOperation` so the OS credential dialog can appear; spawning
-`gio mount` is not how that dialog is shown. `helm-cli smb-assist --open` runs the
-planner `gio mount` argv with inherited stdio so a TTY can prompt. Open navigates the
-pane when the OS mount appears as a network Location; opener or missing-Location
-failures stay typed and do not claim success. Helm never collects SMB credentials or
-owns mount lifecycle (ADR-0090 / ADR-0092). Connect at startup for a flagged
-`kind=smb` row uses a silent short spawn of the planner argv (no GTK dialog). Helm
-does not claim it mounted the share itself.
+The desktop **Connect to server** form uses **Connect and open** for SMB and SFTP.
+Saving is explicit and starts unchecked; Connect at startup requires saving.
+**Save only** persists non-secret fields, keeps the dialog open with **Saved. Not connected.**,
+and moves neither pane. New saved names are editable; editing a saved SMB record restores
+its exact read-only Name and startup flag. Port and Starting folder are under Advanced
+for SFTP; password/keychain and unknown/changed host-key handling remain unchanged.
+
+SMB **Connection details** exposes the same plan; copying never executes it. On Linux desktop,
+GIO uses GTK `MountOperation` for the OS credential dialog. CLI `--open` instead runs
+planner `gio mount` argv with inherited stdio so a TTY can prompt. Success requires an
+exact host/share match from authoritative mount metadata, then opens that Location.
+Labels and local folder names cannot prove a match; unknown identities remain openable
+by Location id. Display addresses keep spaces readable while OS URLs stay escaped.
+Startup uses a silent short spawn (no GTK dialog). SMB credentials remain OS-owned.
+
+The shared `locations.browse_shares` command explicitly browses one server;
+`locations.disconnect` disconnects one eligible selected mount and retains saved records.
+Read the current cached state with `query network-shares`; the query performs no browse:
+
+```text
+query network-shares
+exec locations.browse_shares {"host":"nas.local","request_id":1}
+query network-shares
+exec locations.disconnect {"id":"<mounted Location id from query>"}
+query locations
+```
+
+Deleting a shortcut does not disconnect. Busy, permission, timeout, authentication,
+cancellation, and unsupported errors are reported without claiming success or forcing.
+Linux browse uses GIO/GVfs SMB; disconnect accepts exact GVfs shares, not kernel or
+privileged mounts. Windows uses NetShareEnum and disconnects exact mapped drives via
+WNet; device-less UNC disconnect is unsupported. macOS supports normal selected SMB
+unmount, but share enumeration is unsupported because native text output cannot prove
+exact names. Known mounted/saved shares and manual entry remain available.
 
 **Linux (CIFS/SMB example):**
 
@@ -702,7 +734,8 @@ Helm classifies mapped/UNC roots as Network (see known canonicalize note for
 mapped drives under `drives` / workspace docs).
 
 Contrast with **SFTP** (Tier 2): in-app `locations.connect` — Helm owns the
-session. For SMB/NFS MVP, the OS owns the mount; Helm only opens it.
+session. For SMB/NFS, the OS owns the mount; Helm opens it and can request normal
+disconnect for supported SMB mounts.
 
 Status: **shipped** (Tier 1 Locations + ADR-0038 assisted-mount decision + CLI
 verify + docs). In-app SmbProvider deferred.
@@ -757,11 +790,10 @@ browse the network.
 
 - **SFTP discoveries** — open the existing form with nickname, host, and port
   prefilled. Username/password stay empty and nothing is saved automatically.
-- **SMB discoveries** — open an already-correlated OS-mounted Network Location.
-  Otherwise the row opens the assisted-mount dialog for an explicit share. Optional
-  `--drives-fixture` (same JSON as `workspace --drives-fixture`) lets discover
-  correlate an SMB advertisement with an already-mounted network Location id
-  when host/port match.
+- **SMB discoveries** — open the server share browser independently of mounted shares.
+  Connected share rows open their exact Location; other rows offer Connect and Actions.
+  `--drives-fixture` can supply authoritative `smb_identity` metadata for advisory
+  server correlation; it must never infer identity from labels or mount-folder names.
 
 Discover alone does **not** register Locations — `query locations` before and
 after discover must be unchanged. Product loop:

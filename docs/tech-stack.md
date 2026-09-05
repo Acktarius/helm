@@ -43,7 +43,7 @@
 | Remote | `russh` / `russh-sftp` | VFS providers |
 | OS trash | `trash` crate (via `helm-platform`) | Linux freedesktop / Windows Recycle / macOS Trash |
 | Unix filesystem capacity | `libc` 0.2 (via `helm-platform`) | Native `statvfs`; total and caller-available bytes are cached with drive enumeration |
-| OS SMB share controls | `helm-platform::smb_network` | Explicit bounded OS browse/disconnect: Linux `gio`/`glib` 0.18 (the existing desktop OS stack), GTK credential dialogs injected by desktop; macOS normal `umount` (share enumeration is unsupported because `smbutil` text cannot prove exact share names); Windows NetShareEnum/WNet. No new SMB VFS provider or credential store. |
+| OS SMB share controls | `helm-platform::smb_network` | Explicit bounded OS browse/disconnect: Linux `gio`/`glib` 0.18 (the existing desktop OS stack), GLib/GIO development packages required for headless builds too, GTK credential dialogs injected by desktop; macOS normal `umount` (share enumeration is unsupported because `smbutil` text cannot prove exact share names); Windows NetShareEnum/WNet. No new SMB VFS provider or credential store. |
 | Credential store | `keyring` 3.6 (via `helm-platform`) | Secret Service / Windows Credential Manager / macOS Keychain; FakeCredentialStore for tests |
 
 ### Apps
