@@ -73,12 +73,19 @@ These mouse, tab-control, and splitter interactions describe the desktop; the
 TUI reuses Helm's core selection, navigation, tab, and keymap behavior but does
 not provide pointer chrome or a graphical splitter.
 
-Each desktop pane also has Name, Size, and Modified sort buttons, typed
+Each desktop pane also has Name, Ext, Size, and Modified sort buttons, typed
 provider/breadcrumb controls, a Location strip, and a live quick-filter field.
 Press **Ctrl+F** to focus the active pane's field, type to filter the displayed
 window, and press **Escape** to clear it and return focus to the file rows. The
 shown match/lifecycle count is exact for the currently displayed bounded
 window, including a filtered empty result.
+
+The **Ext** column shows the final filename extension; folders and dotfiles such
+as `.bashrc` keep their full names in **Name**. Sorting by Ext uses the same order
+as **Ctrl+F4**. Tooltips and accessible row labels retain the complete filename.
+File-type icons appear in the background from the visible names, with generic
+icons shown immediately. They do not read files, load thumbnails, or query
+installed applications while you navigate.
 
 ## File operations
 
@@ -88,6 +95,7 @@ toggles (and on a directory, starts a size calculation); **Num+/−/\*** and
 
 | Chord | Action |
 | ----- | ------ |
+| **Ctrl+C / Ctrl+X / Ctrl+V** | Desktop file clipboard: Copy / Cut / Paste into the active directory |
 | **F5** | Copy selection (or cursor entry) to the other pane |
 | **F6** | Move to the other pane |
 | **Shift+F6** | Rename in place |
@@ -112,8 +120,49 @@ When the selection is empty, the dragged row is used. F5/F6 remain the
 keyboard-equivalent paths.
 
 The whole opposite pane is the target: dropping on a child row does not target
-that child directory; same-pane, external, stale-tab, and stale-listing drops do
-no work. OS drag-out and drag-in are not supported by this in-app slice.
+that child directory, and same-pane drops do no work.
+
+OS-accessible files can be dragged into another application; cancellation
+never deletes the source. A file without an OS-accessible path yet — most
+archive members and some remote files — refuses the drag with a hint to
+copy it locally first, the same rule native clipboard handoffs use. External
+file drops queue a copy into the hovered pane, including when Shift is
+held. Remote and archive sources retain internal drag behavior without an
+implicit download. This ships with real native-gesture verification on
+Linux; Windows and macOS have no runtime verification yet.
+
+Desktop Copy and Cut use the selection, or the cursor file when nothing is
+selected. Paste queues the transfer into the directory active when Paste was
+invoked. Text fields retain their usual text shortcuts. Native handoffs require
+OS-accessible paths; copy archive members or unsupported remote files locally first.
+
+Cut does not remove anything until a pasted move runs. Once accepted, that Cut
+belongs to its queue job: repeating Paste does not start a second move. For a
+failed, cancelled or partial move, review the queue and explicitly Cut any
+remaining files again. Helm clears only its own unchanged clipboard offer after
+a complete move without skips or failures. It leaves other applications' offers
+and newer clipboard contents alone. macOS exports file URLs for copying; Helm's
+Cut marker does not promise that Finder will paste them as a move. macOS retains
+the consumed offer even after success to avoid clearing a replacement between
+separate ownership and clear calls. The Linux clipboard is verified against a
+real GTK peer; the Windows and macOS adapters compile and are covered by tests,
+but have no runtime verification yet.
+
+**Properties**, **Open With**, **Copy Path** and **Copy Names** are in the
+right-click menu and the command palette (**Ctrl+P**); none has a default chord.
+Properties shows what the system actually answered for the chosen files: a field
+it could not answer reads **Unavailable** rather than `0` or 1970, and directory
+sizes are never calculated. Open With lists installed applications for those
+files and launches the one you pick with their exact paths; you can also type the
+path of an executable yourself instead of picking from the list. Every chosen file
+needs an OS-accessible path, and nothing is downloaded to make one. What you type
+is one executable path, never a shell command line — it is passed as a single
+argument, so spaces and quotes in it are not split. Both capture
+their files when the dialog opens — changing the selection or navigating
+afterwards does not change what they act on. Copy Path writes each file's
+OS-accessible location — or its Helm path when the provider has none — and Copy
+Names the exact filenames, one per line. Both write plain text, so neither needs
+a native file handoff.
 
 Jobs run in a background **queue**: watch the global activity row, open the job panel
 for pause/resume/cancel, and resolve conflicts when Helm asks (overwrite / skip /

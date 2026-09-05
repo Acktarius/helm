@@ -1760,12 +1760,36 @@ the other configuration diagnostics.
   `Ctrl+Z` undo arrow is on the right. Its query-derived label/tooltip names the pending action or
   why undo is unavailable. The expandable job panel (pause / resume / cancel / ResumeRecovered)
   and focused conflict card cover the ordinary original and reverse jobs
-- **In-app drag and drop:** drag a rendered file or directory row to the opposite pane's current
+- **File drag and drop:** drag a rendered file or directory row to the opposite pane's current
   directory. Normal and Ctrl-modified drops copy; Shift-modified drops move, and Ctrl wins when
   both are held. An existing selection wins over the dragged row. When the selection is empty,
   the dragged row is used. F5/F6 remain the keyboard-equivalent paths; dropping on a child row
-  does not target that child directory. The same-pane, external, stale-tab, and stale-listing
-  drops do no work. OS drag-out and drag-in are not supported by this slice
+  does not target that child directory. Native sources are captured once when the drag begins;
+  changing the destination tab or directory before drop refuses the import. OS-accessible files
+  can be dragged into another application; cancellation never deletes the source. External
+  file drops queue a copy into the hovered pane, including when Shift is held. Remote and archive
+  sources retain internal drag behavior without an implicit download. Same-pane drops do no work
+- **The desktop file clipboard:** `Ctrl+C` / `Ctrl+X` / `Ctrl+V` copy, cut and paste files
+  through the OS clipboard using the selection, or the cursor row when nothing is selected.
+  Paste queues the transfer into the directory that was active when it was invoked; text inputs
+  keep their ordinary text shortcuts. A Cut removes nothing until its pasted move runs, and
+  repeating Paste returns the already-consumed job instead of starting a second move. Native
+  handoffs need OS-accessible paths, so archive members and unsupported remote files must be
+  copied locally first
+- **Properties, Open With, Copy Path and Copy Names:** `file.properties`, `file.open_with`,
+  `file.copy_path` and `file.copy_names` are in the right-click menu and the command palette,
+  with no default chord. Properties and Open With capture their files when the dialog opens —
+  later selection changes and navigation do not move them — read metadata only on request, and
+  mark fields the system could not answer `Unavailable` rather than `0` or the Unix epoch. The
+  Open With dialog offers both the discovered installed applications and a typed executable
+  path, matching `ApplicationChoice`'s `Installed` and `Executable` variants; the typed value
+  crosses as one structured argument and is never shell-parsed. Copy
+  Path writes each file's OS-accessible location (or its Helm path when the provider has none)
+  and Copy Names the exact filenames, one per line; both are plain text, so neither needs a
+  native file handoff
+- File-type icons come from bundled artwork resolved over the visible rows only, deferred and
+  bounded, with a generic glyph shown immediately. Listing reads no file contents, loads no
+  thumbnails, and queries no installed applications
 - **A confirmation prompt for `F8`/`Delete` and `Shift+Delete`**, naming the target in full and
   worded for trash vs. permanent delete; dismissing either deletes nothing
 - **The Config UI** (§2): theme, keymap editing, tools/viewer and panel/safety settings — all
@@ -1778,6 +1802,11 @@ the other configuration diagnostics.
 - An in-Helm trash pane — recoverability is the OS trash / recycle bin. Command
   palette (`Ctrl+P`), hotlist picker (`Ctrl+D`), and per-pane history UI
   (`Alt+Down`) are wired on desktop; see the command table above.
+- Verified native interchange on Windows and macOS. Their clipboard and drag
+  adapters compile and are covered by unit tests, but every native round trip
+  proved so far — GTK clipboard, real XTest drag gestures against an external
+  GTK peer, and a real GIO application launch — was proved on Linux. A Helm Cut
+  marker also does not promise that Finder or Explorer will paste it as a move.
 
 ### Building without Node
 

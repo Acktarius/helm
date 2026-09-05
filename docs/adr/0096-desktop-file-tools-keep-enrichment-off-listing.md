@@ -17,6 +17,8 @@ Resolve file-type artwork from bundled assets and already loaded names, deferred
 
 File handoffs validate an opaque listing/find session identity alongside the existing generation. Allocate that identity once per session and carry one scalar per bounded window; generation alone can restart and cannot distinguish navigation away and back from the original rendered source.
 
+Application suggestions admit URI-capable installed applications, not only file-capable ones: ordinary Linux desktop entries report `supports_files=false` with `supports_uris=true`, yet GIO delivers the exact native path to them, so a file-only filter would have hidden most installed applications. Native drops and drag-out are handled entirely by these adapters, with the window's built-in framework drag-drop handling switched off, so no unvalidated path list reaches IPC.
+
 Native handoff path projection is explicitly lexical. Existing provider resolution may inspect ownership markers, so it remains in workers that access storage. Explicit imports also defer source scanning to the bounded operation workers; queue submission must not recursively prepare a folder while holding the workspace lock. Recovery must distinguish a pending scan from a completed empty plan.
 
 ## Alternatives considered

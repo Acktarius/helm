@@ -23,9 +23,23 @@ describe("in-app drag-and-drop documentation", () => {
       expect(guide).toContain("When the selection is empty, the dragged row is used");
       expect(guide).toContain("F5/F6 remain the keyboard-equivalent paths");
       expect(guide).toContain("dropping on a child row does not target that child directory");
-      expect(guide).toContain("same-pane, external, stale-tab, and stale-listing drops do no work");
-      expect(guide).toContain("OS drag-out and drag-in are not supported");
+      expect(guide).toMatch(/same-pane drops do no work/i);
+      // The feature ships: native export out of Helm, cancellation safety, and
+      // external drops queueing a copy. A stale claim of "not supported" here
+      // would contradict the proven native-gesture behaviour.
+      expect(guide).toContain("OS-accessible files can be dragged into another application");
+      expect(guide).toContain("cancellation never deletes the source");
+      expect(guide).toContain("External file drops queue a copy into the hovered pane");
+      expect(guide).toContain(
+        "Remote and archive sources retain internal drag behavior without an implicit download",
+      );
+      expect(guide).not.toMatch(/OS drag-out and drag-in are not supported/);
     }
+
+    // The user guide additionally spells out the copy-locally-first refusal
+    // and is honest about which platforms actually ran the native gesture.
+    expect(userGuide).toContain("refuses the drag with a hint to copy it locally first");
+    expect(userGuide).toContain("Windows and macOS have no runtime verification yet");
   });
 
   it("keeps drag and drop accepted when the final V2-b scope closes", () => {

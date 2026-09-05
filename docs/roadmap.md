@@ -1,10 +1,15 @@
 # Helm roadmap: first stable release and beyond
 
 Updated: **2026-09-05**, following the networking share-controls and release
-assessments. Status: **proposed priorities, not committed implementation scope**.
+assessments. Status: **proposed priorities, with R16/R17 now approved for implementation**.
 Each substantial feature needs its own OpenSpec proposal and acceptance criteria.
 This replaces the earlier post-V2 assessment without silently amending the
 historical decisions in [V2-PLAN.md](V2-PLAN.md).
+
+R16/R17 are being implemented in [Desktop file tools](../openspec/changes/desktop-file-tools/proposal.md),
+together with deferred file-type icons and the Ext column. Their performance and
+platform checks are tracked in that change; approval is not a claim that release
+acceptance is complete.
 
 “First stable release” means a public release confidently recommended for daily
 work. It does not reset the repository's current `2.2.0` version number.
@@ -49,7 +54,8 @@ See the [user guide](user-guide.md) for behavior and limits.
 | Area | Implemented now | Remaining boundary |
 |---|---|---|
 | Large-directory navigation | Windowed listings, virtualized rendering, filter/sort budgets, and responsive keyboard navigation; user-observed fast large-directory browsing | Preserve responsiveness under added metadata work; collect comparable real-machine evidence before publishing relative speed claims |
-| Navigation and interface | Dual panes, tabs, TC-style selection, hotlist/history, quick filter, fuzzy command palette, configurable keys, themes, mouse controls, and internal drag-and-drop | No unified fuzzy jump across known folders; internal drag-and-drop does not provide OS drag-in/out |
+| Pane file details | Name/Ext/Size/Modified columns, existing core extension sorting, exact full-name labels, and deferred bundled file-type icons over visible rows | Native application-specific icons and thumbnails remain outside this feature; no filesystem probes are added to listing |
+| Navigation and interface | Dual panes, tabs, TC-style selection, hotlist/history, quick filter, fuzzy command palette, configurable keys, themes, mouse controls, internal drag-and-drop, and OS drag-out / external drops | No unified fuzzy jump across known folders; OS drag is verified by real gestures on Linux only — Windows and macOS compile and are unit-tested, with no runtime verification |
 | File operations | Copy, move, rename, create, trash/permanent delete, queue progress, conflicts, pause/resume/cancel, and durable recovery machinery | Current real-machine and failure-path acceptance remains a release responsibility |
 | Undo | One durable workspace-global step through `file.undo`, including supported overwrite restoration | No multi-step history or redo; provider proofs and exact trash receipts govern availability |
 | Archives | ZIP/TAR/TAR.GZ browsing and writing, 7z reading, optional RAR reading | No 7z/RAR creation; RAR is off by default behind the `unrar` feature |
@@ -105,16 +111,16 @@ complexity, not delivery estimates.
 
 | Priority | Candidate | User value and initial scope | Scope considerations |
 |---|---|---|---|
-| 1 — release essential | **R16: Desktop file interchange** | Copy/cut/paste files between Helm and the system manager; drag into an editor/upload window and accept supported external drops | Current internal drag-and-drop and text clipboard actions are not a system file clipboard flow. Specify native formats, copy/move behavior, remote-file limits, and platform coverage |
-| 2 — release essential | **R17: File information and external tools** | Useful Properties, reliable Copy Path/Names, Open With, permissions and link targets where relevant | F4/system-open are foundations, not a complete Open With or Properties experience. Inspect metadata before proposing permission mutation or elevation |
+| 1 — release essential | **R16: Desktop file interchange** — implemented in [desktop-file-tools](../openspec/changes/desktop-file-tools/proposal.md) | Copy/cut/paste files between Helm and the system manager; drag into an editor/upload window and accept supported external drops | Native formats, copy/move behavior and remote-file limits are specified and proved on Linux with real gestures and a real GTK peer. Windows and macOS adapters compile and are unit-tested but have no runtime verification |
+| 2 — release essential | **R17: File information and external tools** — implemented in [desktop-file-tools](../openspec/changes/desktop-file-tools/proposal.md) | Useful Properties, reliable Copy Path/Names, Open With, permissions and link targets where relevant | Metadata is read on request only, never during listing; unavailable fields stay unavailable rather than becoming 0. No permission mutation or elevation was added |
 | 3 — highest daily productivity gain | **R2: One fast Go to search** | Jump among recent folders, favorites, tabs, and saved locations by typing part of a name | Complements fast browsing inside large directories. Start with known locations; no global index is required. Consider find results and usage-based ranking later |
 | 4 — highest-value major feature | **R6: File/folder comparison, then explicit sync** | Answer “What differs between this folder and Atheneum?” with left-only, right-only, changed, identical, and unreadable states | Start read-only. Distinguish content-verified equality from metadata-based similarity; add mutation in separate stages |
 | 5 — bounded workflow improvement | **R5: Better batch rename** | Regex replacement, name/extension templates, reusable presets over the live preview | Preserve collision checks and safe undo. Editor-driven bulk rename is a follow-up, not assumed low-cost |
 | 6 — audience dependent | **R3: Richer document previews** | PDF pages, readable CSV tables, rendered Markdown reduce switching applications | Extend working image/text/highlighting surfaces; bound parsing, treat content as untrusted, and review dependencies |
 
-R16 and R17 are recommended additions to the stable-release bar. They do not
-retroactively change V2's exclusion of guaranteed OS drag-out; a new change must
-define supported behavior explicitly. Outside testing may identify a recurring
+R16 and R17 are approved additions to the stable-release work. Their new change
+defines supported OS handoffs explicitly; this does not retroactively rewrite
+V2's historical exclusions. Outside testing may identify a recurring
 blocker that warrants adjusting this order.
 
 ### R6 stages: comparison before synchronization
