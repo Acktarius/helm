@@ -9757,7 +9757,11 @@ mod tests {
             {
                 "root": matching_root,
                 "label": host,
-                "kind": "network"
+                "kind": "network",
+                "smb_identity": {
+                    "host": host,
+                    "share": share
+                }
             }
         ]);
         std::fs::write(
@@ -9865,7 +9869,11 @@ mod tests {
             {
                 "root": matching_root,
                 "label": host,
-                "kind": "network"
+                "kind": "network",
+                "smb_identity": {
+                    "host": host,
+                    "share": share
+                }
             }
         ]);
         std::fs::write(

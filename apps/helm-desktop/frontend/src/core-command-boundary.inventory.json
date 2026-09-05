@@ -307,14 +307,14 @@
       "file": "overlays/AddNetworkLocationOverlay.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 9,
+      "line": 3,
       "column": 10
     },
     {
       "file": "overlays/AddNetworkLocationOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 9,
+      "line": 3,
       "column": 20
     },
     {
@@ -371,6 +371,13 @@
       "imported": "dispatch",
       "local": "dispatch",
       "line": 17,
+      "column": 10
+    },
+    {
+      "file": "overlays/networkShares.ts",
+      "imported": "execute",
+      "local": "execute",
+      "line": 2,
       "column": 10
     },
     {
@@ -540,63 +547,63 @@
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2339,
+      "line": 2328,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2414,
+      "line": 2404,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2602,
+      "line": 2592,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2702,
+      "line": 2692,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2820,
+      "line": 2810,
       "column": 11
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 3035,
+      "line": 3025,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 3052,
+      "line": 3042,
       "column": 13
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 3078,
+      "line": 3068,
       "column": 15
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 3213,
+      "line": 3203,
       "column": 13
     },
     {
@@ -701,22 +708,50 @@
       "file": "overlays/locations.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 165,
+      "line": 171,
       "column": 9
     },
     {
       "file": "overlays/locations.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 170,
+      "line": 176,
       "column": 9
     },
     {
       "file": "overlays/locations.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 89,
-      "column": 11
+      "line": 90,
+      "column": 9
+    },
+    {
+      "file": "overlays/networkShares.ts",
+      "imported": "execute",
+      "local": "execute",
+      "line": 72,
+      "column": 21
+    },
+    {
+      "file": "overlays/networkShares.ts",
+      "imported": "execute",
+      "local": "execute",
+      "line": 95,
+      "column": 41
+    },
+    {
+      "file": "overlays/networkShares.ts",
+      "imported": "execute",
+      "local": "execute",
+      "line": 96,
+      "column": 43
+    },
+    {
+      "file": "overlays/networkShares.ts",
+      "imported": "execute",
+      "local": "execute",
+      "line": 97,
+      "column": 20
     },
     {
       "file": "overlays/palette.ts",
@@ -829,7 +864,7 @@
       "file": "main.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 2306,
+      "line": 2295,
       "column": 11
     },
     {
@@ -850,7 +885,7 @@
       "file": "main.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 2598,
+      "line": 2588,
       "column": 61
     },
     {
@@ -864,21 +899,21 @@
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2868,
+      "line": 2858,
       "column": 7
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 2883,
+      "line": 2873,
       "column": 7
     },
     {
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 3002,
+      "line": 2992,
       "column": 5
     },
     {
@@ -892,14 +927,14 @@
       "file": "overlays/AddNetworkLocationOverlay.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 52,
+      "line": 48,
       "column": 62
     },
     {
       "file": "overlays/AddNetworkLocationOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 63,
+      "line": 59,
       "column": 47
     },
     {
@@ -922,6 +957,13 @@
       "local": "dispatch",
       "line": 52,
       "column": 7
+    },
+    {
+      "file": "overlays/networkShares.ts",
+      "imported": "execute",
+      "local": "execute",
+      "line": 45,
+      "column": 54
     },
     {
       "file": "overlays/QuickViewPane.tsx",
