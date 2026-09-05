@@ -616,6 +616,7 @@ mod tests {
             access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
+            smb_identity: None,
         }
     }
 
@@ -1444,9 +1445,7 @@ mod tests {
         use crate::locations::DiscoveredKind;
         use helm_platform::discovery::FakeDiscovery;
 
-        // Discriminating fixture: two Network locations; only one label
-        // case-insensitively contains the instance name. Winner differs
-        // from loser so we prove correlation, not "first Network wins".
+        // Distinct mounted servers prove correlation uses endpoint metadata.
         let instance = "Office-NAS";
         let smb = smb_service(instance, "nas.lan.local.", 445);
         let matching_root = "/mnt/office-nas";
@@ -1457,7 +1456,13 @@ mod tests {
                 entries: vec![
                     entry("/", "/", VolumeKind::System),
                     entry(loser_root, "backup-share", VolumeKind::Network),
-                    entry(matching_root, "office-nas media", VolumeKind::Network),
+                    DriveEntry {
+                        smb_identity: helm_platform::drives::SmbIdentity::new(
+                            "nas.lan.local",
+                            "Media",
+                        ),
+                        ..entry(matching_root, "office-nas media", VolumeKind::Network)
+                    },
                 ],
                 errors: Vec::new(),
             }),

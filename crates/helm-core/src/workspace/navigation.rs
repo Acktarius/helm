@@ -695,6 +695,7 @@ mod tests {
                 access: DriveAccess::Reachable,
                 total_bytes: None,
                 available_bytes: None,
+                smb_identity: None,
             }],
             errors: Vec::new(),
         })));

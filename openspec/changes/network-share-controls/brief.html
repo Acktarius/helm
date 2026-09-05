@@ -1,0 +1,13 @@
+<!-- forge-brief-specs-hash:9d3bb4d0acddd2b4 -->
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Network shares in Helm</title><style>body{font:16px/1.55 system-ui,sans-serif;max-width:48rem;margin:3rem auto;padding:0 1.5rem;color:#20252b;background:#fafafa}h1,h2{line-height:1.2}pre{padding:1rem;background:#eef0f2;overflow:auto}li{margin:.4rem 0}</style><body>
+<h1>Network shares in Helm</h1><p>Atheneum stays visible after connecting Storage. You can browse its other shares, connect each independently, and disconnect a share directly in Helm.</p>
+<h2>What you'll get</h2><ul><li>Exact share matching: asking for Public never opens Storage.</li><li>A compact server browser with connected shortcuts and share actions.</li><li>Disconnect that preserves saved shortcuts and other shares.</li><li>One Connect and open flow for SMB and SFTP, with an explicit Save this location option.</li><li>Keyboard access, readable addresses and recoverable connection errors.</li></ul>
+<h2>How it works</h2><p>Helm keeps the server, its shares and saved shortcuts separate. The operating system continues to handle SMB credentials and mounting. Share lists load only when you browse a server.</p><pre>Places → Atheneum → Browse shares
+                   Storage   Open · Disconnect
+                   Public    Connect and open
+                   Enter a share name…</pre>
+<h2>What changes for you</h2><p>Use Browse shares beside Atheneum instead of opening the generic setup dialog again. Use a share's action menu to disconnect or save it. Manual setup begins with Server or address and ends with Connect and open; Save only remains available for later setup.</p>
+<h2>Risks and open questions</h2><p>Unmounting an OS share can affect other applications. Helm will not force it, and busy transfers or permission failures remain visible. Available browse/unmount facilities vary by operating system; known shares and manual entry remain usable when enumeration cannot run.</p>
+<h2>Out of scope</h2><p>No new SMB protocol client, privileged mount manager, unrelated protocols or general file-manager redesign.</p>
+<h2>Work overview</h2><ol><li>Exact identity across platform and shared API (1 task).</li><li>OS browse/disconnect adapters (1 task).</li><li>Shared commands, state and pane lifecycle (1 task).</li><li>Places server browser (1 task).</li><li>Connection dialog and saved management (1 task).</li><li>Headless and native product acceptance (1 task).</li><li>Documentation and contracts (1 task).</li></ol>
+</body></html>

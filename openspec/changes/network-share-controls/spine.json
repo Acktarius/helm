@@ -1,0 +1,42 @@
+{
+  "change": "network-share-controls",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "exact SMB identity",
+      "library": "helm-platform drives + helm-core locations",
+      "runtimeOwner": "locations.open_smb_assist / connections.connect / Connections query",
+      "writes": "selected mount and connected state",
+      "reads": "structured mount endpoint",
+      "uiConsumer": "Places and connection manager",
+      "evidence": "apps/helm-cli/tests/network_share_controls.rs; apps/helm-desktop/frontend/e2e/network-share-controls.spec.ts"
+    },
+    {
+      "capability": "share browsing",
+      "library": "helm-platform SMB service + helm-core workspace",
+      "runtimeOwner": "browse command and cached share query",
+      "writes": "bounded server share snapshot",
+      "reads": "OS enumeration and known mounted/saved endpoints",
+      "uiConsumer": "Places server view and setup share picker",
+      "evidence": "apps/helm-cli/tests/network_share_controls.rs; apps/helm-desktop/frontend/e2e/network-share-controls.spec.ts"
+    },
+    {
+      "capability": "share disconnect",
+      "library": "helm-platform SMB service + helm-core workspace",
+      "runtimeOwner": "locations.disconnect and CLI execute",
+      "writes": "OS mount removal and safe pane state",
+      "reads": "mount identity, queue usage and affected tabs",
+      "uiConsumer": "Places and connection manager",
+      "evidence": "apps/helm-cli/tests/network_share_controls.rs; apps/helm-desktop/frontend/e2e/network-share-controls.spec.ts"
+    },
+    {
+      "capability": "connect setup",
+      "library": "desktop addNetworkLocation and connections controller",
+      "runtimeOwner": "Connect to server dialog",
+      "writes": "connection, invoking pane and optional saved shortcut",
+      "reads": "editable draft and explicit credential/trust choices",
+      "uiConsumer": "AddNetworkLocationOverlay",
+      "evidence": "apps/helm-cli/tests/network_share_controls.rs; apps/helm-desktop/frontend/e2e/network-share-controls.spec.ts"
+    }
+  ]
+}

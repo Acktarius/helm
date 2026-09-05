@@ -37,6 +37,7 @@ fn location_and_connection_keep_availability_separate_from_action_facts() {
         availability: LocationAvailability::Available,
         total_bytes: None,
         available_bytes: None,
+        smb_identity: None,
     };
     let connection = ConnectionInfo {
         nickname: "nas".into(),

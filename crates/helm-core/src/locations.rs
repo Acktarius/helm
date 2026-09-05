@@ -49,6 +49,8 @@ pub struct Location {
     pub total_bytes: Option<u64>,
     /// Raw caller-available capacity reported by the platform, when available.
     pub available_bytes: Option<u64>,
+    /// Authoritative OS-mounted SMB endpoint, independent of label/root identity.
+    pub smb_identity: Option<helm_platform::drives::SmbIdentity>,
 }
 
 impl Location {
@@ -61,6 +63,7 @@ impl Location {
             root: entry.root.clone(),
             total_bytes: entry.total_bytes,
             available_bytes: entry.available_bytes,
+            smb_identity: entry.smb_identity.clone(),
         }
     }
 
@@ -92,6 +95,7 @@ impl Location {
             label,
             kind: LocationKind::Remote,
             root: sftp_mount_root(username, host, port, &remote_root),
+            smb_identity: None,
             total_bytes: None,
             available_bytes: None,
         }
@@ -227,7 +231,7 @@ pub fn candidates_from_services(
 }
 
 /// Map a platform [`DiscoveredService`] into a candidate, correlating SMB
-/// against current network Locations (best-effort label/host contains).
+/// against authoritative mounted SMB server identities.
 ///
 /// Returns `None` for unrecognized service types.
 pub fn candidate_from_service(
@@ -358,79 +362,38 @@ fn machine_like_label(label: &str, normalized_host: &str) -> bool {
     !label.is_empty() && (label == normalized_host || label == short_host)
 }
 
-fn network_location_haystack(location: &Location) -> String {
-    format!(
-        "{} {}",
-        location.label.to_ascii_lowercase(),
-        location.root.to_string_lossy().to_ascii_lowercase()
-    )
-}
-
-fn normalize_smb_needle(raw: &str) -> String {
-    raw.trim().trim_end_matches('.').to_ascii_lowercase()
-}
-
-/// Best-effort: a Network Location whose label or root contains `host`.
-/// When `share` is present, a location that also contains the share is preferred.
+/// Explicit SMB requests require an exact authoritative server/share endpoint.
+/// Missing share or unknown mount identity cannot satisfy an explicit request.
 pub(crate) fn matching_smb_network_location<'a>(
     host: &str,
     share: Option<&str>,
     locations: &'a [Location],
 ) -> Option<&'a Location> {
-    let host = normalize_smb_needle(host);
-    if host.is_empty() {
-        return None;
-    }
-    let share = share
-        .map(normalize_smb_needle)
-        .filter(|value| !value.is_empty());
-
-    let mut host_only = None;
-    for location in locations {
-        if location.kind != LocationKind::Network {
-            continue;
-        }
-        let haystack = network_location_haystack(location);
-        if !haystack.contains(&host) {
-            continue;
-        }
-        if let Some(share) = share.as_deref() {
-            if haystack.contains(share) {
-                return Some(location);
-            }
-        }
-        if host_only.is_none() {
-            host_only = Some(location);
-        }
-    }
-    host_only
+    let share = share?;
+    locations.iter().find(|location| {
+        location.kind == LocationKind::Network
+            && location
+                .smb_identity
+                .as_ref()
+                .is_some_and(|identity| identity.matches_endpoint(host, share))
+    })
 }
 
-/// Best-effort: case-insensitive contains of instance name or host in a
-/// Network Location's label or root. First match wins.
+/// Discovery is server-level correlation, never evidence for a requested share.
 fn correlate_smb_network_location(
     service: &DiscoveredService,
     network_locations: &[Location],
 ) -> Option<String> {
-    let needles: Vec<String> = [service.instance_name.as_str(), service.host.as_str()]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .map(normalize_smb_needle)
-        .filter(|s| !s.is_empty())
-        .collect();
-    if needles.is_empty() {
-        return None;
-    }
-    for loc in network_locations {
-        if loc.kind != LocationKind::Network {
-            continue;
-        }
-        let haystack = network_location_haystack(loc);
-        if needles.iter().any(|n| haystack.contains(n)) {
-            return Some(loc.id.clone());
-        }
-    }
-    None
+    network_locations
+        .iter()
+        .find(|location| {
+            location.kind == LocationKind::Network
+                && location
+                    .smb_identity
+                    .as_ref()
+                    .is_some_and(|identity| identity.matches_host(&service.host))
+        })
+        .map(|location| location.id.clone())
 }
 
 #[cfg(test)]
@@ -448,6 +411,106 @@ mod tests {
             access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
+            smb_identity: helm_platform::drives::SmbIdentity::from_gvfs_root(std::path::Path::new(
+                root,
+            )),
+        }
+    }
+
+    #[test]
+    fn exact_smb_identity_does_not_reuse_a_sibling_share() {
+        let storage = Location::from_drive_entry(&entry(
+            "/run/user/1000/gvfs/smb-share:server=atheneum.local.,share=storage",
+            "storage on atheneum.local",
+            VolumeKind::Network,
+        ));
+        assert!(
+            matching_smb_network_location("atheneum.local.", Some("public"), &[storage],).is_none(),
+            "an explicit public request must not reuse Storage"
+        );
+    }
+
+    #[test]
+    fn exact_smb_identity_rejects_labels_substrings_and_missing_evidence() {
+        use helm_platform::drives::SmbIdentity;
+        let mut winner = Location::from_drive_entry(&entry(
+            "/mnt/right",
+            "unrelated label",
+            VolumeKind::Network,
+        ));
+        winner.smb_identity = SmbIdentity::new("NAS.local.", "Team Files Čaj");
+        let requested_host = "nas.local";
+        let requested_share = "Team Files Čaj";
+        let hit = matching_smb_network_location(
+            requested_host,
+            Some(requested_share),
+            std::slice::from_ref(&winner),
+        );
+        assert_eq!(hit.map(|location| &location.id), Some(&winner.id));
+        assert!(matching_smb_network_location(
+            "NAS.LOCAL.",
+            Some("team files Čaj"),
+            std::slice::from_ref(&winner)
+        )
+        .is_some());
+        for (host, share) in [
+            ("othernas.local", requested_share),
+            ("nas.local.evil", requested_share),
+            ("nas", requested_share),
+            ("192.0.2.1", requested_share),
+            (requested_host, "Team"),
+            (requested_host, "Team Files Čaj extra"),
+            (requested_host, "Public"),
+            (requested_host, "Team Files Čaj."),
+        ] {
+            let mut loser = winner.clone();
+            loser.id = format!("loser:{host}/{share}");
+            loser.label = format!("{requested_host}/{requested_share}");
+            loser.smb_identity = SmbIdentity::new(host, share);
+            assert!(
+                matching_smb_network_location(requested_host, Some(requested_share), &[loser])
+                    .is_none(),
+                "false endpoint {host}/{share}"
+            );
+        }
+        winner.smb_identity = None;
+        winner.label = format!("{requested_host}/{requested_share}");
+        assert!(
+            matching_smb_network_location(requested_host, Some(requested_share), &[winner])
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn exact_smb_identity_discovery_uses_server_evidence_only() {
+        use helm_platform::drives::SmbIdentity;
+        let mut mount = Location::from_drive_entry(&entry(
+            "/mnt/share",
+            "spoofed display host",
+            VolumeKind::Network,
+        ));
+        mount.smb_identity = SmbIdentity::new("nas.local.", "Public");
+        let service = DiscoveredService {
+            instance_name: "Friendly server".to_owned(),
+            host: "NAS.local".to_owned(),
+            service_type: SERVICE_TYPE_SMB.to_owned(),
+            port: 445,
+            txt: HashMap::new(),
+        };
+        assert_eq!(
+            correlate_smb_network_location(&service, std::slice::from_ref(&mount)),
+            Some(mount.id.clone())
+        );
+        for host in ["nas", "nas.local.evil", "spoofed display host"] {
+            let service = DiscoveredService {
+                host: host.to_owned(),
+                instance_name: "nas.local".to_owned(),
+                ..service.clone()
+            };
+            assert_eq!(
+                correlate_smb_network_location(&service, std::slice::from_ref(&mount)),
+                None
+            );
         }
     }
 
@@ -462,6 +525,7 @@ mod tests {
             access: DriveAccess::Reachable,
             total_bytes: Some(total_bytes),
             available_bytes: Some(available_bytes),
+            smb_identity: None,
         };
 
         let local = Location::from_drive_entry(&drive);
@@ -512,6 +576,7 @@ mod tests {
             access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
+            smb_identity: None,
         };
         let human = DriveEntry {
             label: "storage on atheneum.local".to_owned(),

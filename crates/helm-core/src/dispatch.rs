@@ -1512,6 +1512,10 @@ fn locations_snapshot(workspace: &Workspace) -> Vec<LocationInfo> {
             availability: crate::location_availability(loc.kind, cached_access),
             total_bytes: loc.total_bytes,
             available_bytes: loc.available_bytes,
+            smb_identity: loc.smb_identity.map(|identity| helm_api::SmbIdentity {
+                host: identity.host,
+                share: identity.share,
+            }),
             root: match VPath::from_os_path(&loc.root) {
                 Ok(vp) => VPathRepr::from(vp.display()),
                 Err(_) => VPathRepr::from(loc.root.to_string_lossy().into_owned()),
@@ -2914,6 +2918,7 @@ mod dispatch_tests {
                 access: DriveAccess::Unknown,
                 total_bytes: Some(8 * 1024 * 1024),
                 available_bytes: Some(2 * 1024 * 1024),
+                smb_identity: None,
             },
             DriveEntry {
                 root: PathBuf::from("/mnt/data"),
@@ -2922,6 +2927,7 @@ mod dispatch_tests {
                 access: DriveAccess::Unknown,
                 total_bytes: None,
                 available_bytes: None,
+                smb_identity: None,
             },
             DriveEntry {
                 root: PathBuf::from("/mnt/nas"),
@@ -2930,6 +2936,7 @@ mod dispatch_tests {
                 access: DriveAccess::Unknown,
                 total_bytes: None,
                 available_bytes: None,
+                smb_identity: None,
             },
         ];
         let probe = FixedProbe {
@@ -3055,6 +3062,7 @@ mod dispatch_tests {
             access: DriveAccess::Reachable,
             total_bytes: None,
             available_bytes: None,
+            smb_identity: None,
         };
         let probe = CountingProbe {
             calls: Arc::clone(&calls),
@@ -3187,6 +3195,7 @@ mod dispatch_tests {
                     access: DriveAccess::Unknown,
                     total_bytes: None,
                     available_bytes: None,
+                    smb_identity: None,
                 }],
                 errors: Vec::new(),
             }),
@@ -3380,6 +3389,14 @@ mod dispatch_tests {
                 access: DriveAccess::Reachable,
                 total_bytes: None,
                 available_bytes: None,
+                smb_identity: helm_platform::drives::SmbIdentity::from_gvfs_root(
+                    std::path::Path::new(root),
+                )
+                .or_else(|| {
+                    root.strip_prefix("/mnt/").and_then(|source| {
+                        helm_platform::drives::SmbIdentity::from_unc(&format!("//{source}"))
+                    })
+                }),
             }
         }
 
@@ -3387,7 +3404,7 @@ mod dispatch_tests {
         let share = "multimedia";
         let connected_nick = "media";
         let cold_nick = "offline";
-        let cold_host = "offline.example";
+        let cold_host = host;
         let cold_share = "Nope";
 
         let loser_entry = drive("/mnt/atheneum/docs", "atheneum-docs", VolumeKind::Network);

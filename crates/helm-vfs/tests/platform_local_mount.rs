@@ -55,6 +55,7 @@ impl DriveProbe for CountingProbe {
                 access: DriveAccess::Reachable,
                 total_bytes: None,
                 available_bytes: None,
+                smb_identity: None,
             }],
             errors: Vec::new(),
         }
@@ -160,6 +161,7 @@ fn malformed_drive_entry_is_skipped_instead_of_mounted() {
             access: DriveAccess::Reachable,
             total_bytes: None,
             available_bytes: None,
+            smb_identity: None,
         }],
         errors: Vec::new(),
     };
@@ -197,6 +199,7 @@ fn from_drive_snapshot_mounts_come_from_the_snapshot_not_a_hardcoded_real_os_pat
             access: DriveAccess::Reachable,
             total_bytes: None,
             available_bytes: None,
+            smb_identity: None,
         }],
         errors: Vec::new(),
     };
@@ -235,6 +238,7 @@ fn unix_multi_mount_snapshot_keeps_root_covering_ordinary_paths() {
                 access: DriveAccess::Reachable,
                 total_bytes: None,
                 available_bytes: None,
+                smb_identity: None,
             },
             DriveEntry {
                 root: PathBuf::from("/mnt/nas"),
@@ -243,6 +247,7 @@ fn unix_multi_mount_snapshot_keeps_root_covering_ordinary_paths() {
                 access: DriveAccess::Reachable,
                 total_bytes: None,
                 available_bytes: None,
+                smb_identity: None,
             },
         ],
         errors: Vec::new(),

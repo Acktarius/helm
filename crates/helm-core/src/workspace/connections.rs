@@ -249,6 +249,14 @@ mod tests {
             access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
+            smb_identity: helm_platform::drives::SmbIdentity::from_gvfs_root(std::path::Path::new(
+                root,
+            ))
+            .or_else(|| {
+                root.strip_prefix("/mnt/").and_then(|source| {
+                    helm_platform::drives::SmbIdentity::from_unc(&format!("//{source}"))
+                })
+            }),
         }
     }
 

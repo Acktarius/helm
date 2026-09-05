@@ -145,6 +145,7 @@ mod tests {
                 access: DriveAccess::Reachable,
                 total_bytes: Some(4_096),
                 available_bytes: Some(1_024),
+                smb_identity: None,
             }],
             errors: Vec::new(),
         };
@@ -213,6 +214,7 @@ mod tests {
                 access: DriveAccess::Reachable,
                 total_bytes: Some(8_192),
                 available_bytes: Some(2_048),
+                smb_identity: None,
             }],
             errors: Vec::new(),
         };

@@ -588,10 +588,13 @@ paths, malformed TOML, and unsupported versions are rejected with an
 actionable error.
 
 Optional `--drives-fixture <FILE>` injects a JSON array of
-`{root,label,kind,total_bytes?,available_bytes?}` drive entries (`kind` is `system` |
+`{root,label,kind,total_bytes?,available_bytes?,smb_identity?}` drive entries (`kind` is `system` |
 `local` | `network`) so `locations.list` / `locations.open` can be driven in CI
 without a real NAS. Capacity fields are unsigned byte counts and must be supplied as
-a pair. Omit both to keep that entry's space unknown. Omitted → native OS mount
+a pair. Omit both to keep that entry's space unknown. For SMB fixtures, supply
+`"smb_identity": {"host": "nas.local", "share": "Public"}` from the mount endpoint.
+Labels and local root names never establish an SMB match; omitted identity still
+permits opening the Location by id. Omitting the fixture flag uses native OS mount
 enumeration.
 
 Optional `--sftp-host` / `--sftp-port` / `--sftp-user` / `--sftp-password` /

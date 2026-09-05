@@ -266,6 +266,7 @@ mod tests {
             root: std::path::PathBuf::from(root),
             total_bytes: None,
             available_bytes: None,
+            smb_identity: None,
         }
     }
 

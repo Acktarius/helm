@@ -19,6 +19,7 @@ fn location(root: &str, label: &str, kind: LocationKind) -> Location {
         root: PathBuf::from(root),
         total_bytes: None,
         available_bytes: None,
+        smb_identity: None,
     }
 }
 
@@ -105,6 +106,7 @@ fn human_drive_label_reaches_pane_provider_identity_unchanged() {
         access: DriveAccess::Reachable,
         total_bytes: None,
         available_bytes: None,
+        smb_identity: None,
     };
     let network_location = Location::from_drive_entry(&drive);
 

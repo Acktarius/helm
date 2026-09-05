@@ -1617,17 +1617,17 @@ expression: rendered
       }
     },
     "EnumerationPhase": {
-      "description": "Lifecycle of a tab's provider enumeration — wire mirror of core's listing-deadline phase.\n\nQueryable via [`WindowResult::enumeration_phase`] so a remote frontend can show a spinner (Slow) or error (Failed) without in-process access to `ListingSession` (ADR-0004). Prefer this over [`WindowResult::complete`] alone: Failed also sets `complete = true`, so `complete` cannot distinguish a successful empty directory from a timed-out listing.",
+      "description": "Lifecycle of a tab's provider enumeration — wire mirror of core's listing-deadline phase.\n\nQueryable via [`WindowResult::enumeration_phase`] so a remote frontend can show a spinner (Slow) or error (Failed) without in-process access to `ListingSession` (ADR-0004). Prefer this over [`WindowResult::complete`] alone: Failed also sets `complete = true`, so `complete` cannot distinguish a successful empty directory from a provider failure.",
       "oneOf": [
         {
-          "description": "Enumeration in progress; not yet past the slow threshold (or a batch has already landed).",
+          "description": "Enumeration in progress; not yet past the no-progress slow threshold.",
           "type": "string",
           "enum": [
             "Streaming"
           ]
         },
         {
-          "description": "Still empty past the session slow threshold — show a spinner.",
+          "description": "No progress past the session slow threshold — show a spinner.",
           "type": "string",
           "enum": [
             "Slow"
@@ -1641,14 +1641,14 @@ expression: rendered
           ]
         },
         {
-          "description": "Timed out or provider `list` failed; no further rows will land.",
+          "description": "Provider enumeration failed; no further rows will land.",
           "type": "string",
           "enum": [
             "Failed"
           ]
         },
         {
-          "description": "Still running and has produced nothing past the stall threshold. **Not** an error and **not** complete — carries no [`WindowResult::listing_error`]. This is the state in which a UI offers a Cancel control (see [`crate::Command::CancelListing`]).",
+          "description": "Still running without recent progress past the stall threshold. **Not** an error and **not** complete — carries no [`WindowResult::listing_error`]. This is the state in which a UI offers a Cancel control (see [`crate::Command::CancelListing`]).",
           "type": "string",
           "enum": [
             "Stalled"
@@ -2332,6 +2332,17 @@ expression: rendered
         },
         "root": {
           "type": "string"
+        },
+        "smb_identity": {
+          "description": "Absent when the OS mount source cannot identify an SMB endpoint.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SmbIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "total_bytes": {
           "description": "Raw total capacity reported by the platform, when available.",
@@ -3500,6 +3511,22 @@ expression: rendered
         },
         "viewer": {
           "$ref": "#/definitions/ViewerSettingsSnapshot"
+        }
+      }
+    },
+    "SmbIdentity": {
+      "description": "Non-secret authoritative identity of an OS-mounted SMB share.",
+      "type": "object",
+      "required": [
+        "host",
+        "share"
+      ],
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "share": {
+          "type": "string"
         }
       }
     },

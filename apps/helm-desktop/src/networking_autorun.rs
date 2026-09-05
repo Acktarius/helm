@@ -121,6 +121,7 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
             access: DriveAccess::Reachable,
             total_bytes: None,
             available_bytes: None,
+            smb_identity: None,
         },
         DriveEntry {
             root: reachable_root.clone(),
@@ -129,6 +130,7 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
             access: DriveAccess::Reachable,
             total_bytes: None,
             available_bytes: None,
+            smb_identity: helm_platform::drives::SmbIdentity::from_gvfs_root(&reachable_root),
         },
         DriveEntry {
             root: unavailable_root.clone(),
@@ -137,6 +139,7 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
             access: DriveAccess::Unavailable,
             total_bytes: None,
             available_bytes: None,
+            smb_identity: None,
         },
     ];
     let errors = vec![PlatformError::DriveUnavailable {

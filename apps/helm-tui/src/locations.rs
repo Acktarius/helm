@@ -140,6 +140,7 @@ mod tests {
             availability: LocationAvailability::Available,
             total_bytes: capacity.map(|(total, _)| total),
             available_bytes: capacity.map(|(_, available)| available),
+            smb_identity: None,
         }
     }
 

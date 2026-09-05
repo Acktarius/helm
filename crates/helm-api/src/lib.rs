@@ -1465,6 +1465,13 @@ pub enum LocationKind {
     Remote,
 }
 
+/// Non-secret authoritative identity of an OS-mounted SMB share.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SmbIdentity {
+    pub host: String,
+    pub share: String,
+}
+
 /// One browsable location root — answers part of [`Query::Locations`].
 ///
 /// Bounded fields only (id, label, kind, root path, cached availability, and
@@ -1483,6 +1490,9 @@ pub struct LocationInfo {
     /// Raw caller-available capacity reported by the platform, when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub available_bytes: Option<u64>,
+    /// Absent when the OS mount source cannot identify an SMB endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smb_identity: Option<SmbIdentity>,
 }
 
 /// Product-facing action classification for one LAN discovery candidate.
@@ -2735,6 +2745,7 @@ mod tests {
                 availability: LocationAvailability::Available,
                 total_bytes: Some(8 * 1024 * 1024),
                 available_bytes: Some(2 * 1024 * 1024),
+                smb_identity: None,
             },
             LocationInfo {
                 id: "loc:/mnt/nas".into(),
@@ -2744,6 +2755,7 @@ mod tests {
                 availability: LocationAvailability::Unknown,
                 total_bytes: None,
                 available_bytes: None,
+                smb_identity: None,
             },
         ];
         let result = QueryResult::Locations(entries.clone());
@@ -3080,6 +3092,7 @@ mod tests {
                 availability: LocationAvailability::Available,
                 total_bytes: Some(8 * 1024 * 1024),
                 available_bytes: Some(2 * 1024 * 1024),
+                smb_identity: None,
             }]),
             query_result_discovered_locations: QueryResult::DiscoveredLocations(
                 DiscoveredLocations {

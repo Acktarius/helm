@@ -2378,7 +2378,8 @@ impl DriveProbe for FixtureDriveProbe {
 /// Expected shape: a JSON array of objects with `root` (string path),
 /// `label` (string), `kind` (`system` | `local` | `network`), optional typed
 /// `access` (`reachable` | `unavailable` | `unknown`, default `unknown`), and
-/// optional unsigned `total_bytes` / `available_bytes`. `unavailable`
+/// optional unsigned `total_bytes` / `available_bytes`, and optional
+/// `smb_identity: { "host": "nas.local", "share": "Public" }`. `unavailable`
 /// requires `access_error`; `unknown` may include one to represent an
 /// inconclusive inspection. Used by `helm-cli workspace --drives-fixture`
 /// so product-loop / CI never needs a real NAS mount.
@@ -2513,6 +2514,25 @@ fn load_drives_fixture(path: &Path) -> Result<DriveCache, CliError> {
                 path.display()
             )));
         }
+        let smb_identity = obj
+            .get("smb_identity")
+            .filter(|value| !value.is_null())
+            .map(|value| {
+                let raw: helm_platform::drives::SmbIdentity = serde_json::from_value(value.clone())
+                    .map_err(|_| {
+                        CliError::Msg(format!(
+                            "drives fixture {}: entry {i} invalid smb_identity",
+                            path.display()
+                        ))
+                    })?;
+                helm_platform::drives::SmbIdentity::new(&raw.host, &raw.share).ok_or_else(|| {
+                    CliError::Msg(format!(
+                        "drives fixture {}: entry {i} invalid SMB endpoint",
+                        path.display()
+                    ))
+                })
+            })
+            .transpose()?;
         entries.push(DriveEntry {
             root: PathBuf::from(root),
             label: label.to_owned(),
@@ -2520,6 +2540,7 @@ fn load_drives_fixture(path: &Path) -> Result<DriveCache, CliError> {
             access,
             total_bytes,
             available_bytes,
+            smb_identity,
         });
     }
     Ok(DriveCache::new(Box::new(FixtureDriveProbe {
@@ -5632,14 +5653,16 @@ pub fn run_smb_assist(
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
 
-    let host_needle = host.to_ascii_lowercase();
     let mut named = false;
     for loc in ws.list_locations(false) {
         if loc.kind != LocationKind::Network {
             continue;
         }
-        let haystack = format!("{} {}", loc.label, loc.root.display()).to_ascii_lowercase();
-        if haystack.contains(&host_needle) {
+        if loc
+            .smb_identity
+            .as_ref()
+            .is_some_and(|identity| identity.matches_endpoint(host, share))
+        {
             output.push_str(&format_location_line(&loc));
             named = true;
         }

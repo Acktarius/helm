@@ -196,6 +196,7 @@ fn blocking_network_navigation_stalls_and_remains_cancellable_without_metadata()
             access: DriveAccess::Reachable,
             total_bytes: None,
             available_bytes: None,
+            smb_identity: None,
         }],
         errors: Vec::new(),
     })));
@@ -306,6 +307,7 @@ fn network_and_remote_list_failures_finish_as_failed_with_typed_reasons() {
             access: DriveAccess::Reachable,
             total_bytes: None,
             available_bytes: None,
+            smb_identity: None,
         }],
         errors: Vec::new(),
     })));

@@ -38,6 +38,90 @@ pub enum DriveAccess {
     Unknown,
 }
 
+/// Non-secret identity of one mounted SMB share. Host comparison uses DNS case
+/// and trailing-dot normalization; share spelling remains available for display.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SmbIdentity {
+    pub host: String,
+    pub share: String,
+}
+
+impl SmbIdentity {
+    pub fn new(host: &str, share: &str) -> Option<Self> {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        if host.is_empty()
+            || share.is_empty()
+            || host
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\' | '@'))
+            || share
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '/' | '\\'))
+        {
+            return None;
+        }
+        Some(Self {
+            host,
+            share: share.to_owned(),
+        })
+    }
+
+    pub fn matches_host(&self, host: &str) -> bool {
+        self.host
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case(host.trim_end_matches('.'))
+    }
+
+    pub fn matches_endpoint(&self, host: &str, share: &str) -> bool {
+        self.matches_host(host) && self.share.eq_ignore_ascii_case(share)
+    }
+
+    /// Parse an OS UNC source. Credentials in the authority are discarded.
+    /// Literal percent signs in UNC names are not URL escapes.
+    pub fn from_unc(source: &str) -> Option<Self> {
+        let source = source
+            .strip_prefix("//")
+            .or_else(|| source.strip_prefix(r"\\"))?;
+        let mut parts = source.split(['/', '\\']);
+        let authority = parts.next()?;
+        let host = authority.rsplit('@').next()?;
+        Self::new(host, parts.next()?)
+    }
+
+    /// Parse the final GVfs mount-name component, not a display label.
+    pub fn from_gvfs_root(root: &Path) -> Option<Self> {
+        let fields = root.file_name()?.to_str()?.strip_prefix("smb-share:")?;
+        let mut host = None;
+        let mut share = None;
+        for field in fields.split(',') {
+            let (key, value) = field.split_once('=')?;
+            match key {
+                "server" if host.is_none() => host = Some(decode_smb_component(value)?),
+                "share" if share.is_none() => share = Some(decode_smb_component(value)?),
+                "server" | "share" => return None,
+                _ => {}
+            }
+        }
+        Self::new(&host?, &share?)
+    }
+}
+
+/// Decode URL/GVfs component bytes once, preserving UTF-8 and literal spaces.
+fn decode_smb_component(value: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(value.len());
+    let mut input = value.as_bytes().iter().copied();
+    while let Some(byte) = input.next() {
+        if byte == b'%' {
+            let high = char::from(input.next()?).to_digit(16)?;
+            let low = char::from(input.next()?).to_digit(16)?;
+            bytes.push((high * 16 + low) as u8);
+        } else {
+            bytes.push(byte);
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
 /// One enumerated drive or mount.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriveEntry {
@@ -53,6 +137,8 @@ pub struct DriveEntry {
     pub total_bytes: Option<u64>,
     /// Bytes available to the current caller, when the native query succeeded.
     pub available_bytes: Option<u64>,
+    /// Authoritative SMB endpoint from the OS mount source, never the label.
+    pub smb_identity: Option<SmbIdentity>,
 }
 
 /// Result of one enumeration pass.
@@ -279,7 +365,12 @@ fn inspect_candidate(root: PathBuf, label: String, kind: VolumeKind) -> Candidat
         access: DriveAccess::Unknown,
         total_bytes: None,
         available_bytes: None,
+        smb_identity: None,
     };
+    inspect_drive_entry(entry)
+}
+
+fn inspect_drive_entry(entry: DriveEntry) -> CandidateInspection {
     inspect_candidate_with(entry, |root| {
         std::fs::metadata(root)?;
         std::fs::read_dir(root)?;
@@ -465,6 +556,7 @@ fn gvfs_smb_share_entries(gvfs_root: &Path) -> Vec<DriveEntry> {
             access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
+            smb_identity: SmbIdentity::from_gvfs_root(&root),
         });
     }
     entries
@@ -504,27 +596,25 @@ fn linux_gvfs_fuse_roots_from_proc_mounts(contents: &str) -> Vec<PathBuf> {
 #[cfg(any(target_os = "linux", test))]
 fn unescape_proc_mounts_field(raw: &str) -> String {
     let bytes = raw.as_bytes();
-    let mut out = String::with_capacity(raw.len());
+    let mut out = Vec::with_capacity(raw.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 3 < bytes.len() {
-            let b1 = bytes[i + 1];
-            let b2 = bytes[i + 2];
-            let b3 = bytes[i + 3];
-            if (b1 as char).is_ascii_digit()
-                && (b2 as char).is_ascii_digit()
-                && (b3 as char).is_ascii_digit()
-            {
-                let val = ((b1 - b'0') * 64) + ((b2 - b'0') * 8) + (b3 - b'0');
-                out.push(val as char);
-                i += 4;
-                continue;
-            }
+        if bytes[i] == b'\\'
+            && i + 3 < bytes.len()
+            && (b'0'..=b'3').contains(&bytes[i + 1])
+            && (b'0'..=b'7').contains(&bytes[i + 2])
+            && (b'0'..=b'7').contains(&bytes[i + 3])
+        {
+            out.push(
+                (bytes[i + 1] - b'0') * 64 + (bytes[i + 2] - b'0') * 8 + (bytes[i + 3] - b'0'),
+            );
+            i += 4;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
         }
-        out.push(bytes[i] as char);
-        i += 1;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Classify a Linux mount after pseudo-FS filtering.
@@ -560,7 +650,7 @@ fn linux_drives_from_proc_mounts(contents: &str) -> Vec<DriveEntry> {
         // Fields: device mount_point fs_type options dump pass (spaces in
         // paths are octal-escaped, so split_whitespace is correct).
         let mut fields = line.split_whitespace();
-        let Some(_device) = fields.next() else {
+        let Some(device) = fields.next() else {
             continue;
         };
         let Some(mount_raw) = fields.next() else {
@@ -581,6 +671,11 @@ fn linux_drives_from_proc_mounts(contents: &str) -> Vec<DriveEntry> {
         let kind = classify_linux_mount(&mount_point, fs_type);
         let label = mount_point.clone();
         entries.push(DriveEntry {
+            smb_identity: if fs_type == "cifs" || fs_type.starts_with("smb") {
+                SmbIdentity::from_unc(&unescape_proc_mounts_field(device))
+            } else {
+                None
+            },
             root: PathBuf::from(mount_point),
             label,
             kind,
@@ -676,6 +771,17 @@ fn macos_drives_from_mount_output(contents: &str) -> Vec<DriveEntry> {
             access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
+            smb_identity: if fs_type == "cifs" || fs_type.starts_with("smb") {
+                line.trim().split_once(" on ").and_then(|(source, _)| {
+                    let source = source.strip_prefix("//")?;
+                    let (authority, path) = source.split_once('/')?;
+                    let host = authority.rsplit('@').next()?;
+                    let share = decode_smb_component(path.split('/').next()?)?;
+                    SmbIdentity::new(host, &share)
+                })
+            } else {
+                None
+            },
         });
     }
 
@@ -718,7 +824,7 @@ fn ensure_unix_system_root(snapshot: &mut DriveSnapshot) {
 fn snapshot_from_parsed_mounts(parsed: Vec<DriveEntry>) -> DriveSnapshot {
     let mut snapshot = DriveSnapshot::default();
     for entry in parsed {
-        let inspection = inspect_candidate(entry.root, entry.label, entry.kind);
+        let inspection = inspect_drive_entry(entry);
         push_inspection_with_capacity(&mut snapshot, inspection, unix_capacity);
     }
     ensure_unix_system_root(&mut snapshot);
@@ -869,6 +975,7 @@ fn windows_drives_from_probe_rows(
             access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
+            smb_identity: SmbIdentity::from_unc(row.root),
         });
     }
     entries
@@ -884,6 +991,36 @@ extern "system" {
         lp_total_number_of_bytes: *mut u64,
         lp_total_number_of_free_bytes: *mut u64,
     ) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "mpr")]
+extern "system" {
+    fn WNetGetConnectionW(local_name: *const u16, remote_name: *mut u16, length: *mut u32) -> u32;
+}
+
+/// Query the OS mapping once during drive enumeration. A failed or oversized
+/// mapping leaves identity unknown; the drive remains browsable by its root.
+#[cfg(windows)]
+fn windows_smb_identity(root: &str) -> Option<SmbIdentity> {
+    if let Some(identity) = SmbIdentity::from_unc(root) {
+        return Some(identity);
+    }
+    let local: Vec<u16> = root
+        .trim_end_matches(['\\', '/'])
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let mut remote = vec![0u16; 32_768];
+    let mut length = remote.len() as u32;
+    // SAFETY: local is NUL-terminated, remote has length writable u16 slots,
+    // and the API receives that capacity through a valid in/out pointer.
+    let result = unsafe { WNetGetConnectionW(local.as_ptr(), remote.as_mut_ptr(), &mut length) };
+    if result != 0 {
+        return None;
+    }
+    let end = remote.iter().position(|unit| *unit == 0)?;
+    SmbIdentity::from_unc(&String::from_utf16(&remote[..end]).ok()?)
 }
 
 #[cfg(windows)]
@@ -959,7 +1096,12 @@ impl DriveProbe for WindowsDriveProbe {
             else {
                 continue;
             };
-            let inspection = inspect_candidate(PathBuf::from(&drive_root), label, kind);
+            let mut inspection = inspect_candidate(PathBuf::from(&drive_root), label, kind);
+            if kind == VolumeKind::Network {
+                if let Some(entry) = inspection.entry.as_mut() {
+                    entry.smb_identity = windows_smb_identity(&drive_root);
+                }
+            }
             push_inspection_with_capacity(&mut snapshot, inspection, windows_capacity);
         }
         snapshot
@@ -981,6 +1123,7 @@ mod tests {
             access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
+            smb_identity: None,
         }
     }
 
@@ -1180,6 +1323,7 @@ mod tests {
                 access: DriveAccess::Reachable,
                 total_bytes: Some(32 * 1024),
                 available_bytes: Some(11 * 1024),
+                smb_identity: None,
             }],
             errors: vec![PlatformError::DriveSpaceUnavailable {
                 root: "/mnt/offline".to_string(),
@@ -1256,6 +1400,7 @@ mod tests {
             access: DriveAccess::Reachable,
             total_bytes: Some(8 * 1024),
             available_bytes: Some(3 * 1024),
+            smb_identity: None,
         };
         assert_eq!(known.total_bytes, Some(8 * 1024));
         assert_eq!(known.available_bytes, Some(3 * 1024));
@@ -1267,6 +1412,7 @@ mod tests {
             access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
+            smb_identity: None,
         };
         assert_eq!(unknown.total_bytes, None);
         assert_eq!(unknown.available_bytes, None);
@@ -2062,5 +2208,143 @@ broken on
         assert!(is_windows_unc_root(r"//server/share"));
         assert!(!is_windows_unc_root(r"C:\"));
         assert!(!is_windows_unc_root(r"\server\share"));
+    }
+}
+
+#[cfg(test)]
+mod smb_identity_regressions {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn native_unix_snapshot_preserves_smb_identity_through_inspection() {
+        let dir = tempfile::tempdir().expect("mount fixture");
+        let cifs_root = dir.path().join("cifs");
+        let mac_root = dir.path().join("mac");
+        let gvfs_root = dir
+            .path()
+            .join("smb-share:server=gvfs.local.,share=GVfs%20Files");
+        let missing_root = dir.path().join("missing");
+        for root in [&cifs_root, &mac_root, &gvfs_root] {
+            std::fs::create_dir(root).expect("accessible mount root");
+        }
+        let mut parsed = linux_drives_from_proc_mounts(&format!(
+            "//cifs.local/CIFS {} cifs rw 0 0\n//offline.local/Unavailable {} cifs rw 0 0",
+            cifs_root.display(),
+            missing_root.display(),
+        ));
+        parsed.extend(macos_drives_from_mount_output(&format!(
+            "//user:secret@mac.local/Mac%20Files on {} (smbfs, nodev)",
+            mac_root.display(),
+        )));
+        parsed.extend(gvfs_smb_share_entries(dir.path()));
+        let snapshot = snapshot_from_parsed_mounts(parsed);
+        for (root, host, share, access) in [
+            (&cifs_root, "cifs.local", "CIFS", DriveAccess::Reachable),
+            (&mac_root, "mac.local", "Mac Files", DriveAccess::Reachable),
+            (
+                &gvfs_root,
+                "gvfs.local",
+                "GVfs Files",
+                DriveAccess::Reachable,
+            ),
+            (
+                &missing_root,
+                "offline.local",
+                "Unavailable",
+                DriveAccess::Unavailable,
+            ),
+        ] {
+            let entry = snapshot
+                .entries
+                .iter()
+                .find(|entry| &entry.root == root)
+                .expect("native snapshot retains mount");
+            assert_eq!(
+                entry.smb_identity,
+                SmbIdentity::new(host, share),
+                "identity lost inspecting {}",
+                root.display()
+            );
+            assert_eq!(entry.access, access);
+            if access == DriveAccess::Unavailable {
+                assert!(entry.total_bytes.is_none() && entry.available_bytes.is_none());
+                assert!(snapshot.errors.iter().any(|error| matches!(error, PlatformError::DriveUnavailable { root, .. } if root == &missing_root.display().to_string())));
+            } else {
+                assert!(entry.total_bytes.is_some() && entry.available_bytes.is_some());
+            }
+        }
+        assert!(!format!("{snapshot:?}").contains("secret"));
+    }
+
+    #[test]
+    fn linux_smb_source_preserves_escaped_spaces_and_unicode() {
+        let share = "Team Files Čaj";
+        let source = "//user:secret@NAS.local./Team\\040Files\\040Čaj /mnt/team cifs rw 0 0";
+        let entries = linux_drives_from_proc_mounts(source);
+        let identity = entries[0].smb_identity.as_ref().expect("CIFS endpoint");
+        assert_eq!(
+            identity,
+            &SmbIdentity::new("nas.local", share).expect("fixture identity")
+        );
+        assert_eq!(entries[0].root, Path::new("/mnt/team"));
+        assert!(!format!("{entries:?}").contains("secret"));
+    }
+
+    #[test]
+    fn linux_smb_source_decodes_octal_utf8_bytes_without_overflow() {
+        let entries = linux_drives_from_proc_mounts(r"//nas/\347\214\253 /mnt/cat cifs rw 0 0");
+        assert_eq!(
+            entries[0]
+                .smb_identity
+                .as_ref()
+                .map(|identity| identity.share.as_str()),
+            Some("猫")
+        );
+    }
+
+    #[test]
+    fn macos_and_gvfs_identity_decode_components_without_credentials() {
+        let expected = SmbIdentity::new("nas.local", "Team Files Čaj").expect("fixture identity");
+        let entries = macos_drives_from_mount_output(
+            "//user:secret@NAS.local./Team%20Files%20%C4%8Caj on /Volumes/team (smbfs, nodev)",
+        );
+        assert_eq!(entries[0].smb_identity.as_ref(), Some(&expected));
+        assert!(!format!("{entries:?}").contains("secret"));
+        let root = Path::new(
+            "/run/user/1000/gvfs/smb-share:server=NAS.local.,share=Team%20Files%20%C4%8Caj",
+        );
+        assert_eq!(SmbIdentity::from_gvfs_root(root).as_ref(), Some(&expected));
+        for invalid in [
+            "smb-share:server=nas,share=",
+            "smb-share:server=nas,share=bad%XX",
+            "smb-share:server=nas,share=Public,share=Private",
+            "smb-share:server=nas,share=bad%2Fpath",
+        ] {
+            assert_eq!(SmbIdentity::from_gvfs_root(Path::new(invalid)), None);
+        }
+        let literal = SmbIdentity::from_unc(r"\\nas\100% ready").expect("literal UNC percent");
+        assert_eq!(literal.share, "100% ready");
+        let entries = linux_drives_from_proc_mounts("server:/export /mnt/nfs nfs rw 0 0");
+        assert!(entries[0].smb_identity.is_none());
+    }
+
+    #[test]
+    fn windows_unc_probe_preserves_exact_smb_identity() {
+        let root = r"\\NAS.local.\Team Files\";
+        let rows = [WindowsProbeRow {
+            root,
+            label: "spoof on other-host",
+            drive_type: WINDOWS_DRIVE_REMOTE,
+        }];
+        let entries = windows_drives_from_probe_rows(&rows, None);
+        let identity = entries[0]
+            .smb_identity
+            .as_ref()
+            .expect("UNC endpoint metadata");
+        assert_eq!(
+            identity,
+            &SmbIdentity::new("nas.local", "Team Files").expect("fixture identity")
+        );
     }
 }

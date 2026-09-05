@@ -4720,6 +4720,7 @@ mod tests {
                     availability: helm_api::LocationAvailability::Available,
                     total_bytes: Some(128 * gib),
                     available_bytes: Some(8 * gib),
+                    smb_identity: None,
                 },
                 helm_api::LocationInfo {
                     id: "fixture".to_string(),
@@ -4729,6 +4730,7 @@ mod tests {
                     availability: helm_api::LocationAvailability::Available,
                     total_bytes: Some(256 * gib),
                     available_bytes: Some(12 * gib),
+                    smb_identity: None,
                 },
             ],
         ));
@@ -4774,6 +4776,7 @@ mod tests {
                 availability: helm_api::LocationAvailability::Unavailable,
                 total_bytes: None,
                 available_bytes: None,
+                smb_identity: None,
             }],
         ));
         app.mode = UiMode::Locations;
@@ -5528,7 +5531,12 @@ mod tests {
         assert!(!saved.to_ascii_lowercase().contains("password"));
     }
 
-    fn smb_network_drive(root: &std::path::Path, label: &str) -> helm_platform::drives::DriveEntry {
+    fn smb_network_drive(
+        root: &std::path::Path,
+        label: &str,
+        host: &str,
+        share: &str,
+    ) -> helm_platform::drives::DriveEntry {
         helm_platform::drives::DriveEntry {
             root: root.to_path_buf(),
             label: label.to_owned(),
@@ -5536,6 +5544,7 @@ mod tests {
             access: helm_platform::drives::DriveAccess::Reachable,
             total_bytes: None,
             available_bytes: None,
+            smb_identity: helm_platform::drives::SmbIdentity::new(host, share),
         }
     }
 
@@ -5564,8 +5573,8 @@ mod tests {
         std::fs::create_dir_all(&matching_root).expect("matching share root");
         std::fs::create_dir_all(&loser_root).expect("loser network root");
 
-        let loser_entry = smb_network_drive(&loser_root, &format!("{host}-docs"));
-        let winner_entry = smb_network_drive(&matching_root, host);
+        let loser_entry = smb_network_drive(&loser_root, &format!("{host}-docs"), host, "docs");
+        let winner_entry = smb_network_drive(&matching_root, host, host, share);
         let winner = helm_core::Location::from_drive_entry(&winner_entry);
         let loser = helm_core::Location::from_drive_entry(&loser_entry);
         let sftp_loser = helm_core::sftp_location_id("", host, 0, "/");
