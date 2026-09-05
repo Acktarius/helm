@@ -26,6 +26,9 @@ const LIVE_REGISTRY: CommandInfo[] = [
   command("file.move", "Move", ["F6"]),
   command("file.rename", "Rename", ["Shift+F6"]),
   command("select.toggle_size", "Calculate Directory Size", ["Space"]),
+  command("file.open_with", "Open With", []),
+  command("file.copy_names", "Copy Names to Clipboard", []),
+  command("file.properties", "Properties", []),
 ];
 
 describe("context-menu registry projector", () => {
@@ -87,6 +90,7 @@ describe("context-menu registry projector", () => {
       { kind: "separator", testId: "context-menu-separator-1" },
       { kind: "separator", testId: "context-menu-separator-2" },
       { kind: "separator", testId: "context-menu-separator-3" },
+      { kind: "separator", testId: "context-menu-separator-4" },
     ]);
     expect(separators.every((entry) => !("id" in entry))).toBe(true);
     expect(projectContextMenu([command("file.copy", "Copy")])).toEqual([

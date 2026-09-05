@@ -395,6 +395,22 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             None,
         ),
+        // desktop-file-tools task 5.1: UI entry points (ADR-0051 shape).
+        // Core does the bounded work behind `Command::PrepareFileTool`; these
+        // ids exist so the palette can find them, a keymap can bind them, and
+        // the desktop context menu can label them from the live registry.
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("file.properties"),
+            "Properties",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("file.open_with"),
+            "Open With",
+            Category::File,
+            None,
+        ),
         CommandMeta::new::<NameArgs>(
             CommandId::new("file.rename"),
             "Rename in Place",
@@ -1525,6 +1541,45 @@ mod tests {
             ranked.iter().any(|m| m.id.as_str() == "file.copy_path"),
             "fuzzy must find file.copy_path for a subsequence of its title"
         );
+    }
+
+    /// desktop-file-tools task 5.1: Properties and Open With are UI
+    /// entry-point commands (ADR-0051 shape — the shell opens a dialog after
+    /// a successful no-op execute, same precedent as `palette.open` /
+    /// `ui.settings_open`). The registry is what makes them discoverable in
+    /// the palette, bindable in a keymap, and label-able in the desktop
+    /// context menu. `NoArgs`, `File` category, and NO default binding —
+    /// Total Commander's Alt+Enter/Ctrl+Q chords are already taken here, so
+    /// palette- and menu-reachable is the whole contract for this slice.
+    /// Dispatch behavior (succeeds, mutates nothing) lives in
+    /// `workspace::commands`'s tests.
+    #[test]
+    fn file_properties_and_open_with_are_enumerable_ui_entry_points() {
+        let registry = build_registry();
+        let no_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>();
+
+        for (id, title) in [
+            ("file.properties", "Properties"),
+            ("file.open_with", "Open With"),
+        ] {
+            let meta = registry
+                .enumerate()
+                .into_iter()
+                .find(|m| m.id.as_str() == id)
+                .unwrap_or_else(|| panic!("{id} must be in the catalog"));
+            assert_eq!(meta.title, title);
+            assert_eq!(meta.category, Category::File);
+            assert_eq!(meta.default_binding, None);
+            assert_eq!(meta.args_schema, no_args_schema);
+
+            let ranked = registry.fuzzy_match(meta.title);
+            assert!(
+                ranked.iter().any(|m| m.id.as_str() == id),
+                "fuzzy must find {id} for its title {:?}",
+                meta.title
+            );
+        }
     }
 
     #[test]

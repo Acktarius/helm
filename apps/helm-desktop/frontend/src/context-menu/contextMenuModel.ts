@@ -26,6 +26,7 @@ export const CONTEXT_MENU_ROSTER: readonly ContextMenuRosterEntry[] = [
   { kind: "command", id: "nav.enter" },
   { kind: "command", id: "view.open" },
   { kind: "command", id: "file.edit" },
+  { kind: "command", id: "file.open_with" },
   { kind: "separator" },
   { kind: "command", id: "file.clipboard_copy" },
   { kind: "command", id: "file.clipboard_cut" },
@@ -37,7 +38,10 @@ export const CONTEXT_MENU_ROSTER: readonly ContextMenuRosterEntry[] = [
   { kind: "command", id: "file.trash" },
   { kind: "separator" },
   { kind: "command", id: "file.copy_path" },
+  { kind: "command", id: "file.copy_names" },
   { kind: "command", id: "select.toggle_size" },
+  { kind: "separator" },
+  { kind: "command", id: "file.properties" },
 ];
 
 function slugId(id: string): string {

@@ -4,7 +4,8 @@
  * UI entry-point no-ops (`palette.open`, `nav.history_list`,
  * `panel.drive_menu`, `ui.settings_open`), name-needed `hotlist.go`,
  * `view.open` (F3 — core already armed the session), `find.start` (Alt+F7),
- * and `file.multi_rename.preview` (Ctrl+M) all open shell chrome after the
+ * `file.multi_rename.preview` (Ctrl+M), and the file-tool entry points
+ * `file.properties` / `file.open_with` all open shell chrome after the
  * command id is known — the shell must not special-case only the key path.
  */
 
@@ -20,7 +21,9 @@ export type ShellOverlayTarget =
   | "viewer"
   | "find"
   | "multi-rename"
-  | "connections";
+  | "connections"
+  | "file-properties"
+  | "open-with";
 
 /** Which overlay the shell should open for this command id, if any. */
 export function shellOverlayForCommand(id: string): ShellOverlayTarget | null {
@@ -34,6 +37,8 @@ export function shellOverlayForCommand(id: string): ShellOverlayTarget | null {
   if (id === "find.start") return "find";
   if (id === "file.multi_rename.preview") return "multi-rename";
   if (id === "connections.manager_open") return "connections";
+  if (id === "file.properties") return "file-properties";
+  if (id === "file.open_with") return "open-with";
   return null;
 }
 

@@ -1,7 +1,11 @@
 import { ClipboardController, isClipboardCommand } from "./clipboard/controller";
 import { clipboardNative } from "./clipboard/native";
 import { renderedFileSource } from "./panel/fileSource";
-import type { FileSource, FileDestination } from "./generated/api";
+import type { FileSource, FileDestination, FileToolPurpose, ProviderKind } from "./generated/api";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { NativeDragController, type NativeDragEvent } from "./panel/nativeDrag";
+import { PointerDrag } from "./panel/pointerDrag";
 /**
  * The app: two panes, their tab strips, the keyboard, and invalidation.
  *
@@ -31,10 +35,9 @@ import {
   reportContextMenuResult,
   type ContextMenuAutorunObservation,
 } from "./context-menu/contextMenuAutorun";
-import { autorunRequested, runAcceptance } from "./acceptance";
+import { autorunRequested, enableInstrumentationForAutorun, runAcceptance } from "./acceptance";
 import { onJobUpdated, onListingInvalidated, onLocationsChanged } from "./events";
 import {
-  enableInstrumentation,
   eventCount,
   panelUnderTest,
   recordEvent,
@@ -100,6 +103,7 @@ import {
   sftpLocationId,
 } from "./overlays/connections";
 import { ConnectionsOverlay } from "./overlays/ConnectionsOverlay";
+import { FileToolsOverlay } from "./overlays/FileToolsOverlay";
 import { ReconnectNotice } from "./overlays/ReconnectNotice";
 import {
   dismissReconnectNotice,
@@ -128,7 +132,7 @@ import {
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { FilePanel } from "./panel/FilePanel";
 import { runPaneCapacityHydration } from "./panel/paneCapacity";
-import { emptyDragState, type DragSource, type DropRequest } from "./panel/dragDrop";
+import { emptyDragState, type DropRequest } from "./panel/dragDrop";
 import {
   createDragDropOrchestrator,
   type DragFeedback,
@@ -348,8 +352,7 @@ function Pane(props: {
   /** Row/listbox menu intent: shell owns cursor placement and popup state. */
   onContextMenu: (intent: ContextMenuIntent) => void;
   dragFeedback: DragFeedback | null;
-  onDragStart: (source: DragSource) => void;
-  onDragEnd: () => void;
+  onPointerDragDown: (source: FileSource, kind: ProviderKind, x: number, y: number) => void;
   onDragOver: (request: DropRequest) => DragFeedback | null;
   onDragLeave: (pane: PaneSide) => void;
   onDrop: (request: DropRequest) => void;
@@ -479,8 +482,7 @@ function Pane(props: {
                 }
                 onRowActivate={(index) => props.onRowActivate(props.pane.side, index)}
                 onContextMenu={props.onContextMenu}
-                onDragStart={props.onDragStart}
-                onDragEnd={props.onDragEnd}
+                onPointerDragDown={props.onPointerDragDown}
               />
             }
           >
@@ -560,6 +562,35 @@ function App(props: AppProps) {
   });
   const dragOver = (request: DropRequest) => dragDrop.over(request);
   const dropOnPane = (request: DropRequest) => void dragDrop.drop(request);
+  const nativeDrag = new NativeDragController({
+    prepare: source => coreCommands.capture(() => invoke<number>("drag_prepare", {source})),
+    start: (id, x, y) => invoke("drag_start", {id, x, y}),
+    cancel: id => invoke("drag_cancel", {id}),
+    finish: (id, accepted) => invoke("drag_finish", {id, accepted}),
+    importFiles: async (destination, paths, move) => {
+      const result = await coreCommands.dispatch({ImportFiles: {destination, sources: paths,
+        intent: move ? "Move" : "Copy", conflict: "Ask", error: "Continue"}});
+      if (result == null || !("JobQueued" in result)) throw new Error("The dropped files did not return a queued job.");
+      return result.JobQueued;
+    },
+    feedback: setDragFeedback,
+    message: setMessage,
+    accepted: job => { void queue.onJobUpdated(job); },
+    sourceEnded: () => pointerDrag.cancel(),
+  });
+  const beginNativeDrag = (source: FileSource, kind: ProviderKind, x: number, y: number) => nativeDrag.begin(source, kind, x, y);
+  const pointerDrag = new PointerDrag({native: beginNativeDrag, start: source => dragDrop.start(source),
+    over: request => dragDrop.over(request), drop: request => void dragDrop.drop(request), cancel: () => dragDrop.cancel()});
+  const pointerDragDown = (source: FileSource, kind: ProviderKind, x: number, y: number) => pointerDrag.down(source, kind, x, y);
+  function nativeDropTarget(event: {x: number; y: number}): FileDestination | null {
+    const element = document.elementFromPoint(event.x, event.y)?.closest<HTMLElement>(".pane[data-side]");
+    const side = element?.dataset.side;
+    const snapshot = workspace();
+    if ((side !== "left" && side !== "right") || snapshot == null || workspace.error != null) return null;
+    const pane = snapshot[side];
+    const tab = pane.tabs.find(tab => tab.tab === pane.active_tab);
+    return tab == null ? null : {pane: side, tab: tab.tab, path: tab.path};
+  }
   // Shell queue attach status — surface prepare/attach failures in the statusbar.
   const [queueError, setQueueError] = createSignal<string | null>(null);
   const [writesAvailable, setWritesAvailable] = createSignal(true);
@@ -614,6 +645,10 @@ function App(props: AppProps) {
   // Connection manager (phase-7-iii). Palette-opened via connections.manager_open;
   // no default chord (V2 D12).
   const [connectionsOpen, setConnectionsOpen] = createSignal(false);
+  // Properties / Open With dialog (desktop-file-tools). Opened after the
+  // `file.properties` / `file.open_with` UI entry command executes; the
+  // purpose doubles as the open flag so only one file tool is ever up.
+  const [fileToolPurpose, setFileToolPurpose] = createSignal<FileToolPurpose | null>(null);
   // Ctrl+Q quick-view (first-class-file-preview): enablement is CORE
   // workspace state, read from the snapshot — no local flag to drift or be
   // lost on restart. The shell keeps only a reload revision the inactive
@@ -2864,6 +2899,8 @@ function App(props: AppProps) {
       else if (target === "find") setFindOpen(true);
       else if (target === "multi-rename") setMultiRenameOpen(true);
       else if (target === "connections") setConnectionsOpen(true);
+      else if (target === "file-properties") setFileToolPurpose("Properties");
+      else if (target === "open-with") setFileToolPurpose("OpenWith");
     });
   }
 
@@ -2912,6 +2949,13 @@ function App(props: AppProps) {
       clearOpen: () => setMultiRenameOpen(false),
       focusPane: () => focusPaneRows(resolveActiveSide()),
     });
+  }
+
+  /** Esc / Close — clear the open signal and restore pane focus. The core
+   *  request itself is released by the dialog's own `CloseFileTool`. */
+  function closeFileToolOverlay() {
+    setFileToolPurpose(null);
+    focusPaneRows(resolveActiveSide());
   }
 
   function closeConnectionsOverlay() {
@@ -3259,6 +3303,7 @@ function App(props: AppProps) {
         findOpen: findOpen(),
         multiRenameOpen: multiRenameOpen(),
         connectionsOpen: connectionsOpen(),
+        fileToolOpen: fileToolPurpose() != null,
         contextMenuOpen: contextMenuIntent() != null,
       }),
       activeTab: activeTabId,
@@ -3299,6 +3344,48 @@ function App(props: AppProps) {
   }
 
   onMount(() => {
+    let suppressDragClick = false;
+    const resetDragClick = () => { suppressDragClick = false; pointerDrag.cancel(); nativeDrag.releasePointer(); };
+    const moveDragPointer = (event: MouseEvent) => {
+      if (!pointerDrag.tracking) return;
+      if (pointerDrag.move(event.clientX, event.clientY, (event.buttons & 1) !== 0, event.shiftKey, event.ctrlKey,
+        nativeDropTarget({x: event.clientX, y: event.clientY}))) { suppressDragClick = true; event.preventDefault(); }
+    };
+    const releaseDragPointer = (event: MouseEvent) => {
+      if (pointerDrag.tracking) pointerDrag.up(event.shiftKey, event.ctrlKey, nativeDropTarget({x: event.clientX, y: event.clientY}));
+      nativeDrag.releasePointer();
+    };
+    const afterDragClick = (event: MouseEvent) => { if (suppressDragClick) { suppressDragClick = false; event.preventDefault(); event.stopImmediatePropagation(); } };
+    // Escape mid-drag cancels the internal gesture (a native gesture's own
+    // cancellation is the native adapter's business, not this listener's —
+    // `PointerDrag.key` already refuses when the tracked gesture is native).
+    // Capture phase so this runs, and can stop propagation, before the
+    // ordinary keydown/routeKeyDown pipeline below sees the same Escape.
+    const cancelDragOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && pointerDrag.key("Escape")) {
+        suppressDragClick = false;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+    window.addEventListener("mousemove", moveDragPointer, {passive: false});
+    window.addEventListener("mousedown", resetDragClick, true);
+    window.addEventListener("mouseup", releaseDragPointer);
+    window.addEventListener("click", afterDragClick, true);
+    window.addEventListener("keydown", cancelDragOnEscape, true);
+    const nativeDragListener = listen<NativeDragEvent>("helm-native-drag", ({payload}) => {
+      void nativeDrag.event(payload, nativeDropTarget(payload));
+    });
+    onCleanup(() => {
+      nativeDrag.dispose();
+      pointerDrag.cancel();
+      window.removeEventListener("mousemove", moveDragPointer);
+      window.removeEventListener("mousedown", resetDragClick, true);
+      window.removeEventListener("mouseup", releaseDragPointer);
+      window.removeEventListener("click", afterDragClick, true);
+      window.removeEventListener("keydown", cancelDragOnEscape, true);
+      void nativeDragListener.then(unlisten => unlisten());
+    });
     window.addEventListener("keydown", (event) => void onKeyDown(event));
     window.addEventListener("keyup", onKeyUp);
     // A partial chord should not survive the window losing focus: the user
@@ -3448,10 +3535,10 @@ function App(props: AppProps) {
 
     // An acceptance run drives this same window: same assets, same code path,
     // measured. A separate build would measure something other than what
-    // ships.
+    // ships. Collection itself was already turned on in boot, before the
+    // panes mounted and registered — see `enableInstrumentationForAutorun`.
     void autorunRequested().then((wanted) => {
       if (!wanted) return;
-      enableInstrumentation();
       void runAcceptance({
         scroller: panelUnderTest,
         renderedRows: renderedRowCount,
@@ -3583,8 +3670,7 @@ function App(props: AppProps) {
                   onRowActivate={(side, index) => void activateRowFromMouse(side, index)}
                   onContextMenu={(intent) => void openContextMenu(intent)}
                   dragFeedback={dragFeedback()}
-                  onDragStart={(source) => dragDrop.start(source)}
-                  onDragEnd={() => dragDrop.end()}
+                  onPointerDragDown={pointerDragDown}
                   onDragOver={dragOver}
                   onDragLeave={(pane) => dragDrop.leave(pane)}
                   onDrop={dropOnPane}
@@ -3618,8 +3704,7 @@ function App(props: AppProps) {
                   onRowActivate={(side, index) => void activateRowFromMouse(side, index)}
                   onContextMenu={(intent) => void openContextMenu(intent)}
                   dragFeedback={dragFeedback()}
-                  onDragStart={(source) => dragDrop.start(source)}
-                  onDragEnd={() => dragDrop.end()}
+                  onPointerDragDown={pointerDragDown}
                   onDragOver={dragOver}
                   onDragLeave={(pane) => dragDrop.leave(pane)}
                   onDrop={dropOnPane}
@@ -3778,6 +3863,15 @@ function App(props: AppProps) {
           onClose={() => closeMultiRenameOverlay()}
         />
       </Show>
+      <Show when={fileToolPurpose()}>
+        {(purpose) => (
+          <FileToolsOverlay
+            purpose={purpose()}
+            source={() => renderedFileSource(resolveActiveSide())}
+            onClose={() => closeFileToolOverlay()}
+          />
+        )}
+      </Show>
       <Show when={connectionsOpen()}>
         <ConnectionsOverlay
           resumeOnMount
@@ -3906,7 +4000,10 @@ if (!root) {
 // (`shouldShowIntro`) — a `null` snapshot (query failed) means "don't show
 // it": an intro that cannot confirm `first_run_seen` has nothing honest to
 // render from the registry either.
-void loadAndApplyTheme().then((settings) => {
+// Instrumentation is settled in the same pre-render step, for the reason
+// `enableInstrumentationForAutorun` records: panels register at mount, and a
+// collector switched on after that mount measures nothing.
+void Promise.all([loadAndApplyTheme(), enableInstrumentationForAutorun()]).then(([settings]) => {
   render(
     () => (
       <ErrorBoundary

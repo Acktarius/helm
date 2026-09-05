@@ -16,8 +16,10 @@ interface Dependencies {
   message: (text: string) => void;
   accepted: (job: number, cut: boolean) => void;
 }
+/** Text exports: no native OS path is required, and none is offered. */
+const TEXT_EXPORTS = ["file.copy_path", "file.copy_names"];
 export function isClipboardCommand(id: string): boolean {
-  return ["file.clipboard_copy", "file.clipboard_cut", "file.clipboard_paste", "file.copy_path"].includes(id);
+  return ["file.clipboard_copy", "file.clipboard_cut", "file.clipboard_paste", ...TEXT_EXPORTS].includes(id);
 }
 /** Own only native action lifetime; storage and retries belong to core's queue. */
 export class ClipboardController {
@@ -49,11 +51,16 @@ export class ClipboardController {
         this.deps.message(`Queued ${read.Offer.files.cut ? "move" : "copy"} as job ${accepted}.`);
       } else {
         if (source === null || source.source_id === 0) throw new Error("The rendered file source is unavailable; wait for the pane and try again.");
-        const native = id !== "file.copy_path";
+        const native = !TEXT_EXPORTS.includes(id);
         const result = await this.deps.gateway.capture(() => this.deps.query({ExportFiles: {...source, require_native: native}}));
         if (!("FileExport" in result)) throw new Error("The source capture was unavailable.");
         if (!native) {
-          await this.deps.native.write({Text:result.FileExport.entries.map(entry=>entry.os_path ?? entry.path).join("\n")});
+          // Copy Names exports the exact captured `name`; Copy Path the
+          // OS-accessible location. Neither is derived from the other.
+          const text = id === "file.copy_names"
+            ? result.FileExport.entries.map(entry=>entry.name)
+            : result.FileExport.entries.map(entry=>entry.os_path ?? entry.path);
+          await this.deps.native.write({Text:text.join("\n")});
         } else {
           const paths=result.FileExport.entries.map(entry=> {
             if (entry.os_path == null) throw new Error("These files have no native OS paths; copy them locally first.");

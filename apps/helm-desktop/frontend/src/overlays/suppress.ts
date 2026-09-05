@@ -39,6 +39,9 @@ export interface OverlayChordState {
   /** Connection manager overlay (phase-7-iii). Palette-opened; workspace
    *  chords must not leak while the form / list / TOFU prompt own focus. */
   connectionsOpen: boolean;
+  /** Properties / Open With dialog (desktop-file-tools). Optional so callers
+   *  written before it keep type-checking; absent reads as closed. */
+  fileToolOpen?: boolean;
   /** File context menu. Its own key handler owns menu traversal; unhandled
    *  bound keys must not leak through to workspace commands. */
   contextMenuOpen: boolean;
@@ -61,6 +64,7 @@ export function shouldSuppressChords(state: OverlayChordState): boolean {
     state.findOpen ||
     state.multiRenameOpen ||
     state.connectionsOpen ||
+    state.fileToolOpen === true ||
     state.contextMenuOpen
   );
 }
