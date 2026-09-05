@@ -62,6 +62,7 @@ mod connections;
 mod cursor;
 mod edit;
 mod events;
+mod file_properties;
 mod file_tools;
 mod find;
 mod history;
@@ -368,6 +369,12 @@ pub struct Workspace {
     /// inject [`helm_platform::opener::FakeOpener`] via
     /// [`Self::set_system_opener`].
     system_opener: Arc<dyn helm_platform::opener::SystemOpener>,
+    /// Injectable system Properties-dialog route (`file.properties`).
+    /// Production uses [`helm_platform::file_properties::OsSystemProperties`];
+    /// tests inject [`helm_platform::file_properties::FakeSystemProperties`]
+    /// via [`Self::set_system_properties`]. Core only ever asks it whether the
+    /// route is reachable — the handoff itself is the shell's, off this lock.
+    system_properties: Arc<dyn helm_platform::file_properties::SystemProperties>,
     /// Last multi-rename preview rows (`file.multi_rename.preview` / apply).
     multi_rename_preview: Option<Vec<crate::PreviewRow>>,
     /// Last apply job, used only to compare preview ownership with global undo.
@@ -600,6 +607,7 @@ impl Workspace {
             editor_launcher: edit::default_editor_launcher(),
             terminal_launcher: terminal::default_terminal_launcher(),
             system_opener: open_system::default_system_opener(),
+            system_properties: file_properties::default_system_properties(),
             multi_rename_preview: None,
             last_multi_rename_apply_job: None,
         })

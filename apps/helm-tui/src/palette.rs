@@ -182,6 +182,7 @@ mod tests {
         CommandInfo {
             id: id.into(),
             title: title.into(),
+            description: None,
             category: Category::Palette,
             bindings: bindings.iter().map(|binding| (*binding).into()).collect(),
             args_schema: json!({"type": "null"}),

@@ -506,6 +506,34 @@ pub enum FileToolPurpose {
     OpenWith,
 }
 
+/// Which Properties dialog Helm opens for one chosen set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum PropertiesRouteKind {
+    /// The operating system's own dialog, for exactly the paths reported.
+    System,
+    /// Helm's own bounded dialog, for the whole captured set.
+    Fallback,
+}
+
+/// The decided Properties route for one chosen set — see
+/// [`Query::PropertiesRoute`], which computes it without opening anything.
+///
+/// All-or-nothing by construction: [`Self::paths`] is either every entry's
+/// exact OS path or empty. A caller can neither split one request across both
+/// dialogs nor drop an entry to make the system route apply, because it is
+/// never handed a partial list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PropertiesRoute {
+    pub route: PropertiesRouteKind,
+    /// Why the system dialog was not used. `Some` exactly when `route` is
+    /// [`PropertiesRouteKind::Fallback`] — a fallback is always explained, and
+    /// the shell shows this text rather than substituting its dialog silently.
+    pub reason: Option<String>,
+    /// The exact OS paths to hand to the system dialog, in chosen order.
+    /// Empty unless `route` is [`PropertiesRouteKind::System`].
+    pub paths: Vec<String>,
+}
+
 /// Pending/Launching can be polled; Failed carries an actionable error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum FileToolState {
@@ -598,6 +626,31 @@ pub enum Query {
         generation: u64,
         fallback_index: Option<u64>,
         require_native: bool,
+    },
+    /// Which Properties dialog `source`'s chosen set would open, and why.
+    ///
+    /// Asking decides; it never opens anything, reads no file contents and
+    /// mutates nothing — so a headless caller (`helm-cli`) can learn the route
+    /// with no desktop session at all. The answer is
+    /// [`QueryResult::PropertiesRoute`].
+    PropertiesRoute {
+        source: FileSource,
+        /// Also ask the platform whether the route is reachable on this
+        /// machine, instead of deciding from the chosen set alone.
+        ///
+        /// Off by default, and the **desktop leaves it off on purpose**:
+        /// availability is a bounded *native* call, and a shell answers this
+        /// query while holding its one workspace lock, so probing here would
+        /// stall navigation and the panel poll for as long as that call's
+        /// guard (5 s on Linux — two bus questions at 2 s each plus grace).
+        /// The desktop learns an absent route from the handoff itself, which
+        /// runs off the lock and comes back with the platform's own reason
+        /// into the same fallback dialog.
+        ///
+        /// `helm-cli` sets it: a scripted headless session holds no UI lock,
+        /// and "which route would this machine take" is exactly its question.
+        #[serde(default)]
+        probe_support: bool,
     },
     /// Request a bounded window of listing rows for `tab`, addressed by its
     /// opaque [`TabId`] rather than by path — two tabs open on the same
@@ -789,6 +842,8 @@ pub enum QueryResult {
     FileTool(FileToolWindow),
     /// Answers [`Query::ExportFiles`].
     FileExport(FileExport),
+    /// Answers [`Query::PropertiesRoute`] — the decision only; nothing opened.
+    PropertiesRoute(PropertiesRoute),
     /// Answers [`Query::ListWindow`].
     Window(WindowResult),
     /// Answers [`Query::Workspace`].
@@ -1534,6 +1589,11 @@ pub struct WorkspaceSnapshot {
 pub struct CommandInfo {
     pub id: String,
     pub title: String,
+    /// One sentence about what running this command actually does, when the
+    /// title cannot carry it — `helm_core::CommandMeta::description`. `None`
+    /// for the commands whose title says everything, so this is additive for
+    /// every existing client.
+    pub description: Option<String>,
     pub category: Category,
     /// EVERY chord this command is currently bound at in the active
     /// keymap — not a single representative chord. Several commands are
@@ -3039,6 +3099,7 @@ mod tests {
         let info = CommandInfo {
             id: "hotlist.go".into(),
             title: "Go to Hotlist Entry".into(),
+            description: None,
             category: Category::Hotlist,
             bindings: Vec::new(),
             args_schema: json!({
@@ -3106,6 +3167,7 @@ mod tests {
             CommandInfo {
                 id: "nav.parent".into(),
                 title: "Parent Directory".into(),
+                description: None,
                 category: Category::Navigation,
                 bindings: vec!["Backspace".into(), "Ctrl+PgUp".into()],
                 args_schema: json!({"type": "null"}),
@@ -3115,6 +3177,7 @@ mod tests {
             CommandInfo {
                 id: "hotlist.go".into(),
                 title: "Go to Hotlist Entry".into(),
+                description: None,
                 category: Category::Hotlist,
                 bindings: Vec::new(),
                 args_schema: json!({
@@ -3304,6 +3367,7 @@ mod tests {
             query_result_commands: QueryResult::Commands(vec![CommandInfo {
                 id: "hotlist.go".into(),
                 title: "Go to Hotlist Entry".into(),
+                description: None,
                 category: Category::Hotlist,
                 bindings: vec!["Ctrl+D".to_string()],
                 args_schema: json!({

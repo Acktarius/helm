@@ -109,6 +109,13 @@ pub struct CommandMeta {
     /// command-registry spec's note that default bindings are data, not
     /// behavior. `None` means unbound by default.
     pub default_binding: Option<&'static str>,
+    /// One sentence about what running this command actually does, when the
+    /// title cannot carry it. `None` for the commands whose title says
+    /// everything — this field exists for the ones where it does not, such as
+    /// `file.properties`, which opens the operating system's dialog and falls
+    /// back to Helm's own (command-registry spec, "The Properties command
+    /// describes what it actually opens").
+    pub description: Option<&'static str>,
 }
 
 impl CommandMeta {
@@ -131,6 +138,14 @@ impl CommandMeta {
             category,
             args_schema,
             default_binding,
+            description: None,
         }
+    }
+
+    /// Attach the longer description enumeration carries alongside the title.
+    #[must_use]
+    pub fn with_description(mut self, description: &'static str) -> Self {
+        self.description = Some(description);
+        self
     }
 }

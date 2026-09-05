@@ -399,11 +399,26 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         // Core does the bounded work behind `Command::PrepareFileTool`; these
         // ids exist so the palette can find them, a keymap can bind them, and
         // the desktop context menu can label them from the live registry.
+        // system-file-properties task 5.1: this command usually opens the
+        // operating system's own Properties dialog, and falls back to Helm's
+        // bounded one when an entry has no OS path or the route is
+        // unavailable. Both routes are named — in the DESCRIPTION, which is
+        // what this field was added for. The title stays "Properties": it is
+        // the Total Commander name docs/tc-migration.md teaches, and a title
+        // naming one of two routes would read as a promise on the machines
+        // this change is most careful about — a seat with no `FileManager1`,
+        // or a user who mostly browses archives and remote mounts, would see
+        // "System Dialog" forever on a command that never opens one.
         CommandMeta::new::<NoArgs>(
             CommandId::new("file.properties"),
             "Properties",
             Category::File,
             None,
+        )
+        .with_description(
+            "Opens the operating system's Properties dialog for the chosen files; \
+             falls back to Helm's own bounded dialog, stating why, when an entry \
+             has no OS path or the system dialog is unavailable.",
         ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("file.open_with"),
@@ -1580,6 +1595,51 @@ mod tests {
                 meta.title
             );
         }
+    }
+
+    /// system-file-properties task 5.1 (command-registry spec, "The
+    /// Properties command describes what it actually opens"): after this
+    /// change `file.properties` usually opens the *operating system's* dialog,
+    /// and only falls back to Helm's own. Enumerated metadata that said
+    /// nothing about either dialog would describe the behaviour this change
+    /// replaced — so the DESCRIPTION names both routes, while the title keeps
+    /// the plain Total Commander name (see the catalog entry's comment: a
+    /// title naming the system dialog promises a route some machines never
+    /// take).
+    #[test]
+    fn the_properties_command_names_the_system_dialog_and_its_fallback() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|m| m.id.as_str() == "file.properties")
+            .expect("file.properties must be in the catalog");
+
+        assert_eq!(
+            meta.title, "Properties",
+            "the title names the command, not one of the two routes it may take"
+        );
+        let description = meta
+            .description
+            .expect("file.properties must carry a description");
+        let lowered = description.to_lowercase();
+        for phrase in ["operating system", "falls back"] {
+            assert!(
+                lowered.contains(phrase),
+                "the description must name the system dialog and its fallback, \
+                 missing {phrase:?}: {description:?}"
+            );
+        }
+        // Every other command keeps its `None`: this field is additive, not a
+        // new obligation on the whole catalog.
+        assert_eq!(
+            registry
+                .enumerate()
+                .into_iter()
+                .find(|m| m.id.as_str() == "file.open_with")
+                .and_then(|m| m.description),
+            None
+        );
     }
 
     #[test]

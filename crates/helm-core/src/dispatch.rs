@@ -803,6 +803,15 @@ fn handle_query_core(
                 require_native,
             )?))
         }
+        Query::PropertiesRoute {
+            source,
+            probe_support,
+        } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::PropertiesRoute(
+                workspace.properties_route(source, probe_support)?,
+            ))
+        }
         Query::ListWindow { tab, offset, len } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             // `query_list_window` reconciles a watch `Rescan` and applies a
@@ -1499,6 +1508,7 @@ fn commands_snapshot(
         .map(|meta| CommandInfo {
             id: meta.id.to_string(),
             title: meta.title.to_owned(),
+            description: meta.description.map(str::to_owned),
             category: to_api_category(meta.category),
             bindings: bindings_for(keymap, meta.id.as_str()),
             // `meta.args_schema` is already computed once at catalog

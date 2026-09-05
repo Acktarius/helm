@@ -1504,6 +1504,13 @@ expression: rendered
         "category": {
           "$ref": "#/definitions/Category"
         },
+        "description": {
+          "description": "One sentence about what running this command actually does, when the title cannot carry it — `helm_core::CommandMeta::description`. `None` for the commands whose title says everything, so this is additive for every existing client.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -3235,6 +3242,52 @@ expression: rendered
         }
       }
     },
+    "PropertiesRoute": {
+      "description": "The decided Properties route for one chosen set — see [`Query::PropertiesRoute`], which computes it without opening anything.\n\nAll-or-nothing by construction: [`Self::paths`] is either every entry's exact OS path or empty. A caller can neither split one request across both dialogs nor drop an entry to make the system route apply, because it is never handed a partial list.",
+      "type": "object",
+      "required": [
+        "paths",
+        "route"
+      ],
+      "properties": {
+        "paths": {
+          "description": "The exact OS paths to hand to the system dialog, in chosen order. Empty unless `route` is [`PropertiesRouteKind::System`].",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reason": {
+          "description": "Why the system dialog was not used. `Some` exactly when `route` is [`PropertiesRouteKind::Fallback`] — a fallback is always explained, and the shell shows this text rather than substituting its dialog silently.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "route": {
+          "$ref": "#/definitions/PropertiesRouteKind"
+        }
+      }
+    },
+    "PropertiesRouteKind": {
+      "description": "Which Properties dialog Helm opens for one chosen set.",
+      "oneOf": [
+        {
+          "description": "The operating system's own dialog, for exactly the paths reported.",
+          "type": "string",
+          "enum": [
+            "System"
+          ]
+        },
+        {
+          "description": "Helm's own bounded dialog, for the whole captured set.",
+          "type": "string",
+          "enum": [
+            "Fallback"
+          ]
+        }
+      ]
+    },
     "ProviderKind": {
       "description": "Versioned provider identity exposed across the frontend API boundary.\n\nUnlike the evolving VFS-layer enum, this transport enum is exhaustive. A future wire variant is therefore an explicit schema-version change rather than something old clients silently accept.",
       "type": "string",
@@ -3331,6 +3384,32 @@ expression: rendered
                   "type": "integer",
                   "format": "uint64",
                   "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Which Properties dialog `source`'s chosen set would open, and why.\n\nAsking decides; it never opens anything, reads no file contents and mutates nothing — so a headless caller (`helm-cli`) can learn the route with no desktop session at all. The answer is [`QueryResult::PropertiesRoute`].",
+          "type": "object",
+          "required": [
+            "PropertiesRoute"
+          ],
+          "properties": {
+            "PropertiesRoute": {
+              "type": "object",
+              "required": [
+                "source"
+              ],
+              "properties": {
+                "probe_support": {
+                  "description": "Also ask the platform whether the route is reachable on this machine, instead of deciding from the chosen set alone.\n\nOff by default, and the **desktop leaves it off on purpose**: availability is a bounded *native* call, and a shell answers this query while holding its one workspace lock, so probing here would stall navigation and the panel poll for as long as that call's guard (5 s on Linux — two bus questions at 2 s each plus grace). The desktop learns an absent route from the handoff itself, which runs off the lock and comes back with the platform's own reason into the same fallback dialog.\n\n`helm-cli` sets it: a scripted headless session holds no UI lock, and \"which route would this machine take\" is exactly its question.",
+                  "default": false,
+                  "type": "boolean"
+                },
+                "source": {
+                  "$ref": "#/definitions/FileSource"
                 }
               }
             }
@@ -3744,6 +3823,19 @@ expression: rendered
           "properties": {
             "FileExport": {
               "$ref": "#/definitions/FileExport"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::PropertiesRoute`] — the decision only; nothing opened.",
+          "type": "object",
+          "required": [
+            "PropertiesRoute"
+          ],
+          "properties": {
+            "PropertiesRoute": {
+              "$ref": "#/definitions/PropertiesRoute"
             }
           },
           "additionalProperties": false
