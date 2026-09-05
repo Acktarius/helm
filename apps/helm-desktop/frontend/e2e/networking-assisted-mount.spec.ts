@@ -1,4 +1,5 @@
 /** Unified manual SFTP and discovered SMB flow in the packaged Tauri webview. */
+import { rm } from "node:fs/promises";
 import { createSmokeFixture } from "./helpers/fixture.ts";
 import {
   startDesktopWithFixture,
@@ -18,6 +19,7 @@ let desktop: RunningDesktop | undefined;
 test.beforeAll(async () => {
   const fixture = await createSmokeFixture();
   desktop = await startDesktopWithFixture(fixture, 45_000, {
+    HELM_FAKE_CREDENTIALS: "1",
     HELM_UI_AUTORUN: "networking",
     HELM_NETWORKING_PLAYWRIGHT: "1",
   });
@@ -26,6 +28,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   if (desktop) {
     await stopDesktop(desktop.process);
+    await rm(desktop.fixture.isolation, { recursive: true, force: true });
     desktop = undefined;
   }
 });
@@ -33,7 +36,7 @@ test.afterAll(async () => {
 test.describe("add network location", () => {
   test.use({ mode: "tauri" });
 
-  test("manual SFTP saves and discovered SMB previews and opens", async ({
+  test("manual SFTP saves explicitly and discovered SMB offers connection details", async ({
     tauriPage,
   }) => {
     test.setTimeout(120_000);
@@ -56,10 +59,7 @@ test.describe("add network location", () => {
     await expect(page.locator('[data-testid="network-location-type"]')).toHaveValue("sftp");
     await expect(manualDialog.locator('input[type="password"]')).toHaveCount(0);
     await page.locator('[data-testid="network-location-address"]').fill(MANUAL_ADDRESS);
-    await page.locator('[data-testid="network-location-fill-fields"]').click();
-    await expect(page.locator('[data-testid="network-location-host"]')).toHaveValue(
-      "manual-e2e.local",
-    );
+    await page.locator('[data-testid="network-location-save-location"]').click();
     await expect(page.locator('[data-testid="network-location-port"]')).toHaveValue("2202");
     await expect(page.locator('[data-testid="network-location-username"]')).toHaveValue(
       "e2e-user",
@@ -69,7 +69,7 @@ test.describe("add network location", () => {
     );
     await page.locator('[data-testid="network-location-nickname"]').fill(MANUAL_NICKNAME);
     await page.locator('[data-testid="network-location-auto-reconnect"]').check();
-    await page.locator('[data-testid="network-location-sftp-save"]').click();
+    await page.locator('[data-testid="network-location-save-only"]').click();
     let queried: { Connections: Array<Record<string, unknown>> } = { Connections: [] };
     await expect.poll(async () => {
       queried = await page.evaluate(
@@ -77,7 +77,8 @@ test.describe("add network location", () => {
       ) as { Connections: Array<Record<string, unknown>> };
       return queried.Connections.length;
     }, { timeout: 15_000 }).toBe(1);
-    await expect(manualDialog).toHaveCount(0);
+    await expect.poll(() => page.evaluate(`document.querySelector('[data-testid="add-network-location-overlay"]')?.textContent ?? ''`)).toContain("Saved. Not connected.");
+    await page.evaluate(`document.querySelector('[data-testid="network-location-close"]').click()`);
 
     expect(queried.Connections).toHaveLength(1);
     expect(queried.Connections[0]).toMatchObject({
@@ -99,44 +100,19 @@ test.describe("add network location", () => {
       'window.__TAURI_INTERNALS__.invoke("release_networking_discovery")',
     );
 
-    const assistedRow = locations
-      .locator('[role="option"]')
-      .filter({ hasText: ASSISTED_HOST });
-    await expect(assistedRow).toBeVisible({ timeout: 20_000 });
-    await assistedRow.click();
-
-    const dialog = page.locator('[data-testid="add-network-location-overlay"]');
-    await expect(dialog).toBeVisible();
-    await expect(page.locator('[data-testid="network-location-type"]')).toHaveValue("smb");
-    const inputs = dialog.locator("input");
-    await expect(inputs).toHaveCount(3);
-    await expect(dialog.locator('input[type="password"]')).toHaveCount(0);
-    const host = page.locator('[data-testid="network-location-host"]');
-    await expect(host).toHaveValue(ASSISTED_HOST);
-    await expect(host).not.toHaveAttribute("readonly", "");
-    const share = page.locator('[data-testid="network-location-share"]');
-    await expect(share).toBeFocused();
-    await expect(share).toHaveAttribute("required", "");
-
-    await share.fill(SHARE);
-    await expect(share).toHaveValue(SHARE);
-    await page.locator('[data-testid="network-location-smb-preview"]').click();
-    await expect(page.locator('[data-testid="network-location-smb-plan"]')).toBeVisible();
-    await expect(page.locator('[data-testid="network-location-smb-url"]')).toHaveText(
-      EXPECTED_URL,
-    );
-    const command = await page
-      .locator('[data-testid="network-location-smb-command"]')
-      .innerText();
-    expect(command.trim()).not.toBe("");
-
-    await page.locator('[data-testid="network-location-smb-copy"]').click();
-    await expect(dialog).toContainText("Command copied.");
-    await page.locator('[data-testid="network-location-smb-open"]').click();
-    await expect(dialog).toContainText("System file manager opened.");
-    await expect(dialog).toBeVisible();
-    await expect(page.locator('[data-testid="network-location-smb-url"]')).toHaveText(
-      EXPECTED_URL,
-    );
+    await expect.poll(() => page.evaluate(`document.querySelector('[data-server-host="assist-nas.local"]') !== null`), { timeout: 20_000 }).toBe(true);
+    await page.evaluate(`document.querySelector('[data-server-host="assist-nas.local"]').click()`);
+    await page.evaluate(`document.querySelector('[data-testid="network-manual-share"]').click()`);
+    await expect.poll(() => page.evaluate(`document.querySelector('[data-testid="network-location-address"]')?.value`)).toContain(ASSISTED_HOST);
+    await page.evaluate(`(() => { const share = document.querySelector('[data-testid="network-location-share"]'); share.value = ${JSON.stringify(SHARE)}; share.dispatchEvent(new InputEvent('input', {bubbles:true})); document.querySelector('[data-testid="add-network-location-overlay"] summary').click(); })()`);
+    await expect.poll(() => page.evaluate(`document.querySelector('[data-testid="network-location-smb-url"]')?.textContent`)).toBe(EXPECTED_URL);
+    expect(await page.evaluate(`document.querySelector('[data-testid="network-location-smb-command"]').textContent.trim().length`)).toBeGreaterThan(0);
+    expect(await page.evaluate(`document.querySelectorAll('[data-testid="add-network-location-overlay"] input[type="password"]').length`)).toBe(0);
+    await page.evaluate(`document.querySelector('[data-testid="network-location-connect"]').click()`);
+    // The fake opener records success but does not create this mount. The actual
+    // core must report that it cannot confirm a mount and must not navigate.
+    await expect.poll(() => page.evaluate(`document.querySelector('[data-testid="add-network-location-overlay"] [role="alert"]')?.textContent ?? ''`), {timeout: 20_000}).not.toBe("");
+    const state = await page.evaluate('window.__TAURI_INTERNALS__.invoke("run_query", {query:"Connections"})') as {Connections: unknown[]};
+    expect(state.Connections).toHaveLength(1);
   });
 });

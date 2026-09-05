@@ -1,5 +1,5 @@
 /** Network-location identity and reconnect recovery through the real Tauri webview. */
-import { writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { createSmokeFixture } from "./helpers/fixture.ts";
@@ -51,6 +51,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   if (desktop) {
     await stopDesktop(desktop.process);
+    await rm(desktop.fixture.isolation, { recursive: true, force: true });
     desktop = undefined;
   }
 });
@@ -135,7 +136,7 @@ test.describe("network location identity", () => {
       const locations = page.getByTestId("locations-overlay");
       await expect(locations).toBeVisible();
       const mounted = locations.locator(
-        `li[role="option"][aria-label^="${fixture.reachableLabel}:"]`,
+        `[data-share-address="smb://atheneum.local/storage"] .network-places__primary`,
       );
       await expect(mounted).toHaveCount(1);
       await mounted.click();
@@ -172,7 +173,7 @@ test.describe("network location identity", () => {
       );
     });
 
-    await test.step("correlated SMB discovery stays hidden while another candidate remains", async () => {
+    await test.step("correlated SMB server remains browsable alongside its mounted shortcut", async () => {
       await page.keyboard.press("Alt+F1");
       const locations = page.getByTestId("locations-overlay");
       await expect(locations).toBeVisible();
@@ -180,22 +181,9 @@ test.describe("network location identity", () => {
         'window.__TAURI_INTERNALS__.invoke("release_networking_discovery")',
       );
 
-      const discovered = locations.locator(
-        'section[aria-label="Discovered locations"]',
-      );
-      await expect(
-        discovered.locator(
-          `li[role="option"][aria-label*="${fixture.assistedSmbHost}"]`,
-        ),
-      ).toHaveCount(1, { timeout: 20_000 });
-      await expect(
-        discovered.locator(`li[role="option"][aria-label*="${fixture.smbHost}"]`),
-      ).toHaveCount(0);
-      await expect(
-        locations.locator(
-          `li[role="option"][aria-label^="${fixture.reachableLabel}:"]`,
-        ),
-      ).toHaveCount(1);
+      await expect.poll(() => page.evaluate(`document.querySelector('[data-server-host="assist-nas.local"]') !== null`), { timeout: 20_000 }).toBe(true);
+      expect(await page.evaluate(`document.querySelectorAll('[data-server-host="atheneum.local"]').length`)).toBe(1);
+      expect(await page.evaluate(`document.querySelectorAll('[data-share-address="smb://atheneum.local/storage"]').length`)).toBe(1);
     });
   });
 });

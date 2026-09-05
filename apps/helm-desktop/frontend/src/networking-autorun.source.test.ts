@@ -35,10 +35,10 @@ describe("networking desktop autorun wiring", () => {
     expect(autorun).toContain('query("Connections")');
     expect(autorun).toContain("requestAnimationFrame");
     expect(autorun).toContain("sftpRow.click()");
-    expect(autorun).toContain('button.textContent?.trim() === "Add network location"');
+    expect(autorun).toContain('button.textContent?.trim() === "Connect to server"');
     expect(autorun).toContain("manualAddButton.click()");
     expect(autorun).toContain("fixture.manualSftpAddress");
-    expect(autorun).toContain('[data-testid="network-location-sftp-save"]');
+    expect(autorun).toContain('[data-testid="network-location-save-only"]');
     expect(autorun).toContain("manualConnectionsAfter");
     expect(autorun).toContain("manualPaneUnchanged");
     expect(autorun).not.toContain("activateLocationItem(");

@@ -2108,7 +2108,7 @@ function App(props: AppProps) {
       (assistedSmbRow == null || sftpRow == null || extraRow == null || wsdRow == null)
       && performance.now() < deadline
     ) {
-      rows = Array.from(locationsOverlay.querySelectorAll<HTMLElement>('[role="option"]'));
+      rows = Array.from(locationsOverlay.querySelectorAll<HTMLElement>('[data-location-focus]'));
       assistedSmbRow = rows.find((row) => row.textContent?.includes(assistedSmbHost));
       sftpRow = rows.find((row) => row.textContent?.includes(fixture.sftpHost));
       extraRow = rows.find((row) => row.textContent?.includes(fixture.extraHost));
@@ -2207,6 +2207,8 @@ function App(props: AppProps) {
     }
 
     assistedSmbRow.click();
+    while (!document.querySelector('[data-testid="network-manual-share"]') && performance.now() < deadline) await sleep(50);
+    document.querySelector<HTMLButtonElement>('[data-testid="network-manual-share"]')?.click();
     let networkDialog: HTMLElement | null = null;
     while (networkDialog == null && performance.now() < deadline) {
       networkDialog = document.querySelector<HTMLElement>(
@@ -2219,12 +2221,6 @@ function App(props: AppProps) {
     );
     const assistedType = networkDialog?.querySelector<HTMLSelectElement>(
       '[data-testid="network-location-type"]',
-    );
-    const assistedNickname = networkDialog?.querySelector<HTMLInputElement>(
-      '[data-testid="network-location-smb-nickname"]',
-    );
-    const assistedHost = networkDialog?.querySelector<HTMLInputElement>(
-      '[data-testid="network-location-host"]',
     );
     const assistedShare = networkDialog?.querySelector<HTMLInputElement>(
       '[data-testid="network-location-share"]',
@@ -2241,19 +2237,11 @@ function App(props: AppProps) {
     observed.assistedDialog = networkDialog != null
       && assistedAddress != null
       && modalInputs.includes(assistedAddress)
-      && assistedNickname != null
-      && modalInputs.includes(assistedNickname)
-      && assistedNickname.required !== true
       && assistedType?.value === "smb"
-      && assistedHost != null
-      && modalInputs.includes(assistedHost)
-      && assistedHost?.value === assistedSmbHost
-      && assistedHost.required
-      && !assistedHost.readOnly
+      && assistedAddress.value.includes(assistedSmbHost)
       && assistedShare != null
       && modalInputs.includes(assistedShare)
       && assistedShare?.value === ""
-      && assistedShare.required
       && assistedAutoReconnect != null
       && modalInputs.includes(assistedAutoReconnect)
       && assistedAutoReconnect.type === "checkbox"
@@ -2266,6 +2254,7 @@ function App(props: AppProps) {
 
     assistedShare.value = assistedSmbShare;
     assistedShare.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    networkDialog.querySelector("summary")?.click();
     let plan: HTMLElement | null = null;
     while (plan == null && performance.now() < deadline) {
       plan = networkDialog.querySelector<HTMLElement>(
@@ -2300,7 +2289,7 @@ function App(props: AppProps) {
       && observed.assistedCopiedCommand === observed.assistedPlanCommand;
 
     networkDialog
-      .querySelector<HTMLButtonElement>('[data-testid="network-location-smb-open"]')
+      .querySelector<HTMLButtonElement>('[data-testid="network-location-connect"]')
       ?.click();
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     await coreCommands.awaitIdle();
@@ -2348,7 +2337,7 @@ function App(props: AppProps) {
     while (sftpRow == null && performance.now() < deadline) {
       reopenedLocations = document.querySelector<HTMLElement>('[data-testid="locations-overlay"]');
       sftpRow = Array.from(
-        reopenedLocations?.querySelectorAll<HTMLElement>('[role="option"]') ?? [],
+        reopenedLocations?.querySelectorAll<HTMLElement>('[data-location-focus]') ?? [],
       ).find((row) => row.textContent?.includes(fixture.sftpHost));
       if (sftpRow == null) await sleep(50);
     }
@@ -2373,11 +2362,12 @@ function App(props: AppProps) {
     const sftpType = sftpDialog.querySelector<HTMLSelectElement>(
       '[data-testid="network-location-type"]',
     );
+    sftpDialog.querySelector<HTMLInputElement>('[data-testid="network-location-save-location"]')?.click();
     const nickname = sftpDialog.querySelector<HTMLInputElement>(
       '[data-testid="network-location-nickname"]',
     );
     const host = sftpDialog.querySelector<HTMLInputElement>(
-      '[data-testid="network-location-host"]',
+      '[data-testid="network-location-address"]',
     );
     const port = sftpDialog.querySelector<HTMLInputElement>(
       '[data-testid="network-location-port"]',
@@ -2425,7 +2415,7 @@ function App(props: AppProps) {
       manualLocations = document.querySelector<HTMLElement>('[data-testid="locations-overlay"]');
       manualAddButton = Array.from(
         manualLocations?.querySelectorAll<HTMLButtonElement>("button") ?? [],
-      ).find((button) => button.textContent?.trim() === "Add network location");
+      ).find((button) => button.textContent?.trim() === "Connect to server");
       if (manualAddButton == null) await sleep(50);
     }
     if (manualAddButton == null) {
@@ -2471,13 +2461,11 @@ function App(props: AppProps) {
 
     manualAddress.value = fixture.manualSftpAddress;
     manualAddress.dispatchEvent(new InputEvent("input", { bubbles: true }));
-    manualAddress.closest("form")?.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
+    manualDialog.querySelector<HTMLInputElement>('[data-testid="network-location-save-location"]')?.click();
     const manualNickname = manualDialog.querySelector<HTMLInputElement>(
       '[data-testid="network-location-nickname"]',
     );
-    const manualHost = manualDialog.querySelector<HTMLInputElement>(
-      '[data-testid="network-location-host"]',
-    );
+    const manualHost = new URL(manualAddress.value).hostname;
     const manualPort = manualDialog.querySelector<HTMLInputElement>(
       '[data-testid="network-location-port"]',
     );
@@ -2491,7 +2479,7 @@ function App(props: AppProps) {
       '[data-testid="network-location-auto-reconnect"]',
     );
     observed.manualAddressFilled = manualAddress.value === fixture.manualSftpAddress
-      && manualHost?.value === fixture.manualSftpHost
+      && manualHost === fixture.manualSftpHost
       && Number.parseInt(manualPort?.value ?? "", 10) === fixture.manualSftpPort
       && manualUsername?.value === fixture.manualSftpUsername
       && manualRemoteRoot?.value === fixture.manualSftpRemoteRoot;
@@ -2510,8 +2498,10 @@ function App(props: AppProps) {
     manualAutoReconnect.checked = fixture.manualSftpAutoReconnect;
     manualAutoReconnect.dispatchEvent(new Event("change", { bubbles: true }));
     manualDialog
-      .querySelector<HTMLButtonElement>('[data-testid="network-location-sftp-save"]')
+      .querySelector<HTMLButtonElement>('[data-testid="network-location-save-only"]')
       ?.click();
+    while (!manualDialog.textContent?.includes("Saved. Not connected.") && performance.now() < deadline) await sleep(50);
+    manualDialog.querySelector<HTMLButtonElement>('[data-testid="network-location-close"]')?.click();
     while (networkLocationDraft() != null && performance.now() < deadline) await sleep(50);
 
     try {

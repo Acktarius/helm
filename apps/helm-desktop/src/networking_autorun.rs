@@ -14,7 +14,8 @@ use helm_platform::discovery::{
 use helm_platform::drives::{
     DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
 };
-use helm_platform::opener::FakeOpener;
+use helm_platform::opener::{FakeOpener, OpenerError, SystemOpener};
+use helm_platform::smb_network::{FakeSmbNetwork, SmbBrowseResult, SmbNetworkError};
 use helm_platform::PlatformError;
 
 const REACHABLE_LABEL: &str = "storage on atheneum.local";
@@ -43,20 +44,54 @@ const NETWORKING_ASSISTED_MOUNT_OK: &str = "NETWORKING_ASSISTED_MOUNT_OK";
 const NETWORKING_ADD_LOCATION_OK: &str = "NETWORKING_ADD_LOCATION_OK";
 
 #[derive(Clone)]
-struct FixedDriveProbe(DriveSnapshot);
+struct FixedDriveProbe(Arc<Mutex<DriveSnapshot>>);
 
 impl DriveProbe for FixedDriveProbe {
     fn probe(&self) -> DriveSnapshot {
-        self.0.clone()
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 }
 
 pub(crate) struct NetworkingInjection {
     pub drives: DriveCache,
     pub discovery: Arc<dyn DiscoveryProbe>,
-    pub opener: Arc<FakeOpener>,
+    pub opener: Arc<dyn SystemOpener>,
+    pub smb_network: Arc<FakeSmbNetwork>,
     #[cfg(test)]
     pub release: Arc<AtomicBool>,
+}
+
+/// Simulate a mount only for the owned sibling fixture; never call the OS.
+struct FixtureMountOpener {
+    recorder: Arc<FakeOpener>,
+    drives: Arc<Mutex<DriveSnapshot>>,
+    public: DriveEntry,
+}
+impl SystemOpener for FixtureMountOpener {
+    fn open(&self, path: &Path) -> Result<(), OpenerError> {
+        self.recorder.open(path)
+    }
+    fn open_url(&self, url: &str) -> Result<(), OpenerError> {
+        self.recorder.open_url(url)
+    }
+    fn invoke_wait(&self, argv: &[String], budget: Duration) -> Result<(), OpenerError> {
+        self.recorder.invoke_wait(argv, budget)?;
+        let expected = helm_platform::smb_mount::plan_smb_mount("atheneum.local", "Public")
+            .map_err(|error| OpenerError::NotConfigured {
+                hint: error.to_string(),
+            })?;
+        if argv == expected.invoke {
+            let mut snapshot = self.drives.lock().unwrap_or_else(|p| p.into_inner());
+            if !snapshot
+                .entries
+                .iter()
+                .any(|entry| entry.root == self.public.root)
+            {
+                snapshot.entries.push(self.public.clone());
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -221,6 +256,47 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
     };
     let discovery = CompositeDiscoveryProbe::new(Arc::new(mdns), Arc::new(wsd));
     let opener = Arc::new(FakeOpener::new());
+    let public_root = root.join("smb-share:server=atheneum.local,share=Public");
+    std::fs::create_dir_all(&public_root).map_err(|e| e.to_string())?;
+    std::fs::write(reachable_root.join("storage-marker.txt"), b"storage only\n")
+        .map_err(|e| e.to_string())?;
+    std::fs::write(public_root.join("public-marker.txt"), b"public only\n")
+        .map_err(|e| e.to_string())?;
+    let snapshot = Arc::new(Mutex::new(snapshot));
+    let smb_network = Arc::new(FakeSmbNetwork::new());
+    for _ in 0..32 {
+        smb_network.push_browse(Ok(SmbBrowseResult {
+            shares: vec![
+                helm_platform::drives::SmbIdentity::new("atheneum.local", "Public")
+                    .ok_or("invalid fixture identity")?,
+            ],
+            truncated: false,
+        }));
+    }
+    let changed = snapshot.clone();
+    smb_network.set_disconnect_handler(move |target| {
+        let mut snapshot = changed.lock().map_err(|_| SmbNetworkError::Failed)?;
+        if !snapshot.entries.iter().any(|entry| {
+            entry.root == target.root && entry.smb_identity.as_ref() == Some(&target.identity)
+        }) {
+            return Err(SmbNetworkError::Failed);
+        }
+        snapshot.entries.retain(|entry| entry.root != target.root);
+        Ok(())
+    });
+    let mount_opener = Arc::new(FixtureMountOpener {
+        recorder: opener.clone(),
+        drives: snapshot.clone(),
+        public: DriveEntry {
+            root: public_root.clone(),
+            label: "Public on atheneum.local".into(),
+            kind: VolumeKind::Network,
+            access: DriveAccess::Reachable,
+            total_bytes: None,
+            available_bytes: None,
+            smb_identity: helm_platform::drives::SmbIdentity::from_gvfs_root(&public_root),
+        },
+    });
 
     let facts = FixtureFacts {
         reachable_label: REACHABLE_LABEL.to_owned(),
@@ -252,7 +328,8 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
     Ok(NetworkingInjection {
         drives: DriveCache::new(Box::new(FixedDriveProbe(snapshot))),
         discovery: Arc::new(discovery),
-        opener,
+        opener: mount_opener,
+        smb_network,
         #[cfg(test)]
         release,
     })
@@ -771,6 +848,56 @@ mod tests {
             snapshot.errors.as_slice(),
             [PlatformError::DriveUnavailable { .. }]
         ));
+    }
+
+    #[test]
+    fn share_controls_fixture_mounts_public_and_disconnects_only_storage() {
+        use helm_platform::smb_network::{SmbMountTarget, SmbNetwork, SmbRequest};
+        let root = tempfile::tempdir().expect("temp root");
+        let injection = prepare_before_shell_open(root.path()).expect("fixture");
+        let plan = helm_platform::smb_mount::plan_smb_mount("atheneum.local", "Public")
+            .expect("fixture plan");
+        injection
+            .opener
+            .invoke_wait(&plan.invoke, Duration::from_secs(1))
+            .expect("mount");
+        let snapshot = injection.drives.refresh();
+        let storage = snapshot
+            .entries
+            .iter()
+            .find(|entry| entry.label == REACHABLE_LABEL)
+            .expect("storage");
+        injection
+            .smb_network
+            .disconnect(
+                &SmbMountTarget {
+                    root: storage.root.clone(),
+                    identity: storage.smb_identity.clone().expect("identity"),
+                },
+                &SmbRequest::default(),
+            )
+            .expect("disconnect");
+        let after = injection.drives.refresh();
+        assert!(!after.entries.iter().any(|entry| entry.root == storage.root));
+        let public = after
+            .entries
+            .iter()
+            .find(|entry| {
+                entry
+                    .smb_identity
+                    .as_ref()
+                    .is_some_and(|id| id.share == "Public")
+            })
+            .expect("public retained");
+        assert_eq!(
+            std::fs::read_to_string(public.root.join("public-marker.txt")).expect("public marker"),
+            "public only\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(storage.root.join("storage-marker.txt"))
+                .expect("storage data untouched"),
+            "storage only\n"
+        );
     }
 
     fn passing_result(fixture: &FixtureFacts) -> NetworkingAutorunResult {

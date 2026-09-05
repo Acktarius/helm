@@ -60,6 +60,23 @@ keyboard-only daily workflows; `live-keymap-help.spec.ts` proves the full live
 Palette/Help registry, real Settings rebind, routed entry points, suppression,
 and focus restoration.
 
+The network share acceptance uses the existing networking autorun fixture with
+fake mount/disconnect services in the real native process. After the frontend
+and `--features e2e-testing --release` build above, run from the repository root:
+
+```bash
+bash apps/helm-desktop/frontend/e2e/run-network-share-controls.sh
+```
+
+The script refuses an existing Playwright socket. Each spec owns its process,
+session, settings, saved connections, queue and temporary files; cleanup stops
+only that process and removes only its fixture directory. No real NAS is used.
+The new share test records a native screenshot and Connect/Actions bounding
+boxes under Playwright's test results, and checks native listing markers.
+For a deliberate failure check, set `HELM_NETWORK_EXPECTED_MARKER=wrong-marker`
+on the command; the default expected Storage marker is `storage-marker.txt`.
+This optional test-only variable changes the expected evidence, never app state.
+
 ## Failure modes (no false green)
 
 | Condition | Outcome |

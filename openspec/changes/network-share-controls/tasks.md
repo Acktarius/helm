@@ -20,7 +20,7 @@
 
 ## 6. Product acceptance
 
-- [ ] 6.1 Extend the existing headless fixtures and native desktop harness with network-share-controls acceptance, repair stale related network e2e assertions for the intentional new behavior, assert distinct share markers and disconnect/saved/pane outcomes, and deliver a green forge e2e run.
+- [x] 6.1 Extend the existing headless fixtures and native desktop harness with network-share-controls acceptance, repair stale related network e2e assertions for the intentional new behavior, assert distinct share markers and disconnect/saved/pane outcomes, and deliver a green forge e2e run.
 
 ## 7. Documentation and contracts
 

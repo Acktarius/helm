@@ -17,7 +17,7 @@
       "runtimeOwner": "locations.browse_shares -> Workspace::browse_network_shares; Query::NetworkShares -> Workspace::network_shares; helm-cli exec/query",
       "writes": "bounded server share snapshot",
       "reads": "OS enumeration and known mounted/saved endpoints",
-      "uiConsumer": "Places server view and setup share picker",
+      "uiConsumer": "NetworkPlaces -> createNetworkBrowser; AddNetworkLocationOverlay -> createAddNetworkLocationDialogController.browseShares",
       "evidence": "apps/helm-cli/tests/network_share_controls.rs; apps/helm-desktop/frontend/e2e/network-share-controls.spec.ts"
     },
     {
@@ -26,16 +26,16 @@
       "runtimeOwner": "locations.disconnect -> Workspace::disconnect_network_or_remote -> SmbNetwork::disconnect; helm-cli exec",
       "writes": "verified OS mount removal, affected tab navigation and held-reader cleanup; saved and sibling state preserved",
       "reads": "mount identity, queue usage and affected tabs",
-      "uiConsumer": "Places and connection manager",
+      "uiConsumer": "NetworkPlaces.act + LocationsOverlay.onMutation; ConnectionsOverlay -> createConnectionsController.disconnect",
       "evidence": "apps/helm-cli/tests/network_share_controls.rs; apps/helm-desktop/frontend/e2e/network-share-controls.spec.ts"
     },
     {
       "capability": "connect setup",
       "library": "desktop addNetworkLocation and connections controller",
-      "runtimeOwner": "Connect to server dialog",
+      "runtimeOwner": "AddNetworkLocationOverlay -> createAddNetworkLocationDialogController; createConnectionsController.connectEndpoint -> locations.connect; SMB -> locations.open_smb_assist",
       "writes": "connection, invoking pane and optional saved shortcut",
       "reads": "editable draft and explicit credential/trust choices",
-      "uiConsumer": "AddNetworkLocationOverlay",
+      "uiConsumer": "main.tsx onOpened refresh and native AddNetworkLocationOverlay close; Places typed Save/Edit/manual draft handoff",
       "evidence": "apps/helm-cli/tests/network_share_controls.rs; apps/helm-desktop/frontend/e2e/network-share-controls.spec.ts"
     }
   ]
