@@ -1,0 +1,17 @@
+{
+  "change": "system-file-properties",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-product-entry-point",
+      "cmd": "cargo build -p helm-cli",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "properties-route-domain-loop",
+      "cmd": "node \"$(find openspec/changes -path '*system-file-properties/scripts/e2e-system-file-properties.mjs' -print -quit)\"",
+      "expect": "SYSTEM_FILE_PROPERTIES_E2E_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

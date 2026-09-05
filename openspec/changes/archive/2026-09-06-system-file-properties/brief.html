@@ -1,0 +1,139 @@
+<!-- forge-brief-specs-hash:c63e723dc64ca339 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>System file properties — operator brief</title>
+<style>
+  body { max-width: 48rem; margin: 2rem auto; padding: 0 1.25rem;
+         font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         line-height: 1.6; color: #1b1b1b; background: #fff; }
+  h1 { font-size: 1.6rem; margin-bottom: 0.25rem; }
+  h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #e2e2e2; padding-bottom: 0.25rem; }
+  .sub { color: #555; margin-top: 0; }
+  code { background: #f3f3f3; padding: 0.1rem 0.3rem; border-radius: 3px; font-size: 0.9em; }
+  table { border-collapse: collapse; width: 100%; margin-top: 0.5rem; }
+  th, td { text-align: left; border-bottom: 1px solid #e6e6e6; padding: 0.4rem 0.5rem; vertical-align: top; }
+  th { background: #fafafa; }
+  li { margin: 0.3rem 0; }
+  .note { background: #fbf8ef; border-left: 3px solid #d8b45a; padding: 0.6rem 0.9rem; margin: 1rem 0; }
+  pre.mermaid { background: #fafafa; padding: 1rem; border-radius: 6px; }
+</style>
+</head>
+<body>
+
+<h1>System file properties</h1>
+<p class="sub">Operator brief · change <code>system-file-properties</code></p>
+
+<h2>TL;DR</h2>
+<p>
+When you press Properties on an ordinary local file, Helm will show <em>your
+desktop's own</em> Properties window instead of its small built-in one. That is
+the window you already know, and it already shows far more than Helm ever will —
+the application association, media details, sharing and security tabs, whatever
+your system adds. Helm's own dialog stays for the cases the system cannot handle.
+</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li><strong>The familiar dialog.</strong> Properties on local files opens the
+      system's own window, the same one your file manager shows.</li>
+  <li><strong>Nothing lost.</strong> Files inside archives, or on remote
+      connections that your system cannot see, still get Helm's own Properties
+      dialog — and Helm tells you why it used that one.</li>
+  <li><strong>One command, one habit.</strong> You don't choose between two
+      Properties commands; Helm picks the right one and says when it fell back.</li>
+  <li><strong>It cannot hang Helm.</strong> If your file manager is busy or
+      broken, the request times out and you get Helm's dialog instead.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>
+Helm asks the same question it already asks for copy, drag and Open With: does
+every file I'm acting on have a real path on this computer? If yes, it hands
+those paths to the desktop and asks it to show properties. If not — or if the
+desktop says no, or doesn't answer in time — Helm opens its own dialog and
+explains. Helm never manages that window; it asks, and the desktop owns what
+appears.
+</p>
+
+<pre class="mermaid">
+flowchart TD
+  A[Properties pressed] --> B{Every file has a real OS path?}
+  B -- no --> F[Helm's own dialog, with the reason]
+  B -- yes --> C{System route available?}
+  C -- no --> F
+  C -- yes --> D[Ask the desktop to show properties]
+  D -- accepted --> E[System dialog appears]
+  D -- refused or timed out --> F
+</pre>
+
+<p>
+Per platform, all using libraries Helm already ships — <strong>no new
+dependency anywhere</strong>:
+</p>
+<table>
+  <tr><th>Platform</th><th>What Helm calls</th></tr>
+  <tr><td>Linux</td><td><code>org.freedesktop.FileManager1.ShowItemProperties</code> — a
+      cross-desktop standard, confirmed working on this machine under Cinnamon/Nemo,
+      and also implemented by GNOME, KDE, XFCE and MATE file managers</td></tr>
+  <tr><td>Windows</td><td><code>SHObjectProperties</code> — exactly what Total Commander uses</td></tr>
+  <tr><td>macOS</td><td>Finder "Get Info"</td></tr>
+</table>
+
+<h2>What changes for you</h2>
+<p>
+Properties behaves differently: it usually opens a different window than it does
+today. Everything else is unchanged, including what Helm's own dialog reports
+when it is used. Nothing new appears in settings, and no keybinding changes.
+</p>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li><strong>This changes an existing command.</strong> If you preferred Helm's
+      compact dialog, it is no longer what Properties opens first. It is still
+      there as the fallback. Undoing the whole change is a one-line revert that
+      returns Properties to exactly today's behaviour.</li>
+  <li><strong>Helm cannot control the system window.</strong> Where it appears,
+      whether it takes focus, and what it shows are the desktop's business. On an
+      unusual desktop it may not appear at all — which is why the fallback and an
+      honest "unavailable" answer exist.</li>
+  <li><strong>Only Linux gets real testing here.</strong> Same as the clipboard
+      and drag work already shipped: the Windows and macOS routes will be built
+      and unit-tested but cannot be run on this machine, and the record will say
+      so rather than implying they are proven.</li>
+  <li><strong>Multi-select differs by desktop.</strong> Some file managers open
+      one window per file. Helm hands over the set and caps how many items one
+      request may contain, so a mis-click cannot open hundreds of windows.</li>
+  <li><strong>An inherited bug, deliberately not fixed here.</strong> A known
+      issue (F89) means that after filtering a pane, the cursor can still resolve
+      to a hidden entry — so Properties could describe a file you cannot see.
+      That affects delete, rename and F3 too, where it matters far more, so it
+      needs its own change rather than a partial fix inside this one. It is
+      recorded, not forgotten.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Changing what Helm's own Properties dialog reports.</li>
+  <li>Editing permissions or any other property — this only ever shows.</li>
+  <li>Embedding a native dialog inside Helm's window.</li>
+  <li>Making archive or remote files appear to have real paths.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>Size</th><th>What it covers</th></tr>
+  <tr><td>1 — Platform service</td><td>1 task</td><td>The bounded request, availability answer, and a fake for tests</td></tr>
+  <tr><td>2 — Platform adapters</td><td>2 tasks</td><td>Linux over D-Bus; Windows and macOS behind the same service</td></tr>
+  <tr><td>3 — Route decision</td><td>1 task</td><td>Choosing system vs fallback in core, from the existing chosen set</td></tr>
+  <tr><td>4 — Desktop wiring</td><td>1 task</td><td>Routing the Properties command and showing the reason on fallback</td></tr>
+  <tr><td>5 — Headless proof</td><td>1 task</td><td>Asking which route a set would take, without a desktop</td></tr>
+  <tr><td>6 — Verification and docs</td><td>2 tasks</td><td>Real product paths, evidence, documentation, review, archive</td></tr>
+</table>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

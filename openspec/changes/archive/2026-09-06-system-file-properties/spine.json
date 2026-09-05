@@ -1,0 +1,51 @@
+{
+  "change": "system-file-properties",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "system-file-properties — bounded handoff to the OS properties dialog",
+      "library": "crates/helm-platform file-properties service + linux/windows/macos/portable adapters",
+      "runtimeOwner": "desktop shell command routing for file.properties (Tauri command to platform service)",
+      "writes": "an accepted handoff request to the desktop's properties facility (no filesystem writes)",
+      "reads": "exact OS paths from the core-owned chosen-set export",
+      "uiConsumer": "the system's own Properties window; Helm reports only accepted or unavailable",
+      "evidence": ".forge/sessions/20260905T210218Z-system-file-properties-13e301/tasks/01-platform-service/test-evidence.md"
+    },
+    {
+      "capability": "system-file-properties — platform support is reported, never assumed",
+      "library": "availability check per adapter (Linux activatable bus name, Windows shell call, macOS automation permission)",
+      "runtimeOwner": "helm-cli route query (probe_support: true); the desktop does not probe — it learns an absent route from the handoff itself, off the workspace lock",
+      "writes": "a typed available or unavailable answer with a reason",
+      "reads": "session bus, shell, or AppKit availability at call time",
+      "uiConsumer": "desktop fallback message and the CLI route report",
+      "evidence": ".forge/sessions/20260905T210218Z-system-file-properties-13e301/tasks/02-platform-adapters/test-evidence.md"
+    },
+    {
+      "capability": "file-information — Properties routes to the system dialog when it can",
+      "library": "helm-core route decision over the existing selection-or-cursor export",
+      "runtimeOwner": "Query::PropertiesRoute dispatch in helm-core (a read, not a command); consumed by the desktop file.properties routing and the CLI route query",
+      "writes": "the route answer (system or fallback) and its reason, carried additively over the API",
+      "reads": "the bounded chosen-set export and each entry's os_path",
+      "uiConsumer": "desktop Properties command; helm-cli route query",
+      "evidence": ".forge/sessions/20260905T210218Z-system-file-properties-13e301/tasks/03-route-decision/test-evidence.md"
+    },
+    {
+      "capability": "file-information — the route decision is exercisable without a desktop",
+      "library": "helm-cli route query path",
+      "runtimeOwner": "helm-cli subcommand or workspace directive",
+      "writes": "printed route and reason; opens no dialog",
+      "reads": "the same core route decision the desktop uses",
+      "uiConsumer": "CLI output and the product-loop e2e steps",
+      "evidence": ".forge/sessions/20260905T210218Z-system-file-properties-13e301/tasks/05-headless-proof/test-evidence.md"
+    },
+    {
+      "capability": "command-registry — file.properties describes what it actually opens",
+      "library": "crates/helm-core/src/command/catalog.rs entry for file.properties",
+      "runtimeOwner": "command registry enumeration; desktop palette and context menu",
+      "writes": "registry title and description, with the deliberate snapshot update",
+      "reads": "N/A",
+      "uiConsumer": "command palette and file context menu",
+      "evidence": ".forge/sessions/20260905T210218Z-system-file-properties-13e301/tasks/05-headless-proof/test-evidence.md"
+    }
+  ]
+}
