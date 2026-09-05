@@ -1,0 +1,17 @@
+{
+  "change": "desktop-file-tools",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-product-entry-point",
+      "cmd": "cargo build -p helm-cli",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "file-handoff-domain-loop",
+      "cmd": "node \"$(find openspec/changes -path '*desktop-file-tools/scripts/e2e-desktop-file-tools.mjs' -print -quit)\"",
+      "expect": "DESKTOP_FILE_TOOLS_E2E_OK",
+      "timeoutMs": 600000
+    }
+  ]
+}

@@ -241,7 +241,9 @@ test.describe("live pane chrome in the real WebKit product", () => {
     // The OS root is System on Linux and Windows; extra mounted drives are
     // Local. Exercise the first mounted row with known capacity on either OS.
     const mountedRow = overlay
-      .locator('li[role="option"]')
+      // `LocationsOverlay` rows are `role="button"` inside a plain `<ul>` —
+      // there is no listbox here, so `role="option"` matches nothing.
+      .locator('li[role="button"]')
       .filter({ has: page.locator(".locations-menu__capacity", { hasText: "free of" }) })
       .first();
     await expect(mountedRow, "no mounted location with known capacity in the locations menu").toBeVisible();

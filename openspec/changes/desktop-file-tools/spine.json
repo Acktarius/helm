@@ -1,0 +1,69 @@
+{
+  "change": "desktop-file-tools",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "file-panel — deferred file-type icons and Ext column",
+      "library": "apps/helm-desktop/frontend/src/panel/fileTypeIcons.ts, apps/helm-desktop/frontend/src/panel/fileNameParts.ts",
+      "runtimeOwner": "apps/helm-desktop/frontend/src/panel/FilePanel.tsx row rendering + sortHeaders.ts",
+      "writes": "rendered pane rows (Name/Ext cells, icon glyph per visible row)",
+      "reads": "bounded core listing window names and row kinds",
+      "uiConsumer": "desktop file panel rows and sort button group",
+      "evidence": "openspec/changes/desktop-file-tools/verification.md § Pane details"
+    },
+    {
+      "capability": "file-interchange — core selection export and queued imports",
+      "library": "crates/helm-core interchange dispatch, crates/helm-api Query::ExportFiles / Command ImportFiles",
+      "runtimeOwner": "helm-core dispatch + operation-engine workers; helm-cli interchange subcommands",
+      "writes": "queued copy/move jobs, journal format 3 records, FileExport results",
+      "reads": "bounded listing/find windows addressed by source_id + generation",
+      "uiConsumer": "helm-cli interchange commands and the desktop clipboard/drag bridge",
+      "evidence": "openspec/changes/desktop-file-tools/verification.md § Core file handoff"
+    },
+    {
+      "capability": "file-information — on-demand metadata and Open With",
+      "library": "crates/helm-platform file-tool services, crates/helm-core file information workers",
+      "runtimeOwner": "helm-core file-tool worker pool (outside the workspace lock); helm-cli file-info commands",
+      "writes": "bounded FileInformation pages, launch requests to the platform service",
+      "reads": "addressed selection snapshots and OS metadata for OS-accessible paths",
+      "uiConsumer": "helm-cli file-info commands and the desktop Properties / Open With dialogs (landed in task 5.1)",
+      "evidence": "openspec/changes/desktop-file-tools/verification.md § File information and applications"
+    },
+    {
+      "capability": "file-interchange — native clipboard adapters",
+      "library": "crates/helm-platform clipboard adapters, apps/helm-desktop/src/clipboard.rs, apps/helm-desktop/frontend/src/clipboard/",
+      "runtimeOwner": "desktop Ctrl+C/X/V command routing to the clipboard controller and core ImportFiles",
+      "writes": "native clipboard offers (text/uri-list, GNOME/KDE, CF_HDROP, NSPasteboard) and queued import jobs",
+      "reads": "core file exports and native clipboard contents",
+      "uiConsumer": "desktop panel, command palette and context menu clipboard entries",
+      "evidence": "openspec/changes/desktop-file-tools/verification.md § Native clipboard"
+    },
+    {
+      "capability": "file-interchange — OS drag export and external drops",
+      "library": "apps/helm-desktop/src/drag_drop.rs (linux/windows/macos/portable), apps/helm-desktop/frontend/src/panel/nativeDrag.ts, pointerDrag.ts",
+      "runtimeOwner": "apps/helm-desktop/src/lib.rs command registration + apps/helm-desktop/frontend/src/main.tsx pointer and event wiring",
+      "writes": "native drag data offers and queued import jobs for incoming drops",
+      "reads": "core file exports (drag_prepare) and native drop payloads validated before IPC",
+      "uiConsumer": "desktop panes as drag source and drop target",
+      "evidence": ".forge/sessions/20260905T152835Z-desktop-file-tools-bc6161/tasks/04-native-drag/test-evidence.md"
+    },
+    {
+      "capability": "command-registry + file-information — desktop file tools UI",
+      "library": "apps/helm-desktop/frontend/src/overlays file-tools dialogs (Properties / Open With) and command routing",
+      "runtimeOwner": "desktop command dispatch and pane context menu",
+      "writes": "user-visible Properties and Open With dialogs, clipboard text for Copy Path/Names",
+      "reads": "core FileInformation pages, application suggestions and coherent export snapshots",
+      "uiConsumer": "desktop command palette, context menu and dialogs",
+      "evidence": ".forge/sessions/20260905T152835Z-desktop-file-tools-bc6161/tasks/05-file-tools-ui/test-evidence.md"
+    },
+    {
+      "capability": "frontend-api — source-session identity on bounded windows",
+      "library": "crates/helm-api listing and find window types (source_id)",
+      "runtimeOwner": "helm-core listing and find session construction",
+      "writes": "source_id scalar on every bounded window result",
+      "reads": "listing/find session allocation",
+      "uiConsumer": "desktop export requests and CLI interchange commands that must reject replaced listings",
+      "evidence": "openspec/changes/desktop-file-tools/verification.md § Core file handoff"
+    }
+  ]
+}

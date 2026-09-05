@@ -1,0 +1,138 @@
+<!-- forge-brief-specs-hash:b03c14310dd88fa7 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Desktop file tools — operator brief</title>
+<style>
+  body { max-width: 48rem; margin: 2rem auto; padding: 0 1.25rem;
+         font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         line-height: 1.6; color: #1b1b1b; background: #fff; }
+  h1 { font-size: 1.6rem; margin-bottom: 0.25rem; }
+  h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #e2e2e2; padding-bottom: 0.25rem; }
+  .sub { color: #555; margin-top: 0; }
+  code { background: #f3f3f3; padding: 0.1rem 0.3rem; border-radius: 3px; font-size: 0.9em; }
+  table { border-collapse: collapse; width: 100%; margin-top: 0.5rem; }
+  th, td { text-align: left; border-bottom: 1px solid #e6e6e6; padding: 0.4rem 0.5rem; vertical-align: top; }
+  th { background: #fafafa; }
+  li { margin: 0.3rem 0; }
+  .note { background: #fbf8ef; border-left: 3px solid #d8b45a; padding: 0.6rem 0.9rem; margin: 1rem 0; }
+  pre.mermaid { background: #fafafa; padding: 1rem; border-radius: 6px; }
+</style>
+</head>
+<body>
+
+<h1>Desktop file tools</h1>
+<p class="sub">Operator brief · change <code>desktop-file-tools</code></p>
+
+<h2>TL;DR</h2>
+<p>
+Helm's desktop window gains the everyday file exchanges people expect from a file
+manager: copy and paste files with the rest of the system, drag files in and out of
+other applications, see what a file is at a glance, look at its properties, and open
+it with a chosen application. All of it is added without slowing down the thing Helm
+is good at — opening very large folders fast.
+</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li><strong>System clipboard for files.</strong> Ctrl+C, Ctrl+X and Ctrl+V move real
+      files between Helm and other applications (file managers, editors, mail). Text
+      fields keep their normal text shortcuts.</li>
+  <li><strong>Drag files out, drop files in.</strong> Drag a selection from Helm onto
+      another application, and drop files from another application onto a Helm pane.
+      Dragging between Helm's own two panes keeps working exactly as it does today,
+      including Shift to move.</li>
+  <li><strong>Properties.</strong> Size, times, type, permissions and link target for
+      the file under the cursor — looked up only when you ask, never during browsing.</li>
+  <li><strong>Open With.</strong> Hand a file to an application you pick from the
+      installed list.</li>
+  <li><strong>Copy Path / Copy Names.</strong> Exact text for the selection, or the file
+      under the cursor when nothing is selected.</li>
+  <li><strong>Readable file types.</strong> A new <strong>Ext</strong> column, and
+      file-type icons that fill in quietly in the background. Generic icons show
+      immediately, so nothing waits on them.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>
+The rule that shapes the whole change: <em>the operating system never touches your
+files directly.</em> A clipboard paste or an incoming drop hands Helm a list of paths;
+Helm turns that into an ordinary queued copy or move job — the same engine that already
+does F5 and F6, with the same conflict prompts, progress and undo. Going the other way,
+Helm exports a snapshot of what you selected, checked against the exact listing you were
+looking at, so navigating away and back cannot silently hand off the wrong files.
+</p>
+<p>
+Everything optional — icons, properties, the application list — runs off to one side, on
+bounded background work with a limit on how much can be in flight. None of it happens
+while you browse, so a slow network share or a stalled lookup cannot freeze navigation.
+</p>
+
+<pre class="mermaid">
+flowchart LR
+  A[Selection in a pane] -->|snapshot with identity| B[Core export]
+  B --> C{Handoff}
+  C -->|clipboard| D[OS clipboard]
+  C -->|drag| E[Other application]
+  F[OS clipboard / dropped files] -->|list of paths| G[Core import]
+  G --> H[Operation queue: copy or move]
+  H --> I[Conflicts, progress, undo]
+</pre>
+
+<h2>What changes for you</h2>
+<table>
+  <tr><th>Action</th><th>How to reach it</th></tr>
+  <tr><td>Copy / Cut / Paste files</td><td>Ctrl+C · Ctrl+X · Ctrl+V</td></tr>
+  <tr><td>Drag out / drop in</td><td>Mouse, to and from other applications</td></tr>
+  <tr><td>Properties</td><td>Command palette and right-click menu</td></tr>
+  <tr><td>Open With</td><td>Command palette and right-click menu</td></tr>
+  <tr><td>Copy Path / Copy Names</td><td>Command palette and right-click menu</td></tr>
+  <tr><td>Sort by extension</td><td>The new Ext column header, or Ctrl+F4</td></tr>
+</table>
+<p>
+F5 and F6 are unchanged. Existing settings, keybindings and themes are unchanged.
+</p>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li><strong>Only Linux is verified on real hardware.</strong> Windows and macOS
+      adapters are written and compiled, and covered by tests, but no one has run them
+      on those systems yet. That limitation is recorded rather than glossed over.</li>
+  <li><strong>Cut across applications is honest about what it can promise.</strong>
+      Finder has no reliable third-party "cut" format, so a Helm cut exported to macOS
+      behaves as a copy. A cut that fails part way keeps its files on the clipboard and
+      tells you to check the queue rather than guessing what still needs moving.</li>
+  <li><strong>Handoffs need real OS paths.</strong> Files inside archives, or on remote
+      providers the OS cannot see, refuse with a "copy it locally first" message instead
+      of quietly downloading anything.</li>
+  <li><strong>Performance evidence is same-machine, not release-grade.</strong> This
+      development machine is already slower than the reference hardware for the strict
+      budgets. Before/after comparison on the same host is the evidence; no budget was
+      relaxed to make anything pass.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Thumbnails, previews of file contents in icons, or application-specific icons.</li>
+  <li>Recursive folder size scanning, editing permissions, or anything needing elevation.</li>
+  <li>Automatically downloading remote files so another application can open them.</li>
+  <li>Any redesign of the shell, panes, or existing shortcuts.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>Size</th><th>What it covers</th></tr>
+  <tr><td>1 — Fast pane details</td><td>2 tasks</td><td>Deferred file-type icons and the Ext column</td></tr>
+  <tr><td>2 — Core file handoff</td><td>1 task</td><td>Bounded selection export and queued imports in core, API and CLI</td></tr>
+  <tr><td>3 — File information</td><td>1 task</td><td>On-demand properties and application launch behind platform services</td></tr>
+  <tr><td>4 — Native interchange</td><td>2 tasks</td><td>Clipboard adapters, then drag out and drop in</td></tr>
+  <tr><td>5 — File tools UI</td><td>1 task</td><td>Properties, Open With and Copy Path/Names dialogs and menus</td></tr>
+  <tr><td>6 — Verification and docs</td><td>2 tasks</td><td>Real product paths, performance comparison, docs, review, archive</td></tr>
+</table>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

@@ -20,6 +20,8 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 
+import { enableInstrumentation } from "./instrument";
+
 /** Mirrors `Report` in `src/acceptance.rs`. */
 export interface Report {
   rows_rendered: number;
@@ -85,6 +87,29 @@ export async function autorunRequested(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * Settle the autorun question *before* the first render, and turn collection
+ * on while it still matters.
+ *
+ * `registerPanel` discards every call made while collection is off — that is
+ * what keeps an interactive window from retaining references to its own DOM
+ * through `instrument.ts`. Panels register at mount, so enabling from this
+ * query's callback, which lands after the panes have mounted, enabled a
+ * collector nobody was ever going to register with again: the run reported
+ * zero rows and zero frames, and the shell judged it failed. Boot awaits this
+ * alongside the theme snapshot and renders afterwards.
+ *
+ * Returns whether the shell asked. Boot currently discards that value and
+ * `App`'s `onMount` asks again; the second call is an idempotent read, so the
+ * duplicate is harmless rather than load-bearing. Do not read this return as a
+ * promise that the question is only asked once.
+ */
+export async function enableInstrumentationForAutorun(): Promise<boolean> {
+  const wanted = await autorunRequested();
+  if (wanted) enableInstrumentation();
+  return wanted;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
