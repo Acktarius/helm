@@ -4,7 +4,7 @@
 
 ## 2. OS share operations
 
-- [ ] 2.1 Implement bounded injectable OS SMB browse/disconnect services with typed outcomes/capabilities, production Linux GIO/GTK and supported macOS/Windows facilities, cancellation/timeouts, safe parsing, and native-adapter/fake tests; connect the production service to workspace construction for task 3.1's command callers.
+- [x] 2.1 Implement bounded injectable OS SMB browse/disconnect services with typed outcomes/capabilities, production Linux GIO/GTK and supported macOS/Windows facilities, cancellation/timeouts, safe parsing, and native-adapter/fake tests; connect the production service to workspace construction for task 3.1's command callers.
 
 ## 3. Shared commands and lifecycle
 

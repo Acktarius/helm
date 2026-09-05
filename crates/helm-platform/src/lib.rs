@@ -91,6 +91,7 @@ pub mod opener;
 pub mod paths;
 mod rename_no_replace;
 pub mod smb_mount;
+pub mod smb_network;
 pub mod terminal;
 pub mod trash;
 

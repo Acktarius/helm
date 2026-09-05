@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gio::prelude::{CancellableExt, FileExt};
+use gio::prelude::{CancellableExt, Cast, FileExt};
 use helm_core::Workspace;
 use helm_platform::opener::{
     spawn_invoke_wait, OpenerError, OsSystemOpener, SystemOpener, SMB_INTERACTIVE_MOUNT_WAIT,
@@ -21,6 +21,21 @@ use helm_platform::opener::{
 /// the silent short-budget spawn rather than a credential dialog.
 pub(crate) fn attach_linux_gvfs_opener(workspace: &mut Workspace) {
     workspace.set_system_opener(Arc::new(GtkGvfsOpener::new()));
+    workspace.set_smb_network(Arc::new(
+        helm_platform::smb_network::GioSmbNetwork::with_context(
+            glib::MainContext::default(),
+            share_mount_operation,
+        ),
+    ));
+}
+
+fn share_mount_operation() -> gio::MountOperation {
+    if gtk::is_initialized_main_thread() {
+        gtk::MountOperation::new(None::<&gtk::Window>).upcast()
+    } else {
+        // Headless shell tests have no GTK. GIO reports sign-in as unavailable.
+        gio::MountOperation::new()
+    }
 }
 
 /// Desktop Linux opener: GTK `MountOperation` for interactive wait, silent
@@ -425,5 +440,11 @@ mod tests {
             }
             other => panic!("expected UrlFailed, got {other:?}"),
         }
+    }
+    #[test]
+    fn production_gvfs_attach_injects_share_service() {
+        let src = production_source(&src_path("gvfs_mount.rs"));
+        assert!(src.contains("workspace.set_smb_network"));
+        assert!(src.contains("GioSmbNetwork::with_context"));
     }
 }

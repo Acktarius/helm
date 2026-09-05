@@ -302,6 +302,8 @@ pub struct Workspace {
     /// Production uses [`helm_platform::discovery::LanDiscoveryProbe`];
     /// tests inject [`helm_platform::discovery::FakeDiscovery`].
     discovery: Arc<dyn helm_platform::discovery::DiscoveryProbe>,
+    /// Explicit bounded OS share browse/disconnect service.
+    smb_network: Arc<dyn helm_platform::smb_network::SmbNetwork>,
     /// Shared bounded snapshot published by one-shot or continuous discovery.
     discovered_locations: locations::DiscoveryState,
     /// The one opt-in continuous discovery worker owned by this workspace.
@@ -573,6 +575,7 @@ impl Workspace {
             remote_locations: HashMap::new(),
             credentials: Arc::new(helm_platform::credentials::OsKeychain),
             discovery: Arc::new(helm_platform::discovery::LanDiscoveryProbe::new()),
+            smb_network: Arc::new(helm_platform::smb_network::OsSmbNetwork::new()),
             discovered_locations: locations::DiscoveryState::default(),
             continuous_discovery: None,
             connection_store: None,
@@ -643,6 +646,15 @@ impl Workspace {
         probe: Arc<dyn helm_platform::discovery::DiscoveryProbe>,
     ) {
         self.discovery = probe;
+    }
+
+    /// Replace OS SMB operations (desktop GTK integration or headless fixtures).
+    pub fn set_smb_network(&mut self, service: Arc<dyn helm_platform::smb_network::SmbNetwork>) {
+        self.smb_network = service;
+    }
+
+    pub fn smb_network(&self) -> &dyn helm_platform::smb_network::SmbNetwork {
+        self.smb_network.as_ref()
     }
 
     /// Borrow the workspace discovery probe.
@@ -1007,6 +1019,26 @@ mod tests {
         assert_eq!(
             ws.column(PaneSide::Left).active().cursor(),
             left_cursor_before
+        );
+    }
+    #[test]
+    fn smb_network_service_injection_preserves_scripted_share_outcome() {
+        use helm_platform::smb_network::{FakeSmbNetwork, SmbBrowseResult, SmbRequest};
+        let mut workspace = sample_workspace();
+        let fake = Arc::new(FakeSmbNetwork::new());
+        let shares = vec![helm_platform::drives::SmbIdentity::new("nas.local", "Public").unwrap()];
+        fake.push_browse(Ok(SmbBrowseResult {
+            shares: shares.clone(),
+            truncated: false,
+        }));
+        workspace.set_smb_network(fake);
+        assert_eq!(
+            workspace
+                .smb_network()
+                .browse("nas.local", &SmbRequest::default())
+                .unwrap()
+                .shares,
+            shares
         );
     }
 }
