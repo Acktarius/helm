@@ -72,6 +72,12 @@
 //! Copy/Cut and Copy Path/Names resolve the coherent chosen set. The shared
 //! command API returns that bounded export; desktop writes the native offer.
 //! Paste requires the desktop adapter or explicit `ImportFiles` sources.
+//! `file.properties` / `file.open_with` resolve the same chosen set and
+//! discard it: they open no dialog and return no value, but a pane with
+//! nothing chosen is refused rather than handed off (command-registry spec,
+//! "UI entry commands SHALL validate applicable core context").
+//! None of these reconcile the tab first — see
+//! [`Workspace::capture_clipboard_files`](super::Workspace::capture_clipboard_files).
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
 //! [`crate::SortArgs::direction`] is `Option`-al: an explicit direction is
@@ -685,6 +691,27 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     // (ADR-0051, phase-7-ii-config-ui task 3.3).
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("ui.settings_open"), |_ws, NoArgs| Ok(()))?;
+    // UI entry-point: frontend opens the Properties / Open With dialog after
+    // Ok, then drives the bounded work with `Command::PrepareFileTool`
+    // (desktop-file-tools task 5.1). The entry command mutates nothing — but
+    // it is NOT a bare `Ok(())`. The command-registry spec requires that "UI
+    // entry commands SHALL validate applicable core context before presenting
+    // a handoff", and the context these two need is the very chosen set
+    // `PrepareFileTool` will export. Resolving it here (through the same
+    // `Workspace::capture_clipboard_files` the clipboard captures use, so both
+    // resolve the chosen set the same way) turns an empty or superseded pane
+    // into a typed `NothingChosen` refusal the frontend shows, instead of a
+    // dialog opened
+    // over nothing. `require_native` is false: needing a native path is
+    // Open With's *handoff* precondition, refused as
+    // `SystemOpenPathUnsupported` by `Workspace::prepare_file_tool`, and a
+    // Properties dialog over a VFS-only entry is legitimate.
+    for id in ["file.properties", "file.open_with"] {
+        registry.attach_handler::<NoArgs, _>(CommandId::new(id), |ws, NoArgs| {
+            ws.capture_clipboard_files(false)?;
+            Ok(())
+        })?;
+    }
     // UI entry-point: frontend opens keyboard Help after Ok.
     registry.attach_handler::<NoArgs, _>(CommandId::new("ui.help_open"), |_ws, NoArgs| Ok(()))?;
     // UI entry-point: frontend opens its local job panel after Ok. Queue
@@ -1783,6 +1810,104 @@ mod tests {
             expected_hotlist.as_slice(),
             "ui.settings_open must not mutate the hotlist"
         );
+    }
+
+    /// desktop-file-tools task 5.1 + the command-registry spec's "UI entry
+    /// commands SHALL validate applicable core context before presenting a
+    /// handoff": `file.properties` and `file.open_with` are UI entry-points —
+    /// they must not mutate path, tabs, or the hotlist, and the bounded
+    /// metadata/application work belongs to `Command::PrepareFileTool`, never
+    /// to the entry command itself.
+    ///
+    /// Domain-inert is NOT the same as decision-free, which is why the
+    /// refusal below is asserted before the success: a handler that answered
+    /// `Ok` over a pane with nothing chosen would open a dialog about no
+    /// files, and would be indistinguishable from an unimplemented id. The
+    /// context it validates is the same chosen set the handoff exports.
+    #[test]
+    fn dispatching_file_tool_entry_points_succeeds_without_mutating_path_tabs_or_hotlist() {
+        for id in ["file.properties", "file.open_with"] {
+            let registry = build_registry().expect("registry must build");
+            let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
+            let mut ws = workspace(vfs, "/a/b", "/a");
+            let _hotlist_dir = attach_temp_hotlist_store(&mut ws);
+
+            registry
+                .dispatch(&mut ws, "hotlist.add", serde_json::Value::Null)
+                .expect("seed hotlist at /a/b");
+            registry
+                .dispatch(&mut ws, "nav.parent", serde_json::Value::Null)
+                .expect("move to /a so a second hotlist.add would differ");
+            registry
+                .dispatch(&mut ws, "tab.new", serde_json::Value::Null)
+                .expect("seed second tab");
+            wait_complete(ws.column(PaneSide::Left).active().session());
+
+            // A fresh tab has entries but no cursor yet, so nothing is chosen
+            // — the entry command owns that decision and must refuse.
+            assert_eq!(
+                cursor_row_name(&ws),
+                None,
+                "fixture assumption: a fresh tab has no cursor entry yet"
+            );
+            let err = registry
+                .dispatch(&mut ws, id, serde_json::Value::Null)
+                .expect_err("a UI entry command with nothing chosen must be refused");
+            assert!(
+                matches!(err, CoreError::NothingChosen),
+                "{id} over a pane with nothing chosen must refuse with \
+                 CoreError::NothingChosen, got {err:?}"
+            );
+
+            // Now the precondition holds: the cursor names an entry.
+            registry
+                .dispatch(&mut ws, "cursor.down", serde_json::Value::Null)
+                .expect("position the cursor on the tab's first entry");
+            assert!(
+                cursor_row_name(&ws).is_some(),
+                "fixture assumption: cursor.down lands on a real entry"
+            );
+
+            let expected_path = ws.column(PaneSide::Left).active().path().clone();
+            let expected_tab_count = ws.column(PaneSide::Left).tabs().len();
+            let expected_hotlist: Vec<_> = ws.hotlist().entries().to_vec();
+            assert_eq!(
+                expected_hotlist.len(),
+                1,
+                "fixture assumption: one seeded hotlist entry"
+            );
+            assert!(
+                expected_tab_count >= 2,
+                "fixture assumption: at least two tabs so a close is visible"
+            );
+
+            let expected_cursor = cursor_row_name(&ws);
+            registry
+                .dispatch(&mut ws, id, serde_json::Value::Null)
+                .unwrap_or_else(|err| panic!("{id} must succeed with a chosen set: {err:?}"));
+
+            assert_eq!(
+                cursor_row_name(&ws),
+                expected_cursor,
+                "{id} must not move the cursor"
+            );
+
+            assert_eq!(
+                ws.column(PaneSide::Left).active().path(),
+                &expected_path,
+                "{id} must not change the active path"
+            );
+            assert_eq!(
+                ws.column(PaneSide::Left).tabs().len(),
+                expected_tab_count,
+                "{id} must not change tab count"
+            );
+            assert_eq!(
+                ws.hotlist().entries(),
+                expected_hotlist.as_slice(),
+                "{id} must not mutate the hotlist"
+            );
+        }
     }
 
     /// `connections.manager_open` is a UI entry-point (phase-7-iii task 6.3):

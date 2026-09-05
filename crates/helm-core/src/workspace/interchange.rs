@@ -66,14 +66,42 @@ fn exact_path(path: &VPath) -> Result<VPathRepr> {
 
 impl Workspace {
     /// Registry/headless capture uses the same atomic export as addressed UI requests.
-    pub(crate) fn capture_clipboard_files(&mut self, require_native: bool) -> Result<FileExport> {
+    ///
+    /// Deliberately `&self`, and deliberately NOT routed through
+    /// [`Workspace::query_list_window`]. That entry point is the *panel poll*:
+    /// it runs `Tab::sync_enumeration_epoch`, which reconciles a watch
+    /// `Rescan` by rebinding the cursor from its saved basename. Calling it
+    /// here made a file command perform a reconcile the user never asked for,
+    /// so `file.copy_path` answered `Ok` for a cursor id a rescan had
+    /// superseded while `Query::CursorPath` — which reads through
+    /// `Tab::cursor_row_within_epoch` without reconciling — still reported
+    /// absence. A command and a query that disagree about which entry the
+    /// cursor is on is exactly the aliasing hazard of finding F60 (ADR-0011),
+    /// and the command-registry spec requires `file.copy_path` to "refuse an
+    /// absent or stale chosen set".
+    ///
+    /// So the source and generation the export must agree with are read from
+    /// the tab as it stands. `Tab::export_names` still checks them, plus the
+    /// tab's enumeration epoch, under the listing lock — which is what turns a
+    /// superseded cursor into [`CoreError::NothingChosen`] here. The reconcile
+    /// stays where it belongs: the panel poll, and the next cursor command
+    /// (`Workspace::active_tab_mut`), which is what makes the refusal
+    /// transient rather than a dead pane.
+    pub(crate) fn capture_clipboard_files(&self, require_native: bool) -> Result<FileExport> {
         let pane = self.active_side();
-        let tab = self.column(pane).active().id();
-        let window = self.query_list_window(tab, 0, 0)?;
+        let tab = self.column(pane).active();
+        let tab_id = tab.id();
+        // Mirrors `Self::export_files`' own branch, so the window this capture
+        // addresses and the listing that export reads are the same one.
+        let window = match (tab.find_view(), self.find_session.as_ref()) {
+            (Some(_), Some(session)) => session.query_window(0, 0),
+            (Some(_), None) => return Err(CoreError::NothingChosen),
+            (None, _) => tab.query_window(0, 0),
+        };
         self.export_files(
             window.source_id,
             pane,
-            tab,
+            tab_id,
             window.generation,
             None,
             require_native,

@@ -32,8 +32,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use helm_api::{
-    ApiError, ApiErrorKind, Command, JobInfo, JobState, PaneSide, Query, QueryResult, TabId,
-    WindowResult,
+    ApiError, ApiErrorKind, Command, FileExport, JobInfo, JobState, PaneSide, Query, QueryResult,
+    TabId, WindowResult,
 };
 use helm_core::{
     build_registry, default_keymap, handle_command, handle_query, Category, Keymap, Registry,
@@ -223,6 +223,53 @@ impl Panel {
         .map(|_| ())
     }
 
+    /// [`Self::exec`], keeping the value the capture commands answer with.
+    ///
+    /// `Command::Execute` is the one dispatch path with a value channel
+    /// (`crate::dispatch`'s clipboard-capture branch): `file.clipboard_copy` /
+    /// `file.clipboard_cut` / `file.copy_path` / `file.copy_names` answer with
+    /// the bounded [`FileExport`] they resolved. Every other id answers
+    /// `None`, which is what the read-only arms below assert against.
+    fn capture(&mut self, id: &str) -> Result<Option<FileExport>, ApiError> {
+        handle_command(
+            &mut self.ws,
+            &self.registry,
+            Command::Execute {
+                id: id.to_owned(),
+                args: Value::Null,
+            },
+        )
+        .map(|answer| match answer {
+            Some(QueryResult::FileExport(files)) => Some(files),
+            Some(other) => panic!("`{id}` answered with {other:?}, not a FileExport"),
+            None => None,
+        })
+    }
+
+    /// The addressed export a UI handoff makes — `Query::ExportFiles` over the
+    /// pane's CURRENT rendered window, the same shape
+    /// `Command::PrepareFileTool` captures from.
+    fn addressed_export(&mut self, pane: PaneSide) -> Result<FileExport, ApiError> {
+        let tab = self.tab(pane);
+        let window = self.window(pane);
+        match handle_query(
+            Some(&mut self.ws),
+            &self.registry,
+            &self.keymap,
+            Query::ExportFiles {
+                source_id: window.source_id,
+                pane,
+                tab,
+                generation: window.generation,
+                fallback_index: None,
+                require_native: false,
+            },
+        )? {
+            QueryResult::FileExport(files) => Ok(files),
+            other => panic!("expected QueryResult::FileExport, got {other:?}"),
+        }
+    }
+
     fn tab(&mut self, pane: PaneSide) -> TabId {
         match self.ask(Query::Workspace) {
             QueryResult::Workspace(snapshot) => match pane {
@@ -377,16 +424,76 @@ const READ_ONLY_FILE_COMMANDS: &[&str] = &[
     // clipboard. Writing to the clipboard is a platform action, not core's, so
     // there is genuinely no job — see `workspace::commands`' module docs.
     "file.copy_path",
+    // Same shape, plural: resolves the chosen set's exact basenames as a
+    // bounded `FileExport`. `require_native` is false, so it resolves over any
+    // provider — which is why it belongs here rather than in
+    // [`NATIVE_EXPORT_FILE_COMMANDS`].
+    "file.copy_names",
+    // UI entry points for the Properties / Open With dialogs. They open no
+    // dialog themselves (that is the shell's) and do the bounded
+    // metadata/application work nowhere (that is `Command::PrepareFileTool`) —
+    // what they own is the command-registry spec's "UI entry commands SHALL
+    // validate applicable core context before presenting a handoff": they
+    // resolve the very chosen set the handoff will export, and refuse when
+    // there is none. That decision is what keeps them off the "stub wearing a
+    // registered id" list.
+    "file.properties",
+    "file.open_with",
 ];
 
-/// The job-submitting half of the `file.*` partition: everything probeable that
-/// is not declared read-only. Together with [`read_only_file_command_ids`] this
-/// covers [`probeable_file_command_ids`] exactly, by construction — there is no
-/// third bucket a command can fall into and be tested by nothing.
+/// The `file.*` commands that are read-only in exactly the same sense as
+/// [`READ_ONLY_FILE_COMMANDS`] — resolve, queue nothing, refuse when nothing is
+/// chosen — but whose precondition additionally includes **a provider that has
+/// native OS paths**, because what they hand the shell is a native file offer
+/// (`require_native`).
+///
+/// They are a separate list rather than a wider assertion because the
+/// difference is a *fixture* difference, not a contract difference: the FakeVfs
+/// `Panel` cannot meet their precondition at all (`project_os_path` answers
+/// `Unsupported`), so proving them there would prove only that they refuse.
+/// [`no_native_export_file_command_lacks_an_implementation`] runs the identical
+/// four clauses over [`LocalTrashPanel`], whose `LocalProvider` root is a real
+/// absolute directory — the same reason the OS-trash settle path has its own
+/// fixture in this file.
+const NATIVE_EXPORT_FILE_COMMANDS: &[&str] = &["file.clipboard_copy", "file.clipboard_cut"];
+
+/// The `file.*` commands core genuinely **cannot** perform, in any fixture,
+/// because the capability lives in the desktop shell.
+///
+/// Today that is `file.clipboard_paste` alone. Its precondition is "the OS
+/// clipboard holds a file offer", which core has no way to observe: the
+/// desktop reads the native offer and drives `Command::ImportFiles` with
+/// explicit sources. It fits neither of the lists above — it queues no job, and
+/// it can never succeed — so pretending otherwise would make one of those tests
+/// lie. Being here is not an exemption either:
+/// [`a_desktop_adapter_file_command_is_refused_in_core_and_queues_nothing`]
+/// requires it to refuse with a typed error and queue nothing *whether or not*
+/// something is chosen, which is the whole of its core-side contract. The day
+/// core learns to read a native clipboard offer, this list empties and the id
+/// moves to one of the two above.
+const DESKTOP_ADAPTER_FILE_COMMANDS: &[&str] = &["file.clipboard_paste"];
+
+/// Every id moved out of the submit-a-job loop, across all three lists.
+const NON_SUBMITTING_FILE_COMMANDS: &[&[&str]] = &[
+    READ_ONLY_FILE_COMMANDS,
+    NATIVE_EXPORT_FILE_COMMANDS,
+    DESKTOP_ADAPTER_FILE_COMMANDS,
+];
+
+/// The job-submitting part of the `file.*` partition: everything probeable that
+/// is not on one of the three non-submitting lists. Together with
+/// [`read_only_file_command_ids`], [`native_export_file_command_ids`] and
+/// [`desktop_adapter_file_command_ids`] this covers
+/// [`probeable_file_command_ids`] exactly, by construction — there is no fourth
+/// bucket a command can fall into and be tested by nothing.
 fn file_operation_ids() -> Vec<String> {
     let ids: Vec<String> = probeable_file_command_ids()
         .into_iter()
-        .filter(|id| !READ_ONLY_FILE_COMMANDS.contains(&id.as_str()))
+        .filter(|id| {
+            !NON_SUBMITTING_FILE_COMMANDS
+                .iter()
+                .any(|list| list.contains(&id.as_str()))
+        })
         .collect();
     assert!(
         !ids.is_empty(),
@@ -396,24 +503,49 @@ fn file_operation_ids() -> Vec<String> {
     ids
 }
 
-/// The read-only half of the partition, checked against the registry rather
-/// than trusted: an id listed in [`READ_ONLY_FILE_COMMANDS`] that is not
-/// actually a probeable `file.*` command is a stale exemption, and a stale
-/// exemption is how a real command quietly stops being tested.
-fn read_only_file_command_ids() -> Vec<String> {
+/// One of the three non-submitting lists, checked against the registry rather
+/// than trusted: an id listed there that is not actually a probeable `file.*`
+/// command is a stale exemption, and a stale exemption is how a real command
+/// quietly stops being tested. Also refuses an id that appears on two lists,
+/// which would let a command satisfy the weaker of two contracts and be counted
+/// as covered by both.
+fn exempt_file_command_ids(list: &[&str]) -> Vec<String> {
     let probeable = probeable_file_command_ids();
-    for id in READ_ONLY_FILE_COMMANDS {
+    for id in list {
         assert!(
             probeable.iter().any(|probeable_id| probeable_id == id),
             "`{id}` is exempted from the submit-a-job loop but is not a \
              registered `file.*` command — a stale exemption silently widens \
              into whatever gets registered under that name next"
         );
+        let listed = NON_SUBMITTING_FILE_COMMANDS
+            .iter()
+            .filter(|other| other.contains(id))
+            .count();
+        assert_eq!(
+            listed, 1,
+            "`{id}` appears on more than one non-submitting list — the buckets \
+             must partition, or an id can be counted as covered by the weaker of \
+             two contracts"
+        );
     }
-    READ_ONLY_FILE_COMMANDS
-        .iter()
-        .map(|id| (*id).to_owned())
-        .collect()
+    list.iter().map(|id| (*id).to_owned()).collect()
+}
+
+/// The read-only part of the partition (see [`READ_ONLY_FILE_COMMANDS`]).
+fn read_only_file_command_ids() -> Vec<String> {
+    exempt_file_command_ids(READ_ONLY_FILE_COMMANDS)
+}
+
+/// The native-offer part of the partition (see [`NATIVE_EXPORT_FILE_COMMANDS`]).
+fn native_export_file_command_ids() -> Vec<String> {
+    exempt_file_command_ids(NATIVE_EXPORT_FILE_COMMANDS)
+}
+
+/// The desktop-adapter part of the partition (see
+/// [`DESKTOP_ADAPTER_FILE_COMMANDS`]).
+fn desktop_adapter_file_command_ids() -> Vec<String> {
+    exempt_file_command_ids(DESKTOP_ADAPTER_FILE_COMMANDS)
 }
 
 /// Dispatch `id` with whichever argument shape it registered.
@@ -1186,6 +1318,36 @@ impl LocalTrashPanel {
             .expect("select.pattern must succeed");
     }
 
+    /// [`Panel::focus`] over the local tree: cursor onto `name` by the index
+    /// the view reports, derived from the fixture rather than assumed.
+    fn focus(&mut self, pane: PaneSide, name: &str) {
+        let index = self
+            .window(pane)
+            .rows
+            .iter()
+            .position(|row| row.name == name)
+            .unwrap_or_else(|| panic!("`{name}` must be visible in the {pane:?} pane"));
+        self.exec("cursor.to", json!({ "index": index }))
+            .expect("cursor.to must succeed for a visible row");
+    }
+
+    /// [`Panel::capture`] over the local tree.
+    fn capture(&mut self, id: &str) -> Result<Option<FileExport>, ApiError> {
+        handle_command(
+            &mut self.ws,
+            &self.registry,
+            Command::Execute {
+                id: id.to_owned(),
+                args: Value::Null,
+            },
+        )
+        .map(|answer| match answer {
+            Some(QueryResult::FileExport(files)) => Some(files),
+            Some(other) => panic!("`{id}` answered with {other:?}, not a FileExport"),
+            None => None,
+        })
+    }
+
     fn jobs(&mut self) -> Vec<JobInfo> {
         match self.ask(Query::Jobs) {
             QueryResult::Jobs(jobs) => jobs,
@@ -1547,8 +1709,8 @@ fn no_read_only_file_command_lacks_an_implementation() {
         // nothing — which is what earns it a place on the read-only list.
         let focused = "alpha.txt";
         panel.focus(PaneSide::Left, focused);
-        panel
-            .exec(id, Value::Null)
+        let answer = panel
+            .capture(id)
             .unwrap_or_else(|err| panic!("`{id}` must dispatch with a cursor entry: {err:?}"));
         let jobs = panel.settle();
         assert!(
@@ -1557,33 +1719,227 @@ fn no_read_only_file_command_lacks_an_implementation() {
              to the job-submitting set rather than exempting it"
         );
 
+        // Expected values built from the fixture constants, never written out.
+        let expected_path = format!("{LEFT}/{focused}");
+
         // (4) The observable product. One arm per id, on purpose.
         match id.as_str() {
             "file.copy_path" => {
-                // The path text never crosses the handler's return value
-                // (`Registry::dispatch` has no value channel); it is read back
-                // through the query, which shares `Workspace::cursor_path` with
-                // the handler. Expected value built from the fixture constants,
-                // not written out.
-                let expected = format!("{LEFT}/{focused}");
+                // Two readers of ONE computation, asserted to agree: the
+                // export the dispatch answers with, and `Query::CursorPath`,
+                // which resolves through the same `Workspace::cursor_path`.
+                let files = answer.expect("`file.copy_path` must answer with its export");
+                let paths: Vec<&str> = files.entries.iter().map(|e| e.path.as_str()).collect();
+                assert_eq!(
+                    paths,
+                    vec![expected_path.as_str()],
+                    "`file.copy_path` must resolve exactly the entry under the \
+                     cursor for the caller to place on the clipboard"
+                );
                 match panel.ask(Query::CursorPath) {
                     QueryResult::CursorPath(Some(path)) => assert_eq!(
                         path.as_str(),
-                        expected,
-                        "`file.copy_path` must resolve the entry under the \
-                         cursor for the caller to place on the clipboard"
+                        expected_path,
+                        "the command and the query must name the same entry"
                     ),
                     other => panic!(
-                        "`file.copy_path` succeeded but resolved no path: {other:?} \
-                         — a read-only command whose product is absent did nothing"
+                        "`file.copy_path` succeeded but the query resolved no \
+                         path: {other:?} — a read-only command whose product is \
+                         absent did nothing"
                     ),
                 }
+            }
+            "file.copy_names" => {
+                // Names, not paths: the product is the basename text the shell
+                // puts on the clipboard, in the directory the export names.
+                let files = answer.expect("`file.copy_names` must answer with its export");
+                let names: Vec<&str> = files.entries.iter().map(|e| e.name.as_str()).collect();
+                assert_eq!(
+                    names,
+                    vec![focused],
+                    "`file.copy_names` must resolve exactly the chosen set's \
+                     basenames"
+                );
+                assert_eq!(
+                    files.directory.as_str(),
+                    LEFT,
+                    "and must name the directory those basenames are relative to"
+                );
+            }
+            "file.properties" | "file.open_with" => {
+                // These two answer with no value — the shell opens the dialog
+                // and then addresses `Command::PrepareFileTool` itself. What
+                // they produce is a DECISION about core context: the chosen set
+                // the handoff will export exists. Asserted as that same
+                // handoff, so an entry command that said Ok over a set the
+                // export cannot resolve would be caught here.
+                assert!(
+                    answer.is_none(),
+                    "`{id}` is a UI entry point: the dialog's data comes from \
+                     `Command::PrepareFileTool`, not from the entry command"
+                );
+                let files = panel
+                    .addressed_export(PaneSide::Left)
+                    .unwrap_or_else(|err| {
+                        panic!(
+                            "`{id}` accepted a chosen set the handoff cannot \
+                             export: {err:?}"
+                        )
+                    });
+                let paths: Vec<&str> = files.entries.iter().map(|e| e.path.as_str()).collect();
+                assert_eq!(
+                    paths,
+                    vec![expected_path.as_str()],
+                    "`{id}` must have validated exactly the chosen set the \
+                     dialog is about"
+                );
             }
             other => panic!(
                 "`{other}` was added to READ_ONLY_FILE_COMMANDS with no arm here. \
                  State what it produces and assert it against the fixture — the \
                  exemption is not free, that is the point of it."
             ),
+        }
+    }
+}
+
+/// The native-offer half of the read-only contract (see
+/// [`NATIVE_EXPORT_FILE_COMMANDS`]): identical four clauses to
+/// [`no_read_only_file_command_lacks_an_implementation`], run over
+/// [`LocalTrashPanel`] because these ids resolve with `require_native` and the
+/// FakeVfs `Panel` has no OS paths to offer.
+///
+/// The native path is the clause with the teeth here. A capture that resolved
+/// the right entries but no `os_path` would put a file offer on the OS
+/// clipboard that no other application can accept — success in core, nothing
+/// pasteable in the file manager next door — so the expected value is read back
+/// from the fixture's own `LocalProvider`, not written out.
+///
+/// Copy and Cut resolve the SAME export by design: the difference between them
+/// is the transfer intent the shell attaches to the offer and replays through
+/// `Command::ImportFiles`, not anything core computes. Both are looped so that
+/// an id which quietly stopped resolving would still be caught.
+#[test]
+fn no_native_export_file_command_lacks_an_implementation() {
+    let ids = native_export_file_command_ids();
+    assert!(
+        !ids.is_empty(),
+        "with no native-export file commands this test is vacuous — delete it \
+         rather than leaving it as decoration"
+    );
+
+    for id in &ids {
+        let mut panel = LocalTrashPanel::open();
+
+        // (3) The refusal, first: nothing has put a cursor on the pane yet.
+        let err = panel
+            .exec(id, Value::Null)
+            .expect_err("a native-export command must still own a real decision");
+        assert_eq!(
+            err.kind,
+            ApiErrorKind::NothingChosen,
+            "`{id}` with nothing under the cursor must refuse with a typed \
+             error — a handler that answers Ok here is a stub wearing a \
+             registered id, got {err:?}"
+        );
+        assert!(
+            panel.jobs().is_empty(),
+            "`{id}` refused but queued something anyway: {:?}",
+            panel.jobs()
+        );
+
+        // (1) and (2): with the precondition met it succeeds and queues
+        // nothing — the native offer is the shell's write, never core's job.
+        let focused = "alpha.txt";
+        panel.focus(PaneSide::Left, focused);
+        let files = panel
+            .capture(id)
+            .unwrap_or_else(|err| panic!("`{id}` must dispatch with a cursor entry: {err:?}"))
+            .unwrap_or_else(|| panic!("`{id}` must answer with the export it resolved"));
+        let jobs = panel.settle();
+        assert!(
+            jobs.is_empty(),
+            "`{id}` is declared read-only but submitted {jobs:?} — move it back \
+             to the job-submitting set rather than exempting it"
+        );
+
+        // (4) The observable product: the exact chosen entry, WITH the native
+        // path the OS clipboard offer is made of.
+        let expected_path = format!("/left/{focused}");
+        let expected_os_path = panel.os_path(&expected_path);
+        let resolved: Vec<(&str, Option<&str>)> = files
+            .entries
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry.os_path.as_deref()))
+            .collect();
+        assert_eq!(
+            resolved,
+            vec![(
+                expected_path.as_str(),
+                Some(
+                    expected_os_path
+                        .to_str()
+                        .expect("the tempdir path must be UTF-8")
+                )
+            )],
+            "`{id}` must offer exactly the cursor entry, with the native path \
+             another application can accept"
+        );
+    }
+}
+
+/// The third bucket (see [`DESKTOP_ADAPTER_FILE_COMMANDS`]): a `file.*` command
+/// whose capability lives in the desktop shell, refused by core in every
+/// fixture.
+///
+/// This is not an exemption from being tested — it is the assertion that core
+/// really has no implementation and says so, rather than answering `Ok` and
+/// leaving the caller to believe files moved. Both halves matter: the refusal
+/// is typed, and it does not depend on whether anything is chosen (a chosen set
+/// is not this command's precondition — a native clipboard offer is, and core
+/// cannot see one). The moment core learns to read that offer, this test starts
+/// failing on the success case and the id moves to a real bucket.
+#[test]
+fn a_desktop_adapter_file_command_is_refused_in_core_and_queues_nothing() {
+    let ids = desktop_adapter_file_command_ids();
+    assert!(
+        !ids.is_empty(),
+        "with no desktop-adapter file commands this test is vacuous — delete \
+         it rather than leaving it as decoration"
+    );
+
+    for id in &ids {
+        let mut panel = Panel::open();
+
+        // Nothing chosen, and then a fully live chosen set: the refusal must
+        // not be a disguised `NothingChosen` that would disappear the moment a
+        // cursor exists.
+        for stage in ["with nothing chosen", "with the cursor on an entry"] {
+            if stage.starts_with("with the cursor") {
+                panel.focus(PaneSide::Left, "alpha.txt");
+            }
+            let err = match panel.exec(id, Value::Null) {
+                Err(err) => err,
+                Ok(()) => panic!(
+                    "`{id}` {stage} answered Ok — core has no clipboard adapter, \
+                     so success here is a stub the shell would trust"
+                ),
+            };
+            assert_eq!(
+                err.kind,
+                ApiErrorKind::InvalidArguments,
+                "`{id}` {stage} must be refused with a typed error naming the \
+                 missing adapter, got {err:?}"
+            );
+            assert!(
+                !err.reason.is_empty(),
+                "`{id}` {stage} refused without saying why — a caller cannot \
+                 act on an empty reason"
+            );
+            assert!(
+                panel.settle().is_empty(),
+                "`{id}` {stage} refused but queued something anyway"
+            );
         }
     }
 }
