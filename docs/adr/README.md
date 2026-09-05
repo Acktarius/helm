@@ -99,3 +99,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0093 | Listing slowness is state, not failure | Accepted | 2026-09-04 |
 | 0094 | Network opens skip synchronous metadata preflight | Accepted | 2026-09-04 |
 | 0095 | OS-assisted SMB lifecycle uses exact share identity | Accepted | 2026-09-05 |
+| 0096 | Desktop file tools keep enrichment off listing | Accepted | 2026-09-05 |
