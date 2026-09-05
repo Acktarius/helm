@@ -122,15 +122,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
                 injection.discovery,
             )?;
             state.set_system_opener(injection.opener);
-            state.with_workspace_mut(
-                helm_api::Command::Execute {
-                    id: "locations.list".into(),
-                    args: serde_json::json!({}),
-                },
-                |workspace, _, _| {
-                    workspace.set_smb_network(injection.smb_network);
-                },
-            );
+            bridge::install_networking_fixture(&state, injection.smb_network);
             state
         }
         None => ShellState::open(&root)?,

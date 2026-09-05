@@ -147,6 +147,22 @@ pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Opt
     })
 }
 
+/// Replace only the SMB OS service for the deterministic networking autorun.
+/// Startup calls this before Tauri manages the state; mutable core access stays
+/// in the bridge. The listing command is lock metadata, not dispatched work.
+pub(crate) fn install_networking_fixture(
+    state: &ShellState,
+    service: std::sync::Arc<helm_platform::smb_network::FakeSmbNetwork>,
+) {
+    state.with_workspace_mut(
+        Command::Execute {
+            id: "locations.list".into(),
+            args: serde_json::json!({}),
+        },
+        |workspace, _, _| workspace.set_smb_network(service),
+    );
+}
+
 /// Answer one [`Query`] against the workspace.
 pub(crate) fn ask(state: &ShellState, query: Query) -> BridgeResult<QueryResult> {
     state.with_workspace(|workspace, registry, keymap| {
