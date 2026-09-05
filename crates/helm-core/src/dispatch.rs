@@ -205,6 +205,20 @@ fn handle_command_core(
     cmd: Command,
 ) -> Result<Option<QueryResult>> {
     match cmd {
+        Command::PrepareFileTool { source, purpose } => {
+            workspace.prepare_file_tool(source, purpose).map(Some)
+        }
+        Command::CloseFileTool { request_id } => {
+            workspace.close_file_tool(request_id)?;
+            Ok(None)
+        }
+        Command::LaunchApplication {
+            request_id,
+            application,
+        } => {
+            workspace.launch_file_application(request_id, application)?;
+            Ok(None)
+        }
         Command::Navigate { path } => {
             let target = VPath::parse(path.as_str())?;
             workspace.navigate(workspace.active_side(), target)?;
@@ -751,6 +765,14 @@ fn handle_query_core(
     q: Query,
 ) -> Result<QueryResult> {
     match q {
+        Query::FileTool {
+            request_id,
+            offset,
+            len,
+        } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .file_tool_window(request_id, offset, len)
+            .map(QueryResult::FileTool),
         Query::ExportFiles {
             source_id,
             pane,

@@ -733,6 +733,67 @@ expression: rendered
         }
       ]
     },
+    "ApplicationChoice": {
+      "oneOf": [
+        {
+          "description": "A single executable path/name, never a shell command line.",
+          "type": "object",
+          "required": [
+            "Executable"
+          ],
+          "properties": {
+            "Executable": {
+              "type": "object",
+              "required": [
+                "path"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Opaque installed application id returned in this request's choices.",
+          "type": "object",
+          "required": [
+            "Installed"
+          ],
+          "properties": {
+            "Installed": {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ApplicationInfo": {
+      "type": "object",
+      "required": [
+        "id",
+        "name"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
     "BreadcrumbItem": {
       "description": "One cumulative, core-built breadcrumb in [`PaneChromeSnapshot`].\n\n`label` is presentation text. `target` is the typed logical path a caller echoes into navigation; frontends must not reconstruct it by parsing labels.",
       "type": "object",
@@ -827,6 +888,81 @@ expression: rendered
     "Command": {
       "description": "Imperative frontend commands (fire-and-forget or await).\n\nEvery variant other than [`Command::Execute`] acts on the workspace's currently active pane's active tab — the same \"current context\" a keybinding acts on. A frontend that wants to act on a specific, possibly-inactive tab first switches to it (`Execute` with a tab/pane-switching command id), then dispatches.",
       "oneOf": [
+        {
+          "description": "Capture an addressed chosen set and start bounded, on-demand work.",
+          "type": "object",
+          "required": [
+            "PrepareFileTool"
+          ],
+          "properties": {
+            "PrepareFileTool": {
+              "type": "object",
+              "required": [
+                "purpose",
+                "source"
+              ],
+              "properties": {
+                "purpose": {
+                  "$ref": "#/definitions/FileToolPurpose"
+                },
+                "source": {
+                  "$ref": "#/definitions/FileSource"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Invalidate a file-tool session. Never waits for native work to return.",
+          "type": "object",
+          "required": [
+            "CloseFileTool"
+          ],
+          "properties": {
+            "CloseFileTool": {
+              "type": "object",
+              "required": [
+                "request_id"
+              ],
+              "properties": {
+                "request_id": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Launch an explicit application against the captured Open With files.",
+          "type": "object",
+          "required": [
+            "LaunchApplication"
+          ],
+          "properties": {
+            "LaunchApplication": {
+              "type": "object",
+              "required": [
+                "application",
+                "request_id"
+              ],
+              "properties": {
+                "application": {
+                  "$ref": "#/definitions/ApplicationChoice"
+                },
+                "request_id": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "description": "Queue explicit absolute native paths into a captured pane directory. URLs, relative paths, stale destinations and oversized batches refuse before submission. The worker checks existence and permissions.",
           "type": "object",
@@ -1936,6 +2072,229 @@ expression: rendered
         }
       }
     },
+    "FileInformation": {
+      "type": "object",
+      "required": [
+        "errors",
+        "file"
+      ],
+      "properties": {
+        "errors": {
+          "description": "Probe/field failures for this file; other files remain available.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "file": {
+          "$ref": "#/definitions/FileExportEntry"
+        },
+        "metadata": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FileMetadata"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "FileInformationKind": {
+      "type": "string",
+      "enum": [
+        "File",
+        "Directory",
+        "Symlink",
+        "Other"
+      ]
+    },
+    "FileMetadata": {
+      "description": "None explicitly means unavailable or not applicable. Directory size is never calculated. Permission bits/attributes do not describe effective ACL access. Timestamps are signed Unix epoch seconds; created is creation, not Unix ctime.",
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "accessed": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "created": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "kind": {
+          "$ref": "#/definitions/FileInformationKind"
+        },
+        "link_target": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modified": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "read_only": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "size": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "unix_mode": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "FileSource": {
+      "description": "Rendered identity used once to capture a file-tool request.",
+      "type": "object",
+      "required": [
+        "generation",
+        "pane",
+        "source_id",
+        "tab"
+      ],
+      "properties": {
+        "fallback_index": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "pane": {
+          "$ref": "#/definitions/PaneSide"
+        },
+        "source_id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "tab": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
+    "FileToolPurpose": {
+      "type": "string",
+      "enum": [
+        "Properties",
+        "OpenWith"
+      ]
+    },
+    "FileToolState": {
+      "description": "Pending/Launching can be polled; Failed carries an actionable error.",
+      "type": "string",
+      "enum": [
+        "Pending",
+        "Ready",
+        "Launching",
+        "Launched",
+        "Failed"
+      ]
+    },
+    "FileToolWindow": {
+      "description": "One bounded page, never the complete selected set on every poll.",
+      "type": "object",
+      "required": [
+        "applications",
+        "offset",
+        "processed",
+        "purpose",
+        "request_id",
+        "rows",
+        "state",
+        "total"
+      ],
+      "properties": {
+        "applications": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ApplicationInfo"
+          }
+        },
+        "applications_unavailable": {
+          "description": "Explicit fallback reason when installed suggestions cannot be provided.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "processed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "purpose": {
+          "$ref": "#/definitions/FileToolPurpose"
+        },
+        "request_id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FileInformation"
+          }
+        },
+        "state": {
+          "$ref": "#/definitions/FileToolState"
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "FileTransferIntent": {
       "description": "Cut only records intent; a move starts when an import is submitted.",
       "type": "string",
@@ -2893,6 +3252,41 @@ expression: rendered
       "description": "Synchronous-feeling reads with bounded payloads.",
       "oneOf": [
         {
+          "description": "Nonblocking status/page read. `len` is clamped to 256.",
+          "type": "object",
+          "required": [
+            "FileTool"
+          ],
+          "properties": {
+            "FileTool": {
+              "type": "object",
+              "required": [
+                "len",
+                "offset",
+                "request_id"
+              ],
+              "properties": {
+                "len": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "request_id": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Export selection, otherwise the rendered fallback row or cursor. Refuses stale identities and non-UTF-8 names; native requests require every provider to supply an absolute OS path. Performs no metadata I/O.",
           "type": "object",
           "required": [
@@ -3301,6 +3695,46 @@ expression: rendered
     "QueryResult": {
       "description": "The answer to a [`Query`] — one variant per `Query` case, so a transport that carries \"the response to whatever was asked\" has a single result type to serialize.",
       "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "FileToolStarted"
+          ],
+          "properties": {
+            "FileToolStarted": {
+              "type": "object",
+              "required": [
+                "request_id",
+                "total"
+              ],
+              "properties": {
+                "request_id": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "total": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FileTool"
+          ],
+          "properties": {
+            "FileTool": {
+              "$ref": "#/definitions/FileToolWindow"
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "description": "Answers [`Query::ExportFiles`].",
           "type": "object",

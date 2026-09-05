@@ -209,6 +209,18 @@ pub enum Category {
 /// tab/pane-switching command id), then dispatches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Command {
+    /// Capture an addressed chosen set and start bounded, on-demand work.
+    PrepareFileTool {
+        source: FileSource,
+        purpose: FileToolPurpose,
+    },
+    /// Invalidate a file-tool session. Never waits for native work to return.
+    CloseFileTool { request_id: u64 },
+    /// Launch an explicit application against the captured Open With files.
+    LaunchApplication {
+        request_id: u64,
+        application: ApplicationChoice,
+    },
     /// Queue explicit absolute native paths into a captured pane directory.
     /// URLs, relative paths, stale destinations and oversized batches refuse
     /// before submission. The worker checks existence and permissions.
@@ -477,9 +489,105 @@ pub struct FileExport {
     pub entries: Vec<FileExportEntry>,
 }
 
+/// Rendered identity used once to capture a file-tool request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FileSource {
+    pub source_id: u64,
+    pub pane: PaneSide,
+    pub tab: TabId,
+    pub generation: u64,
+    pub fallback_index: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum FileToolPurpose {
+    Properties,
+    OpenWith,
+}
+
+/// Pending/Launching can be polled; Failed carries an actionable error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum FileToolState {
+    Pending,
+    Ready,
+    Launching,
+    Launched,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ApplicationChoice {
+    /// A single executable path/name, never a shell command line.
+    Executable { path: String },
+    /// Opaque installed application id returned in this request's choices.
+    Installed { id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ApplicationInfo {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum FileInformationKind {
+    File,
+    Directory,
+    Symlink,
+    Other,
+}
+
+/// None explicitly means unavailable or not applicable. Directory size is
+/// never calculated. Permission bits/attributes do not describe effective ACL access.
+/// Timestamps are signed Unix epoch seconds; created is creation, not Unix ctime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileMetadata {
+    pub kind: FileInformationKind,
+    pub size: Option<u64>,
+    pub modified: Option<i64>,
+    pub accessed: Option<i64>,
+    pub created: Option<i64>,
+    pub read_only: Option<bool>,
+    pub unix_mode: Option<u32>,
+    pub link_target: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileInformation {
+    pub file: FileExportEntry,
+    pub metadata: Option<FileMetadata>,
+    /// Probe/field failures for this file; other files remain available.
+    pub errors: Vec<String>,
+}
+
+pub const MAX_FILE_TOOL_ROWS: u32 = 256;
+
+/// One bounded page, never the complete selected set on every poll.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileToolWindow {
+    pub request_id: u64,
+    pub purpose: FileToolPurpose,
+    pub state: FileToolState,
+    pub total: u64,
+    pub processed: u64,
+    pub offset: u64,
+    pub rows: Vec<FileInformation>,
+    pub applications: Vec<ApplicationInfo>,
+    /// Explicit fallback reason when installed suggestions cannot be provided.
+    pub applications_unavailable: Option<String>,
+    pub error: Option<String>,
+}
+
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
+    /// Nonblocking status/page read. `len` is clamped to 256.
+    FileTool {
+        request_id: u64,
+        offset: u64,
+        len: u32,
+    },
     /// Export selection, otherwise the rendered fallback row or cursor.
     /// Refuses stale identities and non-UTF-8 names; native requests require
     /// every provider to supply an absolute OS path. Performs no metadata I/O.
@@ -674,6 +782,11 @@ pub enum Query {
 /// type to serialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum QueryResult {
+    FileToolStarted {
+        request_id: u64,
+        total: u64,
+    },
+    FileTool(FileToolWindow),
     /// Answers [`Query::ExportFiles`].
     FileExport(FileExport),
     /// Answers [`Query::ListWindow`].

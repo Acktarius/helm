@@ -7,6 +7,14 @@ Helm SHALL provide Properties for the addressed file or selected set. Metadata w
 - **WHEN** a Properties metadata probe is held pending
 - **THEN** listing queries and navigation still complete and closing the dialog prevents stale results from reopening it
 
+#### Scenario: Closing does not create unlimited blocked workers
+- **WHEN** a file-information probe is stalled and the user repeatedly closes and starts new requests
+- **THEN** the worker limit remains enforced until the stalled native call returns, without blocking navigation or waiting for that worker during closure
+
+#### Scenario: Results are paged and bounded
+- **WHEN** Properties inspects a large selected set
+- **THEN** each query returns at most 256 rows, retained result data stays within its byte bound, and one failed file does not hide information available for other files
+
 #### Scenario: Links and directories are inspected safely
 - **WHEN** Properties opens for a symbolic link or directory
 - **THEN** it displays the link's available target or directory metadata without recursive traversal
@@ -21,3 +29,7 @@ Helm SHALL provide Copy Path, Copy Names, and Open With from discoverable comman
 #### Scenario: Remote file has no OS path
 - **WHEN** Open With is requested for a file whose provider cannot export an OS path
 - **THEN** Helm reports that the file must first be copied locally and does not download or launch it
+
+#### Scenario: Later selection changes do not redirect a launch
+- **WHEN** Open With captures one selected set and the user later changes selection or navigates before choosing an application
+- **THEN** the request token still addresses the original captured files and launches no file from the later selection

@@ -87,6 +87,7 @@ pub mod credentials;
 pub mod discovery;
 pub mod drives;
 pub mod editor;
+pub mod file_tools;
 pub mod opener;
 pub mod paths;
 mod rename_no_replace;

@@ -9,7 +9,7 @@
 
 ## 3. File information contract
 
-- [ ] 3.1 Add on-demand bounded Properties and explicit Open With execution behind injectable platform services, outside the workspace lock; expose through core/API/CLI with metadata/link/argument and blocked-worker regression coverage.
+- [x] 3.1 Add on-demand bounded Properties and explicit Open With execution behind injectable platform services, outside the workspace lock; expose through core/API/CLI with metadata/link/argument and blocked-worker regression coverage.
 
 ## 4. Native desktop interchange
 

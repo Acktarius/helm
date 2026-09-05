@@ -62,6 +62,7 @@ mod connections;
 mod cursor;
 mod edit;
 mod events;
+mod file_tools;
 mod find;
 mod history;
 mod hotlist;
@@ -255,6 +256,7 @@ fn side_label(side: PaneSide) -> &'static str {
 /// side is active. The dispatch context navigation/tab/history/hotlist/
 /// filter commands run against (see [`commands::build_registry`]).
 pub struct Workspace {
+    file_tools: file_tools::FileTools,
     /// Shared mounted facade — same interior table a frontend will pass to
     /// `Engine::open` via [`Self::mounted_provider`] / [`Self::vfs_provider`].
     mounts: MountedProvider,
@@ -563,6 +565,7 @@ impl Workspace {
         let right_tab = open_tab(PaneSide::Right, right_path)?;
 
         Ok(Self {
+            file_tools: file_tools::FileTools::default(),
             left: PaneColumn::new(PaneSide::Left, left_tab),
             right: PaneColumn::new(PaneSide::Right, right_tab),
             active_side: PaneSide::Left,

@@ -267,6 +267,7 @@ impl Workspace {
         )?;
 
         let mut ws = Self {
+            file_tools: super::file_tools::FileTools::default(),
             left,
             right,
             active_side: snapshot.active_side,

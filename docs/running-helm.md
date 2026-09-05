@@ -535,6 +535,14 @@ Exports and imports accept at most 16,384 entries and an 8 MiB encoded UTF-8 pay
 File imports scan storage on the queue's bounded workers, so a stalled source does not hold the workspace lock. Accepted requests survive restart even if planning was unfinished. Queue journals now use format 3; opening a v1/v2 journal appends a durable version transition before new records. Older Helm binaries refuse upgraded queues instead of interpreting pending plans as completed empty jobs.
 For rendered-row handoffs, use `query-api` with `ExportFiles` and the pane/tab plus `source_id` and `generation` from `ListWindow`, optional `fallback_index`, and explicit `require_native`. The source identity distinguishes replaced listings/searches even when their generation numbers match; legacy windows with no identity cannot authorize exports. Find-result exports use the hit's full path. Imports refuse a changed destination tab/path and do not target search-result overlays.
 
+Properties and Open With use `command {"PrepareFileTool":{"source":SOURCE,"purpose":"Properties"}}` (replace `SOURCE` with the captured `source_id`, `pane`, `tab`, `generation`, and `fallback_index`; use `null` for the current cursor). `purpose` can also be `"OpenWith"`. The returned `FileToolStarted` contains `request_id` and the captured item count. `wait-file-tool ID` waits up to 30 seconds and prints the first result page; `query-api {"FileTool":{"request_id":ID,"offset":256,"len":256}}` reads subsequent pages without waiting. Both commands use the shared core API. Replace `ID` with the returned number.
+
+Metadata runs only on request, outside workspace/listing locks. Pages contain at most 256 rows; all retained results together stay within 8 MiB, including escaped names and error text. Each file has separate errors. `null` fields mean unavailable or not applicable; directory size is never calculated. Timestamps are Unix seconds (`created` is creation time, not Unix ctime). Unix permission bits and read-only attributes do not claim effective ACL access. Providers without native paths still report their available type, size and modified time.
+
+For Open With, read the bounded installed application choices, then submit `command {"LaunchApplication":{"request_id":ID,"application":{"Executable":{"path":"/usr/bin/editor"}}}}`, or use `{"Installed":{"id":"ID_FROM_CHOICES"}}` as the application. Suggestions use filenames only. The executable is one path/name, never a shell command line; Windows requires an application `.exe` and refuses known shell/script launchers, while macOS also accepts an `.app` path. Launch arguments preserve exact native paths, and child standard streams are detached from the CLI protocol. `wait-file-tool ID` reports the launch handoff outcome; it does not wait for the application's lifetime.
+
+`command {"CloseFileTool":{"request_id":ID}}` invalidates a request without waiting for native work. Selection changes and navigation never change its captured files. Only one native file-tool worker runs per workspace; cancellation does not release its slot until the actual call returns, and repeated launch of a completed request is refused. Open With requires native paths for the entire captured set and never downloads remote files. These additive API variants extend the schema snapshot; typed clients must regenerate their bindings, with no stored-settings or session-format change.
+
 ### Directive grammar
 
 | Directive | Meaning |
@@ -543,6 +551,7 @@ For rendered-row handoffs, use `query-api` with `ExportFiles` and the pane/tab p
 | `exec <command-id> <json>` | Run a command with a JSON argument object |
 | `command <JSON Command>` | Dispatch a typed shared API command, print its result, and settle queued work |
 | `query-api <JSON Query>` | Issue an addressed shared API query and print `result: <json>` |
+| `wait-file-tool <id>` | Poll a file-tool request for up to 30 seconds; print its first bounded page, and fail on a failed request or timeout |
 | `query export <pane>` | Print `export: <json>` containing the coherent chosen set, exact names/VPaths and available native paths |
 | `query destination <pane>` | Print `destination: <json>` with pane, tab and path for a later explicit import |
 | `exec-nowait <command-id> [<json>]` | Run without waiting for listing completion (diagnostic scripts) |

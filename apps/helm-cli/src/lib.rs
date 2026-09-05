@@ -3524,6 +3524,8 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
 /// One line of a `helm-cli workspace` scripted session — see [`run_workspace`].
 #[derive(Debug, Clone, PartialEq)]
 enum Directive {
+    /// `wait-file-tool <id>`: poll a file-tool request to a terminal state.
+    WaitFileTool { request_id: u64 },
     /// `command <JSON Command>`: submit a typed API command and settle jobs.
     Command { command: Command },
     /// `query-api <JSON Query>`: issue an exact addressed API query.
@@ -3617,6 +3619,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
     let keyword = head.next().unwrap_or("");
     let rest = head.next().unwrap_or("").trim();
     match keyword {
+        "wait-file-tool" => rest.parse().map(|request_id| Directive::WaitFileTool { request_id }).map_err(|_| CliError::Msg("wait-file-tool requires a numeric request id".into())),
         "command" => serde_json::from_str(rest)
             .map(|command| Directive::Command { command })
             .map_err(|error| CliError::Msg(format!("invalid JSON Command: {error}"))),
@@ -3756,7 +3759,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             }
         }
         other => Err(CliError::Msg(format!(
-            "unknown directive `{other}` (expected `command`, `query-api`, `exec`, `exec-nowait`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
+            "unknown directive `{other}` (expected `command`, `query-api`, `wait-file-tool`, `exec`, `exec-nowait`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
         ))),
     }
 }
@@ -4403,6 +4406,46 @@ pub fn run_workspace_with_queue(
             continue;
         }
         match parse_directive(trimmed)? {
+            Directive::WaitFileTool { request_id } => {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                loop {
+                    let result = handle_query(
+                        Some(&mut ws),
+                        &ctx.registry,
+                        &ctx.keymap,
+                        Query::FileTool {
+                            request_id,
+                            offset: 0,
+                            len: helm_api::MAX_FILE_TOOL_ROWS,
+                        },
+                    )
+                    .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+                    let QueryResult::FileTool(window) = &result else {
+                        return Err(CliError::Msg("Expected file-tool status".into()));
+                    };
+                    if !matches!(
+                        window.state,
+                        helm_api::FileToolState::Pending | helm_api::FileToolState::Launching
+                    ) {
+                        print!("{}", json_record("result", &result)?);
+                        if window.state == helm_api::FileToolState::Failed {
+                            return Err(CliError::Msg(
+                                window
+                                    .error
+                                    .clone()
+                                    .unwrap_or_else(|| "File-tool work failed".into()),
+                            ));
+                        }
+                        break;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return Err(CliError::Msg(
+                            "File-tool work is still pending; wait timed out".into(),
+                        ));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
             Directive::Command { command } => {
                 let result = handle_command(&mut ws, &ctx.registry, command)
                     .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
