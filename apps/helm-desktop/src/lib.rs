@@ -34,6 +34,7 @@
 mod acceptance;
 mod bridge;
 mod capacity;
+mod clipboard;
 mod connections_autorun;
 pub mod connections_file;
 mod e2e_bridge;
@@ -130,6 +131,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
 
     let builder = tauri::Builder::default()
         .manage(state)
+        .manage(clipboard::ClipboardState::default())
         .setup(move |app| {
             events::spawn_pump(app.handle().clone());
             match mode {
@@ -207,6 +209,10 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
         })
         .invoke_handler(tauri::generate_handler![
             bridge::dispatch_command,
+            clipboard::clipboard_write,
+            clipboard::clipboard_read,
+            clipboard::clipboard_finish,
+            clipboard::clipboard_reconcile,
             bridge::run_query,
             bridge::queue_status,
             bridge::config_diagnostics,

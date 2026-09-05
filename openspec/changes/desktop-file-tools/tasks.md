@@ -13,7 +13,7 @@
 
 ## 4. Native desktop interchange
 
-- [ ] 4.1 Implement native clipboard file/text adapters and core-connected Copy/Cut/Paste UI, commands, keymap/context-menu routing and cut ownership/error handling, with native-format and queued side-effect tests.
+- [x] 4.1 Implement native clipboard file/text adapters and core-connected Copy/Cut/Paste UI, commands, keymap/context-menu routing and cut ownership/error handling, with native-format and queued side-effect tests.
 - [ ] 4.2 Implement native external drag export and incoming pane drops, retain internal copy/Shift-move semantics, and verify exact paths, cancellation, stale destinations, and queue outcomes.
 
 ## 5. File tools UI

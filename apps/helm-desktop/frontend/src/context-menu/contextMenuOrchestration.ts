@@ -1,7 +1,8 @@
-import type { PaneSide } from "../generated/api";
+import type { FileSource, PaneSide } from "../generated/api";
 import type { Point } from "./contextMenuGeometry";
 
 export interface ContextMenuIntent {
+  source?: FileSource;
   side: PaneSide;
   tab: number;
   index: number;
@@ -45,6 +46,7 @@ export async function openContextMenuAfterCursorPlacement(
 }
 
 interface KeyboardContextMenuTarget {
+  source?: FileSource;
   side: PaneSide;
   tab: number;
   windowOffset: number;
@@ -70,6 +72,7 @@ export function deriveKeyboardContextMenuIntent(
   if (row == null) return null;
   const bounds = row.getBoundingClientRect();
   return {
+    ...(target.source === undefined ? {} : {source: {...target.source, fallback_index: cursorIndex}}),
     side: target.side,
     tab: target.tab,
     index: cursorIndex,

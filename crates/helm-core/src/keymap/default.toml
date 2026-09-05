@@ -322,3 +322,16 @@ command = "file.trash"
 [[binding]]
 chord = "Shift+Delete"
 command = "file.delete_permanent"
+
+# Native file clipboard actions; text controls retain their editing shortcuts.
+[[binding]]
+chord = "Ctrl+C"
+command = "file.clipboard_copy"
+
+[[binding]]
+chord = "Ctrl+X"
+command = "file.clipboard_cut"
+
+[[binding]]
+chord = "Ctrl+V"
+command = "file.clipboard_paste"

@@ -1,3 +1,7 @@
+import { ClipboardController, isClipboardCommand } from "./clipboard/controller";
+import { clipboardNative } from "./clipboard/native";
+import { renderedFileSource } from "./panel/fileSource";
+import type { FileSource, FileDestination } from "./generated/api";
 /**
  * The app: two panes, their tab strips, the keyboard, and invalidation.
  *
@@ -636,7 +640,29 @@ function App(props: AppProps) {
   // not make the right pane re-read a directory nothing touched — which on a
   // slow network share would be a real cost, not a theoretical one.
   const [revisions, setRevisions] = createStore<Record<number, number>>({});
+  const clipboard = new ClipboardController({
+    gateway: coreCommands, query, native: clipboardNative,
+    message: setMessage,
+    accepted: (job) => { void queue.onJobUpdated(job); void clipboardNative.reconcile().catch(error => setMessage(String(error))); },
+  });
+  function clipboardTarget(): FileDestination | null {
+    if (workspace.error != null) return null;
+    const snapshot = workspace();
+    if (snapshot == null) return null;
+    const pane = snapshot.active_side === "left" ? snapshot.left : snapshot.right;
+    const tab = pane.tabs.find(tab => tab.tab === pane.active_tab);
+    return tab == null ? null : {pane: snapshot.active_side, tab: tab.tab, path: tab.path};
+  }
+  function captureClipboardAction(source: FileSource | null = renderedFileSource(resolveActiveSide())) {
+    const destination = clipboardTarget();
+    return async (id: string): Promise<boolean> => {
+      if (!isClipboardCommand(id)) return false;
+      await clipboard.run(id, source, destination);
+      return true;
+    };
+  }
   const resolver = new ChordResolver({
+    captureShellAction: captureClipboardAction,
     // The active pane's visible row count is the page PgUp/PgDn move by;
     // the panel owning that pane measures it (`panel/viewports.ts`).
     pageRows: (pane) => pageRows(pane ?? resolveActiveSide()),
@@ -2908,6 +2934,7 @@ function App(props: AppProps) {
     pane?: ExecutedPane,
     options: { refresh?: boolean } = {},
   ) {
+    if (isClipboardCommand(id)) return;
     setMessage(null);
     // Any executed command may have moved the cursor or the selection, and so
     // what a permanent delete would resolve to. The chord path witnesses this
@@ -3000,6 +3027,7 @@ function App(props: AppProps) {
 
   async function activateShellCommand(id: string) {
     setMessage(null);
+    if (await captureClipboardAction()(id)) return;
     await routeShellActivation(id);
   }
 
@@ -3114,7 +3142,10 @@ function App(props: AppProps) {
     return activateContextMenuCommand(intent, id, {
       close: () => setContextMenuIntent(null),
       isCurrent: contextMenuIdentityIsCurrent,
-      route: activateShellCommand,
+      route: async (id) => {
+        if (await captureClipboardAction(intent.source ?? null)(id)) return;
+        await activateShellCommand(id);
+      },
     });
   }
 
@@ -3471,6 +3502,7 @@ function App(props: AppProps) {
     void onJobUpdated((job) => {
       recordEvent();
       void queue.onJobUpdated(job);
+      void clipboardNative.reconcile().catch(error => setMessage(String(error)));
     });
 
     let disposedLocationsListener = false;

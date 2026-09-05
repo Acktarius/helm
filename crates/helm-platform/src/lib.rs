@@ -83,6 +83,7 @@
 
 use thiserror::Error;
 
+pub mod clipboard;
 pub mod credentials;
 pub mod discovery;
 pub mod drives;

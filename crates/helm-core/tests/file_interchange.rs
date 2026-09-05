@@ -780,3 +780,62 @@ fn desktop_file_tools_pending_and_partial_plans_recover_real_copy_intent() {
         std::fs::remove_file(h.root.path().join("dst/alpha.txt")).unwrap();
     }
 }
+
+#[test]
+fn clipboard_registry_commands_return_chosen_capture_and_keep_other_pane_bindings() {
+    let mut h = Harness::new();
+    h.exec("cursor.to", json!({"index":2}));
+    h.exec("select.pattern", json!({"pattern":"*.txt"}));
+    for id in [
+        "file.clipboard_copy",
+        "file.clipboard_cut",
+        "file.copy_path",
+        "file.copy_names",
+    ] {
+        let result = handle_command(
+            &mut h.ws,
+            &h.reg,
+            Command::Execute {
+                id: id.into(),
+                args: Value::Null,
+            },
+        )
+        .unwrap();
+        let Some(QueryResult::FileExport(export)) = result else {
+            panic!("{id} must return a useful coherent capture")
+        };
+        assert_eq!(
+            export
+                .entries
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["alpha.txt", "beta.txt"]
+        );
+    }
+    for (chord, id) in [
+        ("Ctrl+C", "file.clipboard_copy"),
+        ("Ctrl+X", "file.clipboard_cut"),
+        ("Ctrl+V", "file.clipboard_paste"),
+        ("F5", "file.copy"),
+        ("F6", "file.move"),
+    ] {
+        let result = h.ask(Query::ResolveChord {
+            sequence: vec![chord.into()],
+        });
+        let value = serde_json::to_value(result).unwrap();
+        assert_eq!(value["ChordResolution"]["Command"]["id"], id);
+    }
+    assert!(
+        handle_command(
+            &mut h.ws,
+            &h.reg,
+            Command::Execute {
+                id: "file.clipboard_paste".into(),
+                args: Value::Null
+            }
+        )
+        .is_err(),
+        "headless paste must explain the missing native adapter"
+    );
+}

@@ -11,6 +11,14 @@ The desktop SHALL offer Copy, Cut and Paste for files using native file-list cli
 - **WHEN** Cut is invoked and paste is cancelled, refused, or fails
 - **THEN** Cut itself has removed no source, successful moves are accounted for, and clipboard handling does not repeat a destructive move or overwrite a newer clipboard owner
 
+#### Scenario: Accepted Cut cannot submit a second move
+- **WHEN** a pasted Cut has returned an accepted queue job and the same offer is pasted again
+- **THEN** Helm refers to that job without resubmitting or automatically resuming it, including after failure, cancellation or a partial result
+
+#### Scenario: Clipboard replacement survives completion
+- **WHEN** a move completes after another application or user action has replaced the clipboard
+- **THEN** reconciliation preserves that replacement; automatic clearing is allowed only where the platform can preserve ownership atomically, after completion without skipped or failed items
+
 ### Requirement: Imports use queued operations
 Clipboard pastes and external file drops SHALL submit explicit sources and a captured destination through Helm's existing operation engine. Conflict decisions, errors, progress and supported undo SHALL retain existing semantics. A stale destination SHALL be refused rather than silently redirected. Clipboard URLs or arbitrary text MUST NOT become shell instructions or implicit remote downloads.
 

@@ -14,6 +14,9 @@ function command(id: string, title: string, bindings: string[] = []): CommandInf
 }
 
 const LIVE_REGISTRY: CommandInfo[] = [
+  command("file.clipboard_copy", "Copy Files to Clipboard", ["Ctrl+C"]),
+  command("file.clipboard_cut", "Cut Files to Clipboard", ["Ctrl+X"]),
+  command("file.clipboard_paste", "Paste Files", ["Ctrl+V"]),
   command("file.trash", "Move to Trash", ["F8", "Delete"]),
   command("nav.enter", "Open", ["Enter"]),
   command("file.copy_path", "Copy Path", []),
@@ -83,6 +86,7 @@ describe("context-menu registry projector", () => {
     expect(separators).toEqual([
       { kind: "separator", testId: "context-menu-separator-1" },
       { kind: "separator", testId: "context-menu-separator-2" },
+      { kind: "separator", testId: "context-menu-separator-3" },
     ]);
     expect(separators.every((entry) => !("id" in entry))).toBe(true);
     expect(projectContextMenu([command("file.copy", "Copy")])).toEqual([

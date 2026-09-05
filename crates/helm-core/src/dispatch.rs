@@ -244,6 +244,18 @@ fn handle_command_core(
             Ok(None)
         }
         Command::Execute { id, args } => {
+            if matches!(
+                id.as_str(),
+                "file.clipboard_copy" | "file.clipboard_cut" | "file.copy_path" | "file.copy_names"
+            ) {
+                registry.validate_args(&id, &args)?;
+                return workspace
+                    .capture_clipboard_files(matches!(
+                        id.as_str(),
+                        "file.clipboard_copy" | "file.clipboard_cut"
+                    ))
+                    .map(|files| Some(QueryResult::FileExport(files)));
+            }
             registry.dispatch(workspace, &id, args)?;
             Ok(None)
         }

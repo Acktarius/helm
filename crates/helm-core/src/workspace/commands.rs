@@ -68,24 +68,10 @@
 //! - `queue.panel_open` — confirms the frontend-owned job panel entry point;
 //!   queue submission and control remain separate commands.
 //!
-//! # `file.copy_path` (ADR-0051 shape, but NOT a no-op — task 4.1)
-//! Unlike the entries above, `file.copy_path`'s handler can fail: it owns the
-//! yes/no decision of whether the active pane has a cursor entry
-//! ([`CoreError::NothingChosen`] when not, the same refusal `file.rename`
-//! already uses via [`Workspace::cursor_path`]) but never mutates workspace
-//! state either way. The path TEXT a successful dispatch names is never
-//! returned from the handler (`Registry::dispatch` has no value channel) —
-//! it is read back through [`helm_api::Query::CursorPath`]
-//! (`crate::dispatch::handle_query`), which calls the exact same
-//! [`Workspace::cursor_path`] this handler calls, so the two never disagree
-//! about which entry is under the cursor. Writing the resolved path to the
-//! OS clipboard is a platform action for the shell, not core's to take.
-//!
-//! 33 + 8 file + 1 queue-control + 5 locations + 4 connections + 4 find +
-//! 5 view + 1 file.edit + 1 shell.open_terminal + 1 ui.theme_cycle +
-//! 1 file.copy_path + 1 ui.settings_open + 1 ui.help_open +
-//! 1 queue.panel_open + 1 connections.manager_open
-//! wired accounts for the catalog.
+//! # Clipboard command captures
+//! Copy/Cut and Copy Path/Names resolve the coherent chosen set. The shared
+//! command API returns that bounded export; desktop writes the native offer.
+//! Paste requires the desktop adapter or explicit `ImportFiles` sources.
 //!
 //! # `view.sort`'s direction (Task 5.10 follow-up)
 //! [`crate::SortArgs::direction`] is `Option`-al: an explicit direction is
@@ -163,15 +149,22 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         };
         ws.submit_job(request)
     })?;
-    // ADR-0051 shape (see module docs' "`file.copy_path`" section): this
-    // handler owns only the yes/no decision — `ws.cursor_path()?` refuses
-    // with `CoreError::NothingChosen` when the active pane has no cursor
-    // entry, the same guard `file.rename` already relies on below. No
-    // workspace state changes either way; the resolved path text crosses
-    // the wire through `Query::CursorPath`, not this handler's return value.
-    registry.attach_handler::<NoArgs, _>(CommandId::new("file.copy_path"), |ws, NoArgs| {
-        ws.cursor_path()?;
-        Ok(())
+    for id in [
+        "file.clipboard_copy",
+        "file.clipboard_cut",
+        "file.copy_path",
+        "file.copy_names",
+    ] {
+        registry.attach_handler::<NoArgs, _>(CommandId::new(id), move |ws, NoArgs| {
+            ws.capture_clipboard_files(matches!(id, "file.clipboard_copy" | "file.clipboard_cut"))?;
+            Ok(())
+        })?;
+    }
+    registry.attach_handler::<NoArgs, _>(CommandId::new("file.clipboard_paste"), |_ws, NoArgs| {
+        Err(CoreError::InvalidArguments {
+            id: "file.clipboard_paste".into(),
+            message: "Native file Paste requires the desktop clipboard adapter; headless clients can submit ImportFiles with explicit sources".into(),
+        })
     })?;
     // Task 7.1/7.2 (phase-7-i-config-surface, os-trash spec "Permanent
     // delete requires explicit confirmation while configured"): resolve the

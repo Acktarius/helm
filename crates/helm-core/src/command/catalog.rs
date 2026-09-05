@@ -365,21 +365,33 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             Some("F6"),
         ),
-        // §7.2: TC's `Ctrl+P` ("copy path to command line") moved to
-        // `palette.open`; this is where the displaced behavior lives now.
-        // `default_binding` is `None`: no frontend performs the clipboard
-        // write yet (the handler resolves the cursor path and discards it —
-        // `Query::CursorPath` is how a caller reads it back), so binding a
-        // chord to it by default would ship a key that does nothing. Tasks
-        // 4.3/4.4 closed without wiring a default chord for this id;
-        // `vanilla-tc` still restores TC's own `Ctrl+P` to this id, which is
-        // exactly as inert until a frontend consumes `Query::CursorPath`.
-        // The command owns only the yes/no decision (ADR-0051 shape); the
-        // path text itself is `Query::CursorPath`'s job (command-registry
-        // spec).
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("file.clipboard_copy"),
+            "Copy Files to Clipboard",
+            Category::File,
+            Some("Ctrl+C"),
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("file.clipboard_cut"),
+            "Cut Files to Clipboard",
+            Category::File,
+            Some("Ctrl+X"),
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("file.clipboard_paste"),
+            "Paste Files",
+            Category::File,
+            Some("Ctrl+V"),
+        ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("file.copy_path"),
             "Copy Path to Clipboard",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("file.copy_names"),
+            "Copy Names to Clipboard",
             Category::File,
             None,
         ),
@@ -1490,13 +1502,9 @@ mod tests {
         );
     }
 
-    /// command-registry spec, "file.copy_path is a registered command":
-    /// enumerable with NoArgs and NO default binding — no frontend performs
-    /// the clipboard write yet (the handler resolves the cursor path and
-    /// discards it), so shipping a default chord would bind a key that does
-    /// nothing. `Ctrl+P` stays `palette.open`; `file.copy_path` only
-    /// reclaims it under the `vanilla-tc` preset (task 4.4), which is
-    /// equally inert until a frontend consumes `Query::CursorPath`.
+    /// Copy Path remains enumerable and unbound by default. The API returns
+    /// a coherent chosen-set export, and desktop writes native clipboard text.
+    /// The vanilla-tc preset retains its Ctrl+P binding.
     #[test]
     fn file_copy_path_is_enumerable_with_no_args_and_no_default_binding() {
         let registry = build_registry();

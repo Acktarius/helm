@@ -1,0 +1,70 @@
+import type { FileDestination, FileSource, Query, QueryResult } from "../generated/api";
+import type { CoreCommandGateway } from "../coreCommandGateway";
+export interface NativeFiles { paths: string[]; cut: boolean }
+export type NativeWrite = {Files: NativeFiles} | {Text: string};
+export type NativeRead = {Offer: {lease: number; files: NativeFiles}} | {Consumed: {job: number}};
+export interface ClipboardNative {
+  write(payload: NativeWrite): Promise<void>;
+  read(): Promise<NativeRead>;
+  finish(lease: number, job: number | null): Promise<void>;
+  reconcile(): Promise<void>;
+}
+interface Dependencies {
+  gateway: CoreCommandGateway;
+  query: (query: Query) => Promise<QueryResult>;
+  native: ClipboardNative;
+  message: (text: string) => void;
+  accepted: (job: number, cut: boolean) => void;
+}
+export function isClipboardCommand(id: string): boolean {
+  return ["file.clipboard_copy", "file.clipboard_cut", "file.clipboard_paste", "file.copy_path"].includes(id);
+}
+/** Own only native action lifetime; storage and retries belong to core's queue. */
+export class ClipboardController {
+  #busy = false;
+  constructor(private readonly deps: Dependencies) {}
+  async run(id: string, source: FileSource | null, destination: FileDestination | null): Promise<void> {
+    if (this.#busy) { this.deps.message("A clipboard action is already pending."); return; }
+    this.#busy = true;
+    try {
+      if (id === "file.clipboard_paste") {
+        if (destination === null) throw new Error("The destination is unavailable; select a directory and Paste again.");
+        // The target is already captured. Native read must never enter the gateway.
+        const read = await this.deps.native.read();
+        if ("Consumed" in read) {
+          this.deps.message(`This Cut already belongs to job ${read.Consumed.job}. Open Queue to review or explicitly resume it; Cut the remaining files again after a partial move.`);
+          return;
+        }
+        let accepted: number | null = null;
+        try {
+          const result = await this.deps.gateway.dispatch({ImportFiles: {
+            destination, sources: read.Offer.files.paths, intent: read.Offer.files.cut ? "Move" : "Copy", conflict: "Ask", error: "Continue",
+          }});
+          if (result === null || !("JobQueued" in result)) throw new Error("The import did not return a queued job.");
+          accepted = result.JobQueued;
+        } finally {
+          await this.deps.native.finish(read.Offer.lease, accepted);
+        }
+        this.deps.accepted(accepted, read.Offer.files.cut);
+        this.deps.message(`Queued ${read.Offer.files.cut ? "move" : "copy"} as job ${accepted}.`);
+      } else {
+        if (source === null || source.source_id === 0) throw new Error("The rendered file source is unavailable; wait for the pane and try again.");
+        const native = id !== "file.copy_path";
+        const result = await this.deps.gateway.capture(() => this.deps.query({ExportFiles: {...source, require_native: native}}));
+        if (!("FileExport" in result)) throw new Error("The source capture was unavailable.");
+        if (!native) {
+          await this.deps.native.write({Text:result.FileExport.entries.map(entry=>entry.os_path ?? entry.path).join("\n")});
+        } else {
+          const paths=result.FileExport.entries.map(entry=> {
+            if (entry.os_path == null) throw new Error("These files have no native OS paths; copy them locally first.");
+            return entry.os_path;
+          });
+          await this.deps.native.write({Files:{paths,cut:id === "file.clipboard_cut"}});
+        }
+        this.deps.message(id === "file.clipboard_cut" ? "Files cut. Paste to queue the move; no source has been removed." : "Copied to clipboard.");
+      }
+    } catch(error) {
+      this.deps.message(error instanceof Error ? error.message : String(error));
+    } finally { this.#busy=false; }
+  }
+}

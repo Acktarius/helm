@@ -1,3 +1,4 @@
+import { registerFileSource } from "./fileSource";
 /**
  * The virtualized file panel.
  *
@@ -354,6 +355,10 @@ export function FilePanel(props: FilePanelProps) {
     }
   });
   onMount(() => {
+    onCleanup(registerFileSource(props.side, () => {
+      const window = window_();
+      return window == null ? null : { pane: props.side, tab: props.tab, source_id: window.source_id ?? 0, generation: window.generation, fallback_index: null };
+    }));
     publish();
     // The chord resolver asks for this pane's page size on every
     // PgUp/PgDn — see `panel/viewports.ts` for why a registry and not a
@@ -521,6 +526,7 @@ export function FilePanel(props: FilePanelProps) {
     const intent = deriveKeyboardContextMenuIntent({
       side: props.side,
       tab: props.tab,
+      source: {pane:props.side,tab:props.tab,source_id:window_()?.source_id ?? 0,generation:window_()?.generation ?? 0,fallback_index:null},
       windowOffset: held()?.offset ?? 0,
       renderedRowCount: rows().length,
       cursorIndex: window_()?.cursor_index,
@@ -538,6 +544,7 @@ export function FilePanel(props: FilePanelProps) {
       side: props.side,
       tab: props.tab,
       index,
+      source: {pane:props.side,tab:props.tab,source_id:window_()?.source_id ?? 0,generation:window_()?.generation ?? 0,fallback_index:index},
       anchor: { x: event.clientX, y: event.clientY },
       origin: scroller,
     });

@@ -65,6 +65,21 @@ fn exact_path(path: &VPath) -> Result<VPathRepr> {
 }
 
 impl Workspace {
+    /// Registry/headless capture uses the same atomic export as addressed UI requests.
+    pub(crate) fn capture_clipboard_files(&mut self, require_native: bool) -> Result<FileExport> {
+        let pane = self.active_side();
+        let tab = self.column(pane).active().id();
+        let window = self.query_list_window(tab, 0, 0)?;
+        self.export_files(
+            window.source_id,
+            pane,
+            tab,
+            window.generation,
+            None,
+            require_native,
+        )
+    }
+
     pub(crate) fn export_files(
         &self,
         source_id: u64,

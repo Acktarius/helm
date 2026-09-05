@@ -44,6 +44,7 @@
 | OS trash | `trash` crate (via `helm-platform`) | Linux freedesktop / Windows Recycle / macOS Trash |
 | Unix filesystem capacity | `libc` 0.2 (via `helm-platform`) | Native `statvfs`; total and caller-available bytes are cached with drive enumeration |
 | OS SMB share controls | `helm-platform::smb_network` | Explicit bounded OS browse/disconnect: Linux `gio`/`glib` 0.18 (the existing desktop OS stack), GLib/GIO development packages required for headless builds too, GTK credential dialogs injected by desktop; macOS normal `umount` (share enumeration is unsupported because `smbutil` text cannot prove exact share names); Windows NetShareEnum/WNet. No new SMB VFS provider or credential store. |
+| Native desktop clipboard | GTK/GIO/GLib 0.18 on Linux; `clipboard-win` 5.4 on Windows; `objc2` 0.6 with AppKit/Foundation 0.3 on macOS | ADR-0096: bounded native file lists and text; Linux toolkit glue stays in desktop, portable codecs and Cut accounting in `helm-platform`. No browser clipboard fallback for files. macOS retains consumed Cut payloads because AppKit has no atomic ownership-conditioned clear. |
 | Credential store | `keyring` 3.6 (via `helm-platform`) | Secret Service / Windows Credential Manager / macOS Keychain; FakeCredentialStore for tests |
 
 ### Apps

@@ -560,6 +560,19 @@ impl App {
     }
 
     fn route_resolved_command(&mut self, id: String, args: serde_json::Value) -> FeedOutcome {
+        if matches!(
+            id.as_str(),
+            "file.clipboard_copy"
+                | "file.clipboard_cut"
+                | "file.clipboard_paste"
+                | "file.copy_path"
+                | "file.copy_names"
+        ) {
+            return self.record_outcome(FeedOutcome::Failed {
+                message: "Native clipboard actions require the desktop frontend. F5/F6 still copy or move to the other pane.".into(),
+            });
+        }
+
         if id == "panel.drive_menu" {
             return match self.open_locations_picker(args) {
                 Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
@@ -4669,6 +4682,30 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[test]
+    fn clipboard_palette_refuses_native_actions_and_ctrl_c_still_quits() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let root = fixture();
+        let mut app = open_app(root.path());
+        for id in [
+            "file.clipboard_copy",
+            "file.clipboard_cut",
+            "file.clipboard_paste",
+            "file.copy_path",
+            "file.copy_names",
+        ] {
+            let result = app.route_resolved_command(id.into(), serde_json::Value::Null);
+            assert!(
+                matches!(result, FeedOutcome::Failed { ref message } if message.contains("desktop")),
+                "{id}: {result:?}"
+            );
+        }
+        assert!(matches!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            FeedOutcome::Quit
+        ));
+    }
 
     fn fixture() -> TempDir {
         let dir = tempfile::tempdir().expect("tempdir");

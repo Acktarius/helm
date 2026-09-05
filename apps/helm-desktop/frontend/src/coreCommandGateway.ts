@@ -57,6 +57,11 @@ export class CoreCommandGateway {
     } while (observed !== this.#tail);
   }
 
+  /** A bounded coherent core read ordered with commands; never pass native I/O here. */
+  capture<T>(read: () => Promise<T>): Promise<T> {
+    return this.#enqueue(() => read());
+  }
+
   dispatch(command: Command): Promise<QueryResult | null> {
     return this.#enqueue((raw) => raw(command));
   }

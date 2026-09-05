@@ -32,6 +32,8 @@ export type ExecutedPane = "left" | "right";
 
 /** Optional collaborators a `ChordResolver` consults at execute time. */
 export interface ChordResolverOptions {
+  /** Capture rendered identity synchronously, before asynchronous chord resolution. */
+  captureShellAction?: () => (id: string) => Promise<boolean>;
   /**
    * The active pane's current page size in rows, consulted when a resolved
    * `cursor.page_up`/`cursor.page_down` carries no `rows` of its own. Core
@@ -116,6 +118,7 @@ interface MovementDelivery {
 }
 
 export class ChordResolver {
+  #captureShellAction: ChordResolverOptions["captureShellAction"];
   #sequence: string[] = [];
   #pageRows: ((pane?: ExecutedPane) => number | undefined) | undefined;
   #onWillExecute:
@@ -155,6 +158,7 @@ export class ChordResolver {
   #lastConfirmationReason: string | null = null;
 
   constructor(options: ChordResolverOptions = {}) {
+    this.#captureShellAction = options.captureShellAction;
     this.#pageRows = options.pageRows;
     this.#onWillExecute = options.onWillExecute;
   }
@@ -193,6 +197,7 @@ export class ChordResolver {
    * make the *next* unrelated key resolve strangely.
    */
   async feed(event: KeyEventLike): Promise<FeedOutcome> {
+    const shellAction = this.#captureShellAction?.();
     const generation = ++this.#holdGeneration;
     const chord = chordFromEvent(event);
     if (chord === null) {
@@ -211,7 +216,7 @@ export class ChordResolver {
     const delivery = holdKey === undefined
       ? undefined
       : this.#reserveMovementDelivery(event.repeat === true);
-    return await this.#resolveAndExecute(chord, generation, holdKey, delivery);
+    return await this.#resolveAndExecute(chord, generation, holdKey, delivery, shellAction);
   }
 
   async #resolveAndExecute(
@@ -219,6 +224,7 @@ export class ChordResolver {
     generation: number,
     holdKey?: string,
     delivery?: MovementDelivery,
+    shellAction?: (id: string) => Promise<boolean>,
   ): Promise<FeedOutcome> {
     this.#lastConfirmationReason = null;
     let candidate: string[] | undefined;
@@ -234,7 +240,7 @@ export class ChordResolver {
           // then resolve again from that state rather than consuming the same
           // answer twice.
           await delivery?.before;
-          return await this.#resolveAndExecute(chord, generation, undefined, delivery);
+          return await this.#resolveAndExecute(chord, generation, undefined, delivery, shellAction);
         }
       } else {
         // A new physical key cannot build its candidate ahead of an earlier
@@ -294,6 +300,10 @@ export class ChordResolver {
 
     this.#sequence = [];
     const { id, args } = resolution.Command;
+    if (shellAction !== undefined && await shellAction(id)) {
+      delivery?.release();
+      return { kind: "executed", id };
+    }
     // Ctrl+D resolves to hotlist.go with no name — open the picker, never
     // Execute with a missing argument (and never the generic NamePrompt).
     if (requiresHotlistPicker(id)) {
@@ -321,7 +331,7 @@ export class ChordResolver {
         this.#ordinaryBarrierGeneration > held.generation &&
         this.#ordinaryBarrierGeneration < generation
       ) {
-        return await this.#resolveAndExecute(chord, generation, holdKey, delivery);
+        return await this.#resolveAndExecute(chord, generation, holdKey, delivery, shellAction);
       }
       const outcome = this.#queueOrExecuteMovement(movement, delivery?.repeat === true);
       delivery?.release();
