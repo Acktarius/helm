@@ -5,11 +5,12 @@
 - **Amended**: 2026-09-01 (interactive Open uses mount argv, not `xdg-open`)
 - **Amended**: 2026-09-01 (Linux desktop Open is GIO + GTK `MountOperation`; CLI `--open` inherits stdio; auto-reconnect is a silent short spawn)
 - **Amended**: 2026-09-01 (Linux GVfs `smb-share:` Locations; “already mounted” is success)
+- **Amended**: 2026-09-05 (selected-share identity and disconnect refined by ADR-0095)
 - **Area**: helm-platform / helm-core / helm-cli / desktop / connection-manager
 - **Related**: openspec/changes/archive/2026-09-01-networking-smb-open-save-reconnect/,
   openspec/changes/archive/2026-09-01-smb-open-uses-os-mount/,
   openspec/changes/archive/2026-09-04-smb-open-gui-mount/,
-  ADR-0038, ADR-0040, ADR-0090
+  ADR-0038, ADR-0040, ADR-0090, ADR-0095
 
 ## Context
 
@@ -88,7 +89,8 @@ Local `file.open_system` stays detached.
 ### Neutral
 
 - Preview remains a headless CLI default (`smb-assist` without `--open`).
-- NFS, AFP, WebDAV, and unmount remain out of scope.
+- NFS, AFP, and WebDAV remain out of scope. SMB selected-share disconnect is
+  defined by ADR-0095.
 
 ## References
 

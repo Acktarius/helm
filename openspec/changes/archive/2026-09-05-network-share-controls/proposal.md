@@ -28,3 +28,7 @@ Connecting one SMB share hides its server in Places, leaving no route to other s
 ## Impact
 
 Platform mount metadata/adapters, core locations and connection orchestration, helm-api command/query contracts and snapshots, CLI and TUI consumers, desktop Places/dialog/connection manager and generated types, docs and tests. Keep OS-owned SMB credentials and the existing local file provider; no in-app SMB protocol provider. API additions require deliberate snapshot updates and compatibility notes. The approved review is the design input; implementation does not require repeating its approval.
+
+## Decision record
+
+This change is recorded as ADR-0095 (docs/adr/0095-os-assisted-smb-lifecycle-uses-exact-share-identity.md).

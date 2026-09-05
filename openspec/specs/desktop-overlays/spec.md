@@ -73,26 +73,22 @@ The desktop shell SHALL provide a locations overlay opened when `panel.drive_men
 executes successfully. The desktop SHALL start the workspace continuous-discovery
 lifecycle after its composite discovery probe is configured. The overlay MUST
 render `Query::Locations` and saved connections without waiting for network
-discovery, read the current cached discovery query, and append a last Discovered
-section. While the overlay is open, each `LocationsChanged` invalidation SHALL
+discovery, read the current cached discovery query, and compose network server and share rows with discovery status. While the overlay is open, each `LocationsChanged` invalidation SHALL
 cause it to re-query that cache so late arrivals, changes, and removals appear
 without closing the menu. Opening the menu MUST NOT start a synchronous discovery
 command. Mounted rows SHALL keep kind-specific provider glyphs and honest capacity.
-The Discovered header alone SHALL show discovery or partial-error state, and
-successful candidates MUST remain visible beside partial errors. A visible **Add
-network location** action SHALL open the unified manual SFTP/SMB dialog without
+The network discovery status area SHALL show discovery or partial-error state, and
+successful candidates MUST remain visible beside partial errors. A visible **Connect to server** action SHALL open the unified manual SFTP/SMB dialog without
 navigating either pane.
 
 An SFTP candidate SHALL open the unified add-network-location dialog in SFTP mode,
 prefilled with instance-derived nickname, host, and port while leaving username and
-password empty and saving nothing automatically. A correlated SMB candidate SHALL
-open its mounted Location in the target pane. An unmounted SMB candidate SHALL open
-the same unified dialog in SMB mode with its host prefilled; AFP, NFS, and Publication
+password empty and saving nothing automatically. An SMB server candidate SHALL open the server share browser regardless of mounted shares. Connected share shortcuts SHALL open their mounted Location in the target pane; manual share entry SHALL open the unified dialog with that host prefilled; AFP, NFS, and Publication
 Services OS-mount advisories SHALL remain informational with `Mount with OS` and MUST
 run no command. An external-client advisory candidate SHALL remain informational with
 `Use external client` and MUST run no command. Device-info SHALL improve the matching
 row label and MUST NOT create its own row. Filtering SHALL include candidate label,
-host, service identifier, and port while keeping source-section order. Escape/cancel
+host, service identifier, and port while retaining stable server/share grouping. Escape/cancel
 SHALL navigate nothing, and workspace chords MUST NOT reach the workspace while the
 overlay owns focus.
 
@@ -101,7 +97,7 @@ overlay owns focus.
 - **THEN** mounted and saved rows are visible and focused for the left pane without waiting for a discovery browse
 
 #### Scenario: Manual add is visible
-- **WHEN** the user opens either pane's Locations menu and activates **Add network location**
+- **WHEN** the user opens either pane's Locations menu and activates **Connect to server**
 - **THEN** the menu closes and the unified dialog opens without navigating either pane
 
 #### Scenario: Late candidate appears in the open menu
@@ -124,13 +120,13 @@ overlay owns focus.
 - **WHEN** the user confirms a discovered SFTP row
 - **THEN** the Locations menu closes and the unified dialog opens in SFTP mode with nickname, host, and port prefilled but no username, password, or silent save
 
-#### Scenario: Correlated SMB opens mounted location
-- **WHEN** a discovered SMB candidate carries a mounted Location id and the user confirms it
-- **THEN** `locations.open` runs with that id and the overlay target pane
+#### Scenario: Server and mounted share have separate actions
+- **WHEN** an SMB server has a mounted share
+- **THEN** its server row opens the share browser and the connected share shortcut opens that share in the overlay target pane
 
-#### Scenario: Unmounted SMB prefills unified dialog
-- **WHEN** the user confirms an unmounted discovered SMB row
-- **THEN** the Locations menu closes and the unified dialog opens in SMB mode for that host
+#### Scenario: Unmounted SMB opens share browser
+- **WHEN** the user confirms an unmounted discovered SMB server row
+- **THEN** its share browser opens with a manual-entry action that prefills setup for that host
 
 #### Scenario: Other OS-mount advisories stay honest and inert
 - **WHEN** the user confirms an AFP, NFS, or Publication Services computer row
@@ -146,7 +142,7 @@ overlay owns focus.
 
 #### Scenario: Partial discovery failure preserves useful rows
 - **WHEN** either discovery backend returns candidates plus a browse error
-- **THEN** mounted, saved, and successful discovered rows remain usable while only the Discovered section reports the error
+- **THEN** mounted, saved, and successful discovered rows remain usable while the discovery status area reports the error
 
 #### Scenario: Escape dismisses without navigating
 - **WHEN** the locations overlay is open and the user presses Escape
@@ -218,31 +214,24 @@ their current inert behavior.
 
 ### Requirement: Unified manual network-location dialog
 
-The desktop SHALL provide one **Add network location** dialog with an explicit SFTP
-or SMB type selector. SFTP SHALL show nickname, host, port, username, remote root,
-and auto-reconnect and SHALL save through the existing secret-free connection flow.
-SMB SHALL show nickname, host, share, and connect-at-startup. A non-empty SMB
-nickname SHALL save `kind=smb` through `connections.save` before Open. Open SHALL
-not require a Preview click. Only fields for the selected type SHALL be shown,
-required visible fields SHALL be validated before dispatch, and switching type SHALL
-dispatch nothing.
+The desktop SHALL provide one **Connect to server** dialog with an explicit SFTP or SMB selector. Both protocols SHALL offer Connect and open into the invoking pane and an explicit Save only action. Save this location SHALL default off and control persistence independently of a generated editable name; startup connection SHALL require saving. SFTP SHALL preserve keychain/password and typed host-key verification. SMB SHALL keep credentials OS-owned and offer share browsing/manual entry. Required visible fields SHALL be validated before dispatch. Switching type SHALL dispatch nothing and preserve protocol drafts. Port and Starting folder SHALL be available under Advanced; OS command details SHALL be secondary.
 
-The dialog SHALL optionally parse `sftp://`, `smb://`, and UNC input into the visible
+The dialog SHALL automatically parse explicit pasted `sftp://`, `smb://`, and UNC input into the visible
 fields and select the matching type. Parsed values MUST remain editable. Input with an
 unsupported scheme, missing host, invalid port, invalid encoding, extra SMB path
 segments, or a URL password SHALL show an inline error and MUST dispatch nothing.
 
 #### Scenario: Manual SFTP save uses existing persistence
-- **WHEN** the user fills all required SFTP fields and chooses **Save SFTP connection**
+- **WHEN** the user fills all required SFTP fields and chooses **Save only**
 - **THEN** `connections.save` receives the visible secret-free fields and the saved connection becomes available through `Query::Connections`
 
 #### Scenario: Manual SMB Open uses core Open sequence
-- **WHEN** the user fills host and share in SMB mode and chooses **Open**
+- **WHEN** the user fills host and share in SMB mode and chooses **Connect and open**
 - **THEN** `locations.open_smb_assist` receives that host/share and the invoking pane, with no Preview action required
 
-#### Scenario: Named SMB Open saves a connection
-- **WHEN** the user fills nickname, host, share, and connect-at-startup and chooses **Open**
-- **THEN** `connections.save` persists `kind=smb` with those non-secret fields before the Open sequence runs
+#### Scenario: Explicitly saved SMB connection
+- **WHEN** the user selects Save this location and fills a valid SMB endpoint and name
+- **THEN** the action persists the non-secret SMB fields, with startup preference only when selected; an unsaved Connect and open creates no shortcut
 
 #### Scenario: SFTP URL fills visible fields
 - **WHEN** the user applies `sftp://alice@files.example:2222/srv/data`

@@ -72,34 +72,21 @@ perform authentication or store credentials.
   `locations.connect` (credentials still resolved per credentials-keychain rules)
 
 ### Requirement: Discovered SMB correlates with network Locations
-Discovered `_smb._tcp` services SHALL be surfaced as OS-mount hints. When a
-current network Location plausibly matches the discovered instance (best-effort
-label/host correlation), the discover result MAY include that Location id.
-Discovery MUST NOT mount SMB in-process and MUST NOT register a Location for an
-unmounted share.
+Discovered `_smb._tcp` services SHALL be surfaced as server browse targets. When a current network Location has the same canonical SMB server identity, discovery MAY include a correlated Location id as advisory metadata. Discovery MUST NOT mount SMB in-process or register an unmounted share as a Location.
 
-A discovered service that correlates with an existing Location describes storage
-the user can already reach. Presenting it a second time as a separate candidate
-offers two routes to one place and invites the reading that they are different
-shares. A consumer SHALL therefore present a correlated service through its
-Location rather than as an additional entry.
+A discovered server and a mounted share are distinct objects. Consumers SHALL deduplicate the same server and the same share independently, retaining server browsing even when one or more shares are mounted. Labels and host substrings MUST NOT authorize share connection matching.
 
 #### Scenario: Unmounted SMB is hint-only
-- **WHEN** discover finds an SMB service and no network Location matches
-- **THEN** the result describes the service as a mount hint without adding a
-  Location
+- **WHEN** discover finds an SMB service and no share is mounted
+- **THEN** the server is available for explicit browse/setup without creating a mounted Location
 
-#### Scenario: Mounted SMB links Location id
-- **WHEN** discover finds an SMB service that correlates with an existing
-  network Location
-- **THEN** the discover result includes that Location's id alongside the
-  service metadata
+#### Scenario: Mounted SMB keeps server access
+- **WHEN** discovery identifies Atheneum and Storage is already mounted
+- **THEN** the server browse action remains available and Storage appears once as a directly openable share
 
-#### Scenario: A correlated service is not offered twice
-- **WHEN** the locations menu is composed from a Location list and a discovery
-  snapshot in which one discovered SMB service carries the id of a Location
-  already in that list
-- **THEN** that share appears exactly once, as its Location
+#### Scenario: Multiple mounted shares
+- **WHEN** Storage and Public belong to the same server
+- **THEN** they retain separate share identities under one server instead of replacing each other
 
 ### Requirement: Locations expose pure cached availability
 `LocationAvailability::{Available, Unavailable, Unknown}` SHALL describe only known
