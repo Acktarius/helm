@@ -1,0 +1,91 @@
+import type { FileDestination, FileSource, ProviderKind } from "../generated/api";
+import type { DragFeedback } from "./dragDropOrchestrator";
+
+export interface NativeDragEvent {
+  id: number;
+  kind: "over" | "drop" | "leave" | "end" | "error";
+  x: number;
+  y: number;
+  withinHelm: boolean;
+  sourcePane: "left" | "right" | null;
+  shift: boolean;
+  ctrl: boolean;
+  paths?: string[];
+  error?: string;
+}
+interface Dependencies {
+  prepare: (source: FileSource) => Promise<number>;
+  start: (id: number, x: number, y: number) => Promise<void>;
+  cancel: (id: number) => Promise<void>;
+  finish: (id: number, accepted: boolean) => Promise<void>;
+  importFiles: (destination: FileDestination, paths: string[], move: boolean) => Promise<number>;
+  feedback: (feedback: DragFeedback | null) => void;
+  message: (message: string) => void;
+  accepted: (job: number) => void;
+  sourceEnded?: () => void;
+}
+/** Native waits never occupy the workspace command queue. */
+export class NativeDragController {
+  #gesture = 0;
+  #session: {id: number; destinations: Partial<Record<"left" | "right", FileDestination>>} | null = null;
+  #terminal = 0;
+  #disposed = false;
+  #sourceId: number | null = null;
+  constructor(private readonly deps: Dependencies) {}
+  begin(source: FileSource, kind: ProviderKind, x: number, y: number): boolean {
+    if (this.#disposed || !["Local", "System", "Network"].includes(kind)) return false;
+    const gesture = ++this.#gesture;
+    this.#sourceId = null;
+    void this.deps.prepare(source).then(async id => {
+      if (gesture !== this.#gesture) { await this.deps.cancel(id); return; }
+      this.#sourceId = id;
+      await this.deps.start(id, x, y);
+    }).catch(error => { if (gesture === this.#gesture) this.deps.message(String(error)); });
+    return true;
+  }
+  releasePointer(): void { this.#gesture++; }
+  dispose(): void { this.#disposed = true; this.releasePointer(); this.#session = null; }
+  async event(event: NativeDragEvent, target: FileDestination | null): Promise<void> {
+    if ((event.kind === "end" || event.kind === "error") && this.#sourceId === event.id) {
+      this.#sourceId = null;
+      this.deps.sourceEnded?.();
+    }
+    if (this.#disposed || event.id <= this.#terminal || event.id < (this.#session?.id ?? 0)) return;
+    if (event.kind === "error") {
+      this.#terminal = event.id;
+      this.#session = null;
+      this.deps.message(event.error ?? "Native drag failed; try again.");
+      this.deps.feedback(null);
+      return;
+    }
+    if (event.kind === "leave") { this.deps.feedback(null); return; }
+    if (event.kind === "end") {
+      this.#terminal = event.id;
+      if (this.#session?.id === event.id) this.#session = null;
+      this.deps.feedback(null);
+      return;
+    }
+    if (this.#session?.id !== event.id) this.#session = {id: event.id, destinations: {}};
+    if (event.withinHelm && target?.pane === event.sourcePane) target = null;
+    if (target != null) this.#session.destinations[target.pane] ??= {...target};
+    const captured = target == null ? null : this.#session.destinations[target.pane];
+    const valid = captured != null && target != null && captured.pane === target.pane
+      && captured.tab === target.tab && captured.path === target.path;
+    const move = event.withinHelm && event.shift && !event.ctrl;
+    if (event.kind === "over") {
+      this.deps.feedback(valid ? {pane: captured.pane, effect: move ? "move" : "copy"} : null);
+      return;
+    }
+    this.#terminal = event.id;
+    this.#session = null;
+    this.deps.feedback(null);
+    let accepted = false;
+    try {
+      if (!valid || event.paths == null) throw new Error("The drop destination changed or is unavailable; drag again.");
+      const job = await this.deps.importFiles(captured, event.paths, move);
+      accepted = true;
+      this.deps.accepted(job);
+    } catch (error) { this.deps.message(String(error)); }
+    finally { await this.deps.finish(event.id, accepted).catch(error => this.deps.message(String(error))); }
+  }
+}

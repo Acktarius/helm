@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { createSmokeFixture, type SmokeFixture } from "./fixture.ts";
 import { HELM_PLAYWRIGHT_SOCKET, waitForSocket } from "./socket.ts";
+import {registerNativeInputProcess, releaseNativeDragInput} from "./nativeInput.ts";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../../", import.meta.url));
 
@@ -155,10 +156,13 @@ export async function startDesktopWithFixture(
     );
   }
 
+  registerNativeInputProcess(child.pid);
   return { process: child, fixture, binary };
 }
 
 export async function stopDesktop(child: ChildProcess): Promise<void> {
+  await releaseNativeDragInput().catch(() => undefined);
+  registerNativeInputProcess(undefined);
   if (child.killed || child.exitCode !== null) {
     await removeStaleSocket();
     return;

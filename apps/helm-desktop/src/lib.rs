@@ -37,6 +37,7 @@ mod capacity;
 mod clipboard;
 mod connections_autorun;
 pub mod connections_file;
+mod drag_drop;
 mod e2e_bridge;
 mod error;
 mod events;
@@ -132,7 +133,9 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
     let builder = tauri::Builder::default()
         .manage(state)
         .manage(clipboard::ClipboardState::default())
+        .manage(drag_drop::DragState::default())
         .setup(move |app| {
+            drag_drop::setup(app).map_err(std::io::Error::other)?;
             events::spawn_pump(app.handle().clone());
             match mode {
                 acceptance::AutorunMode::Acceptance => {
@@ -213,6 +216,10 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             clipboard::clipboard_read,
             clipboard::clipboard_finish,
             clipboard::clipboard_reconcile,
+            drag_drop::drag_prepare,
+            drag_drop::drag_start,
+            drag_drop::drag_cancel,
+            drag_drop::drag_finish,
             bridge::run_query,
             bridge::queue_status,
             bridge::config_diagnostics,
@@ -256,8 +263,14 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
     #[cfg(feature = "e2e-testing")]
     let builder = e2e_bridge::attach_plugin(builder);
 
+    let mut context = tauri::generate_context!();
+    // Native adapters validate bytes before IPC. Tauri's default handlers
+    // otherwise probe dropped paths and publish unbounded native lists.
+    for window in &mut context.config_mut().app.windows {
+        window.drag_drop_enabled = false;
+    }
     builder
-        .run(tauri::generate_context!())
+        .run(context)
         .map_err(|err| ShellError::Startup(err.to_string()))
 }
 

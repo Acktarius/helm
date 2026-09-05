@@ -26,10 +26,9 @@ import {
 } from "../context-menu/contextMenuOrchestration";
 import type { CoreCommandGateway } from "../coreCommandGateway";
 import { recordRoundtrip, registerPanel } from "../instrument";
-import type { PaneSide, Row, WorkspaceSnapshot } from "../generated/api";
+import type { FileSource, ProviderKind, PaneSide, Row, WorkspaceSnapshot } from "../generated/api";
 import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
 import { createFilePanelForcedRefreshEffect } from "./filePanelForcedRefresh";
-import { HELM_DRAG_MIME, type DragSource } from "./dragDrop";
 import { createStatusController, filterMatchStatus } from "./quickFilter";
 import { registerQuickFilter } from "./quickFilterFocus";
 import { panelEmptyCopy, panelState, panelStatus, panelWorkingIndicator } from "./panelState";
@@ -152,10 +151,7 @@ export interface FilePanelProps {
   onRowActivate: (index: number) => void;
   /** Right-click or Shift+F10: report a shell-owned menu-open intent. */
   onContextMenu: (intent: ContextMenuIntent) => void;
-  /** Native row drag began with identity from one coherent rendered window. */
-  onDragStart: (source: DragSource) => void;
-  /** Native drag ended or was cancelled. */
-  onDragEnd: () => void;
+  onPointerDragDown: (source: FileSource, kind: ProviderKind, x: number, y: number) => void;
 }
 
 export function FilePanel(props: FilePanelProps) {
@@ -767,7 +763,7 @@ export function FilePanel(props: FilePanelProps) {
                     {(entry) => (
                       <div
                         class="row"
-                        draggable="true"
+                        draggable="false"
                         role="option"
                         id={virtualOptionMetadata(props.side, entry(), listingTotal()).id}
                         aria-label={entry().row.name}
@@ -788,23 +784,14 @@ export function FilePanel(props: FilePanelProps) {
                           "row--hidden": entry().row.is_hidden,
                         }}
                         style={{ height: `${rowHeight()}px` }}
-                        onDragStart={(event) => {
-                          const generation = window_()?.generation;
-                          if (generation == null || event.dataTransfer == null) {
-                            event.preventDefault();
-                            return;
-                          }
-                          event.dataTransfer.effectAllowed = "copyMove";
-                          event.dataTransfer.setData(HELM_DRAG_MIME, "1");
-                          props.onDragStart({
-                            pane: props.side,
-                            tab: props.tab,
-                            index: entry().index,
-                            generation,
-                          });
+                        onMouseDown={(event) => {
+                          openRightPointerContextMenu(event, entry().index);
+                          const rendered = window_();
+                          if (event.button !== 0 || rendered == null || rendered.source_id == null || rendered.source_id === 0) return;
+                          props.onPointerDragDown({source_id: rendered.source_id, pane: props.side, tab: props.tab,
+                            generation: rendered.generation, fallback_index: entry().index},
+                          chrome()?.provider_kind ?? "Unknown", event.clientX, event.clientY);
                         }}
-                        onDragEnd={() => props.onDragEnd()}
-                        onMouseDown={(event) => openRightPointerContextMenu(event, entry().index)}
                         onMouseUp={(event) => {
                           if (event.button === 2) rightPointerMenuIndex = null;
                         }}

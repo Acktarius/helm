@@ -1,0 +1,32 @@
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
+import {readFile, readdir} from "node:fs/promises";
+import {join} from "node:path";
+import {expect, test} from "./fixtures.ts";
+import {startDesktopWithFixture, stopDesktop, type RunningDesktop} from "./helpers/app.ts";
+import {createDragDropFixture, type DragDropFixture} from "./helpers/fixture.ts";
+import {beginInAppDrag, dragInApp, endInAppDrag, exactRowId, navigatePaneToChild} from "./helpers/drag.ts";
+let desktop: RunningDesktop | undefined;
+let fixture: DragDropFixture;
+test.beforeAll(async () => {
+  fixture = await createDragDropFixture();
+  await promisify(execFile)("/usr/bin/python3", ["-c", "import sys,zipfile\nwith zipfile.ZipFile(sys.argv[1],'w') as z:\n z.writestr('archive a&雪.txt','archive bytes')\n z.writestr('cancel.txt','keep archive')", join(fixture.sourceDir, "source.zip")]);
+  desktop = await startDesktopWithFixture(fixture);
+});
+test.afterAll(async () => { if (desktop) await stopDesktop(desktop.process); });
+test("archive rows keep internal drag, Shift feedback, and cancellation", async ({tauriPage}) => {
+  test.setTimeout(90_000);
+  const page = await tauriPage.waitForWindow(window => window.label === "main", {timeout: 30_000});
+  await navigatePaneToChild(page, "right", fixture.destinationName, fixture.destinationDir);
+  await navigatePaneToChild(page, "left", "source.zip", join(fixture.sourceDir, "source.zip"));
+  const row = `#${await exactRowId(page, "left", "archive a&雪.txt")}`;
+  await dragInApp(page, row, '[data-testid="pane-right"]');
+  await expect(async () => expect(await readFile(join(fixture.destinationDir, "archive a&雪.txt"), "utf8")).toBe("archive bytes")).toPass({timeout: 20_000});
+  const before = await readdir(fixture.destinationDir);
+  const cancel = `#${await exactRowId(page, "left", "cancel.txt")}`;
+  await beginInAppDrag(page, cancel, '[data-testid="pane-right"]', {shiftKey: true});
+  await expect(page.getByTestId("pane-right-drop-feedback")).toHaveText("Move");
+  await endInAppDrag(page);
+  await expect(page.getByTestId("pane-right")).toHaveAttribute("data-drag-target", "false");
+  expect(await readdir(fixture.destinationDir)).toEqual(before);
+});

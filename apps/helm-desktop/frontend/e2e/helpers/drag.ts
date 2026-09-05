@@ -1,92 +1,37 @@
 import type { TauriPage } from "@srsholmes/tauri-playwright";
-
-export interface DragModifiers {
-  ctrlKey?: boolean;
-  shiftKey?: boolean;
+import {nativeDragInput} from "./nativeInput.ts";
+export interface DragModifiers {ctrlKey?: boolean; shiftKey?: boolean}
+const gestures = new WeakMap<TauriPage, {target: number[]; scale: number}>();
+export async function beginInAppDrag(page: TauriPage, sourceSelector: string, targetSelector: string, modifiers: DragModifiers = {}): Promise<void> {
+  const script = `JSON.stringify((() => {
+    const point = selector => {
+      const element = document.querySelector(selector);
+      if (!(element instanceof HTMLElement)) throw Error("Drag source or destination is unavailable");
+      const rect = element.getBoundingClientRect();
+      return [rect.left + Math.min(90, rect.width / 2), rect.top + rect.height / 2];
+    };
+    return {source: point(${JSON.stringify(sourceSelector)}), target: point(${JSON.stringify(targetSelector)}), scale: window.devicePixelRatio};
+  })())`;
+  const geometry = JSON.parse(await page.evaluate<string>(script)) as {source: number[]; target: number[]; scale: number};
+  gestures.set(page, geometry);
+  await nativeDragInput({phase: "begin", ...geometry, ...modifiers});
 }
-
-function dispatchScript(
-  phase: "begin" | "over" | "drop" | "end",
-  sourceSelector?: string,
-  targetSelector?: string,
-  modifiers: DragModifiers = {},
-): string {
-  return `(() => {
-    const phase = ${JSON.stringify(phase)};
-    const sourceSelector = ${JSON.stringify(sourceSelector ?? null)};
-    const targetSelector = ${JSON.stringify(targetSelector ?? null)};
-    const ctrlKey = ${Boolean(modifiers.ctrlKey)};
-    const shiftKey = ${Boolean(modifiers.shiftKey)};
-    const stateKey = "__helmPlaywrightDragState";
-    const fire = (target, type, dataTransfer) => target.dispatchEvent(new DragEvent(type, {
-      bubbles: true,
-      cancelable: true,
-      dataTransfer,
-      ctrlKey,
-      shiftKey,
-    }));
-    if (phase === "begin") {
-      const source = document.querySelector(sourceSelector);
-      const target = document.querySelector(targetSelector);
-      if (!(source instanceof HTMLElement) || !(target instanceof HTMLElement)) {
-        throw new Error("drag source or target missing from production DOM");
-      }
-      const dataTransfer = new DataTransfer();
-      window[stateKey] = { source, target, dataTransfer };
-      fire(source, "dragstart", dataTransfer);
-      fire(target, "dragenter", dataTransfer);
-      fire(target, "dragover", dataTransfer);
-      return { types: Array.from(dataTransfer.types), dropEffect: dataTransfer.dropEffect };
-    }
-    const state = window[stateKey];
-    if (!state) throw new Error("no active in-app drag lifecycle");
-    if (phase === "over") {
-      fire(state.target, "dragover", state.dataTransfer);
-      return { types: Array.from(state.dataTransfer.types), dropEffect: state.dataTransfer.dropEffect };
-    }
-    if (phase === "drop") fire(state.target, "drop", state.dataTransfer);
-    if (phase === "end") {
-      fire(state.source, "dragend", state.dataTransfer);
-      delete window[stateKey];
-    }
-    return null;
-  })()`;
+export async function updateInAppDrag(page: TauriPage, modifiers: DragModifiers): Promise<void> {
+  const gesture = gestures.get(page);
+  if (gesture == null) throw Error("No native drag gesture is active");
+  await nativeDragInput({phase: "over", ...gesture, ...modifiers});
 }
-
-export async function beginInAppDrag(
-  page: TauriPage,
-  sourceSelector: string,
-  targetSelector: string,
-  modifiers: DragModifiers = {},
-): Promise<void> {
-  await page.evaluate(dispatchScript("begin", sourceSelector, targetSelector, modifiers));
+export async function dropInAppDrag(page: TauriPage, modifiers: DragModifiers = {}): Promise<void> {
+  const gesture = gestures.get(page);
+  if (gesture == null) throw Error("No native drag gesture is active");
+  await nativeDragInput({phase: "drop", ...gesture, ...modifiers});
+  gestures.delete(page);
 }
-
-export async function updateInAppDrag(
-  page: TauriPage,
-  modifiers: DragModifiers,
-): Promise<void> {
-  await page.evaluate(dispatchScript("over", undefined, undefined, modifiers));
-}
-
-export async function dropInAppDrag(
-  page: TauriPage,
-  modifiers: DragModifiers = {},
-): Promise<void> {
-  await page.evaluate(dispatchScript("drop", undefined, undefined, modifiers));
-  await page.evaluate(dispatchScript("end", undefined, undefined, modifiers));
-}
-
 export async function endInAppDrag(page: TauriPage): Promise<void> {
-  await page.evaluate(dispatchScript("end"));
+  await nativeDragInput({phase: "end"});
+  gestures.delete(page);
 }
-
-export async function dragInApp(
-  page: TauriPage,
-  sourceSelector: string,
-  targetSelector: string,
-  modifiers: DragModifiers = {},
-): Promise<void> {
+export async function dragInApp(page: TauriPage, sourceSelector: string, targetSelector: string, modifiers: DragModifiers = {}): Promise<void> {
   await beginInAppDrag(page, sourceSelector, targetSelector, modifiers);
   await dropInAppDrag(page, modifiers);
 }

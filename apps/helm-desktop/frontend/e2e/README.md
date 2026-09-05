@@ -13,6 +13,7 @@ Thin e2e against the **real** Tauri / WebKitGTK webview via
 | **Rust / cargo** | build `helm-desktop` with `--features e2e-testing` |
 | **DISPLAY** | a real X11/Wayland display, **or** `xvfb-run` on headless CI |
 | **Playwright browsers** | Chromium for the test runner host (see below) |
+| **Native drag fixtures** | Linux X11 (`DISPLAY`), `/usr/bin/python3`, `libX11`, `libXtst`, `xwininfo`, and `xprop`; ordinary smoke remains independent of these helpers |
 
 `xvfb-run` is optional locally when `DISPLAY` is already set. CI (task 4.1)
 should wrap the smoke under `xvfb-run`.
@@ -53,6 +54,13 @@ The smoke creates a temp fixture directory (≥3 files), isolates
 `HELM_HOTLIST_FILE`, waits up to ~45s for `/tmp/helm-playwright.sock`, attaches
 in tauri mode, asserts dual panes + rows, presses Tab, and kills the process in
 `afterAll`.
+
+The drag and undo suites use real XTest mouse/key input through
+`helpers/nativePointer.py`, restricted to the fixture process's own GTK window.
+They do not synthesize HTML `DragEvent` objects. The helper keeps native mouse
+ownership between begin/over/drop phases and releases it on test teardown.
+Run those targets on X11 (or Xvfb); this harness does not claim native Windows
+or macOS runtime coverage.
 
 The V2-b release checks use the same exact binary with stronger isolated
 fixtures. `v2-b-workflows.spec.ts` runs the complete pointer-driven and

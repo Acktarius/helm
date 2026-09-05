@@ -21,13 +21,23 @@ describe("packaged WebKit in-app drag acceptance contract", () => {
     expect(fixtureSource).toContain("contents: Buffer");
   });
 
-  it("drives the production DOM through one native HTML drag lifecycle", () => {
-    for (const eventName of ["dragstart", "dragenter", "dragover", "drop", "dragend"]) {
-      expect(dragHelperSource).toContain(`"${eventName}"`);
+  it("drives the production DOM through a real native pointer gesture, not a synthetic HTML5 drag", () => {
+    // Measures the live rendered geometry of the production DOM (source and
+    // destination rows) instead of dispatching events directly at elements.
+    expect(dragHelperSource).toContain("getBoundingClientRect");
+    expect(dragHelperSource).toContain("page.evaluate");
+    // Drives the gesture through real OS input (XTest pointer motion and
+    // button events over the packaged window), not a fabricated DragEvent
+    // lifecycle.
+    expect(dragHelperSource).toContain("nativeDragInput");
+    for (const phase of ['phase: "begin"', 'phase: "over"', 'phase: "drop"']) {
+      expect(dragHelperSource).toContain(phase);
     }
-    expect(dragHelperSource).toContain("new DataTransfer()");
+    expect(dragHelperSource).not.toMatch(/DragEvent|DataTransfer|dispatchEvent|"dragstart"|"dragenter"|"dragover"|"dragend"/);
+    // Modifiers still ride along with the gesture.
     expect(dragHelperSource).toContain("ctrlKey");
     expect(dragHelperSource).toContain("shiftKey");
+    // The helper drives the product; it never reaches around it.
     expect(dragHelperSource).not.toMatch(/sendCoreCommand|coreCommands|dispatch_command|invoke\(/);
     expect(dragHelperSource).not.toMatch(/writeFile|copyFile|rename\(|rm\(/);
     expect(dragHelperSource).not.toMatch(/waitForTimeout|setTimeout/);
