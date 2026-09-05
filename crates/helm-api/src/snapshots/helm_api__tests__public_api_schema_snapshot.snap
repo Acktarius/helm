@@ -828,6 +828,50 @@ expression: rendered
       "description": "Imperative frontend commands (fire-and-forget or await).\n\nEvery variant other than [`Command::Execute`] acts on the workspace's currently active pane's active tab — the same \"current context\" a keybinding acts on. A frontend that wants to act on a specific, possibly-inactive tab first switches to it (`Execute` with a tab/pane-switching command id), then dispatches.",
       "oneOf": [
         {
+          "description": "Queue explicit absolute native paths into a captured pane directory. URLs, relative paths, stale destinations and oversized batches refuse before submission. The worker checks existence and permissions.",
+          "type": "object",
+          "required": [
+            "ImportFiles"
+          ],
+          "properties": {
+            "ImportFiles": {
+              "type": "object",
+              "required": [
+                "conflict",
+                "destination",
+                "intent",
+                "sources"
+              ],
+              "properties": {
+                "conflict": {
+                  "$ref": "#/definitions/ConflictPolicy"
+                },
+                "destination": {
+                  "$ref": "#/definitions/FileDestination"
+                },
+                "error": {
+                  "default": "Continue",
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/ErrorPolicy"
+                    }
+                  ]
+                },
+                "intent": {
+                  "$ref": "#/definitions/FileTransferIntent"
+                },
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Navigate the active pane's active tab to `path`.",
           "type": "object",
           "required": [
@@ -1805,6 +1849,101 @@ expression: rendered
         }
       ]
     },
+    "FileDestination": {
+      "description": "Directory captured before a clipboard read or external drag completes.",
+      "type": "object",
+      "required": [
+        "pane",
+        "path",
+        "tab"
+      ],
+      "properties": {
+        "pane": {
+          "$ref": "#/definitions/PaneSide"
+        },
+        "path": {
+          "type": "string"
+        },
+        "tab": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
+    "FileExport": {
+      "description": "One generation-checked chosen set, bounded by the handoff limits.",
+      "type": "object",
+      "required": [
+        "directory",
+        "entries",
+        "generation",
+        "pane",
+        "source_id",
+        "tab"
+      ],
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FileExportEntry"
+          }
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "pane": {
+          "$ref": "#/definitions/PaneSide"
+        },
+        "source_id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "tab": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "FileExportEntry": {
+      "description": "Exact UTF-8 names and paths. Unrepresentable native names are refused.",
+      "type": "object",
+      "required": [
+        "name",
+        "path"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "os_path": {
+          "description": "None for providers without a native path; never a downloaded copy.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        }
+      }
+    },
+    "FileTransferIntent": {
+      "description": "Cut only records intent; a move starts when an import is submitted.",
+      "type": "string",
+      "enum": [
+        "Copy",
+        "Move"
+      ]
+    },
     "FindResult": {
       "description": "Wire answer for [`Query::Find`].\n\nEmbeds the existing listing [`WindowResult`] (hit rows, total hit count, completeness, enumeration phase, listing_error) and adds the workspace find-results cursor — a separate concept from [`WindowResult::cursor_index`] (listing cursor within a tab view).",
       "type": "object",
@@ -2754,6 +2893,57 @@ expression: rendered
       "description": "Synchronous-feeling reads with bounded payloads.",
       "oneOf": [
         {
+          "description": "Export selection, otherwise the rendered fallback row or cursor. Refuses stale identities and non-UTF-8 names; native requests require every provider to supply an absolute OS path. Performs no metadata I/O.",
+          "type": "object",
+          "required": [
+            "ExportFiles"
+          ],
+          "properties": {
+            "ExportFiles": {
+              "type": "object",
+              "required": [
+                "generation",
+                "pane",
+                "require_native",
+                "source_id",
+                "tab"
+              ],
+              "properties": {
+                "fallback_index": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                },
+                "require_native": {
+                  "type": "boolean"
+                },
+                "source_id": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "tab": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Request a bounded window of listing rows for `tab`, addressed by its opaque [`TabId`] rather than by path — two tabs open on the same directory are told apart by which `TabId` a caller names, with no path disambiguation required.\n\n`len` is required — there is no unbounded list query.",
           "type": "object",
           "required": [
@@ -3111,6 +3301,19 @@ expression: rendered
     "QueryResult": {
       "description": "The answer to a [`Query`] — one variant per `Query` case, so a transport that carries \"the response to whatever was asked\" has a single result type to serialize.",
       "oneOf": [
+        {
+          "description": "Answers [`Query::ExportFiles`].",
+          "type": "object",
+          "required": [
+            "FileExport"
+          ],
+          "properties": {
+            "FileExport": {
+              "$ref": "#/definitions/FileExport"
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "description": "Answers [`Query::ListWindow`].",
           "type": "object",
@@ -4701,6 +4904,13 @@ expression: rendered
           "items": {
             "$ref": "#/definitions/Row"
           }
+        },
+        "source_id": {
+          "description": "Identity of the listing or find session, unique within this core process. Pair with generation when acting on rendered rows. Zero means a legacy or bare-table window and cannot authorize a file export.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
         },
         "total": {
           "type": "integer",

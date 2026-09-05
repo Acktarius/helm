@@ -116,7 +116,7 @@ fn opening_format_one_for_append_durably_migrates_before_undo_records() {
     }
 
     let text = std::fs::read_to_string(&path).expect("read migrated journal");
-    let transition = text.find("{\"Version\":2}").expect("format transition");
+    let transition = text.find("{\"Version\":3}").expect("format transition");
     let undo = text.find("\"UndoUnavailable\"").expect("undo record");
     assert!(
         transition < undo,
@@ -148,7 +148,7 @@ fn format_one_undo_records_without_a_format_two_transition_are_refused() {
     }
     let text = std::fs::read_to_string(&path)
         .expect("read journal")
-        .replacen("{\"Version\":2}", "{\"Version\":1}", 1);
+        .replacen("{\"Version\":3}", "{\"Version\":1}", 1);
     std::fs::write(&path, text).expect("remove required transition");
 
     let error = helm_ops::replay(&path).expect_err("v2 record under format one must fail closed");
@@ -1133,7 +1133,7 @@ fn the_journal_is_line_oriented_json_a_person_can_read() {
     engine.wait(id);
 
     let text = journal_text(&dir);
-    assert!(text.starts_with("{\"Version\":2}\n"));
+    assert!(text.starts_with("{\"Version\":3}\n"));
     for line in text.lines() {
         serde_json::from_str::<serde_json::Value>(line)
             .unwrap_or_else(|err| panic!("every line must be one JSON value: {line} ({err})"));
@@ -1477,4 +1477,71 @@ fn cancelling_a_job_that_is_not_running_survives_a_reopen() {
         JobState::Cancelled,
         "a terminal state that only ever existed in memory is not a terminal state"
     );
+}
+
+#[test]
+fn deferred_planning_requires_format_three_before_pending_requests() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("queue.jsonl");
+    for version in [1, 2] {
+        let pending = serde_json::json!({"Submitted":{"job":1,"deferred_scan":true,"request":{"Copy":{"sources":[{"segments":["src","a"],"exact":true}],"destination":{"segments":["dst"],"exact":true}}},"conflict":"Fail","error":"Stop"}});
+        std::fs::write(&path, format!("{{\"Version\":{version}}}\n{pending}\n")).expect("write");
+        assert!(
+            helm_ops::replay(&path).is_err(),
+            "pending scans must never be hidden in an old-format journal"
+        );
+    }
+}
+
+#[test]
+fn old_journal_writers_migrate_to_three_and_cannot_downgrade() {
+    for version in [1, 2] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("queue.jsonl");
+        let original = format!("{{\"Version\":{version}}}\n");
+        std::fs::write(&path, &original).expect("write");
+        drop(Journal::open(&path).expect("upgrade"));
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert_eq!(
+            text,
+            format!("{original}{{\"Version\":3}}\n"),
+            "the incompatible marker must precede any new records so old readers refuse"
+        );
+        std::fs::write(&path, format!("{text}{{\"Version\":2}}\n")).expect("downgrade marker");
+        assert!(
+            helm_ops::replay(&path).is_err(),
+            "a writer cannot hide v3 records by downgrading"
+        );
+    }
+}
+
+#[test]
+fn upgrading_a_torn_or_unterminated_journal_preserves_deferred_submissions() {
+    for legacy in ["{\"Version\":2}\n{\"Submitted\":", "{\"Version\":2}"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("queue.jsonl");
+        std::fs::write(&path, legacy).expect("write legacy tail");
+        let vfs = ten_files();
+        let engine = engine_at(&vfs, &dir);
+        let id = engine
+            .submit_deferred(JobSpec::new(copy_all(), ConflictPolicy::Fail))
+            .expect("accept deferred job");
+        assert_eq!(engine.wait(id), Some(JobState::Completed));
+        drop(engine);
+        let reopened = engine_at(&vfs, &dir);
+        assert!(
+            reopened.job(id).is_some(),
+            "discarded tail must not hide the transition or accepted job"
+        );
+        let text = std::fs::read_to_string(&path).expect("read repaired log");
+        let records: Vec<serde_json::Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("whole records"))
+            .collect();
+        assert_eq!(
+            records[1],
+            serde_json::json!({"Version":3}),
+            "old readers must see the incompatible version barrier"
+        );
+    }
 }

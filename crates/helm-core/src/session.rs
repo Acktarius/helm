@@ -423,6 +423,7 @@ impl DirectorySizeHandle {
 
 /// State shared between a [`ListingSession`] handle and its worker thread(s).
 struct Shared {
+    source_id: u64,
     table: Mutex<ListingTable>,
     /// Bumped after each landed batch and after every view mutation
     /// (`set_sort`/`set_filter`/`clear_filter`/`set_show_hidden`) — sort,
@@ -601,6 +602,13 @@ impl std::fmt::Debug for ListingSession {
     }
 }
 
+/// Shared allocator for directory and find sessions. Zero is reserved for
+/// windows without a live session; identity never changes during enumeration.
+pub(crate) fn next_source_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Build the `Arc<Shared>` common to [`ListingSession::open`] and
 /// [`ListingSession::open_with_watch`]: an empty table plus a fresh
 /// `ListingUpdated` channel (Task 4.6), sender kept in `Shared`, receiver
@@ -608,6 +616,7 @@ impl std::fmt::Debug for ListingSession {
 fn new_shared() -> Arc<Shared> {
     let (event_tx, event_rx) = mpsc::channel();
     Arc::new(Shared {
+        source_id: next_source_id(),
         table: Mutex::new(ListingTable::empty()),
         generation: AtomicU64::new(0),
         enumeration_epoch: AtomicU64::new(0),
@@ -802,6 +811,7 @@ impl ListingSession {
         let table = lock_or_recover(&self.shared.table);
         let mut result = table.query_window(offset, len);
         self.run_window_snapshot_interleave();
+        result.source_id = self.shared.source_id;
         result.generation = self.generation();
         result.complete = self.is_complete();
         self.decorate_enumeration_observability(&mut result);
@@ -834,6 +844,7 @@ impl ListingSession {
     ) -> (WindowResult, Vec<EntryId>) {
         let table = lock_or_recover(&self.shared.table);
         let (mut result, ids) = table.query_window_with_ids(offset, len);
+        result.source_id = self.shared.source_id;
         result.generation = self.generation();
         result.complete = self.is_complete();
         self.decorate_enumeration_observability(&mut result);
@@ -1015,6 +1026,67 @@ impl ListingSession {
     pub fn entry(&self, id: EntryId) -> Option<Row> {
         let table = lock_or_recover(&self.shared.table);
         table.get(id).map(row_from)
+    }
+
+    /// Export exact basenames from one source, epoch and rendered generation.
+    /// The caller bounds the id count; this accessor bounds bytes before cloning.
+    pub(crate) fn export_names(
+        &self,
+        expected_epoch: u64,
+        source_id: u64,
+        expected_generation: u64,
+        ids: &[EntryId],
+        fallback_index: Option<u64>,
+    ) -> Result<Vec<helm_vfs::VfsName>> {
+        let table = lock_or_recover(&self.shared.table);
+        if source_id == 0 || source_id != self.shared.source_id {
+            return Err(CoreError::InvalidArguments {
+                id: "file.export".into(),
+                message: "The source listing was replaced; select the files again".into(),
+            });
+        }
+        let actual = self.generation();
+        if actual != expected_generation {
+            return Err(CoreError::CursorGenerationMismatch {
+                expected: expected_generation,
+                actual,
+            });
+        }
+        if self.shared.enumeration_epoch.load(Ordering::SeqCst) != expected_epoch {
+            return Err(CoreError::NothingChosen);
+        }
+        let fallback = fallback_index
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| table.id_at(index));
+        let ids = if ids.is_empty() {
+            fallback.as_slice()
+        } else {
+            ids
+        };
+        if ids.is_empty() {
+            return Err(CoreError::NothingChosen);
+        }
+        let mut names = Vec::with_capacity(ids.len());
+        let mut bytes = 0usize;
+        for id in ids {
+            let name = table.raw_name(*id).ok_or(CoreError::NothingChosen)?;
+            let text = name
+                .as_os_str()
+                .to_str()
+                .ok_or_else(|| CoreError::InvalidArguments {
+                    id: "file.export".into(),
+                    message: "This filename cannot be represented exactly as UTF-8".into(),
+                })?;
+            bytes = bytes.saturating_add(text.len());
+            if bytes > helm_api::MAX_FILE_HANDOFF_BYTES {
+                return Err(CoreError::InvalidArguments {
+                    id: "file.export".into(),
+                    message: "File handoff exceeds the byte limit; choose a smaller batch".into(),
+                });
+            }
+            names.push(name.clone());
+        }
+        Ok(names)
     }
 
     /// Resolve every id in `ids` **under one acquisition of the table lock**,
@@ -3656,6 +3728,18 @@ mod tests {
                 "an id from the superseded enumeration must resolve to nothing \
                  at all, not to `{aliased:?}`"
             );
+            // Desktop file tools must not bless stale selection ids merely
+            // because a caller obtained a window with the fresh generation.
+            assert!(matches!(
+                session.export_names(
+                    epoch_before,
+                    session.shared.source_id,
+                    session.generation(),
+                    &[id],
+                    None
+                ),
+                Err(CoreError::NothingChosen)
+            ));
             // Negative control: the same call under the CURRENT epoch still
             // resolves, so the refusal is the epoch check and not a method
             // that never answers.

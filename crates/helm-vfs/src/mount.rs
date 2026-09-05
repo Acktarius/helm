@@ -685,6 +685,11 @@ impl VfsProvider for MountedProvider {
         provider.watch(&relative)
     }
 
+    fn project_os_path(&self, path: &VPath) -> Result<std::path::PathBuf> {
+        let (provider, relative) = self.route(path)?;
+        provider.project_os_path(&relative)
+    }
+
     fn to_os_path(&self, path: &VPath) -> Result<std::path::PathBuf> {
         let (provider, relative) = self.route(path)?;
         provider.to_os_path(&relative)

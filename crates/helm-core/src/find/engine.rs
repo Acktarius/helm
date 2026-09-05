@@ -150,6 +150,7 @@ impl FindHit {
 }
 
 struct Shared {
+    source_id: u64,
     hits: Mutex<Vec<FindHit>>,
     generation: AtomicU64,
     cancel: AtomicBool,
@@ -177,7 +178,8 @@ impl Shared {
     }
 
     fn push_hit(&self, hit: FindHit) {
-        lock_or_recover(&self.hits).push(hit);
+        let mut hits = lock_or_recover(&self.hits);
+        hits.push(hit);
         self.bump();
     }
 
@@ -290,6 +292,7 @@ impl FindSession {
             query.filters.regex,
         )?;
         let shared = Arc::new(Shared {
+            source_id: crate::session::next_source_id(),
             hits: Mutex::new(Vec::new()),
             generation: AtomicU64::new(0),
             cancel: AtomicBool::new(false),
@@ -325,6 +328,7 @@ impl FindSession {
         let start = offset.min(total) as usize;
         let end = start.saturating_add(len as usize).min(hits.len());
         let rows: Vec<Row> = hits[start..end].iter().map(FindHit::to_row).collect();
+        let generation = self.generation();
         drop(hits);
 
         let phase = self.enumeration_phase();
@@ -347,9 +351,10 @@ impl FindSession {
         };
 
         WindowResult {
+            source_id: self.shared.source_id,
             rows,
             total,
-            generation: self.generation(),
+            generation,
             cursor_index: None,
             complete: self.is_complete(),
             enumeration_phase: api_phase,
@@ -360,6 +365,38 @@ impl FindSession {
     /// Stable hit at view index (for jump / feed-to-listbox).
     pub fn hit_at(&self, index: usize) -> Option<FindHit> {
         lock_or_recover(&self.shared.hits).get(index).cloned()
+    }
+
+    /// Resolve a rendered hit without ever using its lossy display label.
+    pub(crate) fn export_path(
+        &self,
+        source_id: u64,
+        generation: u64,
+        index: usize,
+        clamp_cursor: bool,
+    ) -> Result<VPath> {
+        let hits = lock_or_recover(&self.shared.hits);
+        if source_id == 0 || source_id != self.shared.source_id {
+            return Err(CoreError::InvalidArguments {
+                id: "file.export".into(),
+                message: "The source search was replaced; select the file again".into(),
+            });
+        }
+        let actual = self.generation();
+        if generation != actual {
+            return Err(CoreError::CursorGenerationMismatch {
+                expected: generation,
+                actual,
+            });
+        }
+        let index = if clamp_cursor {
+            index.min(hits.len().saturating_sub(1))
+        } else {
+            index
+        };
+        hits.get(index)
+            .map(|hit| hit.path.clone())
+            .ok_or(CoreError::NothingChosen)
     }
 
     pub fn generation(&self) -> u64 {

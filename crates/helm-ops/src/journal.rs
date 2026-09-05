@@ -48,7 +48,8 @@ use crate::undo::{BackupOwnership, UndoReceipt, UndoUnavailable};
 /// A journal whose version this build does not understand is refused rather
 /// than guessed at: acting on a half-understood record is how a recovery
 /// deletes the wrong file.
-const FORMAT_VERSION: u32 = 2;
+const FORMAT_VERSION: u32 = 3;
+const UNDO_FORMAT_VERSION: u32 = 2;
 const LEGACY_FORMAT_VERSION: u32 = 1;
 const UNDO_RECORD_VERSION: u16 = 1;
 const BACKUP_RECORD_VERSION: u16 = 1;
@@ -120,6 +121,8 @@ enum Record {
     Version(u32),
     /// A job was accepted, with the policies it runs under.
     Submitted {
+        #[serde(default)]
+        deferred_scan: bool,
         job: u64,
         request: RequestRecord,
         conflict: ConflictPolicy,
@@ -493,11 +496,28 @@ impl Journal {
             path,
             recovered: Some(replayed.recovered),
         };
+        // Replay discards a torn tail; remove those same bytes before writing
+        // anything new, or the tail would swallow the next version/job record.
+        if replayed.discarded_tail {
+            journal
+                .file
+                .set_len(replayed.valid_bytes)
+                .map_err(|err| Self::io(&journal.path, "truncate", &err))?;
+        }
+        if replayed.needs_separator {
+            journal
+                .file
+                .write_all(b"\n")
+                .map_err(|err| Self::io(&journal.path, "separate records in", &err))?;
+        }
+        if replayed.discarded_tail || replayed.needs_separator {
+            journal.sync()?;
+        }
         if !existed {
             journal.append(&Record::Version(FORMAT_VERSION))?;
-        } else if replayed.format_version == LEGACY_FORMAT_VERSION {
-            // A format-two writer must declare the transition durably before
-            // it can append any undo or backup records.
+        } else if replayed.format_version < FORMAT_VERSION {
+            // Declare the transition durably before pending-scan records.
+            // Older readers must refuse rather than treat these as empty plans.
             journal.append(&Record::Version(FORMAT_VERSION))?;
         }
         Ok(journal)
@@ -565,6 +585,7 @@ impl Journal {
         // that holds as long as this method does not return until the sync
         // completes.
         self.write_record(&Record::Submitted {
+            deferred_scan: false,
             job: job.get(),
             request: RequestRecord::of(request),
             conflict,
@@ -584,6 +605,37 @@ impl Journal {
         self.sync()
     }
 
+    /// Persist an accepted request before its worker scans storage. Repeating
+    /// Submitted resets any torn partial plan; Planned is the execution barrier.
+    pub(crate) fn submitted_deferred(
+        &mut self,
+        job: JobId,
+        spec: &crate::JobSpec,
+        items: Option<&[PlanItem]>,
+    ) -> Result<()> {
+        self.write_record(&Record::Submitted {
+            deferred_scan: true,
+            job: job.get(),
+            request: RequestRecord::of(&spec.request),
+            conflict: spec.conflict_policy,
+            error: spec.error_policy,
+        })?;
+        if let Some(items) = items {
+            for item in items {
+                self.write_record(&Record::Item {
+                    job: job.get(),
+                    action: item.action(),
+                    source: item.source().map(PathRecord::of),
+                    target: PathRecord::of(item.target()),
+                    bytes: item.bytes(),
+                    guarded: item.is_guarded(),
+                })?;
+            }
+            self.write_record(&Record::Planned { job: job.get() })?;
+        }
+        self.sync()
+    }
+
     /// Durably submit the complete versioned inverse plan as one queue job.
     pub(crate) fn submitted_reverse(
         &mut self,
@@ -592,6 +644,7 @@ impl Journal {
         items: &[ReversePlanItem],
     ) -> Result<()> {
         self.write_record(&Record::Submitted {
+            deferred_scan: false,
             job: job.get(),
             request: RequestRecord::Undo {
                 source_job: source_job.get(),
@@ -864,6 +917,9 @@ pub enum RecoveredUndo {
 /// One job as the journal remembers it.
 #[derive(Debug)]
 pub struct RecoveredJob {
+    /// Accepted request whose complete plan was never committed. Never execute
+    /// any partial items until this request has been re-scanned and committed.
+    pub deferred_scan: bool,
     pub id: JobId,
     pub request: JobRequest,
     pub conflict: ConflictPolicy,
@@ -904,6 +960,9 @@ pub fn replay(path: impl AsRef<Path>) -> Result<Recovered> {
 struct ReplayResult {
     recovered: Recovered,
     format_version: u32,
+    valid_bytes: u64,
+    discarded_tail: bool,
+    needs_separator: bool,
 }
 
 fn replay_with_format(path: &Path) -> Result<ReplayResult> {
@@ -911,27 +970,43 @@ fn replay_with_format(path: &Path) -> Result<ReplayResult> {
         return Ok(ReplayResult {
             recovered: Recovered::default(),
             format_version: FORMAT_VERSION,
+            valid_bytes: 0,
+            discarded_tail: false,
+            needs_separator: false,
         });
     }
     let file = File::open(path).map_err(|err| Journal::io(path, "read", &err))?;
 
     let mut records = Vec::new();
-    for line in BufReader::new(file).lines() {
-        let Ok(line) = line else { break };
-        if line.trim().is_empty() {
-            continue;
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    let mut valid_bytes = 0;
+    let mut discarded_tail = false;
+    let mut needs_separator = false;
+    loop {
+        line.clear();
+        let bytes = reader
+            .read_until(b'\n', &mut line)
+            .map_err(|err| Journal::io(path, "read", &err))?;
+        if bytes == 0 {
+            break;
         }
         // The torn tail. A crash can only cut the last line, so the first
         // record that fails to parse ends the replay — along with anything
         // after it, which cannot be trusted either.
-        let Ok(record) = serde_json::from_str::<Record>(&line) else {
-            break;
-        };
-        records.push(record);
+        if !std::str::from_utf8(&line).is_ok_and(|text| text.trim().is_empty()) {
+            let Ok(record) = serde_json::from_slice::<Record>(&line) else {
+                discarded_tail = true;
+                break;
+            };
+            records.push(record);
+        }
+        valid_bytes += bytes as u64;
+        needs_separator = !line.ends_with(b"\n");
     }
 
     let mut format_version = match records.first() {
-        Some(Record::Version(v)) if *v == FORMAT_VERSION || *v == LEGACY_FORMAT_VERSION => *v,
+        Some(Record::Version(v)) if (LEGACY_FORMAT_VERSION..=FORMAT_VERSION).contains(v) => *v,
         Some(Record::Version(v)) => {
             return Err(OpsError::Journal {
                 message: format!(
@@ -952,8 +1027,8 @@ fn replay_with_format(path: &Path) -> Result<ReplayResult> {
 
     for record in records.iter().skip(1) {
         if let Record::Version(next) = record {
-            if format_version == LEGACY_FORMAT_VERSION && *next == FORMAT_VERSION {
-                format_version = FORMAT_VERSION;
+            if *next > format_version && *next <= FORMAT_VERSION {
+                format_version = *next;
                 continue;
             }
             return Err(OpsError::Journal {
@@ -965,7 +1040,7 @@ fn replay_with_format(path: &Path) -> Result<ReplayResult> {
             });
         }
 
-        if format_version != FORMAT_VERSION
+        if format_version < UNDO_FORMAT_VERSION
             && (record.undo_version().is_some()
                 || record.backup_version().is_some()
                 || record.reverse_version().is_some())
@@ -973,6 +1048,22 @@ fn replay_with_format(path: &Path) -> Result<ReplayResult> {
             return Err(OpsError::Journal {
                 message: format!(
                     "queue journal at {} contains an undo or backup record before format 2 transition",
+                    path.display()
+                ),
+            });
+        }
+        if format_version < FORMAT_VERSION
+            && matches!(
+                record,
+                Record::Submitted {
+                    deferred_scan: true,
+                    ..
+                }
+            )
+        {
+            return Err(OpsError::Journal {
+                message: format!(
+                    "queue journal at {} contains deferred planning before format 3 transition",
                     path.display()
                 ),
             });
@@ -1012,6 +1103,9 @@ fn replay_with_format(path: &Path) -> Result<ReplayResult> {
     Ok(ReplayResult {
         recovered: fold(records),
         format_version,
+        valid_bytes,
+        discarded_tail,
+        needs_separator,
     })
 }
 
@@ -1030,6 +1124,7 @@ fn fold(records: Vec<Record>) -> Recovered {
         match record {
             Record::Version(_) => {}
             Record::Submitted {
+                deferred_scan,
                 job,
                 request,
                 conflict,
@@ -1040,6 +1135,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                 jobs.insert(
                     job,
                     RecoveredJob {
+                        deferred_scan,
                         id: JobId::new(job),
                         request: request.to_request(),
                         conflict,
@@ -1082,7 +1178,11 @@ fn fold(records: Vec<Record>) -> Recovered {
                     entry.reverse_items.push(item);
                 }
             }
-            Record::Planned { .. } => {}
+            Record::Planned { job } => {
+                if let Some(entry) = jobs.get_mut(&job) {
+                    entry.deferred_scan = false;
+                }
+            }
             Record::Started {
                 job, tag, target, ..
             } => {

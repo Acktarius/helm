@@ -209,6 +209,17 @@ pub enum Category {
 /// tab/pane-switching command id), then dispatches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Command {
+    /// Queue explicit absolute native paths into a captured pane directory.
+    /// URLs, relative paths, stale destinations and oversized batches refuse
+    /// before submission. The worker checks existence and permissions.
+    ImportFiles {
+        destination: FileDestination,
+        sources: Vec<String>,
+        intent: FileTransferIntent,
+        conflict: ConflictPolicy,
+        #[serde(default)]
+        error: ErrorPolicy,
+    },
     /// Navigate the active pane's active tab to `path`.
     Navigate { path: VPathRepr },
     /// Re-sort the active tab's listing view by `key`/`direction`.
@@ -426,9 +437,60 @@ pub enum Command {
     },
 }
 
+/// Hard limits for explicit file handoffs; larger batches must be split.
+pub const MAX_FILE_HANDOFF_ENTRIES: usize = 16_384;
+pub const MAX_FILE_HANDOFF_BYTES: usize = 8 * 1024 * 1024;
+
+/// Directory captured before a clipboard read or external drag completes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FileDestination {
+    pub pane: PaneSide,
+    pub tab: TabId,
+    pub path: VPathRepr,
+}
+
+/// Cut only records intent; a move starts when an import is submitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum FileTransferIntent {
+    Copy,
+    Move,
+}
+
+/// Exact UTF-8 names and paths. Unrepresentable native names are refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileExportEntry {
+    pub name: String,
+    pub path: VPathRepr,
+    /// None for providers without a native path; never a downloaded copy.
+    pub os_path: Option<String>,
+}
+
+/// One generation-checked chosen set, bounded by the handoff limits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileExport {
+    pub source_id: u64,
+    pub pane: PaneSide,
+    pub tab: TabId,
+    pub generation: u64,
+    pub directory: VPathRepr,
+    pub entries: Vec<FileExportEntry>,
+}
+
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
+    /// Export selection, otherwise the rendered fallback row or cursor.
+    /// Refuses stale identities and non-UTF-8 names; native requests require
+    /// every provider to supply an absolute OS path. Performs no metadata I/O.
+    ExportFiles {
+        source_id: u64,
+        pane: PaneSide,
+        tab: TabId,
+        generation: u64,
+        fallback_index: Option<u64>,
+        require_native: bool,
+    },
     /// Request a bounded window of listing rows for `tab`, addressed by its
     /// opaque [`TabId`] rather than by path — two tabs open on the same
     /// directory are told apart by which `TabId` a caller names, with no
@@ -612,6 +674,8 @@ pub enum Query {
 /// type to serialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum QueryResult {
+    /// Answers [`Query::ExportFiles`].
+    FileExport(FileExport),
     /// Answers [`Query::ListWindow`].
     Window(WindowResult),
     /// Answers [`Query::Workspace`].
@@ -1228,6 +1292,11 @@ pub enum EnumerationPhase {
 /// `rows.len()` MUST NOT exceed the requested `len` (enforced by core).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WindowResult {
+    /// Identity of the listing or find session, unique within this core process.
+    /// Pair with generation when acting on rendered rows. Zero means a legacy
+    /// or bare-table window and cannot authorize a file export.
+    #[serde(default)]
+    pub source_id: u64,
     pub rows: Vec<Row>,
     pub total: u64,
     /// The listing's current generation counter (see
@@ -2428,6 +2497,7 @@ mod tests {
     #[test]
     fn window_result_serializes() {
         let result = WindowResult {
+            source_id: 0,
             rows: vec![Row {
                 name: "readme.md".into(),
                 size: 128,
@@ -2463,6 +2533,7 @@ mod tests {
     #[test]
     fn window_result_cursor_index_absent_round_trips_as_none() {
         let result = WindowResult {
+            source_id: 0,
             rows: Vec::new(),
             total: 0,
             generation: 1,
@@ -2485,6 +2556,7 @@ mod tests {
     fn window_result_complete_flag_round_trips_both_ways() {
         for complete in [true, false] {
             let result = WindowResult {
+                source_id: 0,
                 rows: Vec::new(),
                 total: 0,
                 generation: 1,
@@ -2510,6 +2582,7 @@ mod tests {
     #[test]
     fn window_result_enumeration_phase_and_listing_error_round_trip() {
         let slow = WindowResult {
+            source_id: 0,
             rows: Vec::new(),
             total: 0,
             generation: 2,
@@ -2526,6 +2599,7 @@ mod tests {
         assert!(back.listing_error.is_none());
 
         let failed = WindowResult {
+            source_id: 0,
             rows: Vec::new(),
             total: 0,
             generation: 3,
@@ -3045,6 +3119,7 @@ mod tests {
                 len: 50,
             },
             query_result_window: QueryResult::Window(WindowResult {
+                source_id: 0,
                 rows: vec![Row {
                     name: "src".into(),
                     size: 0,
@@ -3321,6 +3396,7 @@ mod tests {
             }),
             query_result_find: QueryResult::Find(FindResult {
                 window: WindowResult {
+                    source_id: 0,
                     rows: vec![Row {
                         name: "/home/me/projects/readme.md".into(),
                         size: 12,
@@ -3398,6 +3474,7 @@ mod tests {
                 total: 1,
             },
             window_result: WindowResult {
+                source_id: 0,
                 rows: Vec::new(),
                 total: 0,
                 generation: 0,
@@ -4294,6 +4371,7 @@ mod tests {
         }
 
         let stalled = WindowResult {
+            source_id: 0,
             rows: vec![],
             total: 0,
             generation: 1,
@@ -4312,6 +4390,7 @@ mod tests {
         );
 
         let cancelled = WindowResult {
+            source_id: 0,
             rows: vec![],
             total: 0,
             generation: 1,

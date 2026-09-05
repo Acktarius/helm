@@ -565,6 +565,23 @@ impl Tab {
         }
     }
 
+    /// File handoffs additionally check the rendered source and generation.
+    pub(super) fn export_names(
+        &self,
+        source_id: u64,
+        generation: u64,
+        ids: &[EntryId],
+        fallback_index: Option<u64>,
+    ) -> crate::Result<Vec<helm_vfs::VfsName>> {
+        self.session.export_names(
+            self.enumeration_epoch,
+            source_id,
+            generation,
+            ids,
+            fallback_index,
+        )
+    }
+
     /// Resolve `ids` against this tab's session, but only while the ids
     /// still belong to the enumeration the session is showing — `None` the
     /// moment they do not.
@@ -572,7 +589,7 @@ impl Tab {
     /// **This is the one place the ADR-0011 read-side rule lives. Every
     /// reader that turns this tab's `cursor()` or `selection()` into a
     /// TARGET — a path acted on, walked, or persisted — MUST come through
-    /// here** (or through [`Self::cursor_row_within_epoch`], which is this
+    /// here** (or through [`Self::export_names`] / [`Self::cursor_row_within_epoch`], which is this
     /// with one id). Today that is: `Workspace::chosen_paths` and
     /// `cursor_path` (every file command and `Query::CursorPath`),
     /// `navigation`'s `cursor_target`/`cursor_archive_path`,

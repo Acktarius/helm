@@ -22,6 +22,16 @@ const FULL_ENTRY_IDENTITY_LEN: usize = 60;
 
 #[cfg(debug_assertions)]
 thread_local! {
+    static OWNERSHIP_PROBE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn ownership_probe_test_count() -> usize {
+    OWNERSHIP_PROBE_COUNT.with(std::cell::Cell::get)
+}
+
+#[cfg(debug_assertions)]
+thread_local! {
     static PROOF_PATH_IO_COUNTS: std::cell::Cell<(usize, usize)> = const {
         std::cell::Cell::new((0, 0))
     };
@@ -1272,6 +1282,8 @@ fn marker_matches_actual_pair(
     actual_backup: &Path,
     suffix: &str,
 ) -> bool {
+    #[cfg(debug_assertions)]
+    OWNERSHIP_PROBE_COUNT.with(|count| count.set(count.get() + 1));
     let Ok(content) = fs::read(marker) else {
         return false;
     };

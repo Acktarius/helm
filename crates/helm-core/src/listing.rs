@@ -532,6 +532,16 @@ impl ListingTable {
         }
     }
 
+    /// Exact native basename for explicit file handoffs, with no display conversion.
+    pub(crate) fn raw_name(&self, id: EntryId) -> Option<&VfsName> {
+        self.columns
+            .occupied
+            .get(id.index())
+            .copied()
+            .filter(|live| *live)?;
+        self.columns.raw_names.get(id.index())
+    }
+
     /// Borrow one live entry's data, or `None` if `id` is stale/out-of-range.
     pub fn get(&self, id: EntryId) -> Option<RowRef<'_>> {
         let idx = id.index();
@@ -613,6 +623,7 @@ impl ListingTable {
         let start = offset as usize;
         if start >= active.len() || len == 0 {
             let result = WindowResult {
+                source_id: 0,
                 rows: Vec::new(),
                 total,
                 generation: 0,
@@ -639,6 +650,7 @@ impl ListingTable {
             }
         }
         let result = WindowResult {
+            source_id: 0,
             rows,
             total,
             generation: 0,

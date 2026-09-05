@@ -18,6 +18,10 @@ Clipboard pastes and external file drops SHALL submit explicit sources and a cap
 - **WHEN** an external file list is pasted into the active pane
 - **THEN** a queued copy produces matching destination content and the normal conflict policy applies
 
+#### Scenario: Slow source preparation does not block navigation
+- **WHEN** an imported source's metadata or recursive operation scan is held pending
+- **THEN** import has returned a queued job and listing queries and navigation remain available
+
 #### Scenario: Unsupported data does no work
 - **WHEN** malformed file lists, unsupported URI schemes, or invalid destinations are submitted
 - **THEN** Helm reports an actionable refusal and creates no mutation job

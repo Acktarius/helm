@@ -3524,6 +3524,14 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
 /// One line of a `helm-cli workspace` scripted session — see [`run_workspace`].
 #[derive(Debug, Clone, PartialEq)]
 enum Directive {
+    /// `command <JSON Command>`: submit a typed API command and settle jobs.
+    Command { command: Command },
+    /// `query-api <JSON Query>`: issue an exact addressed API query.
+    QueryApi { query: Query },
+    /// `query destination <pane>`: capture the directory for a later import.
+    QueryDestination { pane: PaneSide },
+    /// `query export <pane>`: exact chosen file snapshot, including native paths.
+    QueryExport { pane: PaneSide },
     /// `exec <command-id>` / `exec <command-id> <json>`: dispatch a
     /// registered command through `Command::Execute`, then settle + wait
     /// for listings to complete.
@@ -3609,6 +3617,12 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
     let keyword = head.next().unwrap_or("");
     let rest = head.next().unwrap_or("").trim();
     match keyword {
+        "command" => serde_json::from_str(rest)
+            .map(|command| Directive::Command { command })
+            .map_err(|error| CliError::Msg(format!("invalid JSON Command: {error}"))),
+        "query-api" => serde_json::from_str(rest)
+            .map(|query| Directive::QueryApi { query })
+            .map_err(|error| CliError::Msg(format!("invalid JSON Query: {error}"))),
         "flush-session" => {
             if !rest.is_empty() {
                 return Err(CliError::Msg(format!(
@@ -3721,10 +3735,12 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     }
                     Ok(Directive::QuerySession)
                 }
-                "window" | "pane-chrome" | "selection" | "cursor" | "path"
+                "export" | "destination" | "window" | "pane-chrome" | "selection" | "cursor" | "path"
                 | "listing-status" => {
                     let pane = parse_pane(it.next().unwrap_or("").trim())?;
                     Ok(match sub {
+                        "export" => Directive::QueryExport { pane },
+                        "destination" => Directive::QueryDestination { pane },
                         "window" => Directive::QueryWindow { pane },
                         "pane-chrome" => Directive::QueryPaneChrome { pane },
                         "selection" => Directive::QuerySelection { pane },
@@ -3735,12 +3751,12 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `window`, `pane-chrome`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `discovered-locations`, `connections`, `hotlist`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
+                    "unknown query `{other}` (expected `export`, `destination`, `window`, `pane-chrome`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `discovered-locations`, `connections`, `hotlist`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
         other => Err(CliError::Msg(format!(
-            "unknown directive `{other}` (expected `exec`, `exec-nowait`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
+            "unknown directive `{other}` (expected `command`, `query-api`, `exec`, `exec-nowait`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
         ))),
     }
 }
@@ -4387,6 +4403,54 @@ pub fn run_workspace_with_queue(
             continue;
         }
         match parse_directive(trimmed)? {
+            Directive::Command { command } => {
+                let result = handle_command(&mut ws, &ctx.registry, command)
+                    .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+                if let Some(result) = result {
+                    print!("{}", json_record("result", &result)?);
+                }
+                settle_workspace_queue(&mut ws, &ctx, &mut reported_through)?;
+                wait_workspace_ready(&mut ws, &ctx)?;
+            }
+            Directive::QueryApi { query } => {
+                let result = handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, query)
+                    .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+                print!("{}", json_record("result", &result)?);
+            }
+            Directive::QueryDestination { pane } => {
+                let tab_id = active_tab_id(&mut ws, &ctx, pane)?;
+                let tab = ws.column(pane).active();
+                let destination = helm_api::FileDestination {
+                    pane,
+                    tab: tab_id,
+                    path: tab.path().to_string().into(),
+                };
+                print!("{}", json_record("destination", &destination)?);
+            }
+            Directive::QueryExport { pane } => {
+                let tab = active_tab_id(&mut ws, &ctx, pane)?;
+                let window = window_for_pane(&mut ws, &ctx, pane)?;
+                let result = handle_query(
+                    Some(&mut ws),
+                    &ctx.registry,
+                    &ctx.keymap,
+                    Query::ExportFiles {
+                        source_id: window.source_id,
+                        pane,
+                        tab,
+                        generation: window.generation,
+                        fallback_index: None,
+                        require_native: false,
+                    },
+                )
+                .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+                let QueryResult::FileExport(export) = result else {
+                    return Err(CliError::Msg(
+                        "export query returned an unexpected result".into(),
+                    ));
+                };
+                print!("{}", json_record("export", &export)?);
+            }
             Directive::Exec { id, args } => {
                 let args = if id == "locations.connect" {
                     merge_locations_connect_args(args, sftp)?
@@ -9947,6 +10011,7 @@ mod tests {
     fn task_5_2_format_listing_status_renders_every_enumeration_phase() {
         fn window(phase: EnumerationPhase, error: Option<ApiError>) -> WindowResult {
             WindowResult {
+                source_id: 0,
                 rows: Vec::new(),
                 total: 0,
                 generation: 0,

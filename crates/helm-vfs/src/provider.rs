@@ -1763,6 +1763,16 @@ pub trait VfsProvider {
         unsupported("watch")
     }
 
+    /// Project a VFS path to its native spelling without any filesystem or
+    /// native I/O. Optional handoffs may call this under the workspace lock.
+    /// This does not check existence, permissions or internal-file ownership;
+    /// mutation workers must still use the provider's regular operations.
+    /// Providers without a native mapping fail closed (no implicit downloads).
+    fn project_os_path(&self, path: &VPath) -> Result<PathBuf> {
+        let _ = path;
+        unsupported("project_os_path")
+    }
+
     /// Resolve `path` to a real OS filesystem path for the platform trash port.
     ///
     /// Default fails closed: only providers that own a local disk tree (e.g.

@@ -65,6 +65,7 @@ mod events;
 mod find;
 mod history;
 mod hotlist;
+mod interchange;
 mod lifecycle;
 mod locations;
 mod multi_rename;

@@ -527,12 +527,24 @@ covered by Playwright against the real webview.
 is *stateful* — panes, tabs, cursor, selection and history persist across directives — which a
 one-shot command cannot express.
 
+File handoffs use `query export left` (selection, otherwise cursor) and `query destination right`.
+Pass the returned destination unchanged to `command {"ImportFiles":{"destination":...,"sources":["/absolute/file.txt"],"intent":"Copy","conflict":"Fail","error":"Stop"}}`.
+`Move` starts only when submitted; both intents use the normal queue, conflict decisions, progress and supported undo. Sources are native absolute paths, never URLs or shell text. On Windows use JSON-escaped absolute drive paths.
+
+Exports and imports accept at most 16,384 entries and an 8 MiB encoded UTF-8 payload; split larger batches. Names that cannot cross the text API exactly are refused. Native exports require an OS path for every entry; the text export above may return `os_path: null` for remote providers.
+File imports scan storage on the queue's bounded workers, so a stalled source does not hold the workspace lock. Accepted requests survive restart even if planning was unfinished. Queue journals now use format 3; opening a v1/v2 journal appends a durable version transition before new records. Older Helm binaries refuse upgraded queues instead of interpreting pending plans as completed empty jobs.
+For rendered-row handoffs, use `query-api` with `ExportFiles` and the pane/tab plus `source_id` and `generation` from `ListWindow`, optional `fallback_index`, and explicit `require_native`. The source identity distinguishes replaced listings/searches even when their generation numbers match; legacy windows with no identity cannot authorize exports. Find-result exports use the hit's full path. Imports refuse a changed destination tab/path and do not target search-result overlays.
+
 ### Directive grammar
 
 | Directive | Meaning |
 | --- | --- |
 | `exec <command-id>` | Run a registry command with no arguments |
 | `exec <command-id> <json>` | Run a command with a JSON argument object |
+| `command <JSON Command>` | Dispatch a typed shared API command, print its result, and settle queued work |
+| `query-api <JSON Query>` | Issue an addressed shared API query and print `result: <json>` |
+| `query export <pane>` | Print `export: <json>` containing the coherent chosen set, exact names/VPaths and available native paths |
+| `query destination <pane>` | Print `destination: <json>` with pane, tab and path for a later explicit import |
 | `exec-nowait <command-id> [<json>]` | Run without waiting for listing completion (diagnostic scripts) |
 | `navigate <JSON-encoded VPathRepr string>` | Dispatch typed `Command::Navigate`; pass a parsed breadcrumb `target` back with JSON string encoding |
 | `wait` | Wait for all open-tab listings to complete |
@@ -1712,7 +1724,7 @@ the other configuration diagnostics.
   activates its opaque tab directly; its separately named ✕ closes without first activating it
   (`Ctrl+Shift+W` closes the others in the active pane)
 - A virtualized file list: a 100k-entry directory costs the frontend the same as a 10-entry one
-- Each pane has live Name/Size/Modified sort buttons, typed provider/breadcrumb
+- Each pane has live Name/Ext/Size/Modified sort buttons, typed provider/breadcrumb
   chrome, an honest Location strip, and a live quick-filter input. `Ctrl+F`
   focuses that input; `Escape` commits an empty filter, refreshes, and returns
   focus to the pane's row scroller. Lifecycle and match counts come from the

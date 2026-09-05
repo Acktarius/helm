@@ -15,6 +15,10 @@ Keep file selection, stale-identity validation, explicit-source imports and oper
 
 Resolve file-type artwork from bundled assets and already loaded names, deferred and bounded, with immediate generic fallback. Derive extension cells from existing visible names and reuse core sorting. Run explicit metadata/application probes separately from listing and outside the workspace lock, with bounded in-flight work. No optional feature introduces listing-time filesystem probes or full-directory frontend state.
 
+File handoffs validate an opaque listing/find session identity alongside the existing generation. Allocate that identity once per session and carry one scalar per bounded window; generation alone can restart and cannot distinguish navigation away and back from the original rendered source.
+
+Native handoff path projection is explicitly lexical. Existing provider resolution may inspect ownership markers, so it remains in workers that access storage. Explicit imports also defer source scanning to the bounded operation workers; queue submission must not recursively prepare a folder while holding the workspace lock. Recovery must distinguish a pending scan from a completed empty plan.
+
 ## Alternatives considered
 
 - **Per-file native icon lookup or thumbnails** adds unpredictable storage work to a defining fast path; use deferred bundled file-type artwork.

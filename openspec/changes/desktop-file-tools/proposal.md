@@ -21,6 +21,7 @@ Helm needs everyday desktop file interchange and file information tools for the 
 
 - `file-panel`: Deferred file-type icons, extension column, and external drag/drop behavior.
 - `command-registry`: Copy Path follows the coherent selection-or-cursor export; file clipboard and information actions are discoverable.
+- `frontend-api`: Bounded listing windows carry a source-session identity so file handoffs can reject replaced listings and find sessions.
 
 ## Impact
 

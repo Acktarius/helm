@@ -778,6 +778,14 @@ impl LocalProvider {
         Ok(proof)
     }
 
+    /// Native ownership reads on this thread; explicit handoff regressions
+    /// use this to prove projection never probes internal-looking filenames.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn ownership_probe_test_count() -> usize {
+        crate::local_undo::ownership_probe_test_count()
+    }
+
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn reset_proof_io_test_counts() {
@@ -2481,6 +2489,30 @@ impl VfsProvider for LocalProvider {
         guard.set_cleanup(move || drop(handle));
 
         Ok(stream.with_guard(guard))
+    }
+
+    fn project_os_path(&self, path: &VPath) -> Result<PathBuf> {
+        if !self.root.is_absolute() {
+            return Err(VfsError::InvalidInput {
+                message: "native projection requires an absolute provider root".into(),
+            });
+        }
+        let mut real = self.root.clone();
+        for segment in path.segments() {
+            let mut components = Path::new(segment.as_os_str()).components();
+            if !matches!(components.next(), Some(std::path::Component::Normal(name)) if name == segment.as_os_str())
+                || components.next().is_some()
+                || segment.as_os_str().as_encoded_bytes().contains(&0)
+            {
+                return Err(VfsError::InvalidInput {
+                    message: "native projection requires exact normal path components".into(),
+                });
+            }
+            real.push(segment.as_os_str());
+        }
+        resolve_fs_path(real).map_err(|error| VfsError::Io {
+            message: error.to_string(),
+        })
     }
 
     fn to_os_path(&self, path: &VPath) -> Result<PathBuf> {

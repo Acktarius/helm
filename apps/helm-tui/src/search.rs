@@ -317,6 +317,7 @@ mod tests {
     ) -> FindResult {
         FindResult {
             window: WindowResult {
+                source_id: 0,
                 rows,
                 total,
                 generation: 1,

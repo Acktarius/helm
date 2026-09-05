@@ -8046,6 +8046,7 @@ auto_reconnect = true
         };
         app.search.as_mut().expect("search").last_good = Some(helm_api::FindResult {
             window: WindowResult {
+                source_id: 0,
                 rows: Vec::new(),
                 total: 0,
                 generation: last_good.window.generation.saturating_add(1),
@@ -8753,6 +8754,7 @@ auto_reconnect = true
     ) -> helm_api::FindResult {
         helm_api::FindResult {
             window: WindowResult {
+                source_id: 0,
                 rows: names
                     .into_iter()
                     .map(|name| Row {
@@ -11490,6 +11492,7 @@ auto_reconnect = true
             })
             .collect();
         let window = WindowResult {
+            source_id: 0,
             rows,
             total: 60,
             generation: 0,
@@ -11522,6 +11525,7 @@ auto_reconnect = true
     #[test]
     fn pane_rows_show_typed_listing_failure() {
         let window = WindowResult {
+            source_id: 0,
             rows: Vec::new(),
             total: 0,
             generation: 1,

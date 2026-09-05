@@ -194,6 +194,7 @@ impl JobUndoFacts {
 }
 
 struct JobRecord {
+    needs_scan: bool,
     spec: JobSpec,
     items: Vec<PlanItem>,
     /// Index of the next item to attempt. The checkpoint, and the only thing
@@ -231,7 +232,10 @@ struct JobRecord {
 
 impl JobRecord {
     /// Rebuild a record from what the journal remembered.
-    fn recovered(job: crate::journal::RecoveredJob) -> Self {
+    fn recovered(mut job: crate::journal::RecoveredJob) -> Self {
+        if job.deferred_scan {
+            job.items.clear();
+        }
         let items_total = if job.reverse_items.is_empty() {
             job.items.len() as u64
         } else {
@@ -260,6 +264,7 @@ impl JobRecord {
             JobState::Failed
         };
         Self {
+            needs_scan: job.deferred_scan,
             spec: JobSpec {
                 request: job.request,
                 conflict_policy: job.conflict,
@@ -655,6 +660,7 @@ fn reverse_job_record(
     awaiting_resume: bool,
 ) -> JobRecord {
     JobRecord {
+        needs_scan: false,
         spec: JobSpec::new(
             JobRequest::Undo {
                 source_job_id: receipt.source_job_id(),
@@ -1355,11 +1361,32 @@ impl Engine {
     /// [`OpsError::InvalidRequest`] if the request cannot mean anything. The
     /// job is not queued and nothing was touched.
     pub fn submit(&self, spec: JobSpec) -> Result<JobId> {
+        self.submit_inner(spec, false)
+    }
+
+    /// Accept explicit copy/move intent without probing storage. Planning uses
+    /// the same bounded worker admission as execution; failures become job state.
+    pub fn submit_deferred(&self, spec: JobSpec) -> Result<JobId> {
+        if !matches!(&spec.request, JobRequest::Copy { sources, .. } | JobRequest::Move { sources, .. } if !sources.is_empty())
+        {
+            return Err(OpsError::InvalidRequest {
+                message: "deferred submission requires a nonempty copy or move".into(),
+            });
+        }
+        self.submit_inner(spec, true)
+    }
+
+    fn submit_inner(&self, spec: JobSpec, needs_scan: bool) -> Result<JobId> {
         let _submission = lock(&self.shared.submission_lock);
-        let plan = crate::plan::scan(&*self.shared.provider, &spec)?;
+        let plan = if needs_scan {
+            crate::Plan::default()
+        } else {
+            crate::plan::scan(&*self.shared.provider, &spec)?
+        };
         let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
 
         let record = JobRecord {
+            needs_scan,
             progress: Progress {
                 items_done: 0,
                 items_total: plan.item_count(),
@@ -1394,6 +1421,9 @@ impl Engine {
         };
 
         journal_write(&self.shared, |journal| {
+            if needs_scan {
+                return journal.submitted_deferred(JobId::new(id), &record.spec, None);
+            }
             journal.submitted(
                 JobId::new(id),
                 &record.spec.request,
@@ -1723,6 +1753,11 @@ impl Engine {
 
             {
                 let mut jobs = lock(&self.shared.jobs);
+                if jobs.values().filter(|record| record.running).count()
+                    >= self.shared.max_concurrent
+                {
+                    return;
+                }
                 match jobs.get_mut(&id) {
                     Some(record) if startable(record) => {
                         record.running = true;
@@ -1799,8 +1834,84 @@ impl Drop for Engine {
     }
 }
 
+/// Run storage planning outside queue, submission and workspace locks. A
+/// cancelled/abandoned request can never reach its first mutation after scan.
+fn prepare_deferred_plan(shared: &Arc<Shared>, id: u64) -> bool {
+    let pending = {
+        let jobs = lock(&shared.jobs);
+        let Some(record) = jobs.get(&id) else {
+            return false;
+        };
+        if !record.needs_scan {
+            return true;
+        }
+        if record.control.state() == ControlState::Run {
+            Some(record.spec.clone())
+        } else {
+            None
+        }
+    };
+    let Some(spec) = pending else {
+        finish(shared, id);
+        return false;
+    };
+    let scanned = crate::plan::scan(&*shared.provider, &spec);
+    // Cancellation wins over a scan error and cannot be lost while storage
+    // was blocked. Paused/abandoned jobs retain pending intent for resumption.
+    let running = lock(&shared.jobs)
+        .get(&id)
+        .is_some_and(|record| record.control.state() == ControlState::Run);
+    if !running {
+        finish(shared, id);
+        return false;
+    }
+    let plan = match scanned {
+        Ok(plan) => plan,
+        Err(error) => {
+            let _ = journal_write(shared, |journal| {
+                journal.terminal(JobId::new(id), JobState::Failed)
+            });
+            fail_job(shared, id, &error);
+            return false;
+        }
+    };
+    if let Err(error) = journal_write(shared, |journal| {
+        journal.submitted_deferred(JobId::new(id), &spec, Some(plan.items()))
+    }) {
+        fail_job(shared, id, &error);
+        return false;
+    }
+    let event = {
+        let mut jobs = lock(&shared.jobs);
+        let Some(record) = jobs.get_mut(&id) else {
+            return false;
+        };
+        record.items = plan.items().to_vec();
+        record.progress.items_total = plan.item_count();
+        record.progress.bytes_total = plan.total_bytes();
+        record.failures = plan
+            .scan_errors()
+            .iter()
+            .map(|error| ItemFailure {
+                path: error.path.display(),
+                error: error.error.clone(),
+            })
+            .collect();
+        record.needs_scan = false;
+        shared.touch(&mut jobs, id)
+    };
+    if let Some(event) = event {
+        (shared.sink)(event);
+    }
+    true
+}
+
 /// One job's worker.
 fn run_job(shared: Arc<Shared>, id: u64) {
+    if !prepare_deferred_plan(&shared, id) {
+        return;
+    }
+
     if lock(&shared.jobs)
         .get(&id)
         .is_some_and(|record| record.reverse_items.is_some())
@@ -2448,6 +2559,9 @@ fn start_next(shared: &Arc<Shared>) {
     let Some(id) = next else { return };
     {
         let mut jobs = lock(&shared.jobs);
+        if jobs.values().filter(|record| record.running).count() >= shared.max_concurrent {
+            return;
+        }
         match jobs.get_mut(&id) {
             Some(record) if startable(record) => {
                 record.running = true;

@@ -240,6 +240,18 @@ fn handle_command_core(
         // Refused explicitly rather than accepted and dropped: a caller that
         // submitted a copy and got `Ok` back would have every reason to
         // believe files were moving.
+        Command::ImportFiles {
+            destination,
+            sources,
+            intent,
+            conflict,
+            error,
+        } => {
+            let request = workspace.import_files_request(destination, sources, intent)?;
+            let spec = helm_ops::JobSpec::new(request, conflict).with_error_policy(error);
+            let id = engine(workspace)?.submit_deferred(spec).map_err(from_ops)?;
+            Ok(Some(QueryResult::JobQueued(id)))
+        }
         Command::SubmitJob {
             submission,
             conflict,
@@ -739,6 +751,24 @@ fn handle_query_core(
     q: Query,
 ) -> Result<QueryResult> {
     match q {
+        Query::ExportFiles {
+            source_id,
+            pane,
+            tab,
+            generation,
+            fallback_index,
+            require_native,
+        } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::FileExport(workspace.export_files(
+                source_id,
+                pane,
+                tab,
+                generation,
+                fallback_index,
+                require_native,
+            )?))
+        }
         Query::ListWindow { tab, offset, len } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             // `query_list_window` reconciles a watch `Rescan` and applies a

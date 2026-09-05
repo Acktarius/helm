@@ -5,7 +5,7 @@
 
 ## 2. Core file handoff contract
 
-- [ ] 2.1 Add bounded, coherent selection export and addressed explicit-source queued imports to core/API/CLI; validate stale identities, exact OS paths, unsupported providers and malformed imports; update snapshots and affected consumers with real file-operation integration proof.
+- [x] 2.1 Add bounded, coherent selection export and addressed explicit-source queued imports to core/API/CLI; validate stale identities, exact OS paths, unsupported providers and malformed imports; update snapshots and affected consumers with real file-operation integration proof.
 
 ## 3. File information contract
 
