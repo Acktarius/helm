@@ -1566,6 +1566,71 @@ impl Engine {
             .collect()
     }
 
+    /// First nonterminal job referencing this mount, including reverse plans.
+    /// Inspection stays beside queue-owned paths; no plans cross the API boundary.
+    pub fn job_using_path(&self, root: &helm_vfs::VPath) -> Option<JobId> {
+        use crate::{JobRequest, ReversePlanItem};
+        let uses = |path: &helm_vfs::VPath| path.segments().starts_with(root.segments());
+        // Sources can be directory ancestors of the mount. Moves keep a
+        // shallow plan until their worker expands a merge/CrossDevice fallback.
+        let overlaps =
+            |path: &helm_vfs::VPath| uses(path) || root.segments().starts_with(path.segments());
+        let jobs = lock(&self.shared.jobs);
+        jobs.iter().find_map(|(id, record)| {
+            if record.state.is_terminal() && !record.running {
+                return None;
+            }
+            let request_uses = match &record.spec.request {
+                JobRequest::Copy {
+                    sources,
+                    destination,
+                }
+                | JobRequest::Move {
+                    sources,
+                    destination,
+                }
+                | JobRequest::Pack {
+                    sources,
+                    destination,
+                } => uses(destination) || sources.iter().any(overlaps),
+                JobRequest::Delete { targets, recursive } => targets
+                    .iter()
+                    .any(|path| uses(path) || (*recursive && overlaps(path))),
+                JobRequest::Trash { targets } => targets.iter().any(overlaps),
+                JobRequest::Rename { from, to } => overlaps(from) || overlaps(to),
+                JobRequest::MultiRename { pairs } => {
+                    pairs.iter().any(|(a, b)| overlaps(a) || overlaps(b))
+                }
+                JobRequest::Mkdir { path } | JobRequest::CreateFile { path } => uses(path),
+                JobRequest::Undo { .. } => record.reverse_items.as_ref().is_none_or(|items| {
+                    items.iter().any(|item| match item {
+                        ReversePlanItem::RemoveCreated { target, .. } => overlaps(target.path()),
+                        ReversePlanItem::Relocate {
+                            source,
+                            destination,
+                            ..
+                        } => overlaps(source.path()) || overlaps(destination.path()),
+                        ReversePlanItem::RestoreReplaced { target, backup, .. } => {
+                            overlaps(target.path()) || overlaps(backup.destination().path())
+                        }
+                        ReversePlanItem::RestoreTrashed { original, .. } => {
+                            overlaps(original.path())
+                        }
+                    })
+                }),
+            };
+            (request_uses
+                || record.items.iter().any(|item| {
+                    if item.action() == crate::ItemAction::MoveEntry {
+                        overlaps(item.target()) || item.source().is_some_and(overlaps)
+                    } else {
+                        uses(item.target()) || item.source().is_some_and(uses)
+                    }
+                }))
+            .then_some(JobId::new(*id))
+        })
+    }
+
     /// A bounded window over one job's failures.
     pub fn failures(&self, id: JobId, offset: u64, len: u32) -> Option<FailureWindow> {
         let jobs = lock(&self.shared.jobs);
@@ -2522,5 +2587,109 @@ mod conflict_precedence_tests {
             JobState::CompletedWithErrors,
             "a job that skipped an item does not end clean"
         );
+    }
+}
+
+#[cfg(test)]
+mod mount_use_tests {
+    use super::*;
+    use crate::{JobRequest, JobSpec};
+    use helm_testkit::FakeVfs;
+    use helm_vfs::VPath;
+    fn vp(path: &str) -> VPath {
+        VPath::parse(path).expect("path")
+    }
+    #[test]
+    fn disconnect_mount_guard_includes_parked_sources_but_not_siblings_or_terminal_jobs() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/nas/Storage")
+                .file_with_content("/nas/Storage/a", vec![1])
+                .dir("/dst")
+                .file_with_content("/dst/a", vec![2])
+                .build(),
+        );
+        let engine = Engine::new(vfs, |_| {});
+        let id = engine
+            .submit(JobSpec::new(
+                JobRequest::Copy {
+                    sources: vec![vp("/nas/Storage/a")],
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Ask,
+            ))
+            .expect("submit");
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+        assert_eq!(engine.job_using_path(&vp("/nas/Storage")), Some(id));
+        assert_eq!(engine.job_using_path(&vp("/dst")), Some(id));
+        assert_eq!(engine.job_using_path(&vp("/nas/Public")), None);
+        assert_eq!(engine.job_using_path(&vp("/nas/Stor")), None);
+        // Submission scans before queue insertion, but Move retains a shallow
+        // plan. Inspect each request shape, including archive children and
+        // either side of a rename.
+        for request in [
+            JobRequest::Move {
+                sources: vec![vp("/nas/Storage/a")],
+                destination: vp("/dst"),
+            },
+            JobRequest::Pack {
+                sources: vec![vp("/dst/a")],
+                destination: vp("/nas/Storage/archive.zip"),
+            },
+            JobRequest::Delete {
+                targets: vec![vp("/nas/Storage/archive.zip/member")],
+                recursive: true,
+            },
+            JobRequest::Trash {
+                targets: vec![vp("/nas/Storage/a")],
+            },
+            JobRequest::Rename {
+                from: vp("/dst/a"),
+                to: vp("/nas/Storage/b"),
+            },
+            JobRequest::MultiRename {
+                pairs: vec![(vp("/nas/Storage/a"), vp("/dst/b"))],
+            },
+            JobRequest::Mkdir {
+                path: vp("/nas/Storage/new"),
+            },
+            JobRequest::CreateFile {
+                path: vp("/nas/Storage/new"),
+            },
+        ] {
+            {
+                let mut jobs = lock(&engine.shared.jobs);
+                let record = jobs.get_mut(&id.get()).expect("job");
+                record.spec.request = request;
+                record.state = JobState::Queued;
+                record.items.clear();
+            }
+            assert_eq!(engine.job_using_path(&vp("/nas/Storage")), Some(id));
+            assert_eq!(engine.job_using_path(&vp("/nas/Public")), None);
+        }
+        {
+            let mut jobs = lock(&engine.shared.jobs);
+            let record = jobs.get_mut(&id.get()).expect("job");
+            record.spec.request = JobRequest::Undo {
+                source_job_id: JobId::new(900),
+            };
+            record.reverse_items = Some(vec![crate::ReversePlanItem::Relocate {
+                source: crate::EffectPath::new(
+                    crate::ProviderIdentity::new("fixture"),
+                    vp("/dst/a"),
+                ),
+                destination: crate::EffectPath::new(
+                    crate::ProviderIdentity::new("fixture"),
+                    vp("/nas/Storage/a"),
+                ),
+                identity: crate::RelocationIdentity::new("fixture-entry").expect("identity"),
+                guard_tag: helm_vfs::UndoBackupTag::new("test-guard").expect("tag"),
+            }]);
+        }
+        assert_eq!(engine.job_using_path(&vp("/nas/Storage")), Some(id));
+        assert_eq!(engine.job_using_path(&vp("/nas/Public")), None);
+        engine.cancel(id).expect("cancel");
+        engine.wait(id);
+        assert_eq!(engine.job_using_path(&vp("/nas/Storage")), None);
     }
 }

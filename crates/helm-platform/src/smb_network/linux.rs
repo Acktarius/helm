@@ -12,15 +12,28 @@ pub struct GioSmbNetwork {
     mount_operation: fn() -> gio::MountOperation,
     browse_supported: bool,
 }
+#[cfg(test)]
+static NATIVE_CAPABILITY_READS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 impl Default for GioSmbNetwork {
     fn default() -> Self {
+        // GVfs returns a borrowed schemes array whose lazy refresh is not
+        // safe to race across concurrent Workspace constructors. Copy the
+        // process capability once, before publishing it to other callers.
+        static BROWSE_SUPPORTED: OnceLock<bool> = OnceLock::new();
+        let browse_supported = *BROWSE_SUPPORTED.get_or_init(|| {
+            #[cfg(test)]
+            NATIVE_CAPABILITY_READS.fetch_add(1, Ordering::Relaxed);
+            gio::Vfs::default()
+                .supported_uri_schemes()
+                .iter()
+                .any(|s| s == "smb")
+        });
         Self {
             context: None,
             mount_operation: gio::MountOperation::new,
-            browse_supported: gio::Vfs::default()
-                .supported_uri_schemes()
-                .iter()
-                .any(|s| s == "smb"),
+            browse_supported,
         }
     }
 }
@@ -409,6 +422,27 @@ fn finish_enumeration(
 #[cfg(test)]
 mod native_tests {
     use super::*;
+
+    #[test]
+    fn concurrent_workspace_services_read_native_schemes_only_once() {
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let barrier = barrier.clone();
+                scope.spawn(move || {
+                    barrier.wait();
+                    for _ in 0..16 {
+                        let _ = GioSmbNetwork::default().capabilities();
+                    }
+                });
+            }
+        });
+        assert_eq!(
+            NATIVE_CAPABILITY_READS.load(Ordering::Relaxed),
+            1,
+            "GIO returns a borrowed mutable schemes array; constructors must copy it once"
+        );
+    }
 
     #[test]
     fn native_gio_enumerator_rejects_local_entries_as_smb_shares() {

@@ -804,6 +804,9 @@ fn handle_query_core(
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::Locations(locations_snapshot(workspace)))
         }
+        Query::NetworkShares => Ok(QueryResult::NetworkShares(
+            workspace.ok_or(CoreError::NoWorkspace)?.network_shares()?,
+        )),
         Query::DiscoveredLocations => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::DiscoveredLocations(

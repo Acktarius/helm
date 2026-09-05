@@ -357,13 +357,7 @@ impl Workspace {
     /// [`CoreError::UnknownLocation`] when `id` is not a connected remote
     /// (OS drive Locations cannot be disconnected this way).
     pub fn disconnect_location(&mut self, id: &str) -> Result<()> {
-        let location = self
-            .remote_locations
-            .remove(id)
-            .ok_or_else(|| CoreError::UnknownLocation(id.to_owned()))?;
-        let mount_at = VPath::from_os_path(&location.root).map_err(CoreError::Path)?;
-        self.mounts.unmount(&mount_at);
-        Ok(())
+        self.disconnect_network_or_remote(id)
     }
 
     /// Borrow the workspace drive cache (tests / injectors).
@@ -1125,6 +1119,44 @@ mod tests {
             .open_location(&id, PaneSide::Right)
             .expect_err("open after disconnect");
         assert!(matches!(err, CoreError::UnknownLocation(_)));
+    }
+
+    #[test]
+    fn direct_sftp_connect_opens_only_the_explicit_invoking_pane() {
+        let registry = build_registry().expect("registry");
+        let server = FixtureServer::start(&[("wired.txt", FixtureNode::File(b"x"))]);
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![entry("/", "/", VolumeKind::System)],
+                errors: vec![],
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let mut ws = workspace_with_drives(
+            FakeVfs::builder().dir("/").build(),
+            "/",
+            "/",
+            DriveCache::new(Box::new(probe)),
+        );
+        registry.dispatch(&mut ws,"locations.connect",json!({"host":server.addr().ip().to_string(),"port":server.addr().port(),"username":FIXTURE_USER,"password":FIXTURE_PASS,"insecure_accept_any_host_key":true,"pane":"right"})).expect("connect");
+        let remote = ws
+            .list_locations(false)
+            .into_iter()
+            .find(|l| l.kind == LocationKind::Remote)
+            .expect("remote");
+        assert_eq!(
+            ws.column(PaneSide::Right).active().path(),
+            &VPath::from_os_path(&remote.root).expect("path")
+        );
+        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/"));
+        wait_complete(ws.column(PaneSide::Right).active().session());
+        assert!(ws
+            .column(PaneSide::Right)
+            .active()
+            .query_window(0, 16)
+            .rows
+            .iter()
+            .any(|r| r.name == "wired.txt"));
     }
 
     #[test]

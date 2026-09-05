@@ -97,20 +97,26 @@ impl Workspace {
             None => return Err(CoreError::ConnectionsNotFound(nickname.to_owned())),
         };
         match saved.kind {
-            ConnectionKind::Sftp => self.connect_sftp_labelled(
-                SftpConnectOptions {
-                    host: saved.host,
-                    port: saved.port,
-                    username: saved.username,
-                    password: String::new(),
-                    remote_root: saved.remote_root.unwrap_or_else(|| "/".to_owned()),
-                    insecure_accept_any_host_key: opts.insecure_accept_any_host_key,
-                    accept_new_host_key: opts.accept_new_host_key,
-                    known_hosts_path: opts.known_hosts_path.clone(),
-                },
-                false,
-                Some(saved.nickname),
-            ),
+            ConnectionKind::Sftp => {
+                let id = self.connect_sftp_labelled(
+                    SftpConnectOptions {
+                        host: saved.host,
+                        port: saved.port,
+                        username: saved.username,
+                        password: String::new(),
+                        remote_root: saved.remote_root.unwrap_or_else(|| "/".to_owned()),
+                        insecure_accept_any_host_key: opts.insecure_accept_any_host_key,
+                        accept_new_host_key: opts.accept_new_host_key,
+                        known_hosts_path: opts.known_hosts_path.clone(),
+                    },
+                    false,
+                    Some(saved.nickname),
+                )?;
+                if let Some(pane) = pane {
+                    self.open_location(&id, pane)?;
+                }
+                Ok(id)
+            }
             ConnectionKind::Smb => self.connect_saved_smb(
                 saved,
                 SMB_INTERACTIVE_MOUNT_WAIT,
@@ -434,6 +440,76 @@ mod tests {
             .list_locations(false)
             .iter()
             .all(|l| l.kind != LocationKind::Remote));
+    }
+
+    #[test]
+    fn saved_sftp_connect_opens_the_explicit_invoking_pane() {
+        let server = FixtureServer::start(&[("conn-marker.txt", FixtureNode::File(b"ok"))]);
+        let (_dir, conn_store) = temp_connection_store();
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![entry("/", "/", VolumeKind::System)],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder().dir("/").dir("/home").build();
+        let mut ws = workspace_with_drives(vfs, "/home", "/home", DriveCache::new(Box::new(probe)));
+
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        conn_store
+            .save(SavedConnection {
+                nickname: "fixture".to_owned(),
+                kind: ConnectionKind::Sftp,
+                host: host.clone(),
+                port,
+                username: FIXTURE_USER.to_owned(),
+                remote_root: Some("/".to_owned()),
+                share: None,
+                auto_reconnect: false,
+            })
+            .expect("seed connections.toml");
+        ws.set_connection_store(conn_store);
+
+        let creds = Arc::new(FakeCredentialStore::new());
+        let account = sftp_account(FIXTURE_USER, &host, port);
+        creds
+            .set(SFTP_SERVICE, &account, FIXTURE_PASS)
+            .expect("seed keychain");
+        ws.set_credential_store(creds);
+
+        let registry = build_registry().expect("registry");
+        registry
+            .dispatch(
+                &mut ws,
+                "connections.connect",
+                json!({
+                    "nickname": "fixture",
+                    "pane": "right",
+                    "insecure_accept_any_host_key": true,
+                }),
+            )
+            .expect("connections.connect");
+
+        let remote = ws
+            .list_locations(false)
+            .into_iter()
+            .find(|l| l.kind == LocationKind::Remote)
+            .expect("remote after connect-by-nickname");
+        assert_eq!(
+            ws.column(PaneSide::Right).active().path(),
+            &VPath::from_os_path(&remote.root).expect("path")
+        );
+        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/home"));
+        wait_complete(ws.column(PaneSide::Right).active().session());
+        assert!(ws
+            .column(PaneSide::Right)
+            .active()
+            .query_window(0, 16)
+            .rows
+            .iter()
+            .any(|r| r.name == "conn-marker.txt"));
     }
 
     #[test]

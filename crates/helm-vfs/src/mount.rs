@@ -331,6 +331,17 @@ impl MountedProvider {
         self.with_table_mut(|table| table.unmount(at));
     }
 
+    /// Release archive providers nested beneath a disconnected location.
+    /// Native mount mappings and archives under sibling locations remain intact.
+    pub fn unmount_archives_under(&self, root: &VPath) {
+        self.with_table_mut(|table| {
+            table.mounts.retain(|mount| {
+                mount.provider.kind() != crate::ProviderKind::Archive
+                    || !mount.at.segments().starts_with(root.segments())
+            })
+        });
+    }
+
     /// Resolve `path` under a short read lock; the returned provider `Arc` is
     /// cloned out before the lock drops so callers can list/read without
     /// holding the table.

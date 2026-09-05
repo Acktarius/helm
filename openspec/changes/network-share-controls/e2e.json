@@ -9,7 +9,7 @@
     },
     {
       "name": "Native desktop network controls",
-      "cmd": "bash openspec/changes/network-share-controls/scripts/e2e-network-share-controls.sh",
+      "cmd": "bash apps/helm-desktop/frontend/e2e/run-network-share-controls.sh",
       "timeoutMs": 900000
     }
   ]

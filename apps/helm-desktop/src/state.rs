@@ -34,8 +34,8 @@ use crate::settings_file::resolve_settings_store;
 /// A `Mutex` rather than finer-grained locking because Tauri hands commands
 /// to a thread pool and `handle_command` takes `&mut Workspace`: the lock is
 /// the thing that makes concurrent IPC calls safe, and the critical sections
-/// are a query or a command against in-memory state, never I/O — enumeration
-/// already runs on `helm-core`'s own workers.
+/// include bounded explicit network commands. IPC lock-taking commands run on
+/// Tauri's runtime, away from GTK; listing work runs on core workers.
 pub struct ShellState {
     inner: Mutex<Inner>,
     #[cfg(feature = "e2e-testing")]

@@ -2453,6 +2453,129 @@ expression: rendered
         "invalid"
       ]
     },
+    "NetworkServer": {
+      "type": "object",
+      "required": [
+        "address",
+        "host",
+        "label",
+        "shares",
+        "truncated"
+      ],
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "browse": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ShareBrowseState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "shares": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/NetworkShare"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "NetworkShare": {
+      "type": "object",
+      "required": [
+        "address",
+        "host",
+        "mounts",
+        "saved_nicknames",
+        "share"
+      ],
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "mounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/NetworkShareMount"
+          }
+        },
+        "saved_nicknames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "share": {
+          "type": "string"
+        }
+      }
+    },
+    "NetworkShareMount": {
+      "type": "object",
+      "required": [
+        "disconnect_supported",
+        "location_id"
+      ],
+      "properties": {
+        "disconnect_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "disconnect_supported": {
+          "type": "boolean"
+        },
+        "location_id": {
+          "type": "string"
+        }
+      }
+    },
+    "NetworkShares": {
+      "description": "Cached network controls. Reading this never enumerates SMB shares.",
+      "type": "object",
+      "required": [
+        "browse_supported",
+        "servers",
+        "truncated"
+      ],
+      "properties": {
+        "browse_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "browse_supported": {
+          "type": "boolean"
+        },
+        "servers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/NetworkServer"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
+    },
     "PaneCapacity": {
       "description": "Complete raw capacity for the mounted location serving a pane path.",
       "type": "object",
@@ -2729,6 +2852,13 @@ expression: rendered
           "type": "string",
           "enum": [
             "Locations"
+          ]
+        },
+        {
+          "description": "Cached SMB servers, shares, and explicit browse outcomes.",
+          "type": "string",
+          "enum": [
+            "NetworkShares"
           ]
         },
         {
@@ -3064,6 +3194,18 @@ expression: rendered
               "items": {
                 "$ref": "#/definitions/LocationInfo"
               }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "NetworkShares"
+          ],
+          "properties": {
+            "NetworkShares": {
+              "$ref": "#/definitions/NetworkShares"
             }
           },
           "additionalProperties": false
@@ -3511,6 +3653,30 @@ expression: rendered
         },
         "viewer": {
           "$ref": "#/definitions/ViewerSettingsSnapshot"
+        }
+      }
+    },
+    "ShareBrowseState": {
+      "description": "A completed bounded request. UI abandonment is safe; match host/request_id.",
+      "type": "object",
+      "required": [
+        "request_id",
+        "truncated"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "truncated": {
+          "type": "boolean"
         }
       }
     },

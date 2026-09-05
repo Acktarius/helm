@@ -69,6 +69,7 @@ mod lifecycle;
 mod locations;
 mod multi_rename;
 mod navigation;
+mod network_shares;
 mod open_system;
 mod pane;
 mod quick_view;
@@ -304,6 +305,7 @@ pub struct Workspace {
     discovery: Arc<dyn helm_platform::discovery::DiscoveryProbe>,
     /// Explicit bounded OS share browse/disconnect service.
     smb_network: Arc<dyn helm_platform::smb_network::SmbNetwork>,
+    share_browses: std::collections::BTreeMap<String, network_shares::CachedBrowse>,
     /// Shared bounded snapshot published by one-shot or continuous discovery.
     discovered_locations: locations::DiscoveryState,
     /// The one opt-in continuous discovery worker owned by this workspace.
@@ -576,6 +578,7 @@ impl Workspace {
             credentials: Arc::new(helm_platform::credentials::OsKeychain),
             discovery: Arc::new(helm_platform::discovery::LanDiscoveryProbe::new()),
             smb_network: Arc::new(helm_platform::smb_network::OsSmbNetwork::new()),
+            share_browses: Default::default(),
             discovered_locations: locations::DiscoveryState::default(),
             continuous_discovery: None,
             connection_store: None,

@@ -607,6 +607,7 @@ mod tests {
     #[test]
     fn locations_connect_args_debug_redacts_password() {
         let args = LocationsConnectArgs {
+            pane: None,
             host: "127.0.0.1".into(),
             port: 22,
             username: "helm".into(),
@@ -691,6 +692,9 @@ pub struct LocationsOpenSmbAssistArgs {
 /// SFTP connection parameters for `locations.connect`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LocationsConnectArgs {
+    /// Open the connected root in this pane; omitted preserves connect-only callers.
+    #[serde(default)]
+    pub pane: Option<PaneSide>,
     /// Hostname or IP.
     pub host: String,
     /// TCP port (defaults to 22).
@@ -724,6 +728,7 @@ pub struct LocationsConnectArgs {
 impl std::fmt::Debug for LocationsConnectArgs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LocationsConnectArgs")
+            .field("pane", &self.pane)
             .field("host", &self.host)
             .field("port", &self.port)
             .field("username", &self.username)
@@ -1292,4 +1297,15 @@ mod tab_activate_tests {
             "tab.activate must require an opaque tab id"
         );
     }
+}
+
+/// Explicit bounded SMB enumeration, independent from background discovery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocationsBrowseSharesArgs {
+    pub host: String,
+    pub request_id: u64,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub max_results: Option<usize>,
 }

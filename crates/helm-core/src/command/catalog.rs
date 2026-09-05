@@ -49,12 +49,12 @@
 use super::args::{
     ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs,
     DeletePermanentArgs, FileEditArgs, FileOpenSystemArgs, FindJumpArgs, FindStartArgs,
-    HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
-    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
-    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, SelectRangeToArgs,
-    SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, TrashArgs, ViewGotoArgs,
-    ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs,
-    ViewTargetArgs,
+    HotlistTargetArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
+    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
+    LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
+    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, TrashArgs,
+    ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs,
+    ViewSetModeArgs, ViewTargetArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -525,6 +525,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Navigation,
             None,
         ),
+        CommandMeta::new::<LocationsBrowseSharesArgs>(
+            CommandId::new("locations.browse_shares"),
+            "Browse SMB Shares",
+            Category::Navigation,
+            None,
+        ),
         CommandMeta::new::<LocationsDisconnectArgs>(
             CommandId::new("locations.disconnect"),
             "Disconnect Remote Location",
@@ -792,6 +798,7 @@ mod tests {
             "locations.list",
             "locations.open",
             "locations.connect",
+            "locations.browse_shares",
             "locations.disconnect",
             "locations.discover",
             "connections.list",

@@ -477,6 +477,8 @@ pub enum Query {
     /// answers this (and `ListWindow`/`Workspace`/`Hotlist`) with
     /// `ApiErrorKind::NoWorkspace` when dispatched with none.
     Locations,
+    /// Cached SMB servers, shares, and explicit browse outcomes.
+    NetworkShares,
     /// The latest bounded LAN discovery snapshot published by the registered
     /// `locations.discover` command. Reading this query never starts a browse
     /// and never registers a Location.
@@ -622,6 +624,7 @@ pub enum QueryResult {
     Hotlist(Vec<HotlistEntry>),
     /// Answers [`Query::Locations`].
     Locations(Vec<LocationInfo>),
+    NetworkShares(NetworkShares),
     /// Answers [`Query::DiscoveredLocations`].
     DiscoveredLocations(DiscoveredLocations),
     /// Answers [`Query::SmbMountAssistance`].
@@ -667,7 +670,9 @@ pub enum QueryResult {
     /// supplies is therefore absent from `displaced`. The layer order
     /// above is what this answer reflects, not the full order in the
     /// keymap-customization spec.
-    KeymapRebound { displaced: Vec<String> },
+    KeymapRebound {
+        displaced: Vec<String>,
+    },
     /// Answers [`Query::CursorPath`] — `None` when the active pane's active
     /// tab has no cursor entry. `None` is a successful answer naming
     /// absence, the same "absence is a variant, not an empty string" shape
@@ -2332,6 +2337,45 @@ pub struct PublicApiSurface {
     pub view_target_args: ViewTargetArgs,
     pub view_search_navigate_args: ViewSearchNavigateArgs,
     pub view_goto_line_args: ViewGotoLineArgs,
+}
+
+/// Cached network controls. Reading this never enumerates SMB shares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NetworkShares {
+    pub servers: Vec<NetworkServer>,
+    pub browse_supported: bool,
+    pub browse_reason: Option<String>,
+    pub truncated: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NetworkServer {
+    pub truncated: bool,
+    pub host: String,
+    pub label: String,
+    pub address: String,
+    pub shares: Vec<NetworkShare>,
+    pub browse: Option<ShareBrowseState>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NetworkShare {
+    pub host: String,
+    pub share: String,
+    pub address: String,
+    pub mounts: Vec<NetworkShareMount>,
+    pub saved_nicknames: Vec<String>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NetworkShareMount {
+    pub location_id: String,
+    pub disconnect_supported: bool,
+    pub disconnect_reason: Option<String>,
+}
+/// A completed bounded request. UI abandonment is safe; match host/request_id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ShareBrowseState {
+    pub request_id: u64,
+    pub error: Option<String>,
+    pub truncated: bool,
 }
 
 #[cfg(test)]

@@ -154,8 +154,11 @@ pub(crate) fn ask(state: &ShellState, query: Query) -> BridgeResult<QueryResult>
     })
 }
 
+// Tauri runs async commands on its runtime, away from GTK. The bounded OS
+// operation may hold the workspace lock; companion lock-taking reads also
+// run here so they cannot reenter that lock from GTK event processing.
 #[tauri::command]
-pub fn dispatch_command(
+pub async fn dispatch_command(
     state: State<'_, ShellState>,
     command: Command,
 ) -> BridgeResult<Option<QueryResult>> {
@@ -164,21 +167,21 @@ pub fn dispatch_command(
 
 /// Answer one [`Query`] against the workspace.
 #[tauri::command]
-pub fn run_query(state: State<'_, ShellState>, query: Query) -> BridgeResult<QueryResult> {
+pub async fn run_query(state: State<'_, ShellState>, query: Query) -> BridgeResult<QueryResult> {
     ask(&state, query)
 }
 
 /// Answer the shell's queue attach status for the statusbar / strip.
 #[tauri::command]
-pub fn queue_status(state: State<'_, ShellState>) -> QueueStatus {
-    QueueStatus::from_shell(&state)
+pub async fn queue_status(state: State<'_, ShellState>) -> BridgeResult<QueueStatus> {
+    Ok(QueueStatus::from_shell(&state))
 }
 
 /// Answer the shell's config-load diagnostics (queue, settings, session,
 /// keymap) for the Config UI to explain a malformed or unresolved store.
 #[tauri::command]
-pub fn config_diagnostics(state: State<'_, ShellState>) -> ConfigDiagnostics {
-    ConfigDiagnostics::from_shell(&state)
+pub async fn config_diagnostics(state: State<'_, ShellState>) -> BridgeResult<ConfigDiagnostics> {
+    Ok(ConfigDiagnostics::from_shell(&state))
 }
 
 #[cfg(test)]
@@ -487,5 +490,27 @@ mod tests {
         let json = serde_json::to_value(&diagnostics).expect("serialise");
 
         assert_eq!(json["hotlistError"], "hotlist file is malformed");
+    }
+}
+
+#[cfg(test)]
+mod network_thread_tests {
+    #[test]
+    fn network_lock_taking_ipc_runs_off_the_gtk_thread() {
+        let source = include_str!("bridge.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source");
+        for name in [
+            "dispatch_command",
+            "run_query",
+            "queue_status",
+            "config_diagnostics",
+        ] {
+            assert!(
+                source.contains(&format!("pub async fn {name}")),
+                "{name} must not block GTK on the workspace lock"
+            );
+        }
     }
 }

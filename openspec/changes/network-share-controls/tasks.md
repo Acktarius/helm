@@ -8,7 +8,7 @@
 
 ## 3. Shared commands and lifecycle
 
-- [ ] 3.1 Wire shared server/share state, bounded browse and per-share disconnect commands/queries through core/API/CLI and desktop service injection; guard active transfers, reconcile affected panes/views, preserve saved/sibling state, update generated types/snapshots/TUI consumers and prove production command outcomes with fixture tests.
+- [x] 3.1 Wire shared server/share state, bounded browse and per-share disconnect commands/queries through core/API/CLI and desktop service injection; guard active transfers, reconcile affected panes/views, preserve saved/sibling state, update generated types/snapshots/TUI consumers and prove production command outcomes with fixture tests.
 
 ## 4. Places server browser
 

@@ -948,6 +948,7 @@ Stdin grammar:
   query pane-chrome <left|right>
   query selection|cursor|path|listing-status <left|right>
   query locations
+  query network-shares
   query connections
   query hotlist|find|view|quick-view|tab-history|session
 
@@ -3557,6 +3558,8 @@ enum Directive {
     /// typed partial errors via [`Query::DiscoveredLocations`]. This read
     /// never starts another discovery browse.
     QueryDiscoveredLocations,
+    /// `query network-shares`: print cached SMB server/share controls as JSON.
+    QueryNetworkShares,
     /// `query pane-chrome <pane>`: resolve the pane's opaque active tab and
     /// print its bounded core-owned chrome (never rows or total).
     QueryPaneChrome { pane: PaneSide },
@@ -3663,7 +3666,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             let mut it = rest.splitn(2, char::is_whitespace);
             let sub = it.next().unwrap_or("");
             match sub {
-                "locations" | "discovered-locations" | "connections" | "hotlist" => {
+                "locations" | "network-shares" | "discovered-locations" | "connections" | "hotlist" => {
                     if !it.next().unwrap_or("").trim().is_empty() {
                         return Err(CliError::Msg(format!(
                             "query {sub} takes no pane (got trailing tokens)"
@@ -3672,6 +3675,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     Ok(match sub {
                         "locations" => Directive::QueryLocations,
                         "discovered-locations" => Directive::QueryDiscoveredLocations,
+                        "network-shares" => Directive::QueryNetworkShares,
                         "connections" => Directive::QueryConnections,
                         "hotlist" => Directive::QueryHotlist,
                         _ => unreachable!("matched a no-pane query"),
@@ -3731,7 +3735,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `window`, `pane-chrome`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `discovered-locations`, `connections`, `hotlist`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
+                    "unknown query `{other}` (expected `window`, `pane-chrome`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `discovered-locations`, `connections`, `hotlist`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
@@ -4405,8 +4409,7 @@ pub fn run_workspace_with_queue(
                 } else {
                     None
                 };
-                handle_command(&mut ws, &ctx.registry, Command::Execute { id, args })
-                    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+                execute_workspace_command(&mut ws, Command::Execute { id, args })?;
                 // A file operation returns once the job is *queued*; the next
                 // directive must see what it did, not race it.
                 settle_workspace_queue(&mut ws, &ctx, &mut reported_through)?;
@@ -4430,8 +4433,7 @@ pub fn run_workspace_with_queue(
                 } else {
                     args
                 };
-                handle_command(&mut ws, &ctx.registry, Command::Execute { id, args })
-                    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+                execute_workspace_command(&mut ws, Command::Execute { id, args })?;
             }
             Directive::Navigate { path } => {
                 handle_command(&mut ws, &ctx.registry, Command::Navigate { path })
@@ -4501,6 +4503,13 @@ pub fn run_workspace_with_queue(
             }
             Directive::QueryLocations => {
                 print!("{}", format_locations(&mut ws, &ctx)?);
+            }
+            Directive::QueryNetworkShares => {
+                println!(
+                    "{}",
+                    serde_json::to_string(&query_workspace(&mut ws, Query::NetworkShares)?)
+                        .map_err(|e| CliError::Msg(e.to_string()))?
+                );
             }
             Directive::QueryDiscoveredLocations => {
                 print!("{}", format_discovered_locations(&mut ws, &ctx)?);
@@ -7292,6 +7301,21 @@ pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
         } => QueueSession::open(Some(&at.queue))?.resolve(JobId::new(job), decision.into(), all),
         QueueAction::Recover { resume, at } => QueueSession::open(Some(&at.queue))?.recover(resume),
     }
+}
+
+/// Execute a workspace command through the same gateway as CLI `exec` directives.
+pub fn execute_workspace_command(
+    workspace: &mut Workspace,
+    command: Command,
+) -> Result<Option<QueryResult>, CliError> {
+    let registry = build_registry()?;
+    handle_command(workspace, &registry, command).map_err(|e| CliError::Msg(describe_api_error(&e)))
+}
+/// Read cached shared state through the CLI workspace gateway.
+pub fn query_workspace(workspace: &mut Workspace, query: Query) -> Result<QueryResult, CliError> {
+    let ctx = DispatchContext::new()?;
+    handle_query(Some(workspace), &ctx.registry, &ctx.keymap, query)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))
 }
 
 #[cfg(test)]

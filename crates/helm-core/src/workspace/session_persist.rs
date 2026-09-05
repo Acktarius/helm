@@ -283,6 +283,7 @@ impl Workspace {
             credentials: Arc::new(helm_platform::credentials::OsKeychain),
             discovery: Arc::new(helm_platform::discovery::LanDiscoveryProbe::new()),
             smb_network: Arc::new(helm_platform::smb_network::OsSmbNetwork::new()),
+            share_browses: Default::default(),
             discovered_locations: super::locations::DiscoveryState::default(),
             continuous_discovery: None,
             connection_store: None,

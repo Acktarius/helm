@@ -467,7 +467,7 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("locations.connect"),
         |ws, args: LocationsConnectArgs| {
             let store_password = args.store_password;
-            let _id = ws.connect_sftp_with(
+            let id = ws.connect_sftp_with(
                 SftpConnectOptions {
                     host: args.host,
                     port: args.port,
@@ -480,8 +480,15 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                 },
                 store_password,
             )?;
+            if let Some(pane) = args.pane {
+                ws.open_location(&id, pane)?;
+            }
             Ok(())
         },
+    )?;
+    registry.attach_handler::<crate::command::LocationsBrowseSharesArgs, _>(
+        CommandId::new("locations.browse_shares"),
+        |ws, args| ws.browse_network_shares(args),
     )?;
     registry.attach_handler::<LocationsDisconnectArgs, _>(
         CommandId::new("locations.disconnect"),

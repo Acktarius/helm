@@ -14,7 +14,7 @@
     {
       "capability": "share browsing",
       "library": "helm-platform SMB service + helm-core workspace",
-      "runtimeOwner": "browse command and cached share query",
+      "runtimeOwner": "locations.browse_shares -> Workspace::browse_network_shares; Query::NetworkShares -> Workspace::network_shares; helm-cli exec/query",
       "writes": "bounded server share snapshot",
       "reads": "OS enumeration and known mounted/saved endpoints",
       "uiConsumer": "Places server view and setup share picker",
@@ -23,8 +23,8 @@
     {
       "capability": "share disconnect",
       "library": "helm-platform SMB service + helm-core workspace",
-      "runtimeOwner": "locations.disconnect and CLI execute",
-      "writes": "OS mount removal and safe pane state",
+      "runtimeOwner": "locations.disconnect -> Workspace::disconnect_network_or_remote -> SmbNetwork::disconnect; helm-cli exec",
+      "writes": "verified OS mount removal, affected tab navigation and held-reader cleanup; saved and sibling state preserved",
       "reads": "mount identity, queue usage and affected tabs",
       "uiConsumer": "Places and connection manager",
       "evidence": "apps/helm-cli/tests/network_share_controls.rs; apps/helm-desktop/frontend/e2e/network-share-controls.spec.ts"
