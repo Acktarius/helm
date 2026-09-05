@@ -1,3 +1,4 @@
+import { rowNames } from "./helpers/rowNames.ts";
 /**
  * Real-webview acceptance for core-owned modifier selection and opaque tab
  * activation/close independence. This deliberately uses the packaged Tauri/WebKit application:
@@ -90,7 +91,7 @@ test.describe("real-webview modifier selection, tabs, and splitter", () => {
     const [first, middle, last] = names as [string, string, string];
 
     const row = (name: string) =>
-      page.locator(`${rowsSelector} .row`).filter({ hasText: name }).first();
+      page.locator(`${rowsSelector} .row[aria-label=${JSON.stringify(name)}]`).first();
 
     for (const name of names) {
       await expect(
@@ -106,7 +107,7 @@ test.describe("real-webview modifier selection, tabs, and splitter", () => {
         const pane = document.querySelector(${JSON.stringify(rowsSelector)});
         if (!pane) throw new Error(${JSON.stringify(`row container missing: ${rowsSelector}`)});
         const row = Array.from(pane.querySelectorAll('.row')).find((candidate) =>
-          candidate.querySelector('.row__name')?.textContent === ${JSON.stringify(name)}
+          candidate.getAttribute("aria-label") === ${JSON.stringify(name)}
         );
         if (!row) throw new Error(${JSON.stringify(`fixture row missing: ${name}`)});
         row.dispatchEvent(new MouseEvent('click', {
@@ -128,8 +129,8 @@ test.describe("real-webview modifier selection, tabs, and splitter", () => {
         left.localeCompare(right),
       );
       await expect(async () => {
-        const cursors = await page.allTextContents(
-          `${rowsSelector} .row--cursor .row__name`,
+        const cursors = await rowNames(page,
+          `${rowsSelector} .row--cursor`,
         );
         expect(
           cursors,
@@ -142,8 +143,8 @@ test.describe("real-webview modifier selection, tabs, and splitter", () => {
       ).toHaveCount(expected.length, { timeout: ASSERT_TIMEOUT_MS });
       await expect(async () => {
         const actual = (
-          await page.allTextContents(
-            `${rowsSelector} .row--selected .row__name`,
+          await rowNames(page,
+            `${rowsSelector} .row--selected`,
           )
         ).sort((left, right) => left.localeCompare(right));
         expect(

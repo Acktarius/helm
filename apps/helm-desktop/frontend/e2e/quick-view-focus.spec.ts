@@ -81,7 +81,7 @@ test.describe("desktop quick-view: click-to-focus, keyboard scroll, exit, docume
     const activeSide = await page.getAttribute('.pane[data-active="true"]', "data-side");
     expect(activeSide, "expected exactly one active pane").toMatch(/^(left|right)$/);
     const cursorName = page.locator(
-      `[data-testid="pane-${activeSide}-rows"] .row--cursor .row__name`,
+      `[data-testid="pane-${activeSide}-rows"] .row--cursor`,
     );
 
     const readScrollTop = async (): Promise<number> =>
@@ -109,10 +109,9 @@ test.describe("desktop quick-view: click-to-focus, keyboard scroll, exit, docume
 
     await test.step("0: cursor onto the long text fixture", async () => {
       await page
-        .locator(`[data-testid="pane-${activeSide}-rows"] .row`)
-        .filter({ hasText: LONG_FILE_NAME })
+        .locator(`[data-testid="pane-${activeSide}-rows"] .row[aria-label=${JSON.stringify(LONG_FILE_NAME)}]`)
         .click();
-      await expect(cursorName, "cursor did not land on the long text fixture").toHaveText(
+      await expect(cursorName, "cursor did not land on the long text fixture").toHaveAttribute("aria-label",
         LONG_FILE_NAME,
         { timeout: ASSERT_TIMEOUT_MS },
       );
@@ -137,12 +136,12 @@ test.describe("desktop quick-view: click-to-focus, keyboard scroll, exit, docume
     await test.step("2: unfocused baseline — Down still moves the panel cursor", async () => {
       await page.keyboard.press("ArrowDown");
       await expect
-        .poll(async () => (await cursorName.textContent()) ?? "", {
+        .poll(async () => (await cursorName.getAttribute("aria-label")) ?? "", {
           message: "Down did not move the panel cursor while quick view was unfocused",
           timeout: ASSERT_TIMEOUT_MS,
         })
         .not.toBe(LONG_FILE_NAME);
-      const movedTo = ((await cursorName.textContent()) ?? "").trim();
+      const movedTo = ((await cursorName.getAttribute("aria-label")) ?? "").trim();
       await expect(
         page.getByTestId("quick-view-path"),
         "quick view did not follow the unfocused cursor move",
@@ -150,7 +149,7 @@ test.describe("desktop quick-view: click-to-focus, keyboard scroll, exit, docume
 
       // Back onto the long text fixture for the focus scenarios below.
       await page.keyboard.press("ArrowUp");
-      await expect(cursorName, "ArrowUp did not return the cursor to the long text fixture").toHaveText(
+      await expect(cursorName, "ArrowUp did not return the cursor to the long text fixture").toHaveAttribute("aria-label",
         LONG_FILE_NAME,
         { timeout: ASSERT_TIMEOUT_MS },
       );
@@ -211,7 +210,7 @@ test.describe("desktop quick-view: click-to-focus, keyboard scroll, exit, docume
       await expect(
         cursorName,
         "PageDown on the focused preview moved the panel cursor",
-      ).toHaveText(LONG_FILE_NAME);
+      ).toHaveAttribute("aria-label", LONG_FILE_NAME);
     });
 
     await test.step("4: Tab exits the focused preview back to the panel without switching panes", async () => {
@@ -250,7 +249,7 @@ test.describe("desktop quick-view: click-to-focus, keyboard scroll, exit, docume
 
       await page.keyboard.press("ArrowDown");
       await expect
-        .poll(async () => (await cursorName.textContent()) ?? "", {
+        .poll(async () => (await cursorName.getAttribute("aria-label")) ?? "", {
           message: "Down after Escape did not move the panel cursor",
           timeout: ASSERT_TIMEOUT_MS,
         })
@@ -265,10 +264,9 @@ test.describe("desktop quick-view: click-to-focus, keyboard scroll, exit, docume
     await test.step("6: clicking a listing row leaves the focused preview", async () => {
       // Land back on the long text fixture, then focus the preview again.
       await page
-        .locator(`[data-testid="pane-${activeSide}-rows"] .row`)
-        .filter({ hasText: LONG_FILE_NAME })
+        .locator(`[data-testid="pane-${activeSide}-rows"] .row[aria-label=${JSON.stringify(LONG_FILE_NAME)}]`)
         .click();
-      await expect(cursorName).toHaveText(LONG_FILE_NAME, { timeout: ASSERT_TIMEOUT_MS });
+      await expect(cursorName).toHaveAttribute("aria-label", LONG_FILE_NAME, { timeout: ASSERT_TIMEOUT_MS });
       await page.getByTestId("quick-view-scroller").click();
       await expect(page.getByTestId("quick-view")).toHaveClass(/quick-view--focused/, {
         timeout: ASSERT_TIMEOUT_MS,
@@ -294,10 +292,9 @@ test.describe("desktop quick-view: click-to-focus, keyboard scroll, exit, docume
       // through the app's own explicit `restoreQuickViewFocus` path, which
       // IS driven by a real DOM focus check.
       await page
-        .locator(`[data-testid="pane-${activeSide}-rows"] .row`)
-        .filter({ hasText: PDF_FILE_NAME })
+        .locator(`[data-testid="pane-${activeSide}-rows"] .row[aria-label=${JSON.stringify(PDF_FILE_NAME)}]`)
         .click();
-      await expect(cursorName, "clicking a listing row did not move the panel cursor").toHaveText(
+      await expect(cursorName, "clicking a listing row did not move the panel cursor").toHaveAttribute("aria-label",
         PDF_FILE_NAME,
         { timeout: ASSERT_TIMEOUT_MS },
       );

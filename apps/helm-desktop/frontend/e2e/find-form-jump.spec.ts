@@ -135,14 +135,14 @@ test.describe("desktop find form → results → jump", () => {
       ).toHaveCount(0, { timeout: 15_000 });
 
       const cursorRow = page.locator(
-        '[data-testid="pane-left-rows"] .row--cursor .row__name, ' +
-          '[data-testid="pane-right-rows"] .row--cursor .row__name',
+        '[data-testid="pane-left-rows"] .row--cursor, ' +
+          '[data-testid="pane-right-rows"] .row--cursor',
       );
       await expect(
         cursorRow,
         "no pane cursor after find.jump",
       ).toBeVisible({ timeout: 15_000 });
-      const cursorName = ((await cursorRow.textContent()) ?? "").trim();
+      const cursorName = ((await cursorRow.getAttribute("aria-label")) ?? "").trim();
       expect(
         cursorName,
         `cursor landed on "${cursorName}", expected leaf "${leaf}" from the first hit`,

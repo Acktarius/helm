@@ -1,3 +1,4 @@
+import { rowNames } from "./helpers/rowNames.ts";
 /**
  * The trash chord (F8 / Delete) raises a confirmation prompt, and accepting
  * it trashes the target — driven against the real WebKitGTK webview.
@@ -120,13 +121,13 @@ test.describe("Config UI trash confirmation", () => {
 
     // A freshly opened tab has no cursor, so one real chord (`Down`) is
     // needed before the trash chord has a target to resolve.
-    const cursorRow = page.locator('[data-testid="pane-left-rows"] .row--cursor .row__name');
+    const cursorRow = page.locator('[data-testid="pane-left-rows"] .row--cursor');
     await page.keyboard.press("ArrowDown");
     await expect(
       cursorRow,
       "no row carries the cursor after Down — the trash chord would resolve to nothing",
     ).toBeVisible({ timeout: 15_000 });
-    const cursorName = (await cursorRow.textContent()) ?? "";
+    const cursorName = (await cursorRow.getAttribute("aria-label")) ?? "";
     expect(cursorName, "could not read the cursor row's name").not.toBe("");
     const cursorPath = join(fixture.root, cursorName);
     expect(
@@ -202,7 +203,7 @@ test.describe("Config UI trash confirmation", () => {
     }).toPass({ timeout: ASSERT_TIMEOUT_MS });
 
     await expect(async () => {
-      const names = await page.allTextContents('[data-testid="pane-left-rows"] .row__name');
+      const names = await rowNames(page, '[data-testid="pane-left-rows"] .row');
       expect(
         names,
         `the left pane listing still shows "${cursorName}" after it was trashed`,

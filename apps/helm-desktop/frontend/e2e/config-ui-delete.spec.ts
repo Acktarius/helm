@@ -121,13 +121,13 @@ test.describe("Config UI permanent-delete confirmation", () => {
     // carries `.row--cursor` and `chosen_paths()` would resolve to nothing.
     // One real chord (`Down` → `cursor.down`) puts the cursor on a row, which
     // is also what gives the assertions below a target to name.
-    const cursorRow = page.locator('[data-testid="pane-left-rows"] .row--cursor .row__name');
+    const cursorRow = page.locator('[data-testid="pane-left-rows"] .row--cursor');
     await page.keyboard.press("ArrowDown");
     await expect(
       cursorRow,
       "no row carries the cursor after Down — the delete chord would resolve to nothing",
     ).toBeVisible({ timeout: 15_000 });
-    const cursorName = (await cursorRow.textContent()) ?? "";
+    const cursorName = (await cursorRow.getAttribute("aria-label")) ?? "";
     expect(cursorName, "could not read the cursor row's name").not.toBe("");
     expect(
       await exists(join(fixture.root, cursorName)),

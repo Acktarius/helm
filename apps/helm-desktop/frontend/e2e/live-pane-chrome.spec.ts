@@ -1,3 +1,4 @@
+import { rowNames } from "./helpers/rowNames.ts";
 import { resolve } from "node:path";
 
 import { startDesktopWithFixture, stopDesktop, type RunningDesktop } from "./helpers/app.ts";
@@ -48,15 +49,15 @@ test.describe("live pane chrome in the real WebKit product", () => {
       const sortGroup = pane.locator(`[role="group"][aria-label="${paneLabel} sort controls"]`);
       await expect(sortGroup).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
       const sortButtons = sortGroup.locator("button");
-      await expect(sortButtons).toHaveCount(3);
+      await expect(sortButtons).toHaveCount(4);
       const buttons = await sortButtons.all();
       const buttonTexts: string[] = [];
       for (const button of buttons) {
         buttonTexts.push((await button.textContent()) ?? "");
         expect(await button.getAttribute("aria-pressed")).toMatch(/^(true|false)$/);
-        expect(await button.getAttribute("aria-label")).toMatch(/(Name|Size|Modified).*(ascending|descending)/);
+        expect(await button.getAttribute("aria-label")).toMatch(/(Name|Extension|Size|Modified).*(ascending|descending)/);
       }
-      expect(buttonTexts).toEqual(expect.arrayContaining([expect.stringContaining("Name"), expect.stringContaining("Size"), expect.stringContaining("Modified")]));
+      expect(buttonTexts).toEqual(expect.arrayContaining([expect.stringContaining("Name"), expect.stringContaining("Ext"), expect.stringContaining("Size"), expect.stringContaining("Modified")]));
       await expect(sortGroup.locator('[aria-pressed="true"] .panel__sort-direction')).toHaveText(/[↑↓]/);
       await expect(sortGroup.locator("[aria-sort]")).toHaveCount(0);
 
@@ -185,26 +186,26 @@ test.describe("live pane chrome in the real WebKit product", () => {
     const side = inactiveSide;
     const pane = page.getByTestId(`pane-${side}`);
     const rows = pane.getByTestId(`pane-${side}-rows`).locator(".row");
-    const rowNames = async () => page.allTextContents(`[data-testid="pane-${side}-rows"] .row__name`);
+    const renderedRowNames = async () => rowNames(page, `[data-testid="pane-${side}-rows"] .row`);
 
-    await expect(async () => expect(await rowNames()).toEqual(fixture!.namesByAscendingName)).toPass({ timeout: ASSERT_TIMEOUT_MS });
+    await expect(async () => expect(await renderedRowNames()).toEqual(fixture!.namesByAscendingName)).toPass({ timeout: ASSERT_TIMEOUT_MS });
     await rows.first().click();
     await expect(pane.getByTestId(`pane-${side}-rows`)).toHaveAttribute("aria-activedescendant", new RegExp(`^pane-${side}-row-`));
     await pane.getByTestId(`pane-${side}-sort-size`).click();
     await expect(async () => {
-      const actualFiles = (await rowNames()).filter((name) => fixture!.filesByAscendingSize.includes(name));
+      const actualFiles = (await renderedRowNames()).filter((name) => fixture!.filesByAscendingSize.includes(name));
       expect(actualFiles).toEqual(fixture!.filesByAscendingSize);
     }).toPass({ timeout: ASSERT_TIMEOUT_MS });
     await pane.getByTestId(`pane-${side}-sort-size`).click();
     await expect(async () => {
-      const actualFiles = (await rowNames()).filter((name) => fixture!.filesByAscendingSize.includes(name));
+      const actualFiles = (await renderedRowNames()).filter((name) => fixture!.filesByAscendingSize.includes(name));
       expect(actualFiles).toEqual([...fixture!.filesByAscendingSize].reverse());
     }).toPass({ timeout: ASSERT_TIMEOUT_MS });
 
     const currentCrumb = pane.getByTestId(`pane-${side}-breadcrumbs`).locator('button[aria-current="location"]');
     await rows.filter({ hasText: "nested-place" }).dblclick();
     await expect(currentCrumb).toHaveAttribute("data-target", fixture.nestedDir, { timeout: ASSERT_TIMEOUT_MS });
-    await expect(async () => expect(await rowNames()).toEqual(fixture!.nestedEntryNames)).toPass({ timeout: ASSERT_TIMEOUT_MS });
+    await expect(async () => expect(await renderedRowNames()).toEqual(fixture!.nestedEntryNames)).toPass({ timeout: ASSERT_TIMEOUT_MS });
     const crumbs = pane.getByTestId(`pane-${side}-breadcrumbs`).locator("button");
     let rootCrumbIndex = -1;
     for (let index = 0; index < await crumbs.count(); index += 1) {
@@ -213,14 +214,14 @@ test.describe("live pane chrome in the real WebKit product", () => {
     expect(rootCrumbIndex, "fixture-root breadcrumb missing").toBeGreaterThanOrEqual(0);
     await crumbs.nth(rootCrumbIndex).click();
     await expect(currentCrumb).toHaveAttribute("data-target", fixture.root, { timeout: ASSERT_TIMEOUT_MS });
-    await expect(async () => expect(await rowNames()).toEqual(fixture!.namesByAscendingName)).toPass({ timeout: ASSERT_TIMEOUT_MS });
+    await expect(async () => expect(await renderedRowNames()).toEqual(fixture!.namesByAscendingName)).toPass({ timeout: ASSERT_TIMEOUT_MS });
 
     await page.keyboard.press("Control+f");
     const filter = pane.getByTestId(`pane-${side}-quick-filter`);
     await expect(filter).toBeFocused({ timeout: ASSERT_TIMEOUT_MS });
     const beforeAnnouncementCount = Number(await pane.getByTestId(`pane-${side}-status`).getAttribute("data-announcement-count"));
     await filter.fill(fixture.filterNeedle);
-    await expect(async () => expect(await rowNames()).toEqual(fixture!.filterMatches)).toPass({ timeout: ASSERT_TIMEOUT_MS });
+    await expect(async () => expect(await renderedRowNames()).toEqual(fixture!.filterMatches)).toPass({ timeout: ASSERT_TIMEOUT_MS });
     await expect(pane.getByTestId(`pane-${side}-status`)).toHaveText(`${fixture.filterMatches.length} matches`);
     const afterAnnouncementCount = Number(await pane.getByTestId(`pane-${side}-status`).getAttribute("data-announcement-count"));
     expect(afterAnnouncementCount).toBeGreaterThan(beforeAnnouncementCount);
@@ -231,7 +232,7 @@ test.describe("live pane chrome in the real WebKit product", () => {
     await page.keyboard.press("Escape");
     await expect(filter).toHaveValue("");
     await expect(pane.getByTestId(`pane-${side}-rows`)).toBeFocused({ timeout: ASSERT_TIMEOUT_MS });
-    await expect(async () => expect(await rowNames()).toEqual(fixture!.namesByDescendingName)).toPass({ timeout: ASSERT_TIMEOUT_MS });
+    await expect(async () => expect(await renderedRowNames()).toEqual(fixture!.namesByDescendingName)).toPass({ timeout: ASSERT_TIMEOUT_MS });
 
     await pane.getByTestId(`pane-${side}-drive-menu`).click();
     const overlay = page.getByTestId("locations-overlay");
@@ -271,6 +272,6 @@ test.describe("live pane chrome in the real WebKit product", () => {
       const alerts = await page.allTextContents(`[data-testid="pane-${side}"] [role="alert"]`);
       expect(path, `Mounted location did not open: ${locationLabel}; alerts=${alerts.join(" | ")}`).toBe(locationRoot);
     }).toPass({ timeout: ASSERT_TIMEOUT_MS });
-    await expect(async () => expect(await rowNames()).not.toEqual(expect.arrayContaining(fixture!.entryNames))).toPass({ timeout: ASSERT_TIMEOUT_MS });
+    await expect(async () => expect(await renderedRowNames()).not.toEqual(expect.arrayContaining(fixture!.entryNames))).toPass({ timeout: ASSERT_TIMEOUT_MS });
   });
 });

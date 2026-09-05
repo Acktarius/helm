@@ -52,13 +52,9 @@ test.describe("function-key bar in the real WebKit product", () => {
     // Clicking a file-command button fires the mapped core command. Put the
     // cursor on a real file first (view.open resolves against the cursor), then
     // F3 must open the viewer — the observed core effect, not a style change.
-    // `.filter({ hasText })`, not the `locator(sel, { hasText })` options form:
-    // tauri-playwright 0.4.1 ignores the options argument, which resolved this
-    // click to the FIRST row — the nested directory, so view.open refused with
-    // "is a directory" and the viewer never opened.
+    // Match the full accessible filename; visible columns split its suffix.
     await page
-      .locator('[data-testid="pane-left-rows"] .row')
-      .filter({ hasText: "amber-small.txt" })
+      .locator(`[data-testid="pane-left-rows"] .row[aria-label=${JSON.stringify("amber-small.txt")}]`)
       .click();
     await bar.getByTestId("fnbar-view-open").click();
     await expect(page.locator('[data-testid="viewer-overlay"]')).toBeVisible({

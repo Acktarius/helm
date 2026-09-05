@@ -20,6 +20,7 @@ Helm needs everyday desktop file interchange and file information tools for the 
 ### Modified Capabilities
 
 - `file-panel`: Deferred file-type icons, extension column, and external drag/drop behavior.
+- `command-registry`: Copy Path follows the coherent selection-or-cursor export; file clipboard and information actions are discoverable.
 
 ## Impact
 

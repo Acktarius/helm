@@ -59,7 +59,7 @@ test.describe("mouse navigation in the file panel", () => {
 
     // Dirs sort first, then files by name: subdir, alpha.txt, beta.txt,
     // gamma-dir-marker.txt.
-    const row = (name: string) => rows.filter({ hasText: name }).first();
+    const row = (name: string) => page.getByTestId("pane-left-rows").locator(`.row[aria-label=${JSON.stringify(name)}]`).first();
     await expect(row("subdir"), "watched subdir row never landed").toBeVisible({
       timeout: 15_000,
     });
@@ -118,7 +118,7 @@ test.describe("mouse navigation in the file panel", () => {
     expect(activeSide, "exactly one active pane before hover navigation").toMatch(/^(left|right)$/);
     const side = activeSide as string;
     const rows = page.getByTestId(`pane-${side}-rows`).locator(".row");
-    const row = (name: string) => rows.filter({ hasText: name }).first();
+    const row = (name: string) => page.getByTestId(`pane-${side}-rows`).locator(`.row[aria-label=${JSON.stringify(name)}]`).first();
     const [arrowTargetName, clickedName, hoveredName] = [...desktop.fixture.entryNames].sort();
     if (!arrowTargetName || !clickedName || !hoveredName) {
       throw new Error("mouse-navigation fixture needs three distinct rows");
@@ -190,8 +190,7 @@ test.describe("mouse navigation in the file panel", () => {
 
     const inactiveRow = page
       .getByTestId(`pane-${inactive}-rows`)
-      .locator(".row")
-      .filter({ hasText: "alpha.txt" })
+      .locator(`.row[aria-label=${JSON.stringify("alpha.txt")}]`)
       .first();
     await expect(inactiveRow).toBeVisible({ timeout: 15_000 });
     await inactiveRow.click();

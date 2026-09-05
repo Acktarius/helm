@@ -11,15 +11,15 @@ describe("pane sort header projection", () => {
     for (const key of ["Name", "Ext", "Size", "Mtime"] as const) {
       it(`projects ${key} ${direction} without inventing sort state`, () => {
         const headers = paneSortHeaders(chrome(key, direction));
-        expect(headers).toHaveLength(3);
-        expect(headers.map((header) => header.key)).toEqual(["Name", "Size", "Mtime"]);
+        expect(headers).toHaveLength(4);
+        expect(headers.map((header) => header.key)).toEqual(["Name", "Ext", "Size", "Mtime"]);
         expect(headers.filter((header) => header.pressed)).toHaveLength(1);
         const active = headers.find((header) => header.pressed)!;
-        expect(active.key).toBe(key === "Ext" ? "Name" : key);
+        expect(active.key).toBe(key);
         expect(active.accessibleName).toContain(key === "Ext" ? "Extension" : key === "Mtime" ? "Modified" : key);
-        expect(active.accessibleName).toContain(direction === "Asc" ? "ascending" : "descending");
+        expect(active.accessibleName).toBe(`${key === "Ext" ? "Extension" : key === "Mtime" ? "Modified" : key}, sorted by ${key === "Ext" ? "Extension" : key === "Mtime" ? "Modified" : key} ${direction === "Asc" ? "ascending" : "descending"}`);
         expect(active.visibleIndicator).toBe(direction === "Asc" ? "↑" : "↓");
-        if (key === "Ext") expect(active.visibleLabel).toContain("Extension");
+        if (key === "Ext") expect(active.visibleLabel).toBe("Ext");
       });
     }
   }

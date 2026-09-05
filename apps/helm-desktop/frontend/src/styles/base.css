@@ -688,7 +688,7 @@ body {
 /* ---- the virtualized file panel ---- */
 
 .panel {
-  --panel-columns: minmax(0, 1fr) minmax(5rem, auto) minmax(8rem, auto);
+  --panel-columns: minmax(0, 1fr) 4rem 5rem 8rem;
 
   display: flex;
   flex-direction: column;
@@ -998,6 +998,8 @@ body {
 .panel__sort {
   display: grid;
   grid-template-columns: var(--panel-columns);
+  gap: var(--space-2);
+  padding-inline: var(--row-padding-x);
   border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-raised);
 }
@@ -1008,7 +1010,7 @@ body {
   justify-content: space-between;
   gap: var(--space-2);
   min-width: 0;
-  padding: var(--space-1) var(--space-3);
+  padding: var(--space-1) 0;
   border: 0;
   color: var(--text-secondary);
   background: transparent;
@@ -1126,6 +1128,7 @@ body {
   text-overflow: ellipsis;
 }
 
+.row__extension,
 .row__size,
 .row__modified {
   color: var(--text-secondary);
@@ -1136,6 +1139,7 @@ body {
   text-align: right;
 }
 
+.row__extension,
 .row__modified {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1159,6 +1163,7 @@ body {
 }
 
 .row--selected .row__name,
+.row--selected .row__extension,
 .row--selected .row__size,
 .row--selected .row__modified,
 .row--selected .row__icon {
@@ -1174,6 +1179,7 @@ body {
   color: var(--text-primary);
 }
 
+.pane[data-active="false"] .row--selected .row__extension,
 .pane[data-active="false"] .row--selected .row__size,
 .pane[data-active="false"] .row--selected .row__modified,
 .pane[data-active="false"] .row--selected .row__icon {
@@ -1193,10 +1199,10 @@ body {
    the focus order; only spacing and the data-column minimums compact. */
 @container file-pane (max-width: 30rem) {
   .panel {
-    --panel-columns: minmax(0, 1fr) minmax(4rem, auto) minmax(6rem, auto);
+    --panel-columns: minmax(0, 1fr) 3rem 4rem 6rem;
   }
 
-  .panel__sort-button,
+  .panel__sort,
   .row {
     padding-inline: var(--space-2);
   }

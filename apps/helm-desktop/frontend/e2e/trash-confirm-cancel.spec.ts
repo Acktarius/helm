@@ -93,13 +93,13 @@ test.describe("Config UI trash confirmation — dismissal", () => {
       ).toBe(true);
     }
 
-    const cursorRow = page.locator('[data-testid="pane-left-rows"] .row--cursor .row__name');
+    const cursorRow = page.locator('[data-testid="pane-left-rows"] .row--cursor');
     await page.keyboard.press("ArrowDown");
     await expect(
       cursorRow,
       "no row carries the cursor after Down — the trash chord would resolve to nothing",
     ).toBeVisible({ timeout: 15_000 });
-    const cursorName = (await cursorRow.textContent()) ?? "";
+    const cursorName = (await cursorRow.getAttribute("aria-label")) ?? "";
     expect(cursorName, "could not read the cursor row's name").not.toBe("");
     expect(
       await exists(join(fixture.root, cursorName)),
@@ -166,7 +166,7 @@ test.describe("Config UI trash confirmation — dismissal", () => {
       "no cursor row after ArrowDown — the workspace never came back from the prompt",
     ).toBeVisible({ timeout: 15_000 });
     await expect
-      .poll(async () => (await cursorRow.textContent()) ?? "", {
+      .poll(async () => (await cursorRow.getAttribute("aria-label")) ?? "", {
         message:
           "ArrowDown did not move the cursor after Cancel — dismissal left the confirm " +
           "gate stuck suppressing workspace chords",

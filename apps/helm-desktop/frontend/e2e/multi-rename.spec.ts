@@ -79,8 +79,8 @@ test.describe("desktop multi-rename preview / apply / undo", () => {
         await page.keyboard.press("ArrowDown");
         const cursorName = (
           (await page
-            .locator('[data-testid="pane-left-rows"] .row--cursor .row__name')
-            .textContent()) ?? ""
+            .locator('[data-testid="pane-left-rows"] .row--cursor')
+            .getAttribute("aria-label")) ?? ""
         ).trim();
         if (txtNames.includes(cursorName)) {
           await page.keyboard.press("Insert");
@@ -209,14 +209,14 @@ test.describe("desktop multi-rename preview / apply / undo", () => {
       const cursorName = async () =>
         (
           (await page
-            .locator('[data-testid="pane-left-rows"] .row--cursor .row__name')
-            .textContent()) ?? ""
+            .locator('[data-testid="pane-left-rows"] .row--cursor')
+            .getAttribute("aria-label")) ?? ""
         ).trim();
       const rowSelected = async (name: string) =>
         JSON.parse(
           await page.evaluate(
             `JSON.stringify(Array.from(document.querySelectorAll('[data-testid="pane-left-rows"] .row'))` +
-              `.some((el) => ((el.querySelector(".row__name") || {}).textContent || "").trim() === ${JSON.stringify(name)}` +
+              `.some((el) => (el.getAttribute("aria-label") || "").trim() === ${JSON.stringify(name)}` +
               ` && el.getAttribute("aria-selected") === "true"))`,
           ),
         ) as boolean;
@@ -307,8 +307,8 @@ test.describe("desktop multi-rename preview / apply / undo", () => {
       const listedNames = async (): Promise<string[]> =>
         JSON.parse(
           await page.evaluate(
-            `JSON.stringify(Array.from(document.querySelectorAll('[data-testid="pane-left-rows"] .row__name'))` +
-              `.map((el) => (el.textContent || "").trim()))`,
+            `JSON.stringify(Array.from(document.querySelectorAll('[data-testid="pane-left-rows"] .row'))` +
+              `.map((el) => (el.getAttribute("aria-label") || "")))`,
           ),
         );
       for (const name of expectedRenamed) {
@@ -372,8 +372,8 @@ test.describe("desktop multi-rename preview / apply / undo", () => {
               (
                 JSON.parse(
                   await page.evaluate(
-                    `JSON.stringify(Array.from(document.querySelectorAll('[data-testid="pane-left-rows"] .row__name'))` +
-                      `.map((el) => (el.textContent || "").trim()))`,
+                    `JSON.stringify(Array.from(document.querySelectorAll('[data-testid="pane-left-rows"] .row'))` +
+                      `.map((el) => (el.getAttribute("aria-label") || "")))`,
                   ),
                 ) as string[]
               ).includes(name),

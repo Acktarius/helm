@@ -1,7 +1,7 @@
 ## 1. Fast pane details
 
-- [ ] 1.1 Add deferred bounded file-type icons with fallback, cancellation/disposal guards, and deterministic work-count tests proving independence from navigation.
-- [ ] 1.2 Add the extension column, existing core extension sorting, exact accessible names, compact aligned layout, and filename edge-case tests.
+- [x] 1.1 Add deferred bounded file-type icons with fallback, cancellation/disposal guards, and deterministic work-count tests proving independence from navigation.
+- [x] 1.2 Add the extension column, existing core extension sorting, exact accessible names, compact aligned layout, and filename edge-case tests.
 
 ## 2. Core file handoff contract
 

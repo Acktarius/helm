@@ -36,7 +36,9 @@ import { paneBackTestId, paneBreadcrumbTestId, paneCancelTestId, paneDriveMenuTe
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { paneCapacityPresentation } from "./paneCapacity";
 import { providerChipClass, providerGlyph, providerPresentation } from "./paneLocations";
-import { paneSortHeaders } from "./sortHeaders";
+import { paneSortHeaders, type VisibleSortKey } from "./sortHeaders";
+import { fileNameParts } from "./fileNameParts";
+import { createFileTypeIcons, fileTypeKey } from "./fileTypeIcons";
 import { createTabBoundPanelProjection } from "./tabBoundPanelProjection";
 import type { PointerModifiers } from "./pointerRoute";
 import { registerPageRows } from "./viewports";
@@ -87,7 +89,7 @@ function roleClass(row: Row): string {
  * `currentColor`, so a selected row recolours its icon with its text.
  * Glyphs are the vendored Phosphor set (ADR-0072).
  */
-function EntryIcon(props: { row: Row }) {
+function EntryIcon(props: { row: Row; path?: string }) {
   return (
     <svg class="row__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
       <path
@@ -96,7 +98,7 @@ function EntryIcon(props: { row: Row }) {
             ? phosphorPaths.symlink
             : props.row.is_dir
               ? phosphorPaths.dir
-              : phosphorPaths.file
+              : props.path ?? phosphorPaths.file
         }
       />
     </svg>
@@ -315,6 +317,13 @@ export function FilePanel(props: FilePanelProps) {
   });
 
   const rows = () => window_()?.rows ?? [];
+  const [iconPaths, setIconPaths] = createSignal<ReadonlyMap<string, string>>(new Map());
+  const fileIcons = createFileTypeIcons({ publish: setIconPaths });
+  createEffect(() => fileIcons.setWindow(
+    `${props.tab}:${props.chromeIdentity}:${window_()?.generation ?? ""}`,
+    rows(),
+  ));
+  onCleanup(() => fileIcons.dispose());
   // Workspace total is only a bootstrap size. The first bounded response
   // replaces it for every rendered and requested listing decision.
   const listingTotal = () => window_()?.total ?? props.total;
@@ -441,7 +450,7 @@ export function FilePanel(props: FilePanelProps) {
     return snapshot == null ? [] : paneSortHeaders(snapshot);
   };
 
-  async function sortByHeader(key: "Name" | "Size" | "Mtime") {
+  async function sortByHeader(key: VisibleSortKey) {
     const request = held() ?? windowFor(currentViewport(), listingTotal());
     await sortOrchestrator.activate(key, request);
   }
@@ -754,6 +763,8 @@ export function FilePanel(props: FilePanelProps) {
                         draggable="true"
                         role="option"
                         id={virtualOptionMetadata(props.side, entry(), listingTotal()).id}
+                        aria-label={entry().row.name}
+                        title={entry().row.name}
                         aria-selected={entry().row.selected}
                         aria-posinset={virtualOptionMetadata(props.side, entry(), listingTotal()).posInSet}
                         aria-setsize={virtualOptionMetadata(props.side, entry(), listingTotal()).setSize}
@@ -801,9 +812,10 @@ export function FilePanel(props: FilePanelProps) {
                         onContextMenu={(event) => openNativeContextMenu(event, entry().index)}
                       >
                         <span class="row__name-cell">
-                          <EntryIcon row={entry().row} />
-                          <span class="row__name">{entry().row.name}</span>
+                          <EntryIcon row={entry().row} path={iconPaths().get(fileTypeKey(entry().row))} />
+                          <span class="row__name">{fileNameParts(entry().row).stem}</span>
                         </span>
+                        <span class="row__extension">{fileNameParts(entry().row).extension}</span>
                         <span class="row__size">{formatSize(entry().row)}</span>
                         <span class="row__modified">{formatModified(entry().row.mtime)}</span>
                       </div>

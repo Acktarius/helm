@@ -79,7 +79,7 @@ test.describe("desktop viewer open / mode / close", () => {
       // Fresh tab: no cursor until a chord moves it (same as
       // config-ui-delete.spec.ts). One Down lands on a listing row.
       const cursorRow = page.locator(
-        '[data-testid="pane-left-rows"] .row--cursor .row__name',
+        '[data-testid="pane-left-rows"] .row--cursor',
       );
       await page.keyboard.press("ArrowDown");
       await expect(
@@ -87,7 +87,7 @@ test.describe("desktop viewer open / mode / close", () => {
         "no row carries the cursor after Down — view.open would have no target",
       ).toBeVisible({ timeout: 15_000 });
 
-      const cursorName = ((await cursorRow.textContent()) ?? "").trim();
+      const cursorName = ((await cursorRow.getAttribute("aria-label")) ?? "").trim();
       expect(cursorName, "could not read the cursor row's name").not.toBe("");
       expect(
         fixture.entryNames,
@@ -101,8 +101,8 @@ test.describe("desktop viewer open / mode / close", () => {
 
     const cursorName = (
       (await page
-        .locator('[data-testid="pane-left-rows"] .row--cursor .row__name')
-        .textContent()) ?? ""
+        .locator('[data-testid="pane-left-rows"] .row--cursor')
+        .getAttribute("aria-label")) ?? ""
     ).trim();
 
     await test.step("2: F3 opens the viewer on that text file", async () => {

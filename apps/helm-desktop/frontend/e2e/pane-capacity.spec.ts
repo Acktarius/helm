@@ -89,7 +89,7 @@ test.describe("pane capacity in the real WebKit product", () => {
       const pane = page.getByTestId(`pane-${side}`);
       const rows = pane.getByTestId(`pane-${side}-rows`).locator(".row");
       await expect(rows).not.toHaveCount(0, { timeout: ASSERT_TIMEOUT_MS });
-      await expect(rows.filter({ hasText: fixture.entryNames[0]! })).toBeVisible();
+      await expect(pane.getByTestId(`pane-${side}-rows`).locator(`.row[aria-label=${JSON.stringify(fixture.entryNames[0]!)}]`)).toBeVisible();
       await expect(pane.getByTestId(`pane-${side}-quick-filter`)).toBeEnabled();
     }
 

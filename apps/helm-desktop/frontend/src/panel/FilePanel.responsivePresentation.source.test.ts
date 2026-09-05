@@ -10,10 +10,11 @@ describe("FilePanel responsive presentation contract", () => {
     expect(styles).toMatch(/\.app\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/s);
   });
 
-  it("shares exact Name, Size, and Modified columns between headers and rows", () => {
+  it("shares exact Name, Ext, Size, and Modified columns between headers and rows", () => {
     expect(styles.match(/grid-template-columns:\s*var\(--panel-columns\)/g) ?? []).toHaveLength(2);
     expect(panel).toContain('class="row__name-cell"');
     expect(panel).toContain('class="row__name"');
+    expect(panel).toContain('class="row__extension"');
     expect(panel).toContain('class="row__size"');
     expect(panel).toContain('class="row__modified"');
     expect(panel).toContain("formatModified(entry().row.mtime)");

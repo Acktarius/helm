@@ -59,8 +59,7 @@ test.describe("shared file preview in the packaged WebKit product", () => {
     await page.waitForSelector('[data-testid="pane-left"]', 30_000);
 
     await page
-      .locator('[data-testid="pane-left-rows"] .row')
-      .filter({ hasText: "big-source.js" })
+      .locator(`[data-testid="pane-left-rows"] .row[aria-label=${JSON.stringify("big-source.js")}]`)
       .click();
     await page.keyboard.press("F3");
     await expect(page.getByTestId("viewer-overlay")).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
@@ -135,8 +134,7 @@ test.describe("shared file preview in the packaged WebKit product", () => {
 
     // Cursor on the big file, then enable quick-view.
     await page
-      .locator('[data-testid="pane-left-rows"] .row')
-      .filter({ hasText: "big-source.js" })
+      .locator(`[data-testid="pane-left-rows"] .row[aria-label=${JSON.stringify("big-source.js")}]`)
       .click();
     await page.keyboard.press("Control+Q");
     await page.keyboard.up("Control");

@@ -157,8 +157,7 @@ test.describe("desktop viewer dialog: large default, maximize/restore, search di
 
     async function openTargetWithF3(): Promise<void> {
       await page
-        .locator('[data-testid="pane-left-rows"] .row')
-        .filter({ hasText: TARGET_NAME })
+        .locator(`[data-testid="pane-left-rows"] .row[aria-label=${JSON.stringify(TARGET_NAME)}]`)
         .click();
       await page.keyboard.press("F3");
       await expect(page.getByTestId("viewer-overlay")).toBeVisible({

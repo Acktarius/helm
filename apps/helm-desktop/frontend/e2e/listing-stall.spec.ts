@@ -163,9 +163,9 @@ test.describe("stalled listing in the real WebKit product", () => {
     });
     const renderedNames = (await page.evaluate(`(() => Array.from(
       document.querySelectorAll(
-        '[data-testid="${paneRowsTestId("left")}"] [role="option"] .row__name'
+        '[data-testid="${paneRowsTestId("left")}"] [role="option"]'
       ),
-      (element) => element.textContent?.trim() ?? ""
+      (element) => element.getAttribute("aria-label") ?? ""
     ))()`)) as string[];
     renderedNames.sort();
     expect(renderedNames).toEqual([...fixture.entryNames].sort());

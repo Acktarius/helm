@@ -134,8 +134,7 @@ test.describe("viewer search and navigation in the packaged WebKit product", () 
 
     await test.step("F3 Ctrl+F lands, marks, navigates next/previous, and saves Wrap", async () => {
       await page
-        .locator('[data-testid="pane-left-rows"] .row')
-        .filter({ hasText: F3_NAME })
+        .locator(`[data-testid="pane-left-rows"] .row[aria-label=${JSON.stringify(F3_NAME)}]`)
         .click();
       await page.keyboard.press("F3");
       await expect(page.getByTestId("viewer-overlay")).toBeVisible({
@@ -225,8 +224,7 @@ test.describe("viewer search and navigation in the packaged WebKit product", () 
 
     await test.step("Quick View keeps Ctrl+F on the pane before search opens", async () => {
       await page
-        .locator('[data-testid="pane-left-rows"] .row')
-        .filter({ hasText: QV_SOURCE_NAME })
+        .locator(`[data-testid="pane-left-rows"] .row[aria-label=${JSON.stringify(QV_SOURCE_NAME)}]`)
         .click();
       await page.keyboard.press("Control+Q");
       await page.keyboard.up("Control");
@@ -346,8 +344,7 @@ test.describe("viewer search and navigation in the packaged WebKit product", () 
     await test.step("cursor retarget keeps the draft and clears old results without auto-search", async () => {
       const searchInput = page.getByTestId("quick-view-search-input");
       await page
-        .locator('[data-testid="pane-left-rows"] .row')
-        .filter({ hasText: QV_TARGET_NAME })
+        .locator(`[data-testid="pane-left-rows"] .row[aria-label=${JSON.stringify(QV_TARGET_NAME)}]`)
         .click();
       await expect(page.getByTestId("quick-view-path")).toContainText(
         QV_TARGET_NAME,

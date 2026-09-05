@@ -1,3 +1,4 @@
+import { rowNames } from "./helpers/rowNames.ts";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
@@ -19,10 +20,10 @@ const ASSERT_TIMEOUT_MS = 30_000;
 const WINDOW_TIMEOUT_MS = 60_000;
 
 async function row(page: Page, side: "left" | "right", name: string) {
-  const namesSelector = `[data-testid="pane-${side}-rows"] .row__name`;
-  await expect.poll(() => page.allTextContents(namesSelector), { timeout: ASSERT_TIMEOUT_MS })
+  const namesSelector = `[data-testid="pane-${side}-rows"] .row`;
+  await expect.poll(() => rowNames(page, namesSelector), { timeout: ASSERT_TIMEOUT_MS })
     .toContain(name);
-  const index = (await page.allTextContents(namesSelector)).indexOf(name);
+  const index = (await rowNames(page, namesSelector)).indexOf(name);
   if (index < 0) throw new Error(`visible fixture row is missing: ${name}`);
   return page.locator(
     `[data-testid="pane-${side}-rows"] .row:nth-child(${index + 1})`,
@@ -53,10 +54,10 @@ async function expectBytes(path: string, expected: Buffer) {
 }
 
 async function moveCursorTo(page: Page, side: "left" | "right", name: string) {
-  const cursor = page.locator(`[data-testid="pane-${side}-rows"] .row--cursor .row__name`);
+  const cursor = page.locator(`[data-testid="pane-${side}-rows"] .row--cursor`);
   const seen: string[] = [];
   for (let index = 0; index < 12; index += 1) {
-    const current = (await cursor.count()) > 0 ? ((await cursor.textContent()) ?? "").trim() : "";
+    const current = (await cursor.count()) > 0 ? ((await cursor.getAttribute("aria-label")) ?? "").trim() : "";
     seen.push(current);
     if (current === name) return;
     await page.keyboard.press("ArrowDown");
@@ -112,9 +113,9 @@ test.describe("V2-b complete discoverability workflows in packaged WebKit", () =
     );
 
     await page.getByTestId("pane-left-quick-filter").fill(fixture.filterNeedle);
-    const filteredNames = page.getByTestId("pane-left-rows").locator(".row__name");
+    const filteredNames = page.getByTestId("pane-left-rows").locator(".row");
     await expect(filteredNames).toHaveCount(1);
-    await expect(filteredNames.first()).toHaveText(fixture.payloadName);
+    await expect(filteredNames.first()).toHaveAttribute("aria-label", fixture.payloadName);
 
     await openContextMenu(page, "left", fixture.payloadName);
     await page.getByTestId("context-menu-select-toggle-size").click();
@@ -177,8 +178,8 @@ test.describe("V2-b complete discoverability workflows in packaged WebKit", () =
 
     await expect(page.locator('.pane[data-side="left"][data-active="true"]')).toBeVisible();
     await page.keyboard.press("ArrowDown");
-    await expect(page.locator('[data-testid="pane-left-rows"] .row--cursor .row__name'))
-      .toHaveText(fixture.sourceName);
+    await expect(page.locator('[data-testid="pane-left-rows"] .row--cursor'))
+      .toHaveAttribute("aria-label", fixture.sourceName);
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("pane-left-breadcrumbs")).toContainText(
       fixture.sourceName,
@@ -188,8 +189,8 @@ test.describe("V2-b complete discoverability workflows in packaged WebKit", () =
     await page.keyboard.press("Tab");
     await expect(page.locator('.pane[data-side="right"][data-active="true"]')).toBeVisible();
     await page.keyboard.press("End");
-    await expect(page.locator('[data-testid="pane-right-rows"] .row--cursor .row__name'))
-      .toHaveText(fixture.destinationName);
+    await expect(page.locator('[data-testid="pane-right-rows"] .row--cursor'))
+      .toHaveAttribute("aria-label", fixture.destinationName);
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("pane-right-breadcrumbs")).toContainText(
       fixture.destinationName,
@@ -201,17 +202,17 @@ test.describe("V2-b complete discoverability workflows in packaged WebKit", () =
     await page.keyboard.press("Control+F");
     await expect(page.getByTestId("pane-left-quick-filter")).toBeFocused();
     await page.keyboard.type(fixture.filterNeedle);
-    await expect(page.getByTestId("pane-left-rows").locator(".row__name").first()).toHaveText(
+    await expect(page.getByTestId("pane-left-rows").locator(".row").first()).toHaveAttribute("aria-label",
       fixture.payloadName,
     );
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("pane-left-quick-filter")).toHaveValue("");
     await expect(page.getByTestId("pane-left-rows")).toBeFocused({ timeout: ASSERT_TIMEOUT_MS });
-    await expect(page.getByTestId("pane-left-rows").locator(".row__name")).toHaveCount(2);
+    await expect(page.getByTestId("pane-left-rows").locator(".row")).toHaveCount(2);
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("ArrowUp");
-    await expect(page.locator('[data-testid="pane-left-rows"] .row--cursor .row__name'))
-      .toHaveText(fixture.payloadName);
+    await expect(page.locator('[data-testid="pane-left-rows"] .row--cursor'))
+      .toHaveAttribute("aria-label", fixture.payloadName);
     await page.keyboard.press("Insert");
     await expect(await row(page, "left", fixture.payloadName)).toHaveClass(/row--selected/);
     await page.keyboard.press("F5");
@@ -231,13 +232,13 @@ test.describe("V2-b complete discoverability workflows in packaged WebKit", () =
     await expectBytes(join(fixture.sourceDir, fixture.payloadName), fixture.payloadBytes);
     await expect(renamePrompt).toHaveCount(0, { timeout: ASSERT_TIMEOUT_MS });
     await expect
-      .poll(() => page.allTextContents('[data-testid="pane-right-rows"] .row__name'), {
+      .poll(() => rowNames(page, '[data-testid="pane-right-rows"] .row'), {
         timeout: ASSERT_TIMEOUT_MS,
       })
       .toContain(fixture.renamedName);
     await page.keyboard.press("Home");
-    await expect(page.locator('[data-testid="pane-right-rows"] .row--cursor .row__name'))
-      .toHaveText(fixture.renamedName);
+    await expect(page.locator('[data-testid="pane-right-rows"] .row--cursor'))
+      .toHaveAttribute("aria-label", fixture.renamedName);
 
     await page.keyboard.press("F3");
     await expect(page.getByTestId("viewer-path")).toContainText(fixture.renamedName);

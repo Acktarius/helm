@@ -1,3 +1,4 @@
+import { rowNames } from "./helpers/rowNames.ts";
 import { access, readFile, readdir } from "node:fs/promises";
 import { resolve, join } from "node:path";
 
@@ -46,7 +47,7 @@ test.describe("in-app drag and drop in packaged WebKit", () => {
     await navigatePaneToChild(page, "right", fixture.destinationName, fixture.destinationDir);
 
     const listingNames = (side: "left" | "right") =>
-      page.allTextContents(`[data-testid="pane-${side}-rows"] .row__name`);
+      rowNames(page, `[data-testid="pane-${side}-rows"] .row`);
     const sourceSelector = async (name: string) => {
       return `#${await exactRowId(page, "left", name)}`;
     };
@@ -129,7 +130,7 @@ test.describe("in-app drag and drop in packaged WebKit", () => {
       await page.evaluate(`(() => {
         const rows = document.querySelector('[data-testid="pane-left-rows"]');
         const row = Array.from(rows?.querySelectorAll('.row') ?? []).find((candidate) =>
-          candidate.querySelector('.row__name')?.textContent === ${JSON.stringify(chosen.name)}
+          candidate.getAttribute("aria-label") === ${JSON.stringify(chosen.name)}
         );
         if (!(row instanceof HTMLElement)) throw new Error('chosen row missing');
         row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true, view: window }));
@@ -149,8 +150,8 @@ test.describe("in-app drag and drop in packaged WebKit", () => {
     const snapshot = async () => ({
       source: (await readdir(fixture!.sourceDir)).sort(),
       destination: (await readdir(fixture!.destinationDir)).sort(),
-      leftListing: (await page.allTextContents('[data-testid="pane-left-rows"] .row__name')).sort(),
-      rightListing: (await page.allTextContents('[data-testid="pane-right-rows"] .row__name')).sort(),
+      leftListing: (await rowNames(page, '[data-testid="pane-left-rows"] .row')).sort(),
+      rightListing: (await rowNames(page, '[data-testid="pane-right-rows"] .row')).sort(),
     });
     // Clear task 3.2's selected set using the same Ctrl-click production input.
     for (const chosen of [file("chosen-a"), file("chosen-b")]) {

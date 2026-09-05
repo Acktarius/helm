@@ -116,14 +116,14 @@ export async function exactRowId(
   const findExpression = `(() => {
     const rows = document.querySelector('[data-testid="pane-${side}-rows"]');
     return Array.from(rows?.querySelectorAll('.row') ?? []).some((candidate) =>
-      candidate.querySelector('.row__name')?.textContent === ${JSON.stringify(name)}
+      candidate.getAttribute("aria-label") === ${JSON.stringify(name)}
     );
   })()`;
   await page.waitForFunction(findExpression, 20_000);
   const id = await page.evaluate<string | null>(`(() => {
     const rows = document.querySelector('[data-testid="pane-${side}-rows"]');
     const row = Array.from(rows?.querySelectorAll('.row') ?? []).find((candidate) =>
-      candidate.querySelector('.row__name')?.textContent === ${JSON.stringify(name)}
+      candidate.getAttribute("aria-label") === ${JSON.stringify(name)}
     );
     return row?.id || null;
   })()`);

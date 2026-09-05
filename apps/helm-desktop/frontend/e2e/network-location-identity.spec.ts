@@ -158,8 +158,7 @@ test.describe("network location identity", () => {
 
       const childRow = page
         .getByTestId("pane-left-rows")
-        .locator(".row")
-        .filter({ hasText: NETWORK_CHILD });
+        .locator(`.row[aria-label=${JSON.stringify(NETWORK_CHILD)}]`);
       await expect(childRow).toBeVisible();
       await childRow.dblclick();
       const crumbs = breadcrumbs.locator("button");

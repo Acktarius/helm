@@ -1,0 +1,33 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+const panel = readFileSync(new URL("./FilePanel.tsx", import.meta.url), "utf8");
+const styles = readFileSync(new URL("../styles/base.css", import.meta.url), "utf8");
+const icons = readFileSync(new URL("./fileTypeIcons.ts", import.meta.url), "utf8");
+
+describe("file detail production wiring", () => {
+  it("renders separate name and extension with the full filename as its exact accessible name", () => {
+    expect(panel).toContain("aria-label={entry().row.name}");
+    expect(panel).toContain("title={entry().row.name}");
+    expect(panel).toContain("fileNameParts(entry().row).stem");
+    expect(panel).toContain('class="row__extension"');
+    expect(panel).toContain("fileNameParts(entry().row).extension");
+    expect(panel).toContain('async function sortByHeader(key: VisibleSortKey)');
+  });
+  it("enriches only the bounded projection and cleans up its pane-owned controller", () => {
+    expect(panel).toContain("createFileTypeIcons({ publish: setIconPaths })");
+    expect(panel).toContain("fileIcons.setWindow(");
+    expect(panel).toContain("props.chromeIdentity");
+    expect(panel).toContain("onCleanup(() => fileIcons.dispose())");
+    expect(panel).toContain("iconPaths().get(fileTypeKey(entry().row))");
+    expect(panel).toContain("props.path ?? phosphorPaths.file");
+    expect(icons).toContain('import("./fileTypeIconCatalog")');
+    expect(icons).not.toMatch(/\b(query|invoke|fetch|readFile|stat)\s*\(/);
+  });
+  it("aligns all four column tracks and preserves row height at compact pane widths", () => {
+    expect(styles).toContain("--panel-columns: minmax(0, 1fr) 4rem 5rem 8rem;");
+    expect(styles).toContain("--panel-columns: minmax(0, 1fr) 3rem 4rem 6rem;");
+    expect(styles).toMatch(/\.panel__sort\s*\{[^}]*gap: var\(--space-2\);[^}]*padding-inline: var\(--row-padding-x\);/s);
+    expect(panel).toContain('style={{ height: `${rowHeight()}px` }}');
+    expect(styles).toContain('.row__extension');
+  });
+});

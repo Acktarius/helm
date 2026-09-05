@@ -71,7 +71,7 @@ test.describe("desktop quick-view toggle / cursor sync / restore", () => {
         /^(left|right)$/,
       );
       const cursorRow = page.locator(
-        `[data-testid="pane-${activeBefore}-rows"] .row--cursor .row__name`,
+        `[data-testid="pane-${activeBefore}-rows"] .row--cursor`,
       );
       await page.keyboard.press("ArrowDown");
       await expect(
@@ -79,7 +79,7 @@ test.describe("desktop quick-view toggle / cursor sync / restore", () => {
         "no row carries the cursor after Down — view.quick_toggle would have no target",
       ).toBeVisible({ timeout: 15_000 });
 
-      const cursorName = ((await cursorRow.textContent()) ?? "").trim();
+      const cursorName = ((await cursorRow.getAttribute("aria-label")) ?? "").trim();
       expect(cursorName, "could not read the cursor row's name").not.toBe("");
       expect(
         fixture.entryNames,
@@ -99,8 +99,8 @@ test.describe("desktop quick-view toggle / cursor sync / restore", () => {
 
     const firstCursorName = (
       (await page
-        .locator(`[data-testid="pane-${activeSide}-rows"] .row--cursor .row__name`)
-        .textContent()) ?? ""
+        .locator(`[data-testid="pane-${activeSide}-rows"] .row--cursor`)
+        .getAttribute("aria-label")) ?? ""
     ).trim();
 
     await test.step("2: Ctrl+Q enables quick-view in the inactive pane", async () => {
@@ -164,7 +164,7 @@ test.describe("desktop quick-view toggle / cursor sync / restore", () => {
       await page.keyboard.up("Control");
 
       const cursorNameLoc = page.locator(
-        `[data-testid="pane-${activeSide}-rows"] .row--cursor .row__name`,
+        `[data-testid="pane-${activeSide}-rows"] .row--cursor`,
       );
       // expect.poll, not `.not.toHaveText`: tauri-playwright 0.4.1 matchers
       // poll only toward the positive condition, so the negated form
@@ -172,7 +172,7 @@ test.describe("desktop quick-view toggle / cursor sync / restore", () => {
       // fails a sync that actually works.
       await expect
         .poll(
-          async () => ((await cursorNameLoc.textContent()) ?? "").trim(),
+          async () => ((await cursorNameLoc.getAttribute("aria-label")) ?? "").trim(),
           {
             message: "cursor.down did not move off the pre-toggle row (sync / listing refresh)",
             timeout: 15_000,
@@ -180,7 +180,7 @@ test.describe("desktop quick-view toggle / cursor sync / restore", () => {
         )
         .not.toBe(firstCursorName);
 
-      const secondCursorName = ((await cursorNameLoc.textContent()) ?? "").trim();
+      const secondCursorName = ((await cursorNameLoc.getAttribute("aria-label")) ?? "").trim();
       expect(secondCursorName, "cursor name empty after cursor.down").not.toBe("");
       expect(
         fixture.entryNames,

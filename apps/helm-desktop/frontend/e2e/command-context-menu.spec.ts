@@ -1,3 +1,4 @@
+import { rowNames } from "./helpers/rowNames.ts";
 /**
  * Real-WebKit acceptance for the command-registry file context menu.
  *
@@ -63,15 +64,15 @@ test.describe("command context menu in the real WebKit product", () => {
     await page.evaluate(`(() => {
       const container = document.querySelector(${JSON.stringify(rowsSelector)});
       const row = Array.from(container?.querySelectorAll('.row') ?? []).find((candidate) =>
-        candidate.querySelector('.row__name')?.textContent === ${JSON.stringify(cursorName)}
+        candidate.getAttribute("aria-label") === ${JSON.stringify(cursorName)}
       );
       if (!row) throw new Error(${JSON.stringify(`fixture row is missing: ${cursorName}`)});
       row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
     })()`);
-    await expect(page.locator(`${rowsSelector} .row--cursor .row__name`)).toHaveText(cursorName, {
+    await expect(page.locator(`${rowsSelector} .row--cursor`)).toHaveAttribute("aria-label", cursorName, {
       timeout: ASSERT_TIMEOUT_MS,
     });
-    expect(await page.allTextContents(`${rowsSelector} .row__name`)).toContain(targetName);
+    expect(await rowNames(page, `${rowsSelector} .row`)).toContain(targetName);
 
     async function dispatchContextMenuAt(
       rowName: string,
@@ -81,7 +82,7 @@ test.describe("command context menu in the real WebKit product", () => {
         const container = document.querySelector(${JSON.stringify(rowsSelector)});
         if (!container) throw new Error("originating listbox is missing");
         const row = Array.from(container.querySelectorAll('.row')).find((candidate) =>
-          candidate.querySelector('.row__name')?.textContent === ${JSON.stringify(rowName)}
+          candidate.getAttribute("aria-label") === ${JSON.stringify(rowName)}
         );
         if (!row) throw new Error(${JSON.stringify(`fixture row is missing: ${rowName}`)});
         const bounds = row.getBoundingClientRect();
@@ -135,7 +136,7 @@ test.describe("command context menu in the real WebKit product", () => {
     await renamePrompt.locator(".name-prompt__btn--primary").click();
     await expect(renamePrompt).toHaveCount(0, { timeout: ASSERT_TIMEOUT_MS });
     await expect(async () => {
-      const names = await page.allTextContents(`${rowsSelector} .row__name`);
+      const names = await rowNames(page, `${rowsSelector} .row`);
       expect(names).toContain(renamedName);
       expect(names).not.toContain(targetName);
     }).toPass({ timeout: ASSERT_TIMEOUT_MS });
