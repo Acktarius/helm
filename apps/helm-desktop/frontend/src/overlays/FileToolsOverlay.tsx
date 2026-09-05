@@ -24,6 +24,12 @@ import {
 
 export interface FileToolsOverlayProps {
   purpose: FileToolPurpose;
+  /**
+   * Why this dialog opened instead of the operating system's Properties
+   * dialog. Shown, never swallowed: a fallback the reader cannot see would be
+   * a silent substitution (system-file-properties).
+   */
+  reason?: string | null;
   /** Rendered pane identity, read once when the request is captured. */
   source: () => FileSource | null;
   onClose: () => void;
@@ -116,6 +122,13 @@ export function FileToolsOverlay(props: FileToolsOverlayProps) {
       <header class="shell-overlay__header">
         <h2 class="shell-overlay__title">{TITLES[props.purpose]}</h2>
         <p class="shell-overlay__hint">{HINTS[props.purpose]}</p>
+        <Show when={props.reason}>
+          {(reason) => (
+            <p class="shell-overlay__hint" role="status" data-testid="file-tools-reason">
+              {reason()}
+            </p>
+          )}
+        </Show>
       </header>
 
       <div class="shell-overlay__body">

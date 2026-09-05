@@ -78,6 +78,8 @@ import {
   statusbarConfigProblems,
   type ConfigProblem,
 } from "./overlays/diagnostics";
+import { createPropertiesRouter } from "./overlays/propertiesRoute";
+import { showSystemProperties } from "./overlays/systemProperties";
 import { routeExecutedShellOverlay } from "./overlays/routing";
 import { createShellCommandActivator } from "./shellCommandRoute";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
@@ -649,6 +651,22 @@ function App(props: AppProps) {
   // `file.properties` / `file.open_with` UI entry command executes; the
   // purpose doubles as the open flag so only one file tool is ever up.
   const [fileToolPurpose, setFileToolPurpose] = createSignal<FileToolPurpose | null>(null);
+  // Why Helm's own dialog opened instead of the operating system's, when the
+  // Properties route fell back (system-file-properties). `null` for Open With
+  // and for a system route that was taken.
+  const [fileToolReason, setFileToolReason] = createSignal<string | null>(null);
+  // `file.properties` goes through the core route decision, never straight to
+  // a dialog: the OS dialog when every chosen entry has an OS path and the
+  // route is reachable, Helm's own with the stated reason otherwise.
+  const propertiesRouter = createPropertiesRouter({
+    query,
+    handOff: showSystemProperties,
+    source: () => renderedFileSource(resolveActiveSide()),
+    openFallback: (reason) => {
+      setFileToolReason(reason);
+      setFileToolPurpose("Properties");
+    },
+  });
   // Ctrl+Q quick-view (first-class-file-preview): enablement is CORE
   // workspace state, read from the snapshot — no local flag to drift or be
   // lost on restart. The shell keeps only a reload revision the inactive
@@ -2899,8 +2917,11 @@ function App(props: AppProps) {
       else if (target === "find") setFindOpen(true);
       else if (target === "multi-rename") setMultiRenameOpen(true);
       else if (target === "connections") setConnectionsOpen(true);
-      else if (target === "file-properties") setFileToolPurpose("Properties");
-      else if (target === "open-with") setFileToolPurpose("OpenWith");
+      else if (target === "file-properties") void propertiesRouter.route();
+      else if (target === "open-with") {
+        setFileToolReason(null);
+        setFileToolPurpose("OpenWith");
+      }
     });
   }
 
@@ -2955,6 +2976,7 @@ function App(props: AppProps) {
    *  request itself is released by the dialog's own `CloseFileTool`. */
   function closeFileToolOverlay() {
     setFileToolPurpose(null);
+    setFileToolReason(null);
     focusPaneRows(resolveActiveSide());
   }
 
@@ -3867,6 +3889,7 @@ function App(props: AppProps) {
         {(purpose) => (
           <FileToolsOverlay
             purpose={purpose()}
+            reason={fileToolReason()}
             source={() => renderedFileSource(resolveActiveSide())}
             onClose={() => closeFileToolOverlay()}
           />

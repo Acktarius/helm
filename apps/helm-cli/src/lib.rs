@@ -3532,6 +3532,11 @@ enum Directive {
     QueryApi { query: Query },
     /// `query destination <pane>`: capture the directory for a later import.
     QueryDestination { pane: PaneSide },
+    /// `query properties-route <pane>`: which Properties dialog the pane's
+    /// chosen set would open, and why — `Query::PropertiesRoute` with
+    /// `probe_support`, so the answer reflects whether *this machine* has the
+    /// route. Decides and reports; opens nothing, needs no desktop session.
+    QueryPropertiesRoute { pane: PaneSide },
     /// `query export <pane>`: exact chosen file snapshot, including native paths.
     QueryExport { pane: PaneSide },
     /// `exec <command-id>` / `exec <command-id> <json>`: dispatch a
@@ -3738,11 +3743,12 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     }
                     Ok(Directive::QuerySession)
                 }
-                "export" | "destination" | "window" | "pane-chrome" | "selection" | "cursor" | "path"
+                "export" | "properties-route" | "destination" | "window" | "pane-chrome" | "selection" | "cursor" | "path"
                 | "listing-status" => {
                     let pane = parse_pane(it.next().unwrap_or("").trim())?;
                     Ok(match sub {
                         "export" => Directive::QueryExport { pane },
+                        "properties-route" => Directive::QueryPropertiesRoute { pane },
                         "destination" => Directive::QueryDestination { pane },
                         "window" => Directive::QueryWindow { pane },
                         "pane-chrome" => Directive::QueryPaneChrome { pane },
@@ -3754,7 +3760,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `export`, `destination`, `window`, `pane-chrome`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `discovered-locations`, `connections`, `hotlist`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
+                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `pane-chrome`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `discovered-locations`, `connections`, `hotlist`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
@@ -4493,6 +4499,37 @@ pub fn run_workspace_with_queue(
                     ));
                 };
                 print!("{}", json_record("export", &export)?);
+            }
+            Directive::QueryPropertiesRoute { pane } => {
+                let tab = active_tab_id(&mut ws, &ctx, pane)?;
+                let window = window_for_pane(&mut ws, &ctx, pane)?;
+                let result = handle_query(
+                    Some(&mut ws),
+                    &ctx.registry,
+                    &ctx.keymap,
+                    Query::PropertiesRoute {
+                        source: helm_api::FileSource {
+                            source_id: window.source_id,
+                            pane,
+                            tab,
+                            generation: window.generation,
+                            fallback_index: None,
+                        },
+                        // A scripted session holds no UI lock, and "would this
+                        // machine open the system dialog" is the whole
+                        // question here — so this is the caller that pays for
+                        // the bounded availability probe. The desktop asks the
+                        // same query without it; see the field's doc comment.
+                        probe_support: true,
+                    },
+                )
+                .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+                let QueryResult::PropertiesRoute(route) = result else {
+                    return Err(CliError::Msg(
+                        "properties-route query returned an unexpected result".into(),
+                    ));
+                };
+                print!("{}", json_record("properties-route", &route)?);
             }
             Directive::Exec { id, args } => {
                 let args = if id == "locations.connect" {
