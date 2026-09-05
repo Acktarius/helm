@@ -2372,6 +2372,8 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.19",
  "trash",
+ "windows 0.61.3",
+ "windows-core 0.61.2",
 ]
 
 [[package]]

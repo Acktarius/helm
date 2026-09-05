@@ -8,6 +8,8 @@
 //! - [`editor`] — external editor launch port (`EditorLauncher`, `OsEditorLauncher`, …)
 //! - [`terminal`] — external terminal launch port (`TerminalLauncher`, `OsTerminalLauncher`, …)
 //! - [`opener`] — "open with OS default handler" port (`SystemOpener`, `OsSystemOpener`, …)
+//! - [`file_properties`] — OS properties-dialog handoff port (`SystemProperties`,
+//!   `OsSystemProperties`, `FakeSystemProperties`, `UnsupportedSystemProperties`)
 //! - [`credentials`] — OS keychain port (`CredentialStore`, `OsKeychain`, …)
 //! - [`discovery`] — bounded DNS-SD + WS-Discovery LAN browse (`DiscoveryProbe`, …)
 //! - [`paths`] — Helm data-directory resolution
@@ -54,6 +56,29 @@
 //! [`terminal::FakeTerminal`]. Resolve the program via
 //! [`terminal::resolve_terminal_program`] (`HELM_TERMINAL`, then platform default).
 //!
+//! # Consuming the system-properties port
+//!
+//! ```ignore
+//! use helm_platform::file_properties::{
+//!     FakeSystemProperties, OsSystemProperties, PropertiesError, PropertiesRequest,
+//!     Support, SystemProperties, UnsupportedSystemProperties, MAX_ITEMS,
+//! };
+//! ```
+//!
+//! Production injects [`file_properties::OsSystemProperties`]; tests inject
+//! [`file_properties::FakeSystemProperties`]. Ask
+//! [`file_properties::SystemProperties::support`] first — it is a runtime
+//! check, so a caller can fall back to Helm's own dialog with a reason instead
+//! of promising a window that never appears. `show` is fire-and-forget: `Ok`
+//! means the platform accepted the request and nothing further about the
+//! dialog is asserted or awaited.
+//!
+//! Call `support` **when the user asks for properties**, not eagerly at
+//! startup: on macOS it sends an Apple Event, so the first call can raise the
+//! system's Automation permission prompt (an unanswered prompt reports
+//! unavailable). macOS `show` is also all-or-nothing — one missing path fails
+//! the whole batch — where Linux and Windows are best-effort per item.
+//!
 //! # Consuming the credential port
 //!
 //! ```ignore
@@ -88,6 +113,7 @@ pub mod credentials;
 pub mod discovery;
 pub mod drives;
 pub mod editor;
+pub mod file_properties;
 pub mod file_tools;
 pub mod opener;
 pub mod paths;
