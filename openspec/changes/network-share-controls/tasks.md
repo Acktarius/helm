@@ -12,7 +12,7 @@
 
 ## 4. Places server browser
 
-- [ ] 4.1 Implement persistent server entries, direct connected shortcuts, server drill-in/filter/back/refresh/manual-entry, per-share Open/Connect/Disconnect/Save-or-Edit/Copy actions, readable identities, stale-request/busy guards and accessible keyboard focus with focused regression tests.
+- [x] 4.1 Implement persistent server entries, direct connected shortcuts, server drill-in/filter/back/refresh/manual-entry, per-share Open/Connect/Disconnect/Save-or-Edit/Copy actions, readable identities, stale-request/busy guards and accessible keyboard focus with focused regression tests.
 
 ## 5. Connect to server dialog
 

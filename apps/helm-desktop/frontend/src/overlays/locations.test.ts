@@ -247,7 +247,7 @@ describe("groupLocationItems", () => {
 });
 
 describe("toDiscoveredLocationItems", () => {
-  it("omits only a discovered SMB correlated to a mounted Location", () => {
+  it("retains a server candidate even when one share is mounted", () => {
     const mountedNetworkItem: LocationStripItem = {
       ...openItem,
       kind: "Network",
@@ -287,9 +287,10 @@ describe("toDiscoveredLocationItems", () => {
     ];
     const snapshotBefore = structuredClone(candidates);
 
-    const items = toDiscoveredLocationItems(candidates, [mountedNetworkItem, connectedItem]);
+    const items = toDiscoveredLocationItems(candidates);
 
     expect(items.map((item) => item.label)).toEqual([
+      "Mounted NAS discovery",
       "Saved connection discovery",
       "New NAS",
     ]);

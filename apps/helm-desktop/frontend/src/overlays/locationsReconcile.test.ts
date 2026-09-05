@@ -1,0 +1,38 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import type { NetworkShares, LocationInfo, ConnectionInfo } from "../generated/api";
+import type { LocationStripItem } from "../panel/paneLocations";
+const query = vi.fn();
+vi.mock("../api", () => ({ query: (...args: unknown[]) => query(...args) }));
+vi.mock("../coreCommandGateway", () => ({ execute: vi.fn() }));
+import { createLocationMenuSnapshotRefresh, unprojectedLocationItems } from "./locations";
+const mounted = (id: string, kind: LocationInfo["kind"]): LocationInfo => ({ id, kind, label: id, root: `/${id}`, availability: "Available" });
+const saved: ConnectionInfo = { nickname: "SSH", host: "ssh.test", port: 22, username: "me", kind: "sftp", remote_root: "/", auto_reconnect: false, credential_present: false, location_id: "saved-ssh", connected: false, availability: "Unknown" };
+const network: NetworkShares = { browse_supported: true, truncated: false, servers: [{ host: "nas", label: "nas", address: "smb://nas", truncated: false, shares: [{ host: "nas", share: "Storage", address: "smb://nas/Storage", mounts: [{ location_id: "mount-a", disconnect_supported: true }], saved_nicknames: [] }, { host: "nas", share: "Public", address: "smb://nas/Public", mounts: [{ location_id: "mount-b", disconnect_supported: true }], saved_nicknames: [] }] }] };
+beforeEach(() => { query.mockReset(); });
+it("disconnect then Back cannot resurrect a mount and preserves sibling/local/SFTP rows", async () => {
+  let locations = [mounted("mount-a", "Network"), mounted("mount-b", "Network"), mounted("disk", "Local"), mounted("ssh-mount", "Remote")];
+  query.mockImplementation(async (request: string) => request === "Locations" ? { Locations: locations } : { Connections: [saved] });
+  let current!: { entries: LocationStripItem[]; network: NetworkShares | null };
+  const refresh = createLocationMenuSnapshotRefresh((next) => { current = next; }, vi.fn());
+  await refresh.refresh(network);
+  expect(unprojectedLocationItems(current.entries, current.network).map((item) => item.locationId)).toEqual(["disk", "ssh-mount", "saved-ssh"]);
+  locations = locations.filter((item) => item.id !== "mount-a");
+  const disconnected = structuredClone(network); disconnected.servers[0]!.shares[0]!.mounts = [];
+  await refresh.refresh(disconnected);
+  expect(current.entries.map((item) => item.locationId)).toEqual(["mount-b", "disk", "ssh-mount", "saved-ssh"]);
+  expect(unprojectedLocationItems(current.entries, current.network).map((item) => item.locationId)).toEqual(["disk", "ssh-mount", "saved-ssh"]);
+  expect(current.network!.servers[0]!.shares[1]!.mounts[0]!.location_id).toBe("mount-b");
+});
+it("a late old base read cannot overwrite the post-disconnect pair or publish after close", async () => {
+  let release!: (value: unknown) => void;
+  query.mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
+  query.mockImplementation(async (request: string) => request === "Locations" ? { Locations: [mounted("disk", "Local")] } : { Connections: [] });
+  const publish = vi.fn(); const refresh = createLocationMenuSnapshotRefresh(publish, vi.fn());
+  const old = refresh.refresh(network);
+  const disconnected = { ...network, servers: [] }; await refresh.refresh(disconnected);
+  release({ Locations: [mounted("mount-a", "Network")] }); await old;
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(publish.mock.lastCall?.[0].entries.map((item: LocationStripItem) => item.locationId)).toEqual(["disk"]);
+  expect(publish.mock.lastCall?.[0].network).toBe(disconnected);
+  refresh.dispose(); await refresh.refresh(); expect(publish).toHaveBeenCalledTimes(1);
+});

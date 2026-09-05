@@ -26,6 +26,9 @@ export interface SftpNetworkLocationDraft {
 }
 
 export interface SmbNetworkLocationDraft {
+  intent?: "connect" | "save" | "edit";
+  savedNickname?: string;
+  focusField?: "share";
   type: "smb";
   host: string;
   share: string;

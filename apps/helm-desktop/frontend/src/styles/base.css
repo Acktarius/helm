@@ -3394,3 +3394,64 @@ body {
     animation: none;
   }
 }
+
+/* Places keeps server navigation and share controls in the anchored selector. */
+.network-places {
+  border-top: 1px solid var(--border-subtle);
+}
+.network-places__primary {
+  border: 0;
+  width: 100%;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.network-places__share-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.network-places__share-line .network-places__primary {
+  flex: 1;
+  min-width: 0;
+}
+.network-places__actions-button {
+  flex: 0 0 auto;
+  font-size: var(--text-xs);
+}
+.network-places__actions,
+.network-places__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2);
+}
+.network-places__actions {
+  background: var(--surface-base);
+  border-radius: var(--radius-sm);
+}
+.network-places__actions .shell-overlay__btn {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: left;
+}
+.network-places__back {
+  margin: var(--space-2);
+  max-width: calc(100% - 2 * var(--space-2));
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.locations-menu [data-location-focus]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  background: var(--surface-hover);
+}
+.locations-menu [hidden] {
+  display: none;
+}
+.locations-menu button:disabled {
+  cursor: default;
+  color: var(--text-secondary);
+}

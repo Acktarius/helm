@@ -7,6 +7,7 @@ import type {
   DiscoveredLocationCandidate,
   DiscoveredLocations,
   LocationInfo,
+  NetworkShares,
   QueryResult,
 } from "../generated/api";
 import type { ExecutedPane } from "../keys/resolver";
@@ -47,7 +48,7 @@ export function isInertDiscoveredLocationItem(item: DiscoveredLocationMenuItem):
 export type LocationActivation =
   | {
       kind: "command";
-      commandId: "locations.open" | "connections.connect";
+      commandId: "locations.open" | "connections.connect" | "locations.open_smb_assist";
     }
   | {
       kind: "network-location";
@@ -57,7 +58,7 @@ export type LocationActivation =
 
 export interface LocationActivationHandlers {
   onCancel: () => void;
-  onCommand: (commandId: "locations.open" | "connections.connect") => void;
+  onCommand: (commandId: "locations.open" | "connections.connect" | "locations.open_smb_assist") => void;
   onNetworkLocation: (draft: NetworkLocationDraft) => void;
 }
 
@@ -86,7 +87,12 @@ export interface LocationMenuFlowSink {
 
 /** Load the workspace Locations registry merged with saved connections. */
 export async function loadLocationMenu(): Promise<LocationStripItem[]> {
-    await execute("locations.list", { refresh: true });
+  await execute("locations.list", { refresh: true });
+  return loadCachedLocationMenu();
+}
+
+/** Re-read registry and saved records without starting a refresh command/event loop. */
+export async function loadCachedLocationMenu(): Promise<LocationStripItem[]> {
   const locationsResult: QueryResult = await query("Locations");
   const connectionsResult: QueryResult = await query("Connections");
   if (!("Locations" in locationsResult)) {
@@ -218,20 +224,11 @@ export function groupLocationItems(items: readonly LocationMenuItem[]): Location
   return sections;
 }
 
-/** Convert discovery records into rows, omitting SMB already represented by a mounted row. */
+/** Convert service candidates without conflating a server with its mounted shares. */
 export function toDiscoveredLocationItems(
   candidates: readonly DiscoveredLocationCandidate[],
-  baseItems: readonly LocationStripItem[] = [],
 ): DiscoveredLocationMenuItem[] {
-  const mountedLocationIds = new Set(
-    baseItems
-      .filter((item) => item.action === "open")
-      .map((item) => item.locationId),
-  );
   return candidates
-    .filter((candidate) => candidate.kind !== "smb"
-      || candidate.location_id == null
-      || !mountedLocationIds.has(candidate.location_id))
     .map((candidate) => {
       const action = candidate.kind === "sftp"
         ? "sftp-prefill" as const
@@ -361,4 +358,36 @@ export function confirmCommand(item: LocationStripItem): "locations.open" | "con
   if (item.action === "open") return "locations.open";
   if (item.action === "connect") return "connections.connect";
   return null;
+}
+
+
+export function unprojectedLocationItems(entries: readonly LocationStripItem[], network: NetworkShares | null): LocationStripItem[] {
+  const shares = network?.servers.flatMap((server) => server.shares) ?? [];
+  return entries.filter((item) => item.action === "open"
+    ? !shares.some((share) => share.mounts.some((mount) => mount.location_id === item.locationIdForOpen))
+    : !("nickname" in item && shares.some((share) => share.saved_nicknames.includes(item.nickname))));
+}
+
+/** Publish a base/projection pair together; older reads cannot resurrect removed mounts. */
+export function createLocationMenuSnapshotRefresh(
+  publish: (snapshot: { entries: LocationStripItem[]; network: NetworkShares | null }) => void,
+  reject: (error: unknown) => void,
+) {
+  let alive = true;
+  let request = 0;
+  let latestNetwork: NetworkShares | null = null;
+  return {
+    async refresh(network = latestNetwork): Promise<void> {
+      if (!alive) return;
+      latestNetwork = network;
+      const current = ++request;
+      try {
+        const entries = await loadCachedLocationMenu();
+        if (alive && current === request) publish({ entries, network });
+      } catch (error) {
+        if (alive && current === request) reject(error);
+      }
+    },
+    dispose() { alive = false; request += 1; },
+  };
 }

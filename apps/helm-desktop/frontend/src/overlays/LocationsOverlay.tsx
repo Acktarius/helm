@@ -8,9 +8,9 @@
  * one pane, not a workspace-blocking dialog. Esc and click-outside dismiss;
  * the single `onClose` path tells confirm from cancel via `confirmed`.
  */
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
-import type { DiscoveredLocations } from "../generated/api";
+import type { DiscoveredLocations, NetworkShares } from "../generated/api";
 import { PHOSPHOR_VIEWBOX } from "../icons/phosphor";
 import type { ExecutedPane } from "../keys/resolver";
 import {
@@ -25,10 +25,11 @@ import {
   activateLocationItem,
   clampLocationsIndex,
   createDiscoverySnapshotRefresh,
+  createLocationMenuSnapshotRefresh,
+  unprojectedLocationItems,
   filterLocationItems,
   groupLocationItems,
   handleManualNetworkLocationKey,
-  handleLocationsOverlayKey,
   isDiscoveredLocationItem,
   isInertDiscoveredLocationItem,
   loadLocationMenu,
@@ -40,6 +41,7 @@ import {
   type LocationActivation,
   type LocationMenuItem,
 } from "./locations";
+import { NetworkPlaces } from "./NetworkPlaces";
 import type { NetworkLocationDraft } from "./addNetworkLocation";
 
 export interface LocationsOverlayProps {
@@ -50,9 +52,10 @@ export interface LocationsOverlayProps {
   /** The explicit Locations query succeeded, so pane chrome may reread cached capacity. */
   onLoaded: () => void;
   /** After a successful open/connect — parent closes + refetches workspace. */
-  onConfirm: (commandId: "locations.open" | "connections.connect") => void;
+  onConfirm: (commandId: "locations.open" | "connections.connect" | "locations.open_smb_assist") => void;
   /** Manual and discovered setup open the same typed network-location form. */
   onNetworkLocation: (draft: NetworkLocationDraft) => void;
+  onMutation: (commandId: "locations.disconnect") => void;
   onCancel: () => void;
 }
 
@@ -95,11 +98,13 @@ function MountedLocationDetails(props: { location: MountedLocationItem }) {
 }
 
 export function LocationsOverlay(props: LocationsOverlayProps) {
+  const [networkBusy, setNetworkBusy] = createSignal(false);
+  const [serverView, setServerView] = createSignal(false);
+  const [network, setNetwork] = createSignal<NetworkShares | null>(null);
   const [entries, setEntries] = createSignal<LocationStripItem[] | null>(null);
   const [discovery, setDiscovery] = createSignal<DiscoveredLocations>({ candidates: [], errors: [] });
   const discoveredItems = createMemo(() => toDiscoveredLocationItems(
-    discovery().candidates,
-    entries() ?? [],
+    discovery().candidates.filter((candidate) => candidate.kind !== "smb"),
   ));
   const [discoveryState, setDiscoveryState] = createSignal<"idle" | "loading" | "complete" | "error">("idle");
   const [loadError, setLoadError] = createSignal<string | null>(null);
@@ -112,6 +117,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
   /** Set before `.close()` so the single `onClose` path can tell confirm from cancel. */
   let confirmed: LocationActivation = null;
   let baseReady = false;
+  let baseSnapshotRequested = false;
   let observedRevision = props.locationsRevision;
   const discoveryRefresh = createDiscoverySnapshotRefresh(
     (snapshot) => {
@@ -125,9 +131,17 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
     },
   );
 
+  const baseRefresh = createLocationMenuSnapshotRefresh(
+    (snapshot) => {
+      batch(() => { setEntries(snapshot.entries); setNetwork(snapshot.network); setLoadError(null); });
+      baseReady = true;
+    },
+    (error) => setLoadError(error instanceof Error ? error.message : String(error)),
+  );
+
   function list(): LocationMenuItem[] {
     return filterLocationItems([
-      ...(entries() ?? []),
+      ...unprojectedLocationItems(entries() ?? [], network()),
       ...discoveredItems(),
     ], needle());
   }
@@ -149,6 +163,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
   }
 
   async function pick(item: LocationMenuItem) {
+    if (busy() || networkBusy()) return;
     if (isDiscoveredLocationItem(item) && isInertDiscoveredLocationItem(item)) return;
     if (!isDiscoveredLocationItem(item) && item.action === "none") return;
     setBusy(true);
@@ -159,6 +174,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
         setBusy(false);
         return;
       }
+      if (!dialogRef?.open) return;
       confirmed = outcome;
       requestClose();
     } catch (err) {
@@ -167,13 +183,9 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
     }
   }
 
-  function confirmSelected() {
-    const entry = list()[highlight()];
-    if (!entry) return;
-    void pick(entry);
-  }
 
   function addNetworkLocation() {
+    if (busy() || networkBusy()) return;
     confirmed = manualNetworkLocationActivation();
     requestClose();
   }
@@ -189,19 +201,27 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
   }
 
   function onKeyDown(event: KeyboardEvent) {
-    handleLocationsOverlayKey(event, {
-      cancel: requestClose,
-      confirm: confirmSelected,
-      moveDown: () => setSelected(clampLocationsIndex(highlight() + 1, list().length)),
-      moveUp: () => setSelected(clampLocationsIndex(highlight() - 1, list().length)),
-    });
+    event.stopPropagation();
+    if (event.defaultPrevented) return;
+    if (event.key === "Escape") { event.preventDefault(); requestClose(); return; }
+    const targets = Array.from(dialogRef?.querySelectorAll<HTMLElement>("[data-location-focus]:not(:disabled):not([aria-disabled=true])") ?? [])
+      .filter((element) => element.getClientRects().length > 0);
+    const index = targets.indexOf(document.activeElement as HTMLElement);
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      targets[clampLocationsIndex(index + (event.key === "ArrowDown" ? 1 : -1), targets.length)]?.focus();
+    } else if ((event.key === "Enter" || (event.key === " " && index >= 0)) && !(event.target instanceof HTMLButtonElement)) {
+      event.preventDefault();
+      if (index >= 0) targets[index]?.click();
+      else targets.find((target) => target.classList.contains("locations-menu__row"))?.click();
+    }
   }
 
   createEffect(() => {
     const revision = props.locationsRevision;
     if (revision === observedRevision) return;
     observedRevision = revision;
-    if (baseReady) void discoveryRefresh.refresh();
+    if (baseReady) { void discoveryRefresh.refresh(); void baseRefresh.refresh(); }
   });
 
   onMount(() => {
@@ -210,7 +230,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
     void loadLocationMenuFlow({
       onBase: (loaded) => {
         if (!alive) return;
-        setEntries(loaded);
+        if (!baseReady && !baseSnapshotRequested) setEntries(loaded);
         baseReady = true;
         props.onLoaded();
       },
@@ -225,7 +245,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
     const rect = anchor?.getBoundingClientRect();
     if (dialogRef && rect) {
       dialogRef.style.top = `${Math.round(rect.bottom) + 4}px`;
-      dialogRef.style.left = `${Math.round(rect.left)}px`;
+      dialogRef.style.left = `${Math.max(8, Math.min(Math.round(rect.left), window.innerWidth - dialogRef.offsetWidth - 8))}px`;
     } else if (dialogRef) {
       // No chrome button to anchor to (e.g. QuickView replaced the panel):
       // fall back to a plain centered position rather than the viewport corner.
@@ -244,6 +264,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
       alive = false;
       baseReady = false;
       discoveryRefresh.dispose();
+      baseRefresh.dispose();
       document.removeEventListener("pointerdown", onPointerDown, true);
     });
   });
@@ -258,6 +279,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
       onClose={onDialogClose}
       onKeyDown={onKeyDown}
     >
+      <Show when={!serverView()}>
       <div class="locations-menu__filter">
         <input
           type="search"
@@ -270,7 +292,9 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
           }}
         />
       </div>
+      </Show>
       <div class="locations-menu__body">
+        <Show when={!serverView()}>
         <Show when={error()}>
           {(text) => <p class="locations-menu__error" role="alert">{text()}</p>}
         </Show>
@@ -282,7 +306,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
             <p class="locations-menu__empty">Loading locations…</p>
           </Show>
         }>
-          <ul class="locations-menu__list" role="listbox" aria-label="Mounted and saved locations">
+          <ul class="locations-menu__list" aria-label="Mounted and saved locations">
             <For each={baseSections()}>
               {(section) => (
                 <>
@@ -298,8 +322,11 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
                             "locations-menu__row--active": index() === highlight(),
                             "locations-menu__row--inert": item.action === "none",
                           }}
-                          role="option"
-                          aria-selected={index() === highlight()}
+                          role="button"
+                          tabIndex={item.action === "none" ? -1 : 0}
+                          aria-disabled={item.action === "none"}
+                          data-location-focus
+                          onFocus={() => setSelected(index())}
                           aria-label={locationRowAriaLabel(item)}
                           onClick={() => {
                             setSelected(index());
@@ -331,6 +358,15 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
             </For>
           </ul>
 
+        </Show>
+        </Show>
+        <NetworkPlaces pane={props.pane} locationsRevision={props.locationsRevision} filter={needle()} mounted={entries() ?? []}
+          disabled={busy()} onBusyChange={setNetworkBusy}
+          onDrillChange={setServerView} onSnapshot={(snapshot) => { baseSnapshotRequested = true; void baseRefresh.refresh(snapshot); }}
+          onSetup={(draft) => { confirmed = { kind: "network-location", draft }; requestClose(); }}
+          onOpen={(commandId) => { confirmed = { kind: "command", commandId }; requestClose(); }}
+          onChanged={() => { void baseRefresh.refresh(); props.onLoaded(); props.onMutation("locations.disconnect"); }} />
+        <Show when={!serverView()}>
           <section class="locations-menu__discovered" aria-label="Discovered locations">
             <h3 class="locations-menu__section">Discovered</h3>
             <Show when={discoveryState() === "loading"}>
@@ -355,7 +391,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
                 </p>
               </Show>
             }>
-              <ul class="locations-menu__list" role="listbox" aria-label="Discovered services">
+              <ul class="locations-menu__list" aria-label="Discovered services">
                 <For each={discoveredList()}>
                   {(item) => {
                     const index = () => list().indexOf(item);
@@ -366,8 +402,10 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
                           "locations-menu__row--active": index() === highlight(),
                           "locations-menu__row--inert": isInertDiscoveredLocationItem(item),
                         }}
-                        role="option"
-                        aria-selected={index() === highlight()}
+                        role="button"
+                        tabIndex={isInertDiscoveredLocationItem(item) ? -1 : 0}
+                        data-location-focus
+                        onFocus={() => setSelected(index())}
                         aria-disabled={isInertDiscoveredLocationItem(item)}
                         aria-label={locationMenuItemAriaLabel(item)}
                         onClick={() => {
@@ -378,7 +416,6 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
                         <span class="locations-menu__row-main">
                           <span class="locations-menu__row-title">{item.label}</span>
                           <span class="locations-menu__row-id">{item.host}:{item.port}</span>
-                          <span class="locations-menu__capacity">{item.serviceType}</span>
                         </span>
                         <span class="locations-menu__row-action">{item.actionCopy}</span>
                       </li>
@@ -390,17 +427,19 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
           </section>
         </Show>
       </div>
-      <div class="locations-menu__footer">
+      <div class="locations-menu__footer" hidden={serverView()}>
         <button
           type="button"
           class="shell-overlay__btn"
+          disabled={busy() || networkBusy()}
           data-testid="add-network-location-action"
+          data-location-focus
           onKeyDown={(event) =>
             handleManualNetworkLocationKey(event, addNetworkLocation)
           }
           onClick={addNetworkLocation}
         >
-          Add network location
+          Connect to server
         </button>
       </div>
       <Show when={busy()}>

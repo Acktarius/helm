@@ -3691,6 +3691,7 @@ function App(props: AppProps) {
           pane={locationsPane()}
           locationsRevision={locationsRevision()}
           onLoaded={() => setPaneCapacityRevision((revision) => revision + 1)}
+          onMutation={(commandId) => handleExecutedCommand(commandId)}
           onConfirm={(commandId) => {
             setLocationsOpen(false);
             handleExecutedCommand(commandId);

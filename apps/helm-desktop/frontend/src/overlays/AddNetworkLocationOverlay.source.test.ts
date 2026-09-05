@@ -138,11 +138,11 @@ describe("AddNetworkLocationOverlay production structure", () => {
   });
 
   it("keeps the manual menu action after scrollable content and outside listboxes", () => {
-    const bodyEnd = locations.indexOf('</div>\n      <div class="locations-menu__footer">');
+    const bodyEnd = locations.indexOf('</div>\n      <div class="locations-menu__footer" hidden={serverView()}>');
     const button = locations.indexOf("<button", bodyEnd);
     const lastListbox = locations.lastIndexOf('role="listbox"');
     expect(bodyEnd).toBeGreaterThan(lastListbox);
     expect(button).toBeGreaterThan(bodyEnd);
-    expect(locations.slice(button)).toContain("Add network location");
+    expect(locations.slice(button)).toContain("Connect to server");
   });
 });

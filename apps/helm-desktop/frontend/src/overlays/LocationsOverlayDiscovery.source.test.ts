@@ -50,12 +50,12 @@ describe("unified network-location handoff", () => {
     expect(overlay).not.toContain("props.onNetworkLocation(manualNetworkLocationActivation().draft)");
   });
 
-  it("renders the native manual action after scrollable content and outside both listboxes", () => {
-    const bodyEnd = overlay.indexOf('</div>\n      <div class="locations-menu__footer">');
+  it("renders the native manual action after scrollable content and outside the location lists", () => {
+    const bodyEnd = overlay.indexOf('</div>\n      <div class="locations-menu__footer" hidden={serverView()}>');
     const addButton = overlay.indexOf("<button", bodyEnd);
     expect(bodyEnd).toBeGreaterThan(overlay.indexOf('aria-label="Discovered services"'));
     expect(addButton).toBeGreaterThan(bodyEnd);
-    expect(overlay.slice(addButton)).toContain("Add network location");
+    expect(overlay.slice(addButton)).toContain("Connect to server");
     expect(overlay.slice(addButton)).toContain("onClick={addNetworkLocation}");
     expect(overlay.slice(addButton)).toContain(
       "handleManualNetworkLocationKey(event, addNetworkLocation)",
