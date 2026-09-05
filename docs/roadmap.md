@@ -1,109 +1,206 @@
-# Post-V2 roadmap assessment (proposal)
+# Helm roadmap: first stable release and beyond
 
-Status: **proposal, not committed scope.** V2 scope is fixed in [V2-PLAN.md](V2-PLAN.md);
-this document assesses what comes after and proposes additions/reordering for the
-V3+ horizon (V2-PLAN §7). Each candidate still gets its own grilling, OpenSpec
-proposal, and plan when its release comes — nothing here skips that.
+Updated: **2026-09-05**, following the networking share-controls and release
+assessments. Status: **proposed priorities, not committed implementation scope**.
+Each substantial feature needs its own OpenSpec proposal and acceptance criteria.
+This replaces the earlier post-V2 assessment without silently amending the
+historical decisions in [V2-PLAN.md](V2-PLAN.md).
 
-Sources: Helm capability inventory (code + `openspec/specs/`, 2026-08), Total
-Commander feature analysis, and a competitive scan of Double Commander, Directory
-Opus, XYplorer, Krusader, far2l, fman, muCommander, One Commander, Files, Yazi,
-superfile, nnn, xplr, broot, Spacedrive, television, and adjacent CLI tools
-(fzf, zoxide, ripgrep, rclone, bat, lazygit).
+“First stable release” means a public release confidently recommended for daily
+work. It does not reset the repository's current `2.2.0` version number.
+Implementation milestones, version numbers, and release evidence are separate facts.
 
-## 1. Where Helm stands vs Total Commander
+## 1. Direction, audience, and strengths
 
-**At or past parity today:** dual-pane + tabs, TC-exact selection model, persistent
-crash-safe job queue (TC's background transfer manager, more robust), archives as
-directories (zip/tar read+write; 7z/rar read), SFTP built in (TC needs a WFX
-plugin), streaming find with content search + feed-to-listbox, streaming internal
-viewer, quick view, multi-rename with live preview, hotlist/history, keymaps as
-data, headless core with full CLI parity, CI-enforced 100k-entry budgets.
+The recommended first audience is **keyboard-oriented users managing local files,
+large directories, NAS shares, and SSH servers**. Helm has enough core functionality
+to aim for a stable release; the immediate priority is completing everyday
+workflows and proving them on supported machines.
 
-**Still missing vs TC (moat gaps):** directory sync/compare, compare by content,
-regex multi-rename, branch view, custom/plugin columns, internal editor, button
-bar / user commands, thumbnails view, drag-out-to-OS, plugin ecosystem.
+**Fast navigation through large directories is a core product strength.** The
+user's experience of Helm as exceptionally fast is a reason to choose it, not
+merely an internal engineering detail. Pair that speed with understandable
+operations and safe recovery: **navigate large directories quickly, understand
+what will happen, and recover safely when something goes wrong**.
 
-**Where TC is structurally weak (our opening):** Windows-only desktop, no fuzzy
-navigation, no undo for file ops, no git awareness, no cloud providers natively,
-no end-user scripting (DLL plugins only), dated viewer, no terminal image
-previews.
+Protect this strength as the product grows. Git status, custom columns,
+thumbnails, document previews, and network metadata must stay bounded and run
+outside the critical navigation path. Test responsiveness while listings arrive,
+filters change, keys repeat, and background transfers run; do not measure only
+the time to produce a finished listing.
 
-## 2. What the competition proves valuable
+Make speed visible in release material through a reproducible large-directory
+demo and benchmark. Compare equivalent workloads on the same hardware, storage,
+cache conditions, and display environment; report first usable view, navigation,
+filter/sort response, and resource usage. Helm's fast large-directory behavior is
+an observed strength; a claim that most competitors are slower needs comparative
+evidence rather than inference from implementation or CI tests.
 
-Recurring themes across modern projects (Yazi, Spacedrive, superfile, XYplorer,
-Opus, lazygit): async-everything with progress/cancel (Helm already has this);
-**fuzzy-first navigation**; **rich previews** (terminal image protocols matured —
-kitty/Sixel/iTerm2 work even in Windows Terminal); **tags/virtual collections**;
-**multi-level undo and operation preview**; **git status in the file view**;
-cloud/remote as first-class VFS (OpenDAL, rclone); end-user scripting (Lua/WASM,
-not native DLLs).
+Desktop integration and release hardening come first, fast folder jumping next,
+and comparison is the next major feature. Broad feature parity with every
+established manager is not the release criterion.
 
-The unoccupied niche Helm targets: **dual-pane, TC keymap, async, preview-rich** —
-mc/far2l have the panes but no media previews; Yazi has previews but single-pane
-Miller style.
+## 2. Current implementation
 
-## 3. Proposed candidates
+This inventory uses current code, capability specs, and archived changes.
+“Implemented” does not mean every platform has passed fresh release acceptance.
+See the [user guide](user-guide.md) for behavior and limits.
 
-Ordered by value-per-effort; T1 = strongest. "Horizon" marks items already in
-V2-PLAN §7 that this assessment argues to reorder.
+| Area | Implemented now | Remaining boundary |
+|---|---|---|
+| Large-directory navigation | Windowed listings, virtualized rendering, filter/sort budgets, and responsive keyboard navigation; user-observed fast large-directory browsing | Preserve responsiveness under added metadata work; collect comparable real-machine evidence before publishing relative speed claims |
+| Navigation and interface | Dual panes, tabs, TC-style selection, hotlist/history, quick filter, fuzzy command palette, configurable keys, themes, mouse controls, and internal drag-and-drop | No unified fuzzy jump across known folders; internal drag-and-drop does not provide OS drag-in/out |
+| File operations | Copy, move, rename, create, trash/permanent delete, queue progress, conflicts, pause/resume/cancel, and durable recovery machinery | Current real-machine and failure-path acceptance remains a release responsibility |
+| Undo | One durable workspace-global step through `file.undo`, including supported overwrite restoration | No multi-step history or redo; provider proofs and exact trash receipts govern availability |
+| Archives | ZIP/TAR/TAR.GZ browsing and writing, 7z reading, optional RAR reading | No 7z/RAR creation; RAR is off by default behind the `unrar` feature |
+| Search and preview | Name/content find, regex name matching, results in a pane, F3/Ctrl+Q text/hex/image previews, basic syntax highlighting, text search, goto, and wrapping | Document cards are not PDF/Office rendering; no full Markdown/CSV presentation; viewer search remains literal and single-line |
+| Batch rename | Live preview, literal replacement, counters, case conversion, and supported global undo | Regex replacement, name/extension templates, reusable presets, and editor-driven bulk rename remain candidates |
+| Networking | Built-in SFTP and credential/host-key handling, saved connections, discovery, reconnect-before-restore, exact SMB identity, persistent server browsing, and per-share controls | SMB credentials/mounts remain OS-owned; discovery cannot guarantee every server is reachable or discoverable |
+| Network setup | Address-first Connect to server, preserved protocol drafts, explicit saving, invoking-pane continuity, share browsing/manual entry, selected-share disconnect | Linux disconnect covers supported GVfs mounts; Windows disconnect is mapped-drive-only; macOS share enumeration is unsupported |
+| Frontends | Desktop, CLI, and a TUI with browsing, operations, viewer, search, connection manager, and quick filter over shared core capabilities | Shared core does not establish identical presentation or live platform coverage |
+| Distribution | Installer workflow, CLI/native UI harnesses, fault/recovery tests, performance instruments, and static TUI packaging | Signing deployment, clean-machine acceptance, GPU coverage, and fresh release-window soak need separate evidence |
 
-### Tier 1 — propose for the next 1–2 releases
+Corrections to the previous roadmap:
 
-| # | Candidate | Why | Cost notes |
-|---|-----------|-----|------------|
-| R1 | **Multi-level operation undo** | TC has none; XYplorer users cite it as top-tier. The ops journal already records enough to replay in reverse; trash makes delete trivially reversible. Strongest "better than TC" claim, on-brand with P4 reliability. | Medium — journal replay + `job.undo` command; needs failure-mode spec (what if target changed since?) |
-| R2 | **Fuzzy-first navigation** | Universal jump: fuzzy over paths, history, hotlist, tabs, find results (television-style channels) + zoxide-style frecency in the hotlist. `Query::Commands` fuzzy backend already exists. Biggest daily-driver UX win. | Low-medium — extend existing query machinery |
-| R3 | **Syntax-highlighted viewer** | ViewerSession already produces "best-effort syntax spans" — finish it (syntect or tree-sitter per tech-stack grilling), add markdown-render and CSV-align modes. `bat` sets the bar; makes F3 feel 2026. | Low-medium — viewer internals exist |
-| R4 | **Git awareness in listing** | Status emblem/column (modified, untracked, branch). Yazi/broot/Files all ship it; TC never will. Speaks to the dev audience. Start directory-level, opt-in. | Medium — metadata layer must not break P1 budgets; measure |
-| R5 | **Regex + `$EDITOR` bulk rename** | Closes a noted TC-parity gap (regex deferred out of MVP, not out of product). The vidir pattern (edit selection as a file, diff on save) costs little and power users love it. | Low |
+- **Undo already exists.** R1 now means extending history. Trash reversal is
+  conditional, not trivial; see [ADR-0084](adr/0084-global-undo-is-one-durable-operation-slot.md).
+- **Basic syntax highlighting and image previews already exist.** R3 now means
+  richer document presentation.
+- **LAN discovery, SFTP reconnect-before-restore, and SMB share management have
+  progressed beyond the old blanket deferrals.** See [ADR-0095](adr/0095-os-assisted-smb-lifecycle-uses-exact-share-identity.md)
+  for exact identity and OS capability limits.
+- **The TUI is no longer just a skeleton.** Desktop release acceptance still needs
+  desktop-specific evidence.
+- Earlier claims of superior reliability, an unoccupied market niche, or features
+  competitors “never will” implement were not demonstrated and are not product claims.
 
-### Tier 2 — strong, mostly sequencing decisions
+## 3. Competitive reference points
 
-| # | Candidate | Why | Cost notes |
-|---|-----------|-----|------------|
-| R6 | **Compare by content, then sync/compare dirs** (horizon — propose pulling ahead of Ask Helm/Rules) | TC moat feature; backup/verification workflows. BLAKE3 streaming compare first, directory sync second. | High for sync; medium for compare-only |
-| R7 | **User commands + configurable button bar** | Bind shell commands with placeholders (`%P`, selected list) as settings data; surface in button bar / context menu. 80% of TC button-bar and Krusader UserActions value; the honest interim answer to "no plugin API yet". | Low-medium — registry + menu are already data-driven |
-| R8 | **Checksums + duplicate finder** | Hash columns (BLAKE3) + find-duplicates mode over the existing walk. Shares hashing code with R6. Opus/muCommander ship it; TC doesn't natively. | Medium |
-| R9 | **Custom columns as data** | TOML column sets (built-in types first: git status, hash, image dimensions). Windowed listing makes metadata columns cheap. Don't wait for a plugin API. | Medium |
-| R10 | **Terminal image/media preview (helm-tui)** | kitty/Sixel/iTerm2 preview in quick view + viewer. The exact niche nobody occupies: TC keymap + async + preview-rich terminal manager. | Medium-high — lands with V2-c viewer work or just after |
-| R11 | **Branch view (Ctrl+B)** | Flattened recursive view via the FindSession virtual-listing machinery. Classic TC moat feature, low architectural risk. | Low-medium |
+The September assessment used official product documentation and Helm's code,
+not a fresh hands-on test of every product. Priorities are product judgments;
+there is no completed comparative performance ranking in this assessment.
 
-### Tier 3 — strategic, spike-first
+| Reference | Relevant capabilities | Lesson for Helm |
+|---|---|---|
+| [Total Commander](https://www.ghisler.com/) | File comparison, directory synchronization, advanced rename, custom columns, thumbnails, extensive archive support | Comparison/sync is a major missing workflow for experienced TC users |
+| [Double Commander](https://doublecmd.github.io/doc/en/about.html) | Cross-platform dual panes, synchronization, configurable tools, TC plugin support | Cross-platform TC-style browsing alone is not a unique reason to switch |
+| [Directory Opus](https://www.gpsoft.com.au/) | Configurable actions, metadata tools, duplicate finding, synchronization, external-tool integration | Users value completing a whole workflow inside their file manager |
+| [Dolphin](https://apps.kde.org/dolphin/) | Desktop integration, multiple views, custom actions, remote locations, integrated terminal | Ordinary desktop interactions deserve attention alongside power features |
+| [Yazi](https://yazi-rs.github.io/docs/quick-start/) | Folder jumping through fzf/zoxide, file information, shell commands, link creation | Fast navigation and useful tool integration create daily value |
 
-| # | Candidate | Why | Cost notes |
-|---|-----------|-----|------------|
-| R12 | **Cloud VFS via OpenDAL** (horizon: "cloud providers") | One crate → S3/GDrive/Dropbox/OneDrive/WebDAV behind the existing VfsProvider trait; the bet Spacedrive made. Spike before committing; rclone interop is the fallback escape hatch (nnn/Yazi precedent). | Spike first; medium-high |
-| R13 | **Operation preview / dry-run** | Pre-flight size/count/conflict summary for copy/move/sync (Spacedrive "transactional actions"). Queue + journal make `queue preview` natural; reinforces the reliability brand. | Medium |
-| R14 | **Lua/WASM plugin layer** | TC's moat is WCX/WFX/WLX/WDX, but native DLLs are its ceiling. WASM-sandboxed (or Lua) previewers/columns/VFS providers, headless-first and socket-safe per P2. Post-V3, but shape `helm-api` evolution toward it early. | High — needs its own ADR set |
-| R15 | **Thumbnails view** | TC parity item; polish, not moat. After V2-d identity pass settles. | Medium |
+Helm's combination of large-directory speed, keyboard-oriented dual panes,
+desktop/terminal access, and recovery-aware operations is the proposed reason
+to switch. Validate that positioning with outside users and matched benchmarks.
 
-## 4. Proposed V3+ sequencing
+Keep adjacent tools in view: Beyond Compare for comparison, fzf/zoxide for
+navigation, ripgrep/bat for search/preview, and rclone for remote integration.
+These are design references or possible integrations, not selected dependencies
+or promises to replace them.
 
-V2-PLAN §7 order: Helm Index → Ask Helm → Rules → Helm Send → remote core →
-sync/compare → cloud → tags → portable mode. This assessment proposes:
+## 4. Recommended priority order
 
-1. **V3: the "better than TC" release** — R1 undo (flagship), R2 fuzzy nav,
-   R3 viewer highlighting, R5 regex/bulk rename. Cohesive story: *reversible,
-   fuzzy, modern*. All headless-first, all CLI-provable.
-2. **V4: sync/compare release** — R6 (flagship) + R8 checksums/duplicates
-   (shared hashing) + R13 operation preview.
-3. **V5: cloud release** — R12 OpenDAL spike → providers (flagship) + R11
-   branch view + R9 custom columns as filler.
-4. **V6+: Helm Index, then the V2-PLAN §7 remainder** (Ask Helm spike-first,
-   Rules, Helm Send, remote core, tags/collections, portable mode), re-grilled
-   per release. R14 plugin layer gets its ADR discussion once `helm-api`
-   stabilizes; R10 rides with V2-c/V2-d or V3, whichever fits.
+Existing R1–R15 identifiers are retained; their numbers no longer indicate
+priority. R16–R18 are additions from the release assessment. Scope notes identify
+complexity, not delivery estimates.
 
-Rationale for reordering: Helm Index and Ask Helm are differentiators but large
-and unproven; R1–R6 close the loudest TC moat gaps with infrastructure Helm
-already has, and they compound the reliability story (undo → preview → verified
-sync) that P4 makes credible.
+| Priority | Candidate | User value and initial scope | Scope considerations |
+|---|---|---|---|
+| 1 — release essential | **R16: Desktop file interchange** | Copy/cut/paste files between Helm and the system manager; drag into an editor/upload window and accept supported external drops | Current internal drag-and-drop and text clipboard actions are not a system file clipboard flow. Specify native formats, copy/move behavior, remote-file limits, and platform coverage |
+| 2 — release essential | **R17: File information and external tools** | Useful Properties, reliable Copy Path/Names, Open With, permissions and link targets where relevant | F4/system-open are foundations, not a complete Open With or Properties experience. Inspect metadata before proposing permission mutation or elevation |
+| 3 — highest daily productivity gain | **R2: One fast Go to search** | Jump among recent folders, favorites, tabs, and saved locations by typing part of a name | Complements fast browsing inside large directories. Start with known locations; no global index is required. Consider find results and usage-based ranking later |
+| 4 — highest-value major feature | **R6: File/folder comparison, then explicit sync** | Answer “What differs between this folder and Atheneum?” with left-only, right-only, changed, identical, and unreadable states | Start read-only. Distinguish content-verified equality from metadata-based similarity; add mutation in separate stages |
+| 5 — bounded workflow improvement | **R5: Better batch rename** | Regex replacement, name/extension templates, reusable presets over the live preview | Preserve collision checks and safe undo. Editor-driven bulk rename is a follow-up, not assumed low-cost |
+| 6 — audience dependent | **R3: Richer document previews** | PDF pages, readable CSV tables, rendered Markdown reduce switching applications | Extend working image/text/highlighting surfaces; bound parsing, treat content as untrusted, and review dependencies |
 
-## 5. Explicit non-changes
+R16 and R17 are recommended additions to the stable-release bar. They do not
+retroactively change V2's exclusion of guaranteed OS drag-out; a new change must
+define supported behavior explicitly. Outside testing may identify a recurring
+blocker that warrants adjusting this order.
 
-- In-app SMB stays deferred (ADR-0038; revisit when a pure-Rust SMB crate
-  matures). SFTP pooling, NAS auto-appear: unchanged deferrals.
-- No theme marketplace; thumbnails (R15) only after V2-d.
-- One flagship per release (V2-PLAN D2) is preserved — T1 bundles are filler
-  around a single flagship, not parallel flagships.
+### R6 stages: comparison before synchronization
+
+1. **Read-only comparison:** compare files/folder trees, optionally recursively,
+   with bounded progress/cancellation and explicit unreadable or uncertain results.
+   Offer content verification when metadata is insufficient.
+2. **Copy selected differences:** choose direction and items, review the resulting
+   plan, then use normal queued operations and conflict handling.
+3. **Saved one-way synchronization plans:** preview every copy, replacement, and
+   deletion; recheck assumptions before execution. A partial or failed scan must
+   never be interpreted as proof that a source item was deleted.
+4. **Automatic two-way sync:** later investigation, outside the initial comparison
+   feature. Conflict history, concurrent edits, and deletion propagation need a
+   separate design.
+
+**R13 operation preview** belongs alongside the mutating stages: counts, sizes
+where known, conflicts, and destructive effects before execution. A journal alone
+does not prove that a synchronization plan or inverse is safe.
+
+## 5. Stable-release readiness gates
+
+These are proposed criteria and evidence to collect, not assertions that every
+item currently fails. Existing release rules remain binding; completed feature
+tests do not replace release acceptance.
+
+| Gate | Evidence required |
+|---|---|
+| **G1: Defined support promise** | Publish supported OS versions, architectures, and capability limits. Test install, upgrade, launch, file operations, and networking on every advertised stable platform. A proven Linux stable release with Windows/macOS previews is an option if support capacity warrants it, not a platform decision already made |
+| **G2: Fresh reliability and performance evidence** | Meet the full release-window [soak rule](soak.md#release-rule), record failures/skips honestly, and verify the documented GPU/scrolling gate on suitable hardware. Exercise interruption, disk-full, permission errors, cancellation, and recovery. Add a reproducible large-directory performance showcase and matched competitor measurements before making relative speed claims |
+| **G3: Installation and updates** | Verify actual artifacts, signing/notarization where applicable, clean-machine launch, uninstall behavior, and upgrades preserving settings/saved locations. Provide a dependable documented update path; automatic updating is an option, not the only path. Audit deployed signing rather than inferring it from optional-secret support in [packaging.md](packaging.md) |
+| **G4: Usability and security** | Exercise keyboard-only workflows, focus restoration, scaling/high DPI, screen-reader names/navigation, and actionable recovery UI. Review previews, archives, credentials, external-tool arguments, and desktop command access for security. Fix reproduced defects; test count alone is not usability/security evidence |
+| **G5: Outside daily use** | Recruit a small mix of TC users and ordinary desktop users. Record the task, why they returned to another manager, severity/frequency, and acceptable workarounds. Use recurring blockers to choose final additions and retest the same workflows after fixes |
+
+The networking change passed workspace/scoped checks and isolated native UI and
+headless lifecycle tests. It did not establish live Windows/macOS SMB coverage or
+a fresh full release soak. [Soak records](soak.md), [MVP history](MVP-PLAN.md), and
+the [V2 GPU decision](V2-PLAN.md) distinguish prior runs, waivers, and hardware gaps;
+they are not automatically current release clearance.
+
+**R18: Release hardening** coordinates G1–G5: track evidence, resolve observed
+defects, reconcile stale documentation, and define the release/support statement.
+New external test infrastructure needs separate scope. This roadmap does not
+authorize provisioning services or publishing a release.
+
+## 6. Retained follow-up candidates
+
+Choose these against observed needs; do not automatically bundle them into a release.
+
+| ID | Candidate | Value and constraints |
+|---|---|---|
+| R1 | Multi-step undo and possible redo | Extend the existing step with a design for backup retention/storage limits, intervening edits, provider proofs, and recovery. Lower priority than completing everyday workflows |
+| R4 | Git-aware listings | Optional status/branch information. Background metadata must preserve navigation and listing budgets |
+| R7 | User commands and optional configurable toolbar | Actions over folders/selections through palette, menus, or keys. Define structured arguments and safe substitution before shell flexibility; a toolbar is optional |
+| R8 | Checksums and duplicate finding | Verification and cleanup; may share bounded work with R6. Finding duplicates does not authorize deletion |
+| R9 | Custom columns | Built-in metadata sets first. Lazy retrieval needs performance evidence; windowed rendering does not make metadata cheap |
+| R10 | Terminal image/media preview | Supported terminal protocols with readable fallbacks. Investigate terminal/SSH constraints first |
+| R11 | Branch view | Flatten recursive results for cross-directory operations. Define identities, target paths, and stale-result behavior |
+| R12 | Cloud/remote provider expansion | Investigate OpenDAL or rclone integration. Verify each provider's authentication, capabilities, consistency, and write semantics; no library or provider breadth is promised |
+| R13 | General operation preview/dry-run | Extend comparison/sync preview to operations where it helps a meaningful user decision |
+| R14 | Plugin layer | Investigate Lua/WASM or another boundary after concrete extension needs emerge. Isolation, compatibility, packaging, and support are substantial work |
+| R15 | Thumbnail/grid browsing | Useful for media-heavy users if testing supports it; bound decoding/caching and preserve navigation speed and keyboard access |
+
+Other strategic candidates remain: Helm Index, Ask Helm, watched-folder Rules,
+Helm Send, remote core over SSH, tags/collections, and portable mode. An internal
+editor and broader protocols are optional future work. AI features, a plugin
+marketplace, cloud-provider breadth, and an internal editor should not delay the
+first stable release.
+
+## 7. Proposed sequence and decision boundaries
+
+1. **Complete everyday use and release hardening:** R16, essential R17 actions,
+   and R18/G1–G5. Fix outside-user blockers, document support, and demonstrate
+   large-directory speed without introducing navigation regressions.
+2. **Make navigation a reason to stay:** R2, with R5 as a bounded companion where
+   it fits. Begin with known-folder jumping instead of a new indexing service.
+3. **Deliver comparison as the next flagship:** R6 read-only, then selected copying
+   and saved one-way plans with R13. R8 follows if shared work and demand justify it.
+4. **Choose the next focus from evidence:** R3 for document-heavy use, R4/R7 for
+   developer/tool workflows, or another candidate supported by feedback.
+
+Assign release numbers only after scope and evidence are agreed. Retain one major
+feature per release. Changes to historical V2 exclusions need a written amendment
+if a release is explicitly scoped as V2.
+
+Keep the headless core, shared commands, bounded frontend data, and failure/recovery
+requirements. SMB stays OS-assisted under ADR-0038/ADR-0095; this roadmap proposes
+no in-process SMB provider. Dependency, architecture, platform-support, and
+publication decisions remain explicit work, not implications of a candidate list.
