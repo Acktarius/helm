@@ -56,3 +56,8 @@ describe("AddNetworkLocationOverlay shell styling", () => {
     expect(modalStyles).not.toMatch(/#[0-9a-f]{3,8}\b/i);
   });
 });
+
+it("groups form fields without a browser-default fieldset border", () => {
+  expect(modalStyles).toMatch(/\.add-network-location-overlay__fieldset\s*\{[^}]*border: 0;/);
+  expect(modalStyles).toMatch(/\.add-network-location-overlay__fieldset\s*\{[^}]*gap: var\(--space-3\);/);
+});

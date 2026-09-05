@@ -2408,9 +2408,24 @@ body {
   gap: var(--space-3);
 }
 
+.add-network-location-overlay__fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.add-network-location-overlay details > summary {
+  cursor: pointer;
+  padding: var(--space-2) 0;
+}
+
 .add-network-location-overlay__address {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(6rem, auto) minmax(0, 1fr);
   align-items: center;
   gap: var(--space-2);
 }
@@ -3415,6 +3430,9 @@ body {
 .network-places__share-line .network-places__primary {
   flex: 1;
   min-width: 0;
+}
+.network-places__share-line .locations-menu__row-action {
+  align-self: center;
 }
 .network-places__actions-button {
   flex: 0 0 auto;

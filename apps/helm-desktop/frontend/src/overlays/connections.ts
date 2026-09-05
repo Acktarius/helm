@@ -37,6 +37,7 @@ export type HostKeyPrompt =
   | { kind: "mismatch"; host: string; port: number };
 
 export interface ConnectionsSnapshot {
+  connectSucceeded: boolean;
   connections: ConnectionInfo[];
   form: ConnectionFormState;
   /** Nickname being edited, or null when the form is for create. */
@@ -71,7 +72,8 @@ export interface ConnectionsController {
   save: () => Promise<void>;
   delete: (nickname: string) => Promise<void>;
   connect: (nickname: string) => Promise<void>;
-  submitPassword: (password: string) => Promise<void>;
+  connectEndpoint: (endpoint: ConnectionFormState, pane?: "left" | "right") => Promise<void>;
+  submitPassword: (password: string, storePassword?: boolean) => Promise<void>;
   abortPassword: () => void;
   acceptHostKey: () => Promise<void>;
   abortHostKey: () => void;
@@ -208,6 +210,7 @@ function errorMessage(err: unknown): string {
 
 function emptySnapshot(): ConnectionsSnapshot {
   return {
+    connectSucceeded: false,
     connections: [],
     form: defaultConnectionForm(),
     editingNickname: null,
@@ -230,6 +233,9 @@ type PendingConnect =
       username: string;
       remote_root: string;
       password: string;
+      direct?: boolean;
+      pane?: "left" | "right";
+      storePassword?: boolean;
     };
 
 /**
@@ -242,6 +248,7 @@ export function createConnectionsController(deps: {
   let state = emptySnapshot();
   let fetchGeneration = 0;
   let pendingConnect: PendingConnect | null = null;
+  let endpointContext: { pane?: "left" | "right" } | null = null;
   let knownHostsPath: string | null = null;
 
   function hostKeyArgs(acceptNew: boolean): Record<string, unknown> {
@@ -360,7 +367,7 @@ export function createConnectionsController(deps: {
         },
       });
       pendingConnect = null;
-      state = { ...state, hostKeyPrompt: null, passwordPrompt: null };
+      state = { ...state, connectSucceeded: true, hostKeyPrompt: null, passwordPrompt: null };
       await fetchList({ loading: false });
     } catch (err) {
       const prompt = hostKeyPromptFromError(err);
@@ -389,7 +396,8 @@ export function createConnectionsController(deps: {
             username: pending.username,
             password: pending.password,
             remote_root: pending.remote_root,
-            store_password: true,
+            store_password: pending.storePassword ?? true,
+            ...(pending.pane ? { pane: pending.pane } : {}),
             ...hostKeyArgs(acceptNew),
           },
         },
@@ -399,7 +407,7 @@ export function createConnectionsController(deps: {
       // succeeds so core replaces the deterministic mount with the saved
       // nickname as its Location label; otherwise PaneChrome falls back to
       // `user@host` for every first-time saved connection.
-      await deps.dispatch({
+      if (!pending.direct) await deps.dispatch({
         Execute: {
           id: "connections.connect",
           args: {
@@ -409,9 +417,17 @@ export function createConnectionsController(deps: {
         },
       });
       pendingConnect = null;
-      state = { ...state, hostKeyPrompt: null, passwordPrompt: null };
+      state = { ...state, connectSucceeded: true, hostKeyPrompt: null, passwordPrompt: null };
       await fetchList({ loading: false });
     } catch (err) {
+      if (pending.direct && pending.password === "" && err instanceof CoreError && err.api.kind === "CredentialMissing") {
+        pendingConnect = null;
+        state = { ...state, loading: false, error: null, passwordPrompt: {
+          nickname: pending.nickname, host: pending.host, port: pending.port,
+          username: pending.username, remote_root: pending.remote_root,
+        } };
+        return;
+      }
       const prompt = hostKeyPromptFromError(err);
       if (prompt) {
         state = { ...state, loading: false, hostKeyPrompt: prompt, error: null };
@@ -423,7 +439,14 @@ export function createConnectionsController(deps: {
     }
   }
 
+  async function connectEndpoint(endpoint: ConnectionFormState, pane?: "left" | "right"): Promise<void> {
+    endpointContext = { pane };
+    state = { ...state, connectSucceeded: false, loading: true, error: null, hostKeyPrompt: null, passwordPrompt: null };
+    await dispatchPasswordConnect({ ...endpoint, mode: "password", password: "", direct: true, pane, storePassword: false }, false);
+  }
+
   async function connect(nickname: string): Promise<void> {
+    endpointContext = null;
     const entry = findEntry(nickname);
     if (entry == null) {
       throw new Error(`unknown connection: ${nickname}`);
@@ -452,7 +475,7 @@ export function createConnectionsController(deps: {
     await dispatchKeychainConnect(nickname, false);
   }
 
-  async function submitPassword(password: string): Promise<void> {
+  async function submitPassword(password: string, storePassword = true): Promise<void> {
     const prompt = state.passwordPrompt;
     if (prompt == null) {
       throw new Error("no password prompt open");
@@ -467,6 +490,8 @@ export function createConnectionsController(deps: {
         username: prompt.username,
         remote_root: prompt.remote_root,
         password,
+        storePassword,
+        ...(endpointContext ? { direct: true, pane: endpointContext.pane } : {}),
       },
       false,
     );
@@ -557,6 +582,7 @@ export function createConnectionsController(deps: {
     save,
     delete: deleteConnection,
     connect,
+    connectEndpoint,
     submitPassword,
     abortPassword: () => {
       state = { ...state, passwordPrompt: null };

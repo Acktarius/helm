@@ -16,7 +16,7 @@
 
 ## 5. Connect to server dialog
 
-- [ ] 5.1 Implement address-first parsing and preserved protocol drafts, SMB share picker/manual entry, consistent Connect and open and Save only, explicit save/startup dependency, SFTP keychain/password/host-key flow and target-pane continuity, Advanced/details/footer layout, connection-manager SMB disconnect, and focused failing-first tests.
+- [x] 5.1 Implement address-first parsing and preserved protocol drafts, SMB share picker/manual entry, consistent Connect and open and Save only, explicit save/startup dependency, SFTP keychain/password/host-key flow and target-pane continuity, Advanced/details/footer layout, connection-manager SMB disconnect, and focused failing-first tests.
 
 ## 6. Product acceptance
 

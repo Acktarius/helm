@@ -596,7 +596,7 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
                         Connect
                       </button>
                     </Show>
-                    <Show when={entry.connected && entry.kind !== "smb"}>
+                    <Show when={entry.connected}>
                       <button
                         type="button"
                         class="shell-overlay__btn"

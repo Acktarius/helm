@@ -593,3 +593,33 @@ describe("sftpLocationId", () => {
     );
   });
 });
+
+describe("Connect to server one-time authentication", () => {
+  const endpoint = { ...defaultConnectionForm(), host: "files.example", username: "alice", remote_root: "/work", nickname: "alice@files.example" };
+  it("uses keychain directly without saving or rebuilding a location id", async () => {
+    const dispatch = vi.fn(async () => null);
+    const controller = createConnectionsController({ query: async () => ({ Connections: [] }), dispatch });
+    await controller.connectEndpoint(endpoint, "right");
+    expect(dispatch.mock.calls).toEqual([[{ Execute: { id: "locations.connect", args: {
+      host: endpoint.host, port: endpoint.port, username: endpoint.username,
+      remote_root: endpoint.remote_root, password: "", store_password: false,
+      pane: "right", accept_new_host_key: false,
+    } } }]]);
+    expect(controller.snapshot().connectSucceeded).toBe(true);
+  });
+  it("retains the invoking pane and independent password choice through first-seen-key retry", async () => {
+    const dispatch = vi.fn().mockRejectedValueOnce(apiError("CredentialMissing"))
+      .mockRejectedValueOnce(apiError({ HostKeyUntrusted: { host: endpoint.host, port: endpoint.port } }))
+      .mockResolvedValue(null);
+    const controller = createConnectionsController({ query: async () => ({ Connections: [] }), dispatch });
+    await controller.connectEndpoint(endpoint, "right");
+    expect(controller.snapshot().passwordPrompt?.host).toBe(endpoint.host);
+    await controller.submitPassword("one-shot", false);
+    expect(controller.snapshot().connectSucceeded).toBe(false);
+    await controller.acceptHostKey();
+    expect(dispatch.mock.calls.map(([c]) => c.Execute.id)).toEqual(Array(3).fill("locations.connect"));
+    expect(dispatch.mock.calls[2]![0].Execute.args).toMatchObject({ pane: "right", password: "one-shot", store_password: false, accept_new_host_key: true });
+    expect(controller.snapshot().connectSucceeded).toBe(true);
+    expect(controller.snapshot().passwordPrompt).toBeNull();
+  });
+});

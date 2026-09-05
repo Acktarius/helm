@@ -17,3 +17,10 @@ describe("ConnectionsOverlay SMB row chrome", () => {
     expect(component).not.toContain("Show when={entry.credential_present}");
   });
 });
+
+it("offers Disconnect for connected SMB rows separately from delete", () => {
+  expect(component).toContain('<Show when={entry.connected}>');
+  expect(component).not.toContain('entry.connected && entry.kind !== "smb"');
+  expect(component).toContain("onDisconnect(entry.nickname)");
+  expect(component).toContain("controller.setDeleteConfirm(entry.nickname)");
+});

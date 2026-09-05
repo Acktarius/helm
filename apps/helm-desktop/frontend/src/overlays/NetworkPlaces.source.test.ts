@@ -41,3 +41,15 @@ it("guards shared Places activation while any location command is pending", () =
   expect(component).toContain("props.onBusyChange(next.busyShare != null)");
   expect(component).toContain("state().busyShare != null || props.disabled");
 });
+
+it("omits redundant Open text on connected share rows while preserving Actions Open", () => {
+  const rowAction = component.match(/<span class="locations-menu__row-action">([^\n]+)<\/span>/)?.[1];
+  expect(rowAction).toContain('share.mounts.length ? "" : "Connect"');
+  expect(rowAction).toContain('"Working…"');
+  expect(component).toContain('onClick={() => void act(share, "open", mount.location_id)}>Open');
+});
+
+it("centers share Connect text beside Actions without changing local drive rows", () => {
+  const styles = readFileSync(new URL("../styles/base.css", import.meta.url), "utf8");
+  expect(styles).toMatch(/\.network-places__share-line \.locations-menu__row-action\s*\{\s*align-self: center;\s*\}/);
+});

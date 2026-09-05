@@ -147,7 +147,7 @@ export function NetworkPlaces(props: NetworkPlacesProps) {
             }</Show>
             <span class="locations-menu__capacity">{share.mounts.length ? "Connected" : "Not connected"}{share.saved_nicknames.length ? " · Saved" : ""}</span>
           </span>
-          <span class="locations-menu__row-action">{state().busyShare === share.address ? "Working…" : share.mounts.length ? "Open" : "Connect"}</span>
+          <span class="locations-menu__row-action">{state().busyShare === share.address ? "Working…" : share.mounts.length ? "" : "Connect"}</span>
         </button>
         <button type="button" class="shell-overlay__btn network-places__actions-button" data-location-focus
           aria-label={`Actions for ${share.share}`} aria-expanded={menu() === share.address}

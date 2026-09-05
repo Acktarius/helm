@@ -3716,6 +3716,7 @@ function App(props: AppProps) {
             onMutation={(id) =>
               handleExecutedCommand(id, undefined, { refresh: false })
             }
+            onOpened={() => handleExecutedCommand("locations.connect", locationsPane())}
             onClose={() => setNetworkLocationDraft(null)}
           />
         )}

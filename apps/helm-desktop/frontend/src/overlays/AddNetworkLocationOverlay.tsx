@@ -1,19 +1,13 @@
-import {
-  createSignal,
-  onCleanup,
-  onMount,
-  Show,
-} from "solid-js";
-
+import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { query } from "../api";
 import { dispatch, execute } from "../coreCommandGateway";
 import {
   createAddNetworkLocationDialogController,
   defaultSftpNetworkLocationDraft,
+  deriveSftpNickname,
   validateNetworkLocationDraft,
   type AddNetworkLocationDialogController,
   type NetworkLocationDraft,
-  type NetworkLocationField,
   type NetworkLocationType,
   type SftpNetworkLocationDraft,
   type SmbNetworkLocationDraft,
@@ -23,6 +17,7 @@ import {
   type ConnectionsController,
 } from "./connections";
 import { closeShellDialog } from "./dialog";
+import { loadNetworkShares } from "./networkShares";
 import {
   createSmbMountActionGate,
   createSmbMountAssistanceController,
@@ -35,6 +30,7 @@ import {
 export interface AddNetworkLocationOverlayProps {
   onClose: () => void;
   onMutation?: (commandId: "connections.save") => void;
+  onOpened?: () => void;
   initialDraft?: NetworkLocationDraft;
   controller?: ConnectionsController;
   dialogController?: AddNetworkLocationDialogController;
@@ -61,109 +57,109 @@ export function AddNetworkLocationOverlay(
         props.createSmbController?.(host) ??
         createSmbMountAssistanceController(host, query),
       executeCommand: props.executeCommand ?? execute,
+      readShares: loadNetworkShares,
       onMutation: props.onMutation,
-      onOpened: () => closeShellDialog(dialogRef),
+      onOpened: () => {
+        props.onOpened?.();
+        closeShellDialog(dialogRef);
+      },
       pane: props.pane,
       writeClipboard: props.writeClipboard,
     });
   const [tick, setTick] = createSignal(0);
-
+  const [password, setPassword] = createSignal("");
+  const [storePassword, setStorePassword] = createSignal(false);
+  const [advanced, setAdvanced] = createSignal(false);
   let dialogRef: HTMLDialogElement | undefined;
   let addressInputRef: HTMLInputElement | undefined;
-  let nicknameInputRef: HTMLInputElement | undefined;
-  let sftpHostInputRef: HTMLInputElement | undefined;
-  let portInputRef: HTMLInputElement | undefined;
-  let usernameInputRef: HTMLInputElement | undefined;
-  let smbHostInputRef: HTMLInputElement | undefined;
   let shareInputRef: HTMLInputElement | undefined;
-
+  let usernameInputRef: HTMLInputElement | undefined;
+  let portInputRef: HTMLInputElement | undefined;
+  let passwordInputRef: HTMLInputElement | undefined;
+  let trustButtonRef: HTMLButtonElement | undefined;
+  const bump = () => setTick((value) => value + 1);
   const snap = () => {
     tick();
     return dialogController.snapshot();
   };
   const draft = () => snap().draft;
-  const plan = () => snap().plan;
-  const busyAction = () => snap().busyAction;
-  const busy = () => snap().saving || busyAction() != null;
-  const visibleError = () => snap().error;
+  const sftp = () => draft() as SftpNetworkLocationDraft;
+  const smb = () => draft() as SmbNetworkLocationDraft;
+  const busy = () => snap().saving || snap().busyAction != null;
+  const authenticating = () =>
+    snap().passwordPrompt != null || snap().hostKeyPrompt != null;
+  const locked = () => busy() || authenticating();
+  const name = () =>
+    draft().nickname?.trim() ||
+    (draft().type === "smb"
+      ? `${draft().host}/${smb().share}`
+      : deriveSftpNickname(sftp()).nickname);
+  const invalid = () =>
+    validateNetworkLocationDraft({ ...draft(), nickname: name() });
+  const fieldError = (field: string) =>
+    snap().error != null && invalid()?.field === field
+      ? invalid()?.message
+      : null;
 
   onMount(() => {
     dialogRef?.showModal();
+    run(async () => {
+      await dialogController.loadSaved();
+      await dialogController.refreshShares();
+    });
     queueMicrotask(() => {
-      if (props.initialDraft != null) {
-        focusFirstMissingRequiredField();
-      } else {
-        addressInputRef?.focus();
-      }
+      if (
+        initialDraft.type === "smb" &&
+        (initialDraft.focusField === "share" ||
+          (initialDraft.host !== "" && initialDraft.share === ""))
+      ) {
+        shareInputRef?.focus();
+      } else if (
+        initialDraft.type === "sftp" &&
+        initialDraft.host !== "" &&
+        initialDraft.username === ""
+      ) {
+        usernameInputRef?.focus();
+      } else addressInputRef?.focus();
     });
   });
-
   onCleanup(() => {
+    setPassword("");
     connectionsController.setOpen(false);
     dialogController.dispose();
   });
-
-  function requestClose() {
-    closeShellDialog(dialogRef);
-  }
-
-  function bump() {
-    setTick((value) => value + 1);
-  }
-
-  function focusField(field: NetworkLocationField) {
-    if (field === "nickname") nicknameInputRef?.focus();
-    else if (field === "port") portInputRef?.focus();
-    else if (field === "username") usernameInputRef?.focus();
-    else if (field === "share") shareInputRef?.focus();
-    else if (draft().type === "sftp") sftpHostInputRef?.focus();
-    else smbHostInputRef?.focus();
-  }
-
-  function focusFirstMissingRequiredField() {
-    const invalid = validateNetworkLocationDraft(draft());
-    if (invalid != null) focusField(invalid.field);
-    else addressInputRef?.focus();
-  }
-
-  function changeType(type: NetworkLocationType) {
-    dialogController.switchType(type);
-    bump();
-  }
-
-  function fillFields() {
-    dialogController.fillFields();
-    bump();
-  }
-
-  function updateSftp(
-    partial: Partial<Omit<SftpNetworkLocationDraft, "type">>,
+  function update(
+    partial: Partial<SftpNetworkLocationDraft> &
+      Partial<SmbNetworkLocationDraft>,
   ) {
-    dialogController.setSftp(partial);
+    if (draft().type === "sftp") dialogController.setSftp(partial);
+    else dialogController.setSmb(partial);
     bump();
   }
-
-  function updateSmb(
-    partial: Partial<Omit<SmbNetworkLocationDraft, "type">>,
-  ) {
-    dialogController.setSmb(partial);
-    bump();
-  }
-
-  function run(
-    operation: () => Promise<void>,
-    closeAfterSuccess = false,
-  ) {
+  function run(operation: () => Promise<void>) {
     const pending = operation();
     bump();
     void pending.finally(() => {
       bump();
-      if (snap().error == null && closeAfterSuccess) requestClose();
-      const invalid = validateNetworkLocationDraft(draft());
-      if (snap().error != null && invalid != null) {
-        queueMicrotask(() => focusField(invalid.field));
-      }
+      queueMicrotask(() => {
+        if (snap().hostKeyPrompt) trustButtonRef?.focus();
+        else if (snap().passwordPrompt) passwordInputRef?.focus();
+        else if (snap().error && invalid()) {
+          if (invalid()?.field === "port") {
+            setAdvanced(true);
+            queueMicrotask(() => portInputRef?.focus());
+          } else if (invalid()?.field === "share") shareInputRef?.focus();
+          else if (invalid()?.field === "username") usernameInputRef?.focus();
+          else addressInputRef?.focus();
+        }
+      });
     });
+  }
+  function abortAuth() {
+    setPassword("");
+    dialogController.abortAuth();
+    bump();
+    addressInputRef?.focus();
   }
 
   return (
@@ -177,194 +173,231 @@ export function AddNetworkLocationOverlay(
     >
       <header class="shell-overlay__header">
         <h2 id="add-network-location-title" class="shell-overlay__title">
-          Add network location
+          Connect to server
         </h2>
-        <p class="shell-overlay__hint">
-          Fill the visible fields directly, or paste a supported address first.
-        </p>
       </header>
-
       <div class="shell-overlay__body add-network-location-overlay__body">
         <form
-          class="add-network-location-overlay__address"
+          id="network-location-form"
           onSubmit={(event) => {
             event.preventDefault();
-            fillFields();
+            if (!locked()) run(() => dialogController.connectOpen());
           }}
         >
-          <label for="network-location-address">Address (optional)</label>
-          <input
-            ref={addressInputRef}
-            id="network-location-address"
-            data-testid="network-location-address"
-            class="shell-overlay__filter"
-            value={snap().address}
-            disabled={busy()}
-            onInput={(event) => {
-              dialogController.setAddress(event.currentTarget.value);
-              bump();
-            }}
-          />
-          <button
-            type="submit"
-            class="shell-overlay__btn"
-            data-testid="network-location-fill-fields"
-            disabled={busy()}
+          <fieldset
+            disabled={locked()}
+            class="add-network-location-overlay__fieldset"
           >
-            Fill fields
-          </button>
-        </form>
-
-        <div class="add-network-location-overlay__type-field">
-          <label for="network-location-type">Type</label>
-          <select
-            id="network-location-type"
-            data-testid="network-location-type"
-            class="shell-overlay__filter add-network-location-overlay__select"
-            value={draft().type}
-            disabled={busy()}
-            onChange={(event) =>
-              changeType(event.currentTarget.value as NetworkLocationType)
-            }
-          >
-            <option value="sftp">SFTP</option>
-            <option value="smb">SMB</option>
-          </select>
-        </div>
-
-        <Show
-          when={draft().type === "sftp"}
-          fallback={
-            <form
-              id="network-location-smb-form"
-              class="add-network-location-overlay__fields"
-              onSubmit={(event) => {
-                event.preventDefault();
-                run(() => dialogController.openSmb());
-              }}
-            >
-              <label for="network-location-smb-nickname">Nickname</label>
+            <div class="add-network-location-overlay__address">
+              <label for="network-location-address">Server or address</label>
               <input
-                ref={nicknameInputRef}
-                id="network-location-smb-nickname"
-                data-testid="network-location-smb-nickname"
+                ref={addressInputRef}
+                id="network-location-address"
+                data-testid="network-location-address"
                 class="shell-overlay__filter"
-                value={(draft() as SmbNetworkLocationDraft).nickname ?? ""}
-                disabled={busy()}
-                onInput={(event) =>
-                  updateSmb({ nickname: event.currentTarget.value })
-                }
-              />
-              <label for="network-location-smb-host">Host</label>
-              <input
-                ref={smbHostInputRef}
-                id="network-location-smb-host"
-                data-testid="network-location-host"
-                class="shell-overlay__filter"
-                value={(draft() as SmbNetworkLocationDraft).host}
+                value={snap().address}
+                aria-describedby="network-location-examples network-location-host-error"
+                aria-invalid={Boolean(fieldError("host"))}
                 required
                 aria-required="true"
-                disabled={busy()}
-                onInput={(event) => updateSmb({ host: event.currentTarget.value })}
+                onInput={(event) => {
+                  dialogController.setAddress(event.currentTarget.value);
+                  bump();
+                }}
               />
-              <label for="network-location-share">Share</label>
-              <input
-                ref={shareInputRef}
-                id="network-location-share"
-                data-testid="network-location-share"
-                class="shell-overlay__filter"
-                value={(draft() as SmbNetworkLocationDraft).share}
-                required
-                aria-required="true"
-                disabled={busy()}
-                onInput={(event) => updateSmb({ share: event.currentTarget.value })}
-              />
-              <label
-                for="network-location-smb-auto-reconnect"
-                class="add-network-location-overlay__checkbox"
+            </div>
+            <p id="network-location-examples" class="shell-overlay__hint">
+              smb://atheneum · {String.raw`\\server\share`} · sftp://user@host
+            </p>
+            <Show when={fieldError("host")}>
+              <p id="network-location-host-error" class="shell-overlay__error">
+                {fieldError("host")}
+              </p>
+            </Show>
+            <div class="add-network-location-overlay__type-field">
+              <label for="network-location-type">Protocol</label>
+              <select
+                id="network-location-type"
+                data-testid="network-location-type"
+                class="shell-overlay__filter add-network-location-overlay__select"
+                value={draft().type}
+                onChange={(event) => {
+                  dialogController.switchType(
+                    event.currentTarget.value as NetworkLocationType,
+                  );
+                  bump();
+                }}
               >
+                <option value="sftp">SFTP</option>
+                <option value="smb">SMB</option>
+              </select>
+            </div>
+            <Show when={draft().type === "smb"}>
+              <div class="add-network-location-overlay__fields">
+                <label for="network-location-share">Share</label>
+                <div>
+                  <input
+                    ref={shareInputRef}
+                    id="network-location-share"
+                    data-testid="network-location-share"
+                    list="network-location-shares"
+                    class="shell-overlay__filter"
+                    value={smb().share}
+                    aria-describedby="network-location-share-hint network-location-share-error"
+                    aria-invalid={Boolean(fieldError("share"))}
+                    onInput={(event) =>
+                      update({ share: event.currentTarget.value })
+                    }
+                  />
+                  <datalist id="network-location-shares">
+                    <For each={snap().server?.shares}>
+                      {(share) => <option value={share.share} />}
+                    </For>
+                  </datalist>
+                  <p
+                    id="network-location-share-hint"
+                    class="shell-overlay__hint"
+                  >
+                    Choose a known share or enter its name.
+                  </p>
+                  <Show when={fieldError("share")}>
+                    <p
+                      id="network-location-share-error"
+                      class="shell-overlay__error"
+                    >
+                      {fieldError("share")}
+                    </p>
+                  </Show>
+                  <button
+                    type="button"
+                    class="shell-overlay__btn"
+                    data-testid="network-location-browse"
+                    disabled={
+                      !draft().host ||
+                      snap().browsing ||
+                      !snap().browseSupported ||
+                      snap().addressError != null
+                    }
+                    onClick={() => run(() => dialogController.browseShares())}
+                  >
+                    {snap().browsing
+                      ? "Finding shares…"
+                      : snap().browseError
+                        ? "Retry finding shares"
+                        : "Find shares"}
+                  </button>
+                  <Show when={snap().browseError}>
+                    <p class="shell-overlay__hint" role="status">
+                      {snap().browseError} You can enter a share manually and
+                      connect using system authentication.
+                    </p>
+                  </Show>
+                  <Show when={snap().sharesTruncated}>
+                    <p class="shell-overlay__hint">
+                      More shares may be available. Enter a share name if it is
+                      missing.
+                    </p>
+                  </Show>
+                </div>
+              </div>
+            </Show>
+            <Show when={draft().type === "sftp"}>
+              <div class="add-network-location-overlay__fields">
+                <label for="network-location-username">Username</label>
+                <div>
+                  <input
+                    ref={usernameInputRef}
+                    id="network-location-username"
+                    data-testid="network-location-username"
+                    class="shell-overlay__filter"
+                    value={sftp().username}
+                    required
+                    aria-required="true"
+                    aria-invalid={Boolean(fieldError("username"))}
+                    onInput={(event) =>
+                      update({ username: event.currentTarget.value })
+                    }
+                  />
+                  <Show when={fieldError("username")}>
+                    <p class="shell-overlay__error">{fieldError("username")}</p>
+                  </Show>
+                </div>
+              </div>
+              <details
+                open={advanced()}
+                onToggle={(event) => setAdvanced(event.currentTarget.open)}
+              >
+                <summary>Advanced</summary>
+                <div class="add-network-location-overlay__fields">
+                  <label for="network-location-port">Port</label>
+                  <div>
+                    <input
+                      ref={portInputRef}
+                      id="network-location-port"
+                      data-testid="network-location-port"
+                      class="shell-overlay__filter"
+                      type="number"
+                      min="1"
+                      max="65535"
+                      value={sftp().port}
+                      aria-invalid={Boolean(fieldError("port"))}
+                      onInput={(event) =>
+                        update({ port: event.currentTarget.valueAsNumber })
+                      }
+                    />
+                    <Show when={fieldError("port")}>
+                      <p class="shell-overlay__error">{fieldError("port")}</p>
+                    </Show>
+                  </div>
+                  <label for="network-location-remote-root">
+                    Starting folder
+                  </label>
+                  <input
+                    id="network-location-remote-root"
+                    data-testid="network-location-remote-root"
+                    class="shell-overlay__filter"
+                    value={sftp().remote_root}
+                    onInput={(event) =>
+                      update({ remote_root: event.currentTarget.value })
+                    }
+                  />
+                </div>
+              </details>
+            </Show>
+            <label
+              for="network-location-save-location"
+              class="add-network-location-overlay__checkbox"
+            >
+              <input
+                id="network-location-save-location"
+                data-testid="network-location-save-location"
+                type="checkbox"
+                checked={snap().saveLocation}
+                onChange={(event) => {
+                  dialogController.setSaveLocation(event.currentTarget.checked);
+                  bump();
+                }}
+              />
+              Save this location
+            </label>
+            <Show when={snap().saveLocation}>
+              <div class="add-network-location-overlay__fields">
+                <label for="network-location-nickname">Name</label>
                 <input
-                  id="network-location-smb-auto-reconnect"
-                  data-testid="network-location-auto-reconnect"
-                  type="checkbox"
-                  checked={(draft() as SmbNetworkLocationDraft).auto_reconnect === true}
-                  disabled={busy()}
-                  onChange={(event) =>
-                    updateSmb({ auto_reconnect: event.currentTarget.checked })
+                  id="network-location-nickname"
+                  data-testid="network-location-nickname"
+                  class="shell-overlay__filter"
+                  value={name()}
+                  readonly={
+                    initialDraft.type === "smb" &&
+                    initialDraft.intent === "edit"
+                  }
+                  onInput={(event) =>
+                    update({ nickname: event.currentTarget.value })
                   }
                 />
-                Connect at startup
-              </label>
-            </form>
-          }
-        >
-          <form
-            class="add-network-location-overlay__fields"
-            onSubmit={(event) => {
-              event.preventDefault();
-              run(() => dialogController.saveSftp(), true);
-            }}
-          >
-            <label for="network-location-nickname">Nickname</label>
-            <input
-              ref={nicknameInputRef}
-              id="network-location-nickname"
-              data-testid="network-location-nickname"
-              class="shell-overlay__filter"
-              value={(draft() as SftpNetworkLocationDraft).nickname}
-              required
-              aria-required="true"
-              disabled={busy()}
-              onInput={(event) => updateSftp({ nickname: event.currentTarget.value })}
-            />
-            <label for="network-location-sftp-host">Host</label>
-            <input
-              ref={sftpHostInputRef}
-              id="network-location-sftp-host"
-              data-testid="network-location-host"
-              class="shell-overlay__filter"
-              value={(draft() as SftpNetworkLocationDraft).host}
-              required
-              aria-required="true"
-              disabled={busy()}
-              onInput={(event) => updateSftp({ host: event.currentTarget.value })}
-            />
-            <label for="network-location-port">Port</label>
-            <input
-              ref={portInputRef}
-              id="network-location-port"
-              data-testid="network-location-port"
-              class="shell-overlay__filter"
-              type="number"
-              min="1"
-              max="65535"
-              value={(draft() as SftpNetworkLocationDraft).port}
-              required
-              aria-required="true"
-              disabled={busy()}
-              onInput={(event) => updateSftp({ port: event.currentTarget.valueAsNumber })}
-            />
-            <label for="network-location-username">Username</label>
-            <input
-              ref={usernameInputRef}
-              id="network-location-username"
-              data-testid="network-location-username"
-              class="shell-overlay__filter"
-              value={(draft() as SftpNetworkLocationDraft).username}
-              required
-              aria-required="true"
-              disabled={busy()}
-              onInput={(event) => updateSftp({ username: event.currentTarget.value })}
-            />
-            <label for="network-location-remote-root">Remote root</label>
-            <input
-              id="network-location-remote-root"
-              data-testid="network-location-remote-root"
-              class="shell-overlay__filter"
-              value={(draft() as SftpNetworkLocationDraft).remote_root}
-              disabled={busy()}
-              onInput={(event) => updateSftp({ remote_root: event.currentTarget.value })}
-            />
+              </div>
+            </Show>
             <label
               for="network-location-auto-reconnect"
               class="add-network-location-overlay__checkbox"
@@ -373,100 +406,211 @@ export function AddNetworkLocationOverlay(
                 id="network-location-auto-reconnect"
                 data-testid="network-location-auto-reconnect"
                 type="checkbox"
-                checked={(draft() as SftpNetworkLocationDraft).auto_reconnect}
-                disabled={busy()}
+                disabled={!snap().saveLocation}
+                checked={snap().saveLocation && draft().auto_reconnect === true}
                 onChange={(event) =>
-                  updateSftp({ auto_reconnect: event.currentTarget.checked })
+                  update({ auto_reconnect: event.currentTarget.checked })
                 }
               />
-              Auto-reconnect
+              Connect at startup
             </label>
-            <button
-              type="submit"
-              class="shell-overlay__btn shell-overlay__btn--primary"
-              data-testid="network-location-sftp-save"
+          </fieldset>
+        </form>
+        <Show when={snap().passwordPrompt && !snap().hostKeyPrompt}>
+          <form
+            class="connections-password"
+            data-testid="network-location-password-prompt"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const secret = password();
+              setPassword("");
+              run(() =>
+                dialogController.submitPassword(secret, storePassword()),
+              );
+            }}
+          >
+            <p class="shell-overlay__hint">
+              Password for {snap().passwordPrompt?.username}@
+              {snap().passwordPrompt?.host}
+            </p>
+            <label for="network-location-password">Password</label>
+            <input
+              ref={passwordInputRef}
+              id="network-location-password"
+              data-testid="network-location-password"
+              class="shell-overlay__filter"
+              type="password"
+              autocomplete="off"
+              value={password()}
               disabled={busy()}
+              onInput={(event) => setPassword(event.currentTarget.value)}
+            />
+            <label
+              for="network-location-store-password"
+              class="add-network-location-overlay__checkbox"
             >
-              Save SFTP connection
-            </button>
+              <input
+                id="network-location-store-password"
+                data-testid="network-location-store-password"
+                type="checkbox"
+                checked={storePassword()}
+                disabled={busy()}
+                onChange={(event) =>
+                  setStorePassword(event.currentTarget.checked)
+                }
+              />
+              Save password in keychain
+            </label>
+            <div class="shell-overlay__actions">
+              <button
+                type="button"
+                class="shell-overlay__btn"
+                disabled={busy()}
+                onClick={abortAuth}
+              >
+                Back
+              </button>
+              <button
+                type="submit"
+                class="shell-overlay__btn shell-overlay__btn--primary"
+                data-testid="network-location-password-submit"
+                disabled={busy() || !password()}
+              >
+                Connect and open
+              </button>
+            </div>
           </form>
         </Show>
-
-        <Show when={plan()}>
-          {(current) => (
-            <dl
-              class="add-network-location-overlay__plan"
-              data-testid="network-location-smb-plan"
+        <Show when={snap().hostKeyPrompt}>
+          <div
+            class="connections-prompt"
+            role="alert"
+            data-testid="network-location-host-key"
+          >
+            <Show
+              when={snap().hostKeyPrompt?.kind === "untrusted"}
+              fallback={
+                <p class="shell-overlay__error">
+                  Host key changed for {snap().hostKeyPrompt?.host}. Connection
+                  refused. Verify the server before trying again.
+                </p>
+              }
             >
-              <div>
-                <dt>System</dt>
-                <dd class="add-network-location-overlay__plan-value">
-                  {current().os}
-                </dd>
-              </div>
-              <div>
-                <dt>URL</dt>
-                <dd
-                  class="add-network-location-overlay__plan-value"
-                  data-testid="network-location-smb-url"
-                >
-                  {current().url}
-                </dd>
-              </div>
-              <div>
-                <dt>Command</dt>
-                <dd
-                  class="add-network-location-overlay__plan-value"
-                  data-testid="network-location-smb-command"
-                >
-                  {current().command}
-                </dd>
-              </div>
-            </dl>
-          )}
+              <p class="shell-overlay__hint">
+                This is the first connection to {snap().hostKeyPrompt?.host}:
+                {snap().hostKeyPrompt?.port}. Accept this server's key and
+                retry?
+              </p>
+              <button
+                type="button"
+                class="shell-overlay__btn shell-overlay__btn--primary"
+                data-testid="network-location-host-key-accept"
+                disabled={busy()}
+                onClick={() => run(() => dialogController.acceptHostKey())}
+              >
+                Accept and retry
+              </button>
+            </Show>
+            <button
+              ref={trustButtonRef}
+              type="button"
+              class="shell-overlay__btn"
+              disabled={busy()}
+              onClick={abortAuth}
+            >
+              Back
+            </button>
+          </div>
         </Show>
-
-        <Show when={visibleError()}>
-          {(message) => (
-            <p class="shell-overlay__error" role="alert">
-              {message()}
-            </p>
-          )}
+        <Show when={draft().type === "smb"}>
+          <details
+            onToggle={(event) => {
+              if (event.currentTarget.open && !snap().plan)
+                run(() => dialogController.previewSmb());
+            }}
+          >
+            <summary>Connection details</summary>
+            <Show when={snap().plan}>
+              {(plan) => (
+                <dl
+                  class="add-network-location-overlay__plan"
+                  data-testid="network-location-smb-plan"
+                >
+                  <div>
+                    <dt>System</dt>
+                    <dd>{plan().os}</dd>
+                  </div>
+                  <div>
+                    <dt>Address</dt>
+                    <dd
+                      class="add-network-location-overlay__plan-value"
+                      data-testid="network-location-smb-url"
+                    >
+                      {plan().url}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Command</dt>
+                    <dd
+                      class="add-network-location-overlay__plan-value"
+                      data-testid="network-location-smb-command"
+                    >
+                      {plan().command}
+                    </dd>
+                  </div>
+                </dl>
+              )}
+            </Show>
+            <button
+              type="button"
+              class="shell-overlay__btn"
+              data-testid="network-location-smb-copy"
+              disabled={snap().plan == null || busy()}
+              onClick={() => run(() => dialogController.copySmbCommand())}
+            >
+              Copy command
+            </button>
+          </details>
         </Show>
-        <p class="add-network-location-overlay__announcement" aria-live="polite">
+        <Show when={snap().error}>
+          <p class="shell-overlay__error" role="alert">
+            {snap().error}
+          </p>
+        </Show>
+        <p
+          class="add-network-location-overlay__announcement"
+          aria-live="polite"
+        >
           {snap().announcement}
         </p>
       </div>
-
       <div class="shell-overlay__actions add-network-location-overlay__actions">
         <button
           type="button"
           class="shell-overlay__btn"
           data-testid="network-location-close"
-          onClick={requestClose}
+          onClick={() => closeShellDialog(dialogRef)}
         >
-          Close
+          Cancel
         </button>
-        <Show when={draft().type === "smb"}>
-          <button
-            type="button"
-            class="shell-overlay__btn"
-            data-testid="network-location-smb-copy"
-            disabled={plan() == null || busy()}
-            onClick={() => run(() => dialogController.copySmbCommand())}
-          >
-            {busyAction() === "copy" ? "Copying…" : "Copy command"}
-          </button>
-          <button
-            type="submit"
-            form="network-location-smb-form"
-            class="shell-overlay__btn shell-overlay__btn--primary"
-            data-testid="network-location-smb-open"
-            disabled={busy()}
-          >
-            {busyAction() === "open" ? "Opening…" : "Open"}
-          </button>
-        </Show>
+        <button
+          type="button"
+          class="shell-overlay__btn"
+          data-testid="network-location-save-only"
+          disabled={locked() || !snap().saveLocation}
+          onClick={() => run(() => dialogController.saveOnly())}
+        >
+          Save only
+        </button>
+        <button
+          type="button"
+          class="shell-overlay__btn shell-overlay__btn--primary"
+          data-testid="network-location-connect"
+          disabled={locked()}
+          onClick={() => run(() => dialogController.connectOpen())}
+        >
+          {busy() ? "Connecting…" : "Connect and open"}
+        </button>
       </div>
     </dialog>
   );

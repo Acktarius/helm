@@ -26,6 +26,9 @@ function deferred<T>() {
 }
 
 describe("network location address parsing", () => {
+  it("accepts a server-only SMB address for browsing", () => {
+    expect(parseNetworkLocationAddress("smb://atheneum")).toEqual({ ok: true, draft: { type: "smb", host: "atheneum", share: "" } });
+  });
   it("fills an editable SFTP draft from a complete URL", () => {
     expect(
       parseNetworkLocationAddress(
@@ -36,7 +39,7 @@ describe("network location address parsing", () => {
       draft: {
         auto_reconnect: false,
         host: "files.example",
-        nickname: "files.example",
+        nickname: "alice@files.example",
         port: 2222,
         remote_root: "/srv/Team Files",
         type: "sftp",
@@ -74,7 +77,7 @@ describe("network location address parsing", () => {
     expect(deriveSftpNickname(draft)).toBe(draft);
     expect(deriveSftpNickname({ ...draft, nickname: "" })).toEqual({
       ...draft,
-      nickname: "files.example",
+      nickname: "alice@files.example",
     });
   });
 
@@ -88,7 +91,7 @@ describe("network location address parsing", () => {
     });
   });
 
-  it("switches type as a pure state replacement", () => {
+  it("creates default fields for a protocol without a prior draft", () => {
     const sftp = switchNetworkLocationType(
       { host: "nas.local", share: "Team", type: "smb" },
       "sftp",
@@ -119,7 +122,7 @@ describe("network location address parsing", () => {
     ["sftp://files.example:65536/root", "The SFTP port must be a number from 1 to 65535."],
     ["sftp://alice@files.example/%ZZ", "The address contains invalid percent encoding."],
     ["smb://nas.local/Team%ZZ", "The address contains invalid percent encoding."],
-    ["smb://nas.local", "An SMB address must contain exactly one share name."],
+
     ["smb://nas.local:1445/Team", "SMB addresses cannot include a port."],
     ["smb://nas.local/Team/Archive", "An SMB address must contain exactly one share name."],
     [String.raw`\\nas.local\Team\Archive`, "An SMB address must contain exactly one share name."],
@@ -277,13 +280,13 @@ describe("add network location dialog controller", () => {
     };
   }
 
-  it("switches type without querying, saving, copying, or opening", () => {
+  it("preserves each protocol draft without querying or dispatching", () => {
     const test = harness(validSftp);
 
     test.controller.switchType("smb");
     test.controller.switchType("sftp");
 
-    expect(test.controller.snapshot().draft.type).toBe("sftp");
+    expect(test.controller.snapshot().draft).toEqual(validSftp);
     expect(test.query).not.toHaveBeenCalled();
     expect(test.connections.clearForm).not.toHaveBeenCalled();
     expect(test.connections.setForm).not.toHaveBeenCalled();
@@ -299,12 +302,12 @@ describe("add network location dialog controller", () => {
     test.controller.setAddress(
       "sftp://alice@files.example:2222/srv/data",
     );
-    test.controller.fillFields();
+
     expect(test.controller.snapshot()).toMatchObject({
       draft: {
         auto_reconnect: false,
         host: "files.example",
-        nickname: "files.example",
+        nickname: "alice@files.example",
         port: 2222,
         remote_root: "/srv/data",
         type: "sftp",
@@ -314,7 +317,7 @@ describe("add network location dialog controller", () => {
     });
 
     test.controller.setAddress("smb://nas.local/Team%20Files");
-    test.controller.fillFields();
+
     expect(test.controller.snapshot()).toMatchObject({
       draft: { host: "nas.local", share: "Team Files", type: "smb" },
       error: null,
@@ -324,7 +327,7 @@ describe("add network location dialog controller", () => {
     });
 
     test.controller.setAddress(String.raw`\\archive.local\Records`);
-    test.controller.fillFields();
+
     expect(test.controller.snapshot()).toMatchObject({
       draft: { host: "archive.local", share: "Records", type: "smb" },
       error: null,
@@ -335,7 +338,7 @@ describe("add network location dialog controller", () => {
 
     test.query.mockClear();
     test.controller.setAddress("ftp://files.example/share");
-    test.controller.fillFields();
+
     expect(test.controller.snapshot().error).toBe(
       "Only sftp://, smb://, and UNC addresses are supported.",
     );
@@ -343,7 +346,7 @@ describe("add network location dialog controller", () => {
     test.controller.setAddress(
       "sftp://alice:secret@files.example/srv/data",
     );
-    test.controller.fillFields();
+
     expect(test.controller.snapshot().error).toBe(
       "Passwords are not accepted in network addresses.",
     );
@@ -506,4 +509,21 @@ describe("add network location dialog controller", () => {
       expect(controller.snapshot().plan?.command).toBe("current");
     });
   });
+});
+
+it("updates generated names while typing an address and preserves an explicitly edited name", () => {
+  const controller = createAddNetworkLocationDialogController(defaultSftpNetworkLocationDraft(), {
+    connections: { clearForm: vi.fn(), setForm: vi.fn(), save: vi.fn() }, executeCommand: vi.fn(),
+    createSmbActionGate: createSmbMountActionGate,
+    createSmbController: (host) => createSmbMountAssistanceController(host, vi.fn()),
+  });
+  controller.setAddress("sftp://alice@f");
+  controller.setAddress("sftp://alice@files.example");
+  expect(controller.snapshot().draft.nickname).toBe("alice@files.example");
+  controller.setSftp({ username: "bob" });
+  expect(controller.snapshot().draft.nickname).toBe("bob@files.example");
+  controller.setSaveLocation(true);
+  controller.setSftp({ nickname: "Work" });
+  controller.setAddress("sftp://carol@other.example");
+  expect(controller.snapshot().draft.nickname).toBe("Work");
 });

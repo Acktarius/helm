@@ -1,5 +1,9 @@
+import type { NetworkServer, NetworkShares } from "../generated/api";
+import { nextShareBrowseRequestId } from "./networkShares";
 import type {
   ConnectionFormState,
+  PasswordPrompt,
+  HostKeyPrompt,
   ConnectionsController,
 } from "./connections";
 import {
@@ -37,19 +41,13 @@ export interface SmbNetworkLocationDraft {
 }
 
 export type NetworkLocationDraft =
-  | SftpNetworkLocationDraft
-  | SmbNetworkLocationDraft;
+  SftpNetworkLocationDraft | SmbNetworkLocationDraft;
 
 export type NetworkLocationParseResult =
-  | { ok: true; draft: NetworkLocationDraft }
-  | { ok: false; error: string };
+  { ok: true; draft: NetworkLocationDraft } | { ok: false; error: string };
 
 export type NetworkLocationField =
-  | "nickname"
-  | "host"
-  | "port"
-  | "username"
-  | "share";
+  "nickname" | "host" | "port" | "username" | "share";
 
 export interface NetworkLocationValidationError {
   field: NetworkLocationField;
@@ -64,8 +62,7 @@ export type SftpSaveController = Pick<
 const INVALID_ENCODING = "The address contains invalid percent encoding.";
 const INVALID_PORT = "The SFTP port must be a number from 1 to 65535.";
 const MISSING_HOST = "The address must include a host.";
-const INVALID_SMB_PATH =
-  "An SMB address must contain exactly one share name.";
+const INVALID_SMB_PATH = "An SMB address must contain exactly one share name.";
 
 export function defaultSftpNetworkLocationDraft(): SftpNetworkLocationDraft {
   return {
@@ -87,7 +84,10 @@ export function deriveSftpNickname(
   draft: SftpNetworkLocationDraft,
 ): SftpNetworkLocationDraft {
   if (draft.nickname.trim() !== "" || draft.host === "") return draft;
-  return { ...draft, nickname: draft.host };
+  return {
+    ...draft,
+    nickname: draft.username ? `${draft.username}@${draft.host}` : draft.host,
+  };
 }
 
 export function switchNetworkLocationType(
@@ -110,7 +110,11 @@ export function validateNetworkLocationDraft(
     if (draft.host.trim() === "") {
       return { field: "host", message: "Enter an SFTP host." };
     }
-    if (!Number.isInteger(draft.port) || draft.port < 1 || draft.port > 65_535) {
+    if (
+      !Number.isInteger(draft.port) ||
+      draft.port < 1 ||
+      draft.port > 65_535
+    ) {
       return { field: "port", message: INVALID_PORT };
     }
     if (draft.username.trim() === "") {
@@ -152,12 +156,21 @@ export async function saveSftpNetworkLocation(
 
 export interface AddNetworkLocationDialogSnapshot {
   address: string;
+  addressError: string | null;
   announcement: string;
   busyAction: SmbMountAction | null;
   draft: NetworkLocationDraft;
   error: string | null;
   plan: ReturnType<SmbMountAssistanceController["snapshot"]>["plan"];
   saving: boolean;
+  saveLocation: boolean;
+  server: NetworkServer | null;
+  browsing: boolean;
+  browseError: string | null;
+  browseSupported: boolean;
+  sharesTruncated: boolean;
+  passwordPrompt: PasswordPrompt | null;
+  hostKeyPrompt: HostKeyPrompt | null;
   smbStatus: SmbMountAssistanceStatus;
 }
 
@@ -166,10 +179,17 @@ export interface AddNetworkLocationDialogController {
   setAddress: (address: string) => void;
   fillFields: () => void;
   switchType: (type: NetworkLocationType) => void;
-  setSftp: (
-    partial: Partial<Omit<SftpNetworkLocationDraft, "type">>,
-  ) => void;
+  setSftp: (partial: Partial<Omit<SftpNetworkLocationDraft, "type">>) => void;
   setSmb: (partial: Partial<Omit<SmbNetworkLocationDraft, "type">>) => void;
+  setSaveLocation: (save: boolean) => void;
+  saveOnly: () => Promise<void>;
+  loadSaved: () => Promise<void>;
+  refreshShares: () => Promise<void>;
+  browseShares: () => Promise<void>;
+  connectOpen: () => Promise<void>;
+  submitPassword: (password: string, storePassword: boolean) => Promise<void>;
+  acceptHostKey: () => Promise<void>;
+  abortAuth: () => void;
   saveSftp: () => Promise<void>;
   previewSmb: () => Promise<void>;
   copySmbCommand: () => Promise<void>;
@@ -178,13 +198,14 @@ export interface AddNetworkLocationDialogController {
 }
 
 export interface AddNetworkLocationDialogDependencies {
-  connections: SftpSaveController;
+  connections: SftpSaveController & Partial<ConnectionsController>;
   createSmbController: (host: string) => SmbMountAssistanceController;
   createSmbActionGate: () => SmbMountActionGate;
   writeClipboard?: ClipboardWrite;
   executeCommand: SmbMountExecute;
   onMutation?: (commandId: "connections.save") => void;
   onOpened?: () => void;
+  readShares?: () => Promise<NetworkShares>;
   pane?: "left" | "right";
 }
 
@@ -192,9 +213,28 @@ export function createAddNetworkLocationDialogController(
   initialDraft: NetworkLocationDraft,
   deps: AddNetworkLocationDialogDependencies,
 ): AddNetworkLocationDialogController {
-  let address = "";
+  let shares: NetworkShares | null = null;
+  let browseHost: string | null = null;
+  let browseError: string | null = null;
+  let view = 0;
+  let shareRead = 0;
+  let alive = true;
+  let address = initialDraft.host;
   let draft: NetworkLocationDraft = { ...initialDraft };
+  const drafts: Partial<Record<NetworkLocationType, NetworkLocationDraft>> = {};
+  const customNames: Partial<Record<NetworkLocationType, boolean>> = {
+    [initialDraft.type]: Boolean(initialDraft.nickname?.trim()),
+  };
+  let saveLocation =
+    initialDraft.type === "smb" &&
+    (initialDraft.intent === "save" || initialDraft.intent === "edit");
+  let announcement = "";
+  const savedNickname =
+    initialDraft.type === "smb" && initialDraft.intent === "edit"
+      ? initialDraft.savedNickname
+      : undefined;
   let formError: string | null = null;
+  let addressError: string | null = null;
   let saving = false;
   let smbController = deps.createSmbController(
     draft.type === "smb" ? draft.host : "",
@@ -215,6 +255,9 @@ export function createAddNetworkLocationDialogController(
   }
 
   function resetSmbRuntime(next: NetworkLocationDraft) {
+    view += 1;
+    browseHost = null;
+    browseError = null;
     smbController.dispose();
     smbActionGate.dispose();
     smbController = deps.createSmbController(
@@ -225,7 +268,9 @@ export function createAddNetworkLocationDialogController(
   }
 
   function validationError(): NetworkLocationValidationError | null {
-    const invalid = validateNetworkLocationDraft(draft);
+    const invalid = addressError
+      ? { field: "host" as const, message: addressError }
+      : validateNetworkLocationDraft(draft);
     formError = invalid?.message ?? null;
     return invalid;
   }
@@ -238,62 +283,307 @@ export function createAddNetworkLocationDialogController(
     await smbActionGate.run(action, operation, success);
   }
 
-  return {
+  function fillFields() {
+    const parsed = parseNetworkLocationAddress(address);
+    if (!parsed.ok) {
+      addressError = parsed.error;
+      formError = parsed.error;
+      if (parsed.error.includes("Passwords")) address = "";
+      return;
+    }
+    addressError = null;
+    const parsedDraft = parsed.draft;
+    const previous =
+      draft.type === parsedDraft.type ? draft : drafts[parsedDraft.type];
+    const nextDraft: NetworkLocationDraft = {
+      ...previous,
+      ...parsedDraft,
+      ...(previous?.auto_reconnect !== undefined
+        ? { auto_reconnect: previous.auto_reconnect }
+        : {}),
+      ...(customNames[parsedDraft.type] && previous?.nickname
+        ? { nickname: previous.nickname }
+        : {}),
+      ...(parsedDraft.type === "smb" && savedNickname
+        ? { nickname: savedNickname }
+        : {}),
+    };
+    drafts[draft.type] = { ...draft };
+    draft = nextDraft;
+    formError = null;
+    resetSmbRuntime(nextDraft);
+    maybeAutoQuery();
+  }
+  async function saveDraft() {
+    if (addressError) throw new Error(addressError);
+    formError = null;
+    const nickname =
+      savedNickname ??
+      ((draft.nickname ?? "").trim() ||
+        (draft.type === "smb"
+          ? `${draft.host}/${draft.share}`
+          : draft.username
+            ? `${draft.username}@${draft.host}`
+            : draft.host));
+    const named = { ...draft, nickname };
+    const invalid = validateNetworkLocationDraft(named);
+    if (invalid) throw new Error(invalid.message);
+    if (named.type === "sftp") {
+      await saveSftpNetworkLocation(named, deps.connections, () =>
+        deps.onMutation?.("connections.save"),
+      );
+    } else {
+      await deps.executeCommand("connections.save", {
+        kind: "smb",
+        host: named.host,
+        share: named.share,
+        nickname,
+        auto_reconnect: named.auto_reconnect ?? false,
+      });
+      deps.onMutation?.("connections.save");
+    }
+  }
+
+  async function refreshShares() {
+    if (!deps.readShares || !alive) return;
+    const currentView = view;
+    const read = ++shareRead;
+    try {
+      const result = await deps.readShares();
+      if (alive && view === currentView && read === shareRead) shares = result;
+    } catch (reason) {
+      if (alive && view === currentView && read === shareRead)
+        browseError = String(reason);
+    }
+  }
+  function currentServer() {
+    return draft.type === "smb"
+      ? (shares?.servers.find((server) => server.host === draft.host) ?? null)
+      : null;
+  }
+  async function authAction(operation: () => Promise<void>) {
+    if (saving) return;
+    saving = true;
+    formError = null;
+    announcement = "";
+    try {
+      await operation();
+      if (alive && deps.connections.snapshot?.().connectSucceeded)
+        deps.onOpened?.();
+    } catch (reason) {
+      if (alive)
+        formError = reason instanceof Error ? reason.message : String(reason);
+    } finally {
+      saving = false;
+    }
+  }
+  const controller: AddNetworkLocationDialogController = {
     snapshot: () => {
       const smb = smbController.snapshot();
       const action = smbActionGate.snapshot();
       return {
         address,
-        announcement: action.announcement,
+        addressError,
+        announcement: announcement || action.announcement,
         busyAction: action.busyAction,
         draft: { ...draft },
         error: formError ?? action.error ?? smb.error,
         plan: smb.plan,
         saving,
+        saveLocation,
+        server: currentServer(),
+        browsing: browseHost === draft.host,
+        browseError:
+          browseError ??
+          currentServer()?.browse?.error ??
+          shares?.browse_reason ??
+          null,
+        browseSupported: shares?.browse_supported ?? true,
+        sharesTruncated: Boolean(
+          shares?.truncated ||
+          currentServer()?.truncated ||
+          currentServer()?.browse?.truncated,
+        ),
+        passwordPrompt: deps.connections.snapshot?.().passwordPrompt ?? null,
+        hostKeyPrompt: deps.connections.snapshot?.().hostKeyPrompt ?? null,
         smbStatus: smb.status,
       };
     },
     setAddress: (nextAddress) => {
       address = nextAddress;
+      addressError = null;
       formError = null;
-    },
-    fillFields: () => {
-      const parsed = parseNetworkLocationAddress(address);
-      if (!parsed.ok) {
-        formError = parsed.error;
+      if (
+        !/^[a-z][a-z\d+.-]*:\/\//i.test(address) &&
+        !address.startsWith("\\\\")
+      ) {
+        draft = { ...draft, host: address.trim() };
+        if (draft.type === "sftp" && !customNames.sftp)
+          draft = deriveSftpNickname({ ...draft, nickname: "" });
+        resetSmbRuntime(draft);
         return;
       }
-      let nextDraft = parsed.draft;
-      if (
-        nextDraft.type === "sftp" &&
-        draft.type === "sftp" &&
-        draft.nickname.trim() !== ""
-      ) {
-        nextDraft = deriveSftpNickname({
-          ...nextDraft,
-          nickname: draft.nickname,
-        });
+      fillFields();
+    },
+    fillFields,
+    setSaveLocation: (save) => {
+      saveLocation = save;
+      announcement = "";
+      if (!save) draft = { ...draft, auto_reconnect: false };
+    },
+    loadSaved: async () => {
+      if (!savedNickname || !deps.connections.refresh) return;
+      saving = true;
+      try {
+        await deps.connections.refresh();
+        if (!alive) return;
+        const snapshot = deps.connections.snapshot?.();
+        if (snapshot?.error) throw new Error(snapshot.error);
+        const saved = snapshot?.connections.find(
+          (entry) => entry.nickname === savedNickname && entry.kind === "smb",
+        );
+        if (!saved)
+          throw new Error(
+            "This saved location no longer exists. Close and choose it again.",
+          );
+        if (draft.type === "smb") {
+          draft = {
+            ...draft,
+            host: saved.host,
+            share: saved.share ?? "",
+            nickname: savedNickname,
+            auto_reconnect: saved.auto_reconnect,
+          };
+          address = saved.host;
+          resetSmbRuntime(draft);
+        }
+      } catch (reason) {
+        if (alive)
+          formError = reason instanceof Error ? reason.message : String(reason);
+      } finally {
+        saving = false;
       }
-      draft = nextDraft;
+    },
+    refreshShares,
+    browseShares: async () => {
+      if (addressError) {
+        formError = addressError;
+        return;
+      }
+      if (
+        draft.type !== "smb" ||
+        !draft.host.trim() ||
+        browseHost === draft.host
+      )
+        return;
+      const host = draft.host;
+      const currentView = view;
+      browseHost = host;
+      browseError = null;
+      const server = currentServer() ?? {
+        host,
+        address: `smb://${host}`,
+        label: host,
+        shares: [],
+        truncated: false,
+      };
+      try {
+        await deps.executeCommand("locations.browse_shares", {
+          host,
+          request_id: nextShareBrowseRequestId(server),
+          timeout_ms: 5000,
+          max_results: 128,
+        });
+        if (alive && view === currentView) await refreshShares();
+      } catch (reason) {
+        if (alive && view === currentView)
+          browseError =
+            reason instanceof Error ? reason.message : String(reason);
+      } finally {
+        if (alive && view === currentView) browseHost = null;
+      }
+    },
+    connectOpen: async () => {
+      if (addressError) {
+        formError = addressError;
+        return;
+      }
+      if (draft.type === "smb") return controller.openSmb();
+      const named = deriveSftpNickname(draft);
+      const invalid = validateNetworkLocationDraft(named);
+      if (invalid) {
+        formError = invalid.message;
+        return;
+      }
+      await authAction(async () => {
+        if (!deps.connections.connectEndpoint)
+          throw new Error("SFTP connection is unavailable.");
+        if (saveLocation) await saveDraft();
+        await deps.connections.connectEndpoint(
+          { ...named, kind: "sftp" },
+          deps.pane,
+        );
+      });
+    },
+    submitPassword: (password, storePassword) =>
+      authAction(async () => {
+        if (!deps.connections.submitPassword)
+          throw new Error("Password entry is unavailable.");
+        await deps.connections.submitPassword(password, storePassword);
+      }),
+    acceptHostKey: () =>
+      authAction(async () => {
+        if (!deps.connections.acceptHostKey)
+          throw new Error("Host key confirmation is unavailable.");
+        await deps.connections.acceptHostKey();
+      }),
+    abortAuth: () => {
+      deps.connections.abortHostKey?.();
+      deps.connections.abortPassword?.();
       formError = null;
-      resetSmbRuntime(nextDraft);
-      maybeAutoQuery();
+    },
+    saveOnly: async () => {
+      if (!saveLocation) {
+        formError = "Check Save this location first.";
+        return;
+      }
+      saving = true;
+      announcement = "";
+      try {
+        await saveDraft();
+        announcement = "Saved. Not connected.";
+      } catch (reason) {
+        formError = reason instanceof Error ? reason.message : String(reason);
+      } finally {
+        saving = false;
+      }
     },
     switchType: (type) => {
       if (draft.type === type) return;
-      draft = switchNetworkLocationType(draft, type);
+      drafts[draft.type] = { ...draft };
+      draft = drafts[type] ?? switchNetworkLocationType(draft, type);
+      address = draft.host;
+      addressError = null;
       formError = null;
       resetSmbRuntime(draft);
     },
     setSftp: (partial) => {
       if (draft.type !== "sftp") return;
+      if (partial.nickname !== undefined) customNames.sftp = true;
       draft = { ...draft, ...partial };
+      if (!customNames.sftp)
+        draft = deriveSftpNickname({ ...draft, nickname: "" });
       formError = null;
     },
     setSmb: (partial) => {
       if (draft.type !== "smb") return;
+      if (partial.nickname !== undefined) customNames.smb = true;
       const previous = draft;
-      const next: SmbNetworkLocationDraft = { ...previous, ...partial };
+      const next: SmbNetworkLocationDraft = {
+        ...previous,
+        ...partial,
+        ...(savedNickname ? { nickname: savedNickname } : {}),
+      };
       draft = next;
       formError = null;
       const endpointChanged =
@@ -338,33 +628,27 @@ export function createAddNetworkLocationDialogController(
         "open",
         async () => {
           if (draft.type !== "smb") return;
-          const nickname = (draft.nickname ?? "").trim();
-          if (nickname !== "") {
-            await deps.executeCommand("connections.save", {
-              auto_reconnect: draft.auto_reconnect ?? false,
-              host: draft.host,
-              kind: "smb",
-              nickname,
-              share: draft.share,
-            });
-            deps.onMutation?.("connections.save");
-          }
+          if (saveLocation) await saveDraft();
           await openSmbMountAssistance(
             draft.host,
             draft.share,
             deps.executeCommand,
             deps.pane,
           );
-          deps.onOpened?.();
+          if (alive) deps.onOpened?.();
         },
         "",
       );
     },
     dispose: () => {
+      alive = false;
+      deps.connections.abortHostKey?.();
+      deps.connections.abortPassword?.();
       smbController.dispose();
       smbActionGate.dispose();
     },
   };
+  return controller;
 }
 
 function decoded(value: string): string | null {
@@ -380,11 +664,11 @@ function parseUncAddress(address: string): NetworkLocationParseResult {
   if (rawHost == null || rawHost === "") {
     return { error: MISSING_HOST, ok: false };
   }
-  if (rawShare == null || rawShare === "" || extra.length > 0) {
+  if (extra.length > 0) {
     return { error: INVALID_SMB_PATH, ok: false };
   }
   const host = decoded(rawHost);
-  const share = decoded(rawShare);
+  const share = decoded(rawShare ?? "");
   if (host == null || share == null) {
     return { error: INVALID_ENCODING, ok: false };
   }
@@ -415,7 +699,10 @@ function parseUrlAddress(address: string): NetworkLocationParseResult {
   try {
     url = new URL(address);
   } catch {
-    if (address.toLowerCase().startsWith("sftp://") && hasExplicitInvalidSftpPort(address)) {
+    if (
+      address.toLowerCase().startsWith("sftp://") &&
+      hasExplicitInvalidSftpPort(address)
+    ) {
       return { error: INVALID_PORT, ok: false };
     }
     return { error: MISSING_HOST, ok: false };
@@ -435,7 +722,10 @@ function parseUrlAddress(address: string): NetworkLocationParseResult {
     };
   }
   if (url.search !== "" || url.hash !== "") {
-    return { error: "Network addresses cannot include a query or fragment.", ok: false };
+    return {
+      error: "Network addresses cannot include a query or fragment.",
+      ok: false,
+    };
   }
 
   if (url.protocol === "sftp:") {
@@ -467,10 +757,10 @@ function parseUrlAddress(address: string): NetworkLocationParseResult {
     return { error: "SMB addresses cannot include a port.", ok: false };
   }
   const [rawShare, ...extra] = url.pathname.slice(1).split("/");
-  if (rawShare == null || rawShare === "" || extra.length > 0) {
+  if (extra.length > 0) {
     return { error: INVALID_SMB_PATH, ok: false };
   }
-  const share = decoded(rawShare);
+  const share = decoded(rawShare ?? "");
   if (share == null) return { error: INVALID_ENCODING, ok: false };
   if (share.includes("/") || share.includes("\\")) {
     return { error: INVALID_SMB_PATH, ok: false };
