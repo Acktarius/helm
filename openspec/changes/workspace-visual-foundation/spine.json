@@ -1,0 +1,78 @@
+{
+ "change": "workspace-visual-foundation",
+ "notApplicable": null,
+ "rows": [
+  {
+   "capability": "desktop-visual-fidelity — approved workspace images are binding visual inputs",
+   "library": "design/workspace-refresh/reference-manifest.json (hashes, regions, probes, approved 1:1 mapping and 27/33/39px normalization)",
+   "runtimeOwner": "no runtime owner — build-time acceptance input consumed by the real-webview comparison harness",
+   "writes": "measured reference records; no product state",
+   "reads": "the three committed approved PNGs, hash-verified against VISUAL-CONTRACT.md",
+   "uiConsumer": "design/workspace-refresh evidence and the comparison report reviewers read",
+   "evidence": "design/workspace-refresh/evidence/workspace-visual-foundation/comparison.md"
+  },
+  {
+   "capability": "desktop-visual-fidelity — reference geometry is measured before bulk layout work",
+   "library": "reference-manifest.json region bounds, text ink probes and surface samples for every VISUAL-CONTRACT region",
+   "runtimeOwner": "no runtime owner — measurement output consumed by token implementation and region comparison",
+   "writes": "manifest and diagnostic crops under design/workspace-refresh",
+   "reads": "decoded reference rasters (unmodified)",
+   "uiConsumer": "implementation tasks 3.x and the acceptance matrix",
+   "evidence": "design/workspace-refresh/evidence/workspace-visual-foundation/comparison.md"
+  },
+  {
+   "capability": "desktop-visual-fidelity — visual comparisons use the real product and retain evidence",
+   "library": "apps/helm-desktop/frontend e2e harness extensions: deterministic fixtures, region capture, difference/overlay output and calibrated tolerances",
+   "runtimeOwner": "the existing Tauri/Playwright WebKitGTK harness driving the real desktop binary",
+   "writes": "captures, crops, overlays and geometry/contrast output under design/workspace-refresh/evidence/workspace-visual-foundation",
+   "reads": "real rendered webview pixels of the instrumented current binary",
+   "uiConsumer": "the foundation acceptance review and later redesign changes",
+   "evidence": "design/workspace-refresh/evidence/workspace-visual-foundation/comparison.md"
+  },
+  {
+   "capability": "desktop-theming — Night Helm signature theme at approved refresh values",
+   "library": "apps/helm-desktop/frontend tokens.css semantic roles for night-helm and light (Daylight)",
+   "runtimeOwner": "the existing theme engine applying stored/system theme before first render",
+   "writes": "computed CSS custom properties on the document root",
+   "reads": "ui.theme from the settings store and the OS preference for system mode",
+   "uiConsumer": "every desktop surface; settings previews consume the same tokens",
+   "evidence": "design/workspace-refresh/evidence/workspace-visual-foundation/comparison.md"
+  },
+  {
+   "capability": "desktop-theming — Identity icon set (Phosphor regular) with themed row artwork",
+   "library": "vendored Phosphor chrome module plus the themed-file-icons resolver/fallback catalog",
+   "runtimeOwner": "pane row rendering and chrome controls consuming the existing bounded icon delivery",
+   "writes": "rendered glyphs inside clamped icon boxes",
+   "reads": "delivered per-type icons and ui.icon_size",
+   "uiConsumer": "file panel rows and chrome controls",
+   "evidence": "design/workspace-refresh/evidence/workspace-visual-foundation/comparison.md"
+  },
+  {
+   "capability": "desktop-theming — row density modes at 27/33/39px",
+   "library": "the shared --row-height CSS token consumed by panel geometry and the virtualizer",
+   "runtimeOwner": "desktop pane rendering and virtualizer remeasure on density change",
+   "writes": "row geometry per data-density; persisted density applied before first render",
+   "reads": "ui.density from the settings store; ui.icon_size stays independent",
+   "uiConsumer": "both file panes and the settings live sample",
+   "evidence": "design/workspace-refresh/evidence/workspace-visual-foundation/comparison.md"
+  },
+  {
+   "capability": "helm-tui — Night Helm identity colors on truecolor terminals",
+   "library": "crates/helm-tui theme mapping for night-helm truecolor roles",
+   "runtimeOwner": "helm-tui theme resolution at startup and on theme change",
+   "writes": "terminal cell styles",
+   "reads": "the finalized desktop token values and the stored theme ID",
+   "uiConsumer": "helm-tui panes and chrome; named-color and system fallbacks unchanged",
+   "evidence": "cargo test -p helm-tui theme equivalence tests"
+  },
+  {
+   "capability": "visual-identity — approved workspace refresh governs the next implementation",
+   "library": "docs and ADR records (amendment of ADR-0072 palette/icon rules)",
+   "runtimeOwner": "no runtime owner — governance record",
+   "writes": "ADR and identity documentation",
+   "reads": "the approved images and VISUAL-CONTRACT.md",
+   "uiConsumer": "developers and downstream redesign changes",
+   "evidence": "docs/adr amendment recorded at task 4.4"
+  }
+ ]
+}

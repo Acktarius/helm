@@ -1,0 +1,20 @@
+{
+ "change": "workspace-visual-foundation",
+ "notApplicable": null,
+ "steps": [
+  {
+   "name": "native-visual-foundation-captures",
+   "cmd": "cd apps/helm-desktop/frontend && npx playwright test -c e2e/playwright.config.ts visual-foundation.spec.ts",
+   "expect": "passed",
+   "timeoutMs": 300000
+  },
+  {
+   "name": "tui-night-truecolor-parity",
+   "cmd": "cargo test -p helm-tui",
+   "expect": "test result: ok",
+   "timeoutMs": 300000
+  }
+ ],
+ "results": [],
+ "note": "Steps name the harness task 2.x creates; results are recorded only from real runs, never pre-filled. The visual spec drives the real desktop binary and asserts region geometry/contrast plus deterministic capture, not prose."
+}
