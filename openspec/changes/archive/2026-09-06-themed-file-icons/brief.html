@@ -1,0 +1,133 @@
+<!-- forge-brief-specs-hash:24ae5cc94f3cd205 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Themed file icons — operator brief</title>
+<style>
+  body { max-width: 48rem; margin: 2rem auto; padding: 0 1.25rem;
+         font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         line-height: 1.6; color: #1b1b1b; background: #fff; }
+  h1 { font-size: 1.6rem; margin-bottom: 0.25rem; }
+  h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #e2e2e2; padding-bottom: 0.25rem; }
+  .sub { color: #555; margin-top: 0; }
+  code { background: #f3f3f3; padding: 0.1rem 0.3rem; border-radius: 3px; font-size: 0.9em; }
+  table { border-collapse: collapse; width: 100%; margin-top: 0.5rem; }
+  th, td { text-align: left; border-bottom: 1px solid #e6e6e6; padding: 0.4rem 0.5rem; vertical-align: top; }
+  th { background: #fafafa; }
+  li { margin: 0.3rem 0; }
+  .note { background: #fbf8ef; border-left: 3px solid #d8b45a; padding: 0.6rem 0.9rem; margin: 1rem 0; }
+  pre.mermaid { background: #fafafa; padding: 1rem; border-radius: 6px; }
+</style>
+</head>
+<body>
+
+<h1>Themed file icons</h1>
+<p class="sub">Operator brief · change <code>themed-file-icons</code></p>
+
+<h2>TL;DR</h2>
+<p>
+Helm's panes look drab: every row draws one of eight flat outline shapes in the
+same colour, so a <code>.zip</code> looks much like a <code>.jpg</code> at a
+glance. This change shows your system's real file icons instead — in colour, the
+same ones your file manager uses — and adds a setting for how big they are.
+</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li><strong>Real icons, in colour.</strong> The icons your desktop already uses
+      for each file type, so types are distinguishable at a glance.</li>
+  <li><strong>A size you choose.</strong> A new icon-size setting, separate from
+      row density — so you can have compact rows with large icons, which is
+      impossible today.</li>
+  <li><strong>Nothing gets slower.</strong> Large directories stay exactly as
+      fast; see below for why that is not just a hope.</li>
+  <li><strong>A guaranteed floor.</strong> Where your theme has no icon for a
+      type, the current bundled artwork is still drawn, so no row is ever
+      blank.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>
+The trick is that <em>the type comes from the name, and the icon comes from the
+type</em>. Working out that <code>report.zip</code> is an archive needs only the
+filename — no reading the file, no touching the disk. The icon is then looked up
+once per <em>type</em> and reused, so a folder with ten thousand
+<code>.zip</code> files asks one question, not ten thousand.
+</p>
+<p>
+That is what keeps this off the fast path. Helm's existing rule — recorded in an
+architecture decision — is that browsing must never trigger per-file system
+work. This change keeps that rule intact while changing what it draws.
+</p>
+
+<pre class="mermaid">
+flowchart LR
+  A[Visible rows] --> B[Filename only]
+  B --> C{Type already seen?}
+  C -- yes --> D[Reuse cached icon]
+  C -- no --> E[Ask the system icon theme once]
+  E --> F{Theme has one?}
+  F -- yes --> D
+  F -- no --> G[Bundled artwork]
+</pre>
+
+<h2>What changes for you</h2>
+<table>
+  <tr><th>Where</th><th>What</th></tr>
+  <tr><td>The panes</td><td>Colour icons per file type instead of flat outlines</td></tr>
+  <tr><td>Settings → Appearance</td><td>A new icon-size control, independent of density</td></tr>
+  <tr><td>Row height</td><td>Unchanged — density still owns that</td></tr>
+</table>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li><strong>Helm will look different on different systems.</strong> Icons come
+      from your installed icon theme, so Helm follows it — correct on Linux, and
+      a different character on Windows and macOS. That is the intent, not a
+      defect, but it is a real change in how the app presents itself.</li>
+  <li><strong>An architecture decision is being amended.</strong> ADR-0096
+      currently rules out per-file icon lookup. This narrows one clause of it —
+      per-<em>type</em>, name-derived lookup becomes allowed — and leaves per-file
+      association lookup and thumbnails rejected. That amendment is recorded, not
+      slipped through.</li>
+  <li><strong>Icon colours are the system's, not Helm's.</strong> They may not sit
+      comfortably in all four Helm themes, and Helm cannot restyle them without
+      defeating the point. Helm's own contrast checks cover its chrome, not the
+      system's imagery.</li>
+  <li><strong>Only Linux gets real testing</strong>, as with every native adapter
+      so far. Windows and macOS will compile and be unit-tested but not run.</li>
+  <li><strong>Two questions I deliberately did not settle on paper:</strong> what
+      the shipped default icon size should be (raising it changes everyone's
+      appearance on upgrade — better judged with the control in front of you),
+      and whether folders should get per-folder theme variants like Downloads and
+      Pictures, which would need a path-keyed lookup and reintroduce exactly the
+      per-file cost this design refuses.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Thumbnails, or any preview derived from file contents.</li>
+  <li>The icon of the specific application <em>you</em> have associated with a file.</li>
+  <li>Icons embedded inside executables.</li>
+  <li>Colour-coded filename text — icons carry the colour; tinting text is a
+      separate question with its own contrast work.</li>
+  <li>Row height, which <code>ui.density</code> already owns.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>Size</th><th>What it covers</th></tr>
+  <tr><td>1 — Icon resolution service</td><td>1 task</td><td>Type from name, cached per type, bounded, with an explicit no-icon answer</td></tr>
+  <tr><td>2 — Platform adapters</td><td>2 tasks</td><td>Linux via GIO/GTK; Windows and macOS behind the same service</td></tr>
+  <tr><td>3 — Pane rendering</td><td>1 task</td><td>Delivering icons per type and drawing them without changing row geometry</td></tr>
+  <tr><td>4 — Icon size setting</td><td>2 tasks</td><td>The stored setting, and the Config UI control wired to the size token</td></tr>
+  <tr><td>5 — Architecture decision</td><td>1 task</td><td>The ADR amending ADR-0096 on one narrow point</td></tr>
+  <tr><td>6 — Verification and docs</td><td>2 tasks</td><td>Performance comparison, evidence, documentation, review, archive</td></tr>
+</table>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>
