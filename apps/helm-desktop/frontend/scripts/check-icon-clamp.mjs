@@ -3,10 +3,19 @@
  * Icon-clamp geometry gate — does a row icon actually stay inside its row?
  *
  * `ui.icon_size` and `ui.density` are independent, so a user can ask for
- * `large` icons in `compact` rows: a 20px icon in an 18px row. The capability
- * says such an icon "renders at the larger size clamped within the row" —
- * drawn smaller, with row height, column alignment and neighbouring rows
- * untouched.
+ * `large` icons in `compact` rows. The capability says such an icon "renders
+ * at the larger size clamped within the row" — drawn smaller, with row
+ * height, column alignment and neighbouring rows untouched.
+ *
+ * At the user-approved 27/33/39px grid (VISUAL-CONTRACT.md, September 6
+ * 2026) no *shipped* pair asks for that any more: the largest nominal icon is
+ * 20px and the shortest row is 27px. That does not retire the clamp — it
+ * retires the pair that used to exercise it, which would leave this gate
+ * passing vacuously. So the nine real pairs are still measured (they prove
+ * row height and icon size stay independent, which is the other half of the
+ * claim), and one SYNTHETIC pair is measured too: `--row-icon` forced above
+ * `--row-height`, which must still draw at row height. If the clamp ever goes
+ * inert again, that synthetic case is what says so.
  *
  * Why this is a browser measurement and not a stylesheet assertion: the first
  * attempt at this clamp was `max-height: 100%` on the themed `<img>`, and a
@@ -83,14 +92,19 @@ const PAGE = `<!doctype html>
  * so `getBoundingClientRect` is real layout rather than a computed style
  * string that may never have been used.
  */
-async function measure(page, density, iconSize) {
+async function measure(page, density, iconSize, forcedRowIcon = null) {
   return page.evaluate(
-    ([density, iconSize]) => {
+    ([density, iconSize, forcedRowIcon]) => {
       const root = document.documentElement;
       if (density === "default") root.removeAttribute("data-density");
       else root.setAttribute("data-density", density);
       if (iconSize === "medium") root.removeAttribute("data-icon-size");
       else root.setAttribute("data-icon-size", iconSize);
+      // The synthetic over-large case: an inline custom property beats every
+      // attribute block, so this is the same cascade a real `--row-icon`
+      // would travel, not a bypass of it.
+      if (forcedRowIcon === null) root.style.removeProperty("--row-icon");
+      else root.style.setProperty("--row-icon", forcedRowIcon);
       // Force layout after the attribute flip.
       document.body.getBoundingClientRect();
 
@@ -107,7 +121,7 @@ async function measure(page, density, iconSize) {
         themed: box("themed"),
       };
     },
-    [density, iconSize],
+    [density, iconSize, forcedRowIcon],
   );
 }
 
@@ -156,19 +170,26 @@ try {
     }
   }
 
-  // The gate is only meaningful if some pair actually asks for an icon
-  // larger than its row. If the tokens ever change so that none does, this
-  // script would pass vacuously — say so instead.
-  const clamped = [];
-  for (const density of DENSITIES) {
-    for (const iconSize of ICON_SIZES) {
-      const m = await measure(page, density, iconSize);
-      if (m.rowIconToken > m.rowHeightToken) clamped.push(`${density}/${iconSize}`);
+  // The clamp itself, on a case that actually needs clamping. No shipped
+  // density x icon-size pair does at the approved grid, so this asks for an
+  // icon a comfortable step taller than the tallest row and checks it is
+  // *drawn* at row height — the question `min()` exists to answer.
+  const synthetic = await measure(page, "compact", "large", "64px");
+  if (synthetic.rowIconToken <= synthetic.rowHeightToken) {
+    note(`synthetic over-large icon did not take: --row-icon resolved to ` +
+      `${synthetic.rowIconToken}px against a ${synthetic.rowHeightToken}px row, so the clamp ` +
+      "was never asked anything");
+  } else {
+    for (const arm of ["bundled", "themed"]) {
+      const icon = synthetic[arm];
+      if (Math.abs(icon.height - synthetic.rowHeightToken) > 0.5) {
+        note(`synthetic ${synthetic.rowIconToken}px icon in a ${synthetic.rowHeightToken}px row: ` +
+          `${arm} drew ${icon.height}px, expected the row height — the clamp is inert`);
+      }
+      if (icon.top < synthetic.row.top - 0.5 || icon.bottom > synthetic.row.bottom + 0.5) {
+        note(`synthetic over-large ${arm} icon overflows the row`);
+      }
     }
-  }
-  if (clamped.length === 0) {
-    note("no density x icon-size pair asks for an icon larger than its row, so this gate " +
-      "proves nothing — check the tokens rather than deleting this check");
   }
 
   if (failures.length > 0) {
@@ -178,7 +199,8 @@ try {
   }
   console.log(
     `icon-clamp check: PASS  (${DENSITIES.length * ICON_SIZES.length} density x icon-size pairs, ` +
-      `both icon arms; ${clamped.length} genuinely clamped: ${clamped.join(", ")})`,
+      `both icon arms, none needing a clamp at the approved grid; plus one synthetic ` +
+      `${synthetic.rowIconToken}px icon in a ${synthetic.rowHeightToken}px row, clamped)`,
   );
 } finally {
   await browser.close();

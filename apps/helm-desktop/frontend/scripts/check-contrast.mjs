@@ -194,8 +194,13 @@ const PAIRS = [
   ["text-secondary", "surface-base", BODY_TEXT_FLOOR, "secondary text on base surface"],
   ["text-secondary", "surface-raised", BODY_TEXT_FLOOR, "secondary text on raised surface"],
   ["text-secondary", "surface-sunken", BODY_TEXT_FLOOR, "secondary text on sunken surface"],
-  // Entry roles: row__name text (base.css .row--dir/.row--symlink), rows sit on surface-base.
-  ["entry-dir", "surface-base", BODY_TEXT_FLOOR, "directory name on base surface"],
+  // Entry roles. `--entry-dir` colours the row's folder ICON now, not its
+  // name (workspace-visual-foundation: the approved listing writes every row
+  // name in `--text-primary` — see base.css `.row--dir .row__name`), so it is
+  // held to the non-text indicator floor rather than the body-text floor.
+  // Deliberately not dropped: an icon nobody can pick out of the surface is
+  // still a failure, just a 3:1 one.
+  ["entry-dir", "surface-base", LARGE_OR_INDICATOR_FLOOR, "directory icon on base surface"],
   ["syntax-keyword", "surface-sunken", BODY_TEXT_FLOOR, "preview syntax keyword on the preview scroller"],
   ["syntax-comment", "surface-sunken", BODY_TEXT_FLOOR, "preview syntax comment on the preview scroller"],
   ["syntax-string", "surface-sunken", BODY_TEXT_FLOOR, "preview syntax string on the preview scroller"],
@@ -210,12 +215,30 @@ const PAIRS = [
   ["text-primary", "selection-bg-inactive", BODY_TEXT_FLOOR, "primary text on inactive selection fill"],
   // Button text on an accent fill (base.css .name-prompt__btn--primary).
   ["accent-ink", "accent", BODY_TEXT_FLOOR, "accent-ink text on accent fill"],
-  // Accent used as text/underline color directly (base.css: active tab path,
-  // ProgressStrip accents) — a large/graphical use, not a body-text run.
-  ["accent", "surface-raised", LARGE_OR_INDICATOR_FLOOR, "accent as text/underline on raised surface"],
-  ["accent", "surface-base", LARGE_OR_INDICATOR_FLOOR, "accent as text/underline on base surface"],
+  // Accent as text. Raised from the indicator floor to the body-text floor by
+  // workspace-visual-foundation: the approved chrome writes the "● Active
+  // pane" label in this role, which is a text run, not a underline — and the
+  // status bar (sunken) writes `.statusbar__pending` in it too, so all three
+  // surfaces it can sit on are gated at 4.5.
+  ["accent", "surface-raised", BODY_TEXT_FLOOR, "accent as text on raised surface"],
+  ["accent", "surface-base", BODY_TEXT_FLOOR, "accent as text on base surface"],
+  ["accent", "surface-sunken", BODY_TEXT_FLOOR, "accent as text on sunken surface"],
+  // The brass edge is what `--accent` no longer is: a non-text state
+  // indicator (base.css: the active pane's `.panel__chrome` top edge and
+  // `.tabstrip__tab--active`), drawn over both surfaces those strips use.
+  ["accent-edge", "surface-base", LARGE_OR_INDICATOR_FLOOR, "active-pane edge on base surface"],
+  ["accent-edge", "surface-raised", LARGE_OR_INDICATOR_FLOOR, "active-pane edge on raised surface"],
+  // Action blue as text: the function-key caps (base.css .fnbar__cap) sit on
+  // the raised shortcut bar, and the same role labels quiet actions elsewhere.
+  ["action", "surface-base", BODY_TEXT_FLOOR, "action text on base surface"],
+  ["action", "surface-raised", BODY_TEXT_FLOOR, "action text on raised surface"],
+  ["action", "surface-sunken", BODY_TEXT_FLOOR, "action text on sunken surface"],
+  // …and as a fill: the primary button's label sits on it
+  // (base.css .shell-overlay__btn--primary).
+  ["action-ink", "action", BODY_TEXT_FLOOR, "action-ink text on action fill"],
   // Cursor outline: a non-text state indicator (base.css .row--cursor).
   ["cursor-outline", "surface-base", LARGE_OR_INDICATOR_FLOOR, "cursor outline on base surface"],
+  ["cursor-outline", "surface-raised", LARGE_OR_INDICATOR_FLOOR, "cursor outline on raised surface"],
 ];
 
 /**

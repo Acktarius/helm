@@ -47,48 +47,55 @@ impl TuiTheme {
             ThemeChoice::Light => {
                 Self::new(Color::Black, Color::White, Color::DarkGray, Color::Blue)
             }
-            ThemeChoice::NightHelm if truecolor => Self::night_helm_mk2(),
+            ThemeChoice::NightHelm if truecolor => Self::night_helm_refresh(),
             ThemeChoice::NightHelm => {
                 Self::new(Color::Gray, Color::Black, Color::Blue, Color::LightBlue)
             }
         }
     }
 
-    /// Night Helm Mk II on a truecolor terminal (ADR-0072): the identity's
-    /// own navy/brass values, converted from the desktop's OKLCH tokens
-    /// (`design/identity/candidates.mjs`, `night-helm-mk2`/dark) to sRGB.
-    /// Only reached when the terminal advertised 24-bit colour — everything
-    /// else keeps the named-colour mapping in `from_choice_with_truecolor`,
-    /// so no terminal is ever sent RGB sequences it did not claim to
-    /// support.
-    fn night_helm_mk2() -> Self {
+    /// Night Helm on a truecolor terminal: the identity's own navy/brass
+    /// values, converted from the desktop's finalized workspace-refresh
+    /// OKLCH tokens (`apps/helm-desktop/frontend/src/styles/tokens.css`,
+    /// `:root[data-theme="night-helm"]`; see `design/workspace-refresh/
+    /// VISUAL-CONTRACT.md`) to sRGB. Only reached when the terminal
+    /// advertised 24-bit colour — everything else keeps the named-colour
+    /// mapping in `from_choice_with_truecolor`, so no terminal is ever sent
+    /// RGB sequences it did not claim to support.
+    ///
+    /// `progress` is `--action` (blue), not `--accent` (brass): the desktop
+    /// draws progress fills in `--action` (`base.css`
+    /// `.activity-row__bar`), so this role follows it rather than the
+    /// active-pane accent.
+    fn night_helm_refresh() -> Self {
         let base = Style::default()
-            .fg(Color::Rgb(229, 234, 242)) // --text-primary
-            .bg(Color::Rgb(15, 28, 47)); // --surface-base
-        let accent = Color::Rgb(231, 186, 84); // --accent (brass)
+            .fg(Color::Rgb(240, 243, 246)) // --text-primary
+            .bg(Color::Rgb(11, 22, 32)); // --surface-base
+        let accent = Color::Rgb(191, 146, 48); // --accent (brass)
+        let action = Color::Rgb(60, 127, 235); // --action (blue)
         Self {
             surface: base,
-            border: base.fg(Color::Rgb(39, 57, 82)), // --border-subtle
+            border: base.fg(Color::Rgb(34, 43, 53)), // --border-subtle
             active_border: base.fg(accent).add_modifier(Modifier::BOLD),
             primary: base,
-            muted: base.fg(Color::Rgb(153, 166, 184)), // --text-secondary
+            muted: base.fg(Color::Rgb(131, 135, 140)), // --text-secondary
             directory: base
-                .fg(Color::Rgb(122, 205, 247))
+                .fg(Color::Rgb(54, 137, 239))
                 .add_modifier(Modifier::BOLD), // --entry-dir
             symlink: base.fg(Color::Rgb(122, 215, 209)), // --entry-symlink
             cursor: base.add_modifier(Modifier::REVERSED),
             selection: base
-                .fg(Color::Rgb(242, 245, 251)) // --selection-text
-                .bg(Color::Rgb(63, 98, 162)) // --selection-bg
+                .fg(Color::Rgb(246, 245, 247)) // --selection-text
+                .bg(Color::Rgb(14, 73, 184)) // --selection-bg
                 .add_modifier(Modifier::BOLD),
             warning: base
-                .fg(Color::Rgb(245, 208, 115))
+                .fg(Color::Rgb(188, 123, 32))
                 .add_modifier(Modifier::BOLD), // --cursor-outline amber
             failure: base
-                .fg(Color::Rgb(249, 119, 112))
+                .fg(Color::Rgb(236, 67, 65))
                 .add_modifier(Modifier::BOLD), // --danger
             success: base.fg(Color::Green),
-            progress: base.fg(accent),
+            progress: base.fg(action),
         }
     }
 
@@ -114,27 +121,283 @@ impl TuiTheme {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use helm_api::ThemeChoice;
     use ratatui::style::{Color, Modifier};
 
     use super::TuiTheme;
 
+    /// The token source of truth (task 3.4): read at test time so the
+    /// equivalence check below derives its expectations from the desktop's
+    /// finalized tokens rather than a second, hand-copied set of numbers.
+    const DESKTOP_TOKENS_CSS: &str =
+        include_str!("../../helm-desktop/frontend/src/styles/tokens.css");
+
+    /// Extract the `{ ... }` body following the first occurrence of
+    /// `selector` in `css` (brace-depth aware), mirroring `extractBlock` in
+    /// `apps/helm-desktop/frontend/scripts/check-contrast.mjs`.
+    fn extract_block<'a>(css: &'a str, selector: &str) -> &'a str {
+        let start = css
+            .find(selector)
+            .unwrap_or_else(|| panic!("selector not found: {selector}"));
+        let open = css[start..]
+            .find('{')
+            .map(|offset| start + offset)
+            .unwrap_or_else(|| panic!("no opening brace for selector: {selector}"));
+        let bytes = css.as_bytes();
+        let mut depth = 1i32;
+        let mut i = open + 1;
+        while i < bytes.len() && depth > 0 {
+            match bytes[i] {
+                b'{' => depth += 1,
+                b'}' => depth -= 1,
+                _ => {}
+            }
+            i += 1;
+        }
+        &css[open + 1..i - 1]
+    }
+
+    /// Strip `/* ... */` comments. Explanatory prose inside `tokens.css`
+    /// comments routinely contains its own `:` and `;` characters (e.g.
+    /// "Not pictured (no hovered row in the reference): re-picked…"), which
+    /// would otherwise get parsed as bogus declarations by the naive
+    /// `split(';')` below — `check-contrast.mjs` avoids this by matching
+    /// only literal `--role:` runs; this mirrors that by removing comments
+    /// first instead.
+    fn strip_css_comments(css: &str) -> String {
+        let mut out = String::with_capacity(css.len());
+        let mut rest = css;
+        while let Some(start) = rest.find("/*") {
+            out.push_str(&rest[..start]);
+            match rest[start + 2..].find("*/") {
+                Some(end) => rest = &rest[start + 2 + end + 2..],
+                None => {
+                    rest = "";
+                    break;
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// Parse `--role: value;` declarations out of a block body (raw values,
+    /// `var(...)` left unresolved), mirroring `parseDeclarations` in
+    /// `check-contrast.mjs`.
+    fn parse_declarations(body: &str) -> HashMap<String, String> {
+        let body = strip_css_comments(body);
+        let mut out = HashMap::new();
+        for decl in body.split(';') {
+            let Some((key, value)) = decl.split_once(':') else {
+                continue;
+            };
+            let key = key.trim();
+            if let Some(role) = key.strip_prefix("--") {
+                out.insert(role.to_string(), value.trim().to_string());
+            }
+        }
+        out
+    }
+
+    /// Resolve one level of `var(--x)`, checking the theme's own block
+    /// first and falling back to the base `:root` block — exactly how the
+    /// cascade resolves a role a theme doesn't re-pick, and exactly what
+    /// `resolveVars` in `check-contrast.mjs` does.
+    fn resolve_role(
+        role: &str,
+        own: &HashMap<String, String>,
+        base: &HashMap<String, String>,
+    ) -> String {
+        let raw = own
+            .get(role)
+            .or_else(|| base.get(role))
+            .unwrap_or_else(|| panic!("role not found: --{role}"));
+        if let Some(inner) = raw.strip_prefix("var(--").and_then(|s| s.strip_suffix(')')) {
+            return own
+                .get(inner)
+                .or_else(|| base.get(inner))
+                .unwrap_or_else(|| panic!("unresolved var(--{inner}) referenced by --{role}"))
+                .clone();
+        }
+        raw.clone()
+    }
+
+    /// Parse an `oklch(L C H)` declaration (ignores an optional `/ alpha`).
+    fn parse_oklch(value: &str) -> (f64, f64, f64) {
+        let inner = value
+            .strip_prefix("oklch(")
+            .and_then(|s| s.split(')').next())
+            .unwrap_or_else(|| panic!("not an oklch() color: {value}"));
+        let main = inner.split('/').next().unwrap().trim();
+        let mut parts = main.split_whitespace().map(|p| {
+            p.parse::<f64>()
+                .unwrap_or_else(|_| panic!("bad oklch component {p:?} in {value:?}"))
+        });
+        let (l, c, h) = (
+            parts.next().expect("missing L"),
+            parts.next().expect("missing C"),
+            parts.next().expect("missing H"),
+        );
+        (l, c, h)
+    }
+
+    /// OKLCH -> gamma sRGB 0-255, via OKLab (Björn Ottosson's published
+    /// matrices — copied from `check-contrast.mjs` / `visualDiff.ts`). Test
+    /// only: no new crate dependency.
+    fn oklch_to_srgb8(l: f64, c: f64, h: f64) -> (u8, u8, u8) {
+        let hr = h.to_radians();
+        let a = c * hr.cos();
+        let b = c * hr.sin();
+
+        let l_ = l + 0.3963377774 * a + 0.2158037573 * b;
+        let m_ = l - 0.1055613458 * a - 0.0638541728 * b;
+        let s_ = l - 0.0894841775 * a - 1.2914855480 * b;
+
+        let ll = l_.powi(3);
+        let mm = m_.powi(3);
+        let ss = s_.powi(3);
+
+        let linear = [
+            4.0767416621 * ll - 3.3077115913 * mm + 0.2309699292 * ss,
+            -1.2684380046 * ll + 2.6097574011 * mm - 0.3413193965 * ss,
+            -0.0041960863 * ll - 0.7034186147 * mm + 1.7076147010 * ss,
+        ];
+        let channels: Vec<u8> = linear
+            .iter()
+            .map(|&value| {
+                let clamped = value.clamp(0.0, 1.0);
+                let srgb = if clamped <= 0.0031308 {
+                    12.92 * clamped
+                } else {
+                    1.055 * clamped.powf(1.0 / 2.4) - 0.055
+                };
+                (srgb * 255.0).round() as u8
+            })
+            .collect();
+        (channels[0], channels[1], channels[2])
+    }
+
+    /// The finalized `night-helm` desktop role, converted to 8-bit sRGB.
+    fn night_helm_role_srgb(role: &str) -> (u8, u8, u8) {
+        let base = parse_declarations(extract_block(DESKTOP_TOKENS_CSS, ":root {"));
+        let night = parse_declarations(extract_block(
+            DESKTOP_TOKENS_CSS,
+            ":root[data-theme=\"night-helm\"]",
+        ));
+        let raw = resolve_role(role, &night, &base);
+        let (l, c, h) = parse_oklch(&raw);
+        oklch_to_srgb8(l, c, h)
+    }
+
+    fn assert_rgb_within_1(actual: Option<Color>, expected: (u8, u8, u8), label: &str) {
+        match actual {
+            Some(Color::Rgb(r, g, b)) => {
+                let close = |a: u8, b: u8| (i16::from(a) - i16::from(b)).abs() <= 1;
+                assert!(
+                    close(r, expected.0) && close(g, expected.1) && close(b, expected.2),
+                    "{label}: got Rgb({r}, {g}, {b}), expected {expected:?} within +/-1 per channel"
+                );
+            }
+            other => panic!("{label}: expected Some(Color::Rgb(..)), got {other:?}"),
+        }
+    }
+
+    /// Checked mapping (task 3.4): every `night-helm` truecolor role must
+    /// equal the finalized desktop token it derives from, converted
+    /// independently at test time — not a second copy of the numbers in
+    /// `night_helm_refresh()`.
+    #[test]
+    fn night_helm_truecolor_roles_equal_the_desktop_tokens() {
+        let theme = TuiTheme::from_choice_with_truecolor(ThemeChoice::NightHelm, true);
+
+        assert_rgb_within_1(
+            theme.surface.fg,
+            night_helm_role_srgb("text-primary"),
+            "surface fg (--text-primary)",
+        );
+        assert_rgb_within_1(
+            theme.surface.bg,
+            night_helm_role_srgb("surface-base"),
+            "surface bg (--surface-base)",
+        );
+        assert_rgb_within_1(
+            theme.border.fg,
+            night_helm_role_srgb("border-subtle"),
+            "border fg (--border-subtle)",
+        );
+        assert_rgb_within_1(
+            theme.active_border.fg,
+            night_helm_role_srgb("accent"),
+            "active_border fg (--accent)",
+        );
+        assert_rgb_within_1(
+            theme.muted.fg,
+            night_helm_role_srgb("text-secondary"),
+            "muted fg (--text-secondary)",
+        );
+        assert_rgb_within_1(
+            theme.directory.fg,
+            night_helm_role_srgb("entry-dir"),
+            "directory fg (--entry-dir)",
+        );
+        assert_rgb_within_1(
+            theme.symlink.fg,
+            night_helm_role_srgb("entry-symlink"),
+            "symlink fg (--entry-symlink)",
+        );
+        assert_rgb_within_1(
+            theme.selection.fg,
+            night_helm_role_srgb("selection-text"),
+            "selection fg (--selection-text)",
+        );
+        assert_rgb_within_1(
+            theme.selection.bg,
+            night_helm_role_srgb("selection-bg"),
+            "selection bg (--selection-bg)",
+        );
+        assert_rgb_within_1(
+            theme.warning.fg,
+            night_helm_role_srgb("cursor-outline"),
+            "warning fg (--cursor-outline)",
+        );
+        assert_rgb_within_1(
+            theme.failure.fg,
+            night_helm_role_srgb("danger"),
+            "failure fg (--danger)",
+        );
+        assert_rgb_within_1(
+            theme.progress.fg,
+            night_helm_role_srgb("action"),
+            "progress fg (--action)",
+        );
+    }
+
     #[test]
     fn night_helm_renders_identity_rgb_only_on_truecolor_terminals() {
-        // Truecolor advertised: the Mk II navy/brass identity (ADR-0072).
-        let mk2 = TuiTheme::from_choice_with_truecolor(ThemeChoice::NightHelm, true);
-        assert_eq!(mk2.surface.bg, Some(Color::Rgb(15, 28, 47)), "navy surface");
+        // Truecolor advertised: the refreshed navy/brass identity, derived
+        // from the finalized desktop tokens (VISUAL-CONTRACT.md).
+        let refreshed = TuiTheme::from_choice_with_truecolor(ThemeChoice::NightHelm, true);
+        let (r, g, b) = night_helm_role_srgb("surface-base");
         assert_eq!(
-            mk2.active_border.fg,
-            Some(Color::Rgb(231, 186, 84)),
+            refreshed.surface.bg,
+            Some(Color::Rgb(r, g, b)),
+            "navy surface"
+        );
+        let (r, g, b) = night_helm_role_srgb("accent");
+        assert_eq!(
+            refreshed.active_border.fg,
+            Some(Color::Rgb(r, g, b)),
             "brass accent"
         );
+        let (r, g, b) = night_helm_role_srgb("entry-dir");
         assert_eq!(
-            mk2.directory.fg,
-            Some(Color::Rgb(122, 205, 247)),
+            refreshed.directory.fg,
+            Some(Color::Rgb(r, g, b)),
             "sky directories"
         );
-        assert!(mk2.cursor.add_modifier.contains(Modifier::REVERSED));
+        assert!(refreshed.cursor.add_modifier.contains(Modifier::REVERSED));
 
         // No advertisement: byte-identical to the pre-existing named mapping.
         let fallback = TuiTheme::from_choice_with_truecolor(ThemeChoice::NightHelm, false);

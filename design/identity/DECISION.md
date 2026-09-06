@@ -1,5 +1,15 @@
 # V2-d identity decision
 
+> **Superseded in part — 2026-09-06.** The palette, row-icon-colour and
+> density-grid clauses below are superseded by
+> [ADR-0099](../../docs/adr/0099-workspace-refresh-amends-the-identity-palette-and-icon-rules.md)
+> and [`design/workspace-refresh/`](../workspace-refresh/), which measure
+> Daylight and Night Helm from the user-approved workspace images and move to
+> a compact 27 / default 33 / comfortable 39px row grid with native themed
+> row-icon colour. The icon-set choice (Phosphor), motion language and R9
+> plan below are unaffected and remain in force. The text below is kept as
+> the historical record of the original decision.
+
 **Date:** 2026-08-13 · **Decided by:** user pick from `index.html`
 (no revision round used — first viewing was accepted).
 This record is the input contract for the `v2-d-implement-identity` change.

@@ -84,8 +84,8 @@ describe("FilePanel capacity production wiring", () => {
   });
 
   it("uses existing track and active-pane tokens with no component interaction", () => {
-    expect(styles).toMatch(/\.panel__capacity-track\s*\{[^}]*background:\s*var\(--surface-sunken\)/s);
-    expect(styles).toMatch(/\.panel__capacity-fill\s*\{[^}]*background:\s*var\(--accent\)/s);
+    expect(styles).toMatch(/\.panel__capacity-track\s*\{[^}]*background:\s*var\(--action-track\)/s);
+    expect(styles).toMatch(/\.panel__capacity-fill\s*\{[^}]*background:\s*var\(--action\)/s);
     expect(styles).toMatch(/\.pane\[data-active="false"\]\s+\.panel__capacity-fill\s*\{[^}]*background:\s*var\(--border-strong\)/s);
     expect(panel).not.toContain("onClick={capacity");
     expect(panel).not.toContain('tabindex="0" class="panel__capacity');

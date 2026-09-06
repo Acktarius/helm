@@ -68,12 +68,15 @@ import { formatModified, formatSize } from "./format";
  * geometry (`tokens.css` re-picks it per `data-density`). Read from the
  * root's computed style rather than duplicated as a literal; the panel
  * re-reads it when the density attribute changes. The fallback only matters
- * in unit tests whose DOM has no stylesheet.
+ * where there is no stylesheet to read, but it still has to equal the default
+ * token — a fallback that disagrees is the "second JS literal" the capability
+ * bars, and it is the kind nothing rendered would ever reveal.
+ * `src/styles/densityTokens.test.ts` holds the two together.
  */
 function readRowHeightToken(): number {
   const raw = getComputedStyle(document.documentElement).getPropertyValue("--row-height");
   const parsed = Number.parseFloat(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 22;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 33;
 }
 
 function roleClass(row: Row): string {

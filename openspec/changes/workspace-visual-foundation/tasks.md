@@ -12,15 +12,15 @@
 
 ## 3. Shared implementation
 
-- [ ] 3.1 Implement measured Daylight/Night surface, text, selection, cursor, border and control roles in the existing token system. Preserve IDs/defaults/theme cycle and explicit/system parity; add tests for changed logic and contrast/state pairs.
-- [ ] 3.2 Apply the reference typography, compact control shape and icon-box rules to shared presentation pieces without changing final pane/shell structure or introducing row motion.
-- [ ] 3.3 Reconcile desktop-theming's icon/density rules with the completed native-icon work; verify colored artwork, bundled fallback, independent 12/14/20px icons and user-approved 27/33/39px rows.
-- [ ] 3.4 Update TUI Night truecolor mapping from finalized desktop role values and test equivalence plus unchanged named-color/System fallback.
+- [x] 3.1 Implement measured Daylight/Night surface, text, selection, cursor, border and control roles in the existing token system. Preserve IDs/defaults/theme cycle and explicit/system parity; add tests for changed logic and contrast/state pairs.
+- [x] 3.2 Apply the reference typography, compact control shape and icon-box rules to shared presentation pieces without changing final pane/shell structure or introducing row motion.
+- [x] 3.3 Reconcile desktop-theming's icon/density rules with the completed native-icon work; verify colored artwork, bundled fallback, independent 12/14/20px icons and user-approved 27/33/39px rows.
+- [x] 3.4 Update TUI Night truecolor mapping from finalized desktop role values and test equivalence plus unchanged named-color/System fallback.
 
 ## 4. Verification and handoff
 
 - [ ] 4.1 Run frontend npm test and npm run build in apps/helm-desktop/frontend; run cargo test -p helm-tui, cargo clippy -p helm-tui --all-targets -- -D warnings, and cargo fmt --check for changed Rust.
-- [ ] 4.2 Use the existing real-webview identity/config keyboard tests and a headless settings round trip; assert persisted IDs and actual applied appearance, not only printed output. Inspect representative unrelated overlays for shared-style regressions.
+- [x] 4.2 Use the existing real-webview identity/config keyboard tests and a headless settings round trip; assert persisted IDs and actual applied appearance, not only printed output. Inspect representative unrelated overlays for shared-style regressions.
 - [ ] 4.3 Save foundation region evidence in design/workspace-refresh/evidence/workspace-visual-foundation; record actual e2e outcomes and platform limits, fix visual mismatches, and document measured output for dependent changes.
 - [ ] 4.4 Record the ADR amending ADR-0072 and update identity/user/developer references; review, fix findings, commit, then archive only when this change's tasks and gates pass, including archive-to-adr judgment.
 

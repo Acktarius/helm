@@ -3,6 +3,7 @@ import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { startDesktopWithFixture, stopDesktop, type RunningDesktop } from "./helpers/app.ts";
 import { createSmokeFixture } from "./helpers/fixture.ts";
+import { clampedIconPx, rowHeightPx } from "./helpers/rowGeometry.ts";
 import { expect, test } from "./fixtures.ts";
 
 let desktop: RunningDesktop | undefined;
@@ -91,12 +92,15 @@ test.describe("themed file icons", () => {
     const rowsAfter = await page.evaluate(`JSON.stringify([...document.querySelectorAll('[data-testid="pane-left"] .row')].map(e => [e.getAttribute('aria-label'), e.className, e.getBoundingClientRect().height]))`);
     expect(rowsAfter).toBe(rowsBefore);
     expect(await readFile(desktop.fixture.settingsFile, "utf8")).toContain('icon_size = "large"');
-    expect(await page.evaluate(`getComputedStyle(document.documentElement).getPropertyValue('--row-height').trim()`)).toBe("18px");
+    // Expected geometry comes from the tokens, not a literal: the approved
+    // 27/33/39px grid moved these numbers once already (VISUAL-CONTRACT.md,
+    // September 6 2026) and a hard-coded 18 would have gone stale silently.
+    expect(await page.evaluate(`getComputedStyle(document.documentElement).getPropertyValue('--row-height').trim()`)).toBe(`${rowHeightPx("compact")}px`);
     const heights = await page.evaluate(`Array.from(document.querySelectorAll('[data-testid="pane-left"] .row__icon'), e => e.getBoundingClientRect().height)`);
     expect(heights.length).toBeGreaterThan(0);
-    for (const height of heights) expect(height).toBe(18);
+    for (const height of heights) expect(height).toBe(clampedIconPx("large", "compact"));
     expect(await page.evaluate(`document.querySelector(${JSON.stringify(pictureIcon)}).naturalWidth`)).toBeGreaterThan(0);
-    expect(await page.evaluate(`document.querySelector('[data-testid="pane-left"] [aria-label="alpha.txt"] svg.row__icon').getBoundingClientRect().height`)).toBe(18);
+    expect(await page.evaluate(`document.querySelector('[data-testid="pane-left"] [aria-label="alpha.txt"] svg.row__icon').getBoundingClientRect().height`)).toBe(clampedIconPx("large", "compact"));
     await page.keyboard.press("Escape");
     await page.screenshot({ path: join(evidence, "compact-large-icons.png") });
   });

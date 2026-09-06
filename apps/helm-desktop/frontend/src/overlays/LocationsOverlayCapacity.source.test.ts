@@ -69,8 +69,8 @@ describe("LocationsOverlay capacity rows", () => {
   it("uses the existing progress colors for a slim location capacity track", () => {
     const rules = styles.match(/\.locations-menu__space-[^{]+\{[^}]*\}/gs)?.join("\n") ?? "";
     expect(rules).toContain("height: 4px");
-    expect(rules).toContain("background: var(--surface-sunken)");
-    expect(rules).toContain("background: var(--accent)");
+    expect(rules).toContain("background: var(--action-track)");
+    expect(rules).toContain("background: var(--action)");
     expect(rules).not.toMatch(/#[0-9a-f]{3,8}|rgba?\(|hsla?\(/i);
   });
 

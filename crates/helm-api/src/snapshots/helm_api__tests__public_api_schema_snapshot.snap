@@ -1693,21 +1693,21 @@ expression: rendered
       "description": "Row-density selection carried by [`UiSettingsSnapshot`].\n\nWire-level mirror of `helm_core::DensityChoice` — see [`SortKey`]'s doc comment for why this is a distinct type rather than a shared one. Serialized with the settings file's own spelling (`compact`, `default`, `comfortable`).\n\n[`Command::UpdateSettings`] deliberately carries the density as a plain `String` instead — see that variant's doc comment.",
       "oneOf": [
         {
-          "description": "18px rows — the most listing per screen.",
+          "description": "27px rows — the most listing per screen.",
           "type": "string",
           "enum": [
             "compact"
           ]
         },
         {
-          "description": "The shipped 22px row grid.",
+          "description": "The shipped 33px row grid.",
           "type": "string",
           "enum": [
             "default"
           ]
         },
         {
-          "description": "26px rows — touchpads, presentations, tired eyes.",
+          "description": "39px rows — touchpads, presentations, tired eyes.",
           "type": "string",
           "enum": [
             "comfortable"
@@ -4663,7 +4663,7 @@ expression: rendered
       ],
       "properties": {
         "density": {
-          "description": "Row-density selection; default `default` (the shipped 22px grid).\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",
+          "description": "Row-density selection; default `default` (the shipped 33px grid).\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",
           "default": "default",
           "allOf": [
             {

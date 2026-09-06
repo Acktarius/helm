@@ -176,15 +176,18 @@ impl ThemeChoice {
 /// Row-density selection for the desktop shell (ADR-0072): how tall the
 /// listing's row grid is. The values are names, not pixels — each frontend
 /// maps them to its own geometry (the desktop re-picks the `--row-height`
-/// and `--row-icon` tokens).
+/// token; icon size is its own independent axis). The desktop's pixel
+/// figures below are the user-approved 27/33/39px grid
+/// (`design/workspace-refresh/VISUAL-CONTRACT.md`, September 6 2026); the
+/// stored names are unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DensityChoice {
-    /// 18px rows — the most listing per screen.
+    /// 27px rows — the most listing per screen.
     Compact,
-    /// The shipped 22px row grid.
+    /// The shipped 33px row grid.
     #[default]
     Default,
-    /// 26px rows — touchpads, presentations, tired eyes.
+    /// 39px rows — touchpads, presentations, tired eyes.
     Comfortable,
 }
 
@@ -279,7 +282,7 @@ pub struct UiSettings {
     pub pane_split_percent: u8,
     /// Hide the bottom function-key bar; default `false` (bar visible).
     pub fn_bar_hidden: bool,
-    /// Row-density selection; default `default` (the shipped 22px grid).
+    /// Row-density selection; default `default` (the shipped 33px grid).
     pub density: DensityChoice,
     /// Row-icon size; default `medium`. Independent of [`Self::density`].
     pub icon_size: IconSizeChoice,
@@ -1015,7 +1018,7 @@ mod tests {
 
     #[test]
     fn density_defaults_absent_and_round_trips() {
-        // A legacy v1 file without the key loads at the shipped 22px grid.
+        // A legacy v1 file without the key loads at the shipped 33px grid.
         let (_dir, store) = store_with("version = 1\n[ui]\ntheme = \"dark\"\n");
         let settings = store.load().expect("absent density is not an error");
         assert_eq!(settings.ui.density, DensityChoice::Default);

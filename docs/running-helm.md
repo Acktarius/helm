@@ -416,7 +416,8 @@ executable path/name and is not shell-parsed,
 
 | Field | Values | Default | Consumer |
 | --- | --- | --- | --- |
-| `ui.theme` | `system` \| `dark` \| `light` \| `night-helm` | `system` | Desktop theme |
+| `ui.theme` | `system` \| `dark` \| `light` \| `night-helm` | `system` | Desktop theme; `light` and `night-helm` are the measured Daylight/Night Helm targets (ADR-0099), shown in Appearance as Light / Night Helm |
+| `ui.density` | `compact` \| `default` \| `comfortable` | `default` | Desktop row height — 27/33/39px (ADR-0099's measured grid; the three IDs are unchanged from ADR-0072), independent of icon size |
 | `ui.icon_size` | `small` \| `medium` \| `large` | `medium` | Desktop row icons (12/14/20px), clamped independently of density |
 | `ui.first_run_seen` | `true` \| `false` | `false` | First-run keymap intro |
 | `ui.pane_split_percent` | integer, inclusive `25`–`75` | `50` | Desktop pane geometry; persisted when a splitter interaction completes |
@@ -1973,7 +1974,10 @@ core commands, but does not yet provide a hotlist picker.
   wider both panes render; below 80 only the active pane renders; below 24×6 a safe resize message
   replaces the shell.
 - Four semantic terminal themes: System, Dark, Light, and Night Helm. Theme colors supplement
-  textual state markers; they are never the only state signal.
+  textual state markers; they are never the only state signal. On a truecolor terminal, Night
+  Helm's RGB roles derive from the refreshed desktop `tokens.css` values (ADR-0099) by a checked
+  mapping, so the terminal identity cannot drift from the desktop one; other terminals fall back
+  to named ANSI colors.
 - `Ctrl+F` opens a live filter for the exact active tab. Typing immediately applies the core
   filter and updates its bounded rows/count; Enter keeps it, while Esc clears it.
 - Terminal keymap variant layered on the TC map (`helm-core` `terminal.toml` — F2 resolves to

@@ -90,7 +90,14 @@ filenames and already loaded entry kinds only: it does not read the files or
 load thumbnails. Ordinary folders use the standard system folder icon;
 symbolic links keep Helm's link symbol.
 
-In **Settings → Appearance**, **Icon size** offers Small (12px), Medium (14px,
+In **Settings → Appearance**, the theme picker shows **Night Helm** for the
+`night-helm` theme; the other explicit themes are shown as **Light** and
+**Dark**, with **System** following the OS preference. **Density** offers
+**Compact**, **Default**, and **Comfortable**, which set row height to 27px,
+33px, and 39px; all three stored density values are unchanged. It applies
+live and persists independently of icon size.
+
+**Icon size** offers Small (12px), Medium (14px,
 default), and Large (20px). It applies live and persists independently of row
 density; icons are clamped inside the row, so Large does not make Compact rows
 taller. The same setting is available through

@@ -155,7 +155,7 @@ test.describe("pane capacity in the real WebKit product", () => {
       return {
         active: getComputedStyle(active).backgroundColor,
         inactive: getComputedStyle(inactive).backgroundColor,
-        accent: tokenColor('--accent'),
+        accent: tokenColor('--action'),
         neutral: tokenColor('--border-strong'),
       };
     })()`);

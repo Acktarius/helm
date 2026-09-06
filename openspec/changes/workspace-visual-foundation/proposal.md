@@ -27,3 +27,7 @@ The user approved the Daylight, Night, and Appearance concept images and explici
 Tokens and contrast checks, shared frontend controls, existing real Tauri/WebKitGTK e2e harness, design/workspace-refresh, TUI theme mapping, identity ADR follow-up, and user/developer docs. No new runtime dependency, theme ID, API shape or backend state model. Prerequisite: reconcile and complete themed-file-icons before implementing its dependent icon/density contracts.
 
 Implementation order and binding acceptance: [PLAN.md](../../../design/workspace-refresh/PLAN.md) and [VISUAL-CONTRACT.md](../../../design/workspace-refresh/VISUAL-CONTRACT.md). All tasks are planned; no implementation or product-loop result is claimed by this proposal.
+
+## Decision record
+
+This change is recorded as ADR-0099 (docs/adr/0099-workspace-refresh-amends-the-identity-palette-and-icon-rules.md).

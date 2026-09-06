@@ -2136,7 +2136,7 @@ pub struct UiSettingsSnapshot {
     /// input while every newly produced snapshot still carries the value.
     #[serde(default)]
     pub fn_bar_hidden: bool,
-    /// Row-density selection; default `default` (the shipped 22px grid).
+    /// Row-density selection; default `default` (the shipped 33px grid).
     ///
     /// Defaulting this additive field keeps older serialized snapshots valid
     /// input while every newly produced snapshot still carries the value.
@@ -2166,12 +2166,12 @@ fn default_pane_split_percent() -> u8 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum DensityChoice {
-    /// 18px rows — the most listing per screen.
+    /// 27px rows — the most listing per screen.
     Compact,
-    /// The shipped 22px row grid.
+    /// The shipped 33px row grid.
     #[default]
     Default,
-    /// 26px rows — touchpads, presentations, tired eyes.
+    /// 39px rows — touchpads, presentations, tired eyes.
     Comfortable,
 }
 

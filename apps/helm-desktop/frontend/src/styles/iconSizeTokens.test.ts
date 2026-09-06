@@ -40,19 +40,29 @@ describe("icon size is a token of its own, not a consequence of density", () => 
     expect(px(block(tokens, ":root"), "--row-icon")).toBe(ICON_SIZE_PX.medium);
   });
 
-  it("still asks for an icon larger than the shortest row, so the clamp gate has something to prove", () => {
-    // This is the *premise* of `scripts/check-icon-clamp.mjs`, not the clamp
-    // itself: whether the icon is actually clamped is a question only layout
-    // can answer, so that script measures it in a browser for all nine
-    // density x icon-size pairs. An earlier version of this test asserted
-    // that `base.css` contained the text `max-height: 100%` and passed
+  it("fits every nominal icon inside the shortest row, and keeps the clamp expression anyway", () => {
+    // This test used to assert the OPPOSITE — that `large` icons ask for more
+    // than a compact row has — because that was the premise
+    // `scripts/check-icon-clamp.mjs` needed: without a pair that actually
+    // needs clamping, the browser gate would pass vacuously. The user-approved
+    // 27/33/39px grid (VISUAL-CONTRACT.md, September 6 2026) killed that
+    // premise: 20px is now comfortably inside a 27px row. So the premise moves
+    // into the gate itself, which synthesizes an over-large icon, and what is
+    // worth pinning here is the new contract plus the fact that the clamp
+    // expression survived the grid change rather than being deleted as
+    // "no longer needed".
+    //
+    // (The geometry claim itself is still not made here. An earlier version
+    // asserted `base.css` contained the text `max-height: 100%` and passed
     // happily while the rule computed to `none` and the icon was cropped —
-    // which is why the geometry claim is no longer made here at all. What is
-    // worth pinning here is that the tokens still create the hard case; if
-    // they ever stop, the gate would pass vacuously, and it says so.
+    // only layout knows, which is what the browser gate is for.)
     const compactRowHeight = px(block(tokens, ':root[data-density="compact"]'), "--row-height");
     expect(compactRowHeight).not.toBeNull();
-    expect(ICON_SIZE_PX.large).toBeGreaterThan(compactRowHeight!);
+    for (const [name, size] of Object.entries(ICON_SIZE_PX)) {
+      expect(size, `${name} icon in a compact row`).toBeLessThanOrEqual(compactRowHeight!);
+    }
+    expect(base).toContain("width: min(var(--row-icon), var(--row-height));");
+    expect(base).toContain("height: min(var(--row-icon), var(--row-height));");
   });
 
   it("keeps the column tracks independent of the icon token", () => {

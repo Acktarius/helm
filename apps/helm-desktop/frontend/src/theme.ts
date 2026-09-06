@@ -109,7 +109,7 @@ export const EXPLICIT_DENSITIES: Set<ExplicitDensity> = new Set(
 );
 
 /** The `data-density` attribute value to set, or `null` to remove it
- *  (default density — the shipped 22px grid needs no attribute). */
+ *  (default density — the shipped 33px grid needs no attribute). */
 export type DensityAttribute = ExplicitDensity | null;
 
 /**

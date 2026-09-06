@@ -102,3 +102,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0096 | Desktop file tools keep enrichment off listing | Accepted | 2026-09-05 |
 | 0097 | Properties delegates to the operating system, with Helm's dialog as the fallback | Accepted | 2026-09-06 |
 | 0098 | Cache name-derived themed icons off listing | Accepted | 2026-09-06 |
+| 0099 | Workspace refresh amends the identity palette and icon rules | Accepted | 2026-09-06 |

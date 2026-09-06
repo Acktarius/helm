@@ -110,9 +110,11 @@ body {
 
 /* The breadcrumb row is the pane's location readout: the active pane carries
    the amber underline; the inactive one stays quiet so focus is visible at a
-   glance. */
+   glance. `--accent-edge`, not `--accent`: the refresh split the brass into a
+   text role (4.5:1) and a brighter indicator role (3:1), and a 1px edge is
+   the second one. */
 .pane[data-active="true"] .panel__chrome {
-  border-bottom-color: var(--accent);
+  border-bottom-color: var(--accent-edge);
 }
 
 .pane__body {
@@ -454,7 +456,15 @@ body {
   padding: var(--space-1) var(--space-2);
   background: var(--surface-raised);
   border-top: 1px solid var(--border-subtle);
-  font-size: var(--text-xs);
+  /* One step under the measured 16px chrome size, on purpose. The reference
+     draws this bar with short presentation labels ("View", "Copy", …); the
+     shipped bar still carries the full registry titles ("Copy to …", "Delete
+     to trash"), and at 16px eight of those plus their caps no longer fit a
+     1280px window — labels truncate and caps collide (seen in the real
+     webview, foundation evidence). The short labels and the measured size
+     land together in workspace-shell-redesign; until then the bar takes
+     `--text-sm`, recorded as a deferred region in comparison.md. */
+  font-size: var(--text-sm);
 }
 
 .fnbar__button {
@@ -482,13 +492,17 @@ body {
   background: var(--row-hover);
 }
 
+/* The reference draws a shortcut as action-coloured key text beside its
+   label — no cap
+   box, no border, no fill. The box was the old treatment; keeping it here
+   would put a bordered chip beside every one of the eight labels. */
 .fnbar__cap {
   min-width: 2.5em;
   padding: 0 var(--space-1);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  color: var(--text-primary);
-  background: var(--surface-sunken);
+  border: 0;
+  color: var(--action);
+  background: transparent;
+  font-weight: 600;
   text-align: center;
 }
 
@@ -798,8 +812,9 @@ body {
   min-width: 0;
   padding: 0 var(--space-2);
   border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-raised);
   color: var(--text-secondary);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
 }
 
@@ -810,14 +825,14 @@ body {
   height: 4px;
   overflow: hidden;
   border-radius: 999px;
-  background: var(--surface-sunken);
+  background: var(--action-track);
 }
 
 .panel__capacity-fill {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--accent);
+  background: var(--action);
   transition: none;
   animation: none;
 }
@@ -872,7 +887,7 @@ body {
   min-width: 0;
   padding: var(--space-1) var(--space-2);
   border-bottom: 1px solid var(--border-subtle);
-  background: var(--surface-raised);
+  background: var(--surface-base);
 }
 
 .panel__filter label {
@@ -884,9 +899,10 @@ body {
 .panel__filter input {
   flex: 1 1 auto;
   min-width: 0;
+  min-height: var(--control-height);
   padding: var(--space-1) var(--space-2);
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--surface-base);
   color: var(--text-primary);
   font: inherit;
@@ -1001,7 +1017,8 @@ body {
   gap: var(--space-2);
   padding-inline: var(--row-padding-x);
   border-bottom: 1px solid var(--border-subtle);
-  background: var(--surface-raised);
+  background: var(--surface-base);
+  font-size: var(--text-chrome);
 }
 
 .panel__sort-button {
@@ -1100,8 +1117,14 @@ body {
   gap: var(--space-2);
   padding: 0 var(--row-padding-x);
   border-radius: var(--radius-sm);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   white-space: nowrap;
+  /* The hairline between rows, as PAINT. Not `border-bottom`: the virtualizer
+     gives each row an inline `height` from `--row-height` and computes the
+     spacer height and the window translate from that same number, so a border
+     would eat a pixel of the row's content box while the arithmetic still
+     assumed the full height. An inset shadow changes no geometry at all. */
+  box-shadow: inset 0 -1px 0 var(--row-divider);
   /* Contain layout/paint so one row can never invalidate its neighbours.
      No transitions here on purpose: an animation on a row is a frame the
      scroll budget cannot spare. */
@@ -1166,7 +1189,10 @@ img.row__icon {
   text-overflow: ellipsis;
 }
 
-.row--dir .row__name { color: var(--entry-dir); font-weight: 500; }
+/* The approved listing writes every row name in one text role and lets the
+   artwork say what the row is — `--entry-dir` colours the folder ICON now,
+   which is why its contrast pair moved to the 3:1 indicator floor. */
+.row--dir .row__name { color: var(--text-primary); }
 .row--dir .row__icon { color: var(--entry-dir); }
 .row--file .row__name { color: var(--entry-file); }
 .row--symlink .row__name { color: var(--entry-symlink); }
@@ -1181,6 +1207,14 @@ img.row__icon {
 .row--selected {
   background: var(--selection-bg);
   color: var(--selection-text);
+  /* Same weight as every other row. The light-ink probe of the reference's
+     selected rows reads wider than regular text, but that is the antialiasing
+     fringe a >145 threshold admits on white-on-blue glyphs, not a heavier
+     face — the rows are drawn at the listing weight, and a bolder selection
+     would shift glyph widths as the selection moves. */
+  /* The fill already separates one selected row from the next; the hairline
+     would draw a light line straight across it. */
+  box-shadow: none;
 }
 
 .row--selected .row__name,
@@ -1353,7 +1387,7 @@ img.row__icon {
   display: flex;
   gap: 2px;
   padding: var(--space-1) var(--space-2) 0;
-  background: var(--surface-sunken);
+  background: var(--surface-raised);
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -1365,7 +1399,7 @@ img.row__icon {
   padding: var(--space-1) var(--space-3);
   border-radius: var(--radius-md) var(--radius-md) 0 0;
   color: var(--text-secondary);
-  font-size: var(--text-sm);
+  font-size: var(--text-chrome);
   white-space: nowrap;
   max-width: 14rem;
   overflow: hidden;
@@ -1424,13 +1458,15 @@ img.row__icon {
   color: var(--text-primary);
 }
 
-/* The active tab shares the path bar's raised surface, so tab and location
-   read as one connected band; the inset top bar marks it without a border. */
+/* The active tab shares the path bar's surface, so tab and location read as
+   one connected band — in the refreshed chrome that surface is the listing's,
+   with the strip around the tabs a step below it. The inset top bar marks it
+   without a border, in the brass EDGE role (a 2px indicator, not text). */
 .tabstrip__tab--active,
 .tabstrip__tab--active:hover {
-  background: var(--surface-raised);
+  background: var(--surface-base);
   color: var(--text-primary);
-  box-shadow: inset 0 2px 0 var(--accent);
+  box-shadow: inset 0 2px 0 var(--accent-edge);
 }
 
 /* ---- global activity row ---- */
@@ -1456,7 +1492,7 @@ img.row__icon {
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
-  font-size: var(--text-xs);
+  font-size: var(--text-chrome);
   text-align: left;
   cursor: pointer;
   transition:
@@ -1487,7 +1523,7 @@ img.row__icon {
   min-width: 4rem;
   overflow: hidden;
   border-radius: 999px;
-  background: var(--surface-sunken);
+  background: var(--action-track);
 }
 
 .activity-row__bar,
@@ -1496,7 +1532,7 @@ img.row__icon {
   display: block;
   height: 100%;
   border-radius: 999px;
-  background: var(--accent);
+  background: var(--action);
   /* Determinate progress updates land as discrete `width` changes, not a
      continuous stream — without this the bar jumps between values instead
      of visibly advancing. These small indicators stay outside the directory
@@ -1625,7 +1661,10 @@ img.row__icon {
 
 /* ---- shared control vocabulary ----
    One button shape for every surface: quiet by default, lifted on hover,
-   accent-filled only for the primary action. */
+   filled only for the primary action — and filled in the ACTION role, not
+   the brass accent, matching the approved dialog's Done button.
+   `--control-height` gives the button and the filter input beside it one
+   measured height, so a strip of controls lines up whatever their labels. */
 .job-panel__btn,
 .conflict-card__btn,
 .conflict-card__dismiss,
@@ -1634,10 +1673,11 @@ img.row__icon {
 .intro-overlay__btn,
 .shell-overlay__btn {
   margin: 0;
+  min-height: var(--control-height);
   padding: var(--space-1) var(--space-3);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  background: var(--surface-raised);
+  background: transparent;
   color: var(--text-primary);
   font: inherit;
   font-size: var(--text-sm);
@@ -1902,15 +1942,15 @@ img.row__icon {
 .shell-overlay__btn--primary,
 .shell-overlay__btn--primary:hover {
   border-color: transparent;
-  background: var(--accent);
-  color: var(--accent-ink);
+  background: var(--action);
+  color: var(--action-ink);
   font-weight: 600;
 }
 
 .name-prompt__btn--primary:hover,
 .intro-overlay__btn--primary:hover,
 .shell-overlay__btn--primary:hover {
-  background: var(--accent-hover);
+  background: var(--action-hover);
 }
 
 /* ---- first-run keymap intro ----
@@ -1927,10 +1967,10 @@ img.row__icon {
   width: min(34rem, 92vw);
   max-height: 80vh;
   margin: auto;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   background: var(--surface-raised);
   color: var(--text-primary);
-  box-shadow: 0 0 0 1px var(--border-strong);
+  box-shadow: 0 0 0 1px var(--border-subtle), var(--shadow-dialog);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2068,10 +2108,12 @@ img.row__icon {
   width: min(34rem, 92vw);
   max-height: 80vh;
   margin: auto;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   background: var(--surface-raised);
   color: var(--text-primary);
-  box-shadow: 0 0 0 1px var(--border-strong);
+  /* A hairline plus the shared dialog shadow: the approved settings dialog
+     sits on the scrim with a soft lift, not a hard 1px ring alone. */
+  box-shadow: 0 0 0 1px var(--border-subtle), var(--shadow-dialog);
   display: flex;
   flex-direction: column;
   overflow: hidden;

@@ -2,7 +2,7 @@
 
 ## Overview
 
-**Status: approved visual target, September 6, 2026; implementation pending.** The user approved [Daylight](daylight-workspace.png), [Night](night-workspace.png), and [Appearance](appearance-settings.png), explicitly requiring an exact visual match. [VISUAL-CONTRACT.md](VISUAL-CONTRACT.md) governs acceptance and [PLAN.md](PLAN.md) tracks delivery. The foundation implementation must amend [the existing identity decision](../identity/DECISION.md); production tokens are not changed by this record.
+**Status: foundation implemented, September 6, 2026 (ADR-0099); composition changes pending.** The user approved [Daylight](daylight-workspace.png), [Night](night-workspace.png), and [Appearance](appearance-settings.png), explicitly requiring an exact visual match. [VISUAL-CONTRACT.md](VISUAL-CONTRACT.md) governs acceptance and [PLAN.md](PLAN.md) tracks delivery. The foundation change (`workspace-visual-foundation`) landed the measured tokens and recorded [ADR-0099](../../docs/adr/0099-workspace-refresh-amends-the-identity-palette-and-icon-rules.md), amending [the existing identity decision](../identity/DECISION.md); the settings, pane and shell composition changes that consume this foundation are still pending.
 
 The direction gives files the strongest emphasis while retaining two panes, dense listings, and keyboard operation. Image color, spacing and type measurements are required foundation outputs; this record does not pretend they have already been measured.
 

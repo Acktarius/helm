@@ -55,6 +55,7 @@
  */
 import { startDesktop, stopDesktop, type RunningDesktop } from "./helpers/app.ts";
 import { expect, test } from "./fixtures.ts";
+import { rowHeightPx } from "./helpers/rowGeometry.ts";
 
 const PLACEHOLDER_MARKER = "helm-frontend-not-built";
 const ATTACH_TIMEOUT_MS = 45_000;
@@ -351,7 +352,7 @@ test.describe("Config UI keyboard-only path", () => {
           rowHeightAfter,
           `--row-height is "${rowHeightAfter}" (was "${rowHeightBefore}") — the compact ` +
             `density must re-pick the token the virtualizer reads`,
-        ).toBe("18px");
+        ).toBe(`${rowHeightPx("compact")}px`);
       }).toPass({ timeout: 15_000 });
     });
   });

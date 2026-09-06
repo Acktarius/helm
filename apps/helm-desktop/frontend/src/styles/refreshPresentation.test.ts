@@ -1,0 +1,319 @@
+/**
+ * The shared presentation pieces, held to the approved workspace reference.
+ *
+ * `refreshTokens.test.ts` proves the *palette* is the measured one. This
+ * proves the shared chrome actually consumes it the way the reference draws
+ * it — which role lands on which surface, what the type scale is, and that a
+ * row is still a paint-only box. Those are decisions no contrast gate can
+ * see: `scripts/check-contrast.mjs` would pass just as happily with the tab
+ * strip and the listing swapped.
+ *
+ * Scope is deliberately the *shared* pieces only. Final pane and shell
+ * composition (the toolbar, the settings dialog, capacity moving into the
+ * footer) belong to the changes after this one; nothing here restructures a
+ * pane.
+ *
+ * # Where the type scale comes from
+ *
+ * The reference's text sizes are not stated anywhere — they are ink extents
+ * measured off the raster (`reference-manifest.json`'s `textInkMeasurement`
+ * bounds, "all RGB channels <135" thresholding). `TYPE_FIT` below records,
+ * for each sample, that measured ink box and the point size at which Noto
+ * Sans Regular/Semibold — the font `--font-ui`'s `system-ui` actually
+ * resolves to on the canonical capture host — reproduces it. Those fitted
+ * sizes were measured with `canvas.measureText`'s `actualBoundingBox*` in
+ * headless Chromium, not read off the brief; the residuals are recorded per
+ * row so a later reader can see which fits are tight and which are within
+ * the generated image's antialiasing noise.
+ */
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+const BASE_CSS = readFileSync(new URL("./base.css", import.meta.url), "utf8");
+const TOKENS_CSS = readFileSync(new URL("./tokens.css", import.meta.url), "utf8");
+
+// ---- a small stylesheet index --------------------------------------------
+
+interface Rule {
+  /** Every selector in the rule's comma-separated list, trimmed. */
+  selectors: string[];
+  declarations: Record<string, string>;
+  /** Raw declaration text, for assertions about a shorthand's whole value. */
+  body: string;
+}
+
+/** Strip comments so a selector or value never matches text inside one. */
+function stripComments(css: string): string {
+  return css.replace(/\/\*[\s\S]*?\*\//g, "");
+}
+
+/** Every style rule in `css`, descending into `@media`/`@container` bodies. */
+function parseRules(css: string): Rule[] {
+  const rules: Rule[] = [];
+  let i = 0;
+  while (i < css.length) {
+    const open = css.indexOf("{", i);
+    if (open === -1) break;
+    const prelude = css.slice(i, open).trim();
+    let depth = 1;
+    let j = open + 1;
+    for (; j < css.length && depth > 0; j += 1) {
+      if (css[j] === "{") depth += 1;
+      else if (css[j] === "}") depth -= 1;
+    }
+    const body = css.slice(open + 1, j - 1);
+    if (prelude.startsWith("@")) {
+      if (!prelude.startsWith("@keyframes")) rules.push(...parseRules(body));
+    } else if (prelude.length > 0) {
+      const declarations: Record<string, string> = {};
+      for (const decl of body.split(";")) {
+        const colon = decl.indexOf(":");
+        if (colon === -1) continue;
+        const property = decl.slice(0, colon).trim();
+        if (!/^[a-z-]+$/.test(property)) continue;
+        declarations[property] = decl.slice(colon + 1).trim();
+      }
+      rules.push({
+        selectors: prelude.split(",").map((s) => s.trim()),
+        declarations,
+        body,
+      });
+    }
+    i = j;
+  }
+  return rules;
+}
+
+const RULES = parseRules(stripComments(BASE_CSS));
+
+/** The declarations of every rule whose selector list contains `selector` exactly. */
+function styleOf(selector: string): Record<string, string> {
+  const matching = RULES.filter((r) => r.selectors.includes(selector));
+  expect(matching.length, `base.css has no rule for "${selector}"`).toBeGreaterThan(0);
+  return Object.assign({}, ...matching.map((r) => r.declarations)) as Record<string, string>;
+}
+
+function tokenValue(name: string): string {
+  const found = new RegExp(`^\\s*--${name}:\\s*([^;]+);`, "m").exec(stripComments(TOKENS_CSS));
+  expect(found, `tokens.css does not declare --${name}`).not.toBeNull();
+  return found![1]!.trim();
+}
+
+/** `0.9375rem` -> 15, against the browser default root font size. */
+function remToPx(value: string): number {
+  const rem = /^([\d.]+)rem$/.exec(value);
+  expect(rem, `--text-* must stay in rem, got ${value}`).not.toBeNull();
+  return Number(rem![1]) * 16;
+}
+
+// ---- the measured type scale ---------------------------------------------
+
+interface TypeFit {
+  /** The reference text this size was fitted against. */
+  sample: string;
+  /** Ink bounding box measured in the reference raster, [w, h] px. */
+  measuredInk: [number, number];
+  /** Weight the reference draws it at. */
+  weight: 400 | 600;
+  /** Size at which Noto Sans reproduces that ink box, and the width residual. */
+  fittedPx: number;
+  residualPx: number;
+  /** The scale token this sample's role is assigned to. */
+  token: string;
+}
+
+const TYPE_FIT: TypeFit[] = [
+  { sample: 'row name "apps"', measuredInk: [34, 12], weight: 400, fittedPx: 15, residualPx: -0.1, token: "text-base" },
+  { sample: 'pane footer "2 files selected · 248 KB"', measuredInk: [163, 11], weight: 400, fittedPx: 15, residualPx: -0.1, token: "text-base" },
+  { sample: 'capacity copy "128 GB free of 512 GB"', measuredInk: [142, 11], weight: 400, fittedPx: 14, residualPx: 1.1, token: "text-sm" },
+  { sample: 'listing date "06 Sep 2026"', measuredInk: [80, 16], weight: 400, fittedPx: 14, residualPx: -0.5, token: "text-sm" },
+  { sample: 'settings label "Row density"', measuredInk: [78, 13], weight: 600, fittedPx: 13, residualPx: 0.4, token: "text-xs" },
+  { sample: 'tab label "Projects"', measuredInk: [65, 17], weight: 600, fittedPx: 16, residualPx: -1.6, token: "text-chrome" },
+  { sample: 'fn-bar label "View"', measuredInk: [35, 12], weight: 400, fittedPx: 16, residualPx: 0.4, token: "text-chrome" },
+  { sample: 'column header "Modified"', measuredInk: [65, 12], weight: 400, fittedPx: 16, residualPx: -0.2, token: "text-chrome" },
+  { sample: 'activity "Copying 2 files to Backup"', measuredInk: [198, 17], weight: 400, fittedPx: 16, residualPx: -10.5, token: "text-chrome" },
+  { sample: 'settings heading "Appearance"', measuredInk: [110, 19], weight: 600, fittedPx: 20, residualPx: 8.2, token: "text-lg" },
+];
+
+describe("the type scale the reference measures", () => {
+  it.each(TYPE_FIT)(
+    "--$token is $fittedPx px, the size that reproduces $sample",
+    ({ token, fittedPx }) => {
+      expect(remToPx(tokenValue(token))).toBe(fittedPx);
+    },
+  );
+
+  it("keeps the scale strictly ordered, so a role cannot silently outgrow the next step up", () => {
+    const scale = ["text-xs", "text-sm", "text-base", "text-chrome", "text-lg"].map((t) =>
+      remToPx(tokenValue(t)),
+    );
+    expect(scale).toEqual([...scale].sort((a, b) => a - b));
+    expect(new Set(scale).size).toBe(scale.length);
+  });
+
+  it("keeps the body at the listing's own size", () => {
+    expect(styleOf("body")["font-size"]).toBe("var(--text-base)");
+  });
+});
+
+describe("the listing row", () => {
+  const row = styleOf(".row");
+
+  it("draws every name in the primary text role — the icon carries the type", () => {
+    // The approved listing writes folder and file names in one colour; the
+    // blue belongs to the folder artwork. `--entry-dir` on the name is what
+    // this replaces, so the absence is asserted, not just the presence.
+    const name = styleOf(".row--dir .row__name");
+    expect(name.color).toBe("var(--text-primary)");
+    expect(JSON.stringify(name)).not.toContain("--entry-dir");
+    expect(styleOf(".row--dir .row__icon").color).toBe("var(--entry-dir)");
+  });
+
+  it("reads at the measured listing size", () => {
+    expect(row["font-size"]).toBe("var(--text-base)");
+  });
+
+  it("carries its hairline as paint, never as a border that would resize the box", () => {
+    // The virtualizer gives each row an inline `height` from `--row-height`
+    // and computes the spacer/translate arithmetic from the same number. A
+    // 1px border would make the painted row taller than the arithmetic says
+    // (`box-sizing: border-box` keeps the box but eats a pixel of content) —
+    // an inset shadow paints inside the box and changes no geometry at all.
+    expect(row["box-shadow"]).toBe("inset 0 -1px 0 var(--row-divider)");
+    expect(row.border).toBeUndefined();
+    expect(row["border-bottom"]).toBeUndefined();
+  });
+
+  it("drops the hairline where the selection fill already separates rows", () => {
+    expect(styleOf(".row--selected")["box-shadow"]).toBe("none");
+  });
+
+  it("keeps selected rows at the listing weight (the reference's wider light ink is antialiasing, not a bolder face)", () => {
+    expect(styleOf(".row--selected")["font-weight"]).toBeUndefined();
+  });
+
+  it("still never animates", () => {
+    // `scripts/check-row-motion.mjs` is the real gate (it resolves keyframes
+    // and inherited properties too); this is the cheap in-suite echo of it
+    // for the rules this change touched.
+    for (const rule of RULES) {
+      if (!rule.selectors.some((s) => /(^|[\s>+~])\.row(?![\w-])/.test(s))) continue;
+      expect(rule.declarations.transition, rule.selectors.join(", ")).toBeUndefined();
+      expect(rule.declarations.animation, rule.selectors.join(", ")).toBeUndefined();
+    }
+  });
+});
+
+describe("the pane chrome surfaces the reference measures", () => {
+  it("puts the tab strip on chrome and the active tab on the listing surface", () => {
+    // In the approved image the active tab is the same near-white as the path
+    // strip and the listing below it — tab and location read as one band —
+    // while the strip around it is the pale chrome grey.
+    expect(styleOf(".tabstrip").background).toBe("var(--surface-raised)");
+    expect(styleOf(".tabstrip__tab--active").background).toBe("var(--surface-base)");
+    expect(styleOf(".tabstrip__tab")["font-size"]).toBe("var(--text-chrome)");
+  });
+
+  it("marks the active tab and the active pane with the brass EDGE role", () => {
+    expect(styleOf(".tabstrip__tab--active")["box-shadow"]).toBe("inset 0 2px 0 var(--accent-edge)");
+    expect(styleOf('.pane[data-active="true"] .panel__chrome')["border-bottom-color"]).toBe(
+      "var(--accent-edge)",
+    );
+  });
+
+  it("puts the path/filter strip and the column header on the listing surface", () => {
+    expect(styleOf(".panel__filter").background).toBe("var(--surface-base)");
+    expect(styleOf(".panel__sort").background).toBe("var(--surface-base)");
+    expect(styleOf(".panel__sort")["font-size"]).toBe("var(--text-chrome)");
+  });
+
+  it("puts the capacity strip on chrome, at its own measured size", () => {
+    expect(styleOf(".panel__capacity").background).toBe("var(--surface-raised)");
+    expect(styleOf(".panel__capacity")["font-size"]).toBe("var(--text-sm)");
+  });
+});
+
+describe("the compact control shape", () => {
+  it("gives the filter input the reference's height, radius and border", () => {
+    const input = styleOf(".panel__filter input");
+    expect(input["min-height"]).toBe("var(--control-height)");
+    expect(input["border-radius"]).toBe("var(--radius-md)");
+    expect(input.border).toBe("1px solid var(--border-strong)");
+  });
+
+  it("gives every shared button the same compact, unfilled shape", () => {
+    const button = styleOf(".shell-overlay__btn");
+    expect(button["min-height"]).toBe("var(--control-height)");
+    expect(button["border-radius"]).toBe("var(--radius-md)");
+    expect(button.background).toBe("transparent");
+  });
+
+  it("fills only the primary button, in the action role", () => {
+    const primary = styleOf(".shell-overlay__btn--primary");
+    expect(primary.background).toBe("var(--action)");
+    expect(primary.color).toBe("var(--action-ink)");
+    expect(styleOf(".shell-overlay__btn--primary:hover").background).toBe("var(--action-hover)");
+  });
+
+  it("draws the function-key caps as blue key text, not a filled cap box", () => {
+    const cap = styleOf(".fnbar__cap");
+    expect(cap.color).toBe("var(--action)");
+    expect(cap.background).toBe("transparent");
+    expect(cap.border).toBe("0");
+    // One step under the measured chrome size until workspace-shell-redesign
+    // ships the short labels the reference's 16px bar relies on (the full
+    // registry titles overflow a 1280px window at 16px in the real webview).
+    expect(styleOf(".fnbar")["font-size"]).toBe("var(--text-sm)");
+  });
+});
+
+describe("progress and capacity bars", () => {
+  it("fills in the action role and leaves the remainder in the track role", () => {
+    expect(styleOf(".activity-row__bar").background).toBe("var(--action)");
+    expect(styleOf(".activity-row__track").background).toBe("var(--action-track)");
+    expect(styleOf(".panel__capacity-fill").background).toBe("var(--action)");
+    expect(styleOf(".panel__capacity-track").background).toBe("var(--action-track)");
+  });
+
+  it("reads the activity strip at the measured chrome size", () => {
+    expect(styleOf(".activity-row__progress")["font-size"]).toBe("var(--text-chrome)");
+  });
+});
+
+describe("the overlay dialog chrome", () => {
+  it("lifts off the scrim with the measured dialog shadow and radius", () => {
+    const overlay = styleOf(".shell-overlay");
+    expect(overlay["border-radius"]).toBe("var(--radius-lg)");
+    expect(overlay["box-shadow"]).toContain("var(--shadow-dialog)");
+    expect(styleOf(".shell-overlay::backdrop").background).toBe("var(--scrim)");
+  });
+
+  it("gives the first-run dialog the same lift, so overlays do not disagree", () => {
+    const intro = styleOf(".intro-overlay");
+    expect(intro["border-radius"]).toBe("var(--radius-lg)");
+    expect(intro["box-shadow"]).toContain("var(--shadow-dialog)");
+  });
+});
+
+describe("the tokens this presentation adds", () => {
+  it("declares the control height and dialog radius once, as geometry", () => {
+    expect(tokenValue("control-height")).toBe("30px");
+    expect(tokenValue("radius-lg")).toBe("10px");
+  });
+
+  it("gives every theme its own action-hover, so the primary button never flips family", () => {
+    const css = stripComments(TOKENS_CSS);
+    const blocks = [
+      ":root {",
+      ':root[data-theme="light"]',
+      ":root:not([data-theme])",
+      ':root[data-theme="night-helm"]',
+    ];
+    for (const selector of blocks) {
+      const start = css.indexOf(selector);
+      expect(start, selector).toBeGreaterThan(-1);
+      const end = css.indexOf("\n}", start);
+      expect(css.slice(start, end)).toContain("--action-hover:");
+    }
+  });
+});

@@ -21,7 +21,7 @@ Paths are relative to the repo root unless noted.
 | ADR index | [adr/README.md](adr/README.md) | Which ADRs exist and their status |
 | MVP implementation plan | [MVP-PLAN.md](MVP-PLAN.md) | Phase scope, exit criteria, what’s in/out of MVP |
 | V2 plan (GUI excellence) | [V2-PLAN.md](V2-PLAN.md) | Post-MVP release: scope, slices V2-a…d, decision record D1–D13, R9 hardware gate |
-| Approved workspace redesign | [../design/workspace-refresh/PLAN.md](../design/workspace-refresh/PLAN.md) · [visual contract](../design/workspace-refresh/VISUAL-CONTRACT.md) | Implementing the approved Daylight/Night workspace and Settings images: four ordered OpenSpec changes, measured visual fidelity, preserved product behavior |
+| Approved workspace redesign | [../design/workspace-refresh/PLAN.md](../design/workspace-refresh/PLAN.md) · [visual contract](../design/workspace-refresh/VISUAL-CONTRACT.md) · [adr/0099](adr/0099-workspace-refresh-amends-the-identity-palette-and-icon-rules.md) | Implementing the approved Daylight/Night workspace and Settings images: four ordered OpenSpec changes, measured visual fidelity, preserved product behavior |
 | Stable-release roadmap | [roadmap.md](roadmap.md) | Current capabilities and large-directory speed, competitor references, release gates G1–G5, candidates R1–R18, and proposed sequencing (not committed scope) |
 | Networking plan (proposal) | [networking-plan.md](networking-plan.md) | LAN discovery, connections, and remote-pane UX — current state, gaps G1–G7, proposed slices (not committed scope) |
 

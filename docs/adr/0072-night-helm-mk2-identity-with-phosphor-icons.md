@@ -3,6 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-08-13
 - **Related**: openspec/changes/archive/2026-08-13-v2-d-identity-exploration/, openspec/changes/archive/2026-08-24-v2-d-implement-identity/, design/identity/DECISION.md, ADR-0049 (theme data attribute before first render)
+- **Amended by**: ADR-0099 (palette, row-icon colour, density grid)
 
 ## Context
 
