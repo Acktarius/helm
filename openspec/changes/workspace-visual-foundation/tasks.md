@@ -1,6 +1,6 @@
 ## 1. Prerequisites and measured reference
 
-- [ ] 1.1 Confirm themed-file-icons has completed its remaining verification/ADR/archive work; read its promoted specs and reconcile any changed dependency requirements before editing.
+- [x] 1.1 Confirm themed-file-icons has completed its remaining verification/ADR/archive work; read its promoted specs and reconcile any changed dependency requirements before editing.
 - [ ] 1.2 Verify the three PNG hashes and create reference-manifest.json with client crop, uniform scale/DPR, environment, region bounds, text metrics and palette samples for every region in VISUAL-CONTRACT.md.
 - [x] 1.3 Render a row/control proof through the current desktop harness and reconcile image geometry with 18/22/26px density. If scale or contrast conflicts remain, present measured alternatives and record the user's resolution before changing the affected contract.
 

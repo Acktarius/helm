@@ -1,0 +1,82 @@
+<!-- forge-brief-specs-hash:c0d9c8018795f23b -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workspace visual foundation — operator brief</title>
+<style>
+  body { max-width: 48rem; margin: 2rem auto; padding: 0 1rem;
+         font-family: system-ui, sans-serif; line-height: 1.55; color: #1a1a1a; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.15rem; margin-top: 1.8rem; }
+  li { margin: 0.25rem 0; }
+</style>
+</head>
+<body>
+<h1>Workspace visual foundation</h1>
+
+<h2>TL;DR</h2>
+<p>You approved three concept images (Daylight workspace, Night workspace,
+Appearance settings) and asked that the shipped app match them visually. This
+change builds the shared foundation for that match: the measured color, text,
+and control styles both themes will use, plus a deterministic screenshot
+comparison that proves the match instead of asserting it. No layouts move yet;
+that is the later settings, pane, and shell changes.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>The app's light and night themes switch to the approved Daylight/Night
+      look — surfaces, text, the blue selected row, and the brass cursor stay
+      visibly distinct.</li>
+  <li>Row densities become 27/33/39px (compact/default/comfortable), per your
+      September 6 decision, with icon sizes still independently adjustable.</li>
+  <li>A repeatable, real-window screenshot comparison against the approved
+      images, with per-region verdicts, so "matches the design" is checked, not
+      claimed.</li>
+  <li>The terminal UI's night colors follow the same finalized palette.</li>
+  <li>Your saved theme and density choices keep working; theme IDs and
+      defaults do not change.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>We measure the approved images (colors, geometry, text) into a manifest,
+extend the existing real-webview test harness to capture and compare screen
+regions deterministically, then update the shared style tokens and controls to
+the measured values. The terminal app inherits the same color values. Every
+region gets its own pass/fail verdict against the reference; a flat average
+score cannot hide a broken region.</p>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>The app looks different immediately in both themes — that is the point.</li>
+  <li>Nothing about how you drive the app changes: same keys, same settings
+      IDs, same defaults, same theme cycle.</li>
+  <li>Text and cursor contrast are held to accessibility minimums; you already
+      approved the smallest brass-darkening needed to meet them.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>The prerequisite themed-icon work still has an open performance closeout;
+      it must finish first (task 1.1).</li>
+  <li>Native fonts and system file icons differ per machine; the canonical
+      capture environment is pinned and disclosed rather than masked.</li>
+  <li>Shared style changes can leak into other dialogs; representative
+      overlays are inspected before sign-off.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Final settings, pane, and shell layouts (separate later changes).</li>
+  <li>New theme IDs, new defaults, new dependencies, or backend/API changes.</li>
+  <li>Windows/macOS runtime proof — only compile checks; stated honestly.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ul>
+  <li>Prerequisites and measured reference — 3 tasks (1 done).</li>
+  <li>Deterministic visual comparison harness — 3 tasks.</li>
+  <li>Shared tokens, typography, icons, terminal mapping — 4 tasks.</li>
+  <li>Verification, evidence, ADR, and handoff — 4 tasks.</li>
+</ul>
+</body>
+</html>
