@@ -1,7 +1,9 @@
 # Themed file icons verification — 2026-09-06
 
-Closeout verifies the implementation already committed at `d8130e6`; no
-foundation redesign tokens or production icon logic changed during closeout.
+Closeout began with the implementation committed at `d8130e6`, then corrected
+Windows image delivery, frontend byte bounds, and folder/extensionless wiring.
+No foundation redesign tokens have changed. The sections below distinguish
+the original verification from each fix and its newer evidence.
 The old spine pointed at absent local `.forge/sessions` files. This durable record
 replaces those unavailable evidence references with freshly executed checks.
 
