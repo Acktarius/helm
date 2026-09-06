@@ -548,7 +548,8 @@ test.describe("deterministic visual comparison harness", () => {
         densityList: rectOf(document.querySelector('[data-testid="appearance-density-list"]')),
         iconSizeList: rectOf(document.querySelector('[data-testid="appearance-icon-size-list"]')),
       };
-    })()`)) as Record<string, unknown>;    await page.screenshot({ path: join(baselinesDir, "diagnostic-daylight-settings.png"), type: "png" });
+    })()`)) as Record<string, unknown>;
+    await page.screenshot({ path: join(baselinesDir, "diagnostic-daylight-settings.png"), type: "png" });
     await writeEvidenceJson("baselines/diagnostic-daylight-settings.geometry.json", {
       status: "diagnostic baseline of the unchanged current product; NOT an accepted redesign golden",
       ...settingsGeometry,
