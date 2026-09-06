@@ -24,7 +24,7 @@
 ## 3. Pane rendering
 
 - [x] 3.1 Deliver resolved icons into the frontend keyed by type — at most one
-      delivery per distinct type per session — and render them in place of the
+      in-flight delivery per distinct type, reused while resident and reloadable after eviction — and render them in place of the
       bundled glyphs, keeping the immediate generic icon, the bounded
       visible-window scheduler, duplicate-type coalescing, stale-delivery
       discarding and unchanged row height; prove with deterministic work-count

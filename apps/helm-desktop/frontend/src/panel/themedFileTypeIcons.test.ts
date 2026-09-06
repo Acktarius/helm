@@ -210,3 +210,28 @@ describe("themed file type icons", () => {
     expect(publish).toHaveBeenLastCalledWith(new Map([["rs", "bundled:rs"]]));
   });
 });
+
+
+describe("pane icon retained-byte regression", () => {
+  it("bounds published artwork and cached images by bytes while keeping mixed-size enrichment live", async () => {
+    const payloads = new Map(Array.from({ length: 24 }, (_, i) => [
+      `type${i}`, String.fromCharCode(65 + i).repeat(i % 2 === 0 ? 300_000 + i : 1000 + i),
+    ]));
+    const h = harness({ themed: async (requests) => new Map(requests.map(({ key }) => [key, payloads.get(key)!])) });
+    const rows = [...payloads.keys()].map(key => file(`f.${key}`));
+    h.icons.setWindow("mixed", rows);
+    await h.drain();
+    for (const [published] of h.publish.mock.calls) {
+      const bytes = [...(published as ReadonlyMap<string, FileTypeArt>)].reduce((sum, [key, value]) =>
+        sum + 64 + 2 * (key.length + (typeof value === "string" ? value.length : value.src.length)), 0);
+      expect(bytes).toBeLessThanOrEqual(2 * 1024 * 1024);
+    }
+    expect(themedArt(h.published().get("type23"))).toBe(payloads.get("type23"));
+    expect(themedArt(h.published().get("type22"))).toBe(payloads.get("type22"));
+    const before = h.requestedKeys().length;
+    h.icons.setWindow("revisit", [rows[0]!]);
+    await h.drain();
+    expect(h.requestedKeys().length).toBe(before + 1);
+    expect(themedArt(h.published().get("type0"))).toBe(payloads.get("type0"));
+  });
+});

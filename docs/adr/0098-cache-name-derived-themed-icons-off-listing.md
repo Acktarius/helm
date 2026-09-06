@@ -18,7 +18,11 @@ one type can reuse a single lookup without opening or inspecting those files.
 Amend ADR-0096 only to permit cached, name-derived **per-type** icon-theme lookup
 off the listing path. Keep immediate generic and bundled fallback artwork, bounded
 visible-window scheduling, duplicate coalescing, stale-delivery rejection, and
-bounded retained bytes. Never make listing wait for icon enrichment. Per-file
+bounded retained bytes. Coalesce in-flight requests and reuse resident types
+across panes, allowing re-delivery after eviction. The original once-per-session
+wording conflicted with eviction and unlimited browsing; do not retain unbounded
+seen-type history or permanently disable enrichment after a cap fills.
+Never make listing wait for icon enrichment. Per-file
 association lookup, executable-embedded icons, thumbnails, and path-specific
 folder variants remain rejected.
 
@@ -46,7 +50,11 @@ medium (default), or large; rendering clamps it inside the unchanged row box.
 
 Deterministic cache and scheduler tests cover shared-type lookups, nonexistent
 names, explicit absence, byte eviction, and stale delivery. The platform cache is
-bounded to 2 MiB and the bridge accepts at most 32 types per request. Icon sizing
+bounded to 2 MiB and the bridge accepts at most 32 types per request. Frontend
+shared results, each pane cache and each visible-art map each have a 2 MiB
+retained-string budget, charged at two bytes per UTF-16 code unit plus 64 bytes
+per entry. Independent entry caps bound absence records; in-flight promises stay
+separate from evictable images so overlapping panes continue to share requests. Icon sizing
 changes presentation without changing listing or row height.
 
 ### Negative

@@ -82,17 +82,17 @@ Main JS SHA-256: `d44b94aa1612bdd43aa20a4b46c204c4f16db1b48c1e6486386bc8690e64a1
 
 Independent review identified existing production blockers below; tasks 6.1 and
 6.2 remain incomplete. Do not archive or waive these contracts.
-The existing shared frontend delivery cache coalesces both panes but evicts after 512
-entries. Its documented repeat delivery after eviction must be reconciled with
-the strict once-per-session delta requirement before archive; the platform's
-2 MiB retained-byte bound does not itself bound frontend base64 retention.
+The first closeout found that the 512-entry frontend cache lacked a retained-byte
+budget and that repeat delivery after eviction conflicted with the strict
+once-per-session requirement. The explicit contract correction and byte-budget
+follow-up below resolve these findings; performance closeout remains open.
 
 The first closeout found that Windows adapter output was RGBA8 while desktop
 `data_url` accepted only SVG/PNG. This delivery gap is fixed by the PNG encoding
 follow-up below. Native Windows runtime behavior remains unverified.
 
 ADR-0098 records the required narrow amendment as **Proposed**, pending the
-remaining delivery, byte-retention and performance gates. ADR-0096
+remaining performance and final product-loop gates. ADR-0096
 is not silently superseded by partial implementation. Documentation distinguishes
 verified portable encoding from unverified Windows runtime behavior.
 
@@ -132,3 +132,42 @@ closeout gates remain open.
 Independent Windows-fix review: **PASS, no findings**. It checked bounds before
 allocation, background execution, decoded pixel/alpha regression assertions, and
 the explicit absence of Windows runtime proof.
+
+## Frontend retained-byte follow-up — 2026-09-06
+
+The contract now explicitly permits reload after eviction: concurrent requests
+share one in-flight delivery and resident types reuse that answer across panes.
+Keeping literal once-per-session history would require unbounded memory or
+permanently disabling later enrichment. Proposal, design, delta spec, spine and
+Proposed ADR-0098 record the correction instead of claiming the old rule passed.
+
+Shared settled results, each pane cache and each visible-art map now use the same
+byte-aware LRU policy, independently capped at 2 MiB. Keys and image/path strings
+are charged at two bytes per UTF-16 code unit plus 64 bytes per entry. Existing
+512/64/200 entry limits separately bound absence records and bookkeeping. Two
+mounted panes retain at most 10 MiB of these conservative string-policy charges;
+this is not total JS heap or browser-decoded image memory. Returned batch maps
+also have a 2 MiB cap. No production debug endpoint was added.
+
+In-flight promises live separately from evictable images, with capacity for two
+16-type pane batches. Additional callers wait for capacity; transient pressure
+never becomes a remembered no-icon answer. Promise keys are capped at 1024 code
+units. Mixed large answers may evict unfilled pane placeholders in the same
+batch; each reply rebuilds the small bundled path before admission, so later
+small images still enrich normally. Navigation and disposal retain their stale
+response guards.
+
+- RED: the shared store did not evict a large old payload, an oversized image
+  was returned, and a pane publication charged 7,226,356 bytes against 2,097,152.
+- GREEN: six scoped icon/catalog/source test files, 42 tests passed. Fixtures
+  vary large and small payloads, assert every published map's charge, revisit
+  evicted types, and prove three queued batches plus an overlapping caller use
+  exactly three shared requests without losing later enrichment.
+- TypeScript and Vite build passed; no CSS tokens changed in this unit.
+- Independent cache review: **PASS, no findings**; it checked all three byte
+  budgets, pending backpressure, reload after eviction, stale delivery, and tests.
+
+Native final verification remains the coordinator's existing harness run. Browser
+memory is not used as a byte-budget oracle: pure policy and real controller
+publications provide deterministic checks without exposing internal debug state.
+The earlier native screenshots and binary hash predate this change.

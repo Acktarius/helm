@@ -46,8 +46,10 @@ surfaced to the user as an error.
 
 ### Requirement: Delivered icon data is bounded and cached per type
 Resolved icon data SHALL be bounded in retained bytes, not merely in entry count,
-and SHALL be cached and delivered per content type so that each distinct type
-crosses into the presentation layer at most once per session. Where the platform
+and SHALL be cached and delivered per content type. Concurrent requests for the
+same type SHALL share one in-flight delivery, and resident results SHALL be
+reused across panes. Evicted types MAY be resolved and delivered again; eviction
+MUST NOT permanently disable enrichment for that type. Where the platform
 offers a scalable form, it SHALL be preferred so that a larger configured icon
 size does not degrade into an upscaled bitmap.
 
@@ -56,8 +58,20 @@ size does not degrade into an upscaled bitmap.
 - **THEN** retained icon data stays within its byte bound, with older entries
   evicted, and resolution continues to work afterwards
 
-#### Scenario: One delivery per type
+#### Scenario: One delivery per resident type
 - **WHEN** several visible windows contain files of the same already-resolved
-  type
-- **THEN** the icon data for that type is delivered once and reused, not
-  re-delivered per window or per row
+  type still resident in the shared cache
+- **THEN** the icon data for that type is reused without another delivery
+
+#### Scenario: Revisit a type after eviction
+- **WHEN** a byte-bound eviction removed a previously seen type and it is shown again
+- **THEN** it may be delivered again through one coalesced in-flight request, with
+  immediate bundled or generic fallback while it resolves
+
+#### Scenario: Frontend references cannot bypass the byte bound
+- **WHEN** large images are delivered across many distinct visible types
+- **THEN** the shared result cache, each pane cache, and each published artwork
+  map enforce their own documented retained-byte limits, including keys and
+  string representation, with entry limits also bounding absent results
+- **AND** oversized answers keep fallback artwork and do not prevent later small
+  images from being resolved

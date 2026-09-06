@@ -1,5 +1,6 @@
 import type { Row } from "../generated/api";
 import { fileNameParts } from "./fileNameParts";
+import { IconDataCache, iconStringBytes } from "./iconDataCache";
 
 // Independent of directory size; excess rows simply retain their generic icon.
 export const ICON_WINDOW_LIMIT = 200;
@@ -103,7 +104,9 @@ export function createFileTypeIcons(options: {
   // One entry per type: the bundled path data (`null` when Helm has no mark
   // for the type) and, once the theme has answered, its image (`null` when the
   // theme had none, or could not be asked). `undefined` means "not asked yet".
-  const cache = new Map<string, { path: string | null; themed?: string | null }>();
+  const cache = new IconDataCache<{ path: string | null; themed?: string | null }>(
+    ICON_CACHE_LIMIT, entry => iconStringBytes(entry.path) + iconStringBytes(entry.themed),
+  );
   let catalog: Catalog | undefined;
   let loading = false;
   let failed = false;
@@ -112,18 +115,15 @@ export function createFileTypeIcons(options: {
   let revision = 0;
   let requests: FileTypeRequest[] = [];
   let offset = 0;
-  let art = new Map<string, FileTypeArt>();
+  const art = new IconDataCache<FileTypeArt>(ICON_WINDOW_LIMIT, value =>
+    iconStringBytes(typeof value === "string" ? value : value.src));
   let cancel: (() => void) | undefined;
   // A themed delivery in flight. Holds the next batch back so a pane never has
   // more than one bounded question outstanding.
   let delivering = false;
 
   function remember(key: string, entry: { path: string | null; themed?: string | null }): void {
-    if (cache.size >= ICON_CACHE_LIMIT) {
-      const oldest = cache.keys().next().value;
-      if (oldest !== undefined) cache.delete(oldest);
-    }
-    cache.set(key, entry);
+    if (!cache.set(key, entry)) cache.set(key, { path: entry.path, themed: null });
   }
 
   /** The best artwork known for `key` right now: themed beats bundled. */
@@ -163,7 +163,7 @@ export function createFileTypeIcons(options: {
         if (!cache.has(request.key)) remember(request.key, { path: catalog.lookup(request.key) });
         place(request.key);
       }
-      options.publish(new Map(art));
+      options.publish(art.snapshot());
       // Bundled artwork is on screen now; the theme is asked for the same
       // batch and upgrades those rows when it answers.
       const wanted = batch.filter((request) => cache.get(request.key)?.themed === undefined);
@@ -183,12 +183,16 @@ export function createFileTypeIcons(options: {
         delivering = false;
         if (disposed) return;
         for (const request of wanted) {
-          const entry = cache.get(request.key);
-          if (entry) entry.themed = themed.get(request.key) ?? null;
+          // Earlier large answers may evict a later request's placeholder.
+          // Rebuild its small bundled path so that answer is still admitted.
+          remember(request.key, {
+            path: catalog?.lookup(request.key) ?? null,
+            themed: themed.get(request.key) ?? null,
+          });
         }
         if (requestedRevision === revision) {
           for (const request of wanted) place(request.key);
-          options.publish(new Map(art));
+          options.publish(art.snapshot());
         }
         enqueue();
       }, () => {
@@ -196,10 +200,10 @@ export function createFileTypeIcons(options: {
         if (disposed) return;
         // A theme Helm could not ask is ordinary operation, not an error the
         // user is told about: every row keeps its bundled artwork, and the
-        // absence is remembered so the same types are never re-asked.
+        // absence is reused while its cache entry remains resident.
         for (const request of wanted) {
           const entry = cache.get(request.key);
-          if (entry) entry.themed = null;
+          if (entry) remember(request.key, { ...entry, themed: null });
         }
         enqueue();
       });
@@ -228,8 +232,8 @@ export function createFileTypeIcons(options: {
       scope = nextScope;
       requests = nextRequests;
       offset = 0;
-      art = new Map();
-      options.publish(art);
+      art.clear();
+      options.publish(art.snapshot());
       enqueue();
     },
     dispose(): void {

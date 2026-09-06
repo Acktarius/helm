@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const invoke = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
 
-/** A fresh module per test: the "one delivery per type per session" memo is
+/** A fresh module per test: the resident-delivery memo is
  *  module state, so it has to be re-created rather than reset by hand. */
 async function freshCatalog() {
   vi.resetModules();
@@ -114,7 +114,7 @@ describe("themed file type catalog", () => {
     expect(invoke.mock.calls.length).toBe(asksBefore + 1);
   });
 
-  it("delivers each distinct type at most once per session, across panes", async () => {
+  it("reuses each resident type across panes", async () => {
     const catalog = await freshCatalog();
     invoke.mockResolvedValue([{ key: "rs", src: "data:image/png;base64,Rg==" }]);
 
@@ -163,4 +163,66 @@ describe("themed file type catalog", () => {
     expect(catalog.lookup("rs")).not.toBeNull();
     expect(catalog.lookup("unknown-extension")).toBeNull();
   });
+});
+
+
+describe("themed icon retained-byte regression", () => {
+  it("evicts large payloads before the key count fills and reloads only evicted types", async () => {
+    const catalog = await freshCatalog();
+    const payloads = new Map([
+      ["a", "A".repeat(600_000)], ["b", "B".repeat(350_000)], ["c", "C".repeat(150_000)],
+    ]);
+    invoke.mockImplementation((_command, { requests }) => Promise.resolve(
+      requests.map(({ key }: { key: string }) => ({ key, src: payloads.get(key)! })),
+    ));
+    for (const key of payloads.keys()) await catalog.resolveThemed([{ key, name: `f.${key}` }]);
+    const before = invoke.mock.calls.length;
+    await catalog.resolveThemed([{ key: "b", name: "recent.b" }]);
+    expect(invoke).toHaveBeenCalledTimes(before);
+    const repeated = await catalog.resolveThemed([{ key: "a", name: "again.a" }]);
+    expect(invoke).toHaveBeenCalledTimes(before + 1);
+    expect(repeated.get("a")).toBe(payloads.get("a"));
+  });
+
+  it("does not retain or publish one oversized image, and later small icons still resolve", async () => {
+    const catalog = await freshCatalog();
+    invoke.mockResolvedValueOnce([{ key: "huge", src: "X".repeat(2 * 1024 * 1024) }]);
+    expect(await catalog.resolveThemed([{ key: "huge", name: "f.huge" }])).toEqual(new Map());
+    invoke.mockResolvedValueOnce([{ key: "small", src: "small image" }]);
+    expect(await catalog.resolveThemed([{ key: "small", name: "f.small" }])).toEqual(new Map([["small", "small image"]]));
+  });
+});
+
+it("keeps pending requests coalesced under capacity pressure without remembering busy as absent", async () => {
+  const catalog = await freshCatalog();
+  const releases: Array<() => void> = [];
+  invoke.mockImplementation((_command, { requests }) => new Promise(resolve => {
+    releases.push(() => resolve(requests.map(({ key }: { key: string }) => ({ key, src: `image:${key}` }))));
+  }));
+  const batch = (prefix: string) => Array.from({ length: 16 }, (_, i) => ({ key: `${prefix}${i}`, name: `f.${prefix}${i}` }));
+  const first = catalog.resolveThemed(batch("a"));
+  const second = catalog.resolveThemed(batch("b"));
+  const waiting = catalog.resolveThemed(batch("c"));
+  const joined = catalog.resolveThemed([{ key: "a15", name: "other.a15" }]);
+  expect(invoke).toHaveBeenCalledTimes(2);
+  releases[0]!();
+  expect((await first).get("a15")).toBe("image:a15");
+  expect((await joined).get("a15")).toBe("image:a15");
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  expect(invoke).toHaveBeenCalledTimes(3);
+  releases[1]!(); releases[2]!();
+  await second;
+  expect((await waiting).get("c15")).toBe("image:c15");
+});
+
+it("bounds mixed-size batch results as well as the shared resident store", async () => {
+  const catalog = await freshCatalog();
+  const requests = Array.from({ length: 16 }, (_, i) => ({ key: `type${i}`, name: `f.type${i}` }));
+  const payloads = requests.map(({ key }, i) => ({ key, src: String(i).repeat(i % 2 ? 500 : 200_000) }));
+  invoke.mockResolvedValue(payloads);
+  const art = await catalog.resolveThemed(requests);
+  const bytes = [...art].reduce((sum, [key, src]) => sum + 64 + 2 * (key.length + src.length), 0);
+  expect(bytes).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(art.get("type15")).toBe(payloads[15]!.src);
+  expect(art.get("type14")).toBe(payloads[14]!.src);
 });

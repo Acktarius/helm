@@ -1805,6 +1805,10 @@ the other configuration diagnostics.
   performs no per-file association lookup. Linux uses GIO name-only type guessing and a
   worker-side Freedesktop theme index (GTK's theme API requires the UI thread). The
   platform cache retains at most 2 MiB; desktop requests contain at most 32 types.
+  Frontend shared results, each pane cache and visible artwork each have a 2 MiB
+  string-data budget, counting two bytes per character and entry overhead.
+  Resident types are reused across panes; eviction allows a new request instead
+  of permanently disabling icons. In-flight requests remain coalesced.
   `ui.icon_size` is `small` (12px), `medium` (14px, default), or `large` (20px), independent
   of `ui.density` and clamped inside the row. Set it in Appearance or with
   `helm-cli settings set ui.icon_size large`; schema version 1 remains compatible

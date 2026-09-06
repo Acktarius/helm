@@ -78,3 +78,12 @@ point, not a defect, and the docs should say so. And as with every native adapte
 shipped so far, only Linux/X11 can be runtime-verified on the current development
 host; Windows and macOS resolution will compile and be unit-tested without
 runtime proof.
+
+## Cache clarification — 2026-09-06
+
+Bounded storage and continued browsing take precedence over the original literal
+once-per-session wording. Concurrent requests share one delivery; resident types
+reuse it across panes; evicted types may load again. Frontend byte limits cover
+the shared delivery cache, per-pane cache, and visible artwork separately, so
+retaining a pane reference cannot bypass the shared-cache limit. This correction
+is explicit in the design and capability delta.

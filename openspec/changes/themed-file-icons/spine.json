@@ -23,7 +23,7 @@
     {
       "capability": "file-type-icons — delivered icon data is bounded and cached per type",
       "library": "per-type cache with a retained-byte bound and eviction",
-      "runtimeOwner": "desktop bridge delivering icon data to the webview once per distinct type per session",
+      "runtimeOwner": "desktop bridge coalescing in-flight types and reusing resident data across panes, with reload after eviction",
       "writes": "cached icon payloads keyed by type",
       "reads": "resolved icons from the platform service",
       "uiConsumer": "the frontend icon store the panel rows read",

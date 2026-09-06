@@ -49,8 +49,8 @@ already owns.
 
 2. **Deliver icon bytes to the webview, cached by type.** The platform service
    returns the resolved icon as bytes plus a type key; the shell hands them to the
-   frontend keyed by that type, so each distinct type crosses the bridge at most
-   once per session. Prefer the theme's scalable form where one exists, so a
+   frontend keyed by that type, coalescing concurrent requests and reusing resident
+   results across panes. Evicted types may cross the bridge again. Prefer the theme's scalable form where one exists, so a
    larger `ui.icon_size` does not produce a blurry upscale. *Alternative
    rejected:* a custom protocol handler serving files from the theme directory —
    more moving parts and a wider filesystem surface exposed to the webview for no
@@ -130,3 +130,29 @@ The default icon size is Medium (14px), preserving the former default-density
 size; Small is 12px and Large is 20px, clamped inside the row box.
 Directories and symlinks retain bundled glyphs in the pane; the platform service
 still supports directory-type answers without consulting folder paths.
+
+## Cache contract correction — 2026-09-06
+
+The original literal "at most once per session" rule conflicted with bounded
+memory, eviction, and continued enrichment when browsing unlimited new types.
+Keep continued browsing correct: share one in-flight request per type and reuse
+resident data, then allow a new request after eviction. Do not retain unbounded
+seen-type history or permanently stop themed enrichment when a cap fills. This
+explicitly corrects the former contract; it does not claim eviction met that rule.
+
+
+Frontend storage policy: 2 MiB each for the shared settled-result LRU, each pane's
+64-entry cache, and each pane's 200-entry visible-art map. Every store charges two
+bytes per UTF-16 code unit for keys and image/path strings, plus 64 bytes per
+entry, conservatively charging strings again when referenced by separate stores.
+With two mounted panes this is at most 10 MiB of retained-string policy charges,
+not a claim about total browser heap or decoded image textures. Shared null
+answers remain subject to a separate 512-entry cap. Each returned batch also has
+a 2 MiB budget; a single oversized image keeps fallback artwork.
+
+Pending deliveries are separate from evictable image storage, limited to 32 types
+(the two panes' 16-type batches) and 1024 code units per key. Additional callers
+wait for a pending batch to settle rather than treating temporary pressure as a
+missing icon. Normal visible-window scheduling and stale-response checks remain
+unchanged; byte accounting is tested through call counts and published maps,
+without a production debug endpoint.
