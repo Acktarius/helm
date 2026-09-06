@@ -26,6 +26,7 @@ import { enableInstrumentation } from "./instrument";
 export interface Report {
   rows_rendered: number;
   total: number;
+  /** Invalidation events received during the scroll/event phase only. */
   events_received: number;
   frame_ms: number[];
   /** Windowed-query roundtrips measured with the main thread **idle**. */
@@ -184,9 +185,8 @@ export async function runAcceptance(hooks: AcceptanceHooks): Promise<void> {
 
   try {
     await waitForRows(hooks, 30_000);
-    // The shell creates a file in the watched directory a couple of seconds
-    // in; sampling frames takes long enough that the event lands during the
-    // run, and this waits for the warm-up anyway.
+    // Let rendering settle before idle queries. The event probe is armed
+    // only after these samples, so its listing refresh cannot overlap them.
     await sleep(WARMUP_MS);
 
     // R2 first, with the main thread quiet.
@@ -205,6 +205,8 @@ export async function runAcceptance(hooks: AcceptanceHooks): Promise<void> {
       idle.push(await hooks.timeOneQuery(i * 37));
     }
 
+    const beforeEvents = hooks.eventsReceived();
+    await invoke("begin_acceptance_scroll");
     const beforeScroll = hooks.roundtrips().length;
     const scroller = hooks.scroller();
     const frames = scroller ? await measureFrames(scroller) : [];
@@ -212,7 +214,7 @@ export async function runAcceptance(hooks: AcceptanceHooks): Promise<void> {
     report = {
       rows_rendered: hooks.renderedRows(),
       total: hooks.total(),
-      events_received: hooks.eventsReceived(),
+      events_received: hooks.eventsReceived() - beforeEvents,
       frame_ms: frames,
       roundtrip_ms: idle,
       roundtrip_under_scroll_ms: hooks.roundtrips().slice(beforeScroll),

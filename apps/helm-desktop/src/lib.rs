@@ -136,6 +136,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
 
     let builder = tauri::Builder::default()
         .manage(state)
+        .manage(acceptance::AcceptanceEventProbe::new(mode, root.clone()))
         .manage(clipboard::ClipboardState::default())
         .manage(drag_drop::DragState::default())
         .setup(move |app| {
@@ -144,10 +145,9 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             match mode {
                 acceptance::AutorunMode::Acceptance => {
                     // The watchdog is what turns "rendered nothing" into a
-                    // failure rather than a hang; the touch is what gives the
-                    // event path something to carry.
+                    // failure rather than a hang. The frontend starts the
+                    // event probe only after its idle query measurements.
                     acceptance::spawn_watchdog();
-                    acceptance::touch_for_events(root.clone());
                 }
                 acceptance::AutorunMode::Queue => {
                     acceptance::spawn_watchdog();
@@ -231,6 +231,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             bridge::config_diagnostics,
             capacity::hydrate_pane_capacity,
             acceptance::autorun_requested,
+            acceptance::begin_acceptance_scroll,
             acceptance::report_acceptance,
             acceptance::intro_autorun_requested,
             acceptance::report_intro_result,

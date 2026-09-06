@@ -231,3 +231,46 @@ The first paired wrapper reached its second acceptance run, which threw before
 its buffered observations were written. The next wrapper retained the complete
 failure in `evidence/current-performance.json`; it is not a successful tuple or
 proof of a completed viewer comparison. No further autorun repetitions were made.
+
+## Probe phase synchronization follow-up — 2026-09-06
+
+The writer-clock trace (`startup-query-writer-clock.json`) showed the harness's
+own probe write landing inside idle query sampling: the old `touch_for_events`
+fired a fixed 2 seconds after process launch, but on this host startup took
+longer, so the probe's create/remove watcher events and their listing refreshes
+overlapped the 60-query idle measurement. That harness defect, not icon logic,
+was the residual idle-query failure after the resident-refresh fix.
+
+The acceptance probe is now phase-synchronized. The frontend calls the new
+`begin_acceptance_scroll` command only after its final idle query; the backend
+keeps the one-shot probe root from startup, refuses the command in every
+non-acceptance mode, accepts no caller path, and cannot be restarted. The
+reported event count now covers only invalidations received after the scroll
+phase begins, so startup events cannot satisfy event-phase proof. Query and
+frame sample counts, offsets, pacing, warm-up and all performance thresholds
+are unchanged. The contract delta lives in `specs/shell-acceptance/spec.md`.
+
+- RED/GREEN unit evidence: `cargo test -p helm-desktop acceptance --lib`
+  (22 passed, including ordinary-mode refusal and one-shot root tests);
+  new `frontend/src/acceptance.test.ts` proves the writer starts only after
+  all 60 idle queries and that only later events are counted (2 cases).
+- Full frontend suite (`npm test`): passed, including the updated
+  `core-command-boundary.inventory.json` entry for the new command.
+- `npm run build`, `cargo clippy -p helm-desktop --all-targets -- -D warnings`,
+  `cargo fmt --check`: passed.
+- Final native paired runs (`evidence/startup-query-phase-fixed-performance.json`,
+  binary SHA-256 `7f0636c4989e8838e359db228271b59a8ca0cb5440b97c7c513054a5ddeabae3`):
+  acceptance idle query p95 **4ms** and **2ms** against the unchanged 5ms gate,
+  with `events_received` 4 in both runs — real watcher events delivered during
+  the scroll phase. Viewer scroll p95 18ms in both runs. Frame p95 41/42ms is
+  labelled NOT ENFORCED on this software-rasterizer host; the historical frame
+  baseline failure isolated in `performance-investigation.md` (pre-icon commit
+  fails identically at 44ms) remains a separately recorded pre-existing issue.
+- Final native product loop (`evidence/startup-query-final-native.json` and
+  directory): `npm run test:e2e -- themed-file-icons.spec.ts` passed in 12.1s
+  on the same binary; captures cover default and compact settings, comfortable
+  density, and large icons.
+
+The idle-query performance closeout is now satisfied by passing native runs.
+The pre-existing frame-baseline failure is unchanged by this change and stays
+open as its own finding; no baseline or threshold was modified.

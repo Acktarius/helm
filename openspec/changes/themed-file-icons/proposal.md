@@ -57,6 +57,10 @@ directory of ten thousand.
 - `desktop-config-ui`: the new icon-size control appears in settings with the
   same accessibility and live-apply behaviour as the existing appearance
   controls.
+- `shell-acceptance`: synchronize the existing probe writes with the scroll
+  phase so startup timing cannot put the harness's own watcher work into idle
+  query sampling. Keep every performance threshold and sampling parameter;
+  exclude startup events from scroll/event-phase proof.
 
 ## Impact
 

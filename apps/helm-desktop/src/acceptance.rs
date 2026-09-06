@@ -293,7 +293,7 @@ pub(crate) struct Report {
     pub rows_rendered: u64,
     /// Entries the tab reports having.
     pub total: u64,
-    /// Invalidation events the frontend received.
+    /// Invalidation events received during the scroll/event phase only.
     pub events_received: u64,
     /// Frame intervals during the scripted scroll, in milliseconds.
     pub frame_ms: Vec<f64>,
@@ -1103,6 +1103,34 @@ pub(crate) fn spawn_watchdog() {
         .unwrap_or_else(|err| eprintln!("acceptance: could not start the watchdog: {err}"));
 }
 
+/// A one-shot probe armed only for scroll/R2 acceptance, with its startup root.
+/// The command accepts no path and is inert in an ordinary desktop session.
+pub(crate) struct AcceptanceEventProbe(std::sync::Mutex<Option<std::path::PathBuf>>);
+
+impl AcceptanceEventProbe {
+    pub(crate) fn new(mode: AutorunMode, root: std::path::PathBuf) -> Self {
+        Self(std::sync::Mutex::new(
+            matches!(mode, AutorunMode::Acceptance).then_some(root),
+        ))
+    }
+
+    fn take_root(&self) -> Result<std::path::PathBuf, String> {
+        self.0
+            .lock()
+            .map_err(|err| format!("acceptance probe lock failed: {err}"))?
+            .take()
+            .ok_or_else(|| "acceptance event probe is not armed or already started".to_owned())
+    }
+}
+
+/// Begin the event phase after the frontend has finished all idle queries.
+#[tauri::command]
+pub(crate) fn begin_acceptance_scroll(
+    probe: tauri::State<'_, AcceptanceEventProbe>,
+) -> Result<(), String> {
+    touch_for_events(probe.take_root()?)
+}
+
 /// Touch the directory under test so the event path has something to carry.
 ///
 /// Creates and removes one clearly-named file. This is the only thing in the
@@ -1110,13 +1138,12 @@ pub(crate) fn spawn_watchdog() {
 /// exists because an acceptance run that never changes anything cannot tell a
 /// working event path from a silently broken one — which is precisely how
 /// FINDING-3 survived a green suite.
-pub(crate) fn touch_for_events(root: std::path::PathBuf) {
+fn touch_for_events(root: std::path::PathBuf) -> Result<(), String> {
     std::thread::Builder::new()
         .name("helm-acceptance-touch".to_owned())
         .spawn(move || {
-            // After the initial enumeration has settled, so the event is
-            // unambiguously this change's rather than the opening's.
-            std::thread::sleep(Duration::from_secs(2));
+            // Idle sampling has ended; the frontend now measures scroll
+            // frames while the real create/remove events pass through core.
             let probe = root.join(".helm-acceptance-probe");
             if let Err(err) = std::fs::write(&probe, b"probe") {
                 eprintln!("acceptance: could not touch {} : {err}", probe.display());
@@ -1126,12 +1153,39 @@ pub(crate) fn touch_for_events(root: std::path::PathBuf) {
             let _ = std::fs::remove_file(&probe);
         })
         .map(|_| ())
-        .unwrap_or_else(|err| eprintln!("acceptance: could not start the touch thread: {err}"));
+        .map_err(|err| format!("acceptance: could not start the touch thread: {err}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_desktop_cannot_start_acceptance_probe_writes() {
+        use tauri::Manager;
+        let root = tempfile::tempdir().expect("fixture root");
+        let path = root.path().join(".helm-acceptance-probe");
+        std::fs::write(&path, b"untouched").expect("existing sentinel");
+        for mode in [AutorunMode::Off, AutorunMode::Viewer, AutorunMode::Queue] {
+            let app = tauri::test::mock_builder()
+                .manage(AcceptanceEventProbe::new(mode, root.path().to_owned()))
+                .build(tauri::test::mock_context(tauri::test::noop_assets()))
+                .expect("mock app");
+            assert!(begin_acceptance_scroll(app.state()).is_err());
+            assert_eq!(
+                std::fs::read(&path).expect("sentinel remains"),
+                b"untouched"
+            );
+        }
+    }
+
+    #[test]
+    fn acceptance_probe_keeps_its_fixed_startup_root_until_scroll_and_only_once() {
+        let root = std::path::PathBuf::from("fixed-acceptance-fixture");
+        let probe = AcceptanceEventProbe::new(AutorunMode::Acceptance, root.clone());
+        assert_eq!(probe.take_root().expect("scroll starts probe"), root);
+        assert!(probe.take_root().is_err(), "cannot restart the writer");
+    }
 
     fn good() -> Report {
         Report {

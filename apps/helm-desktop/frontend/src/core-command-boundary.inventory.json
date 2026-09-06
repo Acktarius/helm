@@ -4,14 +4,21 @@
       "file": "acceptance.ts",
       "local": "invoke",
       "command": "autorun_requested",
-      "line": 86,
+      "line": 87,
       "column": 18
     },
     {
       "file": "acceptance.ts",
       "local": "invoke",
+      "command": "begin_acceptance_scroll",
+      "line": 209,
+      "column": 11
+    },
+    {
+      "file": "acceptance.ts",
+      "local": "invoke",
       "command": "report_acceptance",
-      "line": 232,
+      "line": 234,
       "column": 9
     },
     {
@@ -291,7 +298,7 @@
       "file": "panel/fileTypeIconCatalog.ts",
       "local": "invoke",
       "command": "resolve_file_type_icons",
-      "line": 116,
+      "line": 80,
       "column": 32
     },
     {
