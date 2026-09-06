@@ -40,11 +40,14 @@
  */
 import { createSignal, For, onMount, Show } from "solid-js";
 
-import type { DensityChoice, ThemeChoice } from "../generated/api";
+import type { DensityChoice, IconSizeChoice, ThemeChoice } from "../generated/api";
 import {
   DENSITY_OPTIONS,
   DensityListController,
+  ICON_SIZE_OPTIONS,
+  IconSizeListController,
   loadDensity,
+  loadIconSize,
   loadTheme,
   THEME_OPTIONS,
   ThemeListController,
@@ -57,6 +60,9 @@ export function AppearanceSection() {
   const [density, setDensity] = createSignal<DensityChoice | null>(null);
   const [densityHighlightIndex, setDensityHighlightIndex] = createSignal(0);
   const [densityError, setDensityError] = createSignal<string | null>(null);
+  const [iconSize, setIconSize] = createSignal<IconSizeChoice | null>(null);
+  const [iconSizeHighlightIndex, setIconSizeHighlightIndex] = createSignal(0);
+  const [iconSizeError, setIconSizeError] = createSignal<string | null>(null);
 
   const controller = new ThemeListController({
     onHighlightChange: setHighlightIndex,
@@ -68,6 +74,15 @@ export function AppearanceSection() {
     onHighlightChange: setDensityHighlightIndex,
     onDensityApplied: setDensity,
     onError: setDensityError,
+  });
+
+  // A third control, not a mode of the second: `ui.icon_size` is independent
+  // of `ui.density`, so it gets its own controller, its own stored value and
+  // its own error line.
+  const iconSizeController = new IconSizeListController({
+    onHighlightChange: setIconSizeHighlightIndex,
+    onIconSizeApplied: setIconSize,
+    onError: setIconSizeError,
   });
 
   onMount(() => {
@@ -93,9 +108,20 @@ export function AppearanceSection() {
       .catch((err: unknown) => {
         setDensityError(err instanceof Error ? err.message : String(err));
       });
+    // …and for the icon-size picker.
+    loadIconSize()
+      .then((current) => {
+        setIconSize(current);
+        iconSizeController.initialize(current);
+      })
+      .catch((err: unknown) => {
+        setIconSizeError(err instanceof Error ? err.message : String(err));
+      });
   });
 
-  function listKeyDownFor(target: ThemeListController | DensityListController) {
+  function listKeyDownFor(
+    target: ThemeListController | DensityListController | IconSizeListController,
+  ) {
     return (event: KeyboardEvent) => {
       if (event.key === "ArrowDown") {
         event.preventDefault();
@@ -117,6 +143,7 @@ export function AppearanceSection() {
 
   const onListKeyDown = listKeyDownFor(controller);
   const onDensityListKeyDown = listKeyDownFor(densityController);
+  const onIconSizeListKeyDown = listKeyDownFor(iconSizeController);
 
   return (
     <>
@@ -182,6 +209,37 @@ export function AppearanceSection() {
         </ul>
       </Show>
       <Show when={densityError()}>{(text) => <p class="shell-overlay__error">{text()}</p>}</Show>
+      <h3 class="settings-overlay__panel-title">Icon size</h3>
+      <Show when={iconSize()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
+        <ul
+          class="shell-overlay__list"
+          role="listbox"
+          aria-label="Icon size"
+          data-testid="appearance-icon-size-list"
+          tabIndex={0}
+          aria-activedescendant={`appearance-icon-size-option-${ICON_SIZE_OPTIONS[iconSizeHighlightIndex()]?.id}`}
+          onKeyDown={onIconSizeListKeyDown}
+        >
+          <For each={ICON_SIZE_OPTIONS}>
+            {(option, index) => (
+              <li
+                id={`appearance-icon-size-option-${option.id}`}
+                class="shell-overlay__row"
+                classList={{ "shell-overlay__row--active": index() === iconSizeHighlightIndex() }}
+                role="option"
+                aria-selected={index() === iconSizeHighlightIndex()}
+                data-testid={`appearance-icon-size-${option.id}`}
+                onClick={() => iconSizeController.select(index())}
+              >
+                <span class="shell-overlay__row-main">
+                  <span class="shell-overlay__row-title">{option.label}</span>
+                </span>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+      <Show when={iconSizeError()}>{(text) => <p class="shell-overlay__error">{text()}</p>}</Show>
     </>
   );
 }

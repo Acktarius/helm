@@ -10,9 +10,9 @@
  */
 import { query } from "../api";
 import { dispatch } from "../coreCommandGateway";
-import { applyDensity, applyTheme, EXPLICIT_DENSITIES, EXPLICIT_THEMES } from "../theme";
+import { applyDensity, applyIconSize, applyTheme, EXPLICIT_DENSITIES, EXPLICIT_ICON_SIZES, EXPLICIT_THEMES } from "../theme";
 import { SettingChoiceController } from "./setting-controls";
-import type { DensityChoice, QueryResult, ThemeChoice } from "../generated/api";
+import type { DensityChoice, IconSizeChoice, QueryResult, ThemeChoice } from "../generated/api";
 
 export interface ThemeOption {
   id: ThemeChoice;
@@ -299,6 +299,121 @@ export class DensityListController {
     return this.#choice.select(index);
   }
 
+  confirmHighlighted(): Promise<void> {
+    return this.#choice.confirmHighlighted();
+  }
+}
+
+// ------------------------------------------------------------ icon size ---
+// The icon-size picker is the density picker's twin — same wire path
+// (`Query::Settings` in, `Command::UpdateSettings` out), same "show what the
+// store actually holds" rule, same `SettingChoiceController` state machine.
+// It is a *separate* control on purpose: icon size and density are
+// independent settings, and neither pick may move the other.
+
+export interface IconSizeOption {
+  id: IconSizeChoice;
+  label: string;
+}
+
+/** Display label per explicit icon-size id — "medium" is handled separately
+ *  below since it is not in `theme.ts`'s `EXPLICIT_ICON_SIZES` set. */
+const EXPLICIT_ICON_SIZE_LABELS: Record<string, string> = {
+  small: "Small",
+  large: "Large",
+};
+
+/**
+ * The picker's option list: "Medium" (the shipped size) first, then every
+ * size `theme.ts` recognizes as explicit — same derivation rule as
+ * `DENSITY_OPTIONS`, so a size core adds cannot silently go missing here.
+ */
+export const ICON_SIZE_OPTIONS: readonly IconSizeOption[] = [
+  { id: "medium", label: "Medium" },
+  ...Array.from(EXPLICIT_ICON_SIZES, (id) => ({
+    id,
+    label: EXPLICIT_ICON_SIZE_LABELS[id] ?? id,
+  })),
+];
+
+/** Read the persisted icon size fresh from core — same mount-time rule as
+ *  `loadDensity` above. */
+export async function loadIconSize(): Promise<IconSizeChoice> {
+  const result: QueryResult = await query("Settings");
+  if (!("Settings" in result)) {
+    throw new Error(`expected a Settings result, got ${Object.keys(result)[0]}`);
+  }
+  // Optional on the wire (serde-defaulted additive field): absent means the
+  // shipped size, same as the settings store's own rule.
+  return result.Settings.ui.icon_size ?? "medium";
+}
+
+/**
+ * Persist an icon-size pick and apply it live.
+ *
+ * `applyIconSize` flips the root's `data-icon-size` attribute and the tokens
+ * re-pick `--row-icon`; the rows re-render at the new size from the listing
+ * they already hold. Nothing here re-reads the directory, so the cursor and
+ * selection are untouched — which is the whole difference between a
+ * presentation token and a listing change.
+ */
+export async function selectIconSize(iconSize: IconSizeChoice): Promise<IconSizeChoice> {
+  await dispatch({ UpdateSettings: { icon_size: iconSize } });
+  const persisted = await loadIconSize();
+  applyIconSize(persisted);
+  return persisted;
+}
+
+/** Index of `iconSize` within `ICON_SIZE_OPTIONS`, or `0` if absent/`null` —
+ *  `densityOptionIndex`'s twin, and like it used by tests, not the shipped
+ *  path. */
+export function iconSizeOptionIndex(iconSize: IconSizeChoice | null): number {
+  const found = ICON_SIZE_OPTIONS.findIndex((option) => option.id === iconSize);
+  return found === -1 ? 0 : found;
+}
+
+/** `DensityListCallbacks`' icon-size twin. */
+export interface IconSizeListCallbacks {
+  onHighlightChange: (index: number) => void;
+  onIconSizeApplied: (iconSize: IconSizeChoice) => void;
+  onError: (message: string | null) => void;
+}
+
+/** `DensityListController`'s icon-size twin — a thin adapter over
+ *  `SettingChoiceController`, so the pickers cannot drift apart. */
+export class IconSizeListController {
+  readonly #choice: SettingChoiceController<IconSizeChoice>;
+
+  constructor(callbacks: IconSizeListCallbacks) {
+    this.#choice = new SettingChoiceController<IconSizeChoice>(ICON_SIZE_OPTIONS, selectIconSize, {
+      onHighlightChange: (index) => callbacks.onHighlightChange(index),
+      onApplied: (iconSize) => callbacks.onIconSizeApplied(iconSize),
+      onError: (message) => callbacks.onError(message),
+    });
+  }
+
+  /** Seed the local highlight from the persisted size, and record it as the
+   *  value a refusal reverts to. */
+  initialize(iconSize: IconSizeChoice): void {
+    this.#choice.initialize(iconSize);
+  }
+
+  /** The local highlight's current index — synchronous. */
+  highlightIndex(): number {
+    return this.#choice.highlightIndex();
+  }
+
+  /** ArrowDown (`delta = 1`) / ArrowUp (`delta = -1`). */
+  move(delta: number): void {
+    this.#choice.move(delta);
+  }
+
+  /** A specific row was clicked, or Enter re-affirmed the highlight. */
+  select(index: number): Promise<void> {
+    return this.#choice.select(index);
+  }
+
+  /** Enter: re-affirm whatever is currently highlighted. */
   confirmHighlighted(): Promise<void> {
     return this.#choice.confirmHighlighted();
   }

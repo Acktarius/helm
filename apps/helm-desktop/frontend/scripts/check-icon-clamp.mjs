@@ -1,0 +1,185 @@
+#!/usr/bin/env node
+/**
+ * Icon-clamp geometry gate — does a row icon actually stay inside its row?
+ *
+ * `ui.icon_size` and `ui.density` are independent, so a user can ask for
+ * `large` icons in `compact` rows: a 20px icon in an 18px row. The capability
+ * says such an icon "renders at the larger size clamped within the row" —
+ * drawn smaller, with row height, column alignment and neighbouring rows
+ * untouched.
+ *
+ * Why this is a browser measurement and not a stylesheet assertion: the first
+ * attempt at this clamp was `max-height: 100%` on the themed `<img>`, and a
+ * test that grepped `base.css` for that text passed while the rule did
+ * nothing at all. A percentage maximum resolves against the containing
+ * block's height, `.row__name-cell` is a grid item under `align-items:
+ * center` and so has an *indefinite* height, and a percentage maximum against
+ * an indefinite height computes to `none`. The icon overflowed by 2px and the
+ * row's `contain: layout paint` cropped it — so the rendered result was a
+ * clipped icon, and no amount of reading the stylesheet said so. Only layout
+ * knows. This script asks layout.
+ *
+ * It loads the real `tokens.css` and `base.css` — never a copy — into
+ * headless Chromium with a faithful row, walks every density x icon-size
+ * pair, and checks the rendered boxes against expectations *derived from the
+ * tokens the browser itself resolved*, never from pixel constants written
+ * here. If someone changes `--row-icon`, `--row-height` or the clamp
+ * expression, this still asks the right question.
+ *
+ * Both icon arms are measured. The bundled `<svg>` is the one every row
+ * starts with and the one a themed icon falls back to, so a clamp that fixed
+ * only the themed `<img>` would leave the common case broken.
+ *
+ * Usage: `npm run check:icon-clamp` (or `node scripts/check-icon-clamp.mjs`).
+ * Exits non-zero, naming every failing pair, when any icon is not clamped.
+ */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+
+const styles = (name) =>
+  readFileSync(fileURLToPath(new URL(`../src/styles/${name}`, import.meta.url)), "utf8");
+
+/** Density ids as `tokens.css` spells them; `default` sets no attribute. */
+const DENSITIES = ["default", "compact", "comfortable"];
+/** Icon-size ids as `tokens.css` spells them; `medium` sets no attribute. */
+const ICON_SIZES = ["medium", "small", "large"];
+
+/**
+ * The row markup `FilePanel.tsx` renders, reduced to what bears on icon
+ * geometry: the grid row with the inline `height` the virtualizer gives it,
+ * the flex name cell, and both icon arms side by side so one page measures
+ * both. The trailing cells are present because `--panel-columns` defines the
+ * track list and a row with one child would not lay its tracks out normally.
+ */
+const PAGE = `<!doctype html>
+<html>
+  <head>
+    <style>${styles("tokens.css")}</style>
+    <style>${styles("base.css")}</style>
+  </head>
+  <body>
+    <div class="pane" data-active="true">
+      <div class="row" id="row" style="height: var(--row-height)">
+        <span class="row__name-cell">
+          <svg class="row__icon" id="bundled" viewBox="0 0 256 256" fill="currentColor"><path d="M0 0h256v256H0z"/></svg>
+          <img class="row__icon" id="themed" alt=""
+               src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='512' height='512'%3E%3Crect width='512' height='512'/%3E%3C/svg%3E">
+          <span class="row__name">example.rs</span>
+        </span>
+        <span class="row__cell">rs</span>
+        <span class="row__cell">1 KB</span>
+        <span class="row__cell">2026-01-01</span>
+      </div>
+    </div>
+  </body>
+</html>`;
+
+/**
+ * Measure one density x icon-size pair.
+ *
+ * Returns the tokens the browser resolved and the boxes it laid out, so the
+ * caller can state the expectation in terms of the former. Runs in the page,
+ * so `getBoundingClientRect` is real layout rather than a computed style
+ * string that may never have been used.
+ */
+async function measure(page, density, iconSize) {
+  return page.evaluate(
+    ([density, iconSize]) => {
+      const root = document.documentElement;
+      if (density === "default") root.removeAttribute("data-density");
+      else root.setAttribute("data-density", density);
+      if (iconSize === "medium") root.removeAttribute("data-icon-size");
+      else root.setAttribute("data-icon-size", iconSize);
+      // Force layout after the attribute flip.
+      document.body.getBoundingClientRect();
+
+      const px = (name) => parseFloat(getComputedStyle(root).getPropertyValue(name));
+      const box = (id) => {
+        const { width, height, top, bottom } = document.getElementById(id).getBoundingClientRect();
+        return { width, height, top, bottom };
+      };
+      return {
+        rowIconToken: px("--row-icon"),
+        rowHeightToken: px("--row-height"),
+        row: box("row"),
+        bundled: box("bundled"),
+        themed: box("themed"),
+      };
+    },
+    [density, iconSize],
+  );
+}
+
+const failures = [];
+const note = (message) => failures.push(message);
+
+const browser = await chromium.launch();
+try {
+  const page = await browser.newPage();
+  await page.setContent(PAGE);
+
+  for (const density of DENSITIES) {
+    for (const iconSize of ICON_SIZES) {
+      const pair = `density=${density} icon-size=${iconSize}`;
+      const m = await measure(page, density, iconSize);
+
+      // The expectation, derived: an icon may be as large as it asks for, but
+      // never larger than the row it sits in.
+      const expected = Math.min(m.rowIconToken, m.rowHeightToken);
+
+      // Discriminating by construction: unless the two tokens can differ in
+      // this pair, the pair proves nothing about clamping. At least one pair
+      // must be a real clamp, checked after the loop.
+      for (const arm of ["bundled", "themed"]) {
+        const icon = m[arm];
+        if (Math.abs(icon.height - expected) > 0.5) {
+          note(`${pair}: ${arm} icon is ${icon.height}px, expected ${expected}px ` +
+            `(--row-icon ${m.rowIconToken}px, --row-height ${m.rowHeightToken}px)`);
+        }
+        if (Math.abs(icon.width - expected) > 0.5) {
+          note(`${pair}: ${arm} icon is ${icon.width}px wide, expected ${expected}px`);
+        }
+        // Fitted, not merely clipped: the box must lie inside the row's own
+        // box. `contain: layout paint` would hide an overflow from the eye
+        // but not from these numbers.
+        if (icon.top < m.row.top - 0.5 || icon.bottom > m.row.bottom + 0.5) {
+          note(`${pair}: ${arm} icon overflows the row by ` +
+            `${Math.max(m.row.top - icon.top, icon.bottom - m.row.bottom).toFixed(2)}px`);
+        }
+      }
+
+      // Icon size must not move row geometry — the other half of the claim.
+      if (Math.abs(m.row.height - m.rowHeightToken) > 0.5) {
+        note(`${pair}: row is ${m.row.height}px tall, but --row-height is ${m.rowHeightToken}px`);
+      }
+    }
+  }
+
+  // The gate is only meaningful if some pair actually asks for an icon
+  // larger than its row. If the tokens ever change so that none does, this
+  // script would pass vacuously — say so instead.
+  const clamped = [];
+  for (const density of DENSITIES) {
+    for (const iconSize of ICON_SIZES) {
+      const m = await measure(page, density, iconSize);
+      if (m.rowIconToken > m.rowHeightToken) clamped.push(`${density}/${iconSize}`);
+    }
+  }
+  if (clamped.length === 0) {
+    note("no density x icon-size pair asks for an icon larger than its row, so this gate " +
+      "proves nothing — check the tokens rather than deleting this check");
+  }
+
+  if (failures.length > 0) {
+    console.error("icon-clamp check: FAIL");
+    for (const failure of failures) console.error(`  - ${failure}`);
+    process.exit(1);
+  }
+  console.log(
+    `icon-clamp check: PASS  (${DENSITIES.length * ICON_SIZES.length} density x icon-size pairs, ` +
+      `both icon arms; ${clamped.length} genuinely clamped: ${clamped.join(", ")})`,
+  );
+} finally {
+  await browser.close();
+}

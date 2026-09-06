@@ -983,6 +983,7 @@ impl Workspace {
         sort_direction: Option<String>,
         confirm_permanent_delete: Option<bool>,
         density: Option<String>,
+        icon_size: Option<String>,
         confirm_trash: Option<bool>,
     ) -> Result<()> {
         let store = crate::dispatch::settings_store(self)?;
@@ -1041,6 +1042,10 @@ impl Workspace {
             settings.ui.density =
                 crate::settings::DensityChoice::parse(&density).map_err(CoreError::from)?;
         }
+        if let Some(icon_size) = icon_size {
+            settings.ui.icon_size =
+                crate::settings::IconSizeChoice::parse(&icon_size).map_err(CoreError::from)?;
+        }
         if let Some(confirm_trash) = confirm_trash {
             settings.safety.confirm_trash = confirm_trash;
         }
@@ -1060,6 +1065,7 @@ impl Workspace {
             .theme;
         self.update_settings(
             Some(current.next().as_str().to_owned()),
+            None,
             None,
             None,
             None,

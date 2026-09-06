@@ -163,7 +163,7 @@ import { ConflictCard } from "./queue/ConflictCard";
 import { JobPanel } from "./queue/JobPanel";
 import { ActivityRow } from "./queue/ActivityRow";
 import { createQueueStore } from "./queue/store";
-import { applyDensity, applyTheme } from "./theme";
+import { applyDensity, applyIconSize, applyTheme } from "./theme";
 import {
   activePanePath,
   pickLocationDifferingFrom,
@@ -303,6 +303,7 @@ async function loadAndApplyTheme(): Promise<SettingsSnapshot | null> {
     if ("Settings" in result) {
       applyTheme(result.Settings.ui.theme);
       applyDensity(result.Settings.ui.density ?? "default");
+      applyIconSize(result.Settings.ui.icon_size ?? "medium");
       return result.Settings;
     }
     // The bridge answered a different query than the one asked (see

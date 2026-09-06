@@ -18,6 +18,7 @@
 //! pane_split_percent = 50       # integer 25..=75
 //! fn_bar_hidden = false         # hide the bottom function-key bar
 //! density = "default"           # compact | default | comfortable
+//! icon_size = "medium"          # small | medium | large
 //! [keymap]
 //! preset = "helm-default"     # helm-default | vanilla-tc
 //! [tools]
@@ -213,6 +214,60 @@ impl DensityChoice {
     }
 }
 
+/// Icon size for the desktop shell: how large the leading icon in a listing
+/// row is drawn, and with it the other glyphs that share the shell's icon
+/// token — the pane's provider, drive and refresh marks and the Find
+/// overlay's icons. Density already moved all of these together; separating
+/// icon size from density gives the user the same reach over them without
+/// also changing row height.
+///
+/// Deliberately independent of [`DensityChoice`]. Icon size used to be a
+/// consequence of density — each density re-picked the desktop's `--row-icon`
+/// token — which meant a user who wanted big icons had to take tall rows with
+/// them. The two are now separate choices and neither constrains the other:
+/// the icon is clamped inside whatever row box the density picked, so a large
+/// icon in a compact row is drawn smaller rather than making the row taller.
+///
+/// Names, not pixels, for the same reason density uses names: each frontend
+/// maps them to its own geometry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IconSizeChoice {
+    /// The smallest legible mark — the most listing per screen.
+    Small,
+    /// The shipped size, matching what the default row density has always
+    /// drawn, so an upgrade changes nothing for a user who never picks.
+    #[default]
+    Medium,
+    /// A large icon, clamped by the row box on compact rows.
+    Large,
+}
+
+impl IconSizeChoice {
+    /// TOML form of this icon size.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Medium => "medium",
+            Self::Large => "large",
+        }
+    }
+
+    /// Parse an icon-size string. Unknown values are rejected naming
+    /// `ui.icon_size`.
+    pub fn parse(raw: &str) -> Result<Self, SettingsError> {
+        match raw {
+            "small" => Ok(Self::Small),
+            "medium" => Ok(Self::Medium),
+            "large" => Ok(Self::Large),
+            other => Err(SettingsError::InvalidChoice {
+                key: "ui.icon_size".to_owned(),
+                value: other.to_owned(),
+                expected: "small | medium | large".to_owned(),
+            }),
+        }
+    }
+}
+
 /// `[ui]` section: presentation and first-run state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiSettings {
@@ -226,6 +281,8 @@ pub struct UiSettings {
     pub fn_bar_hidden: bool,
     /// Row-density selection; default `default` (the shipped 22px grid).
     pub density: DensityChoice,
+    /// Row-icon size; default `medium`. Independent of [`Self::density`].
+    pub icon_size: IconSizeChoice,
 }
 
 impl Default for UiSettings {
@@ -236,6 +293,7 @@ impl Default for UiSettings {
             pane_split_percent: PANE_SPLIT_DEFAULT_PERCENT,
             fn_bar_hidden: false,
             density: DensityChoice::Default,
+            icon_size: IconSizeChoice::Medium,
         }
     }
 }
@@ -538,6 +596,7 @@ impl SettingsStore {
                 pane_split_percent: settings.ui.pane_split_percent,
                 fn_bar_hidden: settings.ui.fn_bar_hidden,
                 density: settings.ui.density.as_str(),
+                icon_size: settings.ui.icon_size.as_str(),
             },
             keymap: RawKeymapSettingsOut {
                 preset: settings.keymap.preset.as_str(),
@@ -623,6 +682,8 @@ struct RawUiSettings {
     fn_bar_hidden: Option<bool>,
     #[serde(default)]
     density: Option<String>,
+    #[serde(default)]
+    icon_size: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -687,6 +748,7 @@ struct RawUiSettingsOut<'a> {
     pane_split_percent: u8,
     fn_bar_hidden: bool,
     density: &'a str,
+    icon_size: &'a str,
 }
 
 #[derive(Debug, Serialize)]
@@ -783,6 +845,11 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         None => DensityChoice::default(),
     };
 
+    let icon_size = match doc.ui.icon_size {
+        Some(raw) => IconSizeChoice::parse(&raw)?,
+        None => IconSizeChoice::default(),
+    };
+
     Ok(Settings {
         ui: UiSettings {
             theme,
@@ -790,6 +857,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
             pane_split_percent,
             fn_bar_hidden: doc.ui.fn_bar_hidden.unwrap_or(false),
             density,
+            icon_size,
         },
         keymap: KeymapSettings { preset },
         tools: ToolsSettings {
@@ -987,6 +1055,109 @@ mod tests {
             }
             other => panic!("expected SettingsError::InvalidChoice, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn icon_size_defaults_absent_and_round_trips() {
+        // A v1 file written before this key existed loads at the shipped size.
+        let (_dir, store) = store_with("version = 1\n[ui]\ntheme = \"dark\"\n");
+        let settings = store.load().expect("absent icon size is not an error");
+        assert_eq!(settings.ui.icon_size, IconSizeChoice::default());
+        assert_eq!(settings.ui.icon_size, IconSizeChoice::Medium);
+
+        // A non-default value survives save and reload.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        let large = Settings {
+            ui: UiSettings {
+                icon_size: IconSizeChoice::Large,
+                ..UiSettings::default()
+            },
+            ..Settings::default()
+        };
+        store.save(&large).expect("save");
+        let on_disk = std::fs::read_to_string(store.path()).expect("read saved file");
+        assert!(
+            on_disk.contains("icon_size = \"large\""),
+            "saved file must carry the icon size, got:\n{on_disk}"
+        );
+        assert!(
+            on_disk.contains("version = 1"),
+            "the key is additive within schema version 1, got:\n{on_disk}"
+        );
+        assert_eq!(store.load().expect("reload"), large);
+    }
+
+    #[test]
+    fn unknown_icon_size_value_fails_naming_key_and_set_and_writes_nothing() {
+        let (_dir, store) = store_with("version = 1\n[ui]\nicon_size = \"huge\"\n");
+        let before = std::fs::read_to_string(store.path()).expect("read fixture");
+
+        let err = store.load().expect_err("an out-of-set icon size must fail");
+
+        match &err {
+            SettingsError::InvalidChoice {
+                key,
+                value,
+                expected,
+            } => {
+                assert_eq!(key, "ui.icon_size");
+                assert_eq!(value, "huge");
+                assert_eq!(expected, "small | medium | large");
+            }
+            other => panic!("expected SettingsError::InvalidChoice, got {other:?}"),
+        }
+        assert_eq!(
+            std::fs::read_to_string(store.path()).expect("read after refusal"),
+            before,
+            "a refused value must leave the stored file untouched"
+        );
+    }
+
+    #[test]
+    fn icon_size_and_density_are_independent_in_every_combination() {
+        let densities = [
+            DensityChoice::Compact,
+            DensityChoice::Default,
+            DensityChoice::Comfortable,
+        ];
+        let sizes = [
+            IconSizeChoice::Small,
+            IconSizeChoice::Medium,
+            IconSizeChoice::Large,
+        ];
+        for density in densities {
+            for icon_size in sizes {
+                let dir = tempfile::tempdir().expect("tempdir");
+                let store = SettingsStore::at(dir.path().join("settings.toml"));
+                let wanted = Settings {
+                    ui: UiSettings {
+                        density,
+                        icon_size,
+                        ..UiSettings::default()
+                    },
+                    ..Settings::default()
+                };
+                store.save(&wanted).expect("save");
+                let reloaded = store.load().expect("reload");
+                assert_eq!(
+                    (reloaded.ui.density, reloaded.ui.icon_size),
+                    (density, icon_size),
+                    "neither value may be adjusted to accommodate the other"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_ui_key_this_build_does_not_know_is_ignored_rather_than_refused() {
+        // The same additive rule that lets `ui.icon_size` arrive inside schema
+        // version 1 also means an older build reading a newer file ignores it.
+        let (_dir, store) = store_with(
+            "version = 1\n[ui]\nicon_size = \"large\"\nsome_future_key = \"whatever\"\n",
+        );
+        let settings = store.load().expect("an unknown ui key is not an error");
+        assert_eq!(settings.ui.icon_size, IconSizeChoice::Large);
     }
 
     #[test]
@@ -1586,6 +1757,7 @@ mod tests {
                 pane_split_percent: PANE_SPLIT_MAX_PERCENT,
                 fn_bar_hidden: false,
                 density: DensityChoice::Default,
+                icon_size: IconSizeChoice::Medium,
             },
             ..Settings::default()
         };

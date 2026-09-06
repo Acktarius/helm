@@ -390,6 +390,11 @@ pub enum Command {
         /// [`DensityChoice`] — see `preset`'s doc comment.
         #[serde(default)]
         density: Option<String>,
+        /// `[ui] icon_size` — `small | medium | large`. `String`, not
+        /// [`IconSizeChoice`] — see `preset`'s doc comment. Independent of
+        /// `density`: naming one never changes the other.
+        #[serde(default)]
+        icon_size: Option<String>,
     },
 
     // ---------------------------------------------------------- session ---
@@ -2137,6 +2142,12 @@ pub struct UiSettingsSnapshot {
     /// input while every newly produced snapshot still carries the value.
     #[serde(default)]
     pub density: DensityChoice,
+    /// Row-icon size; default `medium`. Independent of [`Self::density`].
+    ///
+    /// Defaulting this additive field keeps older serialized snapshots valid
+    /// input while every newly produced snapshot still carries the value.
+    #[serde(default)]
+    pub icon_size: IconSizeChoice,
 }
 
 fn default_pane_split_percent() -> u8 {
@@ -2162,6 +2173,28 @@ pub enum DensityChoice {
     Default,
     /// 26px rows — touchpads, presentations, tired eyes.
     Comfortable,
+}
+
+/// Row-icon size carried by [`UiSettingsSnapshot`].
+///
+/// Wire-level mirror of `helm_core::IconSizeChoice` — see [`SortKey`]'s doc
+/// comment for why this is a distinct type rather than a shared one.
+/// Serialized with the settings file's own spelling (`small`, `medium`,
+/// `large`).
+///
+/// [`Command::UpdateSettings`] deliberately carries the icon size as a plain
+/// `String` instead — see that variant's doc comment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum IconSizeChoice {
+    /// The smallest legible mark — the most listing per screen.
+    Small,
+    /// The shipped size, matching what the default row density has always
+    /// drawn.
+    #[default]
+    Medium,
+    /// A large icon, clamped by the row box on compact rows.
+    Large,
 }
 
 /// Keymap preset selection carried by [`KeymapSettingsSnapshot`].
@@ -3472,6 +3505,7 @@ mod tests {
                     pane_split_percent: 25 + 25,
                     fn_bar_hidden: true,
                     density: DensityChoice::Default,
+                    icon_size: IconSizeChoice::Medium,
                 },
                 keymap: KeymapSettingsSnapshot {
                     preset: KeymapPreset::VanillaTc,
@@ -4059,6 +4093,7 @@ mod tests {
                 confirm_permanent_delete: None,
                 confirm_trash: None,
                 density: None,
+                icon_size: None,
             }
         );
 
@@ -4079,6 +4114,7 @@ mod tests {
             confirm_permanent_delete: None,
             confirm_trash: None,
             density: None,
+            icon_size: None,
         };
         let value = serde_json::to_value(&partial).expect("serialize");
         assert_eq!(
@@ -4146,6 +4182,7 @@ mod tests {
             confirm_permanent_delete: Some(false),
             confirm_trash: Some(false),
             density: None,
+            icon_size: None,
         };
         let value = serde_json::to_value(&full).expect("serialize");
         assert_eq!(
@@ -4252,6 +4289,7 @@ mod tests {
             confirm_permanent_delete: None,
             confirm_trash: None,
             density: None,
+            icon_size: None,
         };
         let value = serde_json::to_value(&command).expect("serialize update");
         assert_eq!(
@@ -4269,6 +4307,7 @@ mod tests {
             pane_split_percent: fixture_percent,
             fn_bar_hidden: false,
             density: DensityChoice::Default,
+            icon_size: IconSizeChoice::Medium,
         };
         let value = serde_json::to_value(&ui).expect("serialize snapshot");
         assert_eq!(
@@ -4301,6 +4340,7 @@ mod tests {
                 pane_split_percent: 25 + 25,
                 fn_bar_hidden: true,
                 density: DensityChoice::Default,
+                icon_size: IconSizeChoice::Medium,
             },
             keymap: KeymapSettingsSnapshot {
                 preset: KeymapPreset::HelmDefault,
@@ -4353,6 +4393,7 @@ mod tests {
                 pane_split_percent: 25 + 25,
                 fn_bar_hidden: true,
                 density: DensityChoice::Default,
+                icon_size: IconSizeChoice::Medium,
             },
             keymap: KeymapSettingsSnapshot {
                 preset: KeymapPreset::VanillaTc,

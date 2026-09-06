@@ -1,0 +1,69 @@
+{
+  "change": "themed-file-icons",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "file-type-icons — themed icons resolve from a name-derived type",
+      "library": "crates/helm-platform file-type-icon service + linux/windows/macos/portable adapters",
+      "runtimeOwner": "desktop shell icon resolution command, driven by the pane's deferred visible-window scheduler",
+      "writes": "resolved icon bytes keyed by content type; no filesystem writes and no access to the depicted file",
+      "reads": "filenames already present in bounded listing windows, and the system icon theme",
+      "uiConsumer": "file panel rows",
+      "evidence": ".forge/sessions/20260905T225237Z-themed-file-icons-b21c11/tasks/01-icon-service/test-evidence.md"
+    },
+    {
+      "capability": "file-type-icons — availability and absence are explicit",
+      "library": "per-adapter availability check and the distinct no-icon answer",
+      "runtimeOwner": "desktop icon controller deciding themed vs bundled artwork",
+      "writes": "a typed available/unavailable answer, and a no-icon-for-this-type answer distinct from failure",
+      "reads": "icon theme presence at call time",
+      "uiConsumer": "rows fall back to bundled artwork silently",
+      "evidence": ".forge/sessions/20260905T225237Z-themed-file-icons-b21c11/tasks/02-icon-adapters/test-evidence.md"
+    },
+    {
+      "capability": "file-type-icons — delivered icon data is bounded and cached per type",
+      "library": "per-type cache with a retained-byte bound and eviction",
+      "runtimeOwner": "desktop bridge delivering icon data to the webview once per distinct type per session",
+      "writes": "cached icon payloads keyed by type",
+      "reads": "resolved icons from the platform service",
+      "uiConsumer": "the frontend icon store the panel rows read",
+      "evidence": ".forge/sessions/20260905T225237Z-themed-file-icons-b21c11/tasks/01-icon-service/test-evidence.md"
+    },
+    {
+      "capability": "file-panel — deferred bounded file-type icons (themed source, bundled fallback)",
+      "library": "apps/helm-desktop/frontend/src/panel icon controller and catalog",
+      "runtimeOwner": "apps/helm-desktop/frontend/src/panel/FilePanel.tsx row rendering on the existing visible-window scheduler",
+      "writes": "the icon drawn in each rendered row",
+      "reads": "bounded listing window names and the delivered per-type icons",
+      "uiConsumer": "desktop file panel rows",
+      "evidence": ".forge/sessions/20260905T225237Z-themed-file-icons-b21c11/tasks/03-pane-rendering/test-evidence.md"
+    },
+    {
+      "capability": "file-panel — icon size is configurable independently of row density",
+      "library": "the --row-icon CSS token driven from the stored icon-size choice",
+      "runtimeOwner": "desktop pane rendering reading the live setting",
+      "writes": "the rendered icon box size, clamped within the unchanged row height",
+      "reads": "ui.icon_size from the settings store",
+      "uiConsumer": "file panel rows",
+      "evidence": ".forge/sessions/20260905T225237Z-themed-file-icons-b21c11/tasks/04-icon-size/test-evidence.md"
+    },
+    {
+      "capability": "settings-store — the v1 UI settings carry an optional icon-size choice",
+      "library": "crates/helm-core settings store UiSettings",
+      "runtimeOwner": "settings load/save; helm-cli settings set",
+      "writes": "ui.icon_size in the versioned settings file",
+      "reads": "existing v1 settings files, which load with the value defaulted",
+      "uiConsumer": "Config UI appearance section and the desktop pane rendering",
+      "evidence": ".forge/sessions/20260905T225237Z-themed-file-icons-b21c11/tasks/04-icon-size/test-evidence.md"
+    },
+    {
+      "capability": "desktop-config-ui — icon size is editable from the Config UI",
+      "library": "apps/helm-desktop/frontend/src/overlays AppearanceSection",
+      "runtimeOwner": "Config UI settings write path",
+      "writes": "the stored ui.icon_size value; a refused write is surfaced, not shown as saved",
+      "reads": "the stored setting",
+      "uiConsumer": "Settings overlay appearance controls",
+      "evidence": ".forge/sessions/20260905T225237Z-themed-file-icons-b21c11/tasks/05-config-ui/test-evidence.md"
+    }
+  ]
+}

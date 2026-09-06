@@ -27,11 +27,13 @@
 //! | [`bridge`] | the only place the renderer meets `helm-api` — forwards, never decides |
 //! | [`events`] | forwarding core's invalidation events to the webview |
 //! | [`gvfs_mount`] | Linux-only GIO/GTK `SystemOpener` for SMB Open |
+//! | [`activation`] | the desktop activation token Helm hands to windows it asks another app to open |
 //! | [`webkit`] | the Linux blank-window workaround R9 found |
 //! | [`e2e_bridge`] | feature-gated Playwright ↔ WebKitGTK control server |
 //! | [`error`] | what a failure looks like on the wire |
 
 mod acceptance;
+mod activation;
 mod bridge;
 mod capacity;
 mod clipboard;
@@ -42,6 +44,7 @@ mod e2e_bridge;
 mod error;
 mod events;
 mod file_properties;
+mod file_type_icons;
 #[cfg(target_os = "linux")]
 mod gvfs_mount;
 pub mod hotlist_file;
@@ -222,6 +225,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             drag_drop::drag_cancel,
             drag_drop::drag_finish,
             file_properties::show_system_properties,
+            file_type_icons::resolve_file_type_icons,
             bridge::run_query,
             bridge::queue_status,
             bridge::config_diagnostics,

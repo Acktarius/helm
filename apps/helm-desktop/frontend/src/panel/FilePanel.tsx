@@ -38,7 +38,7 @@ import { paneCapacityPresentation } from "./paneCapacity";
 import { providerChipClass, providerGlyph, providerPresentation } from "./paneLocations";
 import { paneSortHeaders, type VisibleSortKey } from "./sortHeaders";
 import { fileNameParts } from "./fileNameParts";
-import { createFileTypeIcons, fileTypeKey } from "./fileTypeIcons";
+import { bundledArt, createFileTypeIcons, fileTypeKey, themedArt, usableThemedSrc, type FileTypeArt } from "./fileTypeIcons";
 import { createTabBoundPanelProjection } from "./tabBoundPanelProjection";
 import type { PointerModifiers } from "./pointerRoute";
 import { registerPageRows } from "./viewports";
@@ -88,20 +88,54 @@ function roleClass(row: Row): string {
  * folder). Colour comes from the same role tokens as the name, via
  * `currentColor`, so a selected row recolours its icon with its text.
  * Glyphs are the vendored Phosphor set (ADR-0072).
+ *
+ * `src` is the one exception, and it is deliberate. A themed icon from the
+ * system icon theme is a whole image carrying the theme's own colours, so it
+ * cannot recolour with the row the way the `currentColor` glyph does — the
+ * same behaviour every other file manager has. Selection never depended on
+ * the icon: it is the filled `--selection-bg` row plus `--selection-text`,
+ * with the cursor as a separate outline, and all three still read exactly as
+ * before behind an image that keeps its own colours.
+ *
+ * Whichever arm renders, something always renders: a row with no themed image
+ * falls to its bundled path data, and a row with neither falls to the generic
+ * file outline. There is no branch that produces an empty icon cell.
  */
-function EntryIcon(props: { row: Row; path?: string }) {
+function EntryIcon(props: { row: Row; path?: string; src?: string }) {
+  // The themed image this cell already failed to decode, if any — see
+  // `usableThemedSrc` for why this holds the URL rather than a flag.
+  const [failedSrc, setFailedSrc] = createSignal<string | null>(null);
   return (
-    <svg class="row__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-      <path
-        d={
-          props.row.is_symlink
-            ? phosphorPaths.symlink
-            : props.row.is_dir
-              ? phosphorPaths.dir
-              : props.path ?? phosphorPaths.file
-        }
-      />
-    </svg>
+    <Show
+      when={
+        !props.row.is_dir && !props.row.is_symlink
+          ? usableThemedSrc(props.src, failedSrc())
+          : undefined
+      }
+      fallback={
+        <svg class="row__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+          <path
+            d={
+              props.row.is_symlink
+                ? phosphorPaths.symlink
+                : props.row.is_dir
+                  ? phosphorPaths.dir
+                  : props.path ?? phosphorPaths.file
+            }
+          />
+        </svg>
+      }
+    >
+      {(src) => (
+        <img
+          class="row__icon"
+          src={src()}
+          alt=""
+          aria-hidden="true"
+          onError={() => setFailedSrc(src())}
+        />
+      )}
+    </Show>
   );
 }
 
@@ -314,7 +348,7 @@ export function FilePanel(props: FilePanelProps) {
   });
 
   const rows = () => window_()?.rows ?? [];
-  const [iconPaths, setIconPaths] = createSignal<ReadonlyMap<string, string>>(new Map());
+  const [iconPaths, setIconPaths] = createSignal<ReadonlyMap<string, FileTypeArt>>(new Map());
   const fileIcons = createFileTypeIcons({ publish: setIconPaths });
   createEffect(() => fileIcons.setWindow(
     `${props.tab}:${props.chromeIdentity}:${window_()?.generation ?? ""}`,
@@ -806,7 +840,11 @@ export function FilePanel(props: FilePanelProps) {
                         onContextMenu={(event) => openNativeContextMenu(event, entry().index)}
                       >
                         <span class="row__name-cell">
-                          <EntryIcon row={entry().row} path={iconPaths().get(fileTypeKey(entry().row))} />
+                          <EntryIcon
+                            row={entry().row}
+                            path={bundledArt(iconPaths().get(fileTypeKey(entry().row)))}
+                            src={themedArt(iconPaths().get(fileTypeKey(entry().row)))}
+                          />
                           <span class="row__name">{fileNameParts(entry().row).stem}</span>
                         </span>
                         <span class="row__extension">{fileNameParts(entry().row).extension}</span>

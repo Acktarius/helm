@@ -1,0 +1,212 @@
+import { describe, expect, it, vi } from "vitest";
+import type { FileTypeArt, FileTypeRequest } from "./fileTypeIcons";
+import {
+  bundledArt,
+  createFileTypeIcons,
+  fileTypeKey,
+  themedArt,
+  usableThemedSrc,
+  ICON_BATCH_SIZE,
+  ICON_WINDOW_LIMIT,
+} from "./fileTypeIcons";
+
+const file = (name: string) => ({ name, is_dir: false, is_symlink: false });
+
+/** The types this window enriches, derived exactly the way production does —
+ *  never a count copied out of a brief. */
+const windowKeys = (rows: readonly { name: string; is_dir: boolean; is_symlink: boolean }[]) => [
+  ...new Set(rows.slice(0, ICON_WINDOW_LIMIT).map(fileTypeKey).filter(Boolean)),
+];
+
+/** A catalog with both channels: bundled path data for every type, and themed
+ *  images for every type except `unanswered`, which stands for a type the
+ *  system icon theme has no icon for. */
+function harness(options: {
+  themed?: (requests: readonly FileTypeRequest[]) => Promise<ReadonlyMap<string, string>>;
+} = {}) {
+  const jobs = new Map<number, () => void>();
+  let sequence = 0;
+  const lookup = vi.fn((extension: string) => (extension === "nobundle" ? null : `bundled:${extension}`));
+  const resolveThemed = vi.fn(options.themed ?? ((requests: readonly FileTypeRequest[]) =>
+    Promise.resolve<ReadonlyMap<string, string>>(
+      new Map(
+        requests
+          .filter((request) => request.key !== "unanswered")
+          .map((request) => [request.key, `data:image/png;base64,${request.name}`]),
+      ),
+    )));
+  const publish = vi.fn();
+  const icons = createFileTypeIcons({
+    publish,
+    load: () => Promise.resolve({ lookup, resolveThemed }),
+    schedule: (job) => { const id = ++sequence; jobs.set(id, job); return () => { jobs.delete(id); }; },
+  });
+  const settle = async () => { for (let i = 0; i < 4; i++) await Promise.resolve(); };
+  const tick = async () => {
+    const next = jobs.entries().next().value;
+    if (next) { jobs.delete(next[0]); next[1](); }
+    await settle();
+  };
+  const drain = async () => { for (let guard = 0; jobs.size > 0 && guard < 2000; guard++) await tick(); };
+  const requestedKeys = () => resolveThemed.mock.calls.flatMap(([requests]) => requests.map((r) => r.key));
+  const requestedNames = () => resolveThemed.mock.calls.flatMap(([requests]) => requests.map((r) => r.name));
+  const published = () => publish.mock.lastCall![0] as ReadonlyMap<string, FileTypeArt>;
+  return { icons, jobs, lookup, resolveThemed, publish, tick, drain, settle, requestedKeys, requestedNames, published };
+}
+
+describe("file type artwork arms", () => {
+  it("tells bundled path data apart from a themed image, and leaves neither arm empty", () => {
+    expect(bundledArt("M10 10H20")).toBe("M10 10H20");
+    expect(themedArt("M10 10H20")).toBeUndefined();
+
+    const themed: FileTypeArt = { src: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" };
+    expect(themedArt(themed)).toBe("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=");
+    expect(bundledArt(themed)).toBeUndefined();
+
+    // Nothing resolved yet: both arms are absent, which is what sends the row
+    // to its generic glyph rather than to an empty cell.
+    expect(bundledArt(undefined)).toBeUndefined();
+    expect(themedArt(undefined)).toBeUndefined();
+  });
+
+  it("drops a themed image that failed to decode, so the row falls back instead of showing nothing", () => {
+    const broken = "data:image/png;base64,bm90LWEtcG5n";
+    // Before it fails, it is the icon to draw.
+    expect(usableThemedSrc(broken, null)).toBe(broken);
+    // After it fails, there is no themed arm — which is what sends the row
+    // down `EntryIcon`'s fallback chain to bundled artwork. The alternative
+    // is the one state where a row has an empty icon cell.
+    expect(usableThemedSrc(broken, broken)).toBeUndefined();
+  });
+
+  it("does not punish the next row to reuse a recycled cell for the previous row's broken image", () => {
+    // Pane rows are recycled on scroll, so a boolean "this cell failed" flag
+    // would blank a perfectly good icon for whatever row landed there next.
+    const broken = "data:image/png;base64,bm90LWEtcG5n";
+    const fine = "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=";
+    expect(usableThemedSrc(fine, broken)).toBe(fine);
+    // …and a row with no themed art at all is unaffected either way.
+    expect(usableThemedSrc(undefined, broken)).toBeUndefined();
+    expect(usableThemedSrc(undefined, null)).toBeUndefined();
+  });
+});
+
+describe("themed file type icons", () => {
+  it("enriches bundled artwork with the theme's image, one request per distinct type, named by its first row", async () => {
+    const h = harness();
+    const rows = [file("a.rs"), file("b.RS"), file("c.png"), file("README"), { ...file("dir.rs"), is_dir: true }];
+    h.icons.setWindow("one", rows);
+    await h.drain();
+    expect(h.requestedKeys()).toEqual(windowKeys(rows));
+    // `b.RS` and the directory row must never be the name the platform sees.
+    expect(h.requestedNames()).toEqual(["a.rs", "c.png"]);
+    expect(h.published()).toEqual(new Map<string, FileTypeArt>([
+      ["rs", { src: "data:image/png;base64,a.rs" }],
+      ["png", { src: "data:image/png;base64,c.png" }],
+    ]));
+  });
+
+  it("keeps bundled artwork for a type the theme has no icon for, with nothing reported as an error", async () => {
+    const h = harness();
+    h.icons.setWindow("one", [file("a.unanswered"), file("b.rs")]);
+    await h.drain();
+    expect(h.requestedKeys()).toEqual(["unanswered", "rs"]);
+    expect(h.published().get("unanswered")).toBe("bundled:unanswered");
+    expect(h.published().get("rs")).toEqual({ src: "data:image/png;base64,b.rs" });
+  });
+
+  it("leaves a type with neither themed nor bundled artwork out of the map entirely", async () => {
+    // Neither Helm nor the theme has a mark for this type; the row falls all
+    // the way back to the generic glyph rather than to an empty cell.
+    const bare = harness();
+    bare.lookup.mockImplementation(() => null);
+    bare.icons.setWindow("one", [file("a.unanswered")]);
+    await bare.drain();
+    expect(bare.published().has("unanswered")).toBe(false);
+    expect(bare.published().size).toBe(0);
+  });
+
+  it("asks the theme once per distinct type however many rows share it", async () => {
+    const h = harness();
+    const rows = Array.from({ length: 5000 }, (_, i) => file(i % 2 === 0 ? `f${i}.rs` : `f${i}.png`));
+    h.icons.setWindow("one", rows);
+    await h.drain();
+    expect(h.requestedKeys()).toEqual(windowKeys(rows));
+    expect(h.requestedKeys()).toHaveLength(2);
+  });
+
+  it("keeps one job and at most one batch of requests in flight while scrolling a wide-variety window", async () => {
+    const h = harness();
+    const rows = Array.from({ length: ICON_WINDOW_LIMIT * 3 }, (_, i) => file(`file.type${i}`));
+    h.icons.setWindow("one", rows);
+    while (h.jobs.size) {
+      expect(h.jobs.size).toBe(1);
+      const before = h.requestedKeys().length;
+      await h.tick();
+      expect(h.requestedKeys().length - before).toBeLessThanOrEqual(ICON_BATCH_SIZE);
+    }
+    expect(h.requestedKeys()).toEqual(windowKeys(rows));
+    expect(h.requestedKeys()).toHaveLength(ICON_WINDOW_LIMIT);
+  });
+
+  it("discards a themed delivery that lands after navigation", async () => {
+    let release!: (art: ReadonlyMap<string, string>) => void;
+    const held = new Promise<ReadonlyMap<string, string>>((yes) => { release = yes; });
+    const h = harness({ themed: () => held });
+    h.icons.setWindow("old", [file("a.rs")]);
+    await h.tick();
+    await h.tick();
+    expect(h.requestedKeys()).toEqual(["rs"]);
+    h.icons.setWindow("new", [file("b.png")]);
+    release(new Map([["rs", "data:image/png;base64,stale"]]));
+    await h.settle();
+    expect([...h.published().values()]).not.toContainEqual({ src: "data:image/png;base64,stale" });
+    expect(h.published().has("rs")).toBe(false);
+  });
+
+  it("publishes nothing more once disposed mid-delivery", async () => {
+    let release!: (art: ReadonlyMap<string, string>) => void;
+    const held = new Promise<ReadonlyMap<string, string>>((yes) => { release = yes; });
+    const h = harness({ themed: () => held });
+    h.icons.setWindow("one", [file("a.rs")]);
+    await h.tick();
+    await h.tick();
+    const publications = h.publish.mock.calls.length;
+    h.icons.dispose();
+    release(new Map([["rs", "data:image/png;base64,late"]]));
+    await h.settle();
+    expect(h.publish).toHaveBeenCalledTimes(publications);
+    expect(h.jobs.size).toBe(0);
+  });
+
+  it("treats an unavailable theme as ordinary: rows keep bundled artwork and the type is never re-asked", async () => {
+    const h = harness({ themed: () => Promise.reject(new Error("themed icons are unavailable: no icon theme")) });
+    h.icons.setWindow("one", [file("a.rs")]);
+    await h.drain();
+    expect(h.resolveThemed).toHaveBeenCalledTimes(1);
+    expect(h.published()).toEqual(new Map<string, FileTypeArt>([["rs", "bundled:rs"]]));
+    h.icons.setWindow("two", [file("a.rs"), file("b.rs")]);
+    await h.drain();
+    expect(h.resolveThemed).toHaveBeenCalledTimes(1);
+    expect(h.published()).toEqual(new Map<string, FileTypeArt>([["rs", "bundled:rs"]]));
+  });
+
+  it("does not ask the theme at all when the catalog has no themed channel", async () => {
+    const jobs = new Map<number, () => void>();
+    let sequence = 0;
+    const publish = vi.fn();
+    const icons = createFileTypeIcons({
+      publish,
+      load: () => Promise.resolve({ lookup: (extension: string) => `bundled:${extension}` }),
+      schedule: (job) => { const id = ++sequence; jobs.set(id, job); return () => { jobs.delete(id); }; },
+    });
+    icons.setWindow("one", [file("a.rs")]);
+    for (let guard = 0; jobs.size > 0 && guard < 100; guard++) {
+      const next = jobs.entries().next().value!;
+      jobs.delete(next[0]);
+      next[1]();
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+    }
+    expect(publish).toHaveBeenLastCalledWith(new Map([["rs", "bundled:rs"]]));
+  });
+});

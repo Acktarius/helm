@@ -1,6 +1,6 @@
 ## 1. Icon resolution service
 
-- [ ] 1.1 Add the injectable file-type icon service: content type derived from a
+- [x] 1.1 Add the injectable file-type icon service: content type derived from a
       filename with no filesystem access, resolution keyed and cached per type
       with a retained-byte bound and eviction, an explicit no-icon answer
       distinct from failure, a real availability check, and a fake for tests;
@@ -10,12 +10,12 @@
 
 ## 2. Platform adapters
 
-- [ ] 2.1 Implement the Linux adapter over the existing GIO/GTK icon APIs
+- [x] 2.1 Implement the Linux adapter over the existing GIO/GTK icon APIs
       (`content_type_guess` from the name only, themed icon lookup, scalable form
       preferred); verify on the real host that distinct types yield visibly
       distinct icons and that an environment with no usable theme reports
       unavailable.
-- [ ] 2.2 Implement the Windows adapter (`SHGetFileInfo` under
+- [x] 2.2 Implement the Windows adapter (`SHGetFileInfo` under
       `SHGFI_USEFILEATTRIBUTES`, so no file is touched) and the macOS adapter
       over the existing AppKit stack, each reporting real availability and moving
       synchronous native work off the UI thread; cover with unit tests and
@@ -23,7 +23,7 @@
 
 ## 3. Pane rendering
 
-- [ ] 3.1 Deliver resolved icons into the frontend keyed by type — at most one
+- [x] 3.1 Deliver resolved icons into the frontend keyed by type — at most one
       delivery per distinct type per session — and render them in place of the
       bundled glyphs, keeping the immediate generic icon, the bounded
       visible-window scheduler, duplicate-type coalescing, stale-delivery
@@ -33,12 +33,12 @@
 
 ## 4. Icon size setting
 
-- [ ] 4.1 Add `ui.icon_size` to the versioned settings store additively within
+- [x] 4.1 Add `ui.icon_size` to the versioned settings store additively within
       schema version 1: bounded documented set, shipped default, typed refusal
       of out-of-set values, headless drivability, and independence from
       `ui.density`; update the API schema snapshot deliberately and keep TUI and
       CLI compiling.
-- [ ] 4.2 Drive the existing `--row-icon` token from the setting with the icon
+- [x] 4.2 Drive the existing `--row-icon` token from the setting with the icon
       clamped inside the row box, and add the Config UI control beside density
       with an accessible label, keyboard operation, live apply, and a visibly
       refused write; prove compact rows with the largest icons keep row height,

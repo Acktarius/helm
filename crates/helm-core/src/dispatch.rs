@@ -348,6 +348,7 @@ fn handle_command_core(
             confirm_permanent_delete,
             confirm_trash,
             density,
+            icon_size,
         } => {
             workspace.update_settings(
                 theme,
@@ -365,6 +366,7 @@ fn handle_command_core(
                 sort_direction,
                 confirm_permanent_delete,
                 density,
+                icon_size,
                 confirm_trash,
             )?;
             Ok(None)
@@ -1290,6 +1292,7 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
             pane_split_percent: settings.ui.pane_split_percent,
             fn_bar_hidden: settings.ui.fn_bar_hidden,
             density: to_api_density(settings.ui.density),
+            icon_size: to_api_icon_size(settings.ui.icon_size),
         },
         keymap: helm_api::KeymapSettingsSnapshot {
             preset: to_api_keymap_preset(settings.keymap.preset),
@@ -1367,6 +1370,14 @@ fn to_api_density(density: crate::settings::DensityChoice) -> helm_api::DensityC
         crate::settings::DensityChoice::Compact => helm_api::DensityChoice::Compact,
         crate::settings::DensityChoice::Default => helm_api::DensityChoice::Default,
         crate::settings::DensityChoice::Comfortable => helm_api::DensityChoice::Comfortable,
+    }
+}
+
+fn to_api_icon_size(icon_size: crate::settings::IconSizeChoice) -> helm_api::IconSizeChoice {
+    match icon_size {
+        crate::settings::IconSizeChoice::Small => helm_api::IconSizeChoice::Small,
+        crate::settings::IconSizeChoice::Medium => helm_api::IconSizeChoice::Medium,
+        crate::settings::IconSizeChoice::Large => helm_api::IconSizeChoice::Large,
     }
 }
 
@@ -5434,6 +5445,7 @@ mod dispatch_tests {
             confirm_permanent_delete: None,
             confirm_trash: None,
             density: None,
+            icon_size: None,
         }
     }
 
@@ -5491,6 +5503,7 @@ mod dispatch_tests {
                 pane_split_percent: crate::settings::PANE_SPLIT_DEFAULT_PERCENT,
                 fn_bar_hidden: false,
                 density: helm_api::DensityChoice::Default,
+                icon_size: helm_api::IconSizeChoice::Medium,
             },
             keymap: helm_api::KeymapSettingsSnapshot { preset },
             tools: helm_api::ToolsSettingsSnapshot {
@@ -5659,6 +5672,7 @@ mod dispatch_tests {
                 confirm_permanent_delete: None,
                 confirm_trash: None,
                 density: None,
+                icon_size: None,
             },
         )
         .expect("valid pane split must update");
@@ -5750,6 +5764,7 @@ mod dispatch_tests {
                 confirm_permanent_delete: Some(false),
                 confirm_trash: Some(false),
                 density: None,
+                icon_size: None,
             },
         )
         .expect("update naming every new field must succeed");
@@ -5834,6 +5849,7 @@ mod dispatch_tests {
                 confirm_permanent_delete: None,
                 confirm_trash: None,
                 density: None,
+                icon_size: None,
             },
         )
         .expect("update quick-view wrap only");
@@ -5869,6 +5885,7 @@ mod dispatch_tests {
                 confirm_permanent_delete: None,
                 confirm_trash: None,
                 density: None,
+                icon_size: None,
             },
         )
         .expect_err("blocked temp path must refuse save");
@@ -5926,6 +5943,7 @@ mod dispatch_tests {
                 confirm_permanent_delete: None,
                 confirm_trash: None,
                 density: None,
+                icon_size: None,
             },
         )
         .expect("update maximized_f3 only");
@@ -5964,6 +5982,7 @@ mod dispatch_tests {
                 confirm_permanent_delete: None,
                 confirm_trash: None,
                 density: None,
+                icon_size: None,
             },
         )
         .expect_err("blocked temp path must refuse save");
@@ -6023,6 +6042,7 @@ mod dispatch_tests {
                 confirm_permanent_delete: None,
                 confirm_trash: None,
                 density: None,
+                icon_size: None,
             },
         )
         .expect_err("an out-of-set sort_key must refuse the whole update");
@@ -6067,6 +6087,7 @@ mod dispatch_tests {
                     confirm_permanent_delete: None,
                     confirm_trash: None,
                     density: None,
+                    icon_size: None,
                 },
                 "keymap.preset",
             ),
@@ -6088,6 +6109,7 @@ mod dispatch_tests {
                     confirm_permanent_delete: None,
                     confirm_trash: None,
                     density: None,
+                    icon_size: None,
                 },
                 "viewer.default_mode",
             ),
@@ -6109,6 +6131,7 @@ mod dispatch_tests {
                     confirm_permanent_delete: None,
                     confirm_trash: None,
                     density: None,
+                    icon_size: None,
                 },
                 "panel.sort_key",
             ),
@@ -6130,6 +6153,7 @@ mod dispatch_tests {
                     confirm_permanent_delete: None,
                     confirm_trash: None,
                     density: None,
+                    icon_size: None,
                 },
                 "panel.sort_direction",
             ),

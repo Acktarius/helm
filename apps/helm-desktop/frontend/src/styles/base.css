@@ -1108,11 +1108,32 @@ body {
   contain: layout paint;
 }
 
+/* Both icon arms — the bundled `<svg>` and the themed `<img>` — share one
+   box, and `min()` is what keeps icon size out of row geometry: an icon
+   larger than the row is *drawn smaller*, not merely clipped by the row.
+   Both operands are lengths from `tokens.css`, so this resolves against
+   nothing but the tokens — deliberately, because the obvious spelling
+   (`max-height: 100%`) is inert here. The percentage would resolve against
+   `.row__name-cell`, a grid item under `align-items: center`, whose height is
+   *indefinite*; a percentage maximum against an indefinite height computes to
+   `none`, and the row's `contain: layout paint` then hides the mistake by
+   cropping the overflow. `scripts/check-icon-clamp.mjs` measures the resulting
+   geometry in a browser for every density x icon-size pair, so an inert
+   clamp fails a gate rather than shipping as a cropped icon. */
 .row__icon {
-  width: var(--row-icon);
-  height: var(--row-icon);
+  width: min(var(--row-icon), var(--row-height));
+  height: min(var(--row-icon), var(--row-height));
   flex: 0 0 auto;
   color: var(--text-secondary);
+}
+
+/* A themed icon from the system icon theme is a whole image, so it carries
+   its own colours and ignores the `color` above — selection stays legible on
+   the channels it always used (the filled row and the cursor outline), not on
+   the icon. `contain` keeps a non-square themed icon in proportion inside the
+   square box above rather than stretching it. */
+img.row__icon {
+  object-fit: contain;
 }
 
 .row__name-cell {

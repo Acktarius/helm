@@ -1326,6 +1326,14 @@ expression: rendered
                     "null"
                   ]
                 },
+                "icon_size": {
+                  "description": "`[ui] icon_size` — `small | medium | large`. `String`, not [`IconSizeChoice`] — see `preset`'s doc comment. Independent of `density`: naming one never changes the other.",
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "maximized_f3": {
                   "description": "`[viewer] maximized_f3` — open the modal F3 viewer maximized.",
                   "default": null,
@@ -2389,6 +2397,32 @@ expression: rendered
           "type": "string"
         }
       }
+    },
+    "IconSizeChoice": {
+      "description": "Row-icon size carried by [`UiSettingsSnapshot`].\n\nWire-level mirror of `helm_core::IconSizeChoice` — see [`SortKey`]'s doc comment for why this is a distinct type rather than a shared one. Serialized with the settings file's own spelling (`small`, `medium`, `large`).\n\n[`Command::UpdateSettings`] deliberately carries the icon size as a plain `String` instead — see that variant's doc comment.",
+      "oneOf": [
+        {
+          "description": "The smallest legible mark — the most listing per screen.",
+          "type": "string",
+          "enum": [
+            "small"
+          ]
+        },
+        {
+          "description": "The shipped size, matching what the default row density has always drawn.",
+          "type": "string",
+          "enum": [
+            "medium"
+          ]
+        },
+        {
+          "description": "A large icon, clamped by the row box on compact rows.",
+          "type": "string",
+          "enum": [
+            "large"
+          ]
+        }
+      ]
     },
     "JobConflict": {
       "description": "The collision a job is parked on.",
@@ -4645,6 +4679,15 @@ expression: rendered
           "description": "Hide the bottom function-key bar; default `false` (bar visible).\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",
           "default": false,
           "type": "boolean"
+        },
+        "icon_size": {
+          "description": "Row-icon size; default `medium`. Independent of [`Self::density`].\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",
+          "default": "medium",
+          "allOf": [
+            {
+              "$ref": "#/definitions/IconSizeChoice"
+            }
+          ]
         },
         "pane_split_percent": {
           "description": "Left pane's share of the dual-pane layout (25..=75).\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",

@@ -14,7 +14,7 @@
  * comment. `applyTheme` below is the thin DOM-touching wrapper; it is not
  * itself unit-tested for the same reason.
  */
-import type { DensityChoice, ThemeChoice } from "./generated/api";
+import type { DensityChoice, IconSizeChoice, ThemeChoice } from "./generated/api";
 
 /** Every theme id besides `"system"` — the wire union minus the one value
  *  that means "no explicit theme", derived so this can never drift from
@@ -131,8 +131,9 @@ export function densityAttribute(density: string): DensityAttribute {
 
 /**
  * Set (or clear) `data-density` on the root element. `tokens.css` re-picks
- * `--row-height`/`--row-icon` per density; the virtualized panel re-reads the
- * token when this attribute changes. Called at boot next to `applyTheme` and
+ * `--row-height` per density; the virtualized panel re-reads the token when
+ * this attribute changes. Icon size is a separate attribute
+ * ({@link applyIconSize}) picking a separate token. Called at boot next to `applyTheme` and
  * whenever a settings command changes `ui.density` while running.
  */
 export function applyDensity(density: string): void {
@@ -141,6 +142,80 @@ export function applyDensity(density: string): void {
     document.documentElement.removeAttribute("data-density");
   } else {
     document.documentElement.setAttribute("data-density", attr);
+  }
+}
+
+/** Every icon-size id besides `"medium"` — the wire union minus the value
+ *  that means "the shipped size", derived so this can never drift from
+ *  `IconSizeChoice` by hand (same pattern as `ExplicitDensity` above). */
+export type ExplicitIconSize = Exclude<IconSizeChoice, "medium">;
+
+/**
+ * Source of truth for which non-`"medium"` icon sizes exist — a size core
+ * adds to `IconSizeChoice` is a compile error here rather than a picker that
+ * silently omits it.
+ */
+const EXPLICIT_ICON_SIZE_MEMBERSHIP: Record<ExplicitIconSize, true> = {
+  small: true,
+  large: true,
+};
+
+/** Exported for the Appearance section's icon-size picker. */
+export const EXPLICIT_ICON_SIZES: Set<ExplicitIconSize> = new Set(
+  Object.keys(EXPLICIT_ICON_SIZE_MEMBERSHIP) as ExplicitIconSize[],
+);
+
+/**
+ * What each icon-size choice means in CSS pixels — the same numbers
+ * `tokens.css` gives `--row-icon`, stated once here so anything that needs
+ * the size as a *number* (the themed-icon request size, tests) reads it from
+ * one place. `src/styles/iconSizeTokens.test.ts` holds the stylesheet to
+ * these values, so the two cannot drift.
+ *
+ * `medium` is deliberately the size the default row density has always drawn,
+ * so decoupling icon size from density changes nothing for a user who never
+ * picks one.
+ */
+export const ICON_SIZE_PX: Record<IconSizeChoice, number> = {
+  small: 12,
+  medium: 14,
+  large: 20,
+};
+
+/** The `data-icon-size` attribute value to set, or `null` to remove it
+ *  (the shipped medium size needs no attribute). */
+export type IconSizeAttribute = ExplicitIconSize | null;
+
+/**
+ * Map an icon size as it arrives from `Query::Settings` /
+ * `Command::UpdateSettings` to the `data-icon-size` attribute value.
+ */
+export function iconSizeAttribute(iconSize: string): IconSizeAttribute {
+  if (iconSize === "medium") {
+    return null;
+  }
+  if ((EXPLICIT_ICON_SIZES as ReadonlySet<string>).has(iconSize)) {
+    return iconSize as IconSizeAttribute;
+  }
+  // Same degradation rule as `densityAttribute`: an out-of-schema value must
+  // fall back to the shipped size rather than throw before mount.
+  console.warn(`helm: unrecognized icon size "${iconSize}", falling back to medium`);
+  return null;
+}
+
+/**
+ * Set (or clear) `data-icon-size` on the root element. `tokens.css` re-picks
+ * `--row-icon` — and only `--row-icon` — per size, which is what keeps this
+ * independent of `data-density`: neither attribute touches the other's token,
+ * so row height never moves when the icon size changes. Called at boot next
+ * to `applyDensity` and whenever a settings command changes `ui.icon_size`.
+ */
+export function applyIconSize(iconSize: string): void {
+  const attr = iconSizeAttribute(iconSize);
+  if (attr === null) {
+    document.documentElement.removeAttribute("data-icon-size");
+  } else {
+    document.documentElement.setAttribute("data-icon-size", attr);
   }
 }
 

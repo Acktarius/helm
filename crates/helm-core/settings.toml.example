@@ -8,6 +8,9 @@ pane_split_percent = 50
 # Hide the bottom function-key bar (desktop); default false keeps it visible.
 fn_bar_hidden = false
 density = "default"           # compact | default | comfortable
+# Row-icon size, independent of density: the icon is clamped inside
+# whatever row box the density picked, so this never changes row height.
+icon_size = "medium"          # small | medium | large
 
 [keymap]
 preset = "helm-default"

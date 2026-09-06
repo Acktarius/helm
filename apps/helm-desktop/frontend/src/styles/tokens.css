@@ -155,12 +155,29 @@
  */
 :root[data-density="compact"] {
   --row-height: 18px;
-  --row-icon: 12px;
 }
 
 :root[data-density="comfortable"] {
   --row-height: 26px;
-  --row-icon: 16px;
+}
+
+/**
+ * Icon size — a separate axis from density, on its own attribute
+ * (`data-icon-size`, absent for the shipped `medium`). Icon size used to be a
+ * consequence of density, which meant wanting larger icons cost taller rows.
+ * These blocks re-pick `--row-icon` and nothing else, and the density blocks
+ * above re-pick `--row-height` and nothing else, so the two choices compose
+ * freely and changing one cannot move the other's geometry. `base.css` clamps
+ * `.row__icon` inside the row box, so `large` in a `compact` row draws
+ * smaller rather than making the row taller. The numbers here are held to
+ * `theme.ts`'s `ICON_SIZE_PX` by `iconSizeTokens.test.ts`.
+ */
+:root[data-icon-size="small"] {
+  --row-icon: 12px;
+}
+
+:root[data-icon-size="large"] {
+  --row-icon: 20px;
 }
 
 /**

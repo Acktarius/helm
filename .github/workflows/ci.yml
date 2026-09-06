@@ -84,15 +84,15 @@ jobs:
           npm ci
           npm run build
 
-      # Three separate steps rather than `npm test` (vitest && check:contrast
-      # && check:row-motion): a single chained step means a red vitest run
-      # short-circuits the `&&` and the two structural CSS gates never
-      # execute — so they'd sit unenforced in CI for as long as vitest was
-      # red, with no signal that they even stopped running. Each check gets
+      # Four separate steps rather than `npm test` (vitest && check:contrast
+      # && check:row-motion && check:icon-clamp): a single chained step means
+      # a red vitest run short-circuits the `&&` and the structural CSS gates
+      # never execute — so they'd sit unenforced in CI for as long as vitest
+      # was red, with no signal that they even stopped running. Each check gets
       # its own step (still individually runnable locally via its own `npm
       # run` script) with `continue-on-error: true`, so one failing does not
       # stop the others from running and reporting; the gate step below then
-      # fails the job if any of the three did, and names every one that did
+      # fails the job if any of the four did, and names every one that did
       # — not just the first — so a red run always shows the full picture.
       - name: Frontend unit tests (vitest)
         id: vitest
@@ -112,6 +112,26 @@ jobs:
         continue-on-error: true
         run: npm run check:row-motion
 
+      # -- Icon-clamp geometry gate. Unlike the two above it needs a layout
+      # engine: the question ("is an icon larger than its row drawn smaller,
+      # or merely cropped?") is one no stylesheet reading can answer, and the
+      # inert `max-height: 100%` this gate was written to catch proved that
+      # the hard way. Chromium is installed only here, and only on Linux —
+      # the answer is a CSS layout fact, identical on every runner, so paying
+      # for a browser download three times would buy nothing. The gate step
+      # below therefore treats `skipped` as a pass.
+      - name: Install Playwright Chromium (icon-clamp gate)
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: apps/helm-desktop/frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Frontend icon-clamp check
+        id: icon-clamp
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: apps/helm-desktop/frontend
+        continue-on-error: true
+        run: npm run check:icon-clamp
+
       - name: Frontend checks gate
         if: always()
         run: |
@@ -126,6 +146,12 @@ jobs:
           fi
           if [ "${{ steps.row-motion.outcome }}" != "success" ]; then
             echo "::error::Frontend row-motion check failed"
+            status=1
+          fi
+          # `skipped` is a pass: this gate runs on Linux only (see above).
+          if [ "${{ steps.icon-clamp.outcome }}" != "success" ] \
+            && [ "${{ steps.icon-clamp.outcome }}" != "skipped" ]; then
+            echo "::error::Frontend icon-clamp check failed"
             status=1
           fi
           exit $status

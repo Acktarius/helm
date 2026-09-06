@@ -5003,7 +5003,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
     };
     Ok(format!(
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
-         ui.fn_bar_hidden={} ui.density={} \
+         ui.fn_bar_hidden={} ui.density={} ui.icon_size={} \
          keymap.preset={} tools.editor={:?} \
          viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
          viewer.maximized_f3={} \
@@ -5014,6 +5014,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.ui.pane_split_percent,
         snapshot.ui.fn_bar_hidden,
         density_choice_str(snapshot.ui.density),
+        icon_size_choice_str(snapshot.ui.icon_size),
         keymap_preset_str(snapshot.keymap.preset),
         snapshot.tools.editor,
         viewer_default_mode_str(snapshot.viewer.default_mode),
@@ -5031,6 +5032,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
 /// them — shared by the unknown-field refusal so the two never drift apart.
 const SETTINGS_FIELD_NAMES: &str =
     "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.density, \
+     ui.icon_size, \
      keymap.preset, tools.editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete";
@@ -5080,10 +5082,12 @@ pub fn run_settings_set(
     let mut confirm_permanent_delete = None;
     let confirm_trash = None;
     let mut density = None;
+    let mut icon_size = None;
 
     match field {
         "ui.theme" => theme = Some(value.to_owned()),
         "ui.density" => density = Some(value.to_owned()),
+        "ui.icon_size" => icon_size = Some(value.to_owned()),
         "ui.first_run_seen" => first_run_seen = Some(parse_settings_bool(field, value)?),
         "ui.pane_split_percent" => {
             pane_split_percent = Some(value.parse::<i64>().map_err(|_| {
@@ -5137,6 +5141,7 @@ pub fn run_settings_set(
             // before this same field list grew a match arm for it.
             confirm_trash,
             density,
+            icon_size,
         },
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
@@ -5192,6 +5197,14 @@ fn density_choice_str(density: helm_api::DensityChoice) -> &'static str {
         helm_api::DensityChoice::Compact => "compact",
         helm_api::DensityChoice::Default => "default",
         helm_api::DensityChoice::Comfortable => "comfortable",
+    }
+}
+
+fn icon_size_choice_str(icon_size: helm_api::IconSizeChoice) -> &'static str {
+    match icon_size {
+        helm_api::IconSizeChoice::Small => "small",
+        helm_api::IconSizeChoice::Medium => "medium",
+        helm_api::IconSizeChoice::Large => "large",
     }
 }
 
@@ -8239,6 +8252,7 @@ mod tests {
                 confirm_permanent_delete: None,
                 confirm_trash: None,
                 density: None,
+                icon_size: None,
             },
         )
         .expect("settings update must succeed");
@@ -8850,6 +8864,73 @@ mod tests {
         );
     }
 
+    /// `ui.icon_size` is drivable headless like every other settings field:
+    /// set it, see it on disk, and read it back through `settings show`.
+    #[test]
+    fn settings_set_icon_size_then_show_round_trip() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        let out = run_settings_set("ui.icon_size", "large", Some(settings_path.clone()))
+            .expect("set ui.icon_size");
+        assert!(
+            out.contains("ui.icon_size=large"),
+            "set must echo the applied field, got: {out}"
+        );
+        let body = std::fs::read_to_string(&settings_path).expect("settings file written");
+        assert!(
+            body.contains("icon_size = \"large\""),
+            "settings.toml must carry the icon size, got: {body}"
+        );
+
+        let shown = run_settings_show(Some(settings_path.clone())).expect("show after set");
+        assert!(
+            shown.contains("ui.icon_size=large"),
+            "show must read the stored icon size back, got: {shown}"
+        );
+    }
+
+    /// Icon size and density are independent on the wire too: setting one
+    /// leaves the other exactly as it was.
+    #[test]
+    fn settings_set_icon_size_and_density_keep_their_own_values() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        run_settings_set("ui.density", "compact", Some(settings_path.clone()))
+            .expect("set density");
+        run_settings_set("ui.icon_size", "large", Some(settings_path.clone()))
+            .expect("set icon size");
+
+        let shown = run_settings_show(Some(settings_path.clone())).expect("show after both");
+        assert!(shown.contains("ui.density=compact"), "got: {shown}");
+        assert!(shown.contains("ui.icon_size=large"), "got: {shown}");
+    }
+
+    /// An out-of-set icon size earns core's typed refusal and writes nothing.
+    #[test]
+    fn settings_set_invalid_icon_size_is_refused_and_store_untouched() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        run_settings_set("ui.icon_size", "small", Some(settings_path.clone())).expect("seed small");
+        let before = std::fs::read_to_string(&settings_path).expect("seeded settings");
+
+        let err = run_settings_set("ui.icon_size", "gigantic", Some(settings_path.clone()))
+            .expect_err("an out-of-set icon size must be refused");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("SettingsInvalidChoice"),
+            "the typed refusal must reach the operator, got: {msg}"
+        );
+        assert!(msg.contains("ui.icon_size"), "got: {msg}");
+        let after = std::fs::read_to_string(&settings_path).expect("settings file");
+        assert_eq!(
+            before, after,
+            "a refused icon size must leave the stored settings untouched"
+        );
+    }
+
     /// An unknown field is refused with an error naming the valid fields,
     /// and nothing is written.
     #[test]
@@ -8870,6 +8951,7 @@ mod tests {
             "ui.theme",
             "ui.first_run_seen",
             "ui.fn_bar_hidden",
+            "ui.icon_size",
             "keymap.preset",
             "tools.editor",
             "viewer.default_mode",
