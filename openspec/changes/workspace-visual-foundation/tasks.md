@@ -23,3 +23,21 @@
 - [ ] 4.2 Use the existing real-webview identity/config keyboard tests and a headless settings round trip; assert persisted IDs and actual applied appearance, not only printed output. Inspect representative unrelated overlays for shared-style regressions.
 - [ ] 4.3 Save foundation region evidence in design/workspace-refresh/evidence/workspace-visual-foundation; record actual e2e outcomes and platform limits, fix visual mismatches, and document measured output for dependent changes.
 - [ ] 4.4 Record the ADR amending ADR-0072 and update identity/user/developer references; review, fix findings, commit, then archive only when this change's tasks and gates pass, including archive-to-adr judgment.
+
+## Implementation checkpoint — 2026-09-06
+
+Started source measurement and real-webview investigation. The partial
+[manifest](../../../design/workspace-refresh/reference-manifest.json) and
+[comparison report](../../../design/workspace-refresh/evidence/workspace-visual-foundation/comparison.md)
+record immutable hashes, source-region measurements, native baselines and a
+temporary 22/33px row-spacing proof. No foundation task is fully complete yet.
+
+The approved images have inconsistent row pitches across panes and the Settings
+sample. Density normalization and the minimum Daylight brass contrast correction
+have been presented to the user; resolution is pending. No production styles,
+density settings, or reference images have been changed.
+
+The prerequisite `themed-file-icons` remains open. Its current
+[verification record](../themed-file-icons/verification.md) identifies delivery
+cache contract gaps, Windows image delivery, and a failed performance gate.
+Do not treat its new closeout evidence or proposed ADR as completed verification.
