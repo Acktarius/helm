@@ -37,7 +37,12 @@ sample. The user approved 27/33/39px density normalization and the minimum Dayli
 contrast correction. VISUAL-CONTRACT.md records the exact decisions. No production styles,
 density settings, or reference images have been changed.
 
-The prerequisite `themed-file-icons` remains open. Its current
-[verification record](../themed-file-icons/verification.md) identifies delivery
-cache contract gaps, Windows image delivery, and a failed performance gate.
-Do not treat its new closeout evidence or proposed ADR as completed verification.
+The prerequisite `themed-file-icons` is complete: archived 2026-09-06 as
+`openspec/changes/archive/2026-09-06-themed-file-icons/` with ADR-0098 accepted,
+its idle-query gate passing natively after the acceptance probe phase
+synchronization. Its promoted specs (`openspec/specs/file-type-icons/`,
+`shell-acceptance`, and updated `desktop-config-ui`/`file-panel`/
+`settings-store`) confirm the name-derived per-type contract, bounded caches,
+bundled fallback, and independent 12/14/20px icon size this change consumes.
+The pre-existing desktop frame-baseline failure on this host is tracked as
+forge finding F116 and is not part of this change.
