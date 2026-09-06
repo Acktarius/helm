@@ -25,7 +25,7 @@ Use the existing system-font approach and match the reference's measured type si
 - Give the path room to remain useful. At narrow widths, move the filter to its own row and move lower-priority toolbar commands into overflow.
 - A shared operation strip sits above the shortcut bar. Show progress and controls for active jobs; use a small idle status when no job exists.
 - Settings use a centered dialog with section navigation on the left and grouped controls on the right. The sample listing is bounded rather than a full directory.
-- Preserve the established 18/22/26px row densities and virtualizer contract. These are existing product constraints, not measurements of the generated geometry.
+- Use the user-approved 27/33/39px compact/default/comfortable grid consistently in both panes and the live sample. Preserve density IDs, independent icon size and the token-driven virtualizer; VISUAL-CONTRACT.md records the approved normalization of inconsistent source rows.
 
 ## Elevation & Depth
 

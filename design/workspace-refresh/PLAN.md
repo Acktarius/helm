@@ -38,7 +38,7 @@ Global Undo stays in the activity row, even though it is absent from the images.
 
 Before bulk layout work, measure the image coordinate system, key region bounds, text baselines, colors and control sizes. Produce a real-rendered row/control proof using the existing desktop harness and establish a single documented mapping between reference pixels, CSS pixels and device scale.
 
-The apparent raster row pitch differs from the current 22px default. Do not silently increase row heights, change density semantics, or shrink only the rows and call it exact. If consistent image scaling cannot reconcile the approved composition with 18/22/26px, present the measured conflict and concrete alternatives to the user before implementing either departure. The same rule applies if required contrast needs a visible change.
+The measurement proof found inconsistent source row pitches. The user approved a 1:1 reference/CSS mapping and 27/33/39px compact/default/comfortable rows, normalized across both panes and the live sample. They also approved the minimum darker-brass text and cursor-outline changes needed for contrast. Apply those recorded corrections; other visible departures still require a measured explanation and user decision.
 
 ## Verification throughout
 

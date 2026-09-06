@@ -41,7 +41,7 @@ Settings search and the live sample are included in the approved delivery, becau
 
 ## Constraints for implementation
 
-- Preserve 18/22/26px density choices and the listing virtualizer's row-height contract. Generated image geometry is not a density measurement.
+- Apply the user-approved 27/33/39px compact/default/comfortable grid to both panes and the live sample. Preserve stored density IDs and the token-driven virtualizer contract; VISUAL-CONTRACT.md records the measured source inconsistencies and September 6 approval.
 - Keep row motion disabled. Any dialog or chrome transitions stay within existing motion tokens and respect reduced motion.
 - Verify text contrast, focus/selection contrast, high DPI, keyboard navigation, and supported desktop window sizes. These images are not accessibility or performance evidence.
 - Use system fonts and existing icons. A generated icon shape is not a replacement asset.
