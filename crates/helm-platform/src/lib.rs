@@ -10,6 +10,8 @@
 //! - [`opener`] — "open with OS default handler" port (`SystemOpener`, `OsSystemOpener`, …)
 //! - [`file_properties`] — OS properties-dialog handoff port (`SystemProperties`,
 //!   `OsSystemProperties`, `FakeSystemProperties`, `UnsupportedSystemProperties`)
+//! - [`file_type_icons`] — themed file-type icon port (`FileTypeIconSource`,
+//!   `OsFileTypeIcons`, `FileTypeIconCache`, `FakeFileTypeIcons`, …)
 //! - [`credentials`] — OS keychain port (`CredentialStore`, `OsKeychain`, …)
 //! - [`discovery`] — bounded DNS-SD + WS-Discovery LAN browse (`DiscoveryProbe`, …)
 //! - [`paths`] — Helm data-directory resolution
@@ -79,6 +81,32 @@
 //! unavailable). macOS `show` is also all-or-nothing — one missing path fails
 //! the whole batch — where Linux and Windows are best-effort per item.
 //!
+//! # Consuming the themed file-type icon port
+//!
+//! ```ignore
+//! use helm_platform::file_type_icons::{
+//!     ContentType, EntryKind, FakeFileTypeIcons, FileTypeIconCache, FileTypeIconSource,
+//!     IconAnswer, IconError, IconFormat, IconSize, OsFileTypeIcons, Support,
+//!     UnsupportedFileTypeIcons,
+//! };
+//! ```
+//!
+//! Production injects [`file_type_icons::OsFileTypeIcons`] behind a
+//! [`file_type_icons::FileTypeIconCache`]; tests inject
+//! [`file_type_icons::FakeFileTypeIcons`]. The type comes from the **name** and
+//! the icon comes from the **type**, so ten thousand `.zip` files cost one
+//! lookup. Nothing here opens, stats or reads the file being depicted, and
+//! nothing is keyed by a path.
+//!
+//! `Ok(IconAnswer::None)` means the theme has no icon for that type — ordinary
+//! operation, answered with bundled artwork and never shown as an error. `Err`
+//! means the platform could not be asked at all. Ask
+//! [`file_type_icons::FileTypeIconSource::support`] first; it is a real runtime
+//! check.
+//!
+//! Only the Linux route is verified against a real icon theme. Windows and
+//! macOS have unit tests and cross-compilation only.
+//!
 //! # Consuming the credential port
 //!
 //! ```ignore
@@ -115,6 +143,7 @@ pub mod drives;
 pub mod editor;
 pub mod file_properties;
 pub mod file_tools;
+pub mod file_type_icons;
 pub mod opener;
 pub mod paths;
 mod rename_no_replace;

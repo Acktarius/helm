@@ -12,7 +12,8 @@
 use helm_api::{Command, FileSource, PaneSide, PropertiesRouteKind, Query, QueryResult};
 use helm_core::{build_registry, default_keymap, handle_command, handle_query, Workspace};
 use helm_platform::file_properties::{
-    FakeSystemProperties, PropertiesError, PropertiesRequest, Support, SystemProperties, MAX_ITEMS,
+    ActivationToken, FakeSystemProperties, PropertiesError, PropertiesRequest, Support,
+    SystemProperties, MAX_ITEMS,
 };
 use helm_vfs::{MountTable, VPath};
 use serde_json::json;
@@ -36,7 +37,11 @@ impl SystemProperties for PanickingSupport {
              the desktop learns an absent route from the handoff instead"
         );
     }
-    fn show(&self, _request: &PropertiesRequest) -> Result<(), PropertiesError> {
+    fn show(
+        &self,
+        _request: &PropertiesRequest,
+        _activation: Option<&ActivationToken>,
+    ) -> Result<(), PropertiesError> {
         panic!("the decision opens nothing");
     }
 }

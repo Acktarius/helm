@@ -990,6 +990,7 @@ mod tests {
                 confirm_permanent_delete: None,
                 confirm_trash: None,
                 density: None,
+                icon_size: None,
             },
         )
         .expect("settings update must succeed");

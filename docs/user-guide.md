@@ -158,6 +158,12 @@ so where it opens, what it contains and when it closes are the system's business
 Ask for several files and you may get several windows, which is why Helm stops at
 **32 items** in one request.
 
+Helm does tell your desktop that *you* asked for it, by passing the activation
+token desktops use to decide whether a new window may come to the front. That is
+what lets the Properties window open in front of Helm instead of behind it. The
+final say is still your desktop's: if its rules or your settings say otherwise,
+the window may open unfocused, and Helm does not fight it.
+
 Helm's own Properties dialog opens instead whenever the system one cannot be
 used, and the reason is printed at the top of it rather than left for you to
 guess. The usual reasons are an entry with no path on disk (an archive member or

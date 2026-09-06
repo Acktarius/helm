@@ -68,6 +68,46 @@ impl Support {
     }
 }
 
+/// A desktop activation token, minted by the **caller** and carried through.
+///
+/// Desktops refuse to let a newly opened window take focus unless the request
+/// carries a token proving a person asked for it — a startup-notification id on
+/// X11, an `xdg-activation-v1` token on Wayland. Without one the Properties
+/// window opens *behind* Helm and never focuses, which is indistinguishable
+/// from the feature not working.
+///
+/// This crate deliberately has no toolkit, no window and no user event, so it
+/// cannot mint a token and never tries: it only carries what its caller
+/// supplies. The shell that owns the window (and therefore the display
+/// connection and the timestamp of the user's keystroke) is the only layer that
+/// can produce an honest one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivationToken(String);
+
+impl ActivationToken {
+    /// Accept a token the caller's toolkit minted, or `None` when the string is
+    /// not one that can be carried.
+    ///
+    /// An unusable token is the *absence* of a token, not an error: the handoff
+    /// still happens, the desktop simply applies its own focus policy as it did
+    /// before. Blank strings and NUL are rejected because neither can mean
+    /// anything on the far side — an empty `StartupId` is precisely the "no
+    /// token" case, and a NUL cannot cross a D-Bus string at all.
+    pub fn new(token: impl Into<String>) -> Option<Self> {
+        let token = token.into();
+        if token.trim().is_empty() || token.contains('\0') {
+            None
+        } else {
+            Some(Self(token))
+        }
+    }
+
+    /// The token exactly as its caller minted it.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// A bounded, validated set of exact OS paths to show properties for.
 ///
 /// Construction is the only way to reach [`SystemProperties::show`], so an
@@ -156,17 +196,32 @@ pub trait SystemProperties: Send + Sync {
 
     /// Hand the exact paths to the platform. `Ok` means accepted, nothing more.
     ///
+    /// `activation` is the caller's [`ActivationToken`]. It is the only reason
+    /// the desktop is *able* to focus the window it opens; passing `None` still
+    /// works, but the desktop's focus-stealing prevention then has nothing to
+    /// honour and the dialog usually appears behind Helm. Helm supplies the
+    /// token and stops there — where the window goes and whether it ends up
+    /// focused remain the desktop's decision.
+    ///
     /// Batch behaviour belongs to the platform, not to Helm, and it is not
     /// uniform. Linux and Windows are best-effort per item. **macOS is
     /// all-or-nothing**: Finder resolves each path to an alias, so a single
     /// path that no longer exists fails the whole batch rather than showing
     /// properties for the rest. `Ok` means the platform accepted the request —
     /// never read it as "every item got a window".
-    fn show(&self, request: &PropertiesRequest) -> Result<(), PropertiesError>;
+    fn show(
+        &self,
+        request: &PropertiesRequest,
+        activation: Option<&ActivationToken>,
+    ) -> Result<(), PropertiesError>;
 
     /// Validate and hand off in one step.
-    fn show_paths(&self, paths: Vec<PathBuf>) -> Result<(), PropertiesError> {
-        self.show(&PropertiesRequest::new(paths)?)
+    fn show_paths(
+        &self,
+        paths: Vec<PathBuf>,
+        activation: Option<ActivationToken>,
+    ) -> Result<(), PropertiesError> {
+        self.show(&PropertiesRequest::new(paths)?, activation.as_ref())
     }
 }
 
@@ -181,7 +236,11 @@ impl SystemProperties for UnsupportedSystemProperties {
         Support::Unavailable(NO_ROUTE.into())
     }
 
-    fn show(&self, _request: &PropertiesRequest) -> Result<(), PropertiesError> {
+    fn show(
+        &self,
+        _request: &PropertiesRequest,
+        _activation: Option<&ActivationToken>,
+    ) -> Result<(), PropertiesError> {
         Err(PropertiesError::Unavailable(NO_ROUTE.into()))
     }
 }
@@ -190,7 +249,7 @@ impl SystemProperties for UnsupportedSystemProperties {
 #[derive(Debug)]
 pub struct FakeSystemProperties {
     support: Support,
-    requested: Mutex<Vec<Vec<PathBuf>>>,
+    requested: Mutex<Vec<(Vec<PathBuf>, Option<ActivationToken>)>>,
 }
 
 impl FakeSystemProperties {
@@ -212,6 +271,23 @@ impl FakeSystemProperties {
 
     /// Every path set that actually reached the platform, in call order.
     pub fn requested(&self) -> Vec<Vec<PathBuf>> {
+        self.handoffs()
+            .into_iter()
+            .map(|(paths, _)| paths)
+            .collect()
+    }
+
+    /// Every activation token that reached the platform, in the same call
+    /// order as [`Self::requested`]. `None` is a handoff whose caller had no
+    /// token to give.
+    pub fn activations(&self) -> Vec<Option<ActivationToken>> {
+        self.handoffs()
+            .into_iter()
+            .map(|(_, activation)| activation)
+            .collect()
+    }
+
+    fn handoffs(&self) -> Vec<(Vec<PathBuf>, Option<ActivationToken>)> {
         match self.requested.lock() {
             Ok(seen) => seen.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
@@ -224,13 +300,18 @@ impl SystemProperties for FakeSystemProperties {
         self.support.clone()
     }
 
-    fn show(&self, request: &PropertiesRequest) -> Result<(), PropertiesError> {
+    fn show(
+        &self,
+        request: &PropertiesRequest,
+        activation: Option<&ActivationToken>,
+    ) -> Result<(), PropertiesError> {
         if let Support::Unavailable(reason) = &self.support {
             return Err(PropertiesError::Unavailable(reason.clone()));
         }
+        let handoff = (request.paths().to_vec(), activation.cloned());
         match self.requested.lock() {
-            Ok(mut seen) => seen.push(request.paths().to_vec()),
-            Err(poisoned) => poisoned.into_inner().push(request.paths().to_vec()),
+            Ok(mut seen) => seen.push(handoff),
+            Err(poisoned) => poisoned.into_inner().push(handoff),
         }
         Ok(())
     }
@@ -359,22 +440,35 @@ impl SystemProperties for OsSystemProperties {
         }
     }
 
-    fn show(&self, request: &PropertiesRequest) -> Result<(), PropertiesError> {
+    fn show(
+        &self,
+        request: &PropertiesRequest,
+        activation: Option<&ActivationToken>,
+    ) -> Result<(), PropertiesError> {
         #[cfg(target_os = "linux")]
         {
-            linux_show(request)
+            linux_show(request, activation)
         }
         #[cfg(target_os = "windows")]
         {
+            // `SHObjectProperties` has no parameter for an activation token:
+            // the shell shows the property sheet on the calling thread's
+            // desktop and focuses it itself. The token is accepted and unused
+            // here rather than refused, so one caller works on every target.
+            let _ = activation;
             windows_show(request)
         }
         #[cfg(target_os = "macos")]
         {
+            // Finder is asked to `activate` inside the script, which is macOS's
+            // own equivalent of handing over activation; there is no separate
+            // token to pass.
+            let _ = activation;
             macos_show(request)
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         {
-            UnsupportedSystemProperties.show(request)
+            UnsupportedSystemProperties.show(request, activation)
         }
     }
 }
@@ -489,9 +583,27 @@ fn call_bus_daemon(
     )
 }
 
+/// Build the `ShowItemProperties(URIs: as, StartupId: s)` arguments.
+///
+/// The StartupId is the desktop's focus-stealing-prevention token. An empty one
+/// means "no person asked for this", which is why the window manager used to
+/// leave the Properties window unfocused behind Helm. Helm passes the token its
+/// caller minted; it still does not own, place or raise the window.
 #[cfg(target_os = "linux")]
-fn linux_show(request: &PropertiesRequest) -> Result<(), PropertiesError> {
-    let uris = file_uris(request);
+fn show_item_properties_arguments(
+    uris: &[String],
+    activation: Option<&ActivationToken>,
+) -> glib::Variant {
+    let startup_id = activation.map(ActivationToken::as_str).unwrap_or_default();
+    (uris.to_vec(), startup_id.to_owned()).to_variant()
+}
+
+#[cfg(target_os = "linux")]
+fn linux_show(
+    request: &PropertiesRequest,
+    activation: Option<&ActivationToken>,
+) -> Result<(), PropertiesError> {
+    let arguments = show_item_properties_arguments(&file_uris(request), activation);
     // One inner call — `ShowItemProperties` — carrying its own GIO deadline.
     bounded_call(guard_for(SHOW_TIMEOUT, 1), move || {
         let connection =
@@ -505,9 +617,7 @@ fn linux_show(request: &PropertiesRequest) -> Result<(), PropertiesError> {
                 FILE_MANAGER1_PATH,
                 FILE_MANAGER1_NAME,
                 "ShowItemProperties",
-                // (URIs: as, StartupId: s). Helm has no startup notification
-                // id to pass on, and the desktop owns the resulting window.
-                Some(&(uris, String::new()).to_variant()),
+                Some(&arguments),
                 None,
                 gio::DBusCallFlags::NONE,
                 timeout,
@@ -783,7 +893,8 @@ mod tests {
         let paths = awkward_paths();
         let fake = FakeSystemProperties::available();
 
-        fake.show_paths(paths.clone()).expect("handoff accepted");
+        fake.show_paths(paths.clone(), None)
+            .expect("handoff accepted");
 
         let delivered = fake.requested();
         assert_eq!(delivered.len(), 1, "exactly one platform request");
@@ -818,7 +929,7 @@ mod tests {
 
         let fake = FakeSystemProperties::available();
         let err = fake
-            .show_paths(paths_of(MAX_ITEMS + 1))
+            .show_paths(paths_of(MAX_ITEMS + 1), None)
             .expect_err("oversized handoff must be refused");
         assert!(
             matches!(err, PropertiesError::Refused(_)),
@@ -863,7 +974,7 @@ mod tests {
 
         let fake = FakeSystemProperties::available();
         let started = Instant::now();
-        fake.show_paths(vec![fifo.clone(), kept.clone(), missing.clone()])
+        fake.show_paths(vec![fifo.clone(), kept.clone(), missing.clone()], None)
             .expect("handoff accepted");
         assert!(
             started.elapsed() < Duration::from_secs(2),
@@ -915,7 +1026,7 @@ mod tests {
         );
 
         let err = service
-            .show_paths(awkward_paths())
+            .show_paths(awkward_paths(), None)
             .expect_err("the portable default must not report success");
         assert!(
             matches!(err, PropertiesError::Unavailable(_)),
@@ -932,7 +1043,7 @@ mod tests {
 
         assert_eq!(fake.support(), Support::Unavailable(reason.to_string()));
         let err = fake
-            .show_paths(awkward_paths())
+            .show_paths(awkward_paths(), None)
             .expect_err("an unavailable route must not report success");
         assert!(matches!(err, PropertiesError::Unavailable(_)), "{err:?}");
         assert!(
@@ -952,7 +1063,10 @@ mod tests {
         let fake = FakeSystemProperties::available();
 
         assert!(
-            matches!(fake.show_paths(vec![]), Err(PropertiesError::Refused(_))),
+            matches!(
+                fake.show_paths(vec![], None),
+                Err(PropertiesError::Refused(_))
+            ),
             "an empty set is not a handoff"
         );
 
@@ -963,7 +1077,7 @@ mod tests {
             root.join(".").join("dot ü.txt"),
         ];
         for bad in rejects {
-            let Err(err) = fake.show_paths(vec![bad.clone()]) else {
+            let Err(err) = fake.show_paths(vec![bad.clone()], None) else {
                 panic!("{bad:?} must not be handed to the platform");
             };
             assert!(
@@ -1157,11 +1271,99 @@ mod tests {
             Support::Available,
             "this host was measured to have an activatable file manager"
         );
+        // A hand-made token stands in for a toolkit's here: this crate has no
+        // display connection, so it cannot mint an honest one. Whether the
+        // window actually *took* focus is proved where a real token can be
+        // minted — `helm-desktop`'s activation tests.
         OsSystemProperties
-            .show_paths(vec![file])
+            .show_paths(
+                vec![file],
+                ActivationToken::new(format!("helm/testhost/{}-1-0_TIME1", std::process::id())),
+            )
             .expect("the real desktop accepted the request");
         // Give the window a moment to appear before the fixture is removed.
         std::thread::sleep(Duration::from_secs(3));
+    }
+
+    /// Requirement: the caller's activation token is what crosses as the
+    /// freedesktop `StartupId`. An empty StartupId is exactly the defect this
+    /// guards: the desktop's focus-stealing prevention has no token to honour,
+    /// so the Properties window opens behind Helm and never takes focus.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_linux_startup_id_carries_the_callers_activation_token() {
+        let request = PropertiesRequest::new(awkward_paths()).expect("valid request");
+        let uris = file_uris(&request);
+        let minted = "helm/somehost/4242-1-0_TIME912345";
+        let token = ActivationToken::new(minted).expect("a caller-minted token");
+
+        let with_token = show_item_properties_arguments(&uris, Some(&token));
+        let carried: String = with_token
+            .try_child_get(1)
+            .ok()
+            .flatten()
+            .expect("StartupId is the second argument");
+        assert_eq!(
+            carried, minted,
+            "the caller's token must cross unchanged as the StartupId"
+        );
+
+        // Discriminating half: without a token the StartupId is empty, so a
+        // test that always saw a token would not be testing the passing.
+        let without_token = show_item_properties_arguments(&uris, None);
+        let absent: String = without_token
+            .try_child_get(1)
+            .ok()
+            .flatten()
+            .expect("StartupId is the second argument");
+        assert!(
+            absent.is_empty(),
+            "no token means no StartupId, got: {absent}"
+        );
+
+        // The URIs are untouched either way — the token is added, not swapped in.
+        for args in [&with_token, &without_token] {
+            let carried_uris: Vec<String> = args
+                .try_child_get(0)
+                .ok()
+                .flatten()
+                .expect("URIs are the first argument");
+            assert_eq!(carried_uris, uris, "the URIs must cross unchanged");
+        }
+    }
+
+    /// The platform never invents a token, so it must recognise one it cannot
+    /// use: an empty or blank string is the absence of a token, and a NUL
+    /// cannot cross a D-Bus string at all.
+    #[test]
+    fn only_a_usable_activation_token_is_a_token() {
+        for unusable in ["", "   ", "\t\n", "helm/host/1\u{0}-1-0_TIME9"] {
+            assert!(
+                ActivationToken::new(unusable).is_none(),
+                "{unusable:?} is not a usable activation token"
+            );
+        }
+        let usable = ActivationToken::new("helm/host/1-1-0_TIME9").expect("a usable token");
+        assert_eq!(usable.as_str(), "helm/host/1-1-0_TIME9");
+    }
+
+    /// Requirement: the token comes *from the caller*. The port carries it to
+    /// the platform beside the paths and never mints one of its own.
+    #[test]
+    fn the_callers_activation_token_reaches_the_platform_beside_the_paths() {
+        let fake = FakeSystemProperties::available();
+        let token = ActivationToken::new("helm/host/7-1-0_TIME4242").expect("a token");
+
+        fake.show_paths(awkward_paths(), Some(token.clone()))
+            .expect("handoff accepted");
+        fake.show_paths(awkward_paths(), None)
+            .expect("handoff accepted");
+
+        assert_eq!(
+            fake.activations(),
+            vec![Some(token), None],
+            "each handoff must carry exactly the token its caller supplied"
+        );
     }
 
     /// Requirement: exact paths cross to `SHObjectProperties`, which takes a

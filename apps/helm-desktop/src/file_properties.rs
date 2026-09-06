@@ -16,8 +16,13 @@
 
 use std::path::PathBuf;
 
-use helm_platform::file_properties::{OsSystemProperties, PropertiesError, SystemProperties};
+use helm_platform::file_properties::{
+    ActivationToken, OsSystemProperties, PropertiesError, SystemProperties,
+};
 use serde::Serialize;
+use tauri::WebviewWindow;
+
+use crate::activation;
 
 /// Which kind of failure stopped the handoff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -52,14 +57,15 @@ impl From<PropertiesError> for PropertiesHandoffError {
     }
 }
 
-/// Hand the exact paths to `service`. Injectable so tests can assert what
-/// actually crossed to the platform.
+/// Hand the exact paths, and the shell's activation token, to `service`.
+/// Injectable so tests can assert what actually crossed to the platform.
 pub(crate) fn hand_off(
     service: &dyn SystemProperties,
     paths: Vec<String>,
+    activation: Option<ActivationToken>,
 ) -> Result<(), PropertiesHandoffError> {
     service
-        .show_paths(paths.into_iter().map(PathBuf::from).collect())
+        .show_paths(paths.into_iter().map(PathBuf::from).collect(), activation)
         .map_err(PropertiesHandoffError::from)
 }
 
@@ -68,22 +74,35 @@ pub(crate) fn hand_off(
 /// `Ok` means the platform accepted the request — never that a window is on
 /// screen, which no platform reports. Any error sends the frontend to Helm's
 /// own dialog with the reason shown.
+///
+/// The shell mints the desktop's [activation token](crate::activation) for its
+/// own window and passes it along, because that token is what allows the
+/// desktop to give the dialog focus instead of opening it behind Helm. Minting
+/// is scheduled on the UI thread and collected on the same blocking worker that
+/// makes the native call, so neither wait lands on the UI thread; a token that
+/// cannot be minted is simply absent and the handoff still happens.
 #[tauri::command]
-pub async fn show_system_properties(paths: Vec<String>) -> Result<(), PropertiesHandoffError> {
-    tauri::async_runtime::spawn_blocking(move || hand_off(&OsSystemProperties, paths))
-        .await
-        .unwrap_or_else(|error| {
-            Err(PropertiesHandoffError {
-                kind: PropertiesHandoffKind::Unavailable,
-                message: format!("the properties request ended without an answer: {error}"),
-            })
+pub async fn show_system_properties(
+    window: WebviewWindow,
+    paths: Vec<String>,
+) -> Result<(), PropertiesHandoffError> {
+    let activation = activation::request(&window);
+    tauri::async_runtime::spawn_blocking(move || {
+        hand_off(&OsSystemProperties, paths, activation.wait())
+    })
+    .await
+    .unwrap_or_else(|error| {
+        Err(PropertiesHandoffError {
+            kind: PropertiesHandoffKind::Unavailable,
+            message: format!("the properties request ended without an answer: {error}"),
         })
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use helm_platform::file_properties::{FakeSystemProperties, MAX_ITEMS};
+    use helm_platform::file_properties::{ActivationToken, FakeSystemProperties, MAX_ITEMS};
 
     #[test]
     fn the_exact_chosen_paths_are_what_reaches_the_platform() {
@@ -93,7 +112,7 @@ mod tests {
             "/tmp/second 'quoted'.txt".to_owned(),
         ];
 
-        hand_off(&platform, paths.clone()).expect("an available route accepts the request");
+        hand_off(&platform, paths.clone(), None).expect("an available route accepts the request");
 
         assert_eq!(
             platform.requested(),
@@ -101,11 +120,35 @@ mod tests {
         );
     }
 
+    /// Requirement: the shell supplies the activation token, because it is the
+    /// only layer that owns the window and the display connection. Without one
+    /// crossing, the desktop cannot give the Properties window focus.
+    #[test]
+    fn the_shells_activation_token_crosses_with_the_paths() {
+        let platform = FakeSystemProperties::available();
+        let token = ActivationToken::new("helm/host/99-1-0_TIME700100").expect("a token");
+
+        hand_off(
+            &platform,
+            vec!["/tmp/one.txt".to_owned()],
+            Some(token.clone()),
+        )
+        .expect("an available route accepts the request");
+        hand_off(&platform, vec!["/tmp/two.txt".to_owned()], None)
+            .expect("a caller with no token still hands off");
+
+        assert_eq!(
+            platform.activations(),
+            vec![Some(token), None],
+            "the token the shell minted is what reaches the platform"
+        );
+    }
+
     #[test]
     fn an_absent_route_reports_unavailable_and_asks_the_platform_nothing() {
         let platform = FakeSystemProperties::unavailable("no file manager on this seat");
 
-        let error = hand_off(&platform, vec!["/tmp/one.txt".to_owned()])
+        let error = hand_off(&platform, vec!["/tmp/one.txt".to_owned()], None)
             .expect_err("an absent route cannot accept");
 
         assert_eq!(error.kind, PropertiesHandoffKind::Unavailable);
@@ -120,7 +163,7 @@ mod tests {
             .map(|i| format!("/tmp/file{i}.txt"))
             .collect();
 
-        let error = hand_off(&platform, paths).expect_err("Helm's own bound refuses");
+        let error = hand_off(&platform, paths, None).expect_err("Helm's own bound refuses");
 
         assert_eq!(
             error.kind,
