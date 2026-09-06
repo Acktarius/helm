@@ -12,11 +12,11 @@ Desktop redesign changes SHALL conform to design/workspace-refresh/VISUAL-CONTRA
 - **THEN** that region fails visual acceptance and the change remains unfinished.
 
 ### Requirement: Reference geometry is measured before bulk layout work
-The foundation SHALL record reference-manifest.json with image/client coordinates, uniform scale, DPR, region bounds, text metrics, color samples and pinned capture environment. The implementation MUST retain the 18/22/26px density contract unless a concrete measured conflict and alternative are approved by the user. Geometry deviations beyond one CSS pixel after the documented mapping SHALL be corrected or explicitly resolved.
+The foundation SHALL record reference-manifest.json with image/client coordinates, uniform scale, DPR, region bounds, text metrics, color samples and pinned capture environment. The implementation SHALL apply the user-approved 27/33/39px compact/default/comfortable grid to both panes and the live sample, using one reference pixel per CSS pixel at the reference frame. The measured inconsistent source row pitches SHALL be normalized under the September 6, 2026 correction in VISUAL-CONTRACT.md. Geometry deviations beyond one CSS pixel after the documented mapping SHALL be corrected or explicitly resolved.
 
-#### Scenario: Row pitch conflicts with existing density
-- **WHEN** no consistent scale maps the approved reference and the existing density contract
-- **THEN** the conflicting layout decision remains blocked pending the user's choice between measured alternatives; density is not changed silently.
+#### Scenario: Approved row normalization
+- **WHEN** default density is selected
+- **THEN** both panes and the live sample use 33px rows, with the generated reference inconsistencies recorded rather than silently treated as exact source geometry.
 
 #### Scenario: Region measurement is complete
 - **WHEN** bulk layout implementation begins

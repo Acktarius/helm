@@ -42,6 +42,25 @@ These corrections preserve product truth from the written proposal; each must be
 
 Any further visible departure needs a concrete explanation and user agreement. Dynamic labels may be narrowly masked in subsequent regression comparisons, with mask rectangles recorded. Structural edges, selection/cursor states, whole icon columns, entire tables and missing controls must not be masked.
 
+## User-approved measurement corrections — September 6, 2026
+
+After reviewing measured row-pitch conflicts and real 22/33px spacing proofs, the
+user selected: “Use the proposal’s larger spacing: 27/33/39px densities; normalize
+both panes and the live sample.” Compact/default/comfortable therefore become
+27/33/39 CSS pixels. The three stored density IDs remain unchanged. Use one
+reference pixel per CSS pixel for the reference frame, and normalize the
+generated images' differing pane and preview row pitches to this shared grid.
+This decision supersedes the earlier requirement to retain 18/22/26px in these
+redesign artifacts; it does not authorize other layout departures or changes to
+the independent icon-size setting.
+
+The user also answered “YES” to: “May I use a darker brass shade for that text
+and adjust cursor outlines only as needed to meet their 3:1 requirement?”
+Daylight active-pane text may use the smallest darker-brass correction needed
+to reach 4.5:1, and cursor outlines may be adjusted only as needed for 3:1.
+Record final values and contrast calculations; preserve the other reference
+colors and all unmodified visual requirements.
+
 ## Deterministic evidence
 
 Extend the existing Playwright/Tauri WebKitGTK harness, using isolated fixture files and real commands. Pin sort, paths, locale/timezone, timestamps, theme, density, icon size, pane split, focus/selection, font environment and output scale. Use fixture data representing the supplied project/backup listings rather than arbitrary three-file smoke data.

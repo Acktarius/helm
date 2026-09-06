@@ -2,7 +2,7 @@
 
 - [ ] 1.1 Confirm themed-file-icons has completed its remaining verification/ADR/archive work; read its promoted specs and reconcile any changed dependency requirements before editing.
 - [ ] 1.2 Verify the three PNG hashes and create reference-manifest.json with client crop, uniform scale/DPR, environment, region bounds, text metrics and palette samples for every region in VISUAL-CONTRACT.md.
-- [ ] 1.3 Render a row/control proof through the current desktop harness and reconcile image geometry with 18/22/26px density. If scale or contrast conflicts remain, present measured alternatives and record the user's resolution before changing the affected contract.
+- [x] 1.3 Render a row/control proof through the current desktop harness and reconcile image geometry with 18/22/26px density. If scale or contrast conflicts remain, present measured alternatives and record the user's resolution before changing the affected contract.
 
 ## 2. Deterministic visual comparison
 
@@ -14,7 +14,7 @@
 
 - [ ] 3.1 Implement measured Daylight/Night surface, text, selection, cursor, border and control roles in the existing token system. Preserve IDs/defaults/theme cycle and explicit/system parity; add tests for changed logic and contrast/state pairs.
 - [ ] 3.2 Apply the reference typography, compact control shape and icon-box rules to shared presentation pieces without changing final pane/shell structure or introducing row motion.
-- [ ] 3.3 Reconcile desktop-theming's icon/density rules with the completed native-icon work; verify colored artwork, bundled fallback, independent 12/14/20px icons and 18/22/26px rows.
+- [ ] 3.3 Reconcile desktop-theming's icon/density rules with the completed native-icon work; verify colored artwork, bundled fallback, independent 12/14/20px icons and user-approved 27/33/39px rows.
 - [ ] 3.4 Update TUI Night truecolor mapping from finalized desktop role values and test equivalence plus unchanged named-color/System fallback.
 
 ## 4. Verification and handoff
@@ -30,11 +30,11 @@ Started source measurement and real-webview investigation. The partial
 [manifest](../../../design/workspace-refresh/reference-manifest.json) and
 [comparison report](../../../design/workspace-refresh/evidence/workspace-visual-foundation/comparison.md)
 record immutable hashes, source-region measurements, native baselines and a
-temporary 22/33px row-spacing proof. No foundation task is fully complete yet.
+temporary 22/33px row-spacing proof. Task 1.3 is complete: the user has resolved both measured conflicts.
 
 The approved images have inconsistent row pitches across panes and the Settings
-sample. Density normalization and the minimum Daylight brass contrast correction
-have been presented to the user; resolution is pending. No production styles,
+sample. The user approved 27/33/39px density normalization and the minimum Daylight brass
+contrast correction. VISUAL-CONTRACT.md records the exact decisions. No production styles,
 density settings, or reference images have been changed.
 
 The prerequisite `themed-file-icons` remains open. Its current

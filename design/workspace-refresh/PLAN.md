@@ -54,7 +54,7 @@ Foundation updates the identity requirements and TUI truecolor mapping while pre
 
 Each change updates its own capability specs, affected tests and user/developer docs. Pure presentation needs no API version change. If implementation reveals a required API/setting change, update core, CLI, desktop, TUI, snapshots and examples together before calling that task done.
 
-An ADR accompanying the foundation implementation will amend ADR-0072's palette and icon policy, explicitly retaining its density and motion constraints. Do not allocate an ADR number in this plan; choose the next available number when the decision lands.
+An ADR accompanying the foundation implementation will amend ADR-0072's palette and icon policy, applying the user-approved 27/33/39px density correction and retaining its motion constraints. Do not allocate an ADR number in this plan; choose the next available number when the decision lands.
 
 ## Completion and handoff
 
@@ -63,3 +63,12 @@ For every change: finish unchecked tasks, run scoped checks, record the actual e
 The final shell change must produce the three matching app-owned views plus a region comparison report and a list of any still-unresolved visual differences. Material visual drift means unfinished work. User review is of the completed, concrete result, not a request to approve an unspecified direction again.
 
 This planning turn changes documentation and OpenSpec artifacts only. It does not implement or archive these changes.
+
+## Measurement resolution — September 6, 2026
+
+The first milestone measured inconsistent row pitches and produced real 22/33px
+spacing proofs. The user chose 27/33/39px density, normalizing both panes and the
+live sample, and approved the minimum brass contrast correction. The binding
+contract records both decisions. These supersede the earlier hold on changing
+18/22/26px; theme/density IDs, icon-size choices, and other visual requirements
+remain unchanged.

@@ -10,24 +10,17 @@
     "method": "manual inspection at original resolution; RGB probes decoded by ffmpeg; no reference pixels altered"
   },
   "mapping": {
-    "status": "blocked-on-reference-conflict",
-    "referencePixelsPerCssPixel": null,
-    "captureDpr": null,
-    "reason": "No single uniform scale reconciles the differing row pitches within and across the approved images with one default row grid. Original generated raster has no recoverable CSS or DPR metadata.",
-    "candidates": [
-      {
-        "id": "preserve-density",
-        "referencePixelsPerCssPixel": 1.5,
-        "basis": "Daylight left ~33 raster px / existing default 22 CSS px",
-        "consequences": "Daylight right ~24 CSS px; Settings sample ~15 CSS px; reference client ~1024 by 613 CSS px. Cannot meet the shared row grid without approved normalization."
-      },
-      {
-        "id": "reference-sized-workspace",
-        "referencePixelsPerCssPixel": 1,
-        "basis": "1536px raster width treated as 1536 CSS px",
-        "consequences": "Workspace default would need ~33 CSS px, changing 18/22/26 density contract; right-pane and Settings discrepancies still require normalization."
-      }
-    ]
+    "status": "user-approved-normalization",
+    "referencePixelsPerCssPixel": 1,
+    "captureDpr": 1,
+    "sourceDecision": "Use the proposal\u2019s larger spacing: 27/33/39px densities; normalize both panes and the live sample.",
+    "densityCssPx": {
+      "compact": 27,
+      "default": 33,
+      "comfortable": 39
+    },
+    "normalizedRegions": "All pane and live-sample row pitches use the selected density. Original source measurements remain unchanged below.",
+    "sourceRasterDpr": "Unknown; the approved mapping is a chosen comparison coordinate system, not invented source metadata."
   },
   "referenceEnvironment": {
     "renderer": "image-generation output, not a browser capture",
@@ -168,5 +161,10 @@
     "surfaceSamples": "RGB medians/min/max from the named raster interior probes. Raster noise is not assumed to be an intentional CSS gradient.",
     "typography": "textProbeBounds locates representative text only. Font family, version, CSS size and baseline cannot be established without resolved scale and real-render comparison; currently unverified.",
     "regionBounds": "Manually measured reference edges; not yet validated against real DOM bounds. This partial manifest does not complete task 1.2."
+  },
+  "approvedContrastCorrection": {
+    "decision": "YES",
+    "scope": "Darken Daylight active-pane brass text minimally for4.5:1; adjust cursor outlines only as needed for3:1.",
+    "finalColors": "pending implementation and calculations"
   }
 }

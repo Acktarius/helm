@@ -16,5 +16,5 @@
 
 - [ ] 3.1 Run frontend npm test and npm run build; exercise targeted live-pane-chrome, pane-capacity, mouse-pane-interactions, in-app-drag-drop, cursor-scroll-margin, listing-stall and responsive-layout real-webview targets.
 - [ ] 3.2 Prove sorting/filtering/navigation and cross-pane copy through existing headless/product fixtures with actual row order and destination content assertions; count bounded listing/icon work rather than adding wall-clock test gates.
-- [ ] 3.3 Capture and compare both pane regions in light/night, 25/50/75 percent splits, all density/icon combinations, and narrow/long-name/remote/failure states. Preserve 18/22/26px or the explicit user-resolved foundation contract.
+- [ ] 3.3 Capture and compare both pane regions in light/night, 25/50/75 percent splits, all density/icon combinations, and narrow/long-name/remote/failure states. Preserve the explicitly approved 27/33/39px foundation density contract.
 - [ ] 3.4 Save actual product-loop results and region verdicts under design/workspace-refresh/evidence/workspace-pane-redesign, update docs and specs, review/fix/commit, then archive with the required ADR judgment.

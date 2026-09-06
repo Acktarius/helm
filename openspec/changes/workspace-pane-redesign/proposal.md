@@ -8,7 +8,7 @@ The approved workspace images put recognizable files and clear interaction state
 - Show full filenames in Name while retaining the separate Ext column, matching the approved images; extension sorting and authoritative paths remain unchanged.
 - Render vivid system-themed file icons through the existing bounded resolver; retain accessible filenames and quiet metadata, and distinct blue selection versus brass cursor.
 - Consolidate capacity into one footer readout and preserve local/remote provider identity, loading, stall, failure and retry states.
-- Keep 18/22/26px density and independent icon-size behavior unless a measured reference conflict is explicitly resolved with the user before implementation.
+- Use the user-approved 27/33/39px density grid from the foundation and retain independent icon-size behavior.
 - Extend real-webview evidence for inactive panes, combined cursor/selection, long names, asymmetric splits, theme variants and narrow windows.
 
 ## Capabilities

@@ -35,11 +35,11 @@ Inline chrome, provider, empty-state and generic fallback glyphs SHALL use licen
 - **THEN** the pane displays that artwork without flattening it to monochrome currentColor.
 
 ### Requirement: Row density modes
-The frontend SHALL support compact 18px, default 22px and comfortable 26px rows selected by data-density (absent means default). Density SHALL repick only row geometry; icon size SHALL remain the independent ui.icon_size axis supplied by themed-file-icons, with small/medium/large 12/14/20px nominal icons clamped within the row. The virtualizer SHALL derive height from the token, remeasure on density changes and retain cursor visibility. Persisted density and icon size SHALL apply before first render.
+Following the user-approved September 6, 2026 measurement correction, the frontend SHALL support compact 27px, default 33px and comfortable 39px rows selected by data-density (absent means default). Density SHALL repick only row geometry; icon size SHALL remain the independent ui.icon_size axis supplied by themed-file-icons, with small/medium/large 12/14/20px nominal icons clamped within the row. The virtualizer SHALL derive height from the token, remeasure on density changes and retain cursor visibility. Persisted density and icon size SHALL apply before first render.
 
 #### Scenario: Density re-picks the row grid
 - **WHEN** compact density is selected
-- **THEN** rows and virtual window arithmetic use 18px while the independent icon-size choice remains unchanged.
+- **THEN** rows and virtual window arithmetic use 27px while the independent icon-size choice remains unchanged.
 
 #### Scenario: Runtime density change
 - **WHEN** density changes while the shell is running
@@ -51,4 +51,4 @@ The frontend SHALL support compact 18px, default 22px and comfortable 26px rows 
 
 #### Scenario: Large icons do not grow compact rows
 - **WHEN** large icons are selected with compact density
-- **THEN** icons clamp inside 18px rows without re-enumeration or column misalignment.
+- **THEN** icons clamp inside 27px rows without re-enumeration or column misalignment.
