@@ -1,6 +1,6 @@
 # 0098. Cache name-derived themed icons off listing
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-09-06
 - **Area**: Platform, desktop
 - **Related**: ADR-0096; `openspec/changes/themed-file-icons/`

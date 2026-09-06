@@ -266,6 +266,11 @@ are unchanged. The contract delta lives in `specs/shell-acceptance/spec.md`.
   labelled NOT ENFORCED on this software-rasterizer host; the historical frame
   baseline failure isolated in `performance-investigation.md` (pre-icon commit
   fails identically at 44ms) remains a separately recorded pre-existing issue.
+  The relative-baseline comparator took two automatic attempts: attempt 1 also
+  failed roundtrip p95 (observed 4ms against a recorded 1ms baseline, allowed
+  ≤3ms) before attempt 2 passed it at 2ms; both attempts fail only the
+  pre-existing frame metric in the final comparison. The absolute 5ms
+  idle-query gate passed in every final run, and no baseline was changed.
 - Final native product loop (`evidence/startup-query-final-native.json` and
   directory): `npm run test:e2e -- themed-file-icons.spec.ts` passed in 12.1s
   on the same binary; captures cover default and compact settings, comfortable

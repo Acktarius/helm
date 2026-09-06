@@ -55,12 +55,12 @@
 
 ## 6. Verification and documentation
 
-- [ ] 6.1 Exercise the real desktop path, compare large-directory navigation with
+- [x] 6.1 Exercise the real desktop path, compare large-directory navigation with
       the recorded baseline without relaxing budgets, add product-loop e2e steps
       covering themed icons, the bundled fallback and the size setting, run
       applicable tests/lints/builds, and record platform evidence and
       limitations.
-- [ ] 6.2 Update user/developer documentation and capability references for
+- [x] 6.2 Update user/developer documentation and capability references for
       themed icons, the icon-size setting, and the honest statement that
       appearance now follows the user's icon theme and differs by platform;
       perform independent review, fix findings, and archive with the architecture
