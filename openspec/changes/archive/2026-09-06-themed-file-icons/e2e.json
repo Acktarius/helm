@@ -1,39 +1,39 @@
 {
-  "change": "themed-file-icons",
-  "notApplicable": null,
-  "steps": [
-    {
-      "name": "native-themed-icons-fallback-size-and-directories",
-      "cmd": "cd apps/helm-desktop/frontend && npx playwright test -c e2e/playwright.config.ts themed-file-icons.spec.ts",
-      "expect": "1 passed",
-      "timeoutMs": 120000
-    },
-    {
-      "name": "headless-icon-size-settings",
-      "cmd": "cargo test -p helm-cli --lib icon_size",
-      "expect": "test result: ok. 3 passed; 0 failed",
-      "timeoutMs": 300000
-    }
-  ],
-  "results": [
-    {
-      "step": "native-themed-icons-fallback-size-and-directories",
-      "status": "passed",
-      "date": "2026-09-06",
-      "evidence": "evidence/folder-wiring-native.log",
-      "scope": "Fresh current Linux/X11 release; real decoded file/folder/README imagery, symlink SVG, decode fallback, exact size and persistence; no Windows/macOS runtime proof"
-    },
-    {
-      "step": "headless-icon-size-settings",
-      "status": "passed",
-      "date": "2026-09-06",
-      "evidence": "evidence/headless-icon-size.log",
-      "scope": "Three existing CLI settings command tests: persisted set/show, density independence, invalid write preserves file; CLI/core settings unchanged by later native icon fixes"
-    }
-  ],
-  "performance": {
-    "status": "failed",
-    "evidence": "evidence/current-performance.json",
-    "reason": "Current 5000-entry autorun: frame p95 39ms; idle query p95 19ms exceeds 5ms absolute gate. Viewer run not reached. No budget changes."
+ "change": "themed-file-icons",
+ "notApplicable": null,
+ "steps": [
+  {
+   "name": "native-themed-icons-fallback-size-and-directories",
+   "cmd": "cd apps/helm-desktop/frontend && npx playwright test -c e2e/playwright.config.ts themed-file-icons.spec.ts",
+   "expect": "1 passed",
+   "timeoutMs": 120000
+  },
+  {
+   "name": "headless-icon-size-settings",
+   "cmd": "cargo test -p helm-cli --lib icon_size",
+   "expect": "test result: ok. 3 passed; 0 failed",
+   "timeoutMs": 300000
   }
+ ],
+ "results": [
+  {
+   "step": "native-themed-icons-fallback-size-and-directories",
+   "status": "passed",
+   "date": "2026-09-06",
+   "evidence": "evidence/folder-wiring-native.log",
+   "scope": "Fresh current Linux/X11 release; real decoded file/folder/README imagery, symlink SVG, decode fallback, exact size and persistence; no Windows/macOS runtime proof"
+  },
+  {
+   "step": "headless-icon-size-settings",
+   "status": "passed",
+   "date": "2026-09-06",
+   "evidence": "evidence/headless-icon-size.log",
+   "scope": "Three existing CLI settings command tests: persisted set/show, density independence, invalid write preserves file; CLI/core settings unchanged by later native icon fixes"
+  }
+ ],
+ "performance": {
+  "status": "passed",
+  "evidence": "evidence/startup-query-phase-fixed-performance.json",
+  "reason": "Final phase-synchronized paired runs on binary 7f0636c: idle query p95 4ms and 2ms against the unchanged 5ms absolute gate, events_received 4 (real watcher events in the scroll phase), viewer scroll p95 18ms. Frame p95 41/42ms is NOT ENFORCED on this software-rasterizer host; the pre-existing frame-baseline failure (pre-icon commit fails identically at 44ms, see evidence/performance-investigation.md) remains red in the relative comparator and is tracked separately as forge finding F116. The comparator's attempt-1 roundtrip miss (4ms vs 1ms+2 tolerance) passed on attempt 2 at 2ms. Supersedes the earlier failed observation in evidence/current-performance.json."
+ }
 }
