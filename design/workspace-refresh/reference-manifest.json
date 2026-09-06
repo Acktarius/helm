@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "status": "reference measurement complete (task 1.2); comparison calibration and canonical capture environment remain deferred to tasks 2.1/2.2; no visual acceptance",
+  "status": "reference measurement complete (task 1.2); comparison calibration and canonical capture environment pinned (tasks 2.1/2.2); diagnostic baselines recorded (task 2.3); no visual acceptance",
   "coordinateSystem": {
     "name": "reference-raster",
     "origin": "top-left of original PNG",
@@ -32,8 +32,8 @@
     "note": "Unknown source environment is not fabricated. Canonical runtime environment must be recorded from the real webview."
   },
   "captureEnvironment": {
-    "status": "diagnostic native baseline; canonical reference environment not yet pinned",
-    "os": "Linux 6.8.0-138-generic x86_64 GNU/Linux",
+    "status": "pinned canonical environment (tasks 2.1/2.2), recorded by the deterministic harness; diagnostic, not acceptance",
+    "os": "Linux 6.8.0-138-generic x86_64 GNU/Linux (Linux Mint 22.3, Cinnamon, X11 :0)",
     "cssViewport": [
       1280,
       800
@@ -45,15 +45,33 @@
     "dpr": 1,
     "computedFontStack": "system-ui, -apple-system, \"Segoe UI\", Roboto, Ubuntu, sans-serif",
     "fontSize": "14px",
+    "fontMatch": "Noto Sans Regular (/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf)",
+    "webkitGtk": "2.52.6-0ubuntu0.24.04.1",
+    "gtk": "3.24.41",
+    "iconTheme": "Mint-Y-Sand",
+    "locale": "C.UTF-8",
+    "timezone": "UTC",
+    "dmabufRenderer": "disabled (WEBKIT_DISABLE_DMABUF_RENDERER=1)",
+    "rasterizer": "llvmpipe (software)",
+    "pinnedState": "theme light/density default/icon-size medium via fixture settings; sort Name ascending; 50/50 split; cursors on first rows (project: apps, backup: archive); no selection; fixed mtimes 2026-09-06T10:00Z (project) and 2026-09-05T10:00Z (backup)",
     "binaryPath": "/home/irena/Projects/helm/target/release/helm-desktop",
-    "binarySha256": "515efa0a5dd2f23cb396deb911b86dcad693e63018adde3de87cc7f1bd2e513b",
-    "commit": "f2bec775a4a69669a211ccf8c2764fd79010c719",
-    "evidence": "evidence/workspace-visual-foundation/density-proof/metadata.json",
+    "binarySha256": "7f0636c4989e8838e359db228271b59a8ca0cb5440b97c7c513054a5ddeabae3",
+    "embeddedFrontendVerified": "assets/index-DY83E8IC.js and assets/index-BLpJyrYA.css from the current dist are embedded in the binary (byte check, e2e/helpers/visualCapture.ts)",
+    "commit": "a9138d95b4d5713b05358186cd1d025a35db3a10",
+    "evidence": "evidence/workspace-visual-foundation/capture-environment.json",
     "originalSourceEnvironment": "unknown; see referenceEnvironment"
   },
   "colorTolerance": {
-    "status": "not-calibrated",
-    "reason": "Requires repeated unchanged real-webview captures before setting numerical comparison tolerances. Source raster noise is reported, not an acceptance tolerance."
+    "status": "calibrated 2026-09-06 from repeated captures of the unchanged current product",
+    "maxChannelDelta": 4,
+    "maxMismatchRatio": 0,
+    "method": "Three consecutive 1280x800 captures of the same pinned state (calibration/capture-1..3.png) compared pairwise, full frame and per region; observed max channel delta 0 and 0 mismatching pixels across all pairs (3,072,000 full-frame pixel comparisons plus every region). Tolerance is the pre-registered floor of 4 for software-rasterizer noise because the observed delta was 0; maxMismatchRatio 0. Chosen before any redesign comparison exists.",
+    "sanityBoundPreRegistered": {
+      "maxChannelDelta": 32,
+      "maxMismatchRatio": 0.02
+    },
+    "evidence": "evidence/workspace-visual-foundation/calibration/calibration.json",
+    "scope": "Valid for this host/webview/renderer at DPR 1 only; recalibrate if the canonical environment changes."
   },
   "images": [
     {

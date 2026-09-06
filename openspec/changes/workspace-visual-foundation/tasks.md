@@ -6,9 +6,9 @@
 
 ## 2. Deterministic visual comparison
 
-- [ ] 2.1 Extend existing e2e fixtures/capture helpers for the reference project/backup data and state; pin sort, time, locale, font/icon theme, split, density and size. Verify captures come from the exact current instrumented binary.
-- [ ] 2.2 Add region capture/comparison and environment reporting using existing tooling; save crops, overlays/differences and geometry/contrast output. Prove an intentionally shifted region is rejected so comparison cannot pass vacuously.
-- [ ] 2.3 Record baseline captures of the current product and the reference measurement proof; label them diagnostic, not accepted redesign goldens. Identify any unsupported native capture requirement before adding infrastructure.
+- [x] 2.1 Extend existing e2e fixtures/capture helpers for the reference project/backup data and state; pin sort, time, locale, font/icon theme, split, density and size. Verify captures come from the exact current instrumented binary.
+- [x] 2.2 Add region capture/comparison and environment reporting using existing tooling; save crops, overlays/differences and geometry/contrast output. Prove an intentionally shifted region is rejected so comparison cannot pass vacuously.
+- [x] 2.3 Record baseline captures of the current product and the reference measurement proof; label them diagnostic, not accepted redesign goldens. Identify any unsupported native capture requirement before adding infrastructure.
 
 ## 3. Shared implementation
 

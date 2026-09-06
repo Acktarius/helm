@@ -22,6 +22,6 @@ export default defineConfig({
     // against a simulated browser instead, which is a slower and much weaker
     // check than the one these tests make.
     environment: "node",
-    include: ["src/**/*.test.ts"],
+    include: ["src/**/*.test.ts", "e2e/**/*.test.ts"],
   },
 });

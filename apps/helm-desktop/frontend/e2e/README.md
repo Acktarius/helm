@@ -89,6 +89,19 @@ OS enumeration/unmount support. Keyboard input uses synthetic handlers through t
 shim; default browser Enter activation is not tested natively. Direct DOM clicks and
 source/controller tests cover the action route.
 
+## Deterministic visual comparison (workspace-visual-foundation)
+
+`visual-reference-capture.spec.ts` is the deterministic visual harness: a
+pinned 16-entry project + backup fixture (`helpers/visualFixture.ts`), pure
+per-region comparison math (`helpers/visualDiff.ts`, unit-tested), and ffmpeg
+PNG IO plus environment/binary verification (`helpers/visualCapture.ts`). It
+calibrates color tolerances from repeated captures of the unchanged product,
+proves a 4px-shifted region is rejected, and writes diagnostic (not
+accepted-golden) baselines and evidence under
+`design/workspace-refresh/evidence/workspace-visual-foundation/`. The binary
+must be rebuilt after `npm run build`; the spec fails closed when the binary
+does not embed the current hashed dist assets.
+
 ## Failure modes (no false green)
 
 | Condition | Outcome |
