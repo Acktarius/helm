@@ -21,6 +21,17 @@ Falling back to bundled artwork SHALL be ordinary operation and MUST NOT be pres
 - **WHEN** themed resolution is unavailable, still pending, or returns no icon for a type
 - **THEN** the row shows bundled or generic artwork instead, with no empty icon cell and no error surfaced
 
+#### Scenario: Standard directories and extensionless files reach the icon service
+- **WHEN** visible rows include ordinary directories, README, Makefile or dotfiles
+- **THEN** directories share one standard folder-type request carrying the already
+  loaded directory kind, and extensionless names remain distinct inputs to
+  filename-only type inference
+- **AND** no folder path variants or extra file probes are requested
+
+#### Scenario: Symlinks retain their link symbol
+- **WHEN** a visible row is a symbolic link, including a link to a directory
+- **THEN** it keeps Helm's bundled link glyph without resolving target artwork
+
 ## ADDED Requirements
 
 ### Requirement: Icon size is configurable independently of row density

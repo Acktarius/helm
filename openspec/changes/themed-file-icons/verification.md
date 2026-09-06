@@ -171,3 +171,61 @@ Native final verification remains the coordinator's existing harness run. Browse
 memory is not used as a byte-budget oracle: pure policy and real controller
 publications provide deterministic checks without exposing internal debug state.
 The earlier native screenshots and binary hash predate this change.
+
+## Directory and extensionless wiring follow-up — 2026-09-06
+
+The earlier platform tests proved directory answers, but the actual pane excluded
+directories and suffixless files at three points: empty scheduler keys, a bridge
+that always chose File kind, and a renderer that rejected directory images. The
+closeout note retaining bundled-only directories was a description of this gap;
+it contradicted the original standard-folder decision and is now corrected.
+
+Ordinary directories now share a reserved `/directory` key and carry the loaded
+`is_dir` flag to the desktop-only request (serde defaults omitted flags to false).
+The bridge chooses the corresponding platform kind. Suffixless files and dotfiles
+use reserved name keys so README and Makefile are not incorrectly grouped.
+Normal extension keys remain unchanged; `/` cannot collide with an extension.
+Symlinks still receive bundled link artwork, including directory symlinks. No
+per-folder variants, target resolution, extra probes or density changes were added.
+
+- Frontend RED: four regressions failed for excluded kinds/names, colliding empty
+  keys, dropped directory flags and renderer exclusion.
+- Backend RED: a directory named `missing-unreadable-directory.rs` reached the fake
+  as `test/rs` instead of `inode/directory`.
+- GREEN: 42 scoped frontend tests and 13 desktop icon tests passed; typed frontend
+  build, scoped desktop Clippy and formatting passed.
+- Native follow-up: **passed**, 1 test in 11.9s against a freshly rebuilt current
+  release. Directory and README images decoded; a real directory symlink retained
+  SVG artwork; file image decode failure fell back; exact icon sizing persisted.
+  Screenshots and geometry live in `evidence/final-native/`.
+
+The first current release build reused old API artifacts from the isolated
+pre-icon worktree's shared target directory and failed with missing IconSizeChoice.
+Cleaning only workspace-package release artifacts repaired the cache; no source
+contract was changed to accommodate the old build.
+
+Current binary SHA-256 after the Windows, byte-budget and directory fixes:
+`811d237978d693061c5c9f361d83fb92d1201e21459289f13ba274671d694579`.
+Current main JS SHA-256:
+`984334abddf2a5e2b031e74f0508c0861a93966e32ab3e3f41dc66b49d163f07`.
+The CSS hash is unchanged. Runtime host remains Linux Mint 22.3 / Cinnamon / X11,
+Mint-Y-Sand icon theme, 1280×800. These show working colored native folder icons,
+not a claim of canonical blue-folder visual identity for the later redesign.
+
+Final scoped directory review: **PASS, no findings**. The reviewer checked reserved
+keys, kind forwarding, real folder rendering, filename preservation, symlink
+fallback and coverage. Durable native/headless steps and observed results are in
+`e2e.json`; this does not create or synthesize a Forge session.
+
+Current 5,000-entry performance observation: frame p95 **39ms**, idle query p95
+**19ms**, idle median 2ms. Acceptance **failed** the existing 5ms idle-query gate
+and did not reach the viewer run. The unchanged 15ms frame baseline (18.75ms
+allowed) also remains unmet. The coordinator's paired pre-icon observation was
+44ms frame / 2ms idle query / 20ms viewer; 39ms does not indicate a frame
+regression, but the current 19ms query failure remains an unresolved, separate
+finding. No threshold was weakened and no all-gates-passed claim is made.
+
+The first paired wrapper reached its second acceptance run, which threw before
+its buffered observations were written. The next wrapper retained the complete
+failure in `evidence/current-performance.json`; it is not a successful tuple or
+proof of a completed viewer comparison. No further autorun repetitions were made.

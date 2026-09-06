@@ -40,6 +40,9 @@ pub struct FileTypeIconRequest {
     /// A real name from the listing. Only its final component is read, as
     /// text; it is never opened, stat-ed or resolved on disk.
     pub name: String,
+    /// Kind already present in the listing. Older callers omit this for files.
+    #[serde(default)]
+    pub is_dir: bool,
 }
 
 /// One themed icon, keyed by the request that asked for it.
@@ -87,7 +90,12 @@ pub(crate) fn resolve_batch(
         if request.key.is_empty() || request.name.is_empty() {
             continue;
         }
-        match cache.icon_for(&request.name, EntryKind::File, size) {
+        let kind = if request.is_dir {
+            EntryKind::Directory
+        } else {
+            EntryKind::File
+        };
+        match cache.icon_for(&request.name, kind, size) {
             Ok(IconAnswer::Icon(icon)) => {
                 if let Some(src) = data_url(&icon) {
                     resolved.push(ResolvedFileTypeIcon {
@@ -212,6 +220,7 @@ mod tests {
         FileTypeIconRequest {
             key: key.to_owned(),
             name: name.to_owned(),
+            is_dir: false,
         }
     }
 
@@ -240,6 +249,47 @@ mod tests {
         );
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].key, "rs");
+    }
+
+    #[test]
+    fn a_directory_request_uses_its_loaded_kind_instead_of_its_filename_suffix() {
+        let fake = Arc::new(
+            FakeFileTypeIcons::available()
+                .with_icon(
+                    "inode/directory",
+                    "folder",
+                    IconFormat::Svg,
+                    b"<svg>folder</svg>".to_vec(),
+                )
+                .with_icon(
+                    "test/rs",
+                    "rust-file",
+                    IconFormat::Svg,
+                    b"<svg>file</svg>".to_vec(),
+                ),
+        );
+        let directory: FileTypeIconRequest = serde_json::from_value(serde_json::json!({
+            "key": "/directory", "name": "missing-unreadable-directory.rs", "is_dir": true
+        }))
+        .expect("directory request decodes");
+        let cache = cache_over(Arc::clone(&fake));
+        let result =
+            resolve_batch(&cache, &[directory], SIZE_PX).expect("bounded directory request");
+        assert_eq!(
+            fake.resolved(),
+            vec![(ContentType::new("inode/directory"), SIZE_PX)]
+        );
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].key, "/directory");
+        let legacy: FileTypeIconRequest = serde_json::from_value(serde_json::json!({
+            "key": "rs", "name": "main.rs"
+        }))
+        .expect("omitted kind remains an ordinary file");
+        resolve_batch(&cache, &[legacy], SIZE_PX).expect("legacy request");
+        assert_eq!(
+            fake.resolved().last(),
+            Some(&(ContentType::new("test/rs"), SIZE_PX))
+        );
     }
 
     #[test]

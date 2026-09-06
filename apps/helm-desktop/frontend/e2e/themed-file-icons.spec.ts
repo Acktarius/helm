@@ -1,5 +1,5 @@
 /** Real native icon delivery, decode fallback, and live independent icon size. */
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { startDesktopWithFixture, stopDesktop, type RunningDesktop } from "./helpers/app.ts";
 import { createSmokeFixture } from "./helpers/fixture.ts";
@@ -12,6 +12,8 @@ test.beforeAll(async () => {
   const fixture = await createSmokeFixture();
   await writeFile(join(fixture.root, "picture.png"), "name-only icon lookup\n");
   await mkdir(join(fixture.root, "folder"));
+  await writeFile(join(fixture.root, "README"), "suffixless file\n");
+  await symlink("folder", join(fixture.root, "folder-link"));
   desktop = await startDesktopWithFixture(fixture);
   await mkdir(evidence, { recursive: true });
 });
@@ -38,6 +40,14 @@ test.describe("themed file icons", () => {
       expect(icons[0]).not.toBe(icons[1]);
     }).toPass({ timeout: 15_000 });
     expect(await page.evaluate(`document.querySelector(${JSON.stringify(textIcon)}).getBoundingClientRect().height`)).toBe(14);
+    await expect(async () => {
+      const decoded = await page.evaluate(`['folder', 'README'].map(name => {
+        const img = document.querySelector('[data-testid="pane-left"] [aria-label="' + name + '"] img.row__icon');
+        return !!img && img.complete && img.naturalWidth > 0;
+      })`);
+      expect(decoded).toEqual([true, true]);
+    }).toPass({ timeout: 15_000 });
+    await expect(page.locator('[data-testid="pane-left"] [aria-label="folder-link"] svg.row__icon')).toBeVisible();
     const geometryScript = `(() => ({ viewport: [innerWidth, innerHeight], dpr: devicePixelRatio, font: getComputedStyle(document.body).fontFamily, density: document.documentElement.dataset.density ?? "default", rowHeight: getComputedStyle(document.documentElement).getPropertyValue("--row-height").trim(), iconSize: getComputedStyle(document.documentElement).getPropertyValue("--row-icon").trim(), elements: [...document.querySelectorAll('.row, .panel__sort, .panel__breadcrumb, .shell-overlay__row')].slice(0,100).map(e => ({class: e.className, label: e.getAttribute('aria-label'), width: e.getBoundingClientRect().width, height: e.getBoundingClientRect().height})) }))()`;
     await writeFile(join(evidence, "default-geometry.json"), JSON.stringify(await page.evaluate(geometryScript), null, 2));
     await page.screenshot({ path: join(evidence, "default-workspace.png") });
@@ -45,7 +55,6 @@ test.describe("themed file icons", () => {
     // Exercise the browser's actual image decode error, not a fake IPC answer.
     await page.evaluate(`document.querySelector(${JSON.stringify(textIcon)}).src = "data:image/png;base64,broken"`);
     await expect(page.locator('[data-testid="pane-left"] [aria-label="alpha.txt"] svg.row__icon')).toBeVisible();
-    await expect(page.locator('[data-testid="pane-left"] [aria-label="folder"] svg.row__icon')).toBeVisible();
 
     await page.keyboard.press("Control+P");
     await page.keyboard.type("Open Settings");

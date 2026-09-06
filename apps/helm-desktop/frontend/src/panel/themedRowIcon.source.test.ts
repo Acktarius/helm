@@ -16,6 +16,13 @@ describe("themed row icon rendering", () => {
     expect(panel).toContain('alt=""');
   });
 
+  it("admits themed folders while preserving the symlink fallback", () => {
+    expect(panel).not.toContain("!props.row.is_dir && !props.row.is_symlink");
+    expect(panel).toContain("!props.row.is_symlink");
+    expect(panel).toContain("? phosphorPaths.symlink");
+    expect(panel).toContain("? phosphorPaths.dir");
+  });
+
   it("sizes both icon arms from one rule, so a clamp cannot cover only the themed one", () => {
     // A wiring claim, which is all a stylesheet reading can honestly make:
     // the box is defined once on `.row__icon`, which both the bundled `<svg>`

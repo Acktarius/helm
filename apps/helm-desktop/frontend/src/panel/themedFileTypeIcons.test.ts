@@ -98,11 +98,13 @@ describe("themed file type icons", () => {
     h.icons.setWindow("one", rows);
     await h.drain();
     expect(h.requestedKeys()).toEqual(windowKeys(rows));
-    // `b.RS` and the directory row must never be the name the platform sees.
-    expect(h.requestedNames()).toEqual(["a.rs", "c.png"]);
+    // Duplicate `b.RS` is skipped; the directory retains its loaded kind.
+    expect(h.requestedNames()).toEqual(["a.rs", "c.png", "README", "dir.rs"]);
     expect(h.published()).toEqual(new Map<string, FileTypeArt>([
       ["rs", { src: "data:image/png;base64,a.rs" }],
       ["png", { src: "data:image/png;base64,c.png" }],
+      ["/name/README", { src: "data:image/png;base64,README" }],
+      ["/directory", { src: "data:image/png;base64,dir.rs" }],
     ]));
   });
 
@@ -233,5 +235,34 @@ describe("pane icon retained-byte regression", () => {
     await h.drain();
     expect(h.requestedKeys().length).toBe(before + 1);
     expect(themedArt(h.published().get("type0"))).toBe(payloads.get("type0"));
+  });
+});
+
+
+describe("directory and extensionless icon wiring", () => {
+  it("coalesces ordinary folders, preserves suffixless names, and leaves symlinks bundled", async () => {
+    const h = harness();
+    const folders = Array.from({ length: 100 }, (_, i) => ({ ...file(`folder${i}.rs`), is_dir: true }));
+    h.icons.setWindow("kinds", [...folders, file("README"), file("Makefile"), file(".profile"),
+      { ...file("linked-directory"), is_dir: true, is_symlink: true }]);
+    await h.drain();
+    expect(h.requestedNames()).toEqual(["folder0.rs", "README", "Makefile", ".profile"]);
+    expect(h.resolveThemed.mock.calls[0]![0][0]).toMatchObject({ is_dir: true });
+    expect(new Set(h.requestedKeys()).size).toBe(h.requestedNames().length);
+    for (const row of [folders[0]!, file("README"), file("Makefile")]) {
+      expect(themedArt(h.published().get(fileTypeKey(row)))).toBe(`data:image/png;base64,${row.name}`);
+    }
+    expect(fileTypeKey({ ...file("link.rs"), is_symlink: true })).toBe("");
+  });
+
+  it("reserves distinct namespaces for directory, extension and suffixless names", () => {
+    const keys = [
+      fileTypeKey({ ...file("directory"), is_dir: true }),
+      fileTypeKey(file("file.directory")), fileTypeKey(file("README")),
+      fileTypeKey(file("file.README")), fileTypeKey(file("Makefile")),
+      fileTypeKey(file(".profile")),
+    ];
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(keys.every(Boolean)).toBe(true);
   });
 });

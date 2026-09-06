@@ -226,3 +226,14 @@ it("bounds mixed-size batch results as well as the shared resident store", async
   expect(art.get("type15")).toBe(payloads[15]!.src);
   expect(art.get("type14")).toBe(payloads[14]!.src);
 });
+
+
+it("forwards a folder's loaded kind and exact name to the desktop bridge", async () => {
+  const catalog = await freshCatalog();
+  invoke.mockResolvedValue([{ key: "/directory", src: "folder image" }]);
+  const request = { key: "/directory", name: "Folder With Spaces.rs", is_dir: true };
+  expect(await catalog.resolveThemed([request])).toEqual(new Map([[request.key, "folder image"]]));
+  expect(invoke).toHaveBeenCalledWith("resolve_file_type_icons", {
+    requests: [request], sizePx: catalog.THEMED_ICON_REQUEST_PX,
+  });
+});

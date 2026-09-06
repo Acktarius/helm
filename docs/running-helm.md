@@ -1808,7 +1808,10 @@ the other configuration diagnostics.
   Frontend shared results, each pane cache and visible artwork each have a 2 MiB
   string-data budget, counting two bytes per character and entry overhead.
   Resident types are reused across panes; eviction allows a new request instead
-  of permanently disabling icons. In-flight requests remain coalesced.
+  of permanently disabling icons. In-flight requests remain coalesced. Standard folders use the loaded directory
+  kind and one shared folder-type key; extensionless names retain their exact
+  names for type inference. Symlinks keep the bundled link symbol, without
+  resolving targets or requesting path-specific folder artwork.
   `ui.icon_size` is `small` (12px), `medium` (14px, default), or `large` (20px), independent
   of `ui.density` and clamped inside the row. Set it in Appearance or with
   `helm-cli settings set ui.icon_size large`; schema version 1 remains compatible

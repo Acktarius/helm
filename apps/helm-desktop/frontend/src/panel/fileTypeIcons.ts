@@ -40,6 +40,8 @@ export type FileTypeArt = string | ThemedFileTypeArt;
 export interface FileTypeRequest {
   readonly key: string;
   readonly name: string;
+  /** Existing listing kind, never probed from the file. Omitted means file. */
+  readonly is_dir?: boolean;
 }
 
 type Catalog = {
@@ -52,7 +54,12 @@ type Catalog = {
 };
 
 export function fileTypeKey(row: IconRow): string {
-  return row.is_dir || row.is_symlink ? "" : fileNameParts(row).extension.toLowerCase();
+  if (row.is_symlink) return "";
+  // '/' cannot occur in a filename extension, keeping synthetic kind/name
+  // keys distinct without changing the existing bundled extension catalog.
+  if (row.is_dir) return "/directory";
+  const extension = fileNameParts(row).extension.toLowerCase();
+  return extension || `/name/${row.name}`;
 }
 
 /** The themed image in `art`, or `undefined` when there is none. */
@@ -221,7 +228,7 @@ export function createFileTypeIcons(options: {
         // later row of the same type asks nothing.
         if (key && !seen.has(key)) {
           seen.add(key);
-          nextRequests.push({ key, name: row.name });
+          nextRequests.push({ key, name: row.name, ...(row.is_dir ? { is_dir: true } : {}) });
         }
       }
       if (scope === nextScope && nextRequests.length === requests.length

@@ -108,7 +108,7 @@ function EntryIcon(props: { row: Row; path?: string; src?: string }) {
   return (
     <Show
       when={
-        !props.row.is_dir && !props.row.is_symlink
+        !props.row.is_symlink
           ? usableThemedSrc(props.src, failedSrc())
           : undefined
       }

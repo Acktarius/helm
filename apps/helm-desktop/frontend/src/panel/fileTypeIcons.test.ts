@@ -32,8 +32,8 @@ describe("deferred file type icons", () => {
     expect(h.load).toHaveBeenCalledTimes(1);
     await h.loaded();
     h.tick();
-    expect(h.lookup.mock.calls.flat()).toEqual(["rs", "png"]);
-    expect(h.publish).toHaveBeenLastCalledWith(new Map([["rs", "art:rs"], ["png", "art:png"]]));
+    expect(h.lookup.mock.calls.flat()).toEqual(["rs", "png", "/name/README", "/directory"]);
+    expect(h.publish).toHaveBeenLastCalledWith(new Map([["rs", "art:rs"], ["png", "art:png"], ["/name/README", "art:/name/README"], ["/directory", "art:/directory"]]));
   });
 
   it("keeps navigation independent of a pending catalog, discarding obsolete delivery", async () => {

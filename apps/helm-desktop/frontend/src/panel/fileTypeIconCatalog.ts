@@ -78,7 +78,7 @@ export async function resolveThemed(
     asked = (async () => {
       try {
         const resolved = await invoke<{ key: string; src: string }[]>("resolve_file_type_icons", {
-          requests: wanted.map(({ key, name }) => ({ key, name })),
+          requests: wanted.map(({ key, name, is_dir }) => ({ key, name, ...(is_dir ? { is_dir: true } : {}) })),
           sizePx: THEMED_ICON_REQUEST_PX,
         });
         for (const { key } of wanted) {

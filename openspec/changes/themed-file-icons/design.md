@@ -128,8 +128,12 @@ index, rather than GTK IconTheme: GTK 0.18 requires the main thread and cannot
 safely serve the background resolver. The index reads only theme resources.
 The default icon size is Medium (14px), preserving the former default-density
 size; Small is 12px and Large is 20px, clamped inside the row box.
-Directories and symlinks retain bundled glyphs in the pane; the platform service
-still supports directory-type answers without consulting folder paths.
+Directories use the standard native folder icon through the loaded listing kind,
+coalesced under one reserved directory key. Symlinks retain the bundled link glyph
+without resolving targets or adding overlays. Extensionless names and dotfiles use
+separate filename keys (README and Makefile can identify different types); neither
+key path consults the file. The earlier closeout note documenting bundled-only
+directories described a wiring gap, now corrected, not a deliberate exclusion.
 
 ## Cache contract correction — 2026-09-06
 

@@ -86,7 +86,9 @@ as **Ctrl+F4**. Tooltips and accessible row labels retain the complete filename.
 File-type icons use your system icon theme, with bundled artwork when no themed
 icon is available and a generic icon shown immediately. The colours and shapes
 therefore differ between Linux themes, Windows and macOS. Resolution uses visible
-filenames only: it does not read the files or load thumbnails.
+filenames and already loaded entry kinds only: it does not read the files or
+load thumbnails. Ordinary folders use the standard system folder icon;
+symbolic links keep Helm's link symbol.
 
 In **Settings → Appearance**, **Icon size** offers Small (12px), Medium (14px,
 default), and Large (20px). It applies live and persists independently of row
