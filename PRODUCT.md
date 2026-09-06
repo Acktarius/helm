@@ -31,7 +31,7 @@ Users navigate two directory panes, select files independently of the cursor, an
 
 ## Brand Commitments
 
-Helm is the product name. The incumbent identity is Night Helm Mk II, navy and brass with Phosphor icons, recorded in design/identity/DECISION.md. The September 2026 design request asks for a proposal to improve the main window, panes, colors, and settings; a replacement identity has not been approved.
+Helm is the product name. The shipped identity is Night Helm Mk II, navy and brass with Phosphor icons, recorded in design/identity/DECISION.md. On September 6, 2026 the user approved the three workspace-refresh images and required an exact visual match. design/workspace-refresh/VISUAL-CONTRACT.md records that approved target; PLAN.md and four OpenSpec changes govern implementation. Existing product defaults are not changed by approval of the visuals.
 
 ## Evidence on Hand
 
@@ -46,4 +46,4 @@ AGENTS.md supplies the product principles. docs/user-guide.md and apps/helm-desk
 
 ## Open Decisions
 
-The requested visual proposal is exploratory. Density preference, visual direction, and any implementation scope remain subject to user feedback. No unanswered workflow preference is recorded as a default.
+Visual direction is approved. The reference pixel-to-CSS mapping and any measured conflict with existing density or accessibility remain implementation-foundation decisions under the visual contract. No unanswered workflow preference is recorded as a default.

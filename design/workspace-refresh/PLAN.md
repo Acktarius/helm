@@ -1,0 +1,65 @@
+# Approved workspace redesign — delivery plan
+
+Approved by the user on September 6, 2026: “I like the proposal” and “it has to look exactly like you proposed it visually.” The three committed images are the implementation targets, not loose inspiration. [VISUAL-CONTRACT.md](VISUAL-CONTRACT.md) defines how to prove the match.
+
+## Delivery order
+
+| Order | OpenSpec change | Outcome | Depends on |
+| --- | --- | --- | --- |
+| 0 | [themed-file-icons](../../openspec/changes/themed-file-icons/proposal.md) | Finish its remaining ADR, verification and archive tasks; retain its code and independent icon-size setting | Existing work |
+| 1 | [workspace-visual-foundation](../../openspec/changes/workspace-visual-foundation/proposal.md) | Measured visual contract, shared palette/control foundation, real-webview comparison path, terminal color parity | 0 |
+| 2 | [workspace-settings-redesign](../../openspec/changes/workspace-settings-redesign/proposal.md) | Complete reference-matched Settings, including theme previews, independent controls, live sample and working search | 1 |
+| 3 | [workspace-pane-redesign](../../openspec/changes/workspace-pane-redesign/proposal.md) | Reference-matched panes, filenames, icons, state styling and capacity footer | 2 |
+| 4 | [workspace-shell-redesign](../../openspec/changes/workspace-shell-redesign/proposal.md) | Toolbar, activity/shortcut bars and whole-window visual acceptance | 3 |
+
+The new changes are fully specified but unimplemented. OpenSpec artifact readiness does not waive these dependencies. Keep implementation sequential because these changes share tokens, CSS and main-window wiring. Read the dependency by slug under active changes or its dated archive after it is completed.
+
+## Visual authority
+
+- [Daylight workspace](daylight-workspace.png): light surfaces, blue folders, full filenames, cobalt selected rows, brass cursor, tabs/path/filter/columns/footer, toolbar and bottom bars.
+- [Night workspace](night-workspace.png): matching composition in ink/slate, bright text, colored icons and the same selection/cursor distinction.
+- [Appearance settings](appearance-settings.png): centered dialog, sidebar and search, three main theme previews, compact density/icon controls, sample listing and Done footer.
+- Earlier statements that these images are merely exploratory or not layout specifications are superseded by this approval. Generated factual mistakes and omitted existing controls are governed only by the enumerated corrections in the visual contract.
+- Other unapproved design directories are not substitutes for these references.
+
+## Scope decisions
+
+Settings search is included in change 2; it is no longer optional for this delivery. Keymap, Tools and General receive the same visual language and retain their current editing behavior. No new backend settings-search API is required: search indexes existing setting labels and descriptions, not private values.
+
+Keep the main three theme tiles as pictured; retain neutral Dark behind an accessible additional-themes disclosure. Display Daylight for the existing `light` ID and Night Helm for `night-helm`; preserve System behavior and the user's saved default. Do not add a redundant theme ID or change the default without a separate request.
+
+The panes show full filenames plus Ext as pictured, changing the current basename-only display rule. All authoritative names, commands and extension sorting remain unchanged. Folder and file icons use the existing system provider and bounded fallback path, with source/size/color treatment measured and documented.
+
+The main toolbar carries navigation, Locations, New folder, Quick view, Find files and Settings. The bottom bar carries View, Edit, Copy, Move, New folder, Delete, Terminal and Commands. Find and the overlay menu relocate into the toolbar; F8, Delete, Alt+F7 and all other working chords remain intact. Labels use short presentation names with full live-registry titles in tooltips/accessibility and live binding keys.
+
+Global Undo stays in the activity row, even though it is absent from the images. Existing refresh, location, queue, recovery, clipboard, drag/drop, remote-provider and safety affordances must stay reachable.
+
+## First implementation milestone
+
+Before bulk layout work, measure the image coordinate system, key region bounds, text baselines, colors and control sizes. Produce a real-rendered row/control proof using the existing desktop harness and establish a single documented mapping between reference pixels, CSS pixels and device scale.
+
+The apparent raster row pitch differs from the current 22px default. Do not silently increase row heights, change density semantics, or shrink only the rows and call it exact. If consistent image scaling cannot reconcile the approved composition with 18/22/26px, present the measured conflict and concrete alternatives to the user before implementing either departure. The same rule applies if required contrast needs a visible change.
+
+## Verification throughout
+
+Each change adds behavior/regression tests for its scope and runs the narrow existing suites. New behavior must pass through the real desktop entry point; core-owned behavior must also be demonstrated through helm-cli, using existing harnesses and asserting stored state or file outcomes.
+
+Capture both reference themes, Settings in context, active/inactive cursor and selection combinations, and adapted 1280×800 / 1024×768 windows. Validate 25/50/75 percent splits, all theme/density/icon combinations, high DPI, keyboard navigation and reduced motion. Targeted native checks must distinguish Linux runtime proof from unavailable Windows/macOS runtime proof.
+
+Functional tests, geometry/contrast checks, screenshot evidence and a visual comparison must all pass. Never regenerate reference images, loosen thresholds, or bless the first implementation screenshot to hide a mismatch. Establish regression goldens only after fidelity acceptance.
+
+## Cross-cutting impact
+
+Foundation updates the identity requirements and TUI truecolor mapping while preserving terminal layout/fallbacks. Settings and pane changes consume the icon-size work rather than defining it again. Toolbar/shortcut changes revise presentation requirements and preserve the command gateway, live registry and core keymap.
+
+Each change updates its own capability specs, affected tests and user/developer docs. Pure presentation needs no API version change. If implementation reveals a required API/setting change, update core, CLI, desktop, TUI, snapshots and examples together before calling that task done.
+
+An ADR accompanying the foundation implementation will amend ADR-0072's palette and icon policy, explicitly retaining its density and motion constraints. Do not allocate an ADR number in this plan; choose the next available number when the decision lands.
+
+## Completion and handoff
+
+For every change: finish unchecked tasks, run scoped checks, record the actual e2e outcome (not a planned pass), review the result, fix findings, commit, then archive with the repository's ADR judgment. Archive links must be updated or resolved after each dependency closes.
+
+The final shell change must produce the three matching app-owned views plus a region comparison report and a list of any still-unresolved visual differences. Material visual drift means unfinished work. User review is of the completed, concrete result, not a request to approve an unspecified direction again.
+
+This planning turn changes documentation and OpenSpec artifacts only. It does not implement or archive these changes.

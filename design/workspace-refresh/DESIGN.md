@@ -2,9 +2,9 @@
 
 ## Overview
 
-**Status: exploratory concept, September 6, 2026.** This local record describes the generated [Daylight](daylight-workspace.png), [Night](night-workspace.png), and [Appearance](appearance-settings.png) proposals. It is neither an approved identity nor an implemented design system; it does not supersede [the identity decision](../identity/DECISION.md) or production tokens.
+**Status: approved visual target, September 6, 2026; implementation pending.** The user approved [Daylight](daylight-workspace.png), [Night](night-workspace.png), and [Appearance](appearance-settings.png), explicitly requiring an exact visual match. [VISUAL-CONTRACT.md](VISUAL-CONTRACT.md) governs acceptance and [PLAN.md](PLAN.md) tracks delivery. The foundation implementation must amend [the existing identity decision](../identity/DECISION.md); production tokens are not changed by this record.
 
-The direction gives files the strongest emphasis while retaining two panes, dense listings, and keyboard operation. [PROPOSAL.md](PROPOSAL.md) governs this proposal's scope and implementation requirements; no exact color, spacing, or type tokens are measured from these images.
+The direction gives files the strongest emphasis while retaining two panes, dense listings, and keyboard operation. Image color, spacing and type measurements are required foundation outputs; this record does not pretend they have already been measured.
 
 ## Colors
 
@@ -16,7 +16,7 @@ The direction gives files the strongest emphasis while retaining two panes, dens
 
 ## Typography
 
-Use the existing system-font approach. Filenames, current breadcrumbs, and active tabs lead; metadata and helper copy support them. Keep numeric columns aligned with tabular numerals, and retain readable function-key labels. Generated text is illustrative, not a font or size specification.
+Use the existing system-font approach and match the reference's measured type size, weight, line height and baselines in the canonical environment. Filenames, current breadcrumbs, and active tabs lead; metadata and helper copy support them. Keep numeric columns aligned with tabular numerals, and retain readable function-key labels. Platform rasterization differences must be identified under the visual contract, not used to justify a different typography hierarchy.
 
 ## Layout
 
@@ -29,18 +29,18 @@ Use the existing system-font approach. Filenames, current breadcrumbs, and activ
 
 ## Elevation & Depth
 
-Thin dividers and distinct surface tones organize the workspace. The settings concept uses a dimmed backdrop and soft shadow to separate the dialog from the files. Exact shadows, borders, and surface contrasts remain implementation choices within existing tokens.
+Thin dividers and distinct surface tones organize the workspace. Match the settings reference's dimmed backdrop and soft shadow, translating measured borders, colors and elevation into existing semantic tokens. These visible properties are acceptance targets, not open aesthetic choices.
 
 ## Shapes
 
-The concepts favor rectangular panes and compact controls with gently rounded corners. Theme tiles have enough area to show a recognizable miniature listing. Generated corner radii and icon silhouettes are not replacement assets or specifications.
+Match the reference's rectangular panes, gently rounded compact controls, corner radii and miniature theme-listing proportions. Implement these with native code and licensed icon assets; measure icon boxes and disclose host glyph differences under the visual contract instead of copying generated pixels into controls.
 
 ## Components
 
 - **Toolbar:** group navigation and common file tools; commands target the focused pane. Preserve the menu, command palette, and familiar shortcuts.
 - **Listings:** keep cursor and selection independent in both panes. Use existing Phosphor control icons and the themed file-icon work already underway.
 - **Operations:** preserve pause, cancellation, conflicts, failures, and recovery. Progress arithmetic, counts, and file details must come from real state.
-- **Settings navigation:** retain Appearance, Keymap, Tools, and General. Search is a proposed later convenience, not an existing capability established by this image.
+- **Settings navigation:** retain Appearance, Keymap, Tools, and General. Working settings search is now included in the planned delivery to match the image.
 - **Theme choices:** miniature previews show appearance before selection. Retain all supported options, including neutral Dark, which the concept omits. Keep stored theme IDs; Daylight is only a proposed display name.
 - **Density and icons:** separate compact choice groups control row density and icon size independently; selected values need clear keyboard focus and accessible state.
 - **Sample listing:** proposed immediate visual feedback with the copy “Changes apply immediately; use this sample to compare readability.” Appearance retains immediate application, truthful saving/failure feedback, and Done as dismissal. Other sections retain their own persistence contracts.
@@ -52,5 +52,5 @@ The concepts favor rectangular panes and compact controls with gently rounded co
 - Do verify text and state contrast, every theme/density combination, high DPI, and the smallest supported desktop window before shipping UI.
 - Do keep file rows still; any chrome or dialog transitions follow existing motion tokens and reduced-motion preferences.
 - Don't treat generated counts, labels, platform icons, geometry, or progress as production evidence. The images prove neither accessibility nor performance.
-- Don't promote this local proposal into product-wide authority. User choice of direction and implementation scope remain open; implementation requires an OpenSpec change.
+- Treat these images as the approved desktop workspace targets. Unpictured surfaces inherit shared styling while retaining their behavior; the four OpenSpec changes define scope, compatibility and evidence.
 - The independent review accepted Daylight and Appearance at proposal scope only. Night was outside that review; inactive states, capacity cleanup, complete theme choices, and preview wording remain explicit implementation requirements.

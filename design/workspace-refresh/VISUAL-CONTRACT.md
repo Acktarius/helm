@@ -1,0 +1,71 @@
+# Binding visual acceptance contract
+
+## Authority and immutable inputs
+
+The user approved these visuals on September 6, 2026 and requested an exact visual match. The files below remain immutable acceptance inputs. Their original raster size is 1536×1024.
+
+| View | File | SHA-256 |
+| --- | --- | --- |
+| Daylight main window | daylight-workspace.png | 8c3d8760c257ec6b1be755af45269ef66f7f4779b5d8c2771914b2afe7ce989d |
+| Night main window | night-workspace.png | 09920a2a39b9e607f4b1d24bb83f3e6d08c0141102d44ac3456de182f2bf1931 |
+| Appearance in context | appearance-settings.png | 919aaee04b9f2e92c20b914415c31818f2c667242d8891736778ddf4c4681f46 |
+
+The approved composition, surface hierarchy, palette, typography character, file/icon proportions, selection/cursor distinction and control arrangement are binding. A visually different “inspired by” implementation fails even when it passes functional tests. Original image-generation prompts do not override the pixels the user saw.
+
+## Measurement before implementation
+
+The foundation change must create `reference-manifest.json` beside this file before bulk UI work. Record image hashes, reference-to-client crop, uniform pixel/CSS scale and DPR, renderer/OS/font/icon-theme versions, color samples from flat interiors, typography metrics and measured bounds for each region below. Record all coordinates in a named coordinate system.
+
+| View | Regions measured and reviewed separately |
+| --- | --- |
+| Workspace | Toolbar; left/right tabs; path/filter strips; column headers; ordinary, selected and cursor rows; pane footers; splitter; activity strip; shortcut bar |
+| Settings | Dialog bounds/backdrop; sidebar/search/nav; heading/copy; theme tiles; density and icon groups; sample listing; footer/Done |
+
+Capture reference and render at matching dimensions and compare crops side by side, with an overlay and difference image. Do not stretch either image non-uniformly, alter zoom per region, mask entire content regions, or compare only a full-page thumbnail.
+
+Measure key edges/baselines to within one CSS pixel after the documented scale mapping; larger differences require correction or a recorded user decision. Record computed colors against sampled reference interiors; text/edge antialiasing is not a license to change type size, weight, line height or surface values. Exact numeric color tolerances must be calibrated from repeated captures of an unchanged render before comparison, not chosen after seeing the redesign's errors.
+
+The image rows cannot automatically be equated to CSS pixels. Preserve 18/22/26px until measurement proves a consistent mapping. If the approved geometry conflicts with density or accessibility, stop only the affected implementation and present the measured conflict with rendered alternatives. No silent density/default change or unapproved visual relaxation is allowed.
+
+## Enumerated corrections and platform boundaries
+
+These corrections preserve product truth from the written proposal; each must be shown in the comparison report. They are not blanket exclusions from visual review.
+
+1. Generated file counts, timestamps, sizes and progress arithmetic use deterministic, internally consistent fixture values. Name displays full filenames and Ext remains separate as pictured.
+2. Capacity appears once per pane, in the footer. Remove duplicate header capacity and duplicate free-space text; retain real pending/unavailable states.
+3. Appearance helper copy states “Changes apply immediately; use this sample to compare readability.” Persistence feedback must be truthful.
+4. Keep the reference's three principal theme tiles; expose the omitted neutral Dark choice in a labeled additional-themes disclosure. Do not delete saved theme support.
+5. Keep global Undo in the activity row and refresh access in pane chrome/menu. Integrate them with the same sizing and icon language; these are required omitted controls, not new decoration.
+6. Show live shortcut bindings and truthful labels. The pictured Delete alias is used only when actually bound; retain F8 and all registry commands. No painted keys that disagree with core.
+7. Native window decorations and their OS controls remain native. Compare the app-owned client area; omit the external concept caption. Never ship an image as the UI or fake OS titlebar buttons to mimic the artwork.
+8. System file-type artwork can differ by host. Pin the real reference capture's icon theme and record it; retain the live resolver and fallback elsewhere. Compare icon box, scale, alignment and color distribution, and disclose any visibly different glyph. A monochrome fallback screenshot cannot stand in for the colorful canonical view.
+
+Any further visible departure needs a concrete explanation and user agreement. Dynamic labels may be narrowly masked in subsequent regression comparisons, with mask rectangles recorded. Structural edges, selection/cursor states, whole icon columns, entire tables and missing controls must not be masked.
+
+## Deterministic evidence
+
+Extend the existing Playwright/Tauri WebKitGTK harness, using isolated fixture files and real commands. Pin sort, paths, locale/timezone, timestamps, theme, density, icon size, pane split, focus/selection, font environment and output scale. Use fixture data representing the supplied project/backup listings rather than arbitrary three-file smoke data.
+
+Do not freeze a percentage by overriding DOM text or shipping fake job state. Use the existing test facilities to hold a real operation at a deterministic state, or explicitly show idle plus a separate real-job capture with narrow dynamic text treatment. If the existing harness cannot drive a required surface, report the precise missing infrastructure and cost before adding it, per AGENTS.md.
+
+Each capture records commit, binary path/build, fixture version, CSS viewport, raster size, device scale, OS/webview/font/icon environment, theme/density/icon selection, relevant state and screenshot paths. Verify the selected binary contains the current built frontend, not a stale asset bundle.
+
+Write evidence under `design/workspace-refresh/evidence/<change>/`: captures, region crops, overlay/difference images, geometry/contrast results and `comparison.md` naming every discrepancy, resolution and approved correction. These are planned outputs, not evidence delivered by this planning change.
+
+## Acceptance matrix
+
+Canonical views: Daylight workspace, Night workspace and Appearance in Daylight at the measured reference frame. Also capture Appearance in Night, the neutral Dark option and System resolving to each OS preference.
+
+Adaptation: 1280×800 (current default) and 1024×768 client viewports; 25/50/75 percent splits; 1× and 2× output scale where the native harness supports them. Check every density/icon-size combination for row geometry and every theme for contrast/state distinction. Keep both panes usable without document-level horizontal overflow. These adaptations preserve the approved hierarchy, not a stretched screenshot.
+
+States: active/inactive pane × cursor present/absent × selected/unselected, including cursor on a selected row; hover and keyboard focus; zero/many/long-named files; remote locations; loading/stalled/cancelled/failed listings; settings pending/refused write and search no-results; idle/single/multiple/paused/conflicted/recovered/failed/indeterminate jobs; fn bar shown/hidden.
+
+Text contrast must meet 4.5:1 and large text/non-text state indicators 3:1 through the existing gates, without enlarging legacy exemptions. Rows remain unanimated, icon enrichment remains bounded, and chrome respects existing motion tokens and reduced motion.
+
+## Pass/fail and regression baselines
+
+Every named region must match the approved reference within measured tolerances and enumerated corrections. No missing region, different layout, materially different palette/type/icon treatment or collapsed cursor/selection distinction is acceptable. An average image similarity score cannot override a failing region.
+
+The implementation review must read the actual comparison captures and record a verdict for each region. Passing code tests, a clean detector, or a text claim that it “looks close” is insufficient.
+
+After the matching live render is accepted, record its deterministic screenshots as regression goldens, with provenance back to these image hashes. Goldens govern future regressions; they never replace the original reference during this redesign. A failed comparison is fixed in code, not by moving the baseline. Do not claim pixel-identical rendering across operating systems, native decorations, fonts or icon themes that were not tested.

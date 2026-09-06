@@ -1,6 +1,6 @@
 # Helm workspace refresh
 
-Status: visual proposal, September 6, 2026. These generated images illustrate a direction; they are not screenshots of implemented features or exact layout specifications. No production frontend files were changed.
+Status: approved for implementation planning, September 6, 2026. The user approved the proposal and explicitly requires an exact visual match. The three images are binding visual targets under [VISUAL-CONTRACT.md](VISUAL-CONTRACT.md), with delivery tracked in [PLAN.md](PLAN.md). They remain generated references, not screenshots of implemented features. No production frontend files were changed by this plan.
 
 ## Recommendation
 
@@ -14,7 +14,7 @@ The main improvement is hierarchy, not simply a new accent color. Keep the exist
 - [Night workspace](night-workspace.png): deep ink listings, slate chrome, brighter file-type cues, and the same blue selection/brass cursor distinction.
 - [Appearance settings](appearance-settings.png): existing four sections, visual theme choices, compact density and icon-size controls, and a sample listing.
 
-The image generator's small text, file counts, sizes, progress arithmetic, row heights, and platform icons are illustrative. Implementation must derive those values from real state. The images do not replace the incumbent identity decision or establish a new default theme.
+File counts, sizes and progress must come from real state. The visual contract enumerates corrections for generated factual mistakes, omitted controls and native-platform differences. Composition, typography, colors and proportions are binding; row geometry must be measured against the existing density contract before implementation. The foundation change will amend the incumbent identity decision; no new default theme is implied.
 
 ## Main window
 
@@ -37,7 +37,7 @@ Appearance already applies changes immediately. Preserve that behavior, show sav
 
 Keymap should emphasize command names, current chords, search, and conflict messages. Tools should group editor and viewer choices by task. General should group existing preferences into short labeled sections, with confirmation choices explained beside their controls. No new preference is implied by these grouping changes.
 
-Settings search and the live sample are proposed additions. Search is a later convenience; theme previews and compact controls can improve the current dialog without it. Preserve focus trapping, Escape dismissal, focus return, and full keyboard operation.
+Settings search and the live sample are included in the approved delivery, because both are visible in the reference. Preserve focus trapping, Escape dismissal, focus return, and full keyboard operation.
 
 ## Constraints for implementation
 
@@ -50,12 +50,12 @@ Settings search and the live sample are proposed additions. Search is a later co
 
 ## Suggested implementation order
 
-1. Appearance dialog: layout, theme previews, compact controls, and sample listing. Verify keyboard behavior and existing persistence tests.
-2. Pane readability: surface roles, file-type cues, selection/cursor states, breadcrumb and footer hierarchy. Verify every theme/density combination and listing behavior.
-3. Main-window chrome: toolbar grouping, filter placement, operation strip, and shortcut labels. Exercise existing desktop entry points at common laptop and desktop sizes.
-4. Optional settings search and broader section reorganization, as separately scoped behavior.
+1. Shared visual foundation: measure the references, establish comparison evidence, and implement common tokens and control styling.
+2. Settings: match the dialog, theme previews, compact controls, live sample, search and other sections; verify keyboard behavior and persistence.
+3. Panes: match file-type cues, selection/cursor states, breadcrumb/filter, complete filenames and footer hierarchy; verify density and listing behavior.
+4. Main-window controls and whole-window acceptance: toolbar, activity strip, shortcuts and final visual/product-loop evidence. See PLAN.md for dependencies and gates.
 
-Implementation should get an OpenSpec change after the direction is chosen. This proposal does not archive, supersede, or alter any in-flight implementation.
+Four OpenSpec changes now define this delivery; see PLAN.md. This planning work does not archive or alter the existing themed-file-icons implementation.
 
 ## Evidence reviewed
 
