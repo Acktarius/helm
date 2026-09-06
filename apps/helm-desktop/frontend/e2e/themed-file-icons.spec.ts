@@ -48,6 +48,13 @@ test.describe("themed file icons", () => {
       expect(decoded).toEqual([true, true]);
     }).toPass({ timeout: 15_000 });
     await expect(page.locator('[data-testid="pane-left"] [aria-label="folder-link"] svg.row__icon')).toBeVisible();
+    // A watcher generation change must reuse the resident type's image node;
+    // clearing and restoring its URL remounts every same-type visible image.
+    await page.evaluate(`window.__helmIconBeforeRefresh = document.querySelector(${JSON.stringify(textIcon)})`);
+    await writeFile(join(desktop.fixture.root, "zz-icon-refresh.txt"), "watcher refresh\n");
+    await expect(page.locator('[data-testid="pane-left"] [aria-label="zz-icon-refresh.txt"]')).toBeVisible();
+    expect(await page.evaluate(`document.querySelector(${JSON.stringify(textIcon)}) === window.__helmIconBeforeRefresh`)).toBe(true);
+    await page.evaluate(`delete window.__helmIconBeforeRefresh`);
     const geometryScript = `(() => ({ viewport: [innerWidth, innerHeight], dpr: devicePixelRatio, font: getComputedStyle(document.body).fontFamily, density: document.documentElement.dataset.density ?? "default", rowHeight: getComputedStyle(document.documentElement).getPropertyValue("--row-height").trim(), iconSize: getComputedStyle(document.documentElement).getPropertyValue("--row-icon").trim(), elements: [...document.querySelectorAll('.row, .panel__sort, .panel__breadcrumb, .shell-overlay__row')].slice(0,100).map(e => ({class: e.className, label: e.getAttribute('aria-label'), width: e.getBoundingClientRect().width, height: e.getBoundingClientRect().height})) }))()`;
     await writeFile(join(evidence, "default-geometry.json"), JSON.stringify(await page.evaluate(geometryScript), null, 2));
     await page.screenshot({ path: join(evidence, "default-workspace.png") });

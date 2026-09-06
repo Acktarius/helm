@@ -108,6 +108,26 @@ describe("themed file type icons", () => {
     ]));
   });
 
+  it("keeps resident themed artwork through listing generation refreshes without a fallback publication", async () => {
+    const h = harness();
+    h.icons.setWindow("tab:directory:1", [file("a.dat"), file("removed.png")]);
+    await h.drain();
+    const resident = h.published().get("dat");
+    expect(themedArt(resident)).toBe("data:image/png;base64,a.dat");
+    h.publish.mockClear();
+
+    // A watcher refresh changes generation and names, but the surviving type
+    // already has an image. Dropping it remounts every visible image cell.
+    h.icons.setWindow("tab:directory:2", [file("b.dat"), file("new.rs")]);
+    expect(h.published()).toEqual(new Map([["dat", resident]]));
+    await h.drain();
+    for (const [published] of h.publish.mock.calls) {
+      expect(published.get("dat")).toEqual(resident);
+      expect(published.has("png")).toBe(false);
+    }
+    expect(h.requestedKeys()).toEqual(["dat", "png", "rs"]);
+  });
+
   it("keeps bundled artwork for a type the theme has no icon for, with nothing reported as an error", async () => {
     const h = harness();
     h.icons.setWindow("one", [file("a.unanswered"), file("b.rs")]);

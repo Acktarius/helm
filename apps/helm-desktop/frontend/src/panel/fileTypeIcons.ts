@@ -240,6 +240,10 @@ export function createFileTypeIcons(options: {
       requests = nextRequests;
       offset = 0;
       art.clear();
+      // A refreshed generation may still show resident types. Keep their
+      // images mounted instead of publishing generic fallback until the next
+      // scheduled batch. Only this window's keys enter the bounded art map.
+      for (const request of requests) place(request.key);
       options.publish(art.snapshot());
       enqueue();
     },

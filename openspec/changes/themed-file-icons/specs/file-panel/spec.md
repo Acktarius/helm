@@ -13,6 +13,12 @@ Falling back to bundled artwork SHALL be ordinary operation and MUST NOT be pres
 - **WHEN** a large directory contains repeated file extensions
 - **THEN** resolution work is limited by the visible window's distinct types and the bounded cache, not directory size
 
+#### Scenario: Listing refresh preserves resident artwork
+- **WHEN** a refreshed listing generation still contains already-resolved types
+- **THEN** their resident artwork remains published without an intermediate
+  fallback that removes and recreates the visible images
+- **AND** only types requested by the new bounded window remain in its artwork map
+
 #### Scenario: Themed icons replace the bundled glyphs where available
 - **WHEN** a pane lists files whose types the system icon theme can answer
 - **THEN** those rows show the theme's icons, visibly distinguishing types from one another, while rows the theme cannot answer keep their bundled artwork in the same row geometry
