@@ -26,6 +26,7 @@ helm-testkit = { path = "../../crates/helm-testkit", optional = true }
 helm-vfs = { path = "../../crates/helm-vfs" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+png = "0.18.1"
 tempfile = "3"
 thiserror = { workspace = true }
 
@@ -53,6 +54,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 e2e-testing = ["dep:tauri-plugin-playwright", "dep:helm-testkit"]
 
 [dev-dependencies]
+base64 = "0.22"
 helm-testkit = { path = "../../crates/helm-testkit" }
 tauri = { version = "2", features = ["test"] }
 

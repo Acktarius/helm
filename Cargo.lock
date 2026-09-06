@@ -2314,6 +2314,7 @@ dependencies = [
 name = "helm-desktop"
 version = "2.2.0"
 dependencies = [
+ "base64 0.22.1",
  "drag",
  "gdkx11",
  "gio",
@@ -2328,6 +2329,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "png 0.18.1",
  "serde",
  "serde_json",
  "tauri",

@@ -52,8 +52,8 @@ changes presentation without changing listing or row height.
 ### Negative
 
 Icons differ across installed themes and operating systems; Helm cannot guarantee
-contrast for system artwork. Windows currently falls back to bundled artwork because native RGBA pixels have
-no webview image encoder. Windows and macOS runtime behavior requires native
+contrast for system artwork. Windows RGBA artwork is encoded as bounded PNG data before webview delivery.
+Windows and macOS runtime behavior requires native
 host verification; Linux evidence does not imply cross-platform visual parity.
 
 ### Neutral

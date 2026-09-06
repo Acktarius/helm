@@ -1799,9 +1799,9 @@ the other configuration diagnostics.
   and Copy Names the exact filenames, one per line; both are plain text, so neither needs a
   native file handoff
 - File-type icons use the system theme, resolved from visible names only, deferred and
-  bounded, with immediate generic and bundled fallback artwork. Windows currently keeps
-  bundled artwork: its native RGBA pixel answer has no webview image encoder yet.
-  Appearance differs by platform and installed theme. Listing reads no file contents, loads no thumbnails, and
+  bounded, with immediate generic and bundled fallback artwork. Windows native RGBA
+  pixels are encoded as PNG before webview delivery; dimensions and byte lengths are
+  validated first. Appearance differs by platform and installed theme. Listing reads no file contents, loads no thumbnails, and
   performs no per-file association lookup. Linux uses GIO name-only type guessing and a
   worker-side Freedesktop theme index (GTK's theme API requires the UI thread). The
   platform cache retains at most 2 MiB; desktop requests contain at most 32 types.

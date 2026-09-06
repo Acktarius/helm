@@ -106,20 +106,39 @@ pub(crate) fn resolve_batch(
     Ok(resolved)
 }
 
-/// The `data:` URL for a resolved icon, or `None` for a form the webview
-/// cannot render directly.
-///
-/// `Rgba8` is raw pixels, which no `<img>` accepts and which nothing in Helm
-/// encodes today; only the Windows and macOS adapters can produce it, and both
-/// are unverified. Until one of them is real, such an answer is treated the
-/// same way as "no themed icon for this type": the row keeps bundled artwork.
+/// The `data:` URL for a resolved icon. Malformed native pixels keep the
+/// bundled fallback; valid RGBA pixels are encoded off the UI/listing path.
 fn data_url(icon: &ThemedIcon) -> Option<String> {
-    let mime = match icon.format {
-        IconFormat::Svg => "image/svg+xml",
-        IconFormat::Png => "image/png",
-        IconFormat::Rgba8 { .. } => return None,
+    let png;
+    let (mime, data) = match icon.format {
+        IconFormat::Svg => ("image/svg+xml", icon.data.as_slice()),
+        IconFormat::Png => ("image/png", icon.data.as_slice()),
+        IconFormat::Rgba8 { width, height } => {
+            // Validate before allocating or entering the encoder. Native
+            // adapters cannot introduce an oversized or inconsistent image.
+            let max = helm_platform::file_type_icons::MAX_ICON_PX;
+            if width == 0 || height == 0 || width > max || height > max {
+                return None;
+            }
+            let expected = usize::try_from(width)
+                .ok()?
+                .checked_mul(usize::try_from(height).ok()?)?
+                .checked_mul(4)?;
+            if icon.data.len() != expected {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut bytes, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().ok()?;
+            writer.write_image_data(&icon.data).ok()?;
+            writer.finish().ok()?;
+            png = bytes;
+            ("image/png", png.as_slice())
+        }
     };
-    Some(format!("data:{mime};base64,{}", base64(&icon.data)))
+    Some(format!("data:{mime};base64,{}", base64(data)))
 }
 
 const BASE64_ALPHABET: &[u8; 64] =
@@ -270,22 +289,76 @@ mod tests {
     }
 
     #[test]
-    fn raw_pixels_are_left_to_bundled_artwork_rather_than_sent_unrenderable() {
+    fn windows_rgba_icons_cross_as_png_preserving_dimensions_and_alpha() {
+        use base64::Engine;
+        // Non-square, distinct colour/alpha samples catch transposition and
+        // accidental premultiplication or alpha stripping.
+        let pixels = vec![
+            255, 0, 17, 0, 0, 255, 33, 64, 41, 52, 255, 128, 77, 88, 99, 192, 111, 122, 133, 254,
+            144, 155, 166, 255,
+        ];
         let fake = Arc::new(FakeFileTypeIcons::available().with_icon(
             "test/ico",
             "image-ico",
             IconFormat::Rgba8 {
-                width: 1,
-                height: 1,
+                width: 2,
+                height: 3,
             },
-            vec![1, 2, 3, 4],
+            pixels.clone(),
         ));
         let cache = cache_over(fake);
-
         let resolved = resolve_batch(&cache, &[request("ico", "favicon.ico")], SIZE_PX)
-            .expect("an unrenderable form is not a refusal");
+            .expect("valid raw pixels must be delivered");
+        assert_eq!(
+            resolved.len(),
+            1,
+            "Windows RGBA must not silently fall back"
+        );
+        let encoded = resolved[0]
+            .src
+            .strip_prefix("data:image/png;base64,")
+            .expect("the webview needs a PNG data URL");
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .expect("valid base64");
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .expect("valid PNG header");
+        let mut decoded = vec![0; reader.output_buffer_size().expect("bounded image")];
+        let info = reader.next_frame(&mut decoded).expect("valid PNG pixels");
+        assert_eq!((info.width, info.height), (2, 3));
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        assert_eq!(&decoded[..info.buffer_size()], pixels.as_slice());
+    }
 
-        assert!(resolved.is_empty(), "{resolved:?}");
+    #[test]
+    fn malformed_windows_rgba_icons_fall_back_without_panicking() {
+        for (width, height, data) in [
+            (0, 1, vec![]),
+            (1, 0, vec![]),
+            (1, 1, vec![1, 2, 3]),
+            (1, 1, vec![1, 2, 3, 4, 5]),
+            (u32::MAX, u32::MAX, vec![]),
+            (
+                helm_platform::file_type_icons::MAX_ICON_PX + 1,
+                1,
+                vec![0; (helm_platform::file_type_icons::MAX_ICON_PX as usize + 1) * 4],
+            ),
+        ] {
+            let fake = Arc::new(FakeFileTypeIcons::available().with_icon(
+                "test/ico",
+                "image-ico",
+                IconFormat::Rgba8 { width, height },
+                data,
+            ));
+            let resolved =
+                resolve_batch(&cache_over(fake), &[request("ico", "invalid.ico")], SIZE_PX)
+                    .expect("malformed artwork is ordinary fallback");
+            assert!(
+                resolved.is_empty(),
+                "malformed {width}x{height} was delivered"
+            );
+        }
     }
 
     #[test]

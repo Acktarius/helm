@@ -87,18 +87,48 @@ entries. Its documented repeat delivery after eviction must be reconciled with
 the strict once-per-session delta requirement before archive; the platform's
 2 MiB retained-byte bound does not itself bound frontend base64 retention.
 
-Windows adapter output is RGBA8, but desktop `data_url` accepts only SVG/PNG and
-returns no icon for RGBA8. Windows therefore renders bundled fallback today;
-compilation does not prove native Windows icons reach the UI. A webview-compatible
-encoding and regression coverage are required before claiming Windows delivery.
+The first closeout found that Windows adapter output was RGBA8 while desktop
+`data_url` accepted only SVG/PNG. This delivery gap is fixed by the PNG encoding
+follow-up below. Native Windows runtime behavior remains unverified.
 
 ADR-0098 records the required narrow amendment as **Proposed**, pending the
-remaining delivery, byte-retention, native-format and performance gates. ADR-0096
+remaining delivery, byte-retention and performance gates. ADR-0096
 is not silently superseded by partial implementation. Documentation distinguishes
-current Windows fallback from the intended native-themed outcome.
+verified portable encoding from unverified Windows runtime behavior.
 
 Independent reviewer rechecked the scoped fixes read-only: the Windows fallback
 wording is accurate and the exact 14px-to-18px image/SVG assertions detect unchanged
 or empty icons. Those findings are resolved. The verdict does **not** clear the
 cache contract defects or approve archival. `openspec validate themed-file-icons
 --strict` and `git diff --check` passed.
+
+## Windows RGBA delivery follow-up — 2026-09-06
+
+The bridge now encodes native RGBA8 pixels with the already locked `png` 0.18.1
+crate before making a PNG data URL. Width and height must each be 1–256 pixels
+(the platform's existing maximum); checked multiplication and exact byte-length
+validation run before encoder allocation. Invalid or failed encoding keeps the
+ordinary bundled fallback. Encoding remains inside the existing background
+command and introduces no listing or core API changes.
+
+Regression evidence uses the platform fake, not a Windows runtime. A non-square
+2×3 fixture carries six distinct RGBA samples, including transparent, partial and
+opaque alpha. The test independently decodes the delivered base64 and PNG and
+compares dimensions, colour format and every pixel byte. Zero/oversized dimensions,
+overflow-shaped dimensions, short and excess pixel buffers produce no image and
+no panic. The decoder uses the already locked base64 crate as a test-only edge.
+
+- RED: `cargo test -p helm-desktop windows_rgba --lib` failed with zero delivered
+  icons versus one required; malformed-image fallback already passed.
+- GREEN: `cargo test -p helm-desktop file_type_icons --lib`: 12 passed.
+- `cargo clippy -p helm-desktop --all-targets -- -D warnings`: passed.
+- `git diff --check` and targeted rustfmt: passed.
+
+No new package versions, frontend build, native desktop run, or Windows runtime
+claim was introduced for this portable encoding fix. The earlier release binary
+hash and screenshots describe the pre-fix native Linux run. Cache and performance
+closeout gates remain open.
+
+Independent Windows-fix review: **PASS, no findings**. It checked bounds before
+allocation, background execution, decoded pixel/alpha regression assertions, and
+the explicit absence of Windows runtime proof.

@@ -55,6 +55,7 @@
 | --- | ------ | ----- |
 | `helm-cli` | Rust + `clap` | Headless client; `dev-fixtures` feature wires `helm-testkit` |
 | `helm-desktop` | **Tauri 2** + **SolidJS** + TypeScript | First shipping UI; CSS design tokens (no heavy UI kit) |
+| Desktop icon encoding | `png` 0.18.1 (already in Cargo.lock) | Encode bounded native RGBA type icons as PNG data URLs for the webview; no file content reads |
 | `helm-tui` | **ratatui** | Second frontend; core in-process |
 
 ### Testing & CI
