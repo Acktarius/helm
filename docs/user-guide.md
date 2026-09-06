@@ -83,9 +83,16 @@ window, including a filtered empty result.
 The **Ext** column shows the final filename extension; folders and dotfiles such
 as `.bashrc` keep their full names in **Name**. Sorting by Ext uses the same order
 as **Ctrl+F4**. Tooltips and accessible row labels retain the complete filename.
-File-type icons appear in the background from the visible names, with generic
-icons shown immediately. They do not read files, load thumbnails, or query
-installed applications while you navigate.
+File-type icons use your system icon theme, with bundled artwork when no themed
+icon is available and a generic icon shown immediately. The colours and shapes
+therefore differ between Linux themes and macOS. Windows currently retains the
+bundled artwork. Resolution uses visible filenames only: it does not read the files or load thumbnails.
+
+In **Settings → Appearance**, **Icon size** offers Small (12px), Medium (14px,
+default), and Large (20px). It applies live and persists independently of row
+density; icons are clamped inside the row, so Large does not make Compact rows
+taller. The same setting is available through
+`helm-cli settings set ui.icon_size large`.
 
 ## File operations
 

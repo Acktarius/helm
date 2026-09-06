@@ -47,7 +47,7 @@
 
 ## 5. Architecture decision
 
-- [ ] 5.1 Write an ADR amending ADR-0096 on the single narrow point that a
+- [x] 5.1 Write an ADR amending ADR-0096 on the single narrow point that a
       per-type, cached, name-derived icon-theme lookup off the listing path is
       allowed, recording the evidence that separates it from the per-file storage
       work the original decision refused — and stating explicitly that per-file

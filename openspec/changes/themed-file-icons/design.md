@@ -120,3 +120,13 @@ appearance exactly — so rollback is total and safe.
   variants a desktop provides (Downloads, Pictures)? Standard folder icon in this
   change; per-folder variants would need a path-keyed lookup, which is the
   per-file cost this design refuses.
+
+## Implementation decisions
+
+Linux uses GIO for name-only type inference and a worker-side Freedesktop icon
+index, rather than GTK IconTheme: GTK 0.18 requires the main thread and cannot
+safely serve the background resolver. The index reads only theme resources.
+The default icon size is Medium (14px), preserving the former default-density
+size; Small is 12px and Large is 20px, clamped inside the row box.
+Directories and symlinks retain bundled glyphs in the pane; the platform service
+still supports directory-type answers without consulting folder paths.

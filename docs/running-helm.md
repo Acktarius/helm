@@ -417,6 +417,7 @@ executable path/name and is not shell-parsed,
 | Field | Values | Default | Consumer |
 | --- | --- | --- | --- |
 | `ui.theme` | `system` \| `dark` \| `light` \| `night-helm` | `system` | Desktop theme |
+| `ui.icon_size` | `small` \| `medium` \| `large` | `medium` | Desktop row icons (12/14/20px), clamped independently of density |
 | `ui.first_run_seen` | `true` \| `false` | `false` | First-run keymap intro |
 | `ui.pane_split_percent` | integer, inclusive `25`–`75` | `50` | Desktop pane geometry; persisted when a splitter interaction completes |
 | `keymap.preset` | `helm-default` \| `vanilla-tc` | `helm-default` | Keymap composition's preset layer |
@@ -1797,9 +1798,16 @@ the other configuration diagnostics.
   Path writes each file's OS-accessible location (or its Helm path when the provider has none)
   and Copy Names the exact filenames, one per line; both are plain text, so neither needs a
   native file handoff
-- File-type icons come from bundled artwork resolved over the visible rows only, deferred and
-  bounded, with a generic glyph shown immediately. Listing reads no file contents, loads no
-  thumbnails, and queries no installed applications
+- File-type icons use the system theme, resolved from visible names only, deferred and
+  bounded, with immediate generic and bundled fallback artwork. Windows currently keeps
+  bundled artwork: its native RGBA pixel answer has no webview image encoder yet.
+  Appearance differs by platform and installed theme. Listing reads no file contents, loads no thumbnails, and
+  performs no per-file association lookup. Linux uses GIO name-only type guessing and a
+  worker-side Freedesktop theme index (GTK's theme API requires the UI thread). The
+  platform cache retains at most 2 MiB; desktop requests contain at most 32 types.
+  `ui.icon_size` is `small` (12px), `medium` (14px, default), or `large` (20px), independent
+  of `ui.density` and clamped inside the row. Set it in Appearance or with
+  `helm-cli settings set ui.icon_size large`; schema version 1 remains compatible
 - **A confirmation prompt for `F8`/`Delete` and `Shift+Delete`**, naming the target in full and
   worded for trash vs. permanent delete; dismissing either deletes nothing
 - **The Config UI** (§2): theme, keymap editing, tools/viewer and panel/safety settings — all

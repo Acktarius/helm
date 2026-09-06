@@ -1,0 +1,104 @@
+# Themed file icons verification — 2026-09-06
+
+Closeout verifies the implementation already committed at `d8130e6`; no
+foundation redesign tokens or production icon logic changed during closeout.
+The old spine pointed at absent local `.forge/sessions` files. This durable record
+replaces those unavailable evidence references with freshly executed checks.
+
+## Product loop
+
+The new `apps/helm-desktop/frontend/e2e/themed-file-icons.spec.ts` uses the existing
+Tauri Playwright harness and a freshly rebuilt release binary with embedded
+frontend assets. Real Linux/X11 WebKitGTK renders different, successfully decoded
+image data for text and PNG types derived from fixture names. The PNG fixture is
+plain text on disk, so the route does not depend on sniffing its contents.
+
+The test then supplies invalid image bytes to the existing `<img>` to exercise
+real browser decode failure and checks the bundled SVG appears. It does not
+remove host theme files or claim this proves a theme-less desktop; deterministic
+platform tests cover unavailable themes and missing type icons separately.
+
+The Settings control is focused explicitly because the harness sends untrusted
+keyboard events. Arrow-key handling and Enter are exercised, not the browser's
+native Tab default action. Size persistence is checked on disk; compact row
+heights and visible row identities remain unchanged. The test asserts 14px before
+and exactly 18px after the Large choice in compact density, for decoded imagery
+and bundled fallback; a zero-size or unchanged icon cannot pass. This presentation assertion
+is complemented by scheduler/work-count unit tests for bounded directory work.
+
+## Scope and limitations
+
+Only Linux/X11 is runtime-verified. Windows and macOS compilation can check
+adapter types, not native artwork or runtime behavior. System artwork contrast
+is outside Helm's chrome contrast gate. The relative performance baseline is
+software-renderer evidence, not the hardware absolute frame-budget gate.
+No soak tests ran and no performance budgets were changed.
+
+## Results
+
+- `npm run build`: passed (TypeScript and Vite); fresh release e2e build passed.
+- `npm test`: 1586/1587 passed; one pre-existing AST boundary case timed out
+  during concurrent compilation. The unchanged `coreCommandBoundary.test.ts`
+  passed all 21 cases on its scoped retry. Contrast (65 gated checks), row-motion,
+  and icon-clamp scripts passed separately; no timeout or gate was relaxed.
+- `cargo test -p helm-platform file_type_icons`: 26 passed, including real
+  Mint-Y-Sand icon distinctions and deterministic unavailable-theme coverage.
+- `cargo test -p helm-desktop file_type_icons --lib`: 11 passed.
+- `cargo test -p helm-core icon_size`: 3 passed.
+- `cargo test -p helm-cli --lib icon_size`: 3 passed, exercising settings command
+  save/show round trips, independent density, and refused-write file preservation.
+- `cargo test -p helm-api`: passed, including schema snapshots.
+- `cargo check -p helm-tui`: passed.
+- `cargo check -p helm-platform --tests --target x86_64-pc-windows-gnu` and
+  `--target x86_64-apple-darwin`: both passed. Portable request/pixel tests run on
+  Linux; native target tests were compiled, not executed on those platforms.
+- `cargo fmt --check`: passed. `cargo clippy -p helm-platform -p helm-desktop --all-targets -- -D warnings`: passed.
+- `npx playwright test -c e2e/playwright.config.ts themed-file-icons.spec.ts`:
+  passed (1 test, 11.6s). Initial test-authoring runs incorrectly assumed picker
+  order and End handling; final test uses the supported two ArrowDowns from
+  Medium through Small to Large. Production code did not change.
+- Initial 5,000-entry autorun comparison failed during concurrent compilation:
+  frame p95 47ms, idle query p95 120ms (5ms required). No budget changed;
+  unloaded retry results are below.
+- Unloaded `node apps/helm-desktop/frontend/scripts/check-perf-baseline.mjs
+  --report-from-autorun`: **failed after two automatic attempts**. Acceptance
+  frame p95 was 47ms versus the recorded 15ms baseline (allowed 18.75ms). No
+  idle-query or viewer metric failed in that run. This blocks performance
+  closeout; the cause has not been isolated to icon logic versus the rendering
+  environment. The committed baseline and its tolerance were not changed.
+
+Native evidence is Linux Mint 22.3 / Cinnamon / X11 `:0`, Mint-Y-Sand icon theme,
+1280×800 webview. Default rows are 22px, icons 14px, sort controls 25px;
+comfortable rows are 26px, compact rows remain 18px with Large icons clamped.
+Diagnostic captures copied to
+`design/workspace-refresh/evidence/workspace-visual-foundation/native-before/`
+are the unchanged product before foundation work.
+
+Binary SHA-256: `515efa0a5dd2f23cb396deb911b86dcad693e63018adde3de87cc7f1bd2e513b`.
+CSS SHA-256: `d120b5d819ded4dd12dc1b2748c8cce6fba11c5c74d6cfecf15c65386179fdf7`.
+Main JS SHA-256: `d44b94aa1612bdd43aa20a4b46c204c4f16db1b48c1e6486386bc8690e64a197`.
+
+## Outstanding closeout
+
+Independent review identified existing production blockers below; tasks 6.1 and
+6.2 remain incomplete. Do not archive or waive these contracts.
+The existing shared frontend delivery cache coalesces both panes but evicts after 512
+entries. Its documented repeat delivery after eviction must be reconciled with
+the strict once-per-session delta requirement before archive; the platform's
+2 MiB retained-byte bound does not itself bound frontend base64 retention.
+
+Windows adapter output is RGBA8, but desktop `data_url` accepts only SVG/PNG and
+returns no icon for RGBA8. Windows therefore renders bundled fallback today;
+compilation does not prove native Windows icons reach the UI. A webview-compatible
+encoding and regression coverage are required before claiming Windows delivery.
+
+ADR-0098 records the required narrow amendment as **Proposed**, pending the
+remaining delivery, byte-retention, native-format and performance gates. ADR-0096
+is not silently superseded by partial implementation. Documentation distinguishes
+current Windows fallback from the intended native-themed outcome.
+
+Independent reviewer rechecked the scoped fixes read-only: the Windows fallback
+wording is accurate and the exact 14px-to-18px image/SVG assertions detect unchanged
+or empty icons. Those findings are resolved. The verdict does **not** clear the
+cache contract defects or approve archival. `openspec validate themed-file-icons
+--strict` and `git diff --check` passed.
