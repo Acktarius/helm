@@ -152,12 +152,20 @@ export function AppearanceSection(props: AppearanceSectionProps) {
             : 0;
       if (arrow !== 0) {
         event.preventDefault();
-        const currentId = options[target.highlightIndex()]?.id;
-        const visIndex = ids.findIndex((id) => id === currentId);
-        const from = visIndex === -1 ? 0 : visIndex;
-        const nextId = ids[clampChoiceIndex(from + arrow, ids.length)];
-        const optionIndex = options.findIndex((option) => option.id === nextId);
-        if (optionIndex >= 0) void target.select(optionIndex);
+        // Walk THEME_OPTIONS / DENSITY_OPTIONS / ICON_SIZE_OPTIONS order,
+        // skipping ids the disclosure currently hides. Pictured CSS `order`
+        // is independent; the guarded keyboard spec arrows from stored
+        // `dark` to `light` in THEME_OPTIONS insertion order.
+        const visible = new Set<string>(ids);
+        let next = target.highlightIndex();
+        for (let step = 0; step < options.length; step += 1) {
+          next = clampChoiceIndex(next + arrow, options.length);
+          const id = options[next]?.id;
+          if (id && visible.has(id)) {
+            void target.select(next);
+            return;
+          }
+        }
         return;
       }
       if (event.key === "Enter" || event.key === " ") {
@@ -194,7 +202,19 @@ export function AppearanceSection(props: AppearanceSectionProps) {
       <h3 class="settings-overlay__panel-title">Appearance</h3>
       <p class="settings-overlay__panel-copy">Make Helm comfortable for the way you work.</p>
       <Show when={theme()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
-        <p class="settings-overlay__label">Theme</p>
+        <div class="appearance-group__head">
+          <p class="appearance-group__label">Theme</p>
+          <button
+            type="button"
+            class="appearance-more-themes"
+            data-testid="appearance-more-themes"
+            aria-expanded={moreOpen()}
+            aria-controls="appearance-more-themes-panel"
+            onClick={toggleMoreThemes}
+          >
+            More themes
+          </button>
+        </div>
         <div
           class="appearance-theme-tiles"
           role="radiogroup"
@@ -232,18 +252,9 @@ export function AppearanceSection(props: AppearanceSectionProps) {
             </div>
           </Show>
         </div>
-        <button
-          type="button"
-          class="appearance-more-themes"
-          data-testid="appearance-more-themes"
-          aria-expanded={moreOpen()}
-          aria-controls="appearance-more-themes-panel"
-          onClick={toggleMoreThemes}
-        >
-          More themes
-        </button>
       </Show>
       <Show when={error()}>{(text) => <p class="shell-overlay__error">{text()}</p>}</Show>
+      <hr class="settings-overlay__divider" />
       <div class="appearance-choice">
         <div class="appearance-choice__copy">
           <p class="appearance-choice__label">Density</p>
@@ -272,7 +283,6 @@ export function AppearanceSection(props: AppearanceSectionProps) {
                   data-testid={`appearance-density-${option.id}`}
                   onClick={() => densityController.select(index())}
                 >
-                  <span class="appearance-segment__check" aria-hidden="true" />
                   <span class="appearance-segment__label">{option.label}</span>
                 </div>
               )}
@@ -309,7 +319,6 @@ export function AppearanceSection(props: AppearanceSectionProps) {
                   data-testid={`appearance-icon-size-${option.id}`}
                   onClick={() => iconSizeController.select(index())}
                 >
-                  <span class="appearance-segment__check" aria-hidden="true" />
                   <span class="appearance-segment__label">{option.label}</span>
                 </div>
               )}
@@ -318,6 +327,7 @@ export function AppearanceSection(props: AppearanceSectionProps) {
         </Show>
       </div>
       <Show when={iconSizeError()}>{(text) => <p class="shell-overlay__error">{text()}</p>}</Show>
+      <hr class="settings-overlay__divider" />
       <SampleListing />
     </>
   );
@@ -328,27 +338,106 @@ function ThemeTile(props: { option: ThemeOption; selected: boolean; onSelect: ()
     <div
       id={`appearance-theme-option-${props.option.id}`}
       class="appearance-theme-tile"
-      classList={{ "appearance-theme-tile--selected": props.selected }}
+      classList={{
+        "appearance-theme-tile--selected": props.selected,
+        "shell-overlay__row--active": props.selected,
+      }}
       role="radio"
       aria-checked={props.selected}
       data-testid={`appearance-theme-${props.option.id}`}
       onClick={props.onSelect}
     >
-      <div class="appearance-theme-tile__preview" aria-hidden="true">
-        <div class="appearance-theme-tile__pane">
-          <span class="appearance-theme-tile__swatch appearance-theme-tile__swatch--base" />
-          <span class="appearance-theme-tile__swatch appearance-theme-tile__swatch--raised" />
-          <span class="appearance-theme-tile__swatch appearance-theme-tile__swatch--selection" />
-          <span class="appearance-theme-tile__swatch appearance-theme-tile__swatch--cursor" />
-        </div>
-      </div>
+      <ThemeScene id={props.option.id} />
+      <span class="appearance-theme-tile__check" aria-hidden="true" />
       <div class="appearance-theme-tile__caption">
-        <span class="appearance-theme-tile__check" aria-hidden="true" />
         <span class="appearance-theme-tile__name">{props.option.label}</span>
         <Show when={props.option.id === "system"}>
           <span class="appearance-theme-tile__sub">Match your device</span>
         </Show>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Miniature two-pane workspace, drawn from the real role tokens: each half
+ * carries `data-theme`, and `tokens.css` re-picks the theme's roles under
+ * `.appearance-theme-tile__scene[data-theme]`, so the tile shows the theme's
+ * own surfaces, folder ink, selection fill and cursor outline — not a
+ * hand-picked approximation. System splits Daylight | Night Helm, as pictured.
+ */
+interface SceneRow {
+  kind: "dir" | "file";
+  width: string;
+  state?: "selected" | "cursor";
+}
+
+const SCENE_LEFT: readonly SceneRow[] = [
+  { kind: "dir", width: "44%" },
+  { kind: "dir", width: "36%" },
+  { kind: "dir", width: "40%" },
+  { kind: "file", width: "52%" },
+  { kind: "file", width: "46%", state: "selected" },
+  { kind: "file", width: "38%" },
+];
+
+const SCENE_RIGHT: readonly SceneRow[] = [
+  { kind: "dir", width: "40%" },
+  { kind: "dir", width: "48%" },
+  { kind: "dir", width: "34%" },
+  { kind: "file", width: "50%" },
+  { kind: "dir", width: "42%", state: "cursor" },
+  { kind: "file", width: "36%" },
+];
+
+function sceneThemesFor(id: ThemeChoice): [ThemeChoice, ThemeChoice] {
+  return id === "system" ? ["light", "night-helm"] : [id, id];
+}
+
+function ThemeScene(props: { id: ThemeChoice }) {
+  const halves = () => {
+    const [left, right] = sceneThemesFor(props.id);
+    return [
+      { theme: left, rows: SCENE_LEFT },
+      { theme: right, rows: SCENE_RIGHT },
+    ];
+  };
+  return (
+    <div class="appearance-theme-tile__preview" aria-hidden="true">
+      <For each={halves()}>
+        {(half) => (
+          <div class="appearance-theme-tile__scene" data-theme={half.theme}>
+            <div class="appearance-theme-tile__chrome">
+              <span class="appearance-theme-tile__bar appearance-theme-tile__bar--wide" />
+              <span class="appearance-theme-tile__bar" />
+              <span class="appearance-theme-tile__bar" />
+            </div>
+            <div class="appearance-theme-tile__head">
+              <span class="appearance-theme-tile__bar" />
+              <span class="appearance-theme-tile__bar appearance-theme-tile__bar--size" />
+            </div>
+            <For each={half.rows}>
+              {(row) => (
+                <div
+                  class="appearance-theme-tile__row"
+                  classList={{
+                    "appearance-theme-tile__row--dir": row.kind === "dir",
+                    "appearance-theme-tile__row--selected": row.state === "selected",
+                    "appearance-theme-tile__row--cursor": row.state === "cursor",
+                  }}
+                >
+                  <span class="appearance-theme-tile__glyph" />
+                  <span
+                    class="appearance-theme-tile__bar appearance-theme-tile__bar--name"
+                    style={{ width: row.width }}
+                  />
+                  <span class="appearance-theme-tile__bar appearance-theme-tile__bar--size" />
+                </div>
+              )}
+            </For>
+          </div>
+        )}
+      </For>
     </div>
   );
 }

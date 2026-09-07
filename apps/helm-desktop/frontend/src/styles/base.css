@@ -3273,11 +3273,12 @@ img.row__icon {
 }
 
 /* ---- Config UI overlay ----
-   Pictured dialog: sunken sidebar (heading, search chrome, section nav,
-   Helm brand) | scrolling content | sticky status+Done footer. Measured
-   895×720 / sidebar 206 CSS px at 1:1 (`appearance-settings.png`). Height
-   is a cap, not a clip: the content column scrolls so search and Done stay
-   reachable on small windows. Colours are role tokens only. */
+   Pictured dialog: sunken sidebar (heading, search with its glass, iconed
+   section nav, Helm brand) | scrolling content with a corner Close | sticky
+   status+Done footer. Measured 895×720 / sidebar 206 CSS px at 1:1
+   (`appearance-settings.png`). Height is a cap, not a clip: the content
+   column scrolls so search and Done stay reachable on small windows.
+   Colours are role tokens only. */
 .shell-overlay.settings-overlay {
   width: min(895px, 92vw);
   height: min(720px, 92vh);
@@ -3288,6 +3289,7 @@ img.row__icon {
   grid-template-areas:
     "sidebar main"
     "sidebar footer";
+  overflow: hidden;
 }
 
 .settings-overlay__sidebar {
@@ -3295,27 +3297,69 @@ img.row__icon {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: var(--space-4) var(--space-3) var(--space-3);
+  padding: var(--space-4) var(--space-3) var(--space-4);
   background: var(--surface-sunken);
   border-right: 1px solid var(--border-subtle);
 }
 
 .settings-overlay__sidebar-title {
-  margin: 0 0 var(--space-3);
-  font-size: var(--text-lg);
+  margin: var(--space-1) var(--space-2) var(--space-4);
+  font-size: var(--text-chrome);
   font-weight: 600;
   color: var(--text-primary);
 }
 
-.settings-overlay__search {
-  width: 100%;
+.settings-overlay__search-wrap {
+  position: relative;
   margin-bottom: var(--space-3);
+}
+
+.settings-overlay__search {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 33px;
+  padding: var(--space-1) var(--space-8) var(--space-1) var(--space-3);
+  border-radius: var(--radius-md);
+  font-family: var(--font-ui);
+}
+
+/* The glass sits where WebKit draws its own clear button; Escape already
+   clears the query (settingsSearch.ts), so the native control is redundant. */
+.settings-overlay__search::-webkit-search-cancel-button {
+  display: none;
+}
+
+.settings-overlay__search-icon {
+  position: absolute;
+  top: 50%;
+  right: var(--space-3);
+  width: 16px;
+  height: 16px;
+  transform: translateY(-50%);
+  color: var(--text-secondary);
+  pointer-events: none;
 }
 
 .settings-overlay__nav {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+}
+
+.settings-overlay__nav .shell-overlay__row {
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-3);
+  min-height: 36px;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-md);
+}
+
+.settings-overlay__nav-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--text-secondary);
 }
 
 .settings-overlay__search-results {
@@ -3342,6 +3386,7 @@ img.row__icon {
 }
 
 .settings-overlay__nav .shell-overlay__row--active .shell-overlay__row-title,
+.settings-overlay__nav .shell-overlay__row--active .settings-overlay__nav-icon,
 .settings-overlay__search-results .shell-overlay__row--active .shell-overlay__row-title {
   color: var(--action-ink);
 }
@@ -3357,16 +3402,53 @@ img.row__icon {
 }
 
 .settings-overlay__brand {
-  margin: var(--space-3) 0 0;
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
+  margin: var(--space-3) var(--space-2) 0;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.settings-overlay__main {
+  grid-area: main;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.settings-overlay__close {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-3);
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.settings-overlay__close:hover {
+  background: var(--surface-hover);
+}
+
+.settings-overlay__close-icon {
+  width: 18px;
+  height: 18px;
 }
 
 .settings-overlay__panel {
-  grid-area: main;
+  flex: 1;
   min-width: 0;
   min-height: 0;
-  padding: var(--space-4);
+  padding: var(--space-8) var(--space-8) var(--space-2);
 }
 
 .settings-overlay__scroll {
@@ -3377,25 +3459,42 @@ img.row__icon {
   grid-area: footer;
   justify-content: space-between;
   align-items: center;
+  padding: var(--space-3) var(--space-6) var(--space-3) var(--space-8);
 }
 
 .settings-overlay__status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
   margin: 0;
-  color: var(--text-secondary);
+  color: var(--text-primary);
   font-size: var(--text-sm);
+}
+
+.settings-overlay__status-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--text-secondary);
+}
+
+.settings-overlay__done {
+  min-width: 85px;
+  min-height: 32px;
 }
 
 .settings-overlay__search:focus-visible,
 .settings-overlay .shell-overlay__list:focus-visible,
 .settings-overlay .shell-overlay__btn:focus-visible,
+.settings-overlay__close:focus-visible,
 .settings-overlay input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
 .settings-overlay__panel-title {
-  margin: 0 0 var(--space-2);
-  font-size: var(--text-base);
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-lg);
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -3404,6 +3503,27 @@ img.row__icon {
   margin: 0 0 var(--space-4);
   color: var(--text-secondary);
   font-size: var(--text-sm);
+}
+
+.settings-overlay__divider {
+  margin: var(--space-3) 0;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.appearance-group__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: 0 0 var(--space-2);
+}
+
+.appearance-group__label {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
 }
 
 .appearance-theme-tiles {
@@ -3418,104 +3538,198 @@ img.row__icon {
 }
 
 .appearance-theme-tile {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-2);
-  border: 2px solid var(--border-subtle);
+  padding: var(--space-1) var(--space-1) 6px;
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  background: var(--surface-raised);
+  background: var(--surface-base);
   cursor: pointer;
 }
 
 .appearance-theme-tile--selected {
   border-color: var(--action);
+  box-shadow: inset 0 0 0 1px var(--action);
 }
 
+/* Guarded config-ui-keyboard.spec.ts locates the selected tile as
+   `.shell-overlay__row--active[data-testid^='appearance-theme-']`. Keep the
+   tile surface; do not inherit the list-row hover fill. */
+.appearance-theme-tile.shell-overlay__row--active {
+  background: var(--surface-base);
+}
+
+/* Miniature two-pane workspace. Each `__scene` half carries `data-theme`;
+   tokens.css re-picks that theme's roles under the scene selector, so every
+   colour below resolves to the *previewed* theme, not the dialog's. */
 .appearance-theme-tile__preview {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: var(--space-1);
-  min-height: 4.5rem;
-  padding: var(--space-2);
+  gap: 3px;
+  height: 98px;
+  padding: 3px;
   border-radius: var(--radius-sm);
   background: var(--surface-sunken);
+  overflow: hidden;
 }
 
-.appearance-theme-tile__pane {
+.appearance-theme-tile__scene {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
-  padding: var(--space-1);
-  border-radius: var(--radius-sm);
-  background: var(--surface-base);
-}
-
-.appearance-theme-tile__swatch {
-  display: block;
-  height: 0.4rem;
-  border-radius: var(--radius-sm);
-}
-
-.appearance-theme-tile__swatch--base {
+  gap: 3px;
+  min-width: 0;
+  padding: 0 3px 3px;
+  border-radius: 3px;
   background: var(--surface-base);
   box-shadow: inset 0 0 0 1px var(--border-subtle);
+  color: var(--text-secondary);
+  overflow: hidden;
 }
 
-.appearance-theme-tile__swatch--raised {
-  background: var(--surface-raised);
-}
-
-.appearance-theme-tile__swatch--selection {
-  background: var(--selection-bg);
-}
-
-.appearance-theme-tile__swatch--cursor {
-  background: var(--surface-base);
-  box-shadow: inset 0 0 0 2px var(--cursor-outline);
-}
-
-.appearance-theme-tile__caption {
+.appearance-theme-tile__chrome {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-1);
+  align-items: center;
+  gap: 3px;
+  height: 9px;
+  margin: 0 -3px;
+  padding: 0 5px;
+  background: var(--surface-chrome);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.appearance-theme-tile__head {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 8px;
+  padding: 0 2px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.appearance-theme-tile__row {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 8px;
+  padding: 0 2px;
+  border-radius: 1px;
+}
+
+.appearance-theme-tile__row--selected {
+  background: var(--selection-bg);
+  color: var(--selection-text);
+}
+
+.appearance-theme-tile__row--cursor {
+  box-shadow: inset 0 0 0 1px var(--cursor-outline);
+}
+
+.appearance-theme-tile__glyph {
+  flex: none;
+  width: 6px;
+  height: 5px;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: 0.5;
+}
+
+.appearance-theme-tile__row--dir .appearance-theme-tile__glyph {
+  background: var(--entry-dir);
+  opacity: 1;
+}
+
+.appearance-theme-tile__row--selected .appearance-theme-tile__glyph {
+  background: var(--selection-text);
+  opacity: 1;
+}
+
+.appearance-theme-tile__bar {
+  display: block;
+  flex: none;
+  width: 10px;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: 0.45;
+}
+
+.appearance-theme-tile__bar--wide {
+  width: 30%;
+}
+
+.appearance-theme-tile__bar--name {
+  width: 40%;
+}
+
+.appearance-theme-tile__bar--size {
+  width: 8px;
+  margin-left: auto;
+}
+
+.appearance-theme-tile__row--selected .appearance-theme-tile__bar {
+  opacity: 0.9;
 }
 
 .appearance-theme-tile__check {
+  position: absolute;
+  top: 10px;
+  right: 10px;
   display: none;
-  width: 0.35rem;
-  height: 0.6rem;
-  border-right: 2px solid var(--action);
-  border-bottom: 2px solid var(--action);
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--action);
+  box-shadow: 0 0 0 2px var(--surface-base);
+}
+
+.appearance-theme-tile__check::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 6px;
+  width: 4px;
+  height: 8px;
+  border-right: 2px solid var(--action-ink);
+  border-bottom: 2px solid var(--action-ink);
   transform: rotate(45deg);
 }
 
 .appearance-theme-tile--selected .appearance-theme-tile__check {
-  display: inline-block;
+  display: block;
+}
+
+.appearance-theme-tile__caption {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding-top: 6px;
+  text-align: center;
 }
 
 .appearance-theme-tile__name {
   color: var(--text-primary);
   font-size: var(--text-sm);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .appearance-theme-tile__sub {
-  flex-basis: 100%;
   color: var(--text-secondary);
   font-size: var(--text-xs);
 }
 
 .appearance-more-themes {
   display: block;
-  margin: var(--space-3) 0 0;
-  padding: var(--space-1) 0;
+  flex: none;
+  margin: 0;
+  padding: 0;
   border: none;
   background: transparent;
   color: var(--action);
   font: inherit;
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
   cursor: pointer;
 }
 
@@ -3526,7 +3740,7 @@ img.row__icon {
 
 .appearance-more-themes__panel {
   grid-column: 1 / -1;
-  margin-top: var(--space-3);
+  margin-top: 0;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-3);
@@ -3537,7 +3751,7 @@ img.row__icon {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
-  margin: var(--space-3) 0;
+  margin: 0 0 var(--space-2);
 }
 
 .appearance-choice__copy {
@@ -3552,19 +3766,24 @@ img.row__icon {
 }
 
 .appearance-choice__help {
-  margin: var(--space-1) 0 0;
+  margin: 2px 0 0;
   color: var(--text-secondary);
   font-size: var(--text-xs);
 }
 
+/* Equal thirds in one bordered pill; the 1px gap over the border colour is
+   the divider between segments, so it holds whichever visual `order` the
+   pictured sequence assigns. */
 .appearance-segmented {
-  display: inline-flex;
+  display: flex;
   flex: none;
+  width: 257px;
+  min-height: 31px;
+  gap: 1px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  background: var(--surface-sunken);
-  padding: 2px;
-  gap: 2px;
+  background: var(--border-subtle);
+  overflow: hidden;
 }
 
 .appearance-segmented:focus-visible {
@@ -3573,38 +3792,26 @@ img.row__icon {
 }
 
 .appearance-segment {
+  flex: 1 1 0;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
+  justify-content: center;
+  min-width: 0;
   margin: 0;
-  padding: var(--space-1) var(--space-3);
-  border: 2px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-secondary);
+  padding: 0 var(--space-2);
+  border: 0;
+  background: var(--surface-base);
+  color: var(--text-primary);
   font: inherit;
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
   cursor: pointer;
 }
 
 .appearance-segment--selected {
-  border-color: var(--action);
-  background: var(--surface-base);
-  color: var(--text-primary);
+  background: var(--selection-bg-inactive);
+  color: var(--action);
   font-weight: 600;
-}
-
-.appearance-segment__check {
-  display: none;
-  width: 0.3rem;
-  height: 0.5rem;
-  border-right: 2px solid var(--action);
-  border-bottom: 2px solid var(--action);
-  transform: rotate(45deg);
-}
-
-.appearance-segment--selected .appearance-segment__check {
-  display: inline-block;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 .appearance-segment__label {
@@ -3612,7 +3819,7 @@ img.row__icon {
 }
 
 .appearance-sample {
-  margin-top: var(--space-4);
+  margin: 0;
 }
 
 .appearance-sample__label {
@@ -3622,8 +3829,9 @@ img.row__icon {
   font-weight: 600;
 }
 
+/* Pictured columns: Name (full filename) | Size | Modified. */
 .appearance-sample__frame {
-  --panel-columns: minmax(0, 1fr) 4rem 5rem 8rem;
+  --panel-columns: minmax(0, 1fr) 8.5rem 11.5rem;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--surface-base);
@@ -3631,21 +3839,49 @@ img.row__icon {
 }
 
 .appearance-sample__head {
-  display: grid;
-  grid-template-columns: var(--panel-columns);
-  gap: var(--space-2);
   align-items: center;
-  min-height: var(--row-height);
+  min-height: 24px;
   padding: 0 var(--row-padding-x);
-  border-bottom: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   font-size: var(--text-xs);
 }
 
+.appearance-sample__head-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-primary);
+}
+
+.appearance-sample__sort-icon {
+  width: 10px;
+  height: 10px;
+}
+
+.appearance-sample__frame .row__size {
+  text-align: left;
+}
+
 .appearance-sample__caption {
-  margin: var(--space-2) 0 0;
+  margin: var(--space-1) 0 0;
   color: var(--text-secondary);
   font-size: var(--text-xs);
+}
+
+/* appearance-settings.png sample-selected measures as --action (0,92,217),
+   not --selection-bg. Real panes keep --selection-bg; the sample is the
+   pictured dialog's selected row. */
+.appearance-sample[data-active="true"] .row--selected {
+  background: var(--action);
+  color: var(--action-ink);
+}
+
+.appearance-sample[data-active="true"] .row--selected .row__name,
+.appearance-sample[data-active="true"] .row--selected .row__extension,
+.appearance-sample[data-active="true"] .row--selected .row__size,
+.appearance-sample[data-active="true"] .row--selected .row__modified,
+.appearance-sample[data-active="true"] .row--selected .row__icon {
+  color: var(--action-ink);
 }
 
 /* ---- Config UI settings controls (group 6) ----

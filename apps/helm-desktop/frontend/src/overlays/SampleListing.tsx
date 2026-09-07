@@ -1,7 +1,8 @@
 /**
  * Bounded six-row sample in Appearance. Reuses listing row classes and
  * Phosphor type marks so density/icon-size tokens show on this surface
- * without mounting a workspace or enumerating a directory.
+ * without mounting a workspace or enumerating a directory. Pictured columns:
+ * full filename under Name (sorted ascending), then Size and Modified.
  */
 import { For } from "solid-js";
 
@@ -20,9 +21,18 @@ export function SampleListing() {
     >
       <p class="appearance-sample__label">{SAMPLE_LABEL}</p>
       <div class="appearance-sample__frame">
-        <div class="appearance-sample__head">
-          <span>Name</span>
-          <span />
+        <div class="appearance-sample__head panel__sort">
+          <span class="appearance-sample__head-name">
+            Name
+            <svg
+              class="appearance-sample__sort-icon"
+              viewBox={PHOSPHOR_VIEWBOX}
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <path d={phosphorPaths.caretUp} />
+            </svg>
+          </span>
           <span>Size</span>
           <span>Modified</span>
         </div>
@@ -56,17 +66,11 @@ function SampleRow(props: { entry: SampleEntry; index: number }) {
         <svg class="row__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
           <path d={glyph} />
         </svg>
-        <span class="row__name">{rowStem(props.entry)}</span>
+        <span class="row__name">{props.entry.name}</span>
       </span>
-      <span class="row__extension">{props.entry.ext}</span>
       <span class="row__size">{props.entry.size}</span>
       <span class="row__modified">{props.entry.modified}</span>
     </div>
   );
 }
 
-function rowStem(entry: SampleEntry): string {
-  if (entry.kind === "dir" || entry.ext === "") return entry.name;
-  const suffix = `.${entry.ext}`;
-  return entry.name.endsWith(suffix) ? entry.name.slice(0, -suffix.length) : entry.name;
-}

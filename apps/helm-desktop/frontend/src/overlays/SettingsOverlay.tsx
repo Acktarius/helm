@@ -14,6 +14,7 @@
  */
 import { createSignal, For, Match, onMount, Show, Switch } from "solid-js";
 
+import { PHOSPHOR_VIEWBOX, phosphorPaths, type PhosphorIconName } from "../icons/phosphor";
 import { AppearanceSection } from "./AppearanceSection";
 import { closeShellDialog } from "./dialog";
 import { GeneralSection } from "./GeneralSection";
@@ -32,6 +33,22 @@ import {
   type SettingsSearchEntry,
 } from "./settingsSearch";
 import { FOOTER_IDLE_COPY, SettingsSaveTracker, type SettingsSaveState } from "./settingsStatus";
+
+/** Pictured sidebar glyph per section. */
+const SECTION_ICONS: Record<SettingsSectionId, PhosphorIconName> = {
+  appearance: "monitor",
+  keymap: "keyboard",
+  tools: "wrench",
+  general: "gear",
+};
+
+function Glyph(props: { name: PhosphorIconName; class: string }) {
+  return (
+    <svg class={props.class} viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+      <path d={phosphorPaths[props.name]} />
+    </svg>
+  );
+}
 
 export interface SettingsOverlayProps {
   /** Dialog closed (Esc or the Done button) — parent clears its open signal. */
@@ -168,23 +185,26 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
     >
       <aside class="settings-overlay__sidebar">
         <h2 class="settings-overlay__sidebar-title">Settings</h2>
-        <input
-          type="search"
-          class="shell-overlay__filter settings-overlay__search"
-          data-testid="settings-search-input"
-          placeholder="Find a setting..."
-          aria-label="Find a setting"
-          value={searchQuery()}
-          aria-expanded={searchQuery().trim() !== ""}
-          aria-controls="settings-search-results"
-          aria-activedescendant={
-            searchResults()[searchHighlight()]
-              ? `settings-search-option-${searchResults()[searchHighlight()]!.id}`
-              : undefined
-          }
-          onInput={onSearchInput}
-          onKeyDown={onSearchKeyDown}
-        />
+        <div class="settings-overlay__search-wrap">
+          <input
+            type="search"
+            class="shell-overlay__filter settings-overlay__search"
+            data-testid="settings-search-input"
+            placeholder="Find a setting..."
+            aria-label="Find a setting"
+            value={searchQuery()}
+            aria-expanded={searchQuery().trim() !== ""}
+            aria-controls="settings-search-results"
+            aria-activedescendant={
+              searchResults()[searchHighlight()]
+                ? `settings-search-option-${searchResults()[searchHighlight()]!.id}`
+                : undefined
+            }
+            onInput={onSearchInput}
+            onKeyDown={onSearchKeyDown}
+          />
+          <Glyph name="magnifyingGlass" class="settings-overlay__search-icon" />
+        </div>
         <Show
           when={searchQuery().trim() !== ""}
           fallback={
@@ -217,6 +237,7 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
                       data-testid={`settings-section-tab-${section.id}`}
                       onClick={() => selectIndex(index())}
                     >
+                      <Glyph name={SECTION_ICONS[section.id]} class="settings-overlay__nav-icon" />
                       <span class="shell-overlay__row-main">
                         <span class="shell-overlay__row-title">{section.label}</span>
                       </span>
@@ -268,44 +289,56 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
         </Show>
         <p class="settings-overlay__brand">Helm</p>
       </aside>
-      <div
-        class="settings-overlay__panel settings-overlay__scroll"
-        data-testid={`settings-section-${activeSection()}`}
-        // Named after the section it holds: the panel's contents swap when
-        // the nav highlight moves, and a region a screen reader can name is
-        // what tells the user the swap happened.
-        role="group"
-        aria-label={settingsSectionLabel(activeSection())}
-      >
-        {/* One live component per section id. `Switch`/`Match` rather than
-            nested `Show`s now that all four are real: each `Match` names
-            exactly one section, so adding a fifth cannot accidentally fall
-            through to another section's controls. Only the active section
-            is mounted, so only it queries — a section nobody opened does
-            not read settings. */}
-        <Switch>
-            <Match when={activeSection() === "appearance"}>
-              <AppearanceSection trackWrite={(write) => saveTracker.track(write)} />
+      <div class="settings-overlay__main">
+        <button
+          type="button"
+          class="settings-overlay__close"
+          data-testid="settings-close"
+          aria-label="Close settings"
+          onClick={() => requestClose()}
+        >
+          <Glyph name="close" class="settings-overlay__close-icon" />
+        </button>
+        <div
+          class="settings-overlay__panel settings-overlay__scroll"
+          data-testid={`settings-section-${activeSection()}`}
+          // Named after the section it holds: the panel's contents swap when
+          // the nav highlight moves, and a region a screen reader can name is
+          // what tells the user the swap happened.
+          role="group"
+          aria-label={settingsSectionLabel(activeSection())}
+        >
+          {/* One live component per section id. `Switch`/`Match` rather than
+              nested `Show`s now that all four are real: each `Match` names
+              exactly one section, so adding a fifth cannot accidentally fall
+              through to another section's controls. Only the active section
+              is mounted, so only it queries — a section nobody opened does
+              not read settings. */}
+          <Switch>
+              <Match when={activeSection() === "appearance"}>
+                <AppearanceSection trackWrite={(write) => saveTracker.track(write)} />
+              </Match>
+            <Match when={activeSection() === "keymap"}>
+              <KeymapSection onRegistryChange={props.onCommandRegistryChange} />
             </Match>
-          <Match when={activeSection() === "keymap"}>
-            <KeymapSection onRegistryChange={props.onCommandRegistryChange} />
-          </Match>
-          <Match when={activeSection() === "tools"}>
-            <ToolsSection />
-          </Match>
-          <Match when={activeSection() === "general"}>
-            <GeneralSection />
-          </Match>
-        </Switch>
+            <Match when={activeSection() === "tools"}>
+              <ToolsSection />
+            </Match>
+            <Match when={activeSection() === "general"}>
+              <GeneralSection />
+            </Match>
+          </Switch>
+        </div>
       </div>
       <div class="shell-overlay__actions" data-testid="settings-footer">
         <p class="settings-overlay__status" data-testid="settings-footer-status" aria-live="polite">
-          {footerStatus()}
+          <Glyph name="checkCircle" class="settings-overlay__status-icon" />
+          <span>{footerStatus()}</span>
         </p>
         <button
           type="button"
           class="shell-overlay__btn"
-          classList={{ "shell-overlay__btn--primary": true }}
+          classList={{ "shell-overlay__btn--primary": true, "settings-overlay__done": true }}
           data-testid="settings-done"
           onClick={() => requestClose()}
         >Done</button>

@@ -37,6 +37,13 @@ const ROLES = {
   provVirtual: "prov-virtual.svg",
   cornersOut: "corners-out.svg",
   cornersIn: "corners-in.svg",
+  monitor: "monitor.svg",
+  keyboard: "keyboard.svg",
+  wrench: "wrench.svg",
+  gear: "gear.svg",
+  magnifyingGlass: "magnifying-glass.svg",
+  checkCircle: "check-circle.svg",
+  caretUp: "caret-up.svg",
 };
 
 function pathOf(file) {

@@ -41,6 +41,7 @@
  * values; it only gains the roles the refreshed chrome added.
  */
 
+.appearance-theme-tile__scene[data-theme="dark"],
 :root {
   /* ---- spacing: a 4px base, so half-steps stay on the pixel grid ---- */
   --space-0: 0;
@@ -307,7 +308,8 @@
  * otherwise touch. Same values, two triggers; keep them in sync —
  * `scripts/check-contrast.mjs` fails the build if they drift.
  */
-:root[data-theme="light"] {
+:root[data-theme="light"],
+.appearance-theme-tile__scene[data-theme="light"] {
   /* Chrome is pale grey and the listing is nearly white — the reverse of the
      pre-refresh light theme, where `--surface-raised` was the *lightest*
      role. In the approved Daylight image the toolbar, pane footers, tab
@@ -495,7 +497,8 @@
  * Dark/light's pre-existing gap is out of this change's scope and is not
  * broadened.
  */
-:root[data-theme="night-helm"] {
+:root[data-theme="night-helm"],
+.appearance-theme-tile__scene[data-theme="night-helm"] {
   --surface-base: oklch(0.1951 0.0259 247);
   /* The shortcut bar is the one surface in the night reference that sits
      *above* the listing; the toolbar and tab strip sit below it. */
