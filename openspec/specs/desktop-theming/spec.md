@@ -31,39 +31,23 @@ a theme is a re-picking of role values, never new per-component colors.
   frame renders in the wrong theme
 
 ### Requirement: Night Helm signature theme
-
-`tokens.css` SHALL ship the `night-helm` theme at its Mk II values (ADR-0072,
-`design/identity/DECISION.md`): deep navy surfaces with a brass accent per the
-winning candidate in `design/identity/candidates.mjs`. The `light` theme SHALL
-be re-picked as the identity's "day watch" companion — navy-tinted paper
-surfaces with the brass accent deepened for light backgrounds — declared
-identically in both its declaration sites (the explicit
-`:root[data-theme="light"]` block and the system-mode media query). Body text
-SHALL hold ≥4.5:1 contrast against its surface; large text and non-text state
-indicators ≥3:1. The inactive-pane cursor outline SHALL meet the ≥3:1
-indicator floor in both `night-helm` and the re-picked `light` theme, enforced
-by the contrast gate (the base dark theme's pre-existing exemption is
-unchanged).
+tokens.css SHALL ship night-helm and light at the approved workspace refresh values measured from design/workspace-refresh/night-workspace.png and daylight-workspace.png under VISUAL-CONTRACT.md, replacing Mk II palette values as the redesign target. Night SHALL use ink/slate surfaces and bright neutral text; Daylight SHALL use pale chrome and nearly white listings. Both SHALL retain blue selection and distinct brass cursor roles. Explicit and system-mode light declarations SHALL remain identical. Body text SHALL meet 4.5:1; large text and non-text state indicators SHALL meet 3:1. Inactive cursor outlines SHALL meet 3:1 in night-helm and light; existing base-dark exemptions MUST NOT be broadened. Stored IDs, theme-cycle order and defaults SHALL remain unchanged.
 
 #### Scenario: Contrast verified
-
-- **WHEN** the Night Helm Mk II palette is finalized
-- **THEN** every text role against every surface it renders on meets the
-  contrast floor, verified by computation and a screenshot of the running
-  shell
+- **WHEN** the refreshed palette is finalized
+- **THEN** every used text/state role pair meets its contrast floor, verified by computation and a screenshot of the running shell.
 
 #### Scenario: Day watch parity
-
-- **WHEN** the explicit light block and the system-mode light block are
-  compared
-- **THEN** they declare identical properties and values, verified by the
-  contrast gate's parity check
+- **WHEN** explicit light and system-mode light blocks are compared
+- **THEN** they declare identical properties and values; both render the approved Daylight roles.
 
 #### Scenario: Inactive cursor outline gated
-
 - **WHEN** the contrast gate runs
-- **THEN** `--cursor-outline-inactive` against `--surface-base` is enforced at
-  ≥3:1 for the `night-helm` and `light` themes
+- **THEN** cursor-outline-inactive against surface-base is enforced at 3:1 in night-helm and light.
+
+#### Scenario: Existing theme choice survives
+- **WHEN** an existing settings file selects light, dark, system or night-helm
+- **THEN** the same ID and selection remain valid after the redesign without changing the saved default.
 
 ### Requirement: Motion budget — chrome yes, rows never
 
@@ -111,51 +95,36 @@ in the window SHALL persist through the same settings store any other surface re
 - **THEN** it is applied by setting the root theme attribute, not by injecting per-component colours
 
 ### Requirement: Identity icon set — Phosphor regular
-
-Every inline icon the desktop shell renders SHALL come from the vendored
-Phosphor regular set (entry glyphs, empty states, provider glyphs, chrome
-buttons; MIT, license text vendored with the assets). Icons SHALL render via
-`currentColor` so role tokens recolor them, SHALL keep the existing class
-names and test hooks, and no component SHALL introduce per-icon colors.
+Inline chrome, provider, empty-state and generic fallback glyphs SHALL use licensed vendored Phosphor regular artwork and semantic role colors. File rows SHALL consume the system-themed artwork and bundled fallback permitted by the completed themed-file-icons change, including native color artwork that does not use currentColor. Components MUST NOT embed ad hoc paths or per-icon literal colors. Existing class names/hooks SHALL be retained where their contract remains unchanged.
 
 #### Scenario: Rows render Phosphor entry glyphs
-
-- **WHEN** a directory, file, and symlink row render
-- **THEN** each shows its Phosphor glyph at the `--row-icon` size, colored by
-  its entry role token
+- **WHEN** themed artwork is pending or unavailable for a directory, file or symlink row
+- **THEN** the row renders its appropriate bundled/generic glyph inside the configured clamped icon box without blocking listing.
 
 #### Scenario: One set everywhere
+- **WHEN** frontend inline chrome glyph sources are inspected
+- **THEN** they resolve through the licensed vendored Phosphor module; file-type artwork enters through the bounded resolver/fallback catalog.
 
-- **WHEN** the frontend source is searched for inline SVG path data
-- **THEN** every icon resolves through the vendored Phosphor module — no
-  hand-drawn path data remains in components
+#### Scenario: Native color is retained
+- **WHEN** the icon theme resolves a colored type icon
+- **THEN** the pane displays that artwork without flattening it to monochrome currentColor.
 
 ### Requirement: Row density modes
-
-The frontend SHALL support three row densities — `compact` (18 px rows,
-12 px icons), `default` (22 px / 14 px), `comfortable` (26 px / 16 px) —
-selected by a `data-density` attribute on the root element (absent means
-`default`) that re-picks the `--row-height` and `--row-icon` tokens. The
-virtualized panel SHALL compute its window from the token value, not from a
-duplicated constant, and SHALL re-measure when density changes at runtime.
-The persisted `ui.density` setting SHALL apply before first render, like the
-theme.
+Following the user-approved September 6, 2026 measurement correction, the frontend SHALL support compact 27px, default 33px and comfortable 39px rows selected by data-density (absent means default). Density SHALL repick only row geometry; icon size SHALL remain the independent ui.icon_size axis supplied by themed-file-icons, with small/medium/large 12/14/20px nominal icons clamped within the row. The virtualizer SHALL derive height from the token, remeasure on density changes and retain cursor visibility. Persisted density and icon size SHALL apply before first render.
 
 #### Scenario: Density re-picks the row grid
-
-- **WHEN** `data-density="compact"` is set on the root
-- **THEN** rows lay out at 18 px with 12 px icons and the virtual window
-  arithmetic uses 18 px
+- **WHEN** compact density is selected
+- **THEN** rows and virtual window arithmetic use 27px while the independent icon-size choice remains unchanged.
 
 #### Scenario: Runtime density change
-
-- **WHEN** the density setting changes while the shell is running
-- **THEN** the listing re-renders at the new row height without a restart and
-  scroll position stays on the cursor row
+- **WHEN** density changes while the shell is running
+- **THEN** rows resize without restart and cursor visibility is retained.
 
 #### Scenario: No duplicated row-height constant
+- **WHEN** panel source is inspected
+- **THEN** row height comes from the shared CSS token rather than a second JS literal.
 
-- **WHEN** the panel source is inspected
-- **THEN** the virtualizer's row height comes from the `--row-height` token
-  (one definition), not a JS literal that must match it
+#### Scenario: Large icons do not grow compact rows
+- **WHEN** large icons are selected with compact density
+- **THEN** icons clamp inside 27px rows without re-enumeration or column misalignment.
 

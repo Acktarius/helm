@@ -551,26 +551,15 @@ The TUI SHALL open a bounded locations picker after the layered keymap resolves 
 - **THEN** panes remain usable, no broken store is attached, and the startup diagnostic names the hotlist failure
 
 ### Requirement: Night Helm identity colors on truecolor terminals
-
-The TUI theme layer SHALL render the identity's RGB values derived from the
-Mk II dark tokens (navy surfaces, brass accent, sky-blue directories) when the
-persisted theme resolves to `night-helm` and the terminal advertises truecolor
-support (`COLORTERM` of `truecolor` or `24bit`). On terminals without the
-advertisement it SHALL keep the existing named-terminal-color mapping, so the
-TUI never emits RGB sequences a terminal did not claim to support. The theme
-SHALL continue to resolve per frame from the same settings store as the
-desktop.
+The TUI theme layer SHALL render identity RGB values derived from the finalized workspace-refresh night-helm desktop roles when the persisted theme is night-helm and COLORTERM advertises truecolor or 24bit. It SHALL retain the existing named-terminal-color mapping otherwise and MUST NOT emit unsupported RGB sequences. Theme resolution SHALL continue per frame from the shared settings store. Desktop layout, icon bitmaps and density geometry MUST NOT migrate into terminal rendering.
 
 #### Scenario: Truecolor terminal shows the identity
-
-- **WHEN** `COLORTERM=truecolor` and the theme is `night-helm`
-- **THEN** the TUI styles resolve to the Mk II RGB palette
+- **WHEN** COLORTERM=truecolor and theme is night-helm
+- **THEN** TUI semantic colors match the finalized refreshed Night RGB roles through a checked mapping.
 
 #### Scenario: Named-color fallback preserved
-
-- **WHEN** `COLORTERM` is unset and the theme is `night-helm`
-- **THEN** the TUI styles resolve to the existing named terminal colors,
-  byte-identical to today's mapping
+- **WHEN** COLORTERM is unset and theme is night-helm
+- **THEN** TUI styles resolve to the existing named terminal colors, byte-identical to the prior fallback.
 
 ### Requirement: Single static Linux binary packaging
 
