@@ -9,10 +9,10 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 0 | [themed-file-icons](../../openspec/changes/themed-file-icons/proposal.md) | Finish its remaining ADR, verification and archive tasks; retain its code and independent icon-size setting | Existing work |
 | 1 | [workspace-visual-foundation](../../openspec/changes/workspace-visual-foundation/proposal.md) | Measured visual contract, shared palette/control foundation, real-webview comparison path, terminal color parity | 0 |
 | 2 | [workspace-settings-redesign](../../openspec/changes/archive/2026-09-07-workspace-settings-redesign/proposal.md) | Complete reference-matched Settings, including theme previews, independent controls, live sample and working search — **archived 2026-09-07** | 1 |
-| 3 | [workspace-pane-redesign](../../openspec/changes/workspace-pane-redesign/proposal.md) | Reference-matched panes, filenames, icons, state styling and capacity footer | 2 |
+| 3 | [workspace-pane-redesign](../../openspec/changes/archive/2026-09-07-workspace-pane-redesign/proposal.md) | Reference-matched panes, filenames, icons, state styling and capacity footer — **archived 2026-09-07** | 2 |
 | 4 | [workspace-shell-redesign](../../openspec/changes/workspace-shell-redesign/proposal.md) | Toolbar, activity/shortcut bars and whole-window visual acceptance | 3 |
 
-Changes 0–2 are archived. Change 3 is implemented and ready to archive; 4 remains specified and unimplemented. OpenSpec artifact readiness does not waive these dependencies. Keep implementation sequential because these changes share tokens, CSS and main-window wiring. Read the dependency by slug under active changes or its dated archive after it is completed.
+Changes 0–3 are archived. 4 remains specified and unimplemented. OpenSpec artifact readiness does not waive these dependencies. Keep implementation sequential because these changes share tokens, CSS and main-window wiring. Read the dependency by slug under active changes or its dated archive after it is completed.
 
 ## Visual authority
 

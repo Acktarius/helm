@@ -121,6 +121,10 @@ the full redesign is accepted, not against this change alone. Host icon-theme
 differences for row artwork remain disclosed per ADR-0098, not hidden by this
 amendment.
 
+ADR-0100 later amends the 27/33/39 row grid and 12/14/20 icon axis to 22/27/33
+and 14/16/20, and adds a separate 14px chrome-icon token. Palette, theme IDs
+and contrast floors in this ADR stay.
+
 ## References
 
 - [ADR-0072](0072-night-helm-mk2-identity-with-phosphor-icons.md)
