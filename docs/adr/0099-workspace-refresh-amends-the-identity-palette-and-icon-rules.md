@@ -1,7 +1,7 @@
 # 0099. Workspace refresh amends the identity palette and icon rules
 
 - **Status**: Accepted
-- **Date**: 2026-09-06
+- **Date**: 2026-09-07
 - **Area**: Platform, desktop, TUI
 - **Related**: ADR-0072; ADR-0049; ADR-0050; ADR-0098; `openspec/changes/workspace-visual-foundation/`; `design/workspace-refresh/VISUAL-CONTRACT.md`
 
@@ -26,7 +26,10 @@ function-key caps, progress — deliberately separate from brass, which stays
 non-text 3:1 indicator, split from the 4.5:1 text `--accent` because one role
 cannot hold both floors in Daylight); `--row-divider` (the hairline between
 rows, quieter than `--border-subtle`); `--shadow-dialog` (the measured dialog
-elevation). Folder colour moves to the icon — `--entry-dir` — and row names
+elevation); and `--surface-chrome` (the strips framing the panes, which the
+references draw on opposite sides of the listing — the pale chrome grey in
+Daylight, a step *below* the listing in Night — so one raised role could not
+carry both). Folder colour moves to the icon — `--entry-dir` — and row names
 render in `--text-primary`, matching the approved listing.
 
 This **supersedes** ADR-0072's row-icon clause: rows now show themed-file-icons'
@@ -38,7 +41,28 @@ ADR-0072's 18/22/26px grid with the user-approved normalization to compact
 pitches; the three stored density IDs are unchanged, and icon size stays the
 independent 12/14/20px axis ADR-0072 and the themed-file-icons work established.
 
-Contrast floors are **retained**, not relaxed. Three Daylight roles needed the
+That last clause is a **deliberate open gap, not a match**: the approved images
+draw row file icons at roughly twice the shipped `medium` value — measured
+29x26px inside a 33px row (~0.85 of row height) against the shipped 14px
+(0.42). Closing it means re-picking the icon-size axis, which the September 6
+approval explicitly does not authorize and which composes with density through
+`min(var(--row-icon), var(--row-height))`, so a ~2x rescale collapses `medium`
+and `large` at the 27px compact row. The measurement was put to the user on
+2026-09-07, who chose to resolve the icon scale in `workspace-pane-redesign`
+(which owns row composition) rather than change the axis inside the foundation.
+The four readings are recorded as `limit` in
+`design/workspace-refresh/evidence/workspace-visual-foundation/foundation/regions.json`
+(`iconBoxes`). Until that lands, this ADR's icon-size clause describes what
+ships, not what the references show.
+
+Contrast floors are **strengthened on balance**, and no floor was weakened for
+a role that still carries text: `--accent` rose from the 3:1 indicator floor to
+the 4.5:1 text floor on three surfaces, and five pairs were added to the gate.
+One pair moved the other way — `--entry-dir` on `--surface-base`, from 4.5:1 to
+the 3:1 indicator floor — because folder colour moved to the icon and
+`--entry-dir` no longer colours any text (`--entry-symlink` still does, and
+stays at 4.5:1). That is a re-classification of a non-text role, not an
+enlarged exemption. Three Daylight roles needed the
 smallest correction that clears their floor, approved by the user in
 `VISUAL-CONTRACT.md`: `--accent` and `--accent-hover` darkened for 4.5:1 text
 contrast, `--cursor-outline` darkened for the 3:1 indicator floor, and

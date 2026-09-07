@@ -4,7 +4,13 @@
  "steps": [
   {
    "name": "native-visual-foundation-captures",
-   "cmd": "cd apps/helm-desktop/frontend && npx playwright test -c e2e/playwright.config.ts visual-foundation.spec.ts",
+   "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop DISPLAY=:0 npx playwright test -c e2e/playwright.config.ts visual-foundation.spec.ts",
+   "expect": "passed",
+   "timeoutMs": 300000
+  },
+  {
+   "name": "shared-overlay-surfaces",
+   "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop DISPLAY=:0 npx playwright test -c e2e/playwright.config.ts shared-overlay-surfaces.spec.ts",
    "expect": "passed",
    "timeoutMs": 300000
   },
@@ -15,6 +21,37 @@
    "timeoutMs": 300000
   }
  ],
- "results": [],
- "note": "Steps name the harness task 2.x creates; results are recorded only from real runs, never pre-filled. The visual spec drives the real desktop binary and asserts region geometry/contrast plus deterministic capture, not prose."
+ "results": [
+  {
+   "name": "native-visual-foundation-captures",
+   "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop DISPLAY=:0 npx playwright test -c e2e/playwright.config.ts visual-foundation.spec.ts",
+   "exitCode": 0,
+   "expectMatched": true,
+   "ok": true,
+   "durationMs": 43599
+  },
+  {
+   "name": "shared-overlay-surfaces",
+   "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop DISPLAY=:0 npx playwright test -c e2e/playwright.config.ts shared-overlay-surfaces.spec.ts",
+   "exitCode": 0,
+   "expectMatched": true,
+   "ok": true,
+   "durationMs": 25724
+  },
+  {
+   "name": "tui-night-truecolor-parity",
+   "cmd": "cargo test -p helm-tui",
+   "exitCode": 0,
+   "expectMatched": true,
+   "ok": true,
+   "durationMs": 5915
+  }
+ ],
+ "note": "Steps name the harness task 2.x creates; results are recorded only from real runs, never pre-filled. The visual spec drives the real desktop binary and asserts region geometry/contrast plus deterministic capture, not prose. Step 1 names the binary and the display explicitly: app.ts falls back to target/release/helm-desktop and DISPLAY is normally inherited, but the recorded command must be the one the tdd ledger stamped, not a shorter one that happens to work on this host. Step 2 guards the shared dialog surface: this change moved `.shell-overlay` from --surface-raised to --surface-base, which silently collapsed the Night viewer's segmented well to 3/255 against the dialog with no border drawn. It walks every filled descendant of seven overlays in both themes and fails when one is separated from its backdrop by neither a fill step above the pre-registered noise floor nor a drawn hairline.",
+ "lastRun": {
+  "ranAt": "2026-09-07T09:51:57.028Z",
+  "ok": true,
+  "by": "forge e2e run",
+  "note": "Recorded from the real run, never pre-filled. Session receipt: .forge/sessions/20260906T110243Z-workspace-visual-foundation-1463d2/e2e-results.json"
+ }
 }

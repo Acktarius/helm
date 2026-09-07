@@ -456,14 +456,22 @@ body {
   padding: var(--space-1) var(--space-2);
   background: var(--surface-raised);
   border-top: 1px solid var(--border-subtle);
-  /* One step under the measured 16px chrome size, on purpose. The reference
-     draws this bar with short presentation labels ("View", "Copy", …); the
-     shipped bar still carries the full registry titles ("Copy to …", "Delete
-     to trash"), and at 16px eight of those plus their caps no longer fit a
-     1280px window — labels truncate and caps collide (seen in the real
-     webview, foundation evidence). The short labels and the measured size
-     land together in workspace-shell-redesign; until then the bar takes
-     `--text-sm`, recorded as a deferred region in comparison.md. */
+  /* One step under the measured 16px chrome size, on purpose — but NOT
+     because 16px is what makes the labels truncate. Measured in the real
+     webview at 1280px (foundation/regions.json `typography.fn-bar`): nine of
+     the ten labels ellipsise at 12px, 13px, 14px, 15px AND 16px alike, and no
+     step overflows the document. Truncation here is ten full registry titles
+     ("Copy to Other Pane", "Open Terminal Here") sharing one 1280px bar, not
+     the type step.
+     What the step does change is how much of each title survives: mean
+     visible text is 92% at 12px, 83% at 13px, 76% at 14px, 69% at 15px and
+     64% at 16px. So
+     the bar holds at `--text-sm`, where the long titles stay as readable as
+     they can, instead of taking the measured 16px chrome step that would cut
+     them further for no gain. The reference's 16px bar draws SHORT labels
+     ("View", "Copy"); those labels and that size land together in
+     workspace-shell-redesign, and until then this is recorded as a deferred
+     region in comparison.md. */
   font-size: var(--text-sm);
 }
 
@@ -2306,9 +2314,21 @@ img.row__icon {
 /* Segmented mode control: one connected group on a sunken well, the
    selected segment taking the same accent fill as `.shell-overlay__btn--
    primary` (reuses that gated accent/accent-ink pair rather than inventing
-   a new one). Mirrors `.find-overlay__segmented`'s shape. */
+   a new one). Mirrors `.find-overlay__segmented`'s shape — including, now,
+   its hairline.
+
+   The well used to be legible on fill alone, because `.shell-overlay` was
+   `--surface-raised` and the two roles sat a visible step apart. Moving the
+   dialog to `--surface-base` closed that step in the dark palettes: in Night
+   Helm the well measures 3/255 against the dialog it sits on (1.017:1),
+   under the harness's own 4/255 capture-noise floor, so the group stopped
+   reading as a group at all. `--border-subtle` is the role
+   `.find-overlay__segmented` already uses for exactly this shape, so the
+   sibling control gets the sibling treatment rather than a new colour.
+   Measured in e2e/shared-overlay-surfaces.spec.ts. */
 .viewer-overlay__segmented {
   display: inline-flex;
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--surface-sunken);
   padding: 2px;

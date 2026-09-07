@@ -58,7 +58,7 @@
   },
   {
    "capability": "helm-tui — Night Helm identity colors on truecolor terminals",
-   "library": "crates/helm-tui theme mapping for night-helm truecolor roles",
+   "library": "apps/helm-tui theme mapping for night-helm truecolor roles",
    "runtimeOwner": "helm-tui theme resolution at startup and on theme change",
    "writes": "terminal cell styles",
    "reads": "the finalized desktop token values and the stored theme ID",

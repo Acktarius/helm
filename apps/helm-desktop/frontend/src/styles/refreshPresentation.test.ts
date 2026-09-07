@@ -261,9 +261,14 @@ describe("the compact control shape", () => {
     expect(cap.color).toBe("var(--action)");
     expect(cap.background).toBe("transparent");
     expect(cap.border).toBe("0");
-    // One step under the measured chrome size until workspace-shell-redesign
-    // ships the short labels the reference's 16px bar relies on (the full
-    // registry titles overflow a 1280px window at 16px in the real webview).
+    // One step under the measured chrome size. Not a truncation fix: nine of
+    // the ten full registry titles ellipsise at every step from 12px to 16px
+    // in the real webview at 1280px, and none of them overflows the document
+    // (measured in visual-foundation.spec.ts, recorded in
+    // foundation/regions.json `typography.fn-bar`). The step is held at
+    // --text-sm because it keeps more of each long title visible (76% mean
+    // vs 64% at 16px) until workspace-shell-redesign ships the short labels
+    // the reference's 16px bar draws.
     expect(styleOf(".fnbar")["font-size"]).toBe("var(--text-sm)");
   });
 });
@@ -293,6 +298,23 @@ describe("the overlay dialog chrome", () => {
     const intro = styleOf(".intro-overlay");
     expect(intro["border-radius"]).toBe("var(--radius-lg)");
     expect(intro["box-shadow"]).toContain("var(--shadow-dialog)");
+  });
+
+  // The dialog is `--surface-base`, the end of the surface ramp. A sunken
+  // well drawn straight onto it is only 3/255 away from it in the dark
+  // palettes — under the harness's own 4/255 capture-noise floor — so a
+  // sunken well inside a shell overlay cannot rely on its fill alone. Both
+  // segmented controls therefore carry the hairline; the viewer's is the one
+  // that did not, and read as four loose labels in Night Helm until it did
+  // (e2e/shared-overlay-surfaces.spec.ts measures this in the live webview).
+  it("gives both segmented controls the same hairline, so the group reads as a group on the base dialog", () => {
+    for (const selector of [".viewer-overlay__segmented", ".find-overlay__segmented"]) {
+      expect(styleOf(selector).border, `${selector} draws no hairline`).toBe(
+        "1px solid var(--border-subtle)",
+      );
+    }
+    expect(styleOf(".viewer-overlay__segmented").background).toBe("var(--surface-sunken)");
+    expect(styleOf(".shell-overlay").background).toBe("var(--surface-base)");
   });
 });
 

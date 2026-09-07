@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "status": "reference measurement complete (task 1.2); comparison calibration and canonical capture environment pinned (tasks 2.1/2.2); diagnostic baselines recorded (task 2.3); foundation region evidence recorded from the real webview (task 4.3): surfaces, text, selection, cursor, borders, type scale and the 27/33/39px row grid verified per region in Daylight and Night, with composition gaps deferred to workspace-pane/shell/settings-redesign and measured; no full visual acceptance until those land",
+  "status": "reference measurement complete (task 1.2); comparison calibration and canonical capture environment pinned (tasks 2.1/2.2); diagnostic baselines recorded (task 2.3); foundation region evidence recorded from the real webview (task 4.3, re-recorded after review): surfaces, text ink (like-for-like probes), selection, cursor, borders, type scale, icon box and the 27/33/39px row grid measured per region in Daylight and Night, reference hashes verified at comparison time, composition gaps deferred to workspace-pane/shell/settings-redesign with scope citations and measured gaps, and one real held copy job captured for the activity strip. Two measured items are recorded as known gaps rather than closed here: the icon box (the reference draws file icons about twice the shipped `medium` --row-icon; put to the user 2026-09-07, who chose to resolve the icon scale in workspace-pane-redesign rather than re-pick the independent icon-size axis inside the foundation) and the fn-bar type step (nine of ten full registry labels ellipsise at every step from 12px to 16px, so the step is held at --text-sm where most of each title survives). No full visual acceptance until changes 2-4 land.",
   "coordinateSystem": {
     "name": "reference-raster",
     "origin": "top-left of original PNG",
@@ -2674,12 +2674,13 @@
           }
         }
       },
-      "signOff": "The three further corrections (daylight:danger, night:danger, night:action) were presented to the user with the measured-vs-shipped table on 2026-09-07 and approved; VISUAL-CONTRACT.md records the sign-off. All six corrections are now enumerated approvals."
+      "signOff": "The three further corrections (daylight:danger, night:danger, night:action) were presented to the user with the measured-vs-shipped table on 2026-09-07 and approved; VISUAL-CONTRACT.md records the sign-off. All six corrections are now enumerated approvals.",
+      "ratioProvenance": "The ratios recorded here come from the visual harness's converter (e2e/helpers/visualDiff.ts), which rounds oklch to 8-bit sRGB before computing luminance. The SHIPPING gate is apps/helm-desktop/frontend/scripts/check-contrast.mjs, which converts at full precision and therefore reads ~0.02 lower (e.g. daylight:cursor-outline 3.11/3.00 rather than 3.13/3.02). Where the two disagree the gate is authoritative — it is what fails a build. Every value here clears its floor under BOTH converters; daylight:cursor-outline on --surface-raised is the tightest at exactly 3.00 under the gate. The tokens.css comments quote the gate's numbers."
     }
   },
   "hashVerification": {
-    "verifiedAt": "2026-09-06",
-    "method": "sha256sum of the three committed PNGs against VISUAL-CONTRACT.md",
+    "verifiedAt": "2026-09-07",
+    "method": "sha256sum of the three committed PNGs against VISUAL-CONTRACT.md, and again at comparison time: visual-foundation.spec.ts hashes each image in beforeAll against images[].sha256 below and fails the whole spec on a mismatch (desktop-visual-fidelity spec.md, Reference integrity). The per-run result is recorded in evidence/workspace-visual-foundation/foundation/regions.json referenceIntegrity.",
     "result": "all three hashes match the binding contract"
   },
   "regionCoverage": {

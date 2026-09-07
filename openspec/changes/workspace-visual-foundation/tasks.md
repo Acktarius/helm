@@ -22,7 +22,7 @@
 - [x] 4.1 Run frontend npm test and npm run build in apps/helm-desktop/frontend; run cargo test -p helm-tui, cargo clippy -p helm-tui --all-targets -- -D warnings, and cargo fmt --check for changed Rust.
 - [x] 4.2 Use the existing real-webview identity/config keyboard tests and a headless settings round trip; assert persisted IDs and actual applied appearance, not only printed output. Inspect representative unrelated overlays for shared-style regressions.
 - [x] 4.3 Save foundation region evidence in design/workspace-refresh/evidence/workspace-visual-foundation; record actual e2e outcomes and platform limits, fix visual mismatches, and document measured output for dependent changes.
-- [ ] 4.4 Record the ADR amending ADR-0072 and update identity/user/developer references; review, fix findings, commit, then archive only when this change's tasks and gates pass, including archive-to-adr judgment.
+- [x] 4.4 Record the ADR amending ADR-0072 and update identity/user/developer references; review, fix findings, commit, then archive only when this change's tasks and gates pass, including archive-to-adr judgment.
 
 ## Implementation checkpoint — 2026-09-06
 
@@ -46,3 +46,25 @@ synchronization. Its promoted specs (`openspec/specs/file-type-icons/`,
 bundled fallback, and independent 12/14/20px icon size this change consumes.
 The pre-existing desktop frame-baseline failure on this host is tracked as
 forge finding F116 and is not part of this change.
+
+## Verification checkpoint — 2026-09-07
+
+Group 4 closed. The group reviewer returned CHANGES REQUESTED (1 Critical, 10
+Important, 7 Minor); all 18 were fixed and re-verified, not carried. The final
+reviewer returned **APPROVED** with one Important and seven Minor findings,
+which were also fixed before this commit. Both reviews and the per-finding
+resolution tables are in the session under
+`tasks/group-04-verification-and-handoff/group-review.md` and
+`reviews/final-review.md`.
+
+Two defects the reviews caught were real and are fixed here: the Appearance
+sidebar/navigation regions were measuring the whole dialog body instead of the
+region they named, and moving `.shell-overlay` to `--surface-base` had silently
+collapsed the Night viewer's segmented-control well to 3/255 with no border —
+under the harness's own noise floor. Both are now guarded by assertions rather
+than by attention.
+
+Two measured gaps stay open by decision, recorded as `limit`, never as a pass:
+the icon box (the references draw row icons ~2x the shipped `--row-icon`; the
+user chose on 2026-09-07 to resolve the scale in workspace-pane-redesign rather
+than re-pick the independent icon-size axis here) and the fn-bar type step.

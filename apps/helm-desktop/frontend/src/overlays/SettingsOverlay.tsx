@@ -133,6 +133,12 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
           <ul
             ref={sectionListRef}
             class="shell-overlay__list"
+            // The dialog reuses `.shell-overlay__list` for the sections list
+            // AND for every option list inside a section, so the class alone
+            // addresses four lists at once. The visual-foundation harness
+            // measures this list's rect on its own; a named hook is what keeps
+            // that measurement about the sidebar instead of the whole body.
+            data-testid="settings-sections-list"
             role="listbox"
             aria-label="Settings sections"
             tabIndex={0}

@@ -115,12 +115,18 @@
   --surface-raised: oklch(0.245 0.009 255);
   --surface-sunken: oklch(0.175 0.007 255);
   --surface-hover: oklch(0.28 0.01 255);
-  /* The strips framing the panes — toolbar, tab strip, pane footer. Measured
-     on the approved references (reference-manifest.json toolbar/tabs/footer
-     samples): Daylight draws them in the pale chrome grey (the raised role);
-     Night draws them a step BELOW the listing (the sunken role) while Night's
-     shortcut bar alone is raised. The neutral dark theme is not
-     reference-bound and keeps its current raised strips. */
+  /* The pane-framing strips that are NOT the listing surface. Two consumers
+     today (base.css): `.tabstrip`, the per-pane tab strip, and
+     `.panel__capacity`, the capacity strip — which sits at the pane top, not
+     in a footer; the reference's footer capacity is workspace-pane-redesign's
+     and there is no toolbar in the render at all.
+     The per-theme values come from the approved references
+     (reference-manifest.json `toolbar`/`left-tabs`/`right-tabs`/`left-footer`
+     surface samples): Daylight measures those strips at the pale chrome grey
+     the raised role already carries; Night measures them a step BELOW the
+     listing (10,20,29)–(11,22,31), which is the sunken role, not raised's
+     (16,27,37) — Night's shortcut bar alone stays raised. The neutral dark
+     theme is not reference-bound and keeps its current raised strips. */
   --surface-chrome: var(--surface-raised);
 
   --border-subtle: oklch(0.31 0.01 255);
