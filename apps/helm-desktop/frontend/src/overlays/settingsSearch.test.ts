@@ -1,0 +1,218 @@
+/**
+ * Settings search is a finite, compile-time index of control labels — never
+ * stored private values — plus a keyboard controller that highlights and
+ * activates a result. These tests pin that contract before the module exists
+ * (workspace-settings-redesign); they fail until group 2 lands `settingsSearch.ts`.
+ */
+import { readFileSync } from "node:fs";
+
+import { describe, expect, it, vi } from "vitest";
+
+import type { SettingsSnapshot } from "../generated/api";
+import { SETTINGS_SECTIONS } from "./settings";
+import {
+  SETTINGS_SEARCH_INDEX,
+  searchSettings,
+  SettingsSearchController,
+  type SettingsSearchEntry,
+} from "./settingsSearch";
+
+/** Shape-complete `SettingsSnapshot` fixture — copied from
+ *  `setting-controls.test.ts`, not imported from it (that file is guarded). */
+function settingsFixture(overrides: Partial<SettingsSnapshot> = {}): SettingsSnapshot {
+  return {
+    ui: { first_run_seen: true, theme: "system" },
+    keymap: { preset: "helm-default" },
+    tools: { editor: "" },
+    viewer: { default_mode: "auto", maximized_f3: false, wrap_f3: false, wrap_quick_view: false },
+    panel: { show_hidden: false, sort_key: "Name", sort_direction: "Asc" },
+    safety: { confirm_permanent_delete: true, confirm_trash: true },
+    ...overrides,
+  };
+}
+
+/** Contract control table: id, section, verbatim label. */
+const CONTRACT_CONTROLS: readonly {
+  id: string;
+  section: SettingsSearchEntry["section"];
+  label: string;
+}[] = [
+  { id: "appearance.theme", section: "appearance", label: "Theme" },
+  { id: "appearance.density", section: "appearance", label: "Density" },
+  { id: "appearance.icon-size", section: "appearance", label: "Icon size" },
+  { id: "keymap.preset", section: "keymap", label: "Keymap preset" },
+  { id: "keymap.commands", section: "keymap", label: "Filter commands" },
+  { id: "tools.editor", section: "tools", label: "External editor command" },
+  { id: "tools.viewer-mode", section: "tools", label: "Viewer default mode" },
+  { id: "tools.wrap-f3", section: "tools", label: "F3 Wrap" },
+  { id: "tools.wrap-quick-view", section: "tools", label: "Quick View Wrap" },
+  { id: "general.show-hidden", section: "general", label: "Show hidden entries in the panel" },
+  {
+    id: "general.confirm-permanent-delete",
+    section: "general",
+    label: "Ask before a permanent (non-trash) delete",
+  },
+  { id: "general.confirm-trash", section: "general", label: "Ask before sending to the trash" },
+  { id: "general.fn-bar-hidden", section: "general", label: "Hide the bottom function-key bar" },
+  { id: "general.sort-key", section: "general", label: "Sort by" },
+  { id: "general.sort-direction", section: "general", label: "Sort direction" },
+];
+
+function stringLeaves(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (value && typeof value === "object") {
+    return Object.values(value as Record<string, unknown>).flatMap(stringLeaves);
+  }
+  return [];
+}
+
+function stampSentinels(value: unknown, prefix: string, n = { i: 0 }): unknown {
+  if (typeof value === "string") {
+    n.i += 1;
+    return `${prefix}-${n.i}`;
+  }
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = stampSentinels(child, prefix, n);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** Discriminating fixture: every row matches `needle`, but labels sort in
+ *  the opposite of index order so a relevance/alpha sort would reorder them. */
+function matchingIndex(): SettingsSearchEntry[] {
+  return [
+    {
+      id: "keep-first",
+      section: "appearance",
+      label: "zzz needle",
+      description: "later alphabetically",
+      keywords: ["alpha-kw"],
+    },
+    {
+      id: "keep-second",
+      section: "keymap",
+      label: "aaa needle",
+      description: "UniqueDescToken",
+      keywords: ["beta-kw"],
+    },
+    {
+      id: "keep-third",
+      section: "tools",
+      label: "mmm needle",
+      description: "other",
+      keywords: ["gamma-kw"],
+    },
+  ];
+}
+
+describe("SETTINGS_SEARCH_INDEX", () => {
+  it("is finite and lists every contract control exactly once with that section and label", () => {
+    expect(SETTINGS_SEARCH_INDEX).toHaveLength(CONTRACT_CONTROLS.length);
+    const ids = SETTINGS_SEARCH_INDEX.map((entry) => entry.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect([...ids].sort()).toEqual([...CONTRACT_CONTROLS.map((row) => row.id)].sort());
+    for (const expected of CONTRACT_CONTROLS) {
+      const matches = SETTINGS_SEARCH_INDEX.filter((entry) => entry.id === expected.id);
+      expect(matches).toHaveLength(1);
+      expect(matches[0]!.section).toBe(expected.section);
+      expect(matches[0]!.label).toBe(expected.label);
+    }
+  });
+
+  it("never indexes stored snapshot values, and the module does not import the live workspace", () => {
+    const snapshot = stampSentinels(settingsFixture(), "SENTINEL") as SettingsSnapshot;
+    snapshot.tools = { ...snapshot.tools, editor: "SENTINEL-EDITOR-CMD" };
+    const sentinels = stringLeaves(snapshot);
+    expect(sentinels.length).toBeGreaterThan(0);
+    expect(sentinels).toContain("SENTINEL-EDITOR-CMD");
+    for (const entry of SETTINGS_SEARCH_INDEX) {
+      const haystack = [entry.label, entry.description, ...entry.keywords].join("\n");
+      for (const sentinel of sentinels) {
+        expect(haystack.includes(sentinel)).toBe(false);
+      }
+    }
+    const source = readFileSync(new URL("./settingsSearch.ts", import.meta.url), "utf8");
+    expect(source).not.toMatch(/from ["']\.\.\/api["']/);
+    expect(source).not.toMatch(/from ["']\.\.\/coreCommandGateway["']/);
+    expect(source).not.toMatch(/from ["']\.\.\/panel\//);
+  });
+});
+
+describe("searchSettings", () => {
+  it("returns [] for an empty or whitespace query, and for a query that matches nothing", () => {
+    expect(searchSettings("")).toEqual([]);
+    expect(searchSettings("   ")).toEqual([]);
+    expect(searchSettings("\t\n")).toEqual([]);
+    expect(searchSettings("___no-such-setting-xyzzy___")).toEqual([]);
+  });
+
+  it("matches label, description, keywords and section label case-insensitively", () => {
+    const index = matchingIndex();
+    expect(searchSettings("ZZZ NEEDLE", index).map((e) => e.id)).toEqual(["keep-first"]);
+    expect(searchSettings("uniquedesctoken", index).map((e) => e.id)).toEqual(["keep-second"]);
+    expect(searchSettings("GAMMA-KW", index).map((e) => e.id)).toEqual(["keep-third"]);
+    const keymapLabel = SETTINGS_SECTIONS.find((section) => section.id === "keymap")!.label;
+    expect(searchSettings(keymapLabel.toUpperCase(), index).map((e) => e.id)).toEqual([
+      "keep-second",
+    ]);
+  });
+
+  it("keeps index order rather than sorting matches", () => {
+    const index = matchingIndex();
+    expect(searchSettings("needle", index).map((e) => e.id)).toEqual([
+      "keep-first",
+      "keep-second",
+      "keep-third",
+    ]);
+  });
+});
+
+describe("SettingsSearchController", () => {
+  it("clamps move() inside the current results", () => {
+    const controller = new SettingsSearchController(
+      { onResultsChange: () => {}, onActivate: () => {} },
+      matchingIndex(),
+    );
+    controller.setQuery("needle");
+    expect(controller.highlightIndex()).toBe(0);
+    controller.move(1);
+    expect(controller.highlightIndex()).toBe(1);
+    controller.move(99);
+    expect(controller.highlightIndex()).toBe(2);
+    controller.move(-99);
+    expect(controller.highlightIndex()).toBe(0);
+  });
+
+  it("activateHighlighted calls onActivate with the highlighted entry", () => {
+    const onActivate = vi.fn();
+    const index = matchingIndex();
+    const controller = new SettingsSearchController(
+      { onResultsChange: () => {}, onActivate },
+      index,
+    );
+    controller.setQuery("needle");
+    controller.move(1);
+    const returned = controller.activateHighlighted();
+    expect(returned).toEqual(index[1]);
+    expect(onActivate).toHaveBeenCalledTimes(1);
+    expect(onActivate).toHaveBeenCalledWith(index[1]);
+  });
+
+  it("escape() clears a nonempty query and passes through when empty", () => {
+    const controller = new SettingsSearchController(
+      { onResultsChange: () => {}, onActivate: () => {} },
+      matchingIndex(),
+    );
+    expect(controller.escape()).toBe("pass-through");
+    controller.setQuery("needle");
+    expect(controller.query()).toBe("needle");
+    expect(controller.escape()).toBe("cleared");
+    expect(controller.query()).toBe("");
+    expect(controller.results()).toEqual([]);
+    expect(controller.escape()).toBe("pass-through");
+  });
+});

@@ -1,0 +1,31 @@
+{
+ "change": "workspace-settings-redesign",
+ "notApplicable": null,
+ "steps": [
+  {
+   "name": "binary-embeds-current-frontend",
+   "cmd": "cd apps/helm-desktop/frontend && node --experimental-strip-types --input-type=module -e \"import { verifyBinaryFrontendAssets } from './e2e/helpers/visualCapture.ts'; const r = await verifyBinaryFrontendAssets('../../../target/release/helm-desktop'); const ok = r.assets.length > 0 && r.assets.every((a) => a.embeddedInBinary); console.log(JSON.stringify({ ok, ...r })); if (!ok) process.exit(1);\"",
+   "expect": "\"ok\":true",
+   "timeoutMs": 120000
+  },
+  {
+   "name": "existing-config-ui-suites",
+   "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop DISPLAY=:0 npx playwright test -c e2e/playwright.config.ts config-ui-keyboard.spec.ts config-ui-rebind.spec.ts config-ui-viewer-wrap.spec.ts config-ui-delete.spec.ts",
+   "expect": "passed",
+   "timeoutMs": 600000
+  },
+  {
+   "name": "settings-redesign-product-loop",
+   "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop DISPLAY=:0 npx playwright test -c e2e/playwright.config.ts config-ui-appearance-redesign.spec.ts",
+   "expect": "passed",
+   "timeoutMs": 600000
+  },
+  {
+   "name": "settings-visual-comparison",
+   "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop DISPLAY=:0 npx playwright test -c e2e/playwright.config.ts visual-settings-redesign.spec.ts",
+   "expect": "passed",
+   "timeoutMs": 600000
+  }
+ ],
+ "note": "Step 1 proves the release binary embeds the dist the specs were written against (a stale bundle would fake a pass or a fail). Step 2 re-runs the four existing config suites unchanged. Step 3 is the closed loop for this change: search reaches a control by keyboard without changing its value; the neutral Dark tile is exposed when dark is stored; theme/density/icon-size picks are read back from settings.toml and from helm-cli settings --store, survive a real restart of the desktop binary, and a refused write leaves the prior stored value selected with the typed reason visible — all asserted on the store and the DOM, never on a UI-only success. Step 4 captures the dialog from the real webview and compares every appearance-settings.png region against the immutable reference at the calibrated tolerance; it fails on any region without a match/corrected/limit verdict. Results are recorded only from real runs, never pre-filled. The verifyBinaryFrontendAssets helper's exact signature is to be confirmed by the implementer of task 3.1 (assumed — verify); adjust the step's inline call if the helper takes a different shape."
+}

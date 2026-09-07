@@ -1,0 +1,128 @@
+<!-- forge-brief-specs-hash:0c5e9b75bacb9ff9 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workspace settings redesign — operator brief</title>
+<style>
+  body { max-width: 48rem; margin: 2rem auto; padding: 0 1rem;
+         font-family: system-ui, sans-serif; line-height: 1.55; color: #1a1a1a; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.15rem; margin-top: 1.8rem; }
+  li { margin: 0.25rem 0; }
+  pre.mermaid { background: #f6f7f9; padding: 0.75rem; border-radius: 6px; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+<h1>Workspace settings redesign</h1>
+
+<h2>TL;DR</h2>
+<p>The Settings dialog is rebuilt to look like the approved Appearance image:
+a sidebar with search, three visual theme tiles, compact density and icon-size
+choices, a small live sample listing, and a blue Done button. Every setting
+that exists today keeps working and keeps its stored value; this change is
+about composition and the one pictured feature that does not exist yet,
+settings search. It builds on the shared colours and row grid the foundation
+change already landed.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>Settings opens as the pictured dialog: section list and search on the
+      left, grouped controls on the right, a footer with the immediate-apply
+      note and a Done button.</li>
+  <li>Appearance shows Daylight, Night Helm and System as miniature previews
+      instead of a text list. The neutral Dark theme stays available behind a
+      labelled "More themes" disclosure, which opens by itself when Dark is
+      your saved theme.</li>
+  <li>Density and icon size become two independent compact choice rows, fully
+      keyboard-operable, with a visible difference between "focused" and
+      "selected".</li>
+  <li>A six-row sample listing under the controls shows folders, file types, a
+      selected row and the keyboard cursor, drawn with the same theme, row
+      height and icon size the real panes use. It is labelled as a sample and
+      never touches your real panes or files.</li>
+  <li>A search box that finds settings by their label or description across
+      all four sections. Enter jumps to the setting and focuses it without
+      changing its value. Escape clears the query first, then closes the
+      dialog as before.</li>
+  <li>Keymap, Tools and General get the same visual language while keeping
+      every field, refusal message, conflict notice, reset confirmation and
+      explicit Save exactly as they behave today.</li>
+  <li>Honest persistence feedback: the footer says "Saving", shows the store's
+      own refusal reason, or shows the immediate-apply message. It never claims
+      a value was saved that the store rejected.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>The dialog keeps its existing modal lifecycle and its existing typed
+write-then-re-read path for every setting. New markup composes the pictured
+layout on top of that. The theme tiles and the sample rows are drawn from the
+same style roles the real file rows use, so they cannot drift from the panes.
+Search is a small fixed index of setting labels and keywords built at compile
+time from the sections themselves; it never reads stored values. A real-window
+screenshot comparison, the same harness the foundation used, checks each
+pictured region of the dialog against the approved image and records a
+per-region verdict.</p>
+<pre class="mermaid">
+flowchart LR
+  A[Open Settings] --> B[Sidebar: sections + search]
+  B --> C[Appearance: tiles, density, icons, sample]
+  B --> D[Keymap / Tools / General restyled]
+  C --> E[Typed write → re-read store]
+  D --> E
+  E --> F[Footer: Saving / reason / applies immediately]
+  C --> G[Real-webview capture → per-region verdict vs reference]
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>Settings looks different and is easier to scan. Opening it, moving
+      between sections and closing it use the same keys as today.</li>
+  <li>The button in the footer reads Done and only dismisses; nothing is
+      committed on close because Appearance already applies immediately.</li>
+  <li>The Light theme is displayed as Daylight. Its stored ID, your saved
+      default and the theme cycle order do not change.</li>
+  <li>You can type in the sidebar search to find a setting instead of
+      remembering which section holds it.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>The sample listing could drift from real rows if it used its own
+      styles. It shares the pane's roles and a geometry test compares the two.</li>
+  <li>A search field is an editable target inside a dialog that suppresses
+      workspace shortcuts. Tests assert typing never fires a pane command or
+      arms a keymap capture.</li>
+  <li>Hiding Dark behind a disclosure could conceal the active choice. The
+      disclosure opens automatically when Dark is stored, and the active tile
+      is never hidden.</li>
+  <li>Small windows must scroll the dialog body without hiding the focused
+      control or the Done button. Captures at 1024×768 verify this.</li>
+  <li>Visual comparison runs on this Linux/WebKitGTK host only. Windows and
+      macOS rendering is not claimed.</li>
+  <li>The reference image's icon scale is a known open gap owned by the pane
+      redesign; the sample will use the shipped icon sizes and say so.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>New settings, a new theme ID, a changed default theme, or a backend
+      search API.</li>
+  <li>Changing how Keymap, Tools or General persist (explicit Save stays
+      explicit).</li>
+  <li>Pane, toolbar and shortcut-bar composition (later changes).</li>
+  <li>Regression goldens; those are recorded only after the whole redesign is
+      accepted.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ul>
+  <li>Consume the foundation and add failing regression tests first — 2 tasks.</li>
+  <li>Build the reference-matched dialog: layout, theme tiles, compact
+      controls, live sample, search, other sections — 6 tasks.</li>
+  <li>Verify: unit and build checks, native config e2e, real-window captures
+      and region comparison, evidence and archive — 4 tasks.</li>
+</ul>
+</body>
+</html>

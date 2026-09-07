@@ -1,0 +1,51 @@
+{
+ "change": "workspace-settings-redesign",
+ "notApplicable": null,
+ "rows": [
+  {
+   "capability": "desktop-config-ui — Settings composition matches the approved Appearance reference",
+   "library": "apps/helm-desktop/frontend/src/overlays/SettingsOverlay.tsx + src/styles/base.css settings-overlay rules (sidebar/content/footer, Done, internal scrolling)",
+   "runtimeOwner": "the shipped ui.settings_open command: main.tsx flips settingsOpen and mounts SettingsOverlay as a native modal <dialog>; the existing overlay lifecycle (showModal, Esc/close, chord suppression via shouldSuppressChords, focus return) is reused",
+   "writes": "no stored state — presentation only",
+   "reads": "N/A",
+   "uiConsumer": "the Settings dialog every user opens from the palette / menu",
+   "evidence": "e2e/config-ui-keyboard.spec.ts (open, arrows, close) and the per-region comparison in design/workspace-refresh/evidence/workspace-settings-redesign/comparison.md"
+  },
+  {
+   "capability": "desktop-config-ui — Visual appearance choices retain every supported setting (tiles, additional-themes disclosure, independent density/icon-size groups, truthful footer)",
+   "library": "src/overlays/AppearanceSection.tsx, src/overlays/appearance.ts (Theme/Density/IconSize controllers over SettingChoiceController), src/overlays/themeTiles.ts, src/overlays/settingsStatus.ts",
+   "runtimeOwner": "Command::UpdateSettings dispatched through coreCommandGateway → helm-core settings store writes settings.toml; the re-query Query::Settings is what the controls settle on; applyTheme/applyDensity/applyIconSize set the root data-* attributes live",
+   "writes": "settings.toml [ui] theme / density / icon_size",
+   "reads": "Query::Settings on section mount and after every write",
+   "uiConsumer": "theme tiles, density and icon-size choice groups, the footer status line, and every pane (root data-theme/data-density/data-icon-size)",
+   "evidence": "src/overlays/*.test.ts controller tests (refusal revert, out-of-order settle) + e2e/config-ui-appearance-redesign.spec.ts (persist across restart, refusal recovery, store read back through settings.toml and helm-cli settings --store)"
+  },
+  {
+   "capability": "desktop-config-ui — Appearance includes a bounded live file sample",
+   "library": "src/overlays/sampleListing.ts (fixed six synthetic entries) + src/overlays/SampleListing.tsx rendering the pane's own .row roles and bundled icon art",
+   "runtimeOwner": "AppearanceSection mounts the sample; it renders from the root data-theme/data-density/data-icon-size attributes the same way real rows do, with no query, dispatch, directory enumeration or FilePanel instance",
+   "writes": "nothing — must not touch panel state, cursor, selection or settings",
+   "reads": "root presentation attributes / CSS tokens only",
+   "uiConsumer": "the sample listing under the Appearance controls",
+   "evidence": "SampleListing source test (no api/gateway/FilePanel imports; .row roles) + e2e geometry assertion that sample rows and real pane rows share --row-height and the icon clamp, with no directory read"
+  },
+  {
+   "capability": "desktop-config-ui — Settings search navigates to existing controls",
+   "library": "src/overlays/settingsSearch.ts (static presentation index + SettingsSearchController) and the sidebar search input / results list in SettingsOverlay.tsx",
+   "runtimeOwner": "the sidebar search input inside the open Settings dialog: typing narrows the static index, Enter selects the result's section and focuses the control carrying data-setting-id after mount, Escape clears the query before normal dialog dismissal",
+   "writes": "nothing — no command dispatch, no key capture arming, no stored value read",
+   "reads": "the compile-time index of labels/descriptions/keywords only",
+   "uiConsumer": "the sidebar search results list and the focused destination control",
+   "evidence": "settingsSearch.test.ts (case-insensitive match, no-results, Escape-first, no private values) + e2e/config-ui-appearance-redesign.spec.ts (search 'icon size' → Appearance opens and the icon-size group has focus with its value unchanged; workspace state unchanged)"
+  },
+  {
+   "capability": "desktop-config-ui — Other settings sections preserve editing contracts under the new design",
+   "library": "src/overlays/KeymapSection.tsx, ToolsSection.tsx, GeneralSection.tsx restyled on the shared form rows; logic in keymap.ts/tools.ts/general.ts unchanged",
+   "runtimeOwner": "the existing typed writes: Command::UpdateSettings for tools/viewer/panel/safety fields, RebindKey/Unbind/Reset for the keymap, each re-queried before display",
+   "writes": "settings.toml [tools]/[viewer]/[panel]/[safety] and the keymap overrides file",
+   "reads": "Query::Settings / Query::Commands",
+   "uiConsumer": "Keymap, Tools and General sections",
+   "evidence": "e2e/config-ui-rebind.spec.ts, e2e/config-ui-viewer-wrap.spec.ts, e2e/config-ui-delete.spec.ts re-run against the rebuilt binary (task 3.1)"
+  }
+ ]
+}

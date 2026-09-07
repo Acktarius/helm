@@ -1,7 +1,7 @@
 ## 1. Consume foundation and protect behavior
 
-- [ ] 1.1 Verify foundation is complete and use its measured manifest and shared roles; confirm themed icon-size APIs and all existing settings controls before changing markup.
-- [ ] 1.2 Add meaningful regression tests for modal chord suppression/focus return, independent choices, refused writes and rapid/out-of-order appearance updates; demonstrate newly expected behavior failing before its implementation.
+- [x] 1.1 Verify foundation is complete and use its measured manifest and shared roles; confirm themed icon-size APIs and all existing settings controls before changing markup.
+- [x] 1.2 Add meaningful regression tests for modal chord suppression/focus return, independent choices, refused writes and rapid/out-of-order appearance updates; demonstrate newly expected behavior failing before its implementation.
 
 ## 2. Reference-matched Settings
 
