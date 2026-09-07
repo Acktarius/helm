@@ -441,7 +441,13 @@ fn normalize_discovery(
     snapshot: helm_platform::discovery::DiscoverySnapshot,
     drives: &DriveCache,
 ) -> DiscoverServicesResult {
-    let network: Vec<Location> = locations_from_snapshot(&drives.read())
+    // Classification reads the existing snapshot only. Probing here would
+    // warm the workspace drive cache as a side effect of discovery and
+    // skip the desktop's e2e capacity-hydration gate.
+    let network: Vec<Location> = drives
+        .read_cached()
+        .map(|snapshot| locations_from_snapshot(&snapshot))
+        .unwrap_or_default()
         .into_iter()
         .filter(|location| location.kind == LocationKind::Network)
         .collect();
@@ -1676,6 +1682,46 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn continuous_discovery_does_not_probe_a_cold_drive_cache() {
+        use helm_platform::discovery::{DiscoverySnapshot, FakeDiscovery};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        struct CountingProbe {
+            calls: Arc<AtomicUsize>,
+        }
+        impl DriveProbe for CountingProbe {
+            fn probe(&self) -> DriveSnapshot {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                DriveSnapshot::default()
+            }
+        }
+
+        let vfs = FakeVfs::builder().dir("/").build();
+        let mut ws = workspace_with_drives(
+            vfs,
+            "/",
+            "/",
+            DriveCache::new(Box::new(CountingProbe {
+                calls: Arc::clone(&calls),
+            })),
+        );
+        ws.set_discovery_probe(Arc::new(FakeDiscovery::scripted(vec![
+            DiscoverySnapshot::default(),
+        ])));
+        ws.start_continuous_discovery(continuous_options(Duration::from_millis(2), Duration::ZERO))
+            .expect("worker must spawn");
+        let deadline = Instant::now() + Duration::from_millis(80);
+        while Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "discovery must not hydrate a cold drive cache"
+        );
     }
 
     #[test]

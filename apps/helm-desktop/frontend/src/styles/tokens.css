@@ -81,19 +81,24 @@
      from it (group 3). A component measuring the DOM to discover it would
      make scrolling depend on layout timing.
 
-     33px, not the shipped 22px: the approved reference images turned out to
-     have inconsistent row pitches between the two panes and the settings
-     preview, and the user resolved that measured conflict on September 6
-     2026 — "Use the proposal's larger spacing: 27/33/39px densities;
-     normalize both panes and the live sample" (`design/workspace-refresh/
-     VISUAL-CONTRACT.md`). The same three numbers are recorded as
-     `mapping.densityCssPx` in `reference-manifest.json`, which is where
+     27px, not the September 6 33px default: after the pane chrome landed,
+     the user compared the live product to the workspace mockup on
+     September 7 2026 evening and judged default icons, listing type and
+     row pitch all too large. Compact/default/comfortable therefore become
+     22/27/33 CSS pixels — one step denser, same three stored density IDs.
+     The same three numbers are recorded as `mapping.densityCssPx` in
+     `reference-manifest.json`, which is where
      `src/styles/densityTokens.test.ts` reads its expectations from, and the
      comparison harness maps one reference pixel to one CSS pixel against
-     them. The three stored density IDs are unchanged. */
-  --row-height: 33px;
+     them. VISUAL-CONTRACT.md records both the September 6 measurement
+     conflict and this pane-redesign correction. */
+  --row-height: 27px;
   --row-padding-x: var(--space-2);
-  --row-icon: 14px;
+  --row-icon: 16px;
+  /* Chrome glyphs (drive menu, breadcrumbs, refresh, filter toggle) stay
+     a compact 14px regardless of the listing icon-size axis, so a large
+     file icon cannot inflate the path strip. */
+  --chrome-icon: 14px;
 
   /* ---- radii ----
      Chrome rounds, data stays square-ish: rows and tabs get small radii,
@@ -103,6 +108,10 @@
   /* Dialogs round one step further than controls do — measured off the
      settings dialog in `appearance-settings.png`. */
   --radius-lg: 10px;
+
+  /* Pane splitter: measured 9 CSS px from daylight-workspace.png `splitter`
+     ([764, 115, 9, 739]). One reference pixel = one CSS pixel. */
+  --pane-splitter-width: 9px;
 
   /* ---- control shape ----
      One height for every compact control the reference draws in a strip: the
@@ -116,11 +125,10 @@
   --surface-raised: oklch(0.245 0.009 255);
   --surface-sunken: oklch(0.175 0.007 255);
   --surface-hover: oklch(0.28 0.01 255);
-  /* The pane-framing strips that are NOT the listing surface. Two consumers
-     today (base.css): `.tabstrip`, the per-pane tab strip, and
-     `.panel__capacity`, the capacity strip — which sits at the pane top, not
-     in a footer; the reference's footer capacity is workspace-pane-redesign's
-     and there is no toolbar in the render at all.
+  /* The pane-framing strips that are NOT the listing surface. Consumers
+     today (base.css): `.tabstrip`, `.panel__footer` (capacity lives here,
+     once per pane), and the pane splitter. There is no toolbar in the
+     render yet (workspace-shell-redesign).
      The per-theme values come from the approved references
      (reference-manifest.json `toolbar`/`left-tabs`/`right-tabs`/`left-footer`
      surface samples): Daylight measures those strips at the pale chrome grey
@@ -240,19 +248,20 @@
 }
 
 /**
- * Row density modes (ADR-0072, at the September 6 2026 approved grid — see
- * `--row-height` above). `ui.density` sets `data-density` on the root (absent
- * means the default 33px grid in the base block); each mode re-picks that one
- * row-grid token, and the virtualized panel re-reads `--row-height` when the
- * attribute changes — the token stays the one definition of row geometry.
- * Orthogonal to the theme attribute: any theme composes with any density.
+ * Row density modes (ADR-0072, at the September 7 2026 pane-redesign grid —
+ * see `--row-height` above). `ui.density` sets `data-density` on the root
+ * (absent means the default 27px grid in the base block); each mode re-picks
+ * that one row-grid token, and the virtualized panel re-reads `--row-height`
+ * when the attribute changes — the token stays the one definition of row
+ * geometry. Orthogonal to the theme attribute: any theme composes with any
+ * density.
  */
 :root[data-density="compact"] {
-  --row-height: 27px;
+  --row-height: 22px;
 }
 
 :root[data-density="comfortable"] {
-  --row-height: 39px;
+  --row-height: 33px;
 }
 
 /**
@@ -263,15 +272,14 @@
  * above re-pick `--row-height` and nothing else, so the two choices compose
  * freely and changing one cannot move the other's geometry. `base.css` clamps
  * `.row__icon` inside the row box, so an icon larger than its row draws
- * smaller rather than making the row taller. At the approved 27/33/39px grid
- * no nominal icon exceeds even the compact row any more, so the clamp is a
- * standing guarantee rather than a case that fires today —
- * `scripts/check-icon-clamp.mjs` synthesizes an over-large icon so it keeps
- * proving the clamp instead of passing vacuously. The numbers here are held
- * to `theme.ts`'s `ICON_SIZE_PX` by `iconSizeTokens.test.ts`.
+ * smaller rather than making the row taller. Medium is 16px — the mockup's
+ * listing glyph — on the 27px default row. All three shipped sizes fit
+ * compact 22px rows; `scripts/check-icon-clamp.mjs` still synthesizes an
+ * over-large icon so the clamp stays proven.
+ * `iconSizeTokens.test.ts` holds these numbers to `theme.ts`'s `ICON_SIZE_PX`.
  */
 :root[data-icon-size="small"] {
-  --row-icon: 12px;
+  --row-icon: 14px;
 }
 
 :root[data-icon-size="large"] {

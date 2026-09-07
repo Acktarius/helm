@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-import { activateTabCommand, closeTabCommand } from "./tabActions";
+import { activateTabCommand, closeTabCommand, newTabCommand } from "./tabActions";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const mainSource = readFileSync(resolve(here, "../main.tsx"), "utf8");
@@ -48,6 +48,10 @@ describe("opaque tab command mapping", () => {
     expect(command.id).not.toBe("tab.activate");
     expect(JSON.stringify(command)).not.toContain("panel.switch");
   });
+
+  it("maps new tab to tab.new without a tab argument", () => {
+    expect(newTabCommand()).toEqual({ id: "tab.new" });
+  });
 });
 
 describe("Pane tab controls", () => {
@@ -85,11 +89,20 @@ describe("Pane tab controls", () => {
 
     expect(precedingSource).toContain("props.pane.tabs.length > 1");
   });
+
+  it("exposes a new-tab control and an Active pane mark", () => {
+    const add = tagWithClass("tabstrip__new");
+    expect(add).toMatch(/^<button\b/);
+    expect(add).toContain('type="button"');
+    expect(add).toContain("props.onNewTab(props.pane.active_tab)");
+    expect(paneSource).toContain("tabstrip__active-mark");
+    expect(paneSource).toContain("Active pane");
+  });
 });
 
 describe("App tab command orchestration", () => {
   function handlerSource(
-    name: "activateTab" | "closeTab",
+    name: "activateTab" | "closeTab" | "newTab",
     nextMarker: string,
   ): string {
     const start = mainSource.indexOf(`async function ${name}(`);
@@ -115,7 +128,7 @@ describe("App tab command orchestration", () => {
   it("executes close without activation and routes refresh/errors", () => {
     const handler = handlerSource(
       "closeTab",
-      "async function routePointerFromMouse(",
+      "async function newTab(",
     );
 
     expect(handler).toContain("closeTabCommand(tab)");
@@ -125,5 +138,17 @@ describe("App tab command orchestration", () => {
     expect(handler).toContain(
       "setMessage(err instanceof Error ? err.message : String(err))",
     );
+  });
+
+  it("activates the addressed pane tab before opening a new tab", () => {
+    const handler = handlerSource(
+      "newTab",
+      "async function routePointerFromMouse(",
+    );
+
+    expect(handler).toContain("activateTabCommand(tab)");
+    expect(handler).toContain("newTabCommand()");
+    expect(handler).toContain("await execute(activate.id, activate.args)");
+    expect(handler).toContain("await execute(command.id)");
   });
 });

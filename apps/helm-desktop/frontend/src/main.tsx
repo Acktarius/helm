@@ -147,7 +147,7 @@ import {
   paneSplitFromSettings,
   persistPaneSplitSetting,
 } from "./panel/paneSplitPersistence";
-import { activateTabCommand, closeTabCommand } from "./panel/tabActions";
+import { activateTabCommand, closeTabCommand, newTabCommand } from "./panel/tabActions";
 import { pointerCommandPlan, type PointerModifiers } from "./panel/pointerRoute";
 import {
   executedPaneTab,
@@ -348,6 +348,8 @@ function Pane(props: {
   onActivateTab: (tab: number) => void;
   /** Tabstrip ✕ — closes the named tab (by opaque id), active or not. */
   onCloseTab: (tab: number) => void;
+  /** Tabstrip + — new tab in this pane, addressed through the active tab. */
+  onNewTab: (tab: number) => void;
   /** Row single click: route its index and native selection modifiers. */
   onRowClick: (side: PaneSide, index: number, modifiers: PointerModifiers) => void;
   /** Row double-click: cursor there, then enter. */
@@ -454,6 +456,21 @@ function Pane(props: {
             </span>
           )}
         </For>
+        <button
+          type="button"
+          class="tabstrip__new"
+          aria-label={`New ${props.pane.side} pane tab`}
+          title="New tab"
+          onClick={() => props.onNewTab(props.pane.active_tab)}
+        >
+          <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+            <path d={phosphorPaths.plus} />
+          </svg>
+        </button>
+        <span class="tabstrip__active-mark" aria-hidden={props.active ? undefined : "true"}>
+          <span class="tabstrip__active-dot" />
+          Active pane
+        </span>
       </nav>
       <Show
         when={activeTab()}
@@ -3141,6 +3158,21 @@ function App(props: AppProps) {
     }
   }
 
+  /** Address this pane's active tab, then open a new tab in that column. */
+  async function newTab(tab: number) {
+    setMessage(null);
+    try {
+      const activate = activateTabCommand(tab);
+      await execute(activate.id, activate.args);
+      handleExecutedCommand(activate.id);
+      const command = newTabCommand();
+      await execute(command.id);
+      handleExecutedCommand(command.id);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   /**
    * Execute the pure pointer plan in order. An inactive-pane switch must land
    * in the Workspace snapshot before the index command's light refresh, or
@@ -3687,6 +3719,7 @@ function App(props: AppProps) {
                   onQuickViewBarClosed={() => focusPaneRows(resolveActiveSide())}
                   onActivateTab={(tab) => void activateTab(tab)}
                   onCloseTab={(tab) => void closeTab(tab)}
+                  onNewTab={(tab) => void newTab(tab)}
                   onRowClick={(side, index, modifiers) =>
                     void routePointerFromMouse(side, index, modifiers)
                   }
@@ -3721,6 +3754,7 @@ function App(props: AppProps) {
                   onQuickViewBarClosed={() => focusPaneRows(resolveActiveSide())}
                   onActivateTab={(tab) => void activateTab(tab)}
                   onCloseTab={(tab) => void closeTab(tab)}
+                  onNewTab={(tab) => void newTab(tab)}
                   onRowClick={(side, index, modifiers) =>
                     void routePointerFromMouse(side, index, modifiers)
                   }

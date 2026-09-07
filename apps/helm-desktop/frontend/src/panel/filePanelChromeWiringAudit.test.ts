@@ -16,7 +16,7 @@ describe("FilePanel breadcrumb/location production AST audit", () => {
     expect(audit(panel, unit, controller.replace("path: target", 'path: target.split("/")[0]'))).not.toEqual([]);
   });
   it("retains named Location breadcrumb separator mutations", () => {
-    expect(audit(panel.replace('snapshot().breadcrumbs[0]?.label !== "/"', "false"))).not.toEqual([]);
+    expect(audit(panel.replace("index() > 0", "false"))).not.toEqual([]);
   });
   it("retains visual glyph, exact live aria-current, and production action wiring mutations", () => {
     expect(audit(panel.replace('providerGlyph(snapshot().provider_kind).paths', 'providerGlyph("Unknown").paths'))).not.toEqual([]);

@@ -109,7 +109,7 @@ export const EXPLICIT_DENSITIES: Set<ExplicitDensity> = new Set(
 );
 
 /** The `data-density` attribute value to set, or `null` to remove it
- *  (default density — the shipped 33px grid needs no attribute). */
+ *  (default density — the shipped 27px grid needs no attribute). */
 export type DensityAttribute = ExplicitDensity | null;
 
 /**
@@ -172,13 +172,13 @@ export const EXPLICIT_ICON_SIZES: Set<ExplicitIconSize> = new Set(
  * one place. `src/styles/iconSizeTokens.test.ts` holds the stylesheet to
  * these values, so the two cannot drift.
  *
- * `medium` is deliberately the size the default row density has always drawn,
- * so decoupling icon size from density changes nothing for a user who never
- * picks one.
+ * `medium` is the mockup's ~16px listing glyph on the 27px default row.
+ * Compact 22px rows still fit all three shipped sizes; the clamp stays
+ * because a synthetic over-large icon must not grow the row.
  */
 export const ICON_SIZE_PX: Record<IconSizeChoice, number> = {
-  small: 12,
-  medium: 14,
+  small: 14,
+  medium: 16,
   large: 20,
 };
 

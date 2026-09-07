@@ -19,7 +19,7 @@ function fileRowHoverSelectors(source: string): string[] {
 }
 
 describe("file row hover styles", () => {
-  it("keeps pointer hover visually passive", () => {
-    expect(fileRowHoverSelectors(cssSource)).toEqual([]);
+  it("paints hover only on unselected rows so the keyboard target stays put", () => {
+    expect(fileRowHoverSelectors(cssSource)).toEqual([".row:hover:not(.row--selected)"]);
   });
 });

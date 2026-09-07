@@ -170,7 +170,7 @@ describe("the listing row", () => {
   });
 
   it("reads at the measured listing size", () => {
-    expect(row["font-size"]).toBe("var(--text-base)");
+    expect(row["font-size"]).toBe("var(--text-xs)");
   });
 
   it("carries its hairline as paint, never as a border that would resize the box", () => {
@@ -215,21 +215,22 @@ describe("the pane chrome surfaces the reference measures", () => {
     expect(styleOf(".tabstrip__tab")["font-size"]).toBe("var(--text-chrome)");
   });
 
-  it("marks the active tab and the active pane with the brass EDGE role", () => {
-    expect(styleOf(".tabstrip__tab--active")["box-shadow"]).toBe("inset 0 2px 0 var(--accent-edge)");
-    expect(styleOf('.pane[data-active="true"] .panel__chrome')["border-bottom-color"]).toBe(
-      "var(--accent-edge)",
+  it("marks the active tab with the blue underline and the active pane with the brass EDGE role", () => {
+    expect(styleOf(".tabstrip__tab--active")["box-shadow"]).toBe("inset 0 -2px 0 var(--action)");
+    expect(styleOf('.pane[data-active="true"] .tabstrip')["box-shadow"]).toBe(
+      "inset 0 2px 0 var(--accent-edge)",
     );
   });
 
   it("puts the path/filter strip and the column header on the listing surface", () => {
-    expect(styleOf(".panel__filter").background).toBe("var(--surface-base)");
+    expect(styleOf(".panel__path-filter").background).toBe("var(--surface-base)");
     expect(styleOf(".panel__sort").background).toBe("var(--surface-base)");
     expect(styleOf(".panel__sort")["font-size"]).toBe("var(--text-chrome)");
   });
 
-  it("puts the capacity strip on the framing-strip surface, at its own measured size", () => {
-    expect(styleOf(".panel__capacity").background).toBe("var(--surface-chrome)");
+  it("puts the pane footer on the framing-strip surface, at its measured 36px height", () => {
+    expect(styleOf(".panel__footer").background).toBe("var(--surface-chrome)");
+    expect(styleOf(".panel__footer").height).toBe("36px");
     expect(styleOf(".panel__capacity")["font-size"]).toBe("var(--text-sm)");
   });
 });

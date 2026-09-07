@@ -24,7 +24,9 @@ describe("remote provider chip identity", () => {
   it("renders the core label and chooses the accent from provider kind only", () => {
     expect(providerPresentation("Sftp", "Team Vault").label).toBe("Team Vault");
     expect(panelSource).toContain("class={providerChipClass(snapshot().provider_kind)}");
-    expect(panelSource).toContain("<span>{provider().label}</span>");
+    expect(panelSource).toContain("data-testid={`pane-${props.side}-provider`}");
+    expect(panelSource).toContain("providerGlyph(snapshot().provider_kind).paths");
+    expect(panelSource).not.toContain("<span>{provider().label}</span>");
     expect(panelSource).not.toMatch(/snapshot\(\)\.(?:host|username|password|credential)/);
   });
 

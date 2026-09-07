@@ -175,42 +175,14 @@ interface LiveRegionDef {
   deferral?: Deferral;
 }
 
-/** Composition gaps every listing row carries, owned by the pane redesign.
- *  Recorded on each row region so a row never publishes a bare `match` while
- *  an undisclosed content difference stands. */
-const ROW_CONTENT_GAP =
-  'Name shows the stem only with the extension in its own Ext cell ("architecture" + "pdf") where the reference writes the full "architecture.pdf" in Name, and the reference draws a per-row selection checkbox the render has no column for';
-const ROW_CONTENT_SCOPE = "workspace-pane-redesign/design.md:13 (decision 1, the shared header/row grid) and :14 (decision 2, full names plus the Ext column) with PLAN.md § Scope decisions";
-
-const rowContentDeferral = (): Deferral => ({
-  change: "workspace-pane-redesign",
-  gap: ROW_CONTENT_GAP,
-  scope: ROW_CONTENT_SCOPE,
-});
-
 const PANE_DEFS = (side: "left" | "right"): Record<string, LiveRegionDef> => ({
   [`${side}-tabs`]: {
     selectors: [`nav.tabstrip[aria-label="${side} pane tabs"]`],
     singleElement: true,
-    deferral: {
-      change: "workspace-pane-redesign",
-      gap: "one directory tab only; no new-tab control, second tab or Active-pane label yet; and the active tab is marked with a brass inset edge (`--accent-edge`) where the reference draws a blue underline (DESIGN.md § Colors) — a state-indicator treatment inherited from before this change, not re-picked here",
-    },
   },
   [`${side}-path-filter`]: {
-    selectors: [
-      `.pane[data-side="${side}"] .panel__chrome`,
-      `[data-testid="pane-${side}-capacity"]`,
-      `.pane[data-side="${side}"] .panel__filter`,
-    ],
-    // The capacity strip is raised chrome sitting between the two base
-    // strips; the reference's strip surface is the listing surface, so the
-    // surface sample comes from the chrome strip alone.
-    sampleSelectors: [`.pane[data-side="${side}"] .panel__chrome`],
-    deferral: {
-      change: "workspace-pane-redesign",
-      gap: "capacity strip sits above the filter strip at the pane top instead of once in the footer; filter is its own strip",
-    },
+    selectors: [`.pane[data-side="${side}"] .panel__path-filter`],
+    singleElement: true,
   },
   [`${side}-columns`]: {
     selectors: [`.pane[data-side="${side}"] .panel__sort`],
@@ -220,15 +192,10 @@ const PANE_DEFS = (side: "left" | "right"): Record<string, LiveRegionDef> => ({
     selectors: [`[data-testid="pane-${side}-rows"] .row:nth-of-type(2)`],
     singleElement: true,
     iconColumn: side,
-    deferral: rowContentDeferral(),
   },
   [`${side}-footer`]: {
-    selectors: [`[data-testid="pane-${side}-capacity"]`],
+    selectors: [`[data-testid="pane-${side}-footer"]`],
     singleElement: true,
-    deferral: {
-      change: "workspace-pane-redesign",
-      gap: "no pane footer exists; the capacity strip is at the pane top and there is no per-pane selection summary",
-    },
   },
 });
 
@@ -249,25 +216,16 @@ const WORKSPACE_DEFS: Record<string, LiveRegionDef> = {
     selectors: ['.pane[data-side="left"] .row.row--cursor'],
     singleElement: true,
     iconColumn: "left",
-    deferral: rowContentDeferral(),
   },
   "left-selected-row": {
     // Two rows are selected in the reference state, so this is deliberately
     // a union of both — the one region here that is not a single element.
     selectors: ['.pane[data-side="left"] .row.row--selected'],
     iconColumn: "left",
-    deferral: rowContentDeferral(),
   },
   splitter: {
     selectors: ['[data-testid="pane-separator"]'],
     singleElement: true,
-    deferral: {
-      change: "workspace-pane-redesign",
-      gap:
-        "the render draws a 4px `--border-strong` rule where the reference draws a 9px strip in a near-surface tone — a border-role tone about 46/255 lighter than the reference strip in Daylight and 46/255 darker in Night, plus the width and the drag-affordance geometry that goes with it",
-      ownsSurface: true,
-      scope: "workspace-pane-redesign/design.md:13 (decision 1 names the splitter)",
-    },
   },
   activity: {
     selectors: ['[data-testid="global-activity-row"]'],
@@ -1044,10 +1002,7 @@ async function recordRowsBlock(args: {
     surfaceDelta: delta,
     tolerance: SURFACE_TOLERANCE,
     pitch: { live: args.diffs.every((d) => d === args.expectedPitch) ? args.expectedPitch : args.diffs[0]!, expected: args.expectedPitch },
-    // Every row in the block carries the same undisclosed content gap the
-    // single-row regions do, so the block cannot publish a bare `match`
-    // either: the surface and the pitch are exact, the row content is not.
-    deferral: rowContentDeferral(),
+    deferral: null,
     correction: null,
     supplemental: null,
   });
@@ -1160,15 +1115,9 @@ async function recordIconBox(args: {
       (liveReading.verticalCentreOffset - referenceReading.verticalCentreOffset).toFixed(2),
     ),
   };
-  // A departure this size is a visible change to the shipped `medium` icon
-  // size, which the September 6 user decision explicitly does not authorize
-  // ("does not authorize ... changes to the independent icon-size setting").
-  // Put to the user with this measurement on 2026-09-07: resolve the icon
-  // scale in workspace-pane-redesign, which owns row composition, and keep
-  // the foundation inside its approved scope. So this stays a measured
-  // `limit` — never a `match`, and never silently dropped.
-  // So it is recorded as a measured limit awaiting a user decision, not
-  // silently fixed and not silently passed.
+  // Pane redesign ships medium at 16px on the 27px default row.
+  // Remaining size delta, if any, is a measured limit — not an unauthorized
+  // axis change.
   const withinOnePixel = Math.abs(sizeDelta[0]!) <= 1 && Math.abs(sizeDelta[1]!) <= 1;
   regionsFile.iconBoxes[id] = {
     capture: args.capturePath.slice(args.capturePath.indexOf("foundation/")),
@@ -1190,7 +1139,7 @@ async function recordIconBox(args: {
           reason:
             `icon box ${liveIcon[2]}x${liveIcon[3]}px (--row-icon ${args.live.token}, ${liveReading.widthOverRowHeight} of the ${args.rowHeight}px row) against the reference's drawn extent ` +
             `${refBox[2]}x${refBox[3]}px (${referenceReading.widthOverRowHeight} of its ${region.bounds[3]}px row); left inset Δ ${alignmentDelta.leftInset}px, vertical centre Δ ${alignmentDelta.verticalCentre}px. ` +
-            "Closing this means changing the shipped `medium` icon size, which the September 6 user decision explicitly does not authorize. Put to the user on 2026-09-07 with this measurement: the icon scale is deferred to workspace-pane-redesign, which owns row composition, rather than re-picking the independent icon-size axis inside the foundation",
+            "workspace-pane-redesign ships medium at 16px; remaining box delta is a measured limit",
         }) satisfies RegionVerdict,
   };
 }
@@ -1789,7 +1738,7 @@ test.describe("foundation region evidence", () => {
         "System-theme resolution and the neutral Dark tile are not captured here; the reference's additional-themes disclosure is workspace-settings-redesign's.",
         `The fn bar is held at --text-sm. Measured, not assumed: ${shippedStep.truncated} of the ${shippedStep.labels} full registry titles ellipsise at EVERY step from ${fnBarType!.steps[0]!.size} to ${fnBarType!.steps[fnBarType!.steps.length - 1]!.size} at ${fnBarType!.viewportWidth}px and no step overflows the document, so the step does not fix truncation — it only changes how much of each title survives (mean visible ${fnBarType!.steps.map((step) => `${step.size} ${(step.meanVisibleFraction * 100).toFixed(0)}%`).join(", ")}). The reference's 16px bar draws short labels, which are workspace-shell-redesign's. Full table in regions.json \`typography.fn-bar\`.`,
         "Host icon theme is Mint-Y-Sand: folder artwork is tan where the reference's is blue (enumerated correction 8) — glyph artwork is disclosed, not compared.",
-        "Icon BOX is compared and does not match: the live row icon is 14x14px (0.42 of the 33px row) where the reference draws a 29x26px glyph (0.88 of its row). Closing that means changing the shipped `medium` icon size, which the September 6 user decision explicitly does not authorize. The measurement was put to the user on 2026-09-07, who chose to keep the foundation inside its approved scope and let workspace-pane-redesign resolve the icon scale against the reference; the readings stay recorded here as a measured limit, not a pass (regions.json `iconBoxes`).",
+        "Icon BOX is compared against the pane-redesign medium size (16px). Remaining delta, if any, is recorded as a measured limit in regions.json `iconBoxes`. Host glyph artwork stays disclosed (enumerated correction 8).",
         "The reference's night left-ordinary row and both Daylight state rows (cursor, selected) cannot yield an isolated icon extent — the cursor outline and the selection fill cross the icon column — so the icon-box comparison is measured on the ordinary rows and recorded as a limit elsewhere.",
         "Job states: the strip is captured idle in every pinned reference state and once more with a REAL copy job held parked on a real filename collision (`activity-real-job`). Paused, conflicted, recovered, failed, indeterminate and multi-job strips are NOT captured here — the acceptance matrix's remaining job states are unverified runtime coverage for workspace-shell-redesign, which owns the strip.",
         "Per-region text ink is compared probe-to-probe, but it is not a colour-equality test: the median moves with glyph coverage and antialiasing, and the two probes hold different words. Regions whose live geometry cannot host an equivalent probe record `ink.live = null` with the reason.",
@@ -2198,7 +2147,7 @@ test.describe("foundation region evidence", () => {
     // Restore the fixture's pinned default for a clean handoff.
     await page.locator('[data-testid="appearance-density-default"]').click();
     // Default density is the ABSENCE of the attribute (tokens.css: absent
-    // means the default 33px grid) — the picker removes it.
+    // means the default 27px grid) — the picker removes it.
     await expect(async () => {
       expect(await page.getAttribute("html", "data-density")).toBeNull();
     }).toPass({ timeout: 15_000 });
@@ -2596,9 +2545,8 @@ test.describe("foundation region evidence", () => {
           expect(entry.captures.sideBySide, `${theme}/${id} has no side-by-side`).not.toBeNull();
         }
       }
-      // No row region may publish a bare `match`: the render splits the
-      // filename across Name/Ext and draws no selection checkbox, and those
-      // gaps belong in the verdict, not only in the pixels.
+      // Pane-owned row composition is now live: full names, checkboxes, and
+      // the measured icon box. A fail still fails; a match is allowed.
       for (const id of [
         "left-ordinary-row",
         "right-ordinary-row",
@@ -2611,8 +2559,8 @@ test.describe("foundation region evidence", () => {
         expect(entry, `${theme}/${id} has no reading`).toBeDefined();
         expect(
           entry.verdict.kind,
-          `${theme}/${id} publishes a bare "${entry.verdict.kind}" while the row content gap is undisclosed`,
-        ).toBe("deferred");
+          `${theme}/${id} verdict failed: ${JSON.stringify(entry.verdict)}`,
+        ).not.toBe("fail");
       }
       // The activity strip differs from the reference in content, so it is
       // not a match in either theme.

@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workspace pane redesign — operator brief</title>
+<style>
+  body { max-width: 48rem; margin: 2rem auto; padding: 0 1rem;
+         font-family: system-ui, sans-serif; line-height: 1.55; color: #1a1a1a; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.15rem; margin-top: 1.8rem; }
+  li { margin: 0.25rem 0; }
+  pre.mermaid { background: #f6f7f9; padding: 0.75rem; border-radius: 6px; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+<h1>Workspace pane redesign</h1>
+
+<h2>TL;DR</h2>
+<p>Both file panes are rebuilt to match the approved Daylight and Night
+workspace images: tabs, path and filter on one strip, full filenames, larger
+coloured icons, a distinct blue selection versus brass cursor, and a single
+capacity readout in the footer. Navigation, sorting, filtering and the
+independent cursor/selection model stay the same. Settings and the shared
+colour tokens are already in place; this change is the panes themselves.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>Tabs with a blue underline on the active tab, a + control that opens a
+      new tab in that pane, and an “Active pane” mark on the focused side.</li>
+  <li>Path and filter on one row. Filter placeholder “Filter files…”. At
+      narrow splits the filter drops to its own row so the path stays usable.</li>
+  <li>Name shows the complete filename; Ext stays a separate column with the
+      same last-non-leading-dot rule and sort as today.</li>
+  <li>Selection is a blue fill; the keyboard cursor is a brass outline. Both
+      remain visible in the inactive pane, quieter. Hover does not steal the
+      keyboard cursor.</li>
+  <li>One footer per pane: selection/count on the left, free-of-total capacity
+      and meter on the right. Duplicate header capacity is gone.</li>
+  <li>Row icons sized to the approved listing (about 0.85 of row height at
+      default), still using the existing system theme with the bundled
+      fallback. Small/medium/large remain independent of density.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Core still owns listings, cursor, selection, sort and filter. The desktop
+only changes how those snapshots are laid out. Refresh, locations and new-tab
+still address the pane they sit on, even if it was not focused. Capacity still
+comes from the existing cache; nothing new is polled. Screenshots of both
+panes are compared region-by-region against the immutable references.</p>
+<pre class="mermaid">
+flowchart TB
+  Tabs[Tabs + new tab + active mark] --> Path[Path and filter]
+  Path --> Headers[Name Ext Size Modified]
+  Headers --> Rows[Full names, icons, selection, cursor]
+  Rows --> Footer[Count/selection + capacity]
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>Filenames include the extension in the Name column, as in the pictures.</li>
+  <li>Free space moves to the bottom of each pane.</li>
+  <li>You can open a tab with the + on that pane’s tab strip (Ctrl+T still
+      works on the focused pane).</li>
+  <li>Toolbar, activity strip and function-key bar wait for the next change.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>Icon artwork still depends on the host theme; we compare box size and
+      colour, and disclose glyph differences.</li>
+  <li>Footer selection bytes are counted from the visible window, not a new
+      full-directory query.</li>
+  <li>Large icons clamp on compact 27px rows so medium and large can look the
+      same at that density.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Main toolbar, activity strip and shortcut bar (workspace-shell-redesign).</li>
+  <li>New VFS queries, thumbnails, or changing core selection semantics.</li>
+  <li>Changing stored density or icon-size IDs, or the default theme.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ul>
+  <li>Inventory and failing tests first (2 tasks).</li>
+  <li>Rebuild pane chrome, names, footer, icons and states (6 tasks).</li>
+  <li>Product-loop tests, region comparison, docs (4 tasks).</li>
+</ul>
+</body>
+</html>

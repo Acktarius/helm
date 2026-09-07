@@ -37,6 +37,11 @@ export function paneRefreshTestId(side: PaneSide): string {
   return `pane-${side}-refresh`;
 }
 
+/** Per-pane footer below the listing. */
+export function paneFooterTestId(side: PaneSide): string {
+  return `pane-${side}-footer`;
+}
+
 /** Centred listing-state overlay inside the pane's row viewport. */
 export function paneListingStateTestId(side: PaneSide): string {
   return `pane-${side}-listing-state`;

@@ -32,9 +32,10 @@ import { createFilePanelForcedRefreshEffect } from "./filePanelForcedRefresh";
 import { createStatusController, filterMatchStatus } from "./quickFilter";
 import { registerQuickFilter } from "./quickFilterFocus";
 import { panelEmptyCopy, panelState, panelStatus, panelWorkingIndicator } from "./panelState";
-import { paneBackTestId, paneBreadcrumbTestId, paneCancelTestId, paneDriveMenuTestId, paneListingStateTestId, paneProgressTestId, paneRefreshTestId, paneRetryTestId, paneRowsTestId, paneSortTestId } from "./paneTestIds";
+import { paneBackTestId, paneBreadcrumbTestId, paneCancelTestId, paneDriveMenuTestId, paneFooterTestId, paneListingStateTestId, paneProgressTestId, paneRefreshTestId, paneRetryTestId, paneRowsTestId, paneSortTestId } from "./paneTestIds";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { paneCapacityPresentation } from "./paneCapacity";
+import { paneSelectionSummary } from "./paneFooter";
 import { providerChipClass, providerGlyph, providerPresentation } from "./paneLocations";
 import { paneSortHeaders, type VisibleSortKey } from "./sortHeaders";
 import { fileNameParts } from "./fileNameParts";
@@ -76,7 +77,7 @@ import { formatModified, formatSize } from "./format";
 function readRowHeightToken(): number {
   const raw = getComputedStyle(document.documentElement).getPropertyValue("--row-height");
   const parsed = Number.parseFloat(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 33;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 27;
 }
 
 function roleClass(row: Row): string {
@@ -199,6 +200,8 @@ export function FilePanel(props: FilePanelProps) {
   const held = projectionState.held;
   const [failure, setFailure] = createSignal<string | null>(null);
   const draft = projectionState.draft;
+  const [filterOpen, setFilterOpen] = createSignal(false);
+  const filterExpanded = () => filterOpen() || draft().length > 0;
   const [statusMessage, setStatusMessage] = createSignal("");
   const [announcementCount, setAnnouncementCount] = createSignal(0);
   const capacityRevision = () => props.capacityRevision ?? 0;
@@ -206,6 +209,10 @@ export function FilePanel(props: FilePanelProps) {
 
   let scroller: HTMLDivElement | undefined;
   let filterInput: HTMLInputElement | undefined;
+  function focusFilter() {
+    setFilterOpen(true);
+    queueMicrotask(() => filterInput?.focus());
+  }
   const status = createStatusController(setStatusMessage);
   // The acceptance run needs a scroller to drive and a row count to check.
   // Registration is a no-op unless the run turned instrumentation on.
@@ -373,6 +380,12 @@ export function FilePanel(props: FilePanelProps) {
   // Cursor previews change at input rate. Row data changes only when a
   // bounded core window lands, so keep those object identities separate.
   const positioned = createMemo(() => placeRows(rows(), held()?.offset ?? 0, null));
+  const selectionSummary = createMemo(() =>
+    paneSelectionSummary({
+      total: listingTotal(),
+      selectedRows: positioned().filter((entry) => entry.row.selected).map((entry) => entry.row),
+    }),
+  );
   const renderedCursorOptionId = () => {
     const cursor = displayedCursorIndex();
     const offset = held()?.offset ?? 0;
@@ -453,7 +466,7 @@ export function FilePanel(props: FilePanelProps) {
       }
     });
 
-    onCleanup(registerQuickFilter(props.side, () => filterInput));
+    onCleanup(registerQuickFilter(props.side, () => ({ focus: focusFilter })));
     // A density change re-picks the `--row-height` token; re-read it, restore
     // the cursor's one-row safe margin at the new geometry, and re-fetch the
     // window the new row count implies.
@@ -600,6 +613,7 @@ export function FilePanel(props: FilePanelProps) {
 
   return (
     <div class="panel">
+      <div class="panel__path-filter">
       <Show when={chrome()}>
         {(snapshot) => {
           const provider = () => providerPresentation(snapshot().provider_kind, snapshot().provider_label);
@@ -616,12 +630,6 @@ export function FilePanel(props: FilePanelProps) {
                 <path d={phosphorPaths.driveMenu} />
               </svg>
             </button>
-            <div class={providerChipClass(snapshot().provider_kind)} data-testid={`pane-${props.side}-provider`}>
-              <svg class="panel__provider-icon" data-icon={provider().icon} viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-                <For each={providerGlyph(snapshot().provider_kind).paths}>{(path) => <path d={path} />}</For>
-              </svg>
-              <span>{provider().label}</span>
-            </div>
             {/* Fed find results are not a folder: the accent chip makes the
                 state unmistakable at a glance, and the query summary names
                 what produced it. Breadcrumbs stay — they still show the real
@@ -643,17 +651,50 @@ export function FilePanel(props: FilePanelProps) {
             <nav class="panel__breadcrumbs" aria-label={`${paneLabel()} location`} data-testid={`pane-${props.side}-breadcrumbs`}>
               <For each={snapshot().breadcrumbs}>{(crumb, index) =>
                 <>
-                  {/* The filesystem root supplies its own slash. A named
-                      Location root needs a separator before its first child. */}
-                  <Show when={index() > 1 || (index() === 1 && snapshot().breadcrumbs[0]?.label !== "/")}>
-                    <span class="panel__breadcrumb-separator" aria-hidden="true">/</span>
+                  <Show when={index() > 0}>
+                    <span class="panel__breadcrumb-separator" aria-hidden="true">
+                      <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor"><path d={phosphorPaths.caretRight} /></svg>
+                    </span>
                   </Show>
                   <button type="button" data-testid={paneBreadcrumbTestId(props.side, index())} data-target={crumb.target}
                     aria-current={index() === snapshot().breadcrumbs.length - 1 ? "location" : undefined}
-                    onClick={() => void navigateBreadcrumb(crumb.target)}>{crumb.label}</button>
+                    aria-label={crumb.label}
+                    onClick={() => void navigateBreadcrumb(crumb.target)}>
+                    <Show when={index() === 0} fallback={crumb.label}>
+                      <span class={providerChipClass(snapshot().provider_kind)} data-testid={`pane-${props.side}-provider`}>
+                        <Show
+                          when={crumb.label === "/" || snapshot().provider_kind === "System"}
+                          fallback={
+                            <svg class="panel__provider-icon" data-icon={provider().icon} viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                              <For each={providerGlyph(snapshot().provider_kind).paths}>{(path) => <path d={path} />}</For>
+                            </svg>
+                          }
+                        >
+                          <svg class="panel__breadcrumb-home" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                            <path d={phosphorPaths.house} />
+                          </svg>
+                        </Show>
+                        <Show when={crumb.label !== "/"}>{crumb.label}</Show>
+                      </span>
+                    </Show>
+                  </button>
                 </>
               }</For>
             </nav>
+            <button
+              type="button"
+              class="panel__filter-toggle"
+              data-testid={`pane-${props.side}-filter-toggle`}
+              aria-controls={`pane-${props.side}-quick-filter`}
+              aria-expanded={filterExpanded()}
+              aria-label={`${paneLabel()} quick filter`}
+              title="Filter files"
+              onClick={() => focusFilter()}
+            >
+              <svg class="panel__filter-toggle-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                <path d={phosphorPaths.magnifyingGlass} />
+              </svg>
+            </button>
             <button
               type="button"
               class="panel__refresh"
@@ -669,58 +710,31 @@ export function FilePanel(props: FilePanelProps) {
           </div>;
         }}
       </Show>
-      <section
-        class="panel__capacity"
-        data-testid={`pane-${props.side}-capacity`}
-        data-capacity-state={capacity().state}
-        data-total-bytes={capacity().totalBytes ?? undefined}
-        data-available-bytes={capacity().availableBytes ?? undefined}
-      >
-        <Show when={capacity().usedRatio != null}>
-          <div
-            class="panel__capacity-track"
-            data-testid={`pane-${props.side}-capacity-track`}
-            role="meter"
-            aria-label={`${paneLabel()} used space`}
-            aria-valuemin={0}
-            aria-valuemax={capacity().totalBytes!}
-            aria-valuenow={capacity().usedBytes!}
-            aria-valuetext={capacity().meterText!}
-          >
-            <span
-              class="panel__capacity-fill"
-              data-testid={`pane-${props.side}-capacity-fill`}
-              style={{ width: `${capacity().usedRatio! * 100}%` }}
-            />
-          </div>
-        </Show>
-        <Show
-          when={capacity().state === "known"}
-          fallback={<span class="panel__capacity-unavailable">{capacity().wideCopy}</span>}
-        >
-          <span class="panel__capacity-copy">
-            <span class="panel__capacity-used">
-              {capacity().usedCopy}<span class="panel__capacity-separator" aria-hidden="true"> · </span>
-            </span>
-            <span class="panel__capacity-free">{capacity().freeCopy}</span>
-          </span>
-        </Show>
-      </section>
-      <div class="panel__filter">
+      <div class="panel__filter" classList={{ "panel__filter--open": filterExpanded() }}>
         <label for={`pane-${props.side}-quick-filter`}>{paneLabel()} quick filter</label>
-        <input
-          id={`pane-${props.side}-quick-filter`}
-          ref={filterInput}
-          type="search"
-          data-testid={`pane-${props.side}-quick-filter`}
-          value={draft()}
-          aria-label={`${paneLabel()} quick filter`}
-          onInput={(event) => {
-            projectionState.editDraft(event.currentTarget.value);
-            void applyFilter(event.currentTarget.value);
-          }}
-          onKeyDown={(event) => void clearFilter(event)}
-        />
+        <span class="panel__filter-field">
+          <input
+            id={`pane-${props.side}-quick-filter`}
+            ref={filterInput}
+            type="search"
+            data-testid={`pane-${props.side}-quick-filter`}
+            value={draft()}
+            placeholder="Filter files..."
+            aria-label={`${paneLabel()} quick filter`}
+            onInput={(event) => {
+              projectionState.editDraft(event.currentTarget.value);
+              void applyFilter(event.currentTarget.value);
+            }}
+            onKeyDown={(event) => void clearFilter(event)}
+            onBlur={() => {
+              if (draft().length === 0) setFilterOpen(false);
+            }}
+          />
+          <svg class="panel__filter-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+            <path d={phosphorPaths.magnifyingGlass} />
+          </svg>
+        </span>
+      </div>
       </div>
       <p
         class="panel__status"
@@ -843,12 +857,23 @@ export function FilePanel(props: FilePanelProps) {
                         onContextMenu={(event) => openNativeContextMenu(event, entry().index)}
                       >
                         <span class="row__name-cell">
+                          <span
+                            class="row__check"
+                            classList={{ "row__check--on": entry().row.selected }}
+                            aria-hidden="true"
+                          >
+                            <Show when={entry().row.selected}>
+                              <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor">
+                                <path d={phosphorPaths.check} />
+                              </svg>
+                            </Show>
+                          </span>
                           <EntryIcon
                             row={entry().row}
                             path={bundledArt(iconPaths().get(fileTypeKey(entry().row)))}
                             src={themedArt(iconPaths().get(fileTypeKey(entry().row)))}
                           />
-                          <span class="row__name">{fileNameParts(entry().row).stem}</span>
+                          <span class="row__name">{entry().row.name}</span>
                         </span>
                         <span class="row__extension">{fileNameParts(entry().row).extension}</span>
                         <span class="row__size">{formatSize(entry().row)}</span>
@@ -929,6 +954,46 @@ export function FilePanel(props: FilePanelProps) {
           </div>
         </Show>
       </div>
+      <footer class="panel__footer" data-testid={paneFooterTestId(props.side)}>
+        <span class="panel__footer-summary" data-testid={`pane-${props.side}-summary`}>
+          {selectionSummary()}
+        </span>
+        <section
+          class="panel__capacity"
+          data-testid={`pane-${props.side}-capacity`}
+          data-capacity-state={capacity().state}
+          data-total-bytes={capacity().totalBytes ?? undefined}
+          data-available-bytes={capacity().availableBytes ?? undefined}
+        >
+          <Show
+            when={capacity().state === "known"}
+            fallback={<span class="panel__capacity-unavailable">{capacity().wideCopy}</span>}
+          >
+            <span class="panel__capacity-copy">
+              <span class="panel__capacity-free">{capacity().freeCopy}</span>
+              <span class="panel__capacity-used"> of {capacity().totalCopy}</span>
+            </span>
+          </Show>
+          <Show when={capacity().usedRatio != null}>
+            <div
+              class="panel__capacity-track"
+              data-testid={`pane-${props.side}-capacity-track`}
+              role="meter"
+              aria-label={`${paneLabel()} used space`}
+              aria-valuemin={0}
+              aria-valuemax={capacity().totalBytes!}
+              aria-valuenow={capacity().usedBytes!}
+              aria-valuetext={capacity().meterText!}
+            >
+              <span
+                class="panel__capacity-fill"
+                data-testid={`pane-${props.side}-capacity-fill`}
+                style={{ width: `${capacity().usedRatio! * 100}%` }}
+              />
+            </div>
+          </Show>
+        </section>
+      </footer>
     </div>
   );
 }

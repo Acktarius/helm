@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { paneBreadcrumbTestId, paneDriveMenuTestId, paneRefreshTestId, paneRowsTestId, paneSortTestId, paneTestId } from "./paneTestIds";
+import { paneBreadcrumbTestId, paneDriveMenuTestId, paneFooterTestId, paneRefreshTestId, paneRowsTestId, paneSortTestId, paneTestId } from "./paneTestIds";
 import type { PaneSide } from "../generated/api";
 
 describe("pane presentation test ids", () => {
@@ -33,5 +33,7 @@ describe("pane presentation test ids", () => {
     expect(paneDriveMenuTestId("right")).toBe("pane-right-drive-menu");
     expect(paneRefreshTestId("left")).toBe("pane-left-refresh");
     expect(paneRefreshTestId("right")).toBe("pane-right-refresh");
+    expect(paneFooterTestId("left")).toBe("pane-left-footer");
+    expect(paneFooterTestId("right")).toBe("pane-right-footer");
   });
 });

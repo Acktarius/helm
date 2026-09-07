@@ -44,6 +44,10 @@ const ROLES = {
   magnifyingGlass: "magnifying-glass.svg",
   checkCircle: "check-circle.svg",
   caretUp: "caret-up.svg",
+  caretRight: "caret-right.svg",
+  house: "house.svg",
+  plus: "plus.svg",
+  check: "check.svg",
 };
 
 function pathOf(file) {

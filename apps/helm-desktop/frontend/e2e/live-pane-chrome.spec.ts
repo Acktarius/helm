@@ -68,7 +68,8 @@ test.describe("live pane chrome in the real WebKit product", () => {
       await expect(refresh).toBeVisible();
       await expect(refresh).toHaveAttribute("aria-label", `Refresh ${side} pane (Ctrl+R)`);
       await expect(refresh).toHaveAttribute("title", "Refresh pane (Ctrl+R)");
-      await expect(pane.locator(`input[type="search"][aria-label="${paneLabel} quick filter"]`)).toBeVisible();
+      await expect(pane.getByTestId(`pane-${side}-filter-toggle`)).toBeVisible();
+      await expect(pane.locator(`input[type="search"][aria-label="${paneLabel} quick filter"]`)).toBeAttached();
       await expect(pane.locator('[role="status"][aria-live="polite"]')).toHaveCount(1);
       const listbox = pane.getByTestId(`pane-${side}-rows`);
       await expect(listbox).toHaveAttribute("role", "listbox");
@@ -122,7 +123,7 @@ test.describe("live pane chrome in the real WebKit product", () => {
       '[data-testid="pane-right-breadcrumbs"] button[aria-current="location"]',
       '[data-testid="pane-right-drive-menu"]',
       '[data-testid="pane-right-refresh"]',
-      '[data-testid="pane-right-quick-filter"]',
+      '[data-testid="pane-right-filter-toggle"]',
     ]) {
       const state = (await page.evaluate(`(() => {
         const control = document.querySelector(${JSON.stringify(selector)});

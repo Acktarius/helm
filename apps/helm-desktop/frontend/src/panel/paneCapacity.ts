@@ -1,5 +1,5 @@
 import type { PaneCapacity } from "../generated/api";
-import { formatBinaryBytes } from "./paneLocations";
+import { formatBytes } from "./format";
 
 export interface PaneCapacityPresentation {
   state: "known" | "pending" | "unavailable";
@@ -9,6 +9,7 @@ export interface PaneCapacityPresentation {
   usedRatio: number | null;
   usedCopy: string | null;
   freeCopy: string | null;
+  totalCopy: string | null;
   wideCopy: string;
   narrowCopy: string;
   meterText: string | null;
@@ -28,6 +29,7 @@ export function paneCapacityPresentation(
       usedRatio: null,
       usedCopy: null,
       freeCopy: null,
+      totalCopy: null,
       wideCopy: copy,
       narrowCopy: copy,
       meterText: null,
@@ -38,9 +40,9 @@ export function paneCapacityPresentation(
   const availableBytes = capacity.available_bytes;
   const usedBytes = Math.max(0, totalBytes - availableBytes);
   const usedRatio = totalBytes > 0 ? Math.min(1, usedBytes / totalBytes) : null;
-  const usedCopy = formatBinaryBytes(usedBytes);
-  const freeCopy = formatBinaryBytes(availableBytes);
-  const totalCopy = formatBinaryBytes(totalBytes);
+  const usedCopy = formatBytes(usedBytes);
+  const freeCopy = formatBytes(availableBytes);
+  const totalCopy = formatBytes(totalBytes);
 
   return {
     state: "known",
@@ -50,7 +52,8 @@ export function paneCapacityPresentation(
     usedRatio,
     usedCopy: `${usedCopy} used`,
     freeCopy: `${freeCopy} free`,
-    wideCopy: `${usedCopy} used · ${freeCopy} free`,
+    totalCopy,
+    wideCopy: `${freeCopy} free of ${totalCopy}`,
     narrowCopy: `${freeCopy} free`,
     meterText: usedRatio == null ? null : `${usedCopy} used, ${freeCopy} free, ${totalCopy} total`,
   };

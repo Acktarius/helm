@@ -53,8 +53,12 @@ describe("FilePanel capacity production wiring", () => {
   it("renders one always-mounted strip from the live pane chrome snapshot", () => {
     const parsed = filePanelRoot(panel);
     const direct = parsed.root.children.filter(ts.isJsxElement);
-    const strips = direct.filter((node) => attrText(parsed.source, node.openingElement, "class") === '"panel__capacity"');
+    const footers = direct.filter((node) => attrText(parsed.source, node.openingElement, "class") === '"panel__footer"');
+    const strips = elements(parsed.root).filter(
+      (node) => attrText(parsed.source, node.openingElement, "class") === '"panel__capacity"',
+    );
 
+    expect(footers).toHaveLength(1);
     expect(strips).toHaveLength(1);
     expect(panel).toContain('import { paneCapacityPresentation } from "./paneCapacity";');
     expect(panel).toContain("paneCapacityPresentation(chrome()?.capacity, capacityPending())");
@@ -86,7 +90,7 @@ describe("FilePanel capacity production wiring", () => {
   it("uses existing track and active-pane tokens with no component interaction", () => {
     expect(styles).toMatch(/\.panel__capacity-track\s*\{[^}]*background:\s*var\(--action-track\)/s);
     expect(styles).toMatch(/\.panel__capacity-fill\s*\{[^}]*background:\s*var\(--action\)/s);
-    expect(styles).toMatch(/\.pane\[data-active="false"\]\s+\.panel__capacity-fill\s*\{[^}]*background:\s*var\(--border-strong\)/s);
+    expect(styles).not.toMatch(/\.pane\[data-active="false"\]\s+\.panel__capacity-fill\s*\{/s);
     expect(panel).not.toContain("onClick={capacity");
     expect(panel).not.toContain('tabindex="0" class="panel__capacity');
   });

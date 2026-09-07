@@ -112,6 +112,7 @@ test.describe("V2-b complete discoverability workflows in packaged WebKit", () =
       { timeout: ASSERT_TIMEOUT_MS },
     );
 
+    await page.getByTestId("pane-left-filter-toggle").click();
     await page.getByTestId("pane-left-quick-filter").fill(fixture.filterNeedle);
     const filteredNames = page.getByTestId("pane-left-rows").locator(".row");
     await expect(filteredNames).toHaveCount(1);
@@ -296,8 +297,8 @@ test.describe("V2-b complete discoverability workflows in packaged WebKit", () =
       "fnbar-view-open",
       "fnbar-find-start",
       "fnbar-menu",
-      "pane-left-quick-filter",
-      "pane-right-quick-filter",
+      "pane-left-filter-toggle",
+      "pane-right-filter-toggle",
     ]) {
       await expect(page.getByTestId(testId)).toBeVisible();
     }

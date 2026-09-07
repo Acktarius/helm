@@ -96,11 +96,11 @@ following the OS preference. **Dark** is under **More themes** and opens
 automatically when it is already selected. Sidebar search finds settings
 across the four sections. A live sample shows the current theme, density, and
 icon size; **Done** closes the overlay. **Density** offers **Compact**,
-**Default**, and **Comfortable**, which set row height to 27px, 33px, and
-39px; all three stored density values are unchanged. Density and icon size
+**Default**, and **Comfortable**, which set row height to 22px, 27px, and
+33px; all three stored density values are unchanged. Density and icon size
 apply live and persist independently of each other.
 
-**Icon size** offers Small (12px), Medium (14px,
+**Icon size** offers Small (14px), Medium (16px,
 default), and Large (20px). It applies live and persists independently of row
 density; icons are clamped inside the row, so Large does not make Compact rows
 taller. The same setting is available through

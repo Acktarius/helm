@@ -4,10 +4,7 @@
  *
  * Two specs assert what a row and its icon measure in the running shell. Both
  * used to spell the numbers as literals (`18`), and both went stale the moment
- * the user approved the 27/33/39px grid (`design/workspace-refresh/
- * VISUAL-CONTRACT.md`, September 6 2026) — a spec that hard-codes the value it
- * is checking stops testing the product and starts testing whether someone
- * remembered to edit it.
+ * the density grid moved (`design/workspace-refresh/VISUAL-CONTRACT.md`).
  *
  * These derive the same numbers from `src/styles/tokens.css` and
  * `src/theme.ts`, the two places that actually define them, so the assertions

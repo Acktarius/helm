@@ -7,9 +7,9 @@
  * at the larger size clamped within the row" — drawn smaller, with row
  * height, column alignment and neighbouring rows untouched.
  *
- * At the user-approved 27/33/39px grid (VISUAL-CONTRACT.md, September 6
- * 2026) no *shipped* pair asks for that any more: the largest nominal icon is
- * 20px and the shortest row is 27px. That does not retire the clamp — it
+ * At the September 7 2026 pane-redesign grid (VISUAL-CONTRACT.md) no
+ * *shipped* pair asks for that any more: the largest nominal icon is
+ * 20px and the shortest row is 22px. That does not retire the clamp — it
  * retires the pair that used to exercise it, which would leave this gate
  * passing vacuously. So the nine real pairs are still measured (they prove
  * row height and icon size stay independent, which is the other half of the

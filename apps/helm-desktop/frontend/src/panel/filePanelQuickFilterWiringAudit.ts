@@ -43,7 +43,7 @@ export function auditFilePanelQuickFilterWiring(panelSource: string, orchestrato
   const clearBody = compact(clear?.body?.getText(panel) ?? "");
   if (clearBody !== '{if(event.key!=="Escape")return;event.preventDefault();event.stopPropagation();projectionState.editDraft("");constoutcome=awaitapplyFilter("");if(outcome==="published")scroller?.focus();}') issues.push("Escape must stop, clear its tab-bound draft, and focus rows only after publish");
   if (!panelBody.includes('role="alert"') || !panelBody.includes('tabindex="0"')) issues.push("separate alert and focusable row scroller are required");
-  if (!panelBody.includes("onCleanup(registerQuickFilter(props.side,()=>filterInput));")) issues.push("per-pane input registration cleanup is required");
+  if (!panelBody.includes("onCleanup(registerQuickFilter(props.side,()=>({focus:focusFilter})));")) issues.push("per-pane input registration cleanup is required");
 
   const method = returnedMethod(orchestrator, "createFilePanelSortOrchestrator", "filter");
   const methodBody = compact(method?.body?.getText(orchestrator) ?? "");

@@ -10,3 +10,7 @@ export function activateTabCommand(tab: number): TabCommand {
 export function closeTabCommand(tab: number): TabCommand {
   return { id: "tab.close", args: { tab } };
 }
+
+export function newTabCommand(): { id: "tab.new" } {
+  return { id: "tab.new" };
+}

@@ -61,6 +61,22 @@ to reach 4.5:1, and cursor outlines may be adjusted only as needed for 3:1.
 Record final values and contrast calculations; preserve the other reference
 colors and all unmodified visual requirements.
 
+## Pane-redesign density correction — September 7, 2026 (evening)
+
+After the pane chrome landed, the user compared the live product to the
+workspace mockup and judged default icons, listing type and row pitch all too
+large. Compact/default/comfortable therefore become 22/27/33 CSS pixels — one
+step denser than the September 6 grid, same three stored density IDs. Default
+listing icons are 16px (small 14 / large 20). Path-strip glyphs use a separate
+14px `--chrome-icon`, so the listing icon-size axis cannot inflate breadcrumbs.
+Per-pane filter is a magnifier that expands a field under the path strip rather
+than a permanent 12rem input on the breadcrumb line. Network location identity
+is the first breadcrumb (provider glyph + location nickname), not a separate
+chip. Capacity stays in the footer only.
+
+This supersedes the September 6 27/33/39 live defaults for the pane redesign
+without replacing the approved reference images or the 1:1 mapping.
+
 ## User sign-off on the further contrast corrections — September 7, 2026
 
 Implementing the September 6 approval surfaced three more roles whose reference

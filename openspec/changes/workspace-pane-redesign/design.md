@@ -31,4 +31,7 @@ Implement after settings to avoid concurrent edits to common row presentation. N
 
 ## Open Questions
 
-Only measured reference geometry and any user-resolved density conflict from foundation. No permission to change virtual row heights implicitly. Unpictured loading/error/remote states inherit the same system and require explicit captures.
+Resolved 2026-09-07 evening: live defaults were too large against the pane mockup.
+Compact/default/comfortable are 22/27/33px; listing icons 14/16/20px; chrome glyphs
+14px; per-pane filter is a magnifier that expands under the path strip. Unpictured
+loading/error/remote states still inherit the same system and require explicit captures.

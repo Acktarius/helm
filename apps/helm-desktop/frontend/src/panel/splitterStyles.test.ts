@@ -45,7 +45,7 @@ function assertResponsiveStyles(source: string): void {
   const responsivePanes = rule(responsive, ".panes");
   const narrowWidth = declaration(responsivePanes, "--pane-separator-width");
 
-  expect(defaultWidth).toMatch(/^var\(--space-[^)]+\)$/);
+  expect(defaultWidth).toBe("var(--pane-splitter-width)");
   expect(narrowWidth).toMatch(/^var\(--space-[^)]+\)$/);
   expect(narrowWidth).not.toBe(defaultWidth);
   expect(responsive).not.toMatch(/display\s*:\s*none/);
@@ -87,7 +87,7 @@ describe("splitter layout styles", () => {
       .split("\n")
       .find((line) => line.includes('"grid-template-columns"'));
 
-    expect(panes).toContain(`--pane-separator-width: var(--space-`);
+    expect(panes).toContain(`--pane-separator-width: var(--pane-splitter-width)`);
     expect(separator).toContain(`width: ${widthReference}`);
     expect(gridLine).toBeDefined();
     expect(gridLine!.match(/var\(--pane-separator-width\)/g)).toHaveLength(3);

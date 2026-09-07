@@ -217,8 +217,23 @@ Each rendered tab label SHALL be an actionable native control that dispatches di
 - **WHEN** the user clicks the close control on a background tab
 - **THEN** that tab closes without first changing the active tab or active pane
 
+### Requirement: File panes match the approved workspace references
+Both panes SHALL match the measured tabs, path/filter, headers, rows and footer of the Daylight/Night images using shared tokens and bounded core snapshots. Name text SHALL lead metadata; file-type color SHALL concentrate in existing themed icons. Active/inactive, selected/unselected, cursor/selected-cursor, hover and keyboard-focus states SHALL remain distinguishable, with blue selection and brass active cursor.
+
+#### Scenario: Cursor is independent of selected files
+- **WHEN** two rows are selected and the cursor moves to another row
+- **THEN** only selected rows keep selection fill while the cursor row has its distinct outline; selection is unchanged.
+
+#### Scenario: Inactive pane keeps state
+- **WHEN** focus switches to the opposite pane
+- **THEN** the former pane retains readable selection and cursor state with distinct inactive styling.
+
+#### Scenario: Presentation changes stay bounded
+- **WHEN** themes, density or icon size change on a large directory
+- **THEN** no full-directory frontend state, new enumeration, per-file metadata probe or row animation is introduced.
+
 ### Requirement: Panel chrome renders core-owned sort and path state
-Each file panel SHALL preserve its existing virtualized list/listbox semantics and render a native sort-button group labelled for that pane with Name, Ext, Size, and Modified buttons. Every button SHALL expose `aria-pressed`, an accessible label naming key and current direction, and a visible direction indicator; `aria-sort` MUST NOT be used. Breadcrumbs SHALL be labelled pane-specific `nav` landmarks built from `PaneChromeSnapshot`, with the current crumb carrying `aria-current="location"`. The breadcrumb row SHALL end with a pane-labelled clockwise refresh button that names the existing `Ctrl+R` shortcut. Activating either pane's button SHALL address that pane's exact active tab through the workspace-wide `CoreCommandGateway`, dispatch registered `nav.refresh`, and publish only that pane's fresh bounded chrome and listing projection; it MUST NOT depend on which pane was focused before activation. Directly below the breadcrumb row and above quick filter, each pane SHALL render a compact fixed-height capacity strip from the same live `PaneChromeSnapshot`, outside the virtualized listing rows. The desktop SHALL start one drive-cache hydration after mounting without holding its workspace lock during native probing, show a pending state until that request settles, and then trigger the existing chrome-only refresh for both panes. Header actions dispatch registered `view.sort {key}` and breadcrumb actions dispatch typed navigation through the gateway. Extension sort SHALL be visibly represented on its own Ext button.
+Each file panel SHALL preserve its existing virtualized list/listbox semantics and render a native sort-button group labelled for that pane with Name, Ext, Size, and Modified buttons. Every button SHALL expose `aria-pressed`, an accessible label naming key and current direction, and a visible direction indicator; `aria-sort` MUST NOT be used. Breadcrumbs SHALL be labelled pane-specific `nav` landmarks built from `PaneChromeSnapshot`, with the current crumb carrying `aria-current="location"`. Pane chrome SHALL expose a compact pane-labelled clockwise refresh action, directly or through its pane menu, that names the existing `Ctrl+R` shortcut. Activating either pane's button SHALL address that pane's exact active tab through the workspace-wide `CoreCommandGateway`, dispatch registered `nav.refresh`, and publish only that pane's fresh bounded chrome and listing projection; it MUST NOT depend on which pane was focused before activation. In its footer below the listing, each pane SHALL render one compact fixed-height capacity readout from the same live `PaneChromeSnapshot`, outside the virtualized listing rows. The desktop SHALL start one drive-cache hydration after mounting without holding its workspace lock during native probing, show a pending state until that request settles, and then trigger the existing chrome-only refresh for both panes. Header actions dispatch registered `view.sort {key}` and breadcrumb actions dispatch typed navigation through the gateway. Extension sort SHALL be visibly represented on its own Ext button.
 
 #### Scenario: Header toggles core sort with valid semantics
 - **WHEN** a user activates a visible sort button
@@ -228,25 +243,29 @@ Each file panel SHALL preserve its existing virtualized list/listbox semantics a
 - **WHEN** a user inspects and activates a parent breadcrumb
 - **THEN** the pane-labelled navigation has one current-location crumb and dispatches that parent's typed target
 
+#### Scenario: Network location identity lives on the first crumb
+- **WHEN** a pane is showing a named non-local location
+- **THEN** the first breadcrumb carries that location's provider glyph and nickname as one trail, with no separate provider chip beside the path
+
 #### Scenario: Either pane can refresh its own view
 - **WHEN** the user activates the refresh button in the inactive pane
 - **THEN** the desktop activates that pane's exact current tab, dispatches `nav.refresh`, and publishes its fresh bounded view without refreshing the other pane or adding a history entry
 
 #### Scenario: Known capacity is glanceable and accessible
 - **WHEN** a pane snapshot contains a nonzero total and available byte pair
-- **THEN** its strip shows a bounded used-space meter and binary-formatted used/free copy, the accessible meter label names used, free, and total values, and the value is not exposed as a live announcement
+- **THEN** its footer shows a bounded used-space meter and binary-formatted available/total copy once, the accessible meter label names used, free, and total values, and the value is not exposed as a live announcement
 
 #### Scenario: Active and inactive panes preserve visual hierarchy
 - **WHEN** both panes show known capacity and keyboard focus changes panes
-- **THEN** only the active pane uses the existing accent fill while the inactive pane uses the existing neutral fill, with no animation or added interaction
+- **THEN** both capacity meters retain the approved blue role while the active pane is distinguished by its separate brass focus indicator, with no animation or added interaction
 
 #### Scenario: Narrow panes retain the most useful value
 - **WHEN** a pane crosses the existing narrow container threshold
-- **THEN** its strip keeps the meter and available-space copy while hiding the redundant visible used-space copy without changing strip height
+- **THEN** its footer keeps available-space copy, hides optional total copy before clipping, and retains the meter where it fits without changing footer height
 
 #### Scenario: Startup capacity hydrates without blocking the workspace
 - **WHEN** the desktop opens with a cold drive cache and the native probe remains blocked
-- **THEN** both panes and unrelated workspace queries remain usable, and absent-capacity strips show muted `Checking space…` in their fixed-height rows
+- **THEN** both panes and unrelated workspace queries remain usable, and absent-capacity footers show muted `Checking space…` in their fixed-height rows
 
 #### Scenario: Startup hydration refreshes both panes automatically
 - **WHEN** the startup drive probe publishes capacity for the mounted location
@@ -254,11 +273,11 @@ Each file panel SHALL preserve its existing virtualized list/listbox semantics a
 
 #### Scenario: Unknown capacity after hydration preserves pane alignment
 - **WHEN** startup hydration has settled and one pane still has no capacity object
-- **THEN** that pane shows muted `Space unavailable` with no fabricated meter in the same fixed-height strip, leaving both panes' quick filters and listing headers vertically aligned
+- **THEN** that pane shows muted `Space unavailable` with no fabricated meter in the same fixed-height footer, leaving both panes' quick filters and listing headers vertically aligned
 
 #### Scenario: Invalid and zero arithmetic remains truthful
 - **WHEN** total bytes are zero or available bytes exceed total bytes
-- **THEN** the strip formats the raw known values, clamps computed used bytes at zero, and renders no misleading determinate fill
+- **THEN** the footer formats the raw known values, clamps computed used bytes at zero, and renders no misleading determinate fill
 
 ### Requirement: Quick filter reflects committed core state and exact window count
 Each panel SHALL provide a pane-specifically labelled native search input whose draft is only an edit buffer. Live input commits through typed `SetFilter` via an atomic addressed gateway unit; successful chrome refresh supplies committed filter, while `N matches` comes solely from the exact `WindowResult` supplying displayed rows/lifecycle. Each pane SHALL have one polite match/status live region that suppresses unchanged duplicate announcements. Escape clears through core and returns focus to that pane's row scroller. No denominator, chrome total, or extra scan is allowed.
@@ -342,9 +361,10 @@ During an accepted in-app drag, the destination pane SHALL visibly identify itse
 Core SHALL label an SFTP pane with the longest matching mounted remote Location label.
 A saved connection mount SHALL use its nickname; a direct SFTP mount SHALL use a
 core-owned `user@host` identity with a non-default port when needed. The desktop SHALL
-accent the provider chip for Network and Sftp kinds using existing theme tokens while
-retaining current muted treatment for local/system providers. The frontend MUST NOT
-compose or parse server identity.
+show that identity on the first breadcrumb (provider glyph plus nickname) for Network
+and Sftp kinds using existing theme tokens, with no standalone provider chip beside
+the path, while retaining quiet treatment for local/system locations. The frontend
+MUST NOT compose or parse server identity.
 
 #### Scenario: Saved SFTP pane names connection
 - **WHEN** a pane browses beneath an SFTP mount created from saved connection `work-box`
@@ -356,11 +376,11 @@ compose or parse server identity.
 
 #### Scenario: Remote families are accented
 - **WHEN** pane chrome reports Network or Sftp provider kind
-- **THEN** its labelled provider chip uses a remote-family accent that remains readable in shipped light and dark themes
+- **THEN** its first breadcrumb uses a remote-family accent that remains readable in shipped light and dark themes
 
-#### Scenario: Local chip stays quiet
+#### Scenario: Local first crumb stays quiet
 - **WHEN** pane chrome reports System or Local provider kind
-- **THEN** its provider chip retains the existing muted hierarchy
+- **THEN** its first breadcrumb retains the existing muted hierarchy
 
 ### Requirement: Listing-event storms do not disturb unchanged panes
 
@@ -528,7 +548,7 @@ Falling back to bundled artwork SHALL be ordinary operation and MUST NOT be pres
 - **THEN** it keeps Helm's bundled link glyph without resolving target artwork
 
 ### Requirement: Extension column reuses loaded names and existing sort
-Panes SHALL show Name, Ext, Size, and Modified columns with aligned headers and cells. For files the extension SHALL be the suffix after the last non-leading dot, and Name SHALL display the remaining base; directories and dotfiles without another dot SHALL retain their full name and an empty extension. Full filenames SHALL remain accessible and authoritative for paths, filters, selection, and activation. Ext sorting SHALL use existing core `SortKey::Ext`, with no extra I/O, listing fields, or full-list frontend processing.
+Panes SHALL show Name, Ext, Size, and Modified columns with aligned headers and cells. For files the extension SHALL be the suffix after the last non-leading dot, and Name SHALL display the full filename, including that suffix, as in the approved workspace images; directories and dotfiles without another dot SHALL retain their full name and an empty extension. Full filenames SHALL remain accessible and authoritative for paths, filters, selection, and activation. Ext sorting SHALL use existing core `SortKey::Ext`, with no extra I/O, listing fields, or full-list frontend processing.
 
 #### Scenario: Compound and hidden names
 - **WHEN** the pane contains `archive.tar.gz`, `.bashrc`, `.config.json`, and a directory named `folder.d`

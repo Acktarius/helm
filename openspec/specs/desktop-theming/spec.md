@@ -110,11 +110,11 @@ Inline chrome, provider, empty-state and generic fallback glyphs SHALL use licen
 - **THEN** the pane displays that artwork without flattening it to monochrome currentColor.
 
 ### Requirement: Row density modes
-Following the user-approved September 6, 2026 measurement correction, the frontend SHALL support compact 27px, default 33px and comfortable 39px rows selected by data-density (absent means default). Density SHALL repick only row geometry; icon size SHALL remain the independent ui.icon_size axis supplied by themed-file-icons, with small/medium/large 12/14/20px nominal icons clamped within the row. The virtualizer SHALL derive height from the token, remeasure on density changes and retain cursor visibility. Persisted density and icon size SHALL apply before first render.
+Following the September 7 2026 pane-redesign correction, the frontend SHALL support compact 22px, default 27px and comfortable 33px rows selected by data-density (absent means default). Density SHALL repick only row geometry; icon size SHALL remain the independent ui.icon_size axis, with small/medium/large 14/16/20px nominal icons clamped within the row. Path-strip glyphs SHALL use a separate chrome-icon token so listing icon size cannot inflate breadcrumbs. The virtualizer SHALL derive height from the token, remeasure on density changes and retain cursor visibility. Persisted density and icon size SHALL apply before first render.
 
 #### Scenario: Density re-picks the row grid
 - **WHEN** compact density is selected
-- **THEN** rows and virtual window arithmetic use 27px while the independent icon-size choice remains unchanged.
+- **THEN** rows and virtual window arithmetic use 22px while the independent icon-size choice remains unchanged.
 
 #### Scenario: Runtime density change
 - **WHEN** density changes while the shell is running
@@ -126,5 +126,5 @@ Following the user-approved September 6, 2026 measurement correction, the fronte
 
 #### Scenario: Large icons do not grow compact rows
 - **WHEN** large icons are selected with compact density
-- **THEN** icons clamp inside 27px rows without re-enumeration or column misalignment.
+- **THEN** icons clamp inside 22px rows without re-enumeration or column misalignment.
 

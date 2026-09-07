@@ -15,10 +15,11 @@
     "captureDpr": 1,
     "sourceDecision": "Use the proposal\u2019s larger spacing: 27/33/39px densities; normalize both panes and the live sample.",
     "densityCssPx": {
-      "compact": 27,
-      "default": 33,
-      "comfortable": 39
+      "compact": 22,
+      "default": 27,
+      "comfortable": 33
     },
+    "paneRedesignCorrection": "2026-09-07 evening: live 27/33/39 defaults were too large against the pane mockup; compact/default/comfortable become 22/27/33. Default listing icon 16px. Chrome glyphs use --chrome-icon 14px. See VISUAL-CONTRACT.md.",
     "normalizedRegions": "All pane and live-sample row pitches use the selected density. Original source measurements remain unchanged below.",
     "sourceRasterDpr": "Unknown; the approved mapping is a chosen comparison coordinate system, not invented source metadata."
   },

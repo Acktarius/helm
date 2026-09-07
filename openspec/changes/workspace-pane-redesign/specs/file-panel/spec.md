@@ -28,6 +28,10 @@ Each file panel SHALL preserve its existing virtualized list/listbox semantics a
 - **WHEN** a user inspects and activates a parent breadcrumb
 - **THEN** the pane-labelled navigation has one current-location crumb and dispatches that parent's typed target
 
+#### Scenario: Network location identity lives on the first crumb
+- **WHEN** a pane is showing a named non-local location
+- **THEN** the first breadcrumb carries that location's provider glyph and nickname as one trail, with no separate provider chip beside the path
+
 #### Scenario: Either pane can refresh its own view
 - **WHEN** the user activates the refresh button in the inactive pane
 - **THEN** the desktop activates that pane's exact current tab, dispatches `nav.refresh`, and publishes its fresh bounded view without refreshing the other pane or adding a history entry

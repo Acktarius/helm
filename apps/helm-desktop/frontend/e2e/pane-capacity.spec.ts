@@ -40,8 +40,8 @@ test.describe("pane capacity in the real WebKit product", () => {
       stripTop: number;
       stripHeight: number;
       filterTop: number;
-      direct: boolean;
-      beforeRows: boolean;
+      inFooter: boolean;
+      afterRows: boolean;
     }> = [];
     for (const side of ["left", "right"] as const) {
       const pane = page.getByTestId(`pane-${side}`);
@@ -49,10 +49,13 @@ test.describe("pane capacity in the real WebKit product", () => {
       await expect(strip).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
 
       const initial = await strip.evaluate((element) => {
-        const filter = element.nextElementSibling;
-        const rows = element.parentElement?.querySelector('[data-testid$="-rows"]');
-        if (!(filter instanceof HTMLElement) || !(rows instanceof HTMLElement) || !element.parentElement) {
-          throw new Error("capacity strip is not a direct panel child before filter and rows");
+        const footer = element.closest(".panel__footer");
+        const panel = element.closest(".panel");
+        const rows = panel?.querySelector('[data-testid$="-rows"]');
+        const filter = panel?.querySelector('[data-testid$="-quick-filter"]');
+        if (!(footer instanceof HTMLElement) || !(panel instanceof HTMLElement)
+            || !(rows instanceof HTMLElement) || !(filter instanceof HTMLElement)) {
+          throw new Error("capacity strip is not in the pane footer after rows");
         }
         const stripRect = element.getBoundingClientRect();
         return {
@@ -64,8 +67,8 @@ test.describe("pane capacity in the real WebKit product", () => {
           stripTop: stripRect.top,
           stripHeight: stripRect.height,
           filterTop: filter.getBoundingClientRect().top,
-          direct: filter.classList.contains("panel__filter") && rows.parentElement === element.parentElement,
-          beforeRows: Boolean(element.compareDocumentPosition(rows) & Node.DOCUMENT_POSITION_FOLLOWING),
+          inFooter: footer.contains(element),
+          afterRows: Boolean(rows.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING),
         };
       });
       expect(initial.state).toBe("pending");
@@ -73,14 +76,14 @@ test.describe("pane capacity in the real WebKit product", () => {
       expect(initial.meters).toBe(0);
       expect(initial.tracks).toBe(0);
       expect(initial.fills).toBe(0);
-      expect(initial.direct).toBe(true);
-      expect(initial.beforeRows).toBe(true);
+      expect(initial.inFooter).toBe(true);
+      expect(initial.afterRows).toBe(true);
       initialLayout.push({
         stripTop: initial.stripTop,
         stripHeight: initial.stripHeight,
         filterTop: initial.filterTop,
-        direct: initial.direct,
-        beforeRows: initial.beforeRows,
+        inFooter: initial.inFooter,
+        afterRows: initial.afterRows,
       });
     }
     expect(initialLayout[0]).toEqual(initialLayout[1]);
@@ -105,7 +108,7 @@ test.describe("pane capacity in the real WebKit product", () => {
       const fill = pane.getByTestId(`pane-${side}-capacity-fill`);
 
       await expect(strip).toHaveAttribute("data-capacity-state", "known", { timeout: ASSERT_TIMEOUT_MS });
-      await expect(strip).toContainText(/used\s+·\s+.*free/);
+      await expect(strip).toContainText(/free of /);
       await expect(meter).toHaveAttribute("aria-valuemin", "0");
       await expect(meter).toHaveAttribute("aria-valuemax", /^\d+$/);
       await expect(meter).toHaveAttribute("aria-valuenow", /^\d+$/);
@@ -161,7 +164,7 @@ test.describe("pane capacity in the real WebKit product", () => {
     })()`);
     const before = await fillColors();
     expect(before.active).toBe(before.accent);
-    expect(before.inactive).toBe(before.neutral);
+    expect(before.inactive).toBe(before.accent);
 
     const inactiveSide = await page.getAttribute('.pane[data-active="false"]', "data-side");
     expect(inactiveSide).toMatch(/^(left|right)$/);
@@ -169,7 +172,7 @@ test.describe("pane capacity in the real WebKit product", () => {
     await expect(page.locator(`.pane[data-side="${inactiveSide}"]`)).toHaveAttribute("data-active", "true");
     const after = await fillColors();
     expect(after.active).toBe(after.accent);
-    expect(after.inactive).toBe(after.neutral);
+    expect(after.inactive).toBe(after.accent);
 
     const separator = page.getByTestId("pane-separator");
     await page.evaluate(`(() => {

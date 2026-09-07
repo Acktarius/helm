@@ -4,11 +4,9 @@ import { paneCapacityPresentation, runPaneCapacityHydration } from "./paneCapaci
 const GIB = 1024 ** 3;
 
 describe("paneCapacityPresentation", () => {
-  it("formats binary used and free copy for wide and narrow panes", () => {
+  it("formats free-of-total copy for wide and narrow panes", () => {
     const total = 200 * GIB;
     const available = 75 * GIB;
-    const used = (total - available) / GIB;
-    const free = available / GIB;
 
     expect(paneCapacityPresentation({ total_bytes: total, available_bytes: available })).toEqual({
       state: "known",
@@ -16,11 +14,12 @@ describe("paneCapacityPresentation", () => {
       availableBytes: available,
       usedBytes: total - available,
       usedRatio: (total - available) / total,
-      usedCopy: `${used} GiB used`,
-      freeCopy: `${free} GiB free`,
-      wideCopy: `${used} GiB used · ${free} GiB free`,
-      narrowCopy: `${free} GiB free`,
-      meterText: `${used} GiB used, ${free} GiB free, ${total / GIB} GiB total`,
+      usedCopy: "125 GB used",
+      freeCopy: "75 GB free",
+      totalCopy: "200 GB",
+      wideCopy: "75 GB free of 200 GB",
+      narrowCopy: "75 GB free",
+      meterText: "125 GB used, 75 GB free, 200 GB total",
     });
   });
 
@@ -33,9 +32,10 @@ describe("paneCapacityPresentation", () => {
       availableBytes: available,
       usedRatio: 0,
       usedCopy: "0 B used",
-      freeCopy: `${available / GIB} GiB free`,
-      wideCopy: `0 B used · ${available / GIB} GiB free`,
-      narrowCopy: `${available / GIB} GiB free`,
+      freeCopy: "10 GB free",
+      totalCopy: "8.0 GB",
+      wideCopy: "10 GB free of 8.0 GB",
+      narrowCopy: "10 GB free",
     });
   });
 
@@ -48,7 +48,8 @@ describe("paneCapacityPresentation", () => {
       usedRatio: null,
       usedCopy: "0 B used",
       freeCopy: "0 B free",
-      wideCopy: "0 B used · 0 B free",
+      totalCopy: "0 B",
+      wideCopy: "0 B free of 0 B",
       narrowCopy: "0 B free",
       meterText: null,
     });
@@ -63,6 +64,7 @@ describe("paneCapacityPresentation", () => {
       usedRatio: null,
       usedCopy: null,
       freeCopy: null,
+      totalCopy: null,
       wideCopy: "Space unavailable",
       narrowCopy: "Space unavailable",
       meterText: null,
@@ -84,7 +86,7 @@ describe("paneCapacityPresentation", () => {
     });
     expect(
       paneCapacityPresentation({ total_bytes: 200 * GIB, available_bytes: 75 * GIB }, true),
-    ).toMatchObject({ state: "known", freeCopy: "75 GiB free" });
+    ).toMatchObject({ state: "known", freeCopy: "75 GB free" });
   });
 
   it("settles once after successful startup hydration", async () => {

@@ -26,7 +26,7 @@ describe("FilePanel responsive presentation contract", () => {
     expect(styles).toMatch(/\.pane\s*\{[^}]*container-type:\s*inline-size;/s);
     expect(styles).toContain("@container file-pane (max-width:");
     expect(styles).not.toMatch(/@media[^\{]*max-width[^\{]*\{[^}]*\.panel__/s);
-    for (const selector of [".panel__sort", ".panel__breadcrumbs", ".panel__drive-menu", ".panel__refresh", ".panel__filter"]) {
+    for (const selector of [".panel__sort", ".panel__breadcrumbs", ".panel__drive-menu", ".panel__refresh", ".panel__filter-toggle"]) {
       expect(styles).not.toMatch(new RegExp(`${selector.replace(".", "\\.")}\\s*\\{[^}]*display:\\s*none`, "s"));
     }
   });

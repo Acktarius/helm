@@ -1,13 +1,11 @@
 /**
- * The row grid, at the user-approved 27/33/39px densities.
+ * The row grid, at the September 7 2026 pane-redesign densities (22/27/33px).
  *
- * `design/workspace-refresh/VISUAL-CONTRACT.md`, "User-approved measurement
- * corrections — September 6, 2026": the reference images turned out to have
- * inconsistent row pitches between the two panes and the settings preview,
- * and the user resolved it — "Use the proposal's larger spacing: 27/33/39px
- * densities; normalize both panes and the live sample." That supersedes the
- * previous 18/22/26px grid. The three stored density IDs do not change, and
- * icon size stays its own axis.
+ * `design/workspace-refresh/VISUAL-CONTRACT.md`, "Pane-redesign density
+ * correction — September 7, 2026 (evening)": the live 27/33/39 defaults were
+ * too large against the workspace mockup. Compact/default/comfortable become
+ * 22/27/33. That supersedes the September 6 27/33/39 live defaults. The three
+ * stored density IDs do not change, and icon size stays its own axis.
  *
  * The grid is asserted here rather than only in the browser gate because the
  * numbers are a *contract* — `reference-manifest.json`'s `mapping.densityCssPx`
@@ -55,7 +53,7 @@ const DENSITY_BLOCK = {
   comfortable: ':root[data-density="comfortable"]',
 } as const;
 
-describe("the approved 27/33/39px row grid", () => {
+describe("the 22/27/33px row grid", () => {
   it.each(Object.keys(DENSITY_BLOCK) as (keyof typeof DENSITY_BLOCK)[])(
     "gives %s density the row height the approved manifest records",
     (density) => {
@@ -99,21 +97,15 @@ describe("the one definition of row geometry", () => {
 });
 
 describe("icon size, still its own axis", () => {
-  it("keeps the three nominal icon sizes unchanged by the new grid", () => {
-    expect(ICON_SIZE_PX).toEqual({ small: 12, medium: 14, large: 20 });
+  it("ships the mockup-scale icon axis without renaming the three ids", () => {
+    expect(ICON_SIZE_PX).toEqual({ small: 14, medium: 16, large: 20 });
   });
 
-  it("fits every nominal icon inside even the shortest row", () => {
-    // The NEW contract. Under the old 18px compact row a `large` icon asked
-    // for more than the row had, so the clamp had a hard case to prove; at
-    // 27px it no longer does. That is a fact about the approved grid, not a
-    // reason to stop clamping — `scripts/check-icon-clamp.mjs` still measures
-    // all nine pairs, and now synthesizes an over-large icon so it keeps
-    // proving the clamp works rather than passing vacuously.
+  it("fits every shipped icon size inside compact rows, and still keeps the clamp expression", () => {
     const compactRowHeight = MANIFEST.mapping.densityCssPx.compact;
-    for (const [name, size] of Object.entries(ICON_SIZE_PX)) {
-      expect(size, `${name} icon must fit a compact row`).toBeLessThanOrEqual(compactRowHeight);
-    }
+    expect(ICON_SIZE_PX.small).toBeLessThanOrEqual(compactRowHeight);
+    expect(ICON_SIZE_PX.medium).toBeLessThanOrEqual(compactRowHeight);
+    expect(ICON_SIZE_PX.large).toBeLessThanOrEqual(compactRowHeight);
   });
 
   it("still clamps the icon box against the row in the stylesheet", () => {

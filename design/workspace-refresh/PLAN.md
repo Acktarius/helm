@@ -12,7 +12,7 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 3 | [workspace-pane-redesign](../../openspec/changes/workspace-pane-redesign/proposal.md) | Reference-matched panes, filenames, icons, state styling and capacity footer | 2 |
 | 4 | [workspace-shell-redesign](../../openspec/changes/workspace-shell-redesign/proposal.md) | Toolbar, activity/shortcut bars and whole-window visual acceptance | 3 |
 
-Changes 0–2 are archived. 3–4 remain specified and unimplemented. OpenSpec artifact readiness does not waive these dependencies. Keep implementation sequential because these changes share tokens, CSS and main-window wiring. Read the dependency by slug under active changes or its dated archive after it is completed.
+Changes 0–2 are archived. Change 3 is implemented and ready to archive; 4 remains specified and unimplemented. OpenSpec artifact readiness does not waive these dependencies. Keep implementation sequential because these changes share tokens, CSS and main-window wiring. Read the dependency by slug under active changes or its dated archive after it is completed.
 
 ## Visual authority
 

@@ -86,7 +86,10 @@ export function auditFilePanelChromeWiring(panelSource: string, orchestratorSour
     && attr(panel, liveRootExpression.openingElement, "class") === '"panel"'
     ? liveRootExpression
     : undefined;
-  const chromeShows = liveRoot == null ? [] : directJsxElements(liveRoot).filter((element) =>
+  const pathFilter = liveRoot == null ? undefined : directJsxElements(liveRoot).find((element) =>
+    element.openingElement.tagName.getText(panel) === "div"
+    && attr(panel, element.openingElement, "class") === '"panel__path-filter"');
+  const chromeShows = pathFilter == null ? [] : directJsxElements(pathFilter).filter((element) =>
     element.openingElement.tagName.getText(panel) === "Show"
       && compact(attr(panel, element.openingElement, "when") ?? "") === "{chrome()}");
   const chromeCallback = chromeShows.length === 1 ? soleArrowChild(chromeShows[0]!) : undefined;
@@ -111,7 +114,7 @@ export function auditFilePanelChromeWiring(panelSource: string, orchestratorSour
   const breadcrumb = breadcrumbBody == null ? undefined : openingElements(panel, breadcrumbBody).find((element) =>
     element.tagName.getText(panel) === "button"
       && attr(panel, element, "data-testid")?.includes("paneBreadcrumbTestId"));
-  const exactSeparator = '{index()>1||(index()===1&&snapshot().breadcrumbs[0]?.label!=="/")}';
+  const exactSeparator = "{index()>0}";
   const locationAwareSeparators = breadcrumbBody == null ? [] : openingElements(panel, breadcrumbBody).filter((element) =>
     element.tagName.getText(panel) === "Show"
       && compact(attr(panel, element, "when") ?? "") === exactSeparator);
