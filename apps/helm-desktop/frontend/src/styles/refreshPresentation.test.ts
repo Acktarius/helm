@@ -205,11 +205,12 @@ describe("the listing row", () => {
 });
 
 describe("the pane chrome surfaces the reference measures", () => {
-  it("puts the tab strip on chrome and the active tab on the listing surface", () => {
+  it("puts the tab strip on the measured framing-strip surface and the active tab on the listing surface", () => {
     // In the approved image the active tab is the same near-white as the path
     // strip and the listing below it — tab and location read as one band —
-    // while the strip around it is the pale chrome grey.
-    expect(styleOf(".tabstrip").background).toBe("var(--surface-raised)");
+    // while the strip around it is the framing-strip surface (`--surface-chrome`:
+    // the pale chrome grey in Daylight, a step below the listing in Night).
+    expect(styleOf(".tabstrip").background).toBe("var(--surface-chrome)");
     expect(styleOf(".tabstrip__tab--active").background).toBe("var(--surface-base)");
     expect(styleOf(".tabstrip__tab")["font-size"]).toBe("var(--text-chrome)");
   });
@@ -227,8 +228,8 @@ describe("the pane chrome surfaces the reference measures", () => {
     expect(styleOf(".panel__sort")["font-size"]).toBe("var(--text-chrome)");
   });
 
-  it("puts the capacity strip on chrome, at its own measured size", () => {
-    expect(styleOf(".panel__capacity").background).toBe("var(--surface-raised)");
+  it("puts the capacity strip on the framing-strip surface, at its own measured size", () => {
+    expect(styleOf(".panel__capacity").background).toBe("var(--surface-chrome)");
     expect(styleOf(".panel__capacity")["font-size"]).toBe("var(--text-sm)");
   });
 });

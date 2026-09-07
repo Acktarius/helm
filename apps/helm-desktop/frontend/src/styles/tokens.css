@@ -115,6 +115,13 @@
   --surface-raised: oklch(0.245 0.009 255);
   --surface-sunken: oklch(0.175 0.007 255);
   --surface-hover: oklch(0.28 0.01 255);
+  /* The strips framing the panes — toolbar, tab strip, pane footer. Measured
+     on the approved references (reference-manifest.json toolbar/tabs/footer
+     samples): Daylight draws them in the pale chrome grey (the raised role);
+     Night draws them a step BELOW the listing (the sunken role) while Night's
+     shortcut bar alone is raised. The neutral dark theme is not
+     reference-bound and keeps its current raised strips. */
+  --surface-chrome: var(--surface-raised);
 
   --border-subtle: oklch(0.31 0.01 255);
   --border-strong: oklch(0.44 0.012 255);
@@ -307,6 +314,9 @@
      below the sunken surface so a hover is visible on a near-white listing
      without reading as a second selection. */
   --surface-hover: oklch(0.955 0.004 248);
+  /* Daylight's framing strips (toolbar, tab strip, pane footer) measure the
+     pale chrome grey — the raised role. */
+  --surface-chrome: var(--surface-raised);
 
   --border-subtle: oklch(0.9069 0.0105 247.9);
   --border-strong: oklch(0.8617 0.0099 252.8);
@@ -356,8 +366,8 @@
   --focus-ring: oklch(0.5566 0.1311 60 / 0.35);
   /* Corrected: (210,51,71) as measured is 4.47:1 on the sunken surface,
      0.03 under the floor an already-gated pair holds it to. Darkened by the
-     smallest step that clears it (4.87/4.70/4.50:1). NOT one of the
-     September 6 enumerated corrections — see the change's report. */
+     smallest step that clears it (4.87/4.70/4.50:1). Not in the September 6
+     enumerated set; signed off separately September 7 (VISUAL-CONTRACT.md). */
   --danger: oklch(0.5712 0.1941 19.4);
 
   --action: oklch(0.5151 0.2069 259.7);
@@ -390,6 +400,9 @@
        below the sunken surface so a hover is visible on a near-white listing
        without reading as a second selection. */
     --surface-hover: oklch(0.955 0.004 248);
+    /* Daylight's framing strips (toolbar, tab strip, pane footer) measure the
+       pale chrome grey — the raised role. */
+    --surface-chrome: var(--surface-raised);
 
     --border-subtle: oklch(0.9069 0.0105 247.9);
     --border-strong: oklch(0.8617 0.0099 252.8);
@@ -439,8 +452,8 @@
     --focus-ring: oklch(0.5566 0.1311 60 / 0.35);
     /* Corrected: (210,51,71) as measured is 4.47:1 on the sunken surface,
        0.03 under the floor an already-gated pair holds it to. Darkened by the
-       smallest step that clears it (4.87/4.70/4.50:1). NOT one of the
-       September 6 enumerated corrections — see the change's report. */
+       smallest step that clears it (4.87/4.70/4.50:1). Not in the September 6
+       enumerated set; signed off separately September 7 (VISUAL-CONTRACT.md). */
     --danger: oklch(0.5712 0.1941 19.4);
 
     --action: oklch(0.5151 0.2069 259.7);
@@ -485,6 +498,11 @@
   /* Not pictured (no hovered row in the reference): re-picked a step above
      `--border-subtle`'s neighbourhood so a hover reads on ink. */
   --surface-hover: oklch(0.2593 0.0259 248.9);
+  /* Night's framing strips (toolbar, tab strip, pane footer) measure a step
+     BELOW the listing — the sunken role (reference-manifest.json's toolbar /
+     tabs / footer samples read (10,20,29)–(11,22,31), not raised's
+     (16,27,37)). */
+  --surface-chrome: var(--surface-sunken);
 
   --border-subtle: oklch(0.285 0.0223 251.3);
   --border-strong: oklch(0.3787 0.0209 251.1);
@@ -517,8 +535,8 @@
   --focus-ring: oklch(0.6857 0.1235 82.9 / 0.4);
   /* Corrected: (231,61,61) as measured is 4.26:1 on the shortcut bar, under
      the floor its already-gated pair holds it to. Lightened by the smallest
-     step that clears it (4.74/4.52/4.82:1). NOT one of the September 6
-     enumerated corrections — see the change's report. */
+     step that clears it (4.74/4.52/4.82:1). Not in the September 6 enumerated
+     set; signed off separately September 7 (VISUAL-CONTRACT.md). */
   --danger: oklch(0.6306 0.2068 25.7);
 
   /* Corrected the same way: the measured (59,126,233) is 4.44:1 on the

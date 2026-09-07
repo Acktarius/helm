@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "status": "reference measurement complete (task 1.2); comparison calibration and canonical capture environment pinned (tasks 2.1/2.2); diagnostic baselines recorded (task 2.3); no visual acceptance",
+  "status": "reference measurement complete (task 1.2); comparison calibration and canonical capture environment pinned (tasks 2.1/2.2); diagnostic baselines recorded (task 2.3); foundation region evidence recorded from the real webview (task 4.3): surfaces, text, selection, cursor, borders, type scale and the 27/33/39px row grid verified per region in Daylight and Night, with composition gaps deferred to workspace-pane/shell/settings-redesign and measured; no full visual acceptance until those land",
   "coordinateSystem": {
     "name": "reference-raster",
     "origin": "top-left of original PNG",
@@ -2553,8 +2553,129 @@
   },
   "approvedContrastCorrection": {
     "decision": "YES",
-    "scope": "Darken Daylight active-pane brass text minimally for4.5:1; adjust cursor outlines only as needed for3:1.",
-    "finalColors": "pending implementation and calculations"
+    "scope": "Darken Daylight active-pane brass text minimally for4.5:1; adjust cursor outlines only as needed for3:1. Extended 2026-09-07 by user sign-off to the three further roles measuring under the 4.5:1 text floor.",
+    "finalColors": {
+      "verifiedAt": "2026-09-07",
+      "method": "shipped oklch from tokens.css, converted with the visual harness's own oklch→sRGB converter; ratios computed against the theme's surface roles by the same converter (e2e/helpers/visualDiff.ts)",
+      "approved": {
+        "daylight:accent": {
+          "shipped": "oklch(0.5566 0.1311 60)",
+          "srgb": [
+            170,
+            93,
+            0
+          ],
+          "measuredSrgb": [
+            220,
+            127,
+            28
+          ],
+          "measuredRatio": 2.93,
+          "ratios": {
+            "surface-base": 4.87,
+            "surface-raised": 4.7,
+            "surface-sunken": 4.5
+          }
+        },
+        "daylight:cursor-outline": {
+          "shipped": "oklch(0.6698 0.1595 58)",
+          "srgb": [
+            219,
+            119,
+            4
+          ],
+          "measuredSrgb": [
+            231,
+            130,
+            30
+          ],
+          "measuredRatio": 2.74,
+          "ratios": {
+            "surface-base": 3.13,
+            "surface-raised": 3.02
+          }
+        },
+        "daylight:accent-edge": {
+          "shipped": "oklch(0.6641 0.1425 72.1)",
+          "srgb": [
+            200,
+            130,
+            0
+          ],
+          "measuredSrgb": [
+            246,
+            163,
+            19
+          ],
+          "measuredRatio": 2.05,
+          "ratios": {
+            "surface-base": 3.13,
+            "surface-raised": 3.02
+          }
+        }
+      },
+      "evidence": "evidence/workspace-visual-foundation/foundation/ (comparison.md § Foundation implementation — 2026-09-07)",
+      "approvedSep7": {
+        "daylight:danger": {
+          "shipped": "oklch(0.5712 0.1941 19.4)",
+          "srgb": [
+            209,
+            50,
+            71
+          ],
+          "measuredSrgb": [
+            210,
+            51,
+            71
+          ],
+          "measuredRatio": 4.47,
+          "ratios": {
+            "surface-base": 4.89,
+            "surface-raised": 4.72,
+            "surface-sunken": 4.52
+          }
+        },
+        "night:danger": {
+          "shipped": "oklch(0.6306 0.2068 25.7)",
+          "srgb": [
+            236,
+            67,
+            65
+          ],
+          "measuredSrgb": [
+            231,
+            61,
+            61
+          ],
+          "measuredRatio": 4.26,
+          "ratios": {
+            "surface-base": 4.74,
+            "surface-raised": 4.52,
+            "surface-sunken": 4.82
+          }
+        },
+        "night:action": {
+          "shipped": "oklch(0.6105 0.1758 259.5)",
+          "srgb": [
+            60,
+            127,
+            235
+          ],
+          "measuredSrgb": [
+            59,
+            126,
+            233
+          ],
+          "measuredRatio": 4.44,
+          "ratios": {
+            "surface-base": 4.72,
+            "surface-raised": 4.5,
+            "surface-sunken": 4.8
+          }
+        }
+      },
+      "signOff": "The three further corrections (daylight:danger, night:danger, night:action) were presented to the user with the measured-vs-shipped table on 2026-09-07 and approved; VISUAL-CONTRACT.md records the sign-off. All six corrections are now enumerated approvals."
+    }
   },
   "hashVerification": {
     "verifiedAt": "2026-09-06",

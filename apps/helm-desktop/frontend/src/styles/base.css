@@ -812,7 +812,7 @@ body {
   min-width: 0;
   padding: 0 var(--space-2);
   border-bottom: 1px solid var(--border-subtle);
-  background: var(--surface-raised);
+  background: var(--surface-chrome);
   color: var(--text-secondary);
   font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
@@ -1387,7 +1387,7 @@ img.row__icon {
   display: flex;
   gap: 2px;
   padding: var(--space-1) var(--space-2) 0;
-  background: var(--surface-raised);
+  background: var(--surface-chrome);
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -1477,7 +1477,10 @@ img.row__icon {
   width: 100%;
   margin: 0;
   border-top: 1px solid var(--border-subtle);
-  background: var(--surface-raised);
+  /* The listing surface, not chrome: both approved references draw the
+     activity strip at the base surface (reference-manifest.json's activity
+     samples read (254,254,254) Daylight / (11,22,32) Night). */
+  background: var(--surface-base);
 }
 
 .activity-row__progress {
@@ -1968,7 +1971,8 @@ img.row__icon {
   max-height: 80vh;
   margin: auto;
   border-radius: var(--radius-lg);
-  background: var(--surface-raised);
+  /* Same document surface as `.shell-overlay` — overlays must not disagree. */
+  background: var(--surface-base);
   color: var(--text-primary);
   box-shadow: 0 0 0 1px var(--border-subtle), var(--shadow-dialog);
   display: flex;
@@ -2109,7 +2113,11 @@ img.row__icon {
   max-height: 80vh;
   margin: auto;
   border-radius: var(--radius-lg);
-  background: var(--surface-raised);
+  /* The dialog is a document surface, not chrome: the approved settings
+     dialog measures the base listing surface (254,254,254 in
+     appearance-settings.png's dialog sample), with the pale chrome reserved
+     for its sunken sidebar. */
+  background: var(--surface-base);
   color: var(--text-primary);
   /* A hairline plus the shared dialog shadow: the approved settings dialog
      sits on the scrim with a soft lift, not a hard 1px ring alone. */

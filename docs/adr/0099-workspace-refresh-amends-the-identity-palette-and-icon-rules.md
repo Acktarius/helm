@@ -44,10 +44,12 @@ smallest correction that clears their floor, approved by the user in
 contrast, `--cursor-outline` darkened for the 3:1 indicator floor, and
 `--accent-edge` darkened the same way. A further three corrections — Daylight
 `--danger`, Night Helm `--danger`, and Night Helm `--action` — needed their own
-smallest correction against an already-gated pair; these are outside the
-user's September 6 enumerated set and are flagged in the change's comparison
-report for explicit sign-off. All values and the contrast math they clear are
-recorded as comments beside each role in `tokens.css`.
+smallest correction against an already-gated pair. These fell outside the
+user's September 6 enumerated set, so they were presented separately with their
+measured-vs-shipped ratios and signed off on September 7 (`VISUAL-CONTRACT.md`
+§ "User sign-off on the further contrast corrections"); all six are now
+enumerated approvals. All values and the contrast math they clear are recorded
+as comments beside each role in `tokens.css`.
 
 ADR-0072's explicit/system light theme parity, its theme-cycle order and
 shipped default, ADR-0049's `data-theme` attribute-before-first-render rule,

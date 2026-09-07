@@ -4,7 +4,7 @@
  * and a backup-shaped listing, with pinned sizes, pinned mtimes and pinned
  * theme/density/icon-size settings. No randomness, no wall-clock input.
  */
-import { mkdir, mkdtemp, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -87,8 +87,19 @@ async function materialize(
 
 export async function createVisualReferenceFixture(options: {
   theme: VisualTheme;
+  /** Fixed isolation directory: wiped and recreated, so breadcrumbs (which
+   *  carry the absolute path) are byte-stable across runs. Defaults to a
+   *  fresh mkdtemp for one-off captures. */
+  isolationDir?: string;
 }): Promise<VisualReferenceFixture> {
-  const isolation = await mkdtemp(join(tmpdir(), "helm-pw-visual-"));
+  let isolation: string;
+  if (options.isolationDir) {
+    await rm(options.isolationDir, { recursive: true, force: true });
+    await mkdir(options.isolationDir, { recursive: true });
+    isolation = options.isolationDir;
+  } else {
+    isolation = await mkdtemp(join(tmpdir(), "helm-pw-visual-"));
+  }
   const root = join(isolation, "listing");
   const projectDir = join(root, "project");
   const backupDir = join(root, "backup");

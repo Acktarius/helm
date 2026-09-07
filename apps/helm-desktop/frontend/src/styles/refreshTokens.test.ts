@@ -272,10 +272,11 @@ describe("the Daylight brass roles the user let us correct", () => {
  * Three corrections the September 6 approval did NOT enumerate — each forced
  * by a contrast pair `scripts/check-contrast.mjs` already gated before this
  * change, each disclosed in `tokens.css` and in the change's comparison
- * report for the user's sign-off. They get the same minimality proof as the
- * approved brass corrections: the shipped value clears its floor on every
- * surface the role is drawn on, and a 0.01 step in OKLCH L back toward the
- * measurement does not.
+ * report, and signed off separately by the user on September 7
+ * (`design/workspace-refresh/VISUAL-CONTRACT.md`). They get the same
+ * minimality proof as the September 6 brass corrections: the shipped value
+ * clears its floor on every surface the role is drawn on, and a 0.01 step in
+ * OKLCH L back toward the measurement does not.
  */
 const BEYOND_APPROVAL: {
   theme: string;
@@ -361,7 +362,7 @@ describe("the theme structure the settings schema depends on", () => {
     // A role only some themes declare is a role that falls back to the base
     // dark value under the other themes — the exact bug the cascade makes easy
     // and the contrast gate would then check against the wrong colour.
-    const added = ["row-divider", "accent-edge", "action", "action-ink", "action-track"];
+    const added = ["row-divider", "accent-edge", "action", "action-ink", "action-track", "surface-chrome"];
     for (const theme of [null, LIGHT_SELECTOR, SYSTEM_LIGHT_SELECTOR, NIGHT_SELECTOR]) {
       const roles = theme === null ? declarations(BASE_SELECTOR) : declarations(theme);
       for (const role of added) {

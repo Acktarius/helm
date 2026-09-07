@@ -2,7 +2,7 @@
  * Unit tests for the deterministic visual-reference fixture: real project and
  * backup shaped listings with fixed sizes, fixed mtimes and pinned settings.
  */
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -86,5 +86,16 @@ describe("createVisualReferenceFixture", () => {
       ]);
       expect(second.equals(first), `${entry.name} must be reproducible`).toBe(true);
     }
+  });
+
+  it("reuses a fixed isolation dir when one is given, wiping stale contents", async () => {
+    const fixed = join(await mkdtemp(join(tmpdir(), "helm-pw-visual-fixed-parent-")), "isolation");
+    cleanupDirs.push(fixed);
+    const first = await createVisualReferenceFixture({ theme: "light", isolationDir: fixed });
+    await writeFile(join(fixed, "stale-marker"), "stale", "utf8");
+    const second = await createVisualReferenceFixture({ theme: "light", isolationDir: fixed });
+    expect(second.isolation).toBe(fixed);
+    expect(second.root).toBe(first.root);
+    await expect(stat(join(fixed, "stale-marker"))).rejects.toThrow();
   });
 });

@@ -61,6 +61,21 @@ to reach 4.5:1, and cursor outlines may be adjusted only as needed for 3:1.
 Record final values and contrast calculations; preserve the other reference
 colors and all unmodified visual requirements.
 
+## User sign-off on the further contrast corrections — September 7, 2026
+
+Implementing the September 6 approval surfaced three more roles whose reference
+measurements sit just under the 4.5:1 text floor the existing gate enforces:
+Daylight `--danger` (measured 4.47:1), Night `--danger` (4.26:1) and Night
+`--action` (4.44:1). Each shipped value is the smallest OKLCH lightness step
+that clears the floor, so the visible shift is 1-6/255 per channel. The user
+was shown the measured-vs-shipped table and signed off on keeping the
+corrections rather than shipping under-floor text with a relaxed gate. These
+three now stand alongside the September 6 brass corrections as approved,
+enumerated corrections; the shipped values and ratios are recorded in
+`reference-manifest.json` `approvedContrastCorrection.finalColors` and in
+`evidence/workspace-visual-foundation/comparison.md`. No other reference colour
+is altered.
+
 ## Deterministic evidence
 
 Extend the existing Playwright/Tauri WebKitGTK harness, using isolated fixture files and real commands. Pin sort, paths, locale/timezone, timestamps, theme, density, icon size, pane split, focus/selection, font environment and output scale. Use fixture data representing the supplied project/backup listings rather than arbitrary three-file smoke data.

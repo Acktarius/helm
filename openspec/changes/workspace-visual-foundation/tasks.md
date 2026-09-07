@@ -19,9 +19,9 @@
 
 ## 4. Verification and handoff
 
-- [ ] 4.1 Run frontend npm test and npm run build in apps/helm-desktop/frontend; run cargo test -p helm-tui, cargo clippy -p helm-tui --all-targets -- -D warnings, and cargo fmt --check for changed Rust.
+- [x] 4.1 Run frontend npm test and npm run build in apps/helm-desktop/frontend; run cargo test -p helm-tui, cargo clippy -p helm-tui --all-targets -- -D warnings, and cargo fmt --check for changed Rust.
 - [x] 4.2 Use the existing real-webview identity/config keyboard tests and a headless settings round trip; assert persisted IDs and actual applied appearance, not only printed output. Inspect representative unrelated overlays for shared-style regressions.
-- [ ] 4.3 Save foundation region evidence in design/workspace-refresh/evidence/workspace-visual-foundation; record actual e2e outcomes and platform limits, fix visual mismatches, and document measured output for dependent changes.
+- [x] 4.3 Save foundation region evidence in design/workspace-refresh/evidence/workspace-visual-foundation; record actual e2e outcomes and platform limits, fix visual mismatches, and document measured output for dependent changes.
 - [ ] 4.4 Record the ADR amending ADR-0072 and update identity/user/developer references; review, fix findings, commit, then archive only when this change's tasks and gates pass, including archive-to-adr judgment.
 
 ## Implementation checkpoint — 2026-09-06
