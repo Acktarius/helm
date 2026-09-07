@@ -14,8 +14,9 @@
  */
 import { createSignal, For, Match, onMount, Show, Switch } from "solid-js";
 
-import { PHOSPHOR_VIEWBOX, phosphorPaths, type PhosphorIconName } from "../icons/phosphor";
+import { type PhosphorIconName } from "../icons/phosphor";
 import { AppearanceSection } from "./AppearanceSection";
+import { Glyph } from "./Glyph";
 import { closeShellDialog } from "./dialog";
 import { GeneralSection } from "./GeneralSection";
 import { KeymapSection } from "./KeymapSection";
@@ -41,14 +42,6 @@ const SECTION_ICONS: Record<SettingsSectionId, PhosphorIconName> = {
   tools: "wrench",
   general: "gear",
 };
-
-function Glyph(props: { name: PhosphorIconName; class: string }) {
-  return (
-    <svg class={props.class} viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-      <path d={phosphorPaths[props.name]} />
-    </svg>
-  );
-}
 
 export interface SettingsOverlayProps {
   /** Dialog closed (Esc or the Done button) — parent clears its open signal. */

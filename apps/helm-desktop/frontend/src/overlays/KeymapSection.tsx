@@ -1,5 +1,6 @@
 /**
- * Keymap section of the Config UI (group 5 / tasks 5.1-5.6).
+ * Keymap section of the Config UI (group 5 / tasks 5.1-5.6, restyled to the
+ * Appearance standard by task 02-8).
  *
  * All decision logic — the command list, chord capture, the rebind/unbind/
  * reset/preset round trips, and the synchronous roving highlights — lives in
@@ -8,7 +9,7 @@
  * the same split `AppearanceSection.tsx`/`appearance.ts` and every other
  * overlay in this directory already use.
  *
- * # Capture never resolves and never executes (task 5.2)
+ * # Capture never resolves and never runs a command (task 5.2)
  *
  * The armed field hands the raw `KeyboardEvent` straight to
  * `controller.captureKeydown`, which transcribes it with `keys/chord.ts` and
@@ -17,13 +18,27 @@
  * reads this file's source to keep it that way, because behaviour cannot see
  * a resolver call whose result is discarded.
  *
- * # Layout, and why the row actions sit beside the list rather than inside it
+ * # Layout: preset tiles, one bounded command card, one action bar
+ *
+ * The preset is a pair of tiles, the shape `AppearanceSection.tsx` gives the
+ * theme: it is a large, described choice, not a toggle, and the two presets
+ * differ by *what kind of shortcuts you get* — something a bare radio label
+ * cannot say.
+ *
+ * The commands are a **bounded, scrolling card** with the actions welded to
+ * its bottom edge. Before this, the list ran to its full length and the
+ * actions sat under all ~130 rows — off-screen, so "Rebind…" was invisible
+ * until you scrolled past the whole keymap. Bounding the list is what makes
+ * the action bar reachable, and is why the highlight now scrolls itself into
+ * view: a roving highlight inside a scroll box has to.
+ *
+ * # Why the row actions sit beside the list rather than inside it
  *
  * Every other list in this shell is a `role="listbox"` of `role="option"`
  * rows, and an `option` may not contain interactive children. So the list
  * stays a plain listbox showing each command with **all** its live chords,
- * and the things a user can *do* to the highlighted command live in an
- * actions strip below it, as real `<button>`s. That keeps the ARIA valid and
+ * and the things a user can *do* to the highlighted command live in the
+ * action bar below it, as real `<button>`s. That keeps the ARIA valid and
  * makes every action a native Tab stop — the founding "every workflow is
  * complete without a mouse" rule, which two earlier groups were rejected for
  * missing.
@@ -31,20 +46,25 @@
  * Keyboard: ArrowUp/ArrowDown move the highlight, Enter arms the highlighted
  * command's binding field, and while armed every key is captured instead
  * (arrow keys are themselves bindable chords, so they must not keep steering
- * the list). Esc leaves capture. The preset list is a second, independent
- * listbox with the same idiom — see `SettingsOverlay.tsx`'s header comment
- * for why each list owns its own handler.
+ * the list). Esc leaves capture. The preset tiles are a second, independent
+ * radiogroup driven by the same `segmentedKeyAction` the other three sections
+ * use — see `SettingsOverlay.tsx`'s header for why each control owns its own
+ * handler.
  */
-import { createSignal, For, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, onMount, Show } from "solid-js";
 
 import type { CommandInfo, KeymapPreset } from "../generated/api";
+import { Glyph } from "./Glyph";
 import {
   formatKeymapBindings,
   formatRebindNotice,
   KEYMAP_PRESET_OPTIONS,
+  keymapCaptureHint,
+  keymapCommandCountLabel,
   KeymapEditorController,
   loadKeymapPreset,
 } from "./keymap";
+import { clampChoiceIndex, segmentedKeyAction } from "./setting-controls";
 
 export interface KeymapSectionProps {
   onRegistryChange: () => void;
@@ -52,6 +72,7 @@ export interface KeymapSectionProps {
 
 export function KeymapSection(props: KeymapSectionProps) {
   const [commands, setCommands] = createSignal<readonly CommandInfo[]>([]);
+  const [totalCommands, setTotalCommands] = createSignal(0);
   const [highlightIndex, setHighlightIndex] = createSignal(0);
   const [armed, setArmed] = createSignal(false);
   const [resetAllArmed, setResetAllArmed] = createSignal(false);
@@ -68,7 +89,13 @@ export function KeymapSection(props: KeymapSectionProps) {
   let armedTitle: string | null = null;
 
   const controller = new KeymapEditorController({
-    onCommandsChange: setCommands,
+    onCommandsChange: (next) => {
+      setCommands(next);
+      // The unfiltered listing is the only honest denominator for "3 of 128",
+      // so it is recorded whenever the filter is empty — including after a
+      // rebind, which reloads the list.
+      if (filter().trim() === "") setTotalCommands(next.length);
+    },
     onHighlightChange: setHighlightIndex,
     onArmedChange: setArmed,
     onResetAllArmedChange: setResetAllArmed,
@@ -99,6 +126,21 @@ export function KeymapSection(props: KeymapSectionProps) {
   function highlighted(): CommandInfo | undefined {
     return commands()[highlightIndex()];
   }
+
+  function presetLabel(): string {
+    return KEYMAP_PRESET_OPTIONS.find((option) => option.id === preset())?.label ?? "…";
+  }
+
+  /** Keep the roving highlight inside the bounded command card. `nearest`
+   *  rather than `center`: arrowing onto a row that is already visible must
+   *  not jerk the viewport. Guarded, because a headless DOM may not
+   *  implement the options object. */
+  createEffect(() => {
+    const row = listRef?.children[highlightIndex()];
+    if (row instanceof HTMLElement && typeof row.scrollIntoView === "function") {
+      row.scrollIntoView({ block: "nearest" });
+    }
+  });
 
   function onFilterInput(event: InputEvent & { currentTarget: HTMLInputElement }) {
     const value = event.currentTarget.value;
@@ -147,22 +189,20 @@ export function KeymapSection(props: KeymapSectionProps) {
     }
   }
 
+  /** Preset tiles take the same arrows every other choice control in the
+   *  dialog does, through the same pure `segmentedKeyAction`. */
   function onPresetKeyDown(event: KeyboardEvent) {
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      controller.movePreset(1);
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      controller.movePreset(-1);
-      return;
-    }
-    if (event.key === "Enter") {
-      event.preventDefault();
+    const action = segmentedKeyAction(event.key);
+    if (action === null) return;
+    event.preventDefault();
+    if (action === "confirm") {
       event.stopPropagation();
       void controller.selectPreset(controller.presetIndex());
+      return;
     }
+    void controller.selectPreset(
+      clampChoiceIndex(presetHighlight() + action, KEYMAP_PRESET_OPTIONS.length),
+    );
   }
 
   return (
@@ -170,15 +210,17 @@ export function KeymapSection(props: KeymapSectionProps) {
       <h3 class="settings-overlay__panel-title">Keymap</h3>
       <p class="settings-overlay__panel-copy">Choose a preset and rebind commands without leaving the keyboard.</p>
 
-      <p class="shell-overlay__hint" data-testid="keymap-preset-current">
-        Preset: {preset() ?? "…"}
-      </p>
-      <p class="settings-overlay__label" id="keymap-preset-label">
-        Keymap preset
-      </p>
-      <ul
-        class="shell-overlay__list"
-        role="listbox"
+      <div class="appearance-group__head">
+        <p class="appearance-group__label" id="keymap-preset-label">
+          Preset
+        </p>
+        <p class="keymap-group__meta" data-testid="keymap-preset-current">
+          Active: {presetLabel()}
+        </p>
+      </div>
+      <div
+        class="keymap-preset-tiles"
+        role="radiogroup"
         aria-labelledby="keymap-preset-label"
         data-testid="keymap-preset-list"
         data-setting-id="keymap.preset"
@@ -188,164 +230,229 @@ export function KeymapSection(props: KeymapSectionProps) {
       >
         <For each={KEYMAP_PRESET_OPTIONS}>
           {(option, index) => (
-            <li
+            <div
               id={`keymap-preset-option-${option.id}`}
-              class="shell-overlay__row"
-              classList={{ "shell-overlay__row--active": index() === presetHighlight() }}
-              role="option"
-              aria-selected={index() === presetHighlight()}
+              class="keymap-preset-tile"
+              classList={{
+                "keymap-preset-tile--selected": index() === presetHighlight(),
+                "shell-overlay__row--active": index() === presetHighlight(),
+              }}
+              role="radio"
+              aria-checked={index() === presetHighlight()}
               data-testid={`keymap-preset-${option.id}`}
               onClick={() => void controller.selectPreset(index())}
             >
-              <span class="shell-overlay__row-main">
-                <span class="shell-overlay__row-title">{option.label}</span>
-              </span>
-            </li>
+              <span class="keymap-preset-tile__check" aria-hidden="true" />
+              <span class="keymap-preset-tile__name shell-overlay__row-title">{option.label}</span>
+              <span class="keymap-preset-tile__sub">{option.description}</span>
+            </div>
           )}
         </For>
-      </ul>
+      </div>
 
-      <div class="settings-overlay__field">
-        <p class="settings-overlay__label" id="keymap-filter-label">
-          Filter commands
+      <hr class="settings-overlay__divider" />
+
+      <div class="appearance-group__head">
+        <p class="appearance-group__label" id="keymap-commands-label">
+          Commands
         </p>
+        <p class="keymap-group__meta" data-testid="keymap-command-count">
+          {keymapCommandCountLabel(commands().length, totalCommands(), filter().trim() !== "")}
+        </p>
+      </div>
+
+      <div class="keymap-search">
         <input
-          class="shell-overlay__filter"
+          class="shell-overlay__filter keymap-search__input"
           type="text"
           value={filter()}
-          placeholder="Filter commands"
-          aria-labelledby="keymap-filter-label"
+          placeholder="Search commands"
+          aria-label="Search commands"
           data-testid="keymap-filter"
           data-setting-id="keymap.commands"
           onInput={onFilterInput}
         />
+        <Glyph name="magnifyingGlass" class="keymap-search__icon" />
       </div>
 
       <Show when={loaded()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
-        <ul
-          ref={listRef}
-          class="shell-overlay__list"
-          role="listbox"
-          aria-label="Commands"
-          data-testid="keymap-command-list"
-          tabIndex={0}
-          aria-activedescendant={`keymap-command-option-${highlighted()?.id}`}
-          onKeyDown={onListKeyDown}
-        >
-          <For each={commands()}>
-            {(command, index) => (
-              <li
-                id={`keymap-command-option-${command.id}`}
-                class="shell-overlay__row"
-                classList={{ "shell-overlay__row--active": index() === highlightIndex() }}
-                role="option"
-                aria-selected={index() === highlightIndex()}
-                aria-label={`${command.title}: ${formatKeymapBindings(command.bindings)}`}
-                data-testid={`keymap-command-${command.id}`}
-                onClick={() => controller.select(index())}
-              >
-                <span class="shell-overlay__row-main">
-                  <span class="shell-overlay__row-title">{command.title}</span>
-                  <span class="shell-overlay__row-id">{command.id}</span>
-                </span>
-                {/* Every chord the command is bound at, not one representative. */}
-                <span class="shell-overlay__row-meta" data-testid={`keymap-bindings-${command.id}`}>
-                  {formatKeymapBindings(command.bindings)}
-                </span>
-              </li>
-            )}
-          </For>
-        </ul>
+        <div class="keymap-commands" classList={{ "keymap-commands--armed": armed() }}>
+          <ul
+            ref={listRef}
+            class="keymap-commands__list"
+            role="listbox"
+            aria-labelledby="keymap-commands-label"
+            data-testid="keymap-command-list"
+            tabIndex={0}
+            aria-activedescendant={`keymap-command-option-${highlighted()?.id}`}
+            onKeyDown={onListKeyDown}
+          >
+            <For
+              each={commands()}
+              fallback={
+                <li class="keymap-commands__empty" data-testid="keymap-no-matches">
+                  No command matches “{filter()}”.
+                </li>
+              }
+            >
+              {(command, index) => (
+                <li
+                  id={`keymap-command-option-${command.id}`}
+                  class="shell-overlay__row keymap-command"
+                  classList={{ "shell-overlay__row--active": index() === highlightIndex() }}
+                  role="option"
+                  aria-selected={index() === highlightIndex()}
+                  aria-label={`${command.title}: ${formatKeymapBindings(command.bindings)}`}
+                  data-testid={`keymap-command-${command.id}`}
+                  onClick={() => controller.select(index())}
+                >
+                  <span class="shell-overlay__row-main">
+                    <span class="shell-overlay__row-title">{command.title}</span>
+                    <span class="shell-overlay__row-id">{command.id}</span>
+                  </span>
+                  {/* Every chord the command is bound at, not one
+                      representative — one <kbd> chip each, and a muted
+                      "unbound" when there are none. The plain-text spelling
+                      stays in the row's `aria-label` above. */}
+                  <span class="keymap-command__chords" data-testid={`keymap-bindings-${command.id}`}>
+                    <Show
+                      when={command.bindings.length > 0}
+                      fallback={<span class="keymap-command__unbound">unbound</span>}
+                    >
+                      <For each={command.bindings}>
+                        {(chord) => <kbd class="keymap-kbd">{chord}</kbd>}
+                      </For>
+                    </Show>
+                  </span>
+                </li>
+              )}
+            </For>
+          </ul>
+
+          <div class="keymap-actions" data-testid="keymap-row-actions">
+            <Show
+              when={armed()}
+              fallback={
+                <>
+                  <div class="keymap-actions__target">
+                    <Show
+                      when={highlighted()}
+                      fallback={<span class="keymap-actions__hint">Pick a command to rebind it.</span>}
+                    >
+                      {(command) => (
+                        <>
+                          <span class="keymap-actions__title">{command().title}</span>
+                          <span class="keymap-actions__chips">
+                            <For
+                              each={command().bindings}
+                              fallback={<span class="keymap-command__unbound">no shortcut yet</span>}
+                            >
+                              {(chord) => (
+                                <span class="keymap-chip">
+                                  <kbd class="keymap-kbd">{chord}</kbd>
+                                  <button
+                                    type="button"
+                                    class="keymap-chip__btn"
+                                    title={`Unbind ${chord}`}
+                                    aria-label={`Unbind ${chord}`}
+                                    data-testid={`keymap-unbind-${chord}`}
+                                    onClick={() => void controller.unbind(chord)}
+                                  >
+                                    <Glyph name="close" class="keymap-chip__icon" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="keymap-chip__btn"
+                                    title={`Reset ${chord} to its default`}
+                                    aria-label={`Reset ${chord}`}
+                                    data-testid={`keymap-reset-${chord}`}
+                                    onClick={() => void controller.resetChord(chord)}
+                                  >
+                                    <Glyph name="arrowCounterClockwise" class="keymap-chip__icon" />
+                                  </button>
+                                </span>
+                              )}
+                            </For>
+                          </span>
+                        </>
+                      )}
+                    </Show>
+                  </div>
+                  <button
+                    type="button"
+                    class="shell-overlay__btn shell-overlay__btn--primary keymap-actions__rebind"
+                    data-testid="keymap-rebind"
+                    disabled={commands().length === 0}
+                    onClick={armHighlighted}
+                  >
+                    Rebind…
+                  </button>
+                </>
+              }
+            >
+              {/* Says up front that ONE chord is recorded, so a user reaching
+                  for a multi-key sequence is told before typing rather than
+                  after — see `keymap.ts`'s header for that decision. */}
+              <p class="keymap-capture" data-testid="keymap-armed" role="status">
+                <span class="keymap-capture__dot" aria-hidden="true" />
+                {keymapCaptureHint(highlighted()?.title ?? "")}
+              </p>
+            </Show>
+          </div>
+        </div>
       </Show>
 
-      <Show when={armed()}>
-        {/* Says up front that ONE chord is recorded, so a user reaching for a
-            multi-key sequence is told before typing rather than after — see
-            `keymap.ts`'s header for that decision. */}
-        <p class="shell-overlay__hint" data-testid="keymap-armed">
-          Press one chord to bind {highlighted()?.title ?? ""} — Esc cancels. Multi-key
-          sequences are not recorded here; only the first chord is taken.
-        </p>
-      </Show>
-
-      <div class="shell-overlay__actions" data-testid="keymap-row-actions">
-        <button
-          type="button"
-          class="shell-overlay__btn"
-          data-testid="keymap-rebind"
-          disabled={commands().length === 0 || armed()}
-          onClick={armHighlighted}
-        >
-          Rebind…
-        </button>
-        <For each={highlighted()?.bindings ?? []}>
-          {(chord) => (
-            <>
-              <button
-                type="button"
-                class="shell-overlay__btn"
-                data-testid={`keymap-unbind-${chord}`}
-                onClick={() => void controller.unbind(chord)}
-              >
-                Unbind {chord}
-              </button>
-              <button
-                type="button"
-                class="shell-overlay__btn"
-                data-testid={`keymap-reset-${chord}`}
-                onClick={() => void controller.resetChord(chord)}
-              >
-                Reset {chord}
-              </button>
-            </>
+      <div class="keymap-footer">
+        <Show when={notice()}>
+          {(text) => (
+            <p class="keymap-notice" data-testid="keymap-displaced" role="status">
+              {text()}
+            </p>
           )}
-        </For>
-        <Show
-          when={resetAllArmed()}
-          fallback={
+        </Show>
+        <Show when={error()}>
+          {(text) => (
+            <p class="shell-overlay__error" data-testid="keymap-error" role="alert">
+              {text()}
+            </p>
+          )}
+        </Show>
+        <div class="keymap-footer__reset">
+          <Show
+            when={resetAllArmed()}
+            fallback={
+              <button
+                type="button"
+                class="shell-overlay__btn"
+                data-testid="keymap-reset-all"
+                onClick={() => controller.requestResetAll()}
+              >
+                Reset all bindings
+              </button>
+            }
+          >
+            <span class="keymap-footer__confirm">
+              Reset every binding to the preset's defaults?
+            </span>
             <button
               type="button"
               class="shell-overlay__btn"
-              data-testid="keymap-reset-all"
-              onClick={() => controller.requestResetAll()}
+              data-testid="keymap-reset-all-cancel"
+              onClick={() => controller.cancelResetAll()}
             >
-              Reset all bindings
+              Cancel
             </button>
-          }
-        >
-          <button
-            type="button"
-            class="shell-overlay__btn shell-overlay__btn--primary"
-            data-testid="keymap-reset-all-confirm"
-            onClick={() => void controller.confirmResetAll()}
-          >
-            Confirm reset all
-          </button>
-          <button
-            type="button"
-            class="shell-overlay__btn"
-            data-testid="keymap-reset-all-cancel"
-            onClick={() => controller.cancelResetAll()}
-          >
-            Cancel
-          </button>
-        </Show>
+            <button
+              type="button"
+              class="shell-overlay__btn shell-overlay__btn--danger"
+              data-testid="keymap-reset-all-confirm"
+              onClick={() => void controller.confirmResetAll()}
+            >
+              Reset all
+            </button>
+          </Show>
+        </div>
       </div>
-
-      <Show when={notice()}>
-        {(text) => (
-          <p class="shell-overlay__hint" data-testid="keymap-displaced" role="status">
-            {text()}
-          </p>
-        )}
-      </Show>
-      <Show when={error()}>
-        {(text) => (
-          <p class="shell-overlay__error" data-testid="keymap-error" role="alert">
-            {text()}
-          </p>
-        )}
-      </Show>
     </>
   );
 }

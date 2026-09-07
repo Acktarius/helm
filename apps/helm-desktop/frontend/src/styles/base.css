@@ -4010,6 +4010,376 @@ img.row__icon {
   overflow-wrap: anywhere;
 }
 
+/* ---- Config UI · Keymap (task 02-8) ----
+   The Keymap section was the one section still built from a bare stacked
+   listbox: an unbounded command list with its actions stranded below all
+   ~130 rows, and the preset shown as a two-row list plus a raw `helm-default`
+   id. It is rebuilt here on the same building blocks the other three sections
+   use — tiles for a described choice, a search field with the sidebar's own
+   magnifier chrome, and a bounded card. Every colour is an existing role
+   token (ADR-0049), guarded by `no-color-literals.test.ts`. */
+.keymap-group__meta {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+/* A preset is a large, described choice — the same shape Appearance gives
+   the theme, minus the miniature (there is nothing visual to preview; the
+   difference is *which shortcuts you get*, which the caption says). */
+.keymap-preset-tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.keymap-preset-tiles:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.keymap-preset-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-3) var(--space-8) var(--space-3) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-base);
+  cursor: pointer;
+}
+
+.keymap-preset-tile:hover {
+  border-color: var(--border-strong);
+}
+
+.keymap-preset-tile--selected {
+  border-color: var(--action);
+  box-shadow: inset 0 0 0 1px var(--action);
+}
+
+/* Same guard the theme tile carries: the roving-highlight class is shared
+   with list rows, whose hover fill must not paint over a tile. */
+.keymap-preset-tile.shell-overlay__row--active {
+  background: var(--surface-base);
+}
+
+.keymap-preset-tile__check {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  display: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--action);
+}
+
+.keymap-preset-tile__check::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 6px;
+  width: 4px;
+  height: 8px;
+  border-right: 2px solid var(--action-ink);
+  border-bottom: 2px solid var(--action-ink);
+  transform: rotate(45deg);
+}
+
+.keymap-preset-tile--selected .keymap-preset-tile__check {
+  display: block;
+}
+
+.keymap-preset-tile__name {
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.keymap-preset-tile__sub {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+/* Same chrome as the sidebar's "Find a setting" field, so the dialog has one
+   search idiom rather than two. */
+.keymap-search {
+  position: relative;
+  margin: 0 0 var(--space-2);
+}
+
+.keymap-search__input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 33px;
+  padding: var(--space-1) var(--space-8) var(--space-1) var(--space-3);
+  border-radius: var(--radius-md);
+  font-family: var(--font-ui);
+}
+
+.keymap-search__icon {
+  position: absolute;
+  top: 50%;
+  right: var(--space-3);
+  width: 16px;
+  height: 16px;
+  transform: translateY(-50%);
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+/* One card: the scrolling list plus the action bar welded to its bottom
+   edge. The `max-height` is the whole point — it is what keeps "Rebind…"
+   on screen no matter how long the keymap gets. */
+.keymap-commands {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-base);
+  overflow: hidden;
+}
+
+.keymap-commands--armed {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+.keymap-commands__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 306px;
+  overflow-y: auto;
+}
+
+/* Inset, because the list fills the card to its border — an outset ring
+   would be clipped by the card's own `overflow: hidden`. */
+.keymap-commands__list:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.keymap-commands__empty {
+  padding: var(--space-4) var(--space-3);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
+.keymap-command {
+  align-items: center;
+  padding: var(--space-2) var(--space-3);
+  border-radius: 0;
+  border-bottom: 1px solid var(--row-divider);
+}
+
+.keymap-command:last-child {
+  border-bottom: 0;
+}
+
+.keymap-commands__list .shell-overlay__row--active {
+  background: var(--selection-bg-inactive);
+  box-shadow: inset 2px 0 0 var(--action);
+}
+
+.keymap-command__chords {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+/* A chord reads as a key, not as prose — the one thing this list exists to
+   show. Mono, because that is how chords are spelled everywhere else. */
+.keymap-kbd {
+  padding: 1px var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.keymap-command__unbound {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-style: italic;
+}
+
+.keymap-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-sunken);
+}
+
+.keymap-actions__target {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.keymap-actions__title {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.keymap-actions__hint {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.keymap-actions__chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.keymap-actions__rebind {
+  flex: none;
+}
+
+/* Unbind/reset live *on* the chord they act on, so neither button has to
+   repeat the chord in its visible text to be unambiguous; the chord is in
+   each button's `aria-label` and `title` for the paths that need words. */
+.keymap-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-base);
+}
+
+.keymap-chip .keymap-kbd {
+  border: 0;
+  background: transparent;
+}
+
+.keymap-chip__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.keymap-chip__btn:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.keymap-chip__btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.keymap-chip__icon {
+  width: 12px;
+  height: 12px;
+}
+
+/* Armed capture replaces the action bar's contents rather than appearing
+   beside them: while a chord is being recorded there is exactly one thing
+   happening, and a live "Rebind…" button next to it would be a lie. */
+.keymap-capture {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.keymap-capture__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: keymap-capture-pulse 1.2s var(--ease-out) infinite;
+}
+
+@keyframes keymap-capture-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
+}
+
+.keymap-footer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.keymap-notice {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--action);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.keymap-footer__reset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.keymap-footer__confirm {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+/* Outline, not a filled danger button: there is no `--danger-ink` role to
+   put text on a danger fill, and the outline still reads as the one
+   destructive control on the panel. */
+.shell-overlay__btn--danger,
+.shell-overlay__btn--danger:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.shell-overlay__btn--danger:hover {
+  background: var(--surface-hover);
+}
+
 .shell-overlay__btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;

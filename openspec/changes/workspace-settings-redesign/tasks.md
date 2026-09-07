@@ -12,6 +12,7 @@
 - [x] 2.5 Implement the sidebar settings search over labels/descriptions with stable control targets, keyboard result activation, focus after section mount, no-results recovery and local Escape behavior; exclude private setting values.
 - [x] 2.6 Restyle Keymap, Tools and General consistently while retaining each existing field, validation, conflict/reset/confirmation and explicit-save behavior.
 - [x] 2.7 Bring Tools and General to the Appearance standard: grouped rows with bold label plus helper copy, segmented choice controls in place of stacked listboxes, switch-styled native checkboxes, an inline editor field with truthful saved/unsaved state, and a config-problems card; keep every control, test id, keyboard path and persistence contract.
+- [x] 2.8 Bring Keymap to the Appearance standard: a described preset tile pair in place of the stacked listbox and the raw preset id, the sidebar's search chrome over the command filter, chord chips instead of plain text, and one bounded command card whose action bar stays on screen; keep every control, test id, keyboard path and rebind/unbind/reset persistence contract.
 
 ## 3. Product and visual verification
 

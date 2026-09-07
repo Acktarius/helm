@@ -99,6 +99,37 @@ export function formatKeymapBindings(bindings: readonly string[]): string {
 }
 
 /**
+ * The count line beside the "Commands" heading — "128 commands", or
+ * "3 of 128" once the filter narrows the list.
+ *
+ * Pure, and here rather than inline in the `.tsx`, because it is the one
+ * place the editor tells a user their filter matched *nothing*: `0 of 128`
+ * has to read as a filter result, never as an empty keymap. Singular/plural
+ * is handled for the same reason the rest of this file spells chords out —
+ * "1 commands" reads as a bug in the surface it appears on.
+ */
+export function keymapCommandCountLabel(shown: number, total: number, filtered: boolean): string {
+  if (filtered) return `${shown} of ${total}`;
+  return shown === 1 ? "1 command" : `${shown} commands`;
+}
+
+/**
+ * What the armed capture banner says: which command is listening, and that
+ * exactly one chord is taken.
+ *
+ * Says the single-chord rule up front rather than after the fact — see this
+ * file's header for why capture records one chord, and `formatRebindNotice`
+ * for the other half of telling the truth about it.
+ */
+export function keymapCaptureHint(title: string): string {
+  const target = title.trim() === "" ? "this command" : title;
+  return (
+    `Press a shortcut for ${target} — Esc cancels. ` +
+    "Only the first chord is recorded; multi-key sequences are not."
+  );
+}
+
+/**
  * The inline notice after a successful rebind, or `null` when the chord was
  * free (nothing to report).
  *
@@ -161,6 +192,10 @@ export async function resetKeymapChord(chord: string | null): Promise<void> {
 export interface KeymapPresetOption {
   id: KeymapPreset;
   label: string;
+  /** One line under the tile's name saying what picking it changes. The
+   *  wire enum's own id (`vanilla-tc`) says nothing to a user who has not
+   *  read the keymap file, and the label alone is barely better. */
+  description: string;
 }
 
 /** The two shipped presets (`helm_api::KeymapPreset`). A short, literal list
@@ -168,8 +203,16 @@ export interface KeymapPresetOption {
  *  `SortKey`/`SortDirection`, which take the same "hand-maintained pair"
  *  shape rather than a derived one. */
 export const KEYMAP_PRESET_OPTIONS: readonly KeymapPresetOption[] = [
-  { id: "helm-default", label: "Helm Default" },
-  { id: "vanilla-tc", label: "Vanilla (Total Commander-style)" },
+  {
+    id: "helm-default",
+    label: "Helm Default",
+    description: "Helm's own shortcuts, with the F-key row.",
+  },
+  {
+    id: "vanilla-tc",
+    label: "Vanilla",
+    description: "Total Commander-style shortcuts.",
+  },
 ];
 
 /** Index of `preset` within `KEYMAP_PRESET_OPTIONS`, or `0` if absent.
