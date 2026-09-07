@@ -18,4 +18,4 @@
 - [x] 3.1 Run frontend npm test and npm run build; run targeted config-ui-keyboard, config-ui-rebind, config-ui-viewer-wrap and config-ui-delete real-webview tests with the current instrumented binary.
 - [x] 3.2 Extend native config e2e for search, neutral Dark access, theme/density/icon persistence across restart and refusal recovery; verify store values with the existing headless settings path. Do not replace the real store with UI-only fake success.
 - [x] 3.3 Capture Appearance in Daylight/Night at the canonical frame, additional themes, other sections and search/error states at 1280×800 and 1024×768. Compare all dialog regions against the immutable reference and verify theme/density/icon combinations.
-- [ ] 3.4 Record actual e2e and region verdicts in design/workspace-refresh/evidence/workspace-settings-redesign; correct material discrepancies, update docs, review and commit, then archive with the required ADR judgment.
+- [x] 3.4 Record actual e2e and region verdicts in design/workspace-refresh/evidence/workspace-settings-redesign; correct material discrepancies, update docs, review and commit, then archive with the required ADR judgment.

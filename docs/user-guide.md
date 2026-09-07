@@ -90,12 +90,15 @@ filenames and already loaded entry kinds only: it does not read the files or
 load thumbnails. Ordinary folders use the standard system folder icon;
 symbolic links keep Helm's link symbol.
 
-In **Settings → Appearance**, the theme picker shows **Night Helm** for the
-`night-helm` theme; the other explicit themes are shown as **Light** and
-**Dark**, with **System** following the OS preference. **Density** offers
-**Compact**, **Default**, and **Comfortable**, which set row height to 27px,
-33px, and 39px; all three stored density values are unchanged. It applies
-live and persists independently of icon size.
+In **Settings → Appearance**, the principal theme tiles show **Daylight** for
+the `light` theme and **Night Helm** for `night-helm`, with **System**
+following the OS preference. **Dark** is under **More themes** and opens
+automatically when it is already selected. Sidebar search finds settings
+across the four sections. A live sample shows the current theme, density, and
+icon size; **Done** closes the overlay. **Density** offers **Compact**,
+**Default**, and **Comfortable**, which set row height to 27px, 33px, and
+39px; all three stored density values are unchanged. Density and icon size
+apply live and persist independently of each other.
 
 **Icon size** offers Small (12px), Medium (14px,
 default), and Large (20px). It applies live and persists independently of row
@@ -354,8 +357,10 @@ path. Live reconnect/status indicators remain later work.
 ## Settings and keymap
 
 **Ctrl+P** opens the command palette (fuzzy search over every command and its
-live chords). From the palette, open **Settings** for theme, keymap rebinding,
-editor/viewer defaults, panel defaults, and trash/delete confirmation.
+live chords). From the palette, open **Settings** — a four-section overlay
+(Appearance, Keymap, Tools, General) with sidebar search — for theme, keymap
+rebinding, editor/viewer defaults, panel defaults, and trash/delete
+confirmation.
 
 **F1 opens Keyboard Help**, a searchable reference projected from the active
 command registry and keymap. It includes every command, all alternate bindings and

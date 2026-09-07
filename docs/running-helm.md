@@ -416,7 +416,7 @@ executable path/name and is not shell-parsed,
 
 | Field | Values | Default | Consumer |
 | --- | --- | --- | --- |
-| `ui.theme` | `system` \| `dark` \| `light` \| `night-helm` | `system` | Desktop theme; `light` and `night-helm` are the measured Daylight/Night Helm targets (ADR-0099), shown in Appearance as Light / Night Helm |
+| `ui.theme` | `system` \| `dark` \| `light` \| `night-helm` | `system` | Desktop theme; `light` and `night-helm` are the measured Daylight/Night Helm targets (ADR-0099), shown in Appearance as Daylight / Night Helm |
 | `ui.density` | `compact` \| `default` \| `comfortable` | `default` | Desktop row height — 27/33/39px (ADR-0099's measured grid; the three IDs are unchanged from ADR-0072), independent of icon size |
 | `ui.icon_size` | `small` \| `medium` \| `large` | `medium` | Desktop row icons (12/14/20px), clamped independently of density |
 | `ui.first_run_seen` | `true` \| `false` | `false` | First-run keymap intro |
@@ -509,7 +509,9 @@ consumers + permanent-delete confirmation + `helm-cli` parity + fixture e2e), at
 
 The desktop **Config UI is now shipped too** (slice 7-ii) and projects this same core state rather
 than owning any of it: `Ctrl+P` → *Open Settings* (or any chord you bind to `ui.settings_open`)
-opens a four-section overlay — **Appearance** (theme picker, applies live and persists),
+opens a four-section overlay with sidebar search — **Appearance** (principal Daylight /
+Night Helm / System tiles plus **More themes** for Dark, a live sample, applies live and
+persists; **Done** closes),
 **Keymap** (the command list with every live chord, filter, chord capture, rebind/unbind/
 reset-one/reset-all/preset, with what a rebind displaced reported inline), **Tools** (`[tools]
 editor`, `[viewer] default_mode`) and **General** (`[panel] show_hidden`/`sort_key`/
