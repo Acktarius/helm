@@ -109,6 +109,7 @@ export function ToolsSection() {
   return (
     <>
       <h3 class="settings-overlay__panel-title">Tools</h3>
+      <p class="settings-overlay__panel-copy">External editor and viewer defaults. The editor command is saved explicitly.</p>
       <Show when={loaded()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
         <form
           class="settings-overlay__field"
@@ -130,6 +131,7 @@ export function ToolsSection() {
             value={editorDraft()}
             placeholder="Automatic: VISUAL, EDITOR, then the platform default"
             data-testid="tools-editor-input"
+            data-setting-id="tools.editor"
             onInput={(event) => editor.setDraft(event.currentTarget.value)}
           />
           <p class="shell-overlay__hint" data-testid="tools-editor-stored">
@@ -153,6 +155,7 @@ export function ToolsSection() {
           role="listbox"
           aria-labelledby="tools-viewer-label"
           data-testid="tools-viewer-list"
+          data-setting-id="tools.viewer-mode"
           tabIndex={0}
           aria-activedescendant={`tools-viewer-option-${VIEWER_MODE_OPTIONS[viewerHighlight()]?.id}`}
           onKeyDown={onViewerKeyDown}
@@ -177,25 +180,31 @@ export function ToolsSection() {
         </ul>
 
         <div class="settings-overlay__field">
-          <label class="settings-overlay__label" for="tools-wrap-f3">
+          <label class="appearance-choice settings-overlay__toggle" for="tools-wrap-f3">
+            <span class="appearance-choice__copy">
+              <span class="appearance-choice__label">F3 Wrap</span>
+            </span>
             <input
               id="tools-wrap-f3"
               data-testid="tools-wrap-f3"
+              data-setting-id="tools.wrap-f3"
               type="checkbox"
               checked={wrapF3()}
               onChange={(event) => void f3Wrap.set(event.currentTarget.checked)}
             />
-            F3 Wrap
           </label>
-          <label class="settings-overlay__label" for="tools-wrap-quick-view">
+          <label class="appearance-choice settings-overlay__toggle" for="tools-wrap-quick-view">
+            <span class="appearance-choice__copy">
+              <span class="appearance-choice__label">Quick View Wrap</span>
+            </span>
             <input
               id="tools-wrap-quick-view"
               data-testid="tools-wrap-quick-view"
+              data-setting-id="tools.wrap-quick-view"
               type="checkbox"
               checked={wrapQuickView()}
               onChange={(event) => void quickViewWrap.set(event.currentTarget.checked)}
             />
-            Quick View Wrap
           </label>
         </div>
       </Show>

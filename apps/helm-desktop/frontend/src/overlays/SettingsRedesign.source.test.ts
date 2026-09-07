@@ -83,6 +83,8 @@ describe("AppearanceSection.tsx redesign hooks", () => {
     );
     expect(appearance).toContain("SampleListing");
     expect(appearance).toMatch(/from ["']\.\/SampleListing["']/);
+    expect(appearance).toContain('<p class="appearance-choice__label">Density</p>');
+    expect(appearance).not.toContain("Row density");
   });
 
   it("still wires ThemeListController, DensityListController and IconSizeListController", () => {

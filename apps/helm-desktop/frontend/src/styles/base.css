@@ -3272,26 +3272,125 @@ img.row__icon {
   font-size: var(--text-xs);
 }
 
-/* ---- Config UI overlay (group 3) ----
-   Only the layout: a left section list beside a content panel. The list
-   itself reuses `.shell-overlay__list`/`.shell-overlay__row` above — this
-   is the one shell overlay whose body is two columns instead of one, so
-   these four rules are the minimum new surface that shape needs. */
-.settings-overlay__body {
+/* ---- Config UI overlay ----
+   Pictured dialog: sunken sidebar (heading, search chrome, section nav,
+   Helm brand) | scrolling content | sticky status+Done footer. Measured
+   895×720 / sidebar 206 CSS px at 1:1 (`appearance-settings.png`). Height
+   is a cap, not a clip: the content column scrolls so search and Done stay
+   reachable on small windows. Colours are role tokens only. */
+.shell-overlay.settings-overlay {
+  width: min(895px, 92vw);
+  height: min(720px, 92vh);
+  max-height: min(720px, 92vh);
+  display: grid;
+  grid-template-columns: 206px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "sidebar main"
+    "sidebar footer";
+}
+
+.settings-overlay__sidebar {
+  grid-area: sidebar;
   display: flex;
-  gap: var(--space-4);
+  flex-direction: column;
+  min-height: 0;
+  padding: var(--space-4) var(--space-3) var(--space-3);
+  background: var(--surface-sunken);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.settings-overlay__sidebar-title {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-lg);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.settings-overlay__search {
+  width: 100%;
+  margin-bottom: var(--space-3);
 }
 
 .settings-overlay__nav {
-  flex-shrink: 0;
-  width: 9rem;
-  border-right: 1px solid var(--border-subtle);
-  padding-right: var(--space-2);
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.settings-overlay__search-results {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.settings-overlay__search-empty {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.settings-overlay__nav .shell-overlay__row--active,
+.settings-overlay__nav .shell-overlay__row--active:hover,
+.settings-overlay__search-results .shell-overlay__row--active,
+.settings-overlay__search-results .shell-overlay__row--active:hover {
+  background: var(--action);
+  color: var(--action-ink);
+}
+
+.settings-overlay__nav .shell-overlay__row--active .shell-overlay__row-title,
+.settings-overlay__search-results .shell-overlay__row--active .shell-overlay__row-title {
+  color: var(--action-ink);
+}
+
+.settings-overlay__search-desc {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.settings-overlay__search-results .shell-overlay__row--active .settings-overlay__search-desc,
+.settings-overlay__search-results .shell-overlay__row--active .shell-overlay__row-id {
+  color: var(--action-ink);
+}
+
+.settings-overlay__brand {
+  margin: var(--space-3) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
 }
 
 .settings-overlay__panel {
-  flex: 1;
+  grid-area: main;
   min-width: 0;
+  min-height: 0;
+  padding: var(--space-4);
+}
+
+.settings-overlay__scroll {
+  overflow-y: auto;
+}
+
+.settings-overlay > .shell-overlay__actions {
+  grid-area: footer;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.settings-overlay__status {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.settings-overlay__search:focus-visible,
+.settings-overlay .shell-overlay__list:focus-visible,
+.settings-overlay .shell-overlay__btn:focus-visible,
+.settings-overlay input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .settings-overlay__panel-title {
@@ -3299,6 +3398,254 @@ img.row__icon {
   font-size: var(--text-base);
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.settings-overlay__panel-copy {
+  margin: 0 0 var(--space-4);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.appearance-theme-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.appearance-theme-tiles:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.appearance-theme-tile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 2px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  cursor: pointer;
+}
+
+.appearance-theme-tile--selected {
+  border-color: var(--action);
+}
+
+.appearance-theme-tile__preview {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-1);
+  min-height: 4.5rem;
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+}
+
+.appearance-theme-tile__pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--surface-base);
+}
+
+.appearance-theme-tile__swatch {
+  display: block;
+  height: 0.4rem;
+  border-radius: var(--radius-sm);
+}
+
+.appearance-theme-tile__swatch--base {
+  background: var(--surface-base);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+
+.appearance-theme-tile__swatch--raised {
+  background: var(--surface-raised);
+}
+
+.appearance-theme-tile__swatch--selection {
+  background: var(--selection-bg);
+}
+
+.appearance-theme-tile__swatch--cursor {
+  background: var(--surface-base);
+  box-shadow: inset 0 0 0 2px var(--cursor-outline);
+}
+
+.appearance-theme-tile__caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1);
+}
+
+.appearance-theme-tile__check {
+  display: none;
+  width: 0.35rem;
+  height: 0.6rem;
+  border-right: 2px solid var(--action);
+  border-bottom: 2px solid var(--action);
+  transform: rotate(45deg);
+}
+
+.appearance-theme-tile--selected .appearance-theme-tile__check {
+  display: inline-block;
+}
+
+.appearance-theme-tile__name {
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.appearance-theme-tile__sub {
+  flex-basis: 100%;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.appearance-more-themes {
+  display: block;
+  margin: var(--space-3) 0 0;
+  padding: var(--space-1) 0;
+  border: none;
+  background: transparent;
+  color: var(--action);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.appearance-more-themes:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.appearance-more-themes__panel {
+  grid-column: 1 / -1;
+  margin-top: var(--space-3);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.appearance-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin: var(--space-3) 0;
+}
+
+.appearance-choice__copy {
+  min-width: 0;
+}
+
+.appearance-choice__label {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.appearance-choice__help {
+  margin: var(--space-1) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.appearance-segmented {
+  display: inline-flex;
+  flex: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+  padding: 2px;
+  gap: 2px;
+}
+
+.appearance-segmented:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.appearance-segment {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  border: 2px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.appearance-segment--selected {
+  border-color: var(--action);
+  background: var(--surface-base);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.appearance-segment__check {
+  display: none;
+  width: 0.3rem;
+  height: 0.5rem;
+  border-right: 2px solid var(--action);
+  border-bottom: 2px solid var(--action);
+  transform: rotate(45deg);
+}
+
+.appearance-segment--selected .appearance-segment__check {
+  display: inline-block;
+}
+
+.appearance-segment__label {
+  white-space: nowrap;
+}
+
+.appearance-sample {
+  margin-top: var(--space-4);
+}
+
+.appearance-sample__label {
+  margin: 0 0 var(--space-2);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.appearance-sample__frame {
+  --panel-columns: minmax(0, 1fr) 4rem 5rem 8rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-base);
+  overflow: hidden;
+}
+
+.appearance-sample__head {
+  display: grid;
+  grid-template-columns: var(--panel-columns);
+  gap: var(--space-2);
+  align-items: center;
+  min-height: var(--row-height);
+  padding: 0 var(--row-padding-x);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.appearance-sample__caption {
+  margin: var(--space-2) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
 }
 
 /* ---- Config UI settings controls (group 6) ----

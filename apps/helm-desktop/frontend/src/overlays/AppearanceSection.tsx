@@ -1,46 +1,21 @@
 /**
- * Appearance section (group 4 / F23) — the theme picker.
+ * Appearance section — theme tiles (principal Daylight / Night Helm / System,
+ * plus a More themes disclosure for Dark), density, and icon size.
  *
- * All decision logic (the option list, reading the stored theme, and the
- * keyboard/click state machine driving a pick) lives in `./appearance.ts`
- * (`ThemeListController`), fully unit tested there. This component is only
- * the DOM glue vitest's node environment cannot exercise (see
- * `../theme.ts`'s note on why `applyTheme` itself is not unit tested) — the
- * same split every other overlay in this directory already uses:
- * `hotlist.ts`/`HotlistOverlay.tsx`, `locations.ts`/`LocationsOverlay.tsx`,
- * and so on.
+ * Decision logic lives in `./appearance.ts` (`ThemeListController` and its
+ * twins) and `./themeTiles.ts` (visible-tile partition). This component is
+ * the DOM glue vitest's node environment cannot exercise.
  *
- * Same `role="listbox"`/`role="option"` list idiom as the section nav one
- * level up and every picker overlay (Palette/History/Hotlist/Locations) —
- * and the same `.shell-overlay__list`/`.shell-overlay__row` classes, so this
- * introduces zero new CSS, let alone a new colour (task 4.1;
- * `src/styles/no-color-literals.test.ts` is the durable guard for that).
- *
- * Keyboard: ArrowUp/ArrowDown/Enter on this list, `tabIndex={0}` +
- * `aria-activedescendant` for the same reason `SettingsOverlay.tsx`'s
- * section nav needs them — see that file's header comment for why each list
- * in this shell owns its own handler rather than one shared dialog-level
- * listener. There is no separate highlight-then-confirm state here either:
- * arrow keys call `ThemeListController.move()` immediately, exactly
- * mirroring what a click on a row already did — a keyboard user gets the
- * identical effect a mouse user always had, not a second, different
- * affordance.
- *
- * The highlighted row (`--active` class, `aria-activedescendant`) tracks
- * `highlightIndex` — a local signal `ThemeListController` updates
- * synchronously — rather than the persisted `theme` signal, which only
- * updates once `selectTheme`'s dispatch → re-query round trip resolves.
- * Binding the roving highlight to the async signal instead of a local one is
- * exactly the bug `ThemeListController`'s header comment describes: rapid
- * key presses fired before that round trip settles all read the same stale
- * "current" index, so intermediate presses were silently overwritten rather
- * than accumulating. `theme` itself is kept only to gate the initial
- * loading state and to know what to fall back the highlight to before the
- * first pick.
+ * Keyboard: the theme radiogroup owns ArrowLeft/Right/Up/Down within the
+ * *visible* tile ids, Enter/Space confirm. Highlight-is-select stays — a
+ * keyboard user gets the identical effect a mouse user always had.
+ * Density and icon-size use segmented radiogroups with the same
+ * highlight-is-select arrows.
  */
 import { createSignal, For, onMount, Show } from "solid-js";
 
 import type { DensityChoice, IconSizeChoice, ThemeChoice } from "../generated/api";
+import { clampChoiceIndex } from "./setting-controls";
 import {
   DENSITY_OPTIONS,
   DensityListController,
@@ -49,14 +24,35 @@ import {
   loadDensity,
   loadIconSize,
   loadTheme,
+  selectDensity,
+  selectIconSize,
+  selectTheme,
   THEME_OPTIONS,
   ThemeListController,
+  type ThemeOption,
 } from "./appearance";
+import {
+  additionalThemeOptions,
+  moreThemesOpenFor,
+  principalThemeOptions,
+  visibleTileIds,
+} from "./themeTiles";
+import { SampleListing } from "./SampleListing";
 
-export function AppearanceSection() {
+/** Pictured segment order — not DENSITY_OPTIONS insertion order. */
+const DENSITY_SEGMENT_IDS = ["compact", "default", "comfortable"] as const;
+/** Pictured segment order — not ICON_SIZE_OPTIONS insertion order. */
+const ICON_SIZE_SEGMENT_IDS = ["small", "medium", "large"] as const;
+
+export interface AppearanceSectionProps {
+  trackWrite?: <A extends unknown[], R>(write: (...args: A) => Promise<R>) => (...args: A) => Promise<R>;
+}
+
+export function AppearanceSection(props: AppearanceSectionProps) {
   const [theme, setTheme] = createSignal<ThemeChoice | null>(null);
   const [highlightIndex, setHighlightIndex] = createSignal(0);
   const [error, setError] = createSignal<string | null>(null);
+  const [moreOpen, setMoreOpen] = createSignal(false);
   const [density, setDensity] = createSignal<DensityChoice | null>(null);
   const [densityHighlightIndex, setDensityHighlightIndex] = createSignal(0);
   const [densityError, setDensityError] = createSignal<string | null>(null);
@@ -64,26 +60,38 @@ export function AppearanceSection() {
   const [iconSizeHighlightIndex, setIconSizeHighlightIndex] = createSignal(0);
   const [iconSizeError, setIconSizeError] = createSignal<string | null>(null);
 
-  const controller = new ThemeListController({
-    onHighlightChange: setHighlightIndex,
-    onThemeApplied: setTheme,
-    onError: setError,
-  });
+  const track = <A extends unknown[], R>(write: (...args: A) => Promise<R>) =>
+    props.trackWrite ? props.trackWrite(write) : write;
 
-  const densityController = new DensityListController({
-    onHighlightChange: setDensityHighlightIndex,
-    onDensityApplied: setDensity,
-    onError: setDensityError,
-  });
+  const controller = new ThemeListController(
+    {
+      onHighlightChange: setHighlightIndex,
+      onThemeApplied: setTheme,
+      onError: setError,
+    },
+    track(selectTheme),
+  );
+
+  const densityController = new DensityListController(
+    {
+      onHighlightChange: setDensityHighlightIndex,
+      onDensityApplied: setDensity,
+      onError: setDensityError,
+    },
+    track(selectDensity),
+  );
 
   // A third control, not a mode of the second: `ui.icon_size` is independent
   // of `ui.density`, so it gets its own controller, its own stored value and
   // its own error line.
-  const iconSizeController = new IconSizeListController({
-    onHighlightChange: setIconSizeHighlightIndex,
-    onIconSizeApplied: setIconSize,
-    onError: setIconSizeError,
-  });
+  const iconSizeController = new IconSizeListController(
+    {
+      onHighlightChange: setIconSizeHighlightIndex,
+      onIconSizeApplied: setIconSize,
+      onError: setIconSizeError,
+    },
+    track(selectIconSize),
+  );
 
   onMount(() => {
     // A fresh query on mount, not a signal seeded with a default — the
@@ -95,6 +103,7 @@ export function AppearanceSection() {
       .then((current) => {
         setTheme(current);
         controller.initialize(current);
+        setMoreOpen(moreThemesOpenFor(current));
       })
       .catch((err: unknown) => {
         setError(err instanceof Error ? err.message : String(err));
@@ -123,17 +132,35 @@ export function AppearanceSection() {
     target: ThemeListController | DensityListController | IconSizeListController,
   ) {
     return (event: KeyboardEvent) => {
-      if (event.key === "ArrowDown") {
+      const ids =
+        target === iconSizeController
+          ? ICON_SIZE_SEGMENT_IDS
+          : target === densityController
+            ? DENSITY_SEGMENT_IDS
+            : visibleTileIds(moreOpen());
+      const options =
+        target === iconSizeController
+          ? ICON_SIZE_OPTIONS
+          : target === densityController
+            ? DENSITY_OPTIONS
+            : THEME_OPTIONS;
+      const arrow =
+        event.key === "ArrowDown" || event.key === "ArrowRight"
+          ? 1
+          : event.key === "ArrowUp" || event.key === "ArrowLeft"
+            ? -1
+            : 0;
+      if (arrow !== 0) {
         event.preventDefault();
-        target.move(1);
+        const currentId = options[target.highlightIndex()]?.id;
+        const visIndex = ids.findIndex((id) => id === currentId);
+        const from = visIndex === -1 ? 0 : visIndex;
+        const nextId = ids[clampChoiceIndex(from + arrow, ids.length)];
+        const optionIndex = options.findIndex((option) => option.id === nextId);
+        if (optionIndex >= 0) void target.select(optionIndex);
         return;
       }
-      if (event.key === "ArrowUp") {
-        event.preventDefault();
-        target.move(-1);
-        return;
-      }
-      if (event.key === "Enter") {
+      if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
         event.stopPropagation();
         void target.confirmHighlighted();
@@ -145,101 +172,183 @@ export function AppearanceSection() {
   const onDensityListKeyDown = listKeyDownFor(densityController);
   const onIconSizeListKeyDown = listKeyDownFor(iconSizeController);
 
+  function selectThemeId(id: ThemeChoice) {
+    const index = THEME_OPTIONS.findIndex((option) => option.id === id);
+    if (index >= 0) void controller.select(index);
+  }
+
+  function toggleMoreThemes() {
+    const next = !moreOpen();
+    if (!next && moreThemesOpenFor(theme() ?? THEME_OPTIONS[highlightIndex()]?.id ?? null)) {
+      return;
+    }
+    setMoreOpen(next);
+  }
+
+  function tileSelected(id: ThemeChoice): boolean {
+    return THEME_OPTIONS[highlightIndex()]?.id === id;
+  }
+
   return (
     <>
       <h3 class="settings-overlay__panel-title">Appearance</h3>
+      <p class="settings-overlay__panel-copy">Make Helm comfortable for the way you work.</p>
       <Show when={theme()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
-        <ul
-          class="shell-overlay__list"
-          role="listbox"
+        <p class="settings-overlay__label">Theme</p>
+        <div
+          class="appearance-theme-tiles"
+          role="radiogroup"
           aria-label="Theme"
           data-testid="appearance-theme-list"
+          data-setting-id="appearance.theme"
           tabIndex={0}
           aria-activedescendant={`appearance-theme-option-${THEME_OPTIONS[highlightIndex()]?.id}`}
           onKeyDown={onListKeyDown}
         >
-          <For each={THEME_OPTIONS}>
-            {(option, index) => (
-              <li
-                id={`appearance-theme-option-${option.id}`}
-                class="shell-overlay__row"
-                classList={{ "shell-overlay__row--active": index() === highlightIndex() }}
-                role="option"
-                aria-selected={index() === highlightIndex()}
-                data-testid={`appearance-theme-${option.id}`}
-                onClick={() => controller.select(index())}
-              >
-                <span class="shell-overlay__row-main">
-                  <span class="shell-overlay__row-title">{option.label}</span>
-                </span>
-              </li>
+          <For each={principalThemeOptions()}>
+            {(option) => (
+              <ThemeTile
+                option={option}
+                selected={tileSelected(option.id)}
+                onSelect={() => selectThemeId(option.id)}
+              />
             )}
           </For>
-        </ul>
+          <Show when={moreOpen()}>
+            <div
+              id="appearance-more-themes-panel"
+              class="appearance-more-themes__panel"
+              data-testid="appearance-more-themes-panel"
+            >
+              <For each={additionalThemeOptions()}>
+                {(option) => (
+                  <ThemeTile
+                    option={option}
+                    selected={tileSelected(option.id)}
+                    onSelect={() => selectThemeId(option.id)}
+                  />
+                )}
+              </For>
+            </div>
+          </Show>
+        </div>
+        <button
+          type="button"
+          class="appearance-more-themes"
+          data-testid="appearance-more-themes"
+          aria-expanded={moreOpen()}
+          aria-controls="appearance-more-themes-panel"
+          onClick={toggleMoreThemes}
+        >
+          More themes
+        </button>
       </Show>
       <Show when={error()}>{(text) => <p class="shell-overlay__error">{text()}</p>}</Show>
-      <h3 class="settings-overlay__panel-title">Density</h3>
-      <Show when={density()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
-        <ul
-          class="shell-overlay__list"
-          role="listbox"
-          aria-label="Density"
-          data-testid="appearance-density-list"
-          tabIndex={0}
-          aria-activedescendant={`appearance-density-option-${DENSITY_OPTIONS[densityHighlightIndex()]?.id}`}
-          onKeyDown={onDensityListKeyDown}
-        >
-          <For each={DENSITY_OPTIONS}>
-            {(option, index) => (
-              <li
-                id={`appearance-density-option-${option.id}`}
-                class="shell-overlay__row"
-                classList={{ "shell-overlay__row--active": index() === densityHighlightIndex() }}
-                role="option"
-                aria-selected={index() === densityHighlightIndex()}
-                data-testid={`appearance-density-${option.id}`}
-                onClick={() => densityController.select(index())}
-              >
-                <span class="shell-overlay__row-main">
-                  <span class="shell-overlay__row-title">{option.label}</span>
-                </span>
-              </li>
-            )}
-          </For>
-        </ul>
-      </Show>
+      <div class="appearance-choice">
+        <div class="appearance-choice__copy">
+          <p class="appearance-choice__label">Density</p>
+          <p class="appearance-choice__help">Choose how many files fit in a pane.</p>
+        </div>
+        <Show when={density()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
+          <div
+            class="appearance-segmented"
+            role="radiogroup"
+            aria-label="Density"
+            data-testid="appearance-density-list"
+            data-setting-id="appearance.density"
+            tabIndex={0}
+            aria-activedescendant={`appearance-density-option-${DENSITY_OPTIONS[densityHighlightIndex()]?.id}`}
+            onKeyDown={onDensityListKeyDown}
+          >
+            <For each={DENSITY_OPTIONS}>
+              {(option, index) => (
+                <div
+                  id={`appearance-density-option-${option.id}`}
+                  class="appearance-segment"
+                  classList={{ "appearance-segment--selected": index() === densityHighlightIndex() }}
+                  style={{ order: String(DENSITY_SEGMENT_IDS.indexOf(option.id)) }}
+                  role="radio"
+                  aria-checked={index() === densityHighlightIndex()}
+                  data-testid={`appearance-density-${option.id}`}
+                  onClick={() => densityController.select(index())}
+                >
+                  <span class="appearance-segment__check" aria-hidden="true" />
+                  <span class="appearance-segment__label">{option.label}</span>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+      </div>
       <Show when={densityError()}>{(text) => <p class="shell-overlay__error">{text()}</p>}</Show>
-      <h3 class="settings-overlay__panel-title">Icon size</h3>
-      <Show when={iconSize()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
-        <ul
-          class="shell-overlay__list"
-          role="listbox"
-          aria-label="Icon size"
-          data-testid="appearance-icon-size-list"
-          tabIndex={0}
-          aria-activedescendant={`appearance-icon-size-option-${ICON_SIZE_OPTIONS[iconSizeHighlightIndex()]?.id}`}
-          onKeyDown={onIconSizeListKeyDown}
-        >
-          <For each={ICON_SIZE_OPTIONS}>
-            {(option, index) => (
-              <li
-                id={`appearance-icon-size-option-${option.id}`}
-                class="shell-overlay__row"
-                classList={{ "shell-overlay__row--active": index() === iconSizeHighlightIndex() }}
-                role="option"
-                aria-selected={index() === iconSizeHighlightIndex()}
-                data-testid={`appearance-icon-size-${option.id}`}
-                onClick={() => iconSizeController.select(index())}
-              >
-                <span class="shell-overlay__row-main">
-                  <span class="shell-overlay__row-title">{option.label}</span>
-                </span>
-              </li>
-            )}
-          </For>
-        </ul>
-      </Show>
+      <div class="appearance-choice">
+        <div class="appearance-choice__copy">
+          <p class="appearance-choice__label">Icon size</p>
+          <p class="appearance-choice__help">Independent of row density.</p>
+        </div>
+        <Show when={iconSize()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
+          <div
+            class="appearance-segmented"
+            role="radiogroup"
+            aria-label="Icon size"
+            data-testid="appearance-icon-size-list"
+            data-setting-id="appearance.icon-size"
+            tabIndex={0}
+            aria-activedescendant={`appearance-icon-size-option-${ICON_SIZE_OPTIONS[iconSizeHighlightIndex()]?.id}`}
+            onKeyDown={onIconSizeListKeyDown}
+          >
+            <For each={ICON_SIZE_OPTIONS}>
+              {(option, index) => (
+                <div
+                  id={`appearance-icon-size-option-${option.id}`}
+                  class="appearance-segment"
+                  classList={{ "appearance-segment--selected": index() === iconSizeHighlightIndex() }}
+                  style={{ order: String(ICON_SIZE_SEGMENT_IDS.indexOf(option.id)) }}
+                  role="radio"
+                  aria-checked={index() === iconSizeHighlightIndex()}
+                  data-testid={`appearance-icon-size-${option.id}`}
+                  onClick={() => iconSizeController.select(index())}
+                >
+                  <span class="appearance-segment__check" aria-hidden="true" />
+                  <span class="appearance-segment__label">{option.label}</span>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+      </div>
       <Show when={iconSizeError()}>{(text) => <p class="shell-overlay__error">{text()}</p>}</Show>
+      <SampleListing />
     </>
+  );
+}
+
+function ThemeTile(props: { option: ThemeOption; selected: boolean; onSelect: () => void }) {
+  return (
+    <div
+      id={`appearance-theme-option-${props.option.id}`}
+      class="appearance-theme-tile"
+      classList={{ "appearance-theme-tile--selected": props.selected }}
+      role="radio"
+      aria-checked={props.selected}
+      data-testid={`appearance-theme-${props.option.id}`}
+      onClick={props.onSelect}
+    >
+      <div class="appearance-theme-tile__preview" aria-hidden="true">
+        <div class="appearance-theme-tile__pane">
+          <span class="appearance-theme-tile__swatch appearance-theme-tile__swatch--base" />
+          <span class="appearance-theme-tile__swatch appearance-theme-tile__swatch--raised" />
+          <span class="appearance-theme-tile__swatch appearance-theme-tile__swatch--selection" />
+          <span class="appearance-theme-tile__swatch appearance-theme-tile__swatch--cursor" />
+        </div>
+      </div>
+      <div class="appearance-theme-tile__caption">
+        <span class="appearance-theme-tile__check" aria-hidden="true" />
+        <span class="appearance-theme-tile__name">{props.option.label}</span>
+        <Show when={props.option.id === "system"}>
+          <span class="appearance-theme-tile__sub">Match your device</span>
+        </Show>
+      </div>
+    </div>
   );
 }

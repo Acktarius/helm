@@ -1,37 +1,18 @@
 /**
- * Config UI overlay: a left section list (Appearance, Keymap, Tools,
- * General). The shell itself was group 3; group 4 (F23) filled in Appearance
- * with the theme picker (`AppearanceSection`, logic in `./appearance.ts`),
- * group 5 the Keymap editor (`KeymapSection`, logic in `./keymap.ts`), and
- * group 6 the last two: `ToolsSection` (`./tools.ts` — editor command and
- * viewer default mode) and `GeneralSection` (`./general.ts` — panel sort and
- * hidden entries, the permanent-delete confirmation, plus the shell's
- * config-load diagnostics from `./diagnostics.ts`). Every section is now
- * real; there is no placeholder body left.
+ * Config UI overlay: a left sidebar (heading, search chrome, section nav,
+ * "Helm" brand) beside a scrolling content panel and a sticky footer with
+ * status + Done. Four sections (Appearance, Keymap, Tools, General) still
+ * mount through Switch/Match. Esc and Done both call `.close()`; the parent
+ * reacts to `onClose`. Done is additive on the existing Close control: same
+ * `.shell-overlay__actions` > `.shell-overlay__btn` path two e2e specs click.
  *
- * Same D8 / IntroOverlay dismiss path as the other shell overlays: Esc and
- * the Close button both call `.close()`; the parent reacts to `onClose`.
- * Unlike the picker overlays (Palette/History/Hotlist/Locations) there is no
- * confirm/cancel distinction here — nothing at the overlay level is
- * submitted, so every dismissal is the same "done looking" signal.
- *
- * Keyboard: ArrowUp/ArrowDown/Enter on the section list, the same idiom
- * `LocationsOverlay`/`HotlistOverlay`/`HistoryOverlay`/`PaletteOverlay` use —
- * except those overlays hold exactly one list per dialog, so attaching the
- * handler to the `<dialog>` is enough (nothing else in the dialog is
- * focusable). This shell holds *two* independently navigable lists at once
- * (this section nav, and the Appearance section's theme list one level
- * down), so each list owns its own `onKeyDown`, its own `tabIndex={0}`
- * (making it a real Tab stop — previously the Close button was the only
- * focusable element in the whole dialog, so a keyboard-only user could open
- * Settings and then never reach a section at all), and its own
- * `aria-activedescendant` naming the option the roving highlight is on. Tab
- * cycles list → (Appearance's list, when open) → Close, same as any other
- * native focus order; arrow keys act on whichever list has focus. This is
- * the pattern group 5's keymap editor (its own arm-and-capture list) should
- * extend rather than re-invent.
+ * Keyboard: ArrowUp/ArrowDown/Enter on the section list, `tabIndex={0}` and
+ * `aria-activedescendant` on that list. Search narrows the static index in
+ * the sidebar; activating a result mounts that section and focuses the
+ * control. Tab cycles search → section list → (the active section's
+ * controls) → Done.
  */
-import { createSignal, For, Match, onMount, Switch } from "solid-js";
+import { createSignal, For, Match, onMount, Show, Switch } from "solid-js";
 
 import { AppearanceSection } from "./AppearanceSection";
 import { closeShellDialog } from "./dialog";
@@ -45,9 +26,15 @@ import {
   settingsSectionLabel,
   type SettingsSectionId,
 } from "./settings";
+import { focusSettingWhenPresent, rafFocusClock } from "./focusSetting";
+import {
+  SettingsSearchController,
+  type SettingsSearchEntry,
+} from "./settingsSearch";
+import { FOOTER_IDLE_COPY, SettingsSaveTracker, type SettingsSaveState } from "./settingsStatus";
 
 export interface SettingsOverlayProps {
-  /** Dialog closed (Esc or the Close button) — parent clears its open signal. */
+  /** Dialog closed (Esc or the Done button) — parent clears its open signal. */
   onDismissed: () => void;
   /** A keymap edit changed live command labels or bindings. */
   onCommandRegistryChange: () => void;
@@ -62,8 +49,21 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
   // truth; `activeSection()` derives the id from it so mouse and keyboard
   // can never disagree about which section is active.
   const [sectionIndex, setSectionIndex] = createSignal(defaultSettingsIndex());
+  const [saveState, setSaveState] = createSignal<SettingsSaveState>({ kind: "idle" });
+  const [searchQuery, setSearchQuery] = createSignal("");
+  const [searchResults, setSearchResults] = createSignal<SettingsSearchEntry[]>([]);
+  const [searchHighlight, setSearchHighlight] = createSignal(0);
+  const saveTracker = new SettingsSaveTracker(setSaveState);
   let dialogRef: HTMLDialogElement | undefined;
   let sectionListRef: HTMLUListElement | undefined;
+
+  const search = new SettingsSearchController({
+    onResultsChange: (results, highlightIndex) => {
+      setSearchResults(results);
+      setSearchHighlight(highlightIndex);
+    },
+    onActivate: (entry) => activateSearchEntry(entry),
+  });
 
   onMount(() => {
     dialogRef?.showModal();
@@ -84,6 +84,48 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
 
   function selectIndex(index: number) {
     setSectionIndex(clampSettingsIndex(index, SETTINGS_SECTIONS.length));
+  }
+
+  function footerStatus(): string {
+    const state = saveState();
+    if (state.kind === "saving") return "Saving…";
+    if (state.kind === "error") return state.reason;
+    return FOOTER_IDLE_COPY[activeSection()];
+  }
+
+  function activateSearchEntry(entry: SettingsSearchEntry) {
+    const index = SETTINGS_SECTIONS.findIndex((section) => section.id === entry.section);
+    selectIndex(index);
+    focusSettingWhenPresent(dialogRef, entry.id, rafFocusClock);
+  }
+
+  function onSearchInput(event: InputEvent & { currentTarget: HTMLInputElement }) {
+    search.setQuery(event.currentTarget.value);
+    setSearchQuery(search.query());
+  }
+
+  function onSearchKeyDown(event: KeyboardEvent) {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      search.move(1);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      search.move(-1);
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      search.activateHighlighted();
+      return;
+    }
+    if (event.key === "Escape" && search.escape() === "cleared") {
+      event.stopPropagation();
+      event.preventDefault();
+      setSearchQuery(search.query());
+    }
   }
 
   function requestClose() {
@@ -119,88 +161,154 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
   return (
     <dialog
       ref={dialogRef}
-      class="shell-overlay"
+      class="shell-overlay settings-overlay"
       data-testid="settings-overlay"
       aria-label="Settings"
       onClose={onDialogClose}
     >
-      <header class="shell-overlay__header">
-        <h2 class="shell-overlay__title">Settings</h2>
-        <p class="shell-overlay__hint">Appearance, keymap, tools, and general behavior.</p>
-      </header>
-      <div class="shell-overlay__body settings-overlay__body">
-        <nav class="settings-overlay__nav">
-          <ul
-            ref={sectionListRef}
-            class="shell-overlay__list"
-            // The dialog reuses `.shell-overlay__list` for the sections list
-            // AND for every option list inside a section, so the class alone
-            // addresses four lists at once. The visual-foundation harness
-            // measures this list's rect on its own; a named hook is what keeps
-            // that measurement about the sidebar instead of the whole body.
-            data-testid="settings-sections-list"
-            role="listbox"
-            aria-label="Settings sections"
-            tabIndex={0}
-            aria-activedescendant={`settings-section-option-${activeSection()}`}
-            onKeyDown={onNavKeyDown}
-          >
-            <For each={SETTINGS_SECTIONS}>
-              {(section, index) => (
-                <li
-                  id={`settings-section-option-${section.id}`}
-                  class="shell-overlay__row"
-                  classList={{
-                    "shell-overlay__row--active": index() === highlightIndex(),
-                  }}
-                  role="option"
-                  aria-selected={index() === highlightIndex()}
-                  data-testid={`settings-section-tab-${section.id}`}
-                  onClick={() => selectIndex(index())}
-                >
-                  <span class="shell-overlay__row-main">
-                    <span class="shell-overlay__row-title">{section.label}</span>
-                  </span>
-                </li>
-              )}
-            </For>
-          </ul>
-        </nav>
-        <div
-          class="settings-overlay__panel"
-          data-testid={`settings-section-${activeSection()}`}
-          // Named after the section it holds: the panel's contents swap when
-          // the nav highlight moves, and a region a screen reader can name is
-          // what tells the user the swap happened.
-          role="group"
-          aria-label={settingsSectionLabel(activeSection())}
+      <aside class="settings-overlay__sidebar">
+        <h2 class="settings-overlay__sidebar-title">Settings</h2>
+        <input
+          type="search"
+          class="shell-overlay__filter settings-overlay__search"
+          data-testid="settings-search-input"
+          placeholder="Find a setting..."
+          aria-label="Find a setting"
+          value={searchQuery()}
+          aria-expanded={searchQuery().trim() !== ""}
+          aria-controls="settings-search-results"
+          aria-activedescendant={
+            searchResults()[searchHighlight()]
+              ? `settings-search-option-${searchResults()[searchHighlight()]!.id}`
+              : undefined
+          }
+          onInput={onSearchInput}
+          onKeyDown={onSearchKeyDown}
+        />
+        <Show
+          when={searchQuery().trim() !== ""}
+          fallback={
+            <nav class="settings-overlay__nav">
+              <ul
+                ref={sectionListRef}
+                class="shell-overlay__list"
+                // The dialog reuses `.shell-overlay__list` for the sections list
+                // AND for every option list inside a section, so the class alone
+                // addresses four lists at once. The visual-foundation harness
+                // measures this list's rect on its own; a named hook is what keeps
+                // that measurement about the sidebar instead of the whole body.
+                data-testid="settings-sections-list"
+                role="listbox"
+                aria-label="Settings sections"
+                tabIndex={0}
+                aria-activedescendant={`settings-section-option-${activeSection()}`}
+                onKeyDown={onNavKeyDown}
+              >
+                <For each={SETTINGS_SECTIONS}>
+                  {(section, index) => (
+                    <li
+                      id={`settings-section-option-${section.id}`}
+                      class="shell-overlay__row"
+                      classList={{
+                        "shell-overlay__row--active": index() === highlightIndex(),
+                      }}
+                      role="option"
+                      aria-selected={index() === highlightIndex()}
+                      data-testid={`settings-section-tab-${section.id}`}
+                      onClick={() => selectIndex(index())}
+                    >
+                      <span class="shell-overlay__row-main">
+                        <span class="shell-overlay__row-title">{section.label}</span>
+                      </span>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </nav>
+          }
         >
-          {/* One live component per section id. `Switch`/`Match` rather than
-              nested `Show`s now that all four are real: each `Match` names
-              exactly one section, so adding a fifth cannot accidentally fall
-              through to another section's controls. Only the active section
-              is mounted, so only it queries — a section nobody opened does
-              not read settings. */}
-          <Switch>
+          <Show
+            when={searchResults().length > 0}
+            fallback={
+              <p class="settings-overlay__search-empty" data-testid="settings-search-empty">
+                No matching settings.
+              </p>
+            }
+          >
+            <ul
+              id="settings-search-results"
+              class="shell-overlay__list settings-overlay__search-results"
+              data-testid="settings-search-results"
+              role="listbox"
+              aria-label="Matching settings"
+            >
+              <For each={searchResults()}>
+                {(entry, index) => (
+                  <li
+                    id={`settings-search-option-${entry.id}`}
+                    class="shell-overlay__row"
+                    classList={{
+                      "shell-overlay__row--active": index() === searchHighlight(),
+                    }}
+                    role="option"
+                    aria-selected={index() === searchHighlight()}
+                    data-testid={`settings-search-result-${entry.id}`}
+                    onClick={() => activateSearchEntry(entry)}
+                  >
+                    <span class="shell-overlay__row-main">
+                      <span class="shell-overlay__row-title">{entry.label}</span>
+                      <span class="settings-overlay__search-desc">{entry.description}</span>
+                      <span class="shell-overlay__row-id">{settingsSectionLabel(entry.section)}</span>
+                    </span>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
+        </Show>
+        <p class="settings-overlay__brand">Helm</p>
+      </aside>
+      <div
+        class="settings-overlay__panel settings-overlay__scroll"
+        data-testid={`settings-section-${activeSection()}`}
+        // Named after the section it holds: the panel's contents swap when
+        // the nav highlight moves, and a region a screen reader can name is
+        // what tells the user the swap happened.
+        role="group"
+        aria-label={settingsSectionLabel(activeSection())}
+      >
+        {/* One live component per section id. `Switch`/`Match` rather than
+            nested `Show`s now that all four are real: each `Match` names
+            exactly one section, so adding a fifth cannot accidentally fall
+            through to another section's controls. Only the active section
+            is mounted, so only it queries — a section nobody opened does
+            not read settings. */}
+        <Switch>
             <Match when={activeSection() === "appearance"}>
-              <AppearanceSection />
+              <AppearanceSection trackWrite={(write) => saveTracker.track(write)} />
             </Match>
-            <Match when={activeSection() === "keymap"}>
-              <KeymapSection onRegistryChange={props.onCommandRegistryChange} />
-            </Match>
-            <Match when={activeSection() === "tools"}>
-              <ToolsSection />
-            </Match>
-            <Match when={activeSection() === "general"}>
-              <GeneralSection />
-            </Match>
-          </Switch>
-        </div>
+          <Match when={activeSection() === "keymap"}>
+            <KeymapSection onRegistryChange={props.onCommandRegistryChange} />
+          </Match>
+          <Match when={activeSection() === "tools"}>
+            <ToolsSection />
+          </Match>
+          <Match when={activeSection() === "general"}>
+            <GeneralSection />
+          </Match>
+        </Switch>
       </div>
-      <div class="shell-overlay__actions">
-        <button type="button" class="shell-overlay__btn" onClick={() => requestClose()}>
-          Close
-        </button>
+      <div class="shell-overlay__actions" data-testid="settings-footer">
+        <p class="settings-overlay__status" data-testid="settings-footer-status" aria-live="polite">
+          {footerStatus()}
+        </p>
+        <button
+          type="button"
+          class="shell-overlay__btn"
+          classList={{ "shell-overlay__btn--primary": true }}
+          data-testid="settings-done"
+          onClick={() => requestClose()}
+        >Done</button>
       </div>
     </dialog>
   );

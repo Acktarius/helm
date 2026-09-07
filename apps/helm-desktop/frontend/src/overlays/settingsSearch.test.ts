@@ -169,6 +169,11 @@ describe("searchSettings", () => {
       "keep-third",
     ]);
   });
+
+  it("matches pictured density wording through keywords without renaming the index label", () => {
+    expect(searchSettings("row density").map((e) => e.id)).toEqual(["appearance.density"]);
+    expect(SETTINGS_SEARCH_INDEX.find((e) => e.id === "appearance.density")!.label).toBe("Density");
+  });
 });
 
 describe("SettingsSearchController", () => {

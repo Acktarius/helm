@@ -122,45 +122,58 @@ export function GeneralSection() {
   return (
     <>
       <h3 class="settings-overlay__panel-title">General</h3>
+      <p class="settings-overlay__panel-copy">Listing, safety prompts, and the function-key bar.</p>
       <Show when={loaded()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
-        <label class="settings-overlay__toggle">
+        <label class="appearance-choice settings-overlay__toggle">
+          <span class="appearance-choice__copy">
+            <span class="appearance-choice__label">Show hidden entries in the panel</span>
+          </span>
           <input
             type="checkbox"
             checked={showHidden()}
             data-testid="general-show-hidden"
+            data-setting-id="general.show-hidden"
             onChange={(event) => void hidden.set(event.currentTarget.checked)}
           />
-          Show hidden entries in the panel
         </label>
 
-        <label class="settings-overlay__toggle">
+        <label class="appearance-choice settings-overlay__toggle">
+          <span class="appearance-choice__copy">
+            <span class="appearance-choice__label">Ask before a permanent (non-trash) delete</span>
+          </span>
           <input
             type="checkbox"
             checked={confirmDelete()}
             data-testid="general-confirm-delete"
+            data-setting-id="general.confirm-permanent-delete"
             onChange={(event) => void confirm.set(event.currentTarget.checked)}
           />
-          Ask before a permanent (non-trash) delete
         </label>
 
-        <label class="settings-overlay__toggle">
+        <label class="appearance-choice settings-overlay__toggle">
+          <span class="appearance-choice__copy">
+            <span class="appearance-choice__label">Ask before sending to the trash</span>
+          </span>
           <input
             type="checkbox"
             checked={confirmTrash()}
             data-testid="general-confirm-trash"
+            data-setting-id="general.confirm-trash"
             onChange={(event) => void confirmTrashCtrl.set(event.currentTarget.checked)}
           />
-          Ask before sending to the trash
         </label>
 
-        <label class="settings-overlay__toggle">
+        <label class="appearance-choice settings-overlay__toggle">
+          <span class="appearance-choice__copy">
+            <span class="appearance-choice__label">Hide the bottom function-key bar</span>
+          </span>
           <input
             type="checkbox"
             checked={fnBarHidden()}
             data-testid="general-fn-bar-hidden"
+            data-setting-id="general.fn-bar-hidden"
             onChange={(event) => void fnBar.set(event.currentTarget.checked)}
           />
-          Hide the bottom function-key bar
         </label>
 
         <p class="settings-overlay__label" id="general-sort-key-label">
@@ -174,6 +187,7 @@ export function GeneralSection() {
           role="listbox"
           aria-labelledby="general-sort-key-label"
           data-testid="general-sort-key-list"
+          data-setting-id="general.sort-key"
           tabIndex={0}
           aria-activedescendant={`general-sort-key-option-${SORT_KEY_OPTIONS[sortKeyHighlight()]?.id}`}
           onKeyDown={(event) => listKeyDown(sortKey, event)}
@@ -208,6 +222,7 @@ export function GeneralSection() {
           role="listbox"
           aria-labelledby="general-sort-direction-label"
           data-testid="general-sort-direction-list"
+          data-setting-id="general.sort-direction"
           tabIndex={0}
           aria-activedescendant={`general-sort-direction-option-${SORT_DIRECTION_OPTIONS[sortDirectionHighlight()]?.id}`}
           onKeyDown={(event) => listKeyDown(sortDirection, event)}

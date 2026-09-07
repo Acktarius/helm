@@ -1,0 +1,227 @@
+/**
+ * Static settings-search index and keyboard controller.
+ *
+ * The index is compile-time and finite: labels, descriptions and keywords
+ * only. It never contains a stored value, a path, a credential or a command
+ * listing. Matching is a trimmed, case-insensitive substring over those
+ * fields plus the section label; results keep index order.
+ */
+import {
+  clampSettingsIndex,
+  SETTINGS_SECTIONS,
+  type SettingsSectionId,
+} from "./settings";
+
+export interface SettingsSearchEntry {
+  /** Stable control target id. The destination control carries data-setting-id={id}. */
+  id: string;
+  section: SettingsSectionId;
+  /** The visible label of the control, verbatim. */
+  label: string;
+  /** Short descriptive copy shown under the label in results. */
+  description: string;
+  keywords: readonly string[];
+}
+
+/** Finite, compile-time index. Never contains a stored value, a path, a
+ *  credential or a command listing. */
+export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
+  {
+    id: "appearance.theme",
+    section: "appearance",
+    label: "Theme",
+    description: "Colour scheme for the workspace chrome and panes.",
+    keywords: ["colors", "look", "daylight", "night"],
+  },
+  {
+    id: "appearance.density",
+    section: "appearance",
+    label: "Density",
+    description: "How many files fit in a pane.",
+    keywords: ["compact", "comfortable", "rows", "spacing", "row density"],
+  },
+  {
+    id: "appearance.icon-size",
+    section: "appearance",
+    label: "Icon size",
+    description: "Glyph size in listing rows, independent of density.",
+    keywords: ["icons", "glyph", "small", "large"],
+  },
+  {
+    id: "keymap.preset",
+    section: "keymap",
+    label: "Keymap preset",
+    description: "Which default binding set the workspace starts from.",
+    keywords: ["bindings", "shortcuts", "vanilla"],
+  },
+  {
+    id: "keymap.commands",
+    section: "keymap",
+    label: "Filter commands",
+    description: "Find a command in the keymap editor.",
+    keywords: ["shortcut", "rebind", "filter"],
+  },
+  {
+    id: "tools.editor",
+    section: "tools",
+    label: "External editor command",
+    description: "Program used to open the current file for editing.",
+    keywords: ["vis", "visual", "f4"],
+  },
+  {
+    id: "tools.viewer-mode",
+    section: "tools",
+    label: "Viewer default mode",
+    description: "How F3 opens a file when detection is not forced.",
+    keywords: ["viewer", "text", "hex"],
+  },
+  {
+    id: "tools.wrap-f3",
+    section: "tools",
+    label: "F3 Wrap",
+    description: "Wrap long lines in the full-file viewer.",
+    keywords: ["wrapping", "word wrap"],
+  },
+  {
+    id: "tools.wrap-quick-view",
+    section: "tools",
+    label: "Quick View Wrap",
+    description: "Wrap long lines in the side preview.",
+    keywords: ["wrapping", "preview"],
+  },
+  {
+    id: "general.show-hidden",
+    section: "general",
+    label: "Show hidden entries in the panel",
+    description: "Include dotfiles and hidden names in the listing.",
+    keywords: ["dotfiles", "hidden files"],
+  },
+  {
+    id: "general.confirm-permanent-delete",
+    section: "general",
+    label: "Ask before a permanent (non-trash) delete",
+    description: "Safety prompt before files are removed for good.",
+    keywords: ["safety", "confirm", "erase"],
+  },
+  {
+    id: "general.confirm-trash",
+    section: "general",
+    label: "Ask before sending to the trash",
+    description: "Safety prompt before files go to the trash.",
+    keywords: ["safety", "recycle"],
+  },
+  {
+    id: "general.fn-bar-hidden",
+    section: "general",
+    label: "Hide the bottom function-key bar",
+    description: "Hide the F-key strip along the bottom of the window.",
+    keywords: ["function keys", "f-keys"],
+  },
+  {
+    id: "general.sort-key",
+    section: "general",
+    label: "Sort by",
+    description: "Which column orders the panel listing.",
+    keywords: ["name", "size", "date", "order"],
+  },
+  {
+    id: "general.sort-direction",
+    section: "general",
+    label: "Sort direction",
+    description: "Ascending or descending order in the panel.",
+    keywords: ["ascending", "descending"],
+  },
+];
+
+function sectionLabelFor(id: SettingsSectionId): string {
+  return SETTINGS_SECTIONS.find((section) => section.id === id)?.label ?? id;
+}
+
+function haystack(entry: SettingsSearchEntry): string {
+  return [entry.label, entry.description, ...entry.keywords, sectionLabelFor(entry.section)]
+    .join("\n")
+    .toLowerCase();
+}
+
+/** Trimmed, case-insensitive substring match over label, description,
+ *  keywords and the section label; "" (or whitespace) → []; results keep
+ *  index order (stable). */
+export function searchSettings(
+  query: string,
+  index: readonly SettingsSearchEntry[] = SETTINGS_SEARCH_INDEX,
+): SettingsSearchEntry[] {
+  const needle = query.trim().toLowerCase();
+  if (needle === "") return [];
+  return index.filter((entry) => haystack(entry).includes(needle));
+}
+
+export interface SettingsSearchCallbacks {
+  onResultsChange: (results: SettingsSearchEntry[], highlightIndex: number) => void;
+  /** Enter on a result (or click): the caller selects entry.section, mounts it,
+   *  then focuses [data-setting-id=entry.id]. */
+  onActivate: (entry: SettingsSearchEntry) => void;
+}
+
+export class SettingsSearchController {
+  readonly #callbacks: SettingsSearchCallbacks;
+  readonly #index: readonly SettingsSearchEntry[];
+  #query = "";
+  #results: SettingsSearchEntry[] = [];
+  #highlightIndex = 0;
+
+  constructor(callbacks: SettingsSearchCallbacks, index: readonly SettingsSearchEntry[] = SETTINGS_SEARCH_INDEX) {
+    this.#callbacks = callbacks;
+    this.#index = index;
+  }
+
+  setQuery(query: string): void {
+    this.#query = query;
+    this.#results = searchSettings(query, this.#index);
+    this.#highlightIndex = 0;
+    this.#emit();
+  }
+
+  query(): string {
+    return this.#query;
+  }
+
+  results(): SettingsSearchEntry[] {
+    return this.#results;
+  }
+
+  highlightIndex(): number {
+    return this.#highlightIndex;
+  }
+
+  move(delta: number): void {
+    this.#highlightIndex = clampSettingsIndex(this.#highlightIndex + delta, this.#results.length);
+    this.#emit();
+  }
+
+  activateHighlighted(): SettingsSearchEntry | undefined {
+    const entry = this.#results[this.#highlightIndex];
+    if (!entry) return undefined;
+    this.#callbacks.onActivate(entry);
+    return entry;
+  }
+
+  /** Escape: nonempty query → clears it and returns "cleared" (caller must
+   *  stopPropagation + preventDefault so the dialog does not close); empty →
+   *  "pass-through" (caller lets the native dialog cancel run). */
+  escape(): "cleared" | "pass-through" {
+    if (this.#query === "") return "pass-through";
+    this.clear();
+    return "cleared";
+  }
+
+  clear(): void {
+    this.#query = "";
+    this.#results = [];
+    this.#highlightIndex = 0;
+    this.#emit();
+  }
+
+  #emit(): void {
+    this.#callbacks.onResultsChange(this.#results, this.#highlightIndex);
+  }
+}

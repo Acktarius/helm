@@ -168,15 +168,20 @@ export function KeymapSection(props: KeymapSectionProps) {
   return (
     <>
       <h3 class="settings-overlay__panel-title">Keymap</h3>
+      <p class="settings-overlay__panel-copy">Choose a preset and rebind commands without leaving the keyboard.</p>
 
       <p class="shell-overlay__hint" data-testid="keymap-preset-current">
         Preset: {preset() ?? "…"}
       </p>
+      <p class="settings-overlay__label" id="keymap-preset-label">
+        Keymap preset
+      </p>
       <ul
         class="shell-overlay__list"
         role="listbox"
-        aria-label="Keymap preset"
+        aria-labelledby="keymap-preset-label"
         data-testid="keymap-preset-list"
+        data-setting-id="keymap.preset"
         tabIndex={0}
         aria-activedescendant={`keymap-preset-option-${KEYMAP_PRESET_OPTIONS[presetHighlight()]?.id}`}
         onKeyDown={onPresetKeyDown}
@@ -200,15 +205,21 @@ export function KeymapSection(props: KeymapSectionProps) {
         </For>
       </ul>
 
-      <input
-        class="shell-overlay__filter"
-        type="text"
-        value={filter()}
-        placeholder="Filter commands"
-        aria-label="Filter commands"
-        data-testid="keymap-filter"
-        onInput={onFilterInput}
-      />
+      <div class="settings-overlay__field">
+        <p class="settings-overlay__label" id="keymap-filter-label">
+          Filter commands
+        </p>
+        <input
+          class="shell-overlay__filter"
+          type="text"
+          value={filter()}
+          placeholder="Filter commands"
+          aria-labelledby="keymap-filter-label"
+          data-testid="keymap-filter"
+          data-setting-id="keymap.commands"
+          onInput={onFilterInput}
+        />
+      </div>
 
       <Show when={loaded()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
         <ul

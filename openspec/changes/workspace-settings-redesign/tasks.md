@@ -5,12 +5,12 @@
 
 ## 2. Reference-matched Settings
 
-- [ ] 2.1 Build the measured sidebar/content/footer dialog layout with its existing four sections, close action, responsive internal scrolling and visible keyboard focus.
-- [ ] 2.2 Replace appearance option lists with the three principal visual theme tiles and a labeled additional-themes disclosure that retains and exposes active neutral Dark.
-- [ ] 2.3 Implement independent compact density/icon-size controls through existing typed persistence controllers with truthful pending, refusal and committed-state feedback.
-- [ ] 2.4 Build the bounded synthetic live sample and theme miniatures from shared row/icon roles; test sample geometry against real pane tokens and assert no real panel/file side effects.
-- [ ] 2.5 Implement the sidebar settings search over labels/descriptions with stable control targets, keyboard result activation, focus after section mount, no-results recovery and local Escape behavior; exclude private setting values.
-- [ ] 2.6 Restyle Keymap, Tools and General consistently while retaining each existing field, validation, conflict/reset/confirmation and explicit-save behavior.
+- [x] 2.1 Build the measured sidebar/content/footer dialog layout with its existing four sections, close action, responsive internal scrolling and visible keyboard focus.
+- [x] 2.2 Replace appearance option lists with the three principal visual theme tiles and a labeled additional-themes disclosure that retains and exposes active neutral Dark.
+- [x] 2.3 Implement independent compact density/icon-size controls through existing typed persistence controllers with truthful pending, refusal and committed-state feedback.
+- [x] 2.4 Build the bounded synthetic live sample and theme miniatures from shared row/icon roles; test sample geometry against real pane tokens and assert no real panel/file side effects.
+- [x] 2.5 Implement the sidebar settings search over labels/descriptions with stable control targets, keyboard result activation, focus after section mount, no-results recovery and local Escape behavior; exclude private setting values.
+- [x] 2.6 Restyle Keymap, Tools and General consistently while retaining each existing field, validation, conflict/reset/confirmation and explicit-save behavior.
 
 ## 3. Product and visual verification
 

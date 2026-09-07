@@ -23,7 +23,7 @@ export interface ThemeOption {
  *  below since it is not in `theme.ts`'s `EXPLICIT_THEMES` set. */
 const EXPLICIT_LABELS: Record<string, string> = {
   dark: "Dark",
-  light: "Light",
+  light: "Daylight",
   "night-helm": "Night Helm",
 };
 
@@ -149,11 +149,14 @@ export interface ThemeListCallbacks {
 export class ThemeListController {
   readonly #choice: SettingChoiceController<ThemeChoice>;
 
-  constructor(callbacks: ThemeListCallbacks) {
+  constructor(
+    callbacks: ThemeListCallbacks,
+    write: (theme: ThemeChoice) => Promise<ThemeChoice> = selectTheme,
+  ) {
     // Assigned here rather than as a field initializer: with native class
     // fields the initializers run before the constructor body, so a field
     // initializer referencing `callbacks` would read it before it is set.
-    this.#choice = new SettingChoiceController<ThemeChoice>(THEME_OPTIONS, selectTheme, {
+    this.#choice = new SettingChoiceController<ThemeChoice>(THEME_OPTIONS, write, {
       onHighlightChange: (index) => callbacks.onHighlightChange(index),
       onApplied: (theme) => callbacks.onThemeApplied(theme),
       onError: (message) => callbacks.onError(message),
@@ -275,8 +278,11 @@ export interface DensityListCallbacks {
 export class DensityListController {
   readonly #choice: SettingChoiceController<DensityChoice>;
 
-  constructor(callbacks: DensityListCallbacks) {
-    this.#choice = new SettingChoiceController<DensityChoice>(DENSITY_OPTIONS, selectDensity, {
+  constructor(
+    callbacks: DensityListCallbacks,
+    write: (density: DensityChoice) => Promise<DensityChoice> = selectDensity,
+  ) {
+    this.#choice = new SettingChoiceController<DensityChoice>(DENSITY_OPTIONS, write, {
       onHighlightChange: (index) => callbacks.onHighlightChange(index),
       onApplied: (density) => callbacks.onDensityApplied(density),
       onError: (message) => callbacks.onError(message),
@@ -384,8 +390,11 @@ export interface IconSizeListCallbacks {
 export class IconSizeListController {
   readonly #choice: SettingChoiceController<IconSizeChoice>;
 
-  constructor(callbacks: IconSizeListCallbacks) {
-    this.#choice = new SettingChoiceController<IconSizeChoice>(ICON_SIZE_OPTIONS, selectIconSize, {
+  constructor(
+    callbacks: IconSizeListCallbacks,
+    write: (iconSize: IconSizeChoice) => Promise<IconSizeChoice> = selectIconSize,
+  ) {
+    this.#choice = new SettingChoiceController<IconSizeChoice>(ICON_SIZE_OPTIONS, write, {
       onHighlightChange: (index) => callbacks.onHighlightChange(index),
       onApplied: (iconSize) => callbacks.onIconSizeApplied(iconSize),
       onError: (message) => callbacks.onError(message),
