@@ -38,7 +38,7 @@ import {
  * — unlike `panel.sort_key`, see `./general.ts`.
  */
 const VIEWER_MODE_LABELS: Record<ViewerDefaultMode, string> = {
-  auto: "Auto (detect text vs. binary per file)",
+  auto: "Auto",
   text: "Text",
   hex: "Hex",
 };
@@ -70,6 +70,22 @@ export function toolsSettingsFrom(snapshot: SettingsSnapshot): ToolsSettings {
  *  so a value changed by the CLI or a hand-edited `settings.toml` shows up. */
 export async function loadToolsSettings(): Promise<ToolsSettings> {
   return toolsSettingsFrom(await loadSettingsSnapshot());
+}
+
+/**
+ * The editor field's status line (task 02-7): pure so the "is this saved"
+ * copy is unit tested once rather than assembled inline in the `.tsx`. The
+ * draft/stored comparison is the same truth `ToolsSection.tsx`'s Save button
+ * `disabled` check uses — a value the store has not confirmed is never
+ * described as saved.
+ */
+export function editorStatus(draft: string, stored: string): string {
+  if (draft !== stored) {
+    return "Unsaved — press Enter or Save editor to keep it.";
+  }
+  return stored === ""
+    ? "Saved: automatic (VISUAL, EDITOR, then the platform default)"
+    : `Saved: ${stored}`;
 }
 
 /** Persist `tools.editor` and answer what the store holds afterwards. The

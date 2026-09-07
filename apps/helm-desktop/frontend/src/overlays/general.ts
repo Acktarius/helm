@@ -49,7 +49,7 @@ const SORT_KEYS: Record<SortKey, { wire: string; label: string }> = {
   Name: { wire: "name", label: "Name" },
   Ext: { wire: "ext", label: "Extension" },
   Size: { wire: "size", label: "Size" },
-  Mtime: { wire: "mtime", label: "Modified time" },
+  Mtime: { wire: "mtime", label: "Modified" },
 };
 
 const SORT_DIRECTIONS: Record<SortDirection, { wire: string; label: string }> = {

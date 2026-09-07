@@ -168,6 +168,22 @@ class WriteLedger {
   }
 }
 
+/**
+ * Keyboard-to-intent mapping for an `appearance-segmented` radiogroup
+ * (task 02-7): ArrowRight/ArrowDown move the highlight forward, ArrowLeft/
+ * ArrowUp move it back, Enter/Space confirm the highlighted option, and
+ * every other key is not this control's to handle. Pure so it is unit
+ * tested once and shared by every segmented control in Tools/General,
+ * rather than each `onKeyDown` re-deriving the same `if` chain
+ * `AppearanceSection.tsx`'s `listKeyDownFor` already hand-rolls.
+ */
+export function segmentedKeyAction(key: string): 1 | -1 | "confirm" | null {
+  if (key === "ArrowRight" || key === "ArrowDown") return 1;
+  if (key === "ArrowLeft" || key === "ArrowUp") return -1;
+  if (key === "Enter" || key === " ") return "confirm";
+  return null;
+}
+
 /** Keep an index inside `[0, count)` (or `0` when empty) — the same clamp
  *  shape as `clampSettingsIndex`/`clampKeymapIndex`/`clampPaletteIndex`. */
 export function clampChoiceIndex(index: number, count: number): number {

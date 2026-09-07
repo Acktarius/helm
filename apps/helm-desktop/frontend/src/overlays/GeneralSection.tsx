@@ -1,7 +1,8 @@
 /**
- * General section of the Config UI (tasks 6.2 + 6.3): how the panel lists a
- * directory, how careful a permanent delete or a trash is, and — when
- * something went wrong at startup — why.
+ * General section of the Config UI (tasks 6.2 + 6.3, restyled to the
+ * Appearance standard by task 02-7): how the panel lists a directory, how
+ * careful a permanent delete or a trash is, and — when something went wrong
+ * at startup — why.
  *
  * Logic lives in `./general.ts` and `./diagnostics.ts` (and under them
  * `./setting-controls.ts`), all unit tested; this file is DOM glue only, the
@@ -9,10 +10,12 @@
  *
  * # Keyboard-first
  *
- * The two booleans are native `<input type="checkbox">`es — Tab stops for
- * free, toggled with Space, with a `<label>` wrapping each so the hit target
- * is the whole row for a mouse. The two sort pickers are the same
- * `role="listbox"` idiom as every other list in this shell.
+ * The booleans are native `<input type="checkbox" class="settings-switch">`
+ * — Tab stops for free, toggled with Space, each with a sibling `<label>`
+ * whose `for` reaches the whole row for a mouse. The two sort pickers are
+ * `role="radiogroup"` `appearance-segmented` pills — the same idiom
+ * `AppearanceSection.tsx`'s Density/Icon-size pickers use — driven by
+ * `segmentedKeyAction` (`./setting-controls.ts`).
  *
  * # Why the config-load diagnostics are *also* here
  *
@@ -21,7 +24,7 @@
  * section is the place someone who *is* looking can see all five stores at
  * once, including the queue, whose statusbar line is fed by `QueueStatus`.
  * Nothing is rendered at all when every store loaded cleanly: an empty
- * "Errors:" box is noise, and the spec requires a healthy start to report
+ * problems card is noise, and the spec requires a healthy start to report
  * nothing.
  */
 import { createSignal, For, onMount, Show } from "solid-js";
@@ -39,6 +42,27 @@ import {
   SORT_DIRECTION_OPTIONS,
   SORT_KEY_OPTIONS,
 } from "./general";
+import { clampChoiceIndex, segmentedKeyAction, type SettingChoiceController } from "./setting-controls";
+
+/** Shared keyboard handler for an `appearance-segmented` radiogroup — same
+ *  highlight-is-select arrows `AppearanceSection.tsx`'s pickers use, driven
+ *  by the pure `segmentedKeyAction` rather than a hand-rolled `if` chain. */
+function segmentedKeyDownFor<T extends string>(
+  controller: SettingChoiceController<T>,
+  optionCount: number,
+) {
+  return (event: KeyboardEvent) => {
+    const action = segmentedKeyAction(event.key);
+    if (action === null) return;
+    event.preventDefault();
+    if (action === "confirm") {
+      event.stopPropagation();
+      void controller.confirmHighlighted();
+      return;
+    }
+    void controller.select(clampChoiceIndex(controller.highlightIndex() + action, optionCount));
+  };
+}
 
 export function GeneralSection() {
   const [showHidden, setShowHidden] = createSignal(false);
@@ -46,9 +70,7 @@ export function GeneralSection() {
   const [confirmTrash, setConfirmTrash] = createSignal(true);
   const [fnBarHidden, setFnBarHidden] = createSignal(false);
   const [sortKeyHighlight, setSortKeyHighlight] = createSignal(0);
-  const [sortKeyStored, setSortKeyStored] = createSignal<SortKey | null>(null);
   const [sortDirectionHighlight, setSortDirectionHighlight] = createSignal(0);
-  const [sortDirectionStored, setSortDirectionStored] = createSignal<SortDirection | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const [problems, setProblems] = createSignal<ConfigProblem[]>([]);
   const [loaded, setLoaded] = createSignal(false);
@@ -65,12 +87,12 @@ export function GeneralSection() {
   const fnBar = createFnBarHiddenController({ onValueChange: setFnBarHidden, onError: setError });
   const sortKey = createSortKeyController({
     onHighlightChange: setSortKeyHighlight,
-    onApplied: setSortKeyStored,
+    onApplied: () => {},
     onError: setError,
   });
   const sortDirection = createSortDirectionController({
     onHighlightChange: setSortDirectionHighlight,
-    onApplied: setSortDirectionStored,
+    onApplied: () => {},
     onError: setError,
   });
 
@@ -82,9 +104,7 @@ export function GeneralSection() {
         confirmTrashCtrl.initialize(settings.confirmTrash);
         fnBar.initialize(settings.fnBarHidden);
         sortKey.initialize(settings.sortKey);
-        setSortKeyStored(settings.sortKey);
         sortDirection.initialize(settings.sortDirection);
-        setSortDirectionStored(settings.sortDirection);
         setLoaded(true);
       })
       .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
@@ -98,153 +118,183 @@ export function GeneralSection() {
       .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
   });
 
-  function listKeyDown(
-    controller: { move: (delta: number) => void; confirmHighlighted: () => Promise<void> },
-    event: KeyboardEvent,
-  ) {
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      controller.move(1);
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      controller.move(-1);
-      return;
-    }
-    if (event.key === "Enter") {
-      event.preventDefault();
-      event.stopPropagation();
-      void controller.confirmHighlighted();
-    }
-  }
+  const onSortKeyKeyDown = segmentedKeyDownFor<SortKey>(sortKey, SORT_KEY_OPTIONS.length);
+  const onSortDirectionKeyDown = segmentedKeyDownFor<SortDirection>(
+    sortDirection,
+    SORT_DIRECTION_OPTIONS.length,
+  );
 
   return (
     <>
       <h3 class="settings-overlay__panel-title">General</h3>
       <p class="settings-overlay__panel-copy">Listing, safety prompts, and the function-key bar.</p>
       <Show when={loaded()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
-        <label class="appearance-choice settings-overlay__toggle">
-          <span class="appearance-choice__copy">
-            <span class="appearance-choice__label">Show hidden entries in the panel</span>
-          </span>
+        <div class="appearance-group__head">
+          <p class="appearance-group__label">Listing</p>
+        </div>
+        <div class="appearance-choice settings-row">
+          <div class="appearance-choice__copy">
+            <p class="appearance-choice__label" id="general-sort-key-label">
+              Sort by
+            </p>
+            <p class="appearance-choice__help">Which column orders the panel listing.</p>
+          </div>
+          <div
+            class="appearance-segmented appearance-segmented--wide"
+            role="radiogroup"
+            aria-labelledby="general-sort-key-label"
+            data-testid="general-sort-key-list"
+            data-setting-id="general.sort-key"
+            tabIndex={0}
+            aria-activedescendant={`general-sort-key-option-${SORT_KEY_OPTIONS[sortKeyHighlight()]?.id}`}
+            onKeyDown={onSortKeyKeyDown}
+          >
+            <For each={SORT_KEY_OPTIONS}>
+              {(option, index) => (
+                <div
+                  id={`general-sort-key-option-${option.id}`}
+                  class="appearance-segment"
+                  classList={{ "appearance-segment--selected": index() === sortKeyHighlight() }}
+                  role="radio"
+                  aria-checked={index() === sortKeyHighlight()}
+                  data-testid={`general-sort-key-${option.id}`}
+                  onClick={() => void sortKey.select(index())}
+                >
+                  <span class="appearance-segment__label">{option.label}</span>
+                </div>
+              )}
+            </For>
+          </div>
+        </div>
+
+        <div class="appearance-choice settings-row">
+          <div class="appearance-choice__copy">
+            <p class="appearance-choice__label" id="general-sort-direction-label">
+              Sort direction
+            </p>
+            <p class="appearance-choice__help">Ascending or descending order in the panel.</p>
+          </div>
+          <div
+            class="appearance-segmented"
+            role="radiogroup"
+            aria-labelledby="general-sort-direction-label"
+            data-testid="general-sort-direction-list"
+            data-setting-id="general.sort-direction"
+            tabIndex={0}
+            aria-activedescendant={`general-sort-direction-option-${SORT_DIRECTION_OPTIONS[sortDirectionHighlight()]?.id}`}
+            onKeyDown={onSortDirectionKeyDown}
+          >
+            <For each={SORT_DIRECTION_OPTIONS}>
+              {(option, index) => (
+                <div
+                  id={`general-sort-direction-option-${option.id}`}
+                  class="appearance-segment"
+                  classList={{ "appearance-segment--selected": index() === sortDirectionHighlight() }}
+                  role="radio"
+                  aria-checked={index() === sortDirectionHighlight()}
+                  data-testid={`general-sort-direction-${option.id}`}
+                  onClick={() => void sortDirection.select(index())}
+                >
+                  <span class="appearance-segment__label">{option.label}</span>
+                </div>
+              )}
+            </For>
+          </div>
+        </div>
+
+        <div class="appearance-choice settings-row">
+          <div class="appearance-choice__copy">
+            <label class="appearance-choice__label" for="general-show-hidden">
+              Show hidden entries in the panel
+            </label>
+            <p class="appearance-choice__help" id="general-show-hidden-help">
+              Include dotfiles and hidden names in the listing.
+            </p>
+          </div>
           <input
+            id="general-show-hidden"
+            class="settings-switch"
             type="checkbox"
             checked={showHidden()}
             data-testid="general-show-hidden"
             data-setting-id="general.show-hidden"
+            aria-describedby="general-show-hidden-help"
             onChange={(event) => void hidden.set(event.currentTarget.checked)}
           />
-        </label>
+        </div>
 
-        <label class="appearance-choice settings-overlay__toggle">
-          <span class="appearance-choice__copy">
-            <span class="appearance-choice__label">Ask before a permanent (non-trash) delete</span>
-          </span>
+        <hr class="settings-overlay__divider" />
+
+        <div class="appearance-group__head">
+          <p class="appearance-group__label">Safety</p>
+        </div>
+        <div class="appearance-choice settings-row">
+          <div class="appearance-choice__copy">
+            <label class="appearance-choice__label" for="general-confirm-delete">
+              Ask before a permanent (non-trash) delete
+            </label>
+            <p class="appearance-choice__help" id="general-confirm-delete-help">
+              Safety prompt before files are removed for good.
+            </p>
+          </div>
           <input
+            id="general-confirm-delete"
+            class="settings-switch"
             type="checkbox"
             checked={confirmDelete()}
             data-testid="general-confirm-delete"
             data-setting-id="general.confirm-permanent-delete"
+            aria-describedby="general-confirm-delete-help"
             onChange={(event) => void confirm.set(event.currentTarget.checked)}
           />
-        </label>
+        </div>
 
-        <label class="appearance-choice settings-overlay__toggle">
-          <span class="appearance-choice__copy">
-            <span class="appearance-choice__label">Ask before sending to the trash</span>
-          </span>
+        <div class="appearance-choice settings-row">
+          <div class="appearance-choice__copy">
+            <label class="appearance-choice__label" for="general-confirm-trash">
+              Ask before sending to the trash
+            </label>
+            <p class="appearance-choice__help" id="general-confirm-trash-help">
+              Safety prompt before files go to the trash.
+            </p>
+          </div>
           <input
+            id="general-confirm-trash"
+            class="settings-switch"
             type="checkbox"
             checked={confirmTrash()}
             data-testid="general-confirm-trash"
             data-setting-id="general.confirm-trash"
+            aria-describedby="general-confirm-trash-help"
             onChange={(event) => void confirmTrashCtrl.set(event.currentTarget.checked)}
           />
-        </label>
+        </div>
 
-        <label class="appearance-choice settings-overlay__toggle">
-          <span class="appearance-choice__copy">
-            <span class="appearance-choice__label">Hide the bottom function-key bar</span>
-          </span>
+        <hr class="settings-overlay__divider" />
+
+        <div class="appearance-group__head">
+          <p class="appearance-group__label">Window</p>
+        </div>
+        <div class="appearance-choice settings-row">
+          <div class="appearance-choice__copy">
+            <label class="appearance-choice__label" for="general-fn-bar-hidden">
+              Hide the bottom function-key bar
+            </label>
+            <p class="appearance-choice__help" id="general-fn-bar-hidden-help">
+              Hide the F-key strip along the bottom of the window.
+            </p>
+          </div>
           <input
+            id="general-fn-bar-hidden"
+            class="settings-switch"
             type="checkbox"
             checked={fnBarHidden()}
             data-testid="general-fn-bar-hidden"
             data-setting-id="general.fn-bar-hidden"
+            aria-describedby="general-fn-bar-hidden-help"
             onChange={(event) => void fnBar.set(event.currentTarget.checked)}
           />
-        </label>
-
-        <p class="settings-overlay__label" id="general-sort-key-label">
-          Sort by
-        </p>
-        <p class="shell-overlay__hint" data-testid="general-sort-key-stored">
-          Stored: {sortKeyStored() ?? "…"}
-        </p>
-        <ul
-          class="shell-overlay__list"
-          role="listbox"
-          aria-labelledby="general-sort-key-label"
-          data-testid="general-sort-key-list"
-          data-setting-id="general.sort-key"
-          tabIndex={0}
-          aria-activedescendant={`general-sort-key-option-${SORT_KEY_OPTIONS[sortKeyHighlight()]?.id}`}
-          onKeyDown={(event) => listKeyDown(sortKey, event)}
-        >
-          <For each={SORT_KEY_OPTIONS}>
-            {(option, index) => (
-              <li
-                id={`general-sort-key-option-${option.id}`}
-                class="shell-overlay__row"
-                classList={{ "shell-overlay__row--active": index() === sortKeyHighlight() }}
-                role="option"
-                aria-selected={index() === sortKeyHighlight()}
-                data-testid={`general-sort-key-${option.id}`}
-                onClick={() => void sortKey.select(index())}
-              >
-                <span class="shell-overlay__row-main">
-                  <span class="shell-overlay__row-title">{option.label}</span>
-                </span>
-              </li>
-            )}
-          </For>
-        </ul>
-
-        <p class="settings-overlay__label" id="general-sort-direction-label">
-          Sort direction
-        </p>
-        <p class="shell-overlay__hint" data-testid="general-sort-direction-stored">
-          Stored: {sortDirectionStored() ?? "…"}
-        </p>
-        <ul
-          class="shell-overlay__list"
-          role="listbox"
-          aria-labelledby="general-sort-direction-label"
-          data-testid="general-sort-direction-list"
-          data-setting-id="general.sort-direction"
-          tabIndex={0}
-          aria-activedescendant={`general-sort-direction-option-${SORT_DIRECTION_OPTIONS[sortDirectionHighlight()]?.id}`}
-          onKeyDown={(event) => listKeyDown(sortDirection, event)}
-        >
-          <For each={SORT_DIRECTION_OPTIONS}>
-            {(option, index) => (
-              <li
-                id={`general-sort-direction-option-${option.id}`}
-                class="shell-overlay__row"
-                classList={{ "shell-overlay__row--active": index() === sortDirectionHighlight() }}
-                role="option"
-                aria-selected={index() === sortDirectionHighlight()}
-                data-testid={`general-sort-direction-${option.id}`}
-                onClick={() => void sortDirection.select(index())}
-              >
-                <span class="shell-overlay__row-main">
-                  <span class="shell-overlay__row-title">{option.label}</span>
-                </span>
-              </li>
-            )}
-          </For>
-        </ul>
+        </div>
       </Show>
 
       <Show when={problems().length > 0}>
@@ -262,7 +312,7 @@ export function GeneralSection() {
                 class="settings-overlay__problem"
                 data-testid={`general-config-problem-${problem.id}`}
               >
-                <span>{problem.label}</span>
+                <span class="settings-overlay__problem-label">{problem.label}</span>
                 {/* The shell's own reason, verbatim — it names the file and
                     the problem; a generic "config failed" would be worse
                     than the silence it replaces. */}

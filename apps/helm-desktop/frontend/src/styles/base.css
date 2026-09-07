@@ -3759,6 +3759,7 @@ img.row__icon {
 }
 
 .appearance-choice__label {
+  display: block;
   margin: 0;
   color: var(--text-primary);
   font-size: var(--text-sm);
@@ -3789,6 +3790,13 @@ img.row__icon {
 .appearance-segmented:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* The one 4-option segmented control (General's Sort by) needs more room
+   than the default 257px pill sized for 2-3 options before its labels
+   crowd each other. */
+.appearance-segmented--wide {
+  width: 340px;
 }
 
 .appearance-segment {
@@ -3896,42 +3904,103 @@ img.row__icon {
   margin-bottom: var(--space-3);
 }
 
-.settings-overlay__field-actions {
-  display: flex;
-  justify-content: flex-end;
-}
-
 .settings-overlay__label {
   margin: var(--space-3) 0 var(--space-1);
   color: var(--text-secondary);
   font-size: var(--text-sm);
 }
 
-.settings-overlay__toggle {
+/* Tools/General (task 02-7) are grouped-row rhythm on top of
+   `.appearance-choice`: a switch row needs the same vertical breathing room
+   Appearance's own rows get from `.appearance-choice`'s own margin. */
+.settings-row {
+  padding: var(--space-2) 0;
+}
+
+/* The editor command's input + Save button sit on one line — same
+   `.appearance-choice`-adjacent layout idiom, not a new visual language. */
+.settings-editor__field {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-2) 0;
-  color: var(--text-primary);
-  font-size: var(--text-sm);
-  cursor: pointer;
+  margin-top: var(--space-2);
 }
 
+.settings-editor__status {
+  margin-top: var(--space-1);
+}
+
+/* Native checkbox, restyled as a pill switch (task 02-7): still a real
+   `<input type="checkbox">` under the hood, so `check()`, `toBeChecked()`,
+   `getByLabel` and `onChange` all keep working — only the visual is custom,
+   via `appearance: none` and a `::before` knob. Every colour below is an
+   existing role token (ADR-0049), guarded by `no-color-literals.test.ts`. */
+.settings-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 20px;
+  margin: 0;
+  border: none;
+  border-radius: 999px;
+  background: var(--border-strong);
+  cursor: pointer;
+  transition: background var(--motion-fast) var(--ease-out);
+}
+
+.settings-switch::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--surface-base);
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
+.settings-switch:checked {
+  background: var(--action);
+}
+
+.settings-switch:checked::before {
+  transform: translateX(16px);
+}
+
+.settings-switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* A single bordered card — not one card per problem — with a danger accent
+   stripe down the left edge; the (rare) failed-config case reads as one
+   contained callout rather than a loose stack of danger-coloured text. */
 .settings-overlay__problems {
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: var(--space-3);
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--danger);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
 }
 
 .settings-overlay__problem {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  color: var(--danger);
   font-size: var(--text-sm);
+}
+
+.settings-overlay__problem-label {
+  color: var(--danger);
+  font-weight: 600;
 }
 
 .settings-overlay__problem-reason {
