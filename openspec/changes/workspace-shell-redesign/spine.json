@@ -1,0 +1,51 @@
+{
+  "change": "workspace-shell-redesign",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "desktop-shell — app-owned toolbar reproducing the approved reference frame",
+      "library": "apps/helm-desktop/frontend/src/toolbar (toolbarActivation model + Toolbar component)",
+      "runtimeOwner": "main.tsx renders the toolbar above the panes and routes every activation through activateShellCommand → CoreCommandGateway",
+      "writes": "core navigation/tab/file state and shell overlay state (locations, quick view, find, settings)",
+      "reads": "Query::Commands, the core-owned active pane/tab, and the persisted settings snapshot",
+      "uiConsumer": "the desktop main window toolbar strip and the panes it navigates",
+      "evidence": ".forge/sessions/20260907T191108Z-workspace-shell-redesign-8c9b2b/tasks/01-2-shell-regression-tests/tdd-runs.jsonl plus the e2e coverage recorded in group 3"
+    },
+    {
+      "capability": "desktop-shell — new shell controls dispatch only through the single command gateway",
+      "library": "apps/helm-desktop/frontend/src/shellCommandRoute.ts and overlays/routing.ts",
+      "runtimeOwner": "main.tsx activateShellCommand, shared by palette, context menu, fn-bar and the new toolbar",
+      "writes": "core-command-boundary.inventory.json call-site record and the serialized gateway queue",
+      "reads": "command ids from the live registry roster",
+      "uiConsumer": "coreCommandBoundary.test.ts guard and every shell chrome surface",
+      "evidence": "apps/helm-desktop/frontend/src/toolbarOverlayAccess.source.test.ts and coreCommandBoundary.test.ts"
+    },
+    {
+      "capability": "desktop-discoverability — eight-action shortcut bar with compact titles and live binding caps",
+      "library": "apps/helm-desktop/frontend/src/fnbar/shortcutRoster.ts (compact presentation map, trashKeyCap) over fnBar.ts",
+      "runtimeOwner": "FunctionKeyBar.tsx rendered by main.tsx behind the persisted ui.fn_bar_hidden preference",
+      "writes": "dispatched core commands; no local domain state",
+      "reads": "Query::Commands titles and current bindings",
+      "uiConsumer": "the bottom shortcut bar and its accessible titles/tooltips",
+      "evidence": "apps/helm-desktop/frontend/src/fnbar/shortcutRoster.test.ts, trashAlias.test.ts and e2e/function-key-bar.spec.ts via forge e2e run"
+    },
+    {
+      "capability": "queue-ui — activity strip with truthful single-job addressing and multi-job aggregate",
+      "library": "apps/helm-desktop/frontend/src/queue/activityStripTargeting.ts over activityRow.ts, controls.ts and aggregate.ts",
+      "runtimeOwner": "ActivityRow.tsx rendered by main.tsx against the queue store fed by Query::Jobs",
+      "writes": "job pause/resume/cancel routes addressed to an opaque job id, and the undo route",
+      "reads": "Query::Jobs snapshots, job error state and undo availability",
+      "uiConsumer": "the activity strip, the expandable JobPanel and the global Undo control",
+      "evidence": "apps/helm-desktop/frontend/src/queue/activityStripTargeting.test.ts plus e2e/global-undo.spec.ts and the group 3 pause/cancel workflow run"
+    },
+    {
+      "capability": "desktop-playwright — whole-window redesign acceptance evidence",
+      "library": "apps/helm-desktop/frontend/e2e visual-shell-redesign spec and the existing region comparison helpers",
+      "runtimeOwner": "the real instrumented helm-desktop release binary driven by the committed Playwright harness",
+      "writes": "design/workspace-refresh/evidence/workspace-shell-redesign (captures, region crops, regions.json, comparison.md)",
+      "reads": "the immutable reference images and design/workspace-refresh/reference-manifest.json region bounds",
+      "uiConsumer": "the acceptance report the change is judged on",
+      "evidence": "design/workspace-refresh/evidence/workspace-shell-redesign/comparison.md, produced in group 3"
+    }
+  ]
+}

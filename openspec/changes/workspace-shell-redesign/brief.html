@@ -1,0 +1,123 @@
+<!-- forge-brief-specs-hash:4b5e5281f5cfa271 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workspace shell redesign — operator brief</title>
+<style>
+  body { max-width: 48rem; margin: 2rem auto; padding: 0 1rem;
+         font-family: system-ui, sans-serif; line-height: 1.55; color: #1a1a1a; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.15rem; margin-top: 1.8rem; }
+  li { margin: 0.25rem 0; }
+  pre.mermaid { background: #f6f7f9; padding: 0.75rem; border-radius: 6px; }
+  table { border-collapse: collapse; margin-top: 0.5rem; }
+  td, th { border: 1px solid #ddd; padding: 0.35rem 0.6rem; text-align: left; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+<h1>Workspace shell redesign</h1>
+
+<h2>TL;DR</h2>
+<p>This is the last of the four redesign changes. Settings and both file panes
+already match the approved pictures; the frame around them does not. This change
+rebuilds the top toolbar, the activity strip and the bottom shortcut bar, then
+runs the whole-window acceptance that decides whether the redesign is actually
+finished. Nothing you can do today goes away — actions move, they don't
+disappear.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>A real toolbar across the top: back, forward, up, Locations, New folder,
+      Quick view, Find files and Settings, grouped and spaced as in the images.</li>
+  <li>Find moves from the bottom bar to the toolbar. The old bottom menu
+      (Settings, Keyboard Help, Themes) moves under the toolbar's Settings
+      control, so those stay reachable even when the bottom bar is hidden.</li>
+  <li>A bottom bar of exactly eight actions in the pictured order — View, Edit,
+      Copy, Move, New folder, Delete, Terminal, Commands — with short labels and
+      the key shown read from your live keymap. Rebind a key and the cap follows;
+      unbind it and the cap goes blank but the button still works.</li>
+  <li>An activity strip that tells the truth: one running job shows what it's
+      doing and where, with Pause/Cancel aimed at that job. Two or more jobs show
+      combined progress and send you to the job panel instead of guessing.
+      Unknown totals stay indeterminate; a recovered job never silently resumes.</li>
+  <li>Global Undo stays in the activity row, even though the reference images
+      omit it.</li>
+  <li>The window keeps its normal OS titlebar and buttons. We only rebuild the
+      area the app owns — no painted fake window controls.</li>
+  <li>Narrow windows still work: the toolbar overflows and the bottom bar hides
+      without clipping the panes or breaking tab order.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Every new button routes through the one command gateway the app already uses,
+so a toolbar click and the matching keypress do the same thing to the same pane.
+The pane is resolved when you activate the control, not when it renders, so a
+toolbar action can't land on the wrong side. Labels are a small typed lookup from
+command ID to short word; the full title and the key cap always come from the
+live command registry, never from hardcoded text. Overlays (Settings, Help,
+Themes, palette) open through the same helper the command palette uses.</p>
+<pre class="mermaid">
+flowchart TB
+  Toolbar[Toolbar: nav, Locations, New folder, Quick view, Find, Settings]
+  Panes[Left and right panes]
+  Activity[Activity strip + global Undo]
+  Fnbar[Eight-action shortcut bar]
+  Toolbar --> Gateway[CoreCommandGateway]
+  Fnbar --> Gateway
+  Activity --> Gateway
+  Gateway --> Core[Core: active pane, jobs, keymap]
+  Core --> Panes
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>Find files is now a toolbar button; its keyboard shortcut is unchanged.</li>
+  <li>Settings, Keyboard Help and Themes live under the toolbar's Settings
+      control instead of the bottom menu.</li>
+  <li>The bottom bar has eight buttons instead of the current roster. F8, Delete,
+      Alt+F7 and every other existing chord keep working exactly as now.</li>
+  <li>With one job running you get Pause/Cancel right in the strip. With several,
+      you get combined progress and a link to the job panel.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>A global toolbar acting on the wrong pane is the main hazard; covered by
+      adversarial tests plus real right-pane operations in the product.</li>
+  <li>Short labels or key caps could lie after a rebind; they are read from the
+      live registry and tested by rebinding in a real run.</li>
+  <li>Fonts and window managers differ between machines. Linux is the only
+      platform we can actually run here; Windows and macOS results will be
+      reported as unverified rather than claimed as passing.</li>
+  <li>A known unrelated failure exists on this host: the desktop frame-rate gate
+      fails on its software renderer regardless of these changes.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Custom or fake window decorations, and any prototype caption above the app.</li>
+  <li>New commands, new operation rules, or a new backend job query.</li>
+  <li>Changing core keybindings or the keymap file format.</li>
+  <li>New test infrastructure for Windows or macOS.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>Size</th><th>What it covers</th></tr>
+  <tr><td>Protect routing and command access</td><td>2 tasks</td>
+      <td>Inventory every action that exists today, then write the failing tests
+          for routing, live labels, relocated Find/menu and job targeting.</td></tr>
+  <tr><td>Main-window implementation</td><td>5 tasks</td>
+      <td>Toolbar and frame, gateway routing, the eight-action bar, the activity
+          strip, and width adaptation with keyboard order.</td></tr>
+  <tr><td>Final acceptance</td><td>6 tasks</td>
+      <td>Run the affected suites on the current build, drive real pointer-only
+          and keyboard-only workflows, compare both themes region by region,
+          cover extra states and viewports, write the evidence, then update docs
+          and archive.</td></tr>
+</table>
+
+</body>
+</html>

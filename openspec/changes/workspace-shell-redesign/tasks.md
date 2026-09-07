@@ -1,7 +1,7 @@
 ## 1. Protect routing and command access
 
-- [ ] 1.1 Verify prior redesign changes are complete and read their region evidence; inventory existing toolbar/fn-bar/queue/Undo/menu commands so no action disappears.
-- [ ] 1.2 Add failing tests for toolbar active-pane routing, compact labels/live binding caps after rebind, Delete alias selection, relocated Find/menu access with fn-bar hidden, and single-versus-multiple-job action targeting.
+- [x] 1.1 Verify prior redesign changes are complete and read their region evidence; inventory existing toolbar/fn-bar/queue/Undo/menu commands so no action disappears.
+- [x] 1.2 Add failing tests for toolbar active-pane routing, compact labels/live binding caps after rebind, Delete alias selection, relocated Find/menu access with fn-bar hidden, and single-versus-multiple-job action targeting.
 
 ## 2. Main-window implementation
 
