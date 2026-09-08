@@ -17,9 +17,10 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 6 | [workspace-network-browser](../../openspec/changes/workspace-network-browser/proposal.md) | Compact Locations, typed Network/server tabs, bounded discovery/share browsing and session route migration — **planned; artifacts complete** | 5 completed and synced |
 | 7 | [workspace-network-connections](../../openspec/changes/workspace-network-connections/proposal.md) | Stable saved IDs, shared connection attempts, unified editor, trust/sign-in and saved management — **planned; artifacts complete** | 6 completed and synced |
 | 8 | [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | Retained unavailable remote tabs, prompt local restore, SFTP retry observation and truthful job recovery — **planned; artifacts complete** | 7 completed and synced |
-| 9 | [workspace-tui-redesign](../../openspec/changes/workspace-tui-redesign/proposal.md) | Modern terminal workspace, consistent task screens, Settings/Help and terminal visual/product acceptance — **planned; artifacts complete** | 8 completed and synced |
+| 8a | [workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md) | Desktop Find workspace, readable Advanced/results and direct Close results restoration — **planned; artifacts complete** | 8 completed and synced |
+| 9 | [workspace-tui-redesign](../../openspec/changes/workspace-tui-redesign/proposal.md) | Modern terminal workspace, consistent task screens, Settings/Help and terminal visual/product acceptance — **planned; artifacts complete** | 8a completed and synced |
 
-Changes 0–4b are archived. Changes 5–9 have complete proposals, designs,
+Changes 0–4b are archived. Changes 5–9 (including 8a) have complete proposals, designs,
 capability deltas and implementation tasks; implementation follows the table
 order. The Settings/help pair follows shell directly and does not require the
 operations/network chain; existing 5–8 dependencies remain unchanged. OpenSpec
@@ -28,12 +29,33 @@ sequential because these changes share routes, API contracts, CSS and
 main-window wiring. Read the dependency by slug under active changes or its
 dated archive after it is completed.
 
+## Desktop Find extension — September 8, 2026
+
+The user's four screenshots identify Find as the remaining desktop redesign
+gap and show no clear exit from fed results. Order 8a,
+[workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md),
+adds a spacious criteria/results layout and a direct **Close results** action
+that restores the underlying folder without navigation or search cancellation.
+[FIND.md](FIND.md) defines behavior; [find-preview.html](find-preview.html)
+demonstrates ten proposed views, including Show in pane → Close results.
+
+The [tasks](../../openspec/changes/workspace-find-redesign/tasks.md) include
+core/API/CLI restoration, stopped/query observations, desktop layout and
+dismissal, regressions and native acceptance. This follows network recovery
+and precedes TUI, which consumes its shared command and observations while
+retaining Escape-to-cancel. Proposed desktop Close/X/Escape all hide while
+retaining the search; Stop and explicit Discard have separate effects.
+
+Artifacts are complete and implementation tasks remain pending. Mockups use
+synthetic data and do not establish visual approval or a fixed runtime bug.
+Planning e2e is `notApplicable`. Earlier desktop tasks remain completed.
+
 ## TUI extension — September 8, 2026
 
 The user requested a modern terminal frontend with the same level of quality
 as the desktop, placed at the end of this redesign. Order 9,
 [workspace-tui-redesign](../../openspec/changes/workspace-tui-redesign/proposal.md),
-follows completed and synced network recovery. [TUI.md](TUI.md) defines the
+follows completed and synced desktop Find (8a), after network recovery. [TUI.md](TUI.md) defines the
 terminal design; [tui-preview.html](tui-preview.html) provides eight switchable
 screen studies, four color treatments and wide/compact workspace variants.
 

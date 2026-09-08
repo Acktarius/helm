@@ -1,0 +1,63 @@
+## MODIFIED Requirements
+
+### Requirement: Jump, feed-to-listbox, and cancel act through core commands
+Enter on a highlighted hit SHALL dispatch `find.jump` for that hit, close the panel after success, and focus the active pane on the jumped-to entry. The **Show in pane** action SHALL dispatch `find.feed_to_listbox` and close after success. While a session is running, the search control SHALL become **Stop search**, dispatching `find.stop` while retaining queryable partial results. Close, the header X, Escape and repeated Alt+F7 SHALL hide the desktop dialog without cancelling the session; nested input surfaces SHALL consume Escape first. An explicit **Discard search** action SHALL dispatch `find.cancel` and explain that it removes the workspace search and fed views. Failed dispatch SHALL retain the dialog and report the error. The panel SHALL register in the overlay suppression set. A fed pane SHALL show dedicated search chrome naming its mode and submitted query, plus a directly reachable **Close results** action.
+
+#### Scenario: Enter jumps to the hit
+- **WHEN** the user highlights a hit and presses Enter
+- **THEN** `find.jump` is dispatched with that hit's index, the panel closes after success, and a fresh query confirms the pane cursor sits on the hit
+
+#### Scenario: Stop keeps partial results
+- **WHEN** the user stops a running find
+- **THEN** `find.stop` is dispatched and gathered hits remain listed and jumpable with a Stopped status
+
+#### Scenario: Escape hides a running find
+- **WHEN** Escape is pressed while the walk is running and no nested surface owns it
+- **THEN** the dialog hides, the search remains queryable, and workspace status offers Reopen and Stop
+
+#### Scenario: Explicit discard removes the session
+- **WHEN** the user chooses Discard search
+- **THEN** the UI explains its workspace scope, dispatches `find.cancel`, and only reports discarded results after successful completion
+
+#### Scenario: Fed pane is badged
+- **WHEN** feed-to-listbox has run
+- **THEN** the pane shows Find results with the submitted query summary and Close results without crowding ordinary breadcrumbs
+
+## ADDED Requirements
+
+### Requirement: Find criteria cannot collapse the results viewport
+The desktop Find dialog SHALL preserve every existing filter, validation rule and bounded result-window contract. Wide layouts SHALL separate criteria and results into independently scrollable regions. Narrow layouts SHALL provide explicit Criteria/Results navigation with retained drafts and result position. Advanced expansion SHALL NOT shrink results to an unusable strip. Name, relative location and aligned metadata SHALL remain readable; full paths SHALL remain inspectable. Invalid drafts SHALL leave the previous successful query and results intact.
+
+#### Scenario: Advanced stays usable alongside results
+- **WHEN** the user expands Advanced at 1280×800 or 1024×768 client size
+- **THEN** all filter fields remain reachable and the results region retains useful rows and its visible action footer
+
+#### Scenario: Narrow dialog retains both tasks
+- **WHEN** available dialog width requires Criteria/Results tabs or text is enlarged
+- **THEN** users can edit every criterion and inspect bounded results without document-level horizontal overflow, lost drafts or hidden close/actions
+
+#### Scenario: Edited draft does not relabel results
+- **WHEN** the user changes the draft root or pattern without submitting
+- **THEN** existing results retain the submitted query's summary and relative-path basis
+
+### Requirement: Desktop results have a direct pane-local exit
+Fed results SHALL expose a labelled Close results button that dispatches `find.close_results` with the clicked pane's captured TabId. Narrow splits SHALL retain an accessible Close find results control and keyboard action-menu access. It SHALL be separate from tab closure. The desktop SHALL refresh resulting chrome, window and relevant quick view after success while retaining the underlying tab viewport with normal clamping. Failure SHALL keep honest visible state and an actionable local error. The command SHALL be discoverable in Commands/Help.
+
+#### Scenario: Close returns to the folder
+- **WHEN** the user activates Close results in a fed pane
+- **THEN** that exact tab returns to normal directory chrome and listing with its surviving cursor/selection/filter/sort/history and viewport, while the shared search remains queryable
+
+#### Scenario: Inactive pane can close its own results
+- **WHEN** the user clicks the inactive pane's Close results control and focus or tabs change before dispatch completes
+- **THEN** only the captured live tab is addressed, active-pane focus is not changed by the close command, and a missing tab yields an error without retargeting
+
+### Requirement: Desktop find has honest state and visual acceptance
+Ready, searching, stopped, complete, no-match, failed and stale-result states SHALL be distinct. Background searching SHALL offer Reopen/Stop using authoritative state and bounded metadata without polling hidden full result windows. The redesign SHALL be verified through the existing native harness for query, Advanced, stop/hide/reopen, jump, feed and close-results paths, including Daylight/Night, compact layouts and keyboard focus. Mockups SHALL NOT count as runtime evidence.
+
+#### Scenario: Reopen a stopped search
+- **WHEN** a stopped search is hidden and reopened
+- **THEN** its retained hits are labelled Stopped, not a completed full search
+
+#### Scenario: Failed refresh retains labelled useful context
+- **WHEN** refreshing prior results fails
+- **THEN** prior rows are labelled stale with a retry action, and the UI does not present them as a fresh successful search

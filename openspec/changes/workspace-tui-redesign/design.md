@@ -1,7 +1,7 @@
 ## Context
 
 This is order 9 of [workspace-refresh](../../../design/workspace-refresh/PLAN.md),
-after `workspace-network-recovery` completes and syncs. The user asked for a
+after `workspace-find-redesign` (8a) completes and syncs. The user asked for a
 terminal redesign comparable in quality to the desktop. The existing terminal
 has shared core behavior, bounded windows, four themes and real PTY loops, but
 its file rows, status prompts and task screens need a coherent composition.
@@ -63,7 +63,7 @@ terminal rows. No new dependency or default theme is proposed.
 - Settings/network expansion could hide missing core behavior → inventory the
   final predecessor contracts first; add explicit shared deltas rather than
   inventing TUI-only persistence, endpoint identity or progress estimates.
-- Upstream work is active → implement only after order 8 syncs; reconcile this
+- Upstream work is active → implement only after order 8a syncs; reconcile this
   proposal's modifications with upstream changes to the same `helm-tui` spec.
 - Terminal users control palettes/fonts → test controlled RGB contrast and
   state markers separately; disclose actual platforms and terminal captures.

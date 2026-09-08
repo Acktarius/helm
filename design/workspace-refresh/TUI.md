@@ -1,7 +1,7 @@
 # TUI workspace redesign
 
 Proposed September 8, 2026 at the user's request. Delivery order **9**, after
-`workspace-network-recovery`; [PLAN.md](PLAN.md) owns sequencing. The
+`workspace-find-redesign` (8a), after network recovery; [PLAN.md](PLAN.md) owns sequencing. The
 [OpenSpec change](../../openspec/changes/workspace-tui-redesign/proposal.md)
 and [tasks](../../openspec/changes/workspace-tui-redesign/tasks.md) track implementation.
 Mode: **Operate** — keyboard-first file work in a local terminal or over SSH.
@@ -156,7 +156,10 @@ Do not leave the existing fixed shell-row calculation behind after adding
 tabs, footers or dialogs.
 
 Orders 5–8 own operation observations, routes, attempts and recovery. Reconcile
-their synced specs before implementing this phase, especially queue deltas
+order 8a's shared `find.close_results` command and stopped/query observations
+as well: expose pane-local close through Commands without adopting the
+desktop Escape-to-hide change; TUI Escape still cancels its find session.
+Reconcile their synced specs before implementing this phase, especially queue deltas
 that may supersede today's aggregate wording. Reuse these contracts; missing
 shared fields require explicit spec/API/CLI work, not frontend guesses. All
 existing actions remain reachable, including terminal-specific deviations.

@@ -1,6 +1,6 @@
 ## 1. Reconcile the completed desktop chain
 
-- [ ] 1.1 Confirm workspace-network-recovery is completed and synced, transitively orders 5–7; reconcile final helm-tui queue/network deltas before implementing this change.
+- [ ] 1.1 Confirm workspace-find-redesign (8a) is completed and synced, transitively network recovery and orders 5–7; reconcile final helm-tui queue/network deltas before implementing this change.
 - [ ] 1.2 Map T01–T08 to final core/API settings, keymap, viewer, job and route contracts; record missing fields explicitly and add shared deltas/CLI tests if required.
 - [ ] 1.3 Capture the current TUI and inventory TestBackend and archived V2-c PTY controls; record actual harness paths, baseline failures and any infrastructure gap before adding infrastructure.
 
@@ -34,7 +34,7 @@
 
 ## 6. Redesign find, viewer and network screens
 
-- [ ] 6.1 Restyle find fields/results/status/actions with narrow adaptation; retain bounds, errors, hide/resume, jump/feed and session cleanup, then run its PTY loop.
+- [ ] 6.1 Restyle find fields/results/status/actions with narrow adaptation; consume 8a's close-results and stopped/query observations, preserve TUI Escape-to-cancel, bounds, errors, hide/resume, jump/feed and cleanup, then run its PTY loop including fed-pane close restoration.
 - [ ] 6.2 Restyle full viewer and quick view; expose shared search and line/offset navigation with validation/no-match states, bounded reads and exact pane restoration in PTY tests.
 - [ ] 6.3 Rebuild Locations, typed Network/server routes and saved list/detail against completed shared contracts; cover partial discovery, share errors and saved/discovered/mounted identity.
 - [ ] 6.4 Adapt connection editor, sign-in/trust, OS handoff and recovery to terminal dialogs; preserve secrets, changed-key refusal, stale actions, busy disconnect and local responsiveness.
