@@ -204,11 +204,15 @@ const PANE_DEFS = (side: "left" | "right"): Record<string, LiveRegionDef> => ({
  *  the recorded gap. */
 const WORKSPACE_DEFS: Record<string, LiveRegionDef> = {
   toolbar: {
-    selectors: [],
-    deferral: {
-      change: "workspace-shell-redesign",
-      gap: "no toolbar strip exists in the render; the reference's is 1508x58 (manifest bounds)",
-    },
+    // This was `selectors: []` with a deferral reading "no toolbar strip
+    // exists in the render". That was true when the foundation change was
+    // written and `workspace-shell-redesign` is what made it false — the
+    // toolbar ships, and that change's own regions.json measures it at
+    // [0,0,1280,32] with surface delta [0,0,0]. Leaving the empty selector
+    // meant this spec never looked, so the record went on asserting the
+    // absence of a strip visible in the capture committed beside it.
+    selectors: ['[data-testid="toolbar"]'],
+    singleElement: true,
   },
   ...PANE_DEFS("left"),
   ...PANE_DEFS("right"),

@@ -53,11 +53,14 @@ describe("the desktop window cannot be resized below what the shell can render",
     //   toolbar 31 + tab strip 32 + path strip 31 + column header 24
     //   + pane footer 26 + activity 25 + shortcut bar 36 + status bar 24 = 229
     //
-    // Read from the PRODUCT's own measurements, not from a mock: the seven
-    // manifest bands come from `regions.json` →
-    // `daylight.geometry[*].liveHeight`, and the status bar is derived from
-    // `supplemental.json`'s recorded band layout (`shortcuts` ends at y=776 in
-    // an 800px viewport). At 1280px the toolbar reads 32, for 230.
+    // Read from the PRODUCT's own measurements, not from a mock — and not all
+    // from one file. Six terms come from `regions.json` →
+    // `daylight.geometry[*].liveHeight`. The TOOLBAR's 31 is not there:
+    // `regions.json` records 32 (measured at 1280px), and 31 is its height at
+    // the 720px minimum with labels hidden, from `supplemental.json` →
+    // `toolbarWidthStages["720px"].height`. The status bar is derived from the
+    // same file's band layout (`shortcuts` ends at y=776 in an 800px
+    // viewport). At 1280px the sum is 230.
     //
     // This number was wrong twice, both times from measuring a standalone HTML
     // mock of the rows: first 211 with the activity band at 26, then 211 again

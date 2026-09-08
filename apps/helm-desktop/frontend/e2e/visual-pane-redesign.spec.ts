@@ -111,12 +111,14 @@ const PANE_DEFS = (side: "left" | "right"): Record<string, LiveRegionDef> => ({
 
 const WORKSPACE_DEFS: Record<string, LiveRegionDef> = {
   toolbar: {
-    selectors: [],
-    deferral: {
-      change: "workspace-shell-redesign",
-      gap: "no toolbar strip exists in the render",
-      scope: SHELL_SCOPE,
-    },
+    // Was `selectors: []` with a deferral reading "no toolbar strip exists in
+    // the render" — true when this spec was written, and made false by
+    // `workspace-shell-redesign`, which shipped the toolbar. An empty selector
+    // meant the spec never looked, so its evidence went on asserting the
+    // absence of a strip visible in its own captures. Same correction as
+    // `visual-foundation.spec.ts`.
+    selectors: ['[data-testid="toolbar"]'],
+    singleElement: true,
   },
   ...PANE_DEFS("left"),
   ...PANE_DEFS("right"),

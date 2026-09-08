@@ -465,7 +465,10 @@ export const DISCLOSED_CONTRACT_CORRECTIONS = [
    *  inverted (the listing was the smallest text in the app). Resolved
    *  downward — pane footer, listing column header and toolbar labels to the
    *  listing's own 13px, and three bands came down with the type: tab strip
-   *  36px → 32px, idle activity strip 33px → 26px, pane footer 36px → 26px.
+   *  36px → 32px, idle activity strip 33px → 25px, pane footer 36px → 26px.
+   *  (The strip was recorded as 26px when the decision was taken and corrected
+   *  to 25px after measurement — the idle Undo box is 24px and the row carries
+   *  a 1px top border, so 26 was never reachable.)
    *  VISUAL-CONTRACT.md, "User type-hierarchy correction". */
   "chrome:type-hierarchy",
   /** VISUAL-CONTRACT.md enumerated correction 5: global Undo stays in the
