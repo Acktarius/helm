@@ -31,6 +31,16 @@ import {
  */
 export const TOOLBAR_FIND_TEST_ID = "toolbar-find-start";
 
+/**
+ * Test hook for New folder. Not part of group 3's wider test-id sweep — this
+ * one is owed by name: the desktop-shell spec's "Toolbar action follows active
+ * context" scenario needs a PRODUCT test that creating a folder with the right
+ * pane focused creates it in the RIGHT pane's directory, and that test has to
+ * be able to click this button on the real binary
+ * (`e2e/toolbar-active-context.spec.ts`, deferral `02-2-toolbar-routing`).
+ */
+export const TOOLBAR_NEW_FOLDER_TEST_ID = "toolbar-file-mkdir";
+
 export interface ToolbarProps {
   /** The live registry from `Query::Commands`; back/forward/up read their binding from it. */
   commands: readonly CommandInfo[];
@@ -162,6 +172,7 @@ export function Toolbar(props: ToolbarProps) {
       <GroupButton
         icon="folderPlus"
         label="New folder"
+        testId={TOOLBAR_NEW_FOLDER_TEST_ID}
         onClick={() => activate(props.newFolderCommandId)}
       />
       <GroupButton icon="eye" label="Quick view" onClick={() => activate(props.quickViewCommandId)} />

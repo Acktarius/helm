@@ -1915,13 +1915,17 @@ img.row__icon {
 }
 
 /* Idle is two words. It does not need the working strip's full band: the
-   vertical padding halves and the row lands near 24px instead of 33px, giving
+   vertical padding halves and the row lands near 26px instead of 33px, giving
    the listing back most of a row. Only idle — the moment a job starts, the
    track, the byte counts and the addressed controls need the room back, and
    they get it without a reflow of anything above them because the strip is its
-   own grid row. */
-.activity-row--idle .activity-row__progress,
-.activity-row--idle .activity-row__undo-button {
+   own grid row.
+   The Undo button is deliberately NOT in this rule. Halving its padding too
+   took it to exactly 24×36 — WCAG 2.2's bare minimum target — and a control
+   this consequential should not sit on the floor. It keeps its full padding
+   and stretches to the row instead, so the strip gets shorter without the one
+   destructive-to-miss control getting smaller. */
+.activity-row--idle .activity-row__progress {
   padding-block: var(--space-1);
 }
 

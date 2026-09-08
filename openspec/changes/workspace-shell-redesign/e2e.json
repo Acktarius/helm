@@ -1,0 +1,30 @@
+{
+  "change": "workspace-shell-redesign",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build the real product under test",
+      "cmd": "cd apps/helm-desktop/frontend && npm run build && cd \"$OLDPWD\" && cargo build -p helm-desktop --features e2e-testing --release && test -x target/release/helm-desktop"
+    },
+    {
+      "name": "toolbar acts on the focused pane, both directions, asserted on disk",
+      "cmd": "cd apps/helm-desktop/frontend && DISPLAY=:0 HELM_DESKTOP_BIN=../../../target/release/helm-desktop npx playwright test e2e/toolbar-active-context.spec.ts --reporter=line",
+      "expect": "2 passed"
+    },
+    {
+      "name": "relocated menu and Find survive a hidden shortcut bar, and the preference persists a restart",
+      "cmd": "cd apps/helm-desktop/frontend && DISPLAY=:0 HELM_DESKTOP_BIN=../../../target/release/helm-desktop npx playwright test e2e/function-key-bar.spec.ts --reporter=line",
+      "expect": "passed"
+    },
+    {
+      "name": "the redesigned shell still completes a real file workflow end to end",
+      "cmd": "cd apps/helm-desktop/frontend && DISPLAY=:0 HELM_DESKTOP_BIN=../../../target/release/helm-desktop npx playwright test e2e/v2-b-workflows.spec.ts --reporter=line",
+      "expect": "passed"
+    },
+    {
+      "name": "Help opens through the relocated toolbar menu against the live keymap",
+      "cmd": "cd apps/helm-desktop/frontend && DISPLAY=:0 HELM_DESKTOP_BIN=../../../target/release/helm-desktop npx playwright test e2e/live-keymap-help.spec.ts --reporter=line",
+      "expect": "passed"
+    }
+  ]
+}
