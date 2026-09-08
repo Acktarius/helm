@@ -39,7 +39,20 @@ describe("the toolbar Settings menu dismisses and returns focus", () => {
   it("registers the listener only while the menu is open, and unregisters on cleanup", () => {
     // A permanently bound document listener on a component that renders once
     // per window is a leak and a surprise for every unrelated click.
-    expect(component).toMatch(/removeEventListener\("pointerdown", onDocumentPointerDown, true\)/);
+    //
+    // The removal has to live in `closeMenu`, which is the ONE path every
+    // close goes through — Escape, choosing an item, and the trigger's own
+    // second click. An earlier version removed it only in `toggleMenu`'s else
+    // branch, so the listener outlived every Escape; this test passed anyway,
+    // because it only asked whether a `removeEventListener` call existed
+    // somewhere in the file. The round-2 final review caught that. Assert the
+    // call is inside `closeMenu`'s body, so the leak fails here.
+    const closeMenuBody = /function closeMenu\(restoreFocus: boolean\) \{([\s\S]*?)\n  \}/.exec(component);
+    expect(closeMenuBody, "Toolbar.tsx has no closeMenu function").not.toBeNull();
+    expect(
+      closeMenuBody![1]!,
+      "closeMenu must drop the document listener — it is the one path every close takes",
+    ).toMatch(/removeEventListener\("pointerdown", onDocumentPointerDown, true\)/);
     expect(component).toMatch(/onCleanup\(\(\) => document\.removeEventListener\(/);
     expect(component).toContain('import { createSignal, For, onCleanup, Show } from "solid-js"');
   });

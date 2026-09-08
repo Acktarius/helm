@@ -31,17 +31,28 @@ describe("the desktop window cannot be resized below what the shell can render",
   });
 
   it("keeps the minimum width above the measured horizontal-overflow floor", () => {
-    // 456px is the widest document scrollWidth recorded below the floor
-    // (supplemental.json → documentNarrowOverflow). Anything at or under it
-    // ships a window a user can drag into horizontal scrolling.
+    // 456px is the widest document `scrollWidth` recorded below the floor.
+    // Anything at or under it ships a window a user can drag into horizontal
+    // scrolling.
+    //
+    // Cited from `evidence/workspace-shell-redesign/narrow-width-floor.md`,
+    // a STATIC record, not from `supplemental.json`. That distinction is the
+    // point: this minimum makes the widths that produced the number
+    // unreachable, so the sweep now records them as `measured: false` and the
+    // JSON key is empty. An earlier version of this comment cited that key as
+    // though it held the figure — a citation to an empty object, caught by the
+    // round-2 final review. A measurement that cannot be retaken has to live
+    // somewhere that does not get regenerated.
     const MEASURED_OVERFLOW_FLOOR_PX = 456;
     expect(mainWindow!.minWidth as number).toBeGreaterThan(MEASURED_OVERFLOW_FLOOR_PX);
   });
 
   it("keeps the minimum height above the shell's own chrome plus a usable listing", () => {
     // Measured from the live stylesheet with zero rows: toolbar 31 + tab strip
-    // 32 + path strip 19 + column header 17 + pane footer 26 + activity 26 +
+    // 32 + path strip 19 + column header 17 + pane footer 26 + activity 25 +
     // shortcut bar 36 + status bar 25 = 211px before a single file is shown.
+    // The activity term is 25, not 26 — `regions.json` and every pair in
+    // `supplemental.json` measure it there.
     // A window that only fits chrome is not a file manager, so the floor also
     // has to buy some rows.
     const CHROME_PX = 211;

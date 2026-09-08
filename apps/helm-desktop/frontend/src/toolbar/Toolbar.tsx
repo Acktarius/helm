@@ -149,6 +149,12 @@ export function Toolbar(props: ToolbarProps) {
   function closeMenu(restoreFocus: boolean) {
     if (!menuOpen()) return;
     setMenuOpen(false);
+    // Drop the document listener here too, not only in `toggleMenu`. Escape
+    // and choosing an item both close through this function, and without this
+    // line the capture-phase handler outlived every one of them — harmless at
+    // runtime, but it made the comment above and the test named "registers the
+    // listener only while the menu is open" both untrue.
+    document.removeEventListener("pointerdown", onDocumentPointerDown, true);
     if (restoreFocus) triggerRef?.focus();
   }
 
@@ -169,13 +175,12 @@ export function Toolbar(props: ToolbarProps) {
   }
 
   function toggleMenu() {
-    const opening = !menuOpen();
-    setMenuOpen(opening);
-    if (opening) {
-      document.addEventListener("pointerdown", onDocumentPointerDown, true);
-    } else {
-      document.removeEventListener("pointerdown", onDocumentPointerDown, true);
+    if (menuOpen()) {
+      closeMenu(false);
+      return;
     }
+    setMenuOpen(true);
+    document.addEventListener("pointerdown", onDocumentPointerDown, true);
   }
 
   onCleanup(() => document.removeEventListener("pointerdown", onDocumentPointerDown, true));

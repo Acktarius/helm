@@ -230,24 +230,36 @@ const WORKSPACE_DEFS: Record<string, LiveRegionDef> = {
   activity: {
     selectors: ['[data-testid="global-activity-row"]'],
     singleElement: true,
-    // Deferral RETIRED. workspace-shell-redesign task 2.4 shipped the per-job
-    // line, the percentage inside the fill, the byte counts and the addressed
-    // Pause/Cancel this region was waiting for, and its task 3.3 compares the
-    // region for real in `visual-shell-redesign.spec.ts`. Leaving the entry
-    // here would keep `verdictForRegion` returning `deferred` for a change
-    // that has shipped — the comparison skipping the region it exists to
-    // judge. The one remaining departure (a RUNNING job names no destination,
-    // because `JobInfo` carries none until it parks) is registered as deferral
-    // `02-4-activity-strip` against that change, not hidden here.
+    deferral: {
+      change: "workspace-shell-redesign",
+      // NOT a wait for unshipped work — that change has shipped. This defers
+      // the COMPARISON, because this spec cannot perform it: its canonical
+      // capture is idle and the reference draws a running job, so all this
+      // spec can read here is the surface. The guard further down asserts
+      // this region never claims `match` for exactly that reason; without an
+      // entry here the surface-only reading returns `match` and trips it.
+      //
+      // The real content comparison lives in `visual-shell-redesign.spec.ts`,
+      // which holds a real copy job parked on a real conflict and compares the
+      // working strip against the reference. This was briefly removed as a
+      // "stale deferral naming a shipped change" and put back once running the
+      // spec showed what the entry was actually holding up.
+      gap: "this spec's canonical capture is idle while the reference draws a running job, so only the surface is comparable here; the content comparison is performed in visual-shell-redesign.spec.ts against a real held job",
+      scope: "PLAN.md:13 (workspace-shell-redesign owns the activity/shortcut bars)",
+    },
   },
   shortcuts: {
     selectors: [".fnbar"],
     singleElement: true,
-    // Deferral RETIRED, same reason as `activity` above. Task 2.3 shipped the
-    // short typed labels this region was waiting for — eight centred cells at
-    // `--text-chrome`, which the user's 2026-09-08 correction set to 14px
-    // rather than the reference's 16px (VISUAL-CONTRACT.md) — and task 3.3
-    // compares the region for real under `chrome:type-step`.
+    deferral: {
+      change: "workspace-shell-redesign",
+      // Same shape as `activity` above: the comparison, not the work, is what
+      // is deferred out of this spec. Task 2.3 shipped the short typed labels,
+      // and `visual-shell-redesign.spec.ts` compares this region for real
+      // under the `chrome:type-step` correction.
+      gap: "compared for real in visual-shell-redesign.spec.ts under the chrome:type-step correction (--text-chrome 14px, not the reference's 16px); this spec reads only the surface",
+      scope: "PLAN.md:13 (workspace-shell-redesign owns the activity/shortcut bars)",
+    },
   },
 };
 
