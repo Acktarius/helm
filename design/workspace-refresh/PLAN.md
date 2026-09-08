@@ -11,12 +11,14 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 2 | [workspace-settings-redesign](../../openspec/changes/archive/2026-09-07-workspace-settings-redesign/proposal.md) | Complete reference-matched Settings, including theme previews, independent controls, live sample and working search — **archived 2026-09-07** | 1 |
 | 3 | [workspace-pane-redesign](../../openspec/changes/archive/2026-09-07-workspace-pane-redesign/proposal.md) | Reference-matched panes, filenames, icons, state styling and capacity footer — **archived 2026-09-07** | 2 |
 | 4 | [workspace-shell-redesign](../../openspec/changes/workspace-shell-redesign/proposal.md) | Toolbar, activity/shortcut bars and whole-window visual acceptance | 3 |
+| 4a | [workspace-settings-menu-redesign](../../openspec/changes/workspace-settings-menu-redesign/proposal.md) | Grouped Settings popover, four explicit themes and read/write recovery; S01–S07 — **planned; artifacts complete** | 4 completed and synced |
+| 4b | [workspace-keyboard-help-redesign](../../openspec/changes/workspace-keyboard-help-redesign/proposal.md) | Category/search shortcut reference, details, recovery and exact Keymap round trip; K01–K12 — **planned; artifacts complete** | 4a completed and synced |
 | 5 | [workspace-operations-redesign](../../openspec/changes/workspace-operations-redesign/proposal.md) | Individual operation bands, active-first queue/history, core-backed transfer details and four-view acceptance — **planned; artifacts complete** | 4 completed and synced |
 | 6 | [workspace-network-browser](../../openspec/changes/workspace-network-browser/proposal.md) | Compact Locations, typed Network/server tabs, bounded discovery/share browsing and session route migration — **planned; artifacts complete** | 5 completed and synced |
 | 7 | [workspace-network-connections](../../openspec/changes/workspace-network-connections/proposal.md) | Stable saved IDs, shared connection attempts, unified editor, trust/sign-in and saved management — **planned; artifacts complete** | 6 completed and synced |
 | 8 | [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | Retained unavailable remote tabs, prompt local restore, SFTP retry observation and truthful job recovery — **planned; artifacts complete** | 7 completed and synced |
 
-Changes 0–3 are archived. 4 is in progress; its routing, toolbar, shortcut and activity-strip tasks have implementation checkpoints. Final acceptance remains tracked in its tasks. Changes 5–8 have complete proposals, designs, capability deltas and implementation tasks; implementation follows the table order. OpenSpec artifact readiness does not waive these dependencies. Keep implementation sequential because these changes share routes, API contracts, CSS and main-window wiring. Read the dependency by slug under active changes or its dated archive after it is completed.
+Changes 0–3 are archived. 4 is in progress; its routing, toolbar, shortcut and activity-strip tasks have implementation checkpoints. Final acceptance remains tracked in its tasks. Changes 4a–4b and 5–8 have complete proposals, designs, capability deltas and implementation tasks; implementation follows the table order. The Settings/help pair follows shell directly and does not require the operations/network chain; existing 5–8 dependencies remain unchanged. OpenSpec artifact readiness does not waive these dependencies. Keep implementation sequential because these changes share routes, API contracts, CSS and main-window wiring. Read the dependency by slug under active changes or its dated archive after it is completed.
 
 ## Operations extension — September 8, 2026
 
@@ -75,6 +77,10 @@ Planning e2e is notApplicable because no runtime behavior changed.
 
 ## Visual authority
 
+- Settings menu/Keyboard Help follow-on: [design and behavior](SETTINGS-HELP.md),
+  [screen walkthrough](SETTINGS-HELP-MOCKUPS.md), and [exact image prompts](settings-help-prompts.json).
+  Proposed only; this design pass does not change existing implementation status
+  or the approval of the three original references.
 - [Daylight workspace](daylight-workspace.png): light surfaces, blue folders, full filenames, cobalt selected rows, brass cursor, tabs/path/filter/columns/footer, toolbar and bottom bars.
 - [Night workspace](night-workspace.png): matching composition in ink/slate, bright text, colored icons and the same selection/cursor distinction.
 - [Appearance settings](appearance-settings.png): centered dialog, sidebar and search, three main theme previews, compact density/icon controls, sample listing and Done footer.
@@ -131,3 +137,38 @@ live sample, and approved the minimum brass contrast correction. The binding
 contract records both decisions. These supersede the earlier hold on changing
 18/22/26px; theme/density IDs, icon-size choices, and other visual requirements
 remain unchanged.
+
+## Settings menu and Keyboard Help extension — September 8, 2026
+
+The supplied screenshots motivate [SETTINGS-HELP.md](SETTINGS-HELP.md): a wider,
+anchored Settings popover with explicit themes, and a readable shortcut reference
+with category navigation, search, unassigned filtering and details on demand.
+[SETTINGS-HELP-MOCKUPS.md](SETTINGS-HELP-MOCKUPS.md) links the individual images,
+including save/load recovery, Night and narrow-window states.
+
+This is a design-only follow-on to shell/settings, independently implementable
+without the pending network/operations extensions. The new menu deliberately
+replaces its current theme-cycle row; the command itself remains available.
+Help keeps the complete live registry and adds a contextual Keymap handoff.
+Two OpenSpec changes now carry the complete implementation artifacts:
+
+| Change | Tasks | Mockups |
+| --- | --- | --- |
+| [Settings menu](../../openspec/changes/workspace-settings-menu-redesign/proposal.md) | [17 tasks](../../openspec/changes/workspace-settings-menu-redesign/tasks.md) | S01–S07 |
+| [Keyboard Help](../../openspec/changes/workspace-keyboard-help-redesign/proposal.md) | [21 tasks](../../openspec/changes/workspace-keyboard-help-redesign/tasks.md) | K01–K12 |
+
+Implement the menu after shell completion/sync, then Help after menu completion/sync.
+Their deltas explicitly amend the old roster, default ID/category columns, Unbound
+copy and pane-only focus restoration. All implementation tasks remain unchecked;
+no existing completed tasks are reopened. Artifact readiness is not visual
+approval or permission to skip dependencies.
+
+- [x] Inspect supplied screenshots and current toolbar, Help and settings code.
+- [x] Define scope, states, category mapping, keyboard behavior and persistence.
+- [x] Generate individual proposed mockups and preserve exact prompts/provenance.
+- [ ] Obtain visual approval of this extension; original approval does not extend automatically.
+- [x] Create and strictly validate both implementation OpenSpec changes from the delivery checklist.
+- [ ] Implement and prove the real menu → Help → Keymap → Help flow, theme
+      persistence/recovery and all variants using the existing harnesses.
+
+Design-pass e2e: notApplicable — only design documents and generated images change.

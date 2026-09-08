@@ -10,6 +10,15 @@ The main improvement is hierarchy, not simply a new accent color. Keep the exist
 
 ## Visual concepts
 
+September 8 Settings/help extension: [Settings menu and Keyboard Help redesign](SETTINGS-HELP.md)
+and [state-by-state mockups](SETTINGS-HELP-MOCKUPS.md). The menu exposes explicit
+theme choices; Help prioritizes action names, live shortcuts, categories and
+search, with an exact-command handoff to Keymap. These are proposed design
+artifacts, not runtime changes or newly approved pixel targets. Implementation
+is tracked by [Settings menu](../../openspec/changes/workspace-settings-menu-redesign/proposal.md)
+then [Keyboard Help](../../openspec/changes/workspace-keyboard-help-redesign/proposal.md)
+after shell completion; both artifact sets are complete.
+
 September 8 networking extension: [Network locations redesign](NETWORKING.md)
 and [22-screen visual walkthrough](NETWORK-MOCKUPS.md). The proposal replaces
 the overloaded network popover with a compact switcher and pane-based browsing,

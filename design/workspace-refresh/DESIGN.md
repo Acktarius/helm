@@ -37,6 +37,17 @@ Match the reference's rectangular panes, gently rounded compact controls, corner
 
 ## Components
 
+- **Settings menu and Keyboard Help (proposed September 8):**
+  [SETTINGS-HELP.md](SETTINGS-HELP.md) extends this visual language with an
+  anchored settings popover, explicit theme choices, and a category-based
+  shortcut reference. Action names and live keycaps lead; technical IDs appear
+  only in details. Search, unassigned commands, recovery, narrow layouts and
+  the Keymap handoff are covered by the [mockup walkthrough](SETTINGS-HELP-MOCKUPS.md).
+  This proposal changes the current three-command menu roster only when a
+  follow-on implementation updates its specs. [Menu](../../openspec/changes/workspace-settings-menu-redesign/proposal.md)
+  and [Help](../../openspec/changes/workspace-keyboard-help-redesign/proposal.md)
+  now have complete planning artifacts, with implementation pending in that order
+  after shell completion. Original approved targets stand.
 - **Network locations (proposed September 8):** [NETWORKING.md](NETWORKING.md)
   separates a compact known-location switcher, a Network/server pane route, one
   connection editor, saved-list details and pane-local recovery. Show one short

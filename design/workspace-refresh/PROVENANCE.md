@@ -66,3 +66,27 @@ conflict. Preserve the approved pane selection/cursor treatment and single
 capacity readout rather than copying incidental background differences. The
 detail fixture includes two empty files and an intentionally oversized poster;
 replace it with realistic deterministic file fixtures for runtime acceptance.
+
+## Settings menu and Keyboard Help extension — September 8, 2026
+
+The 19 images in [SETTINGS-HELP-MOCKUPS.md](SETTINGS-HELP-MOCKUPS.md) were generated
+with the built-in `image_gen.imagegen` tool. The approved Daylight workspace,
+Night workspace and Appearance settings images supplied visual references.
+The two user-supplied runtime screenshots informed the problem analysis and
+were not copied into the design package. Original approved assets were not edited.
+
+[settings-help-prompts.json](settings-help-prompts.json) records exact prompts,
+reference inputs and original output paths. Originals remain under
+``.
+Six images were corrected after inspection: S03 saved/pending theme distinction,
+S05 narrow composition, S07 invented shortcut/heading, K02 fixed category order,
+and K06/K08 disabled focus. The manifest preserves each initial prompt/source
+and correction prompt/reference/output; abandoned drafts stay only in the
+original generation directory. Each repository PNG embeds its final exact
+prompt. Repository copies make
+the proposal self-contained; no third-party stock imagery was used.
+
+These are proposed compositions, not approved pixel targets, runtime evidence,
+production icons or proof of accessibility. Counts, filenames and bindings in
+illustrations are synthetic. Read [SETTINGS-HELP.md](SETTINGS-HELP.md) for the
+live-registry rules, persistence semantics and visual-acceptance limits.
