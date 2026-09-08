@@ -603,20 +603,26 @@ body {
      reference draws no gap and no outer padding here, so the dividers are
      cell borders (below) rather than spacer elements. */
   gap: 0;
-  min-height: 45px; /* measured region height, top border included */
+  /* 36px, not the reference's measured 45px. The user compared the shipped
+     bar against the reference on 2026-09-08 and judged both its height and
+     its type too large, and chose a proportional shrink: the type step went
+     16px → 14px (`--text-chrome`, tokens.css) and the height came down with
+     it, keeping the cells' padding feel. Recorded as an enumerated correction
+     in design/workspace-refresh/VISUAL-CONTRACT.md — the region comparison
+     must cite it rather than report it as drift. Top border included. */
+  min-height: 36px;
   padding: 0;
   background: var(--surface-raised);
   border-top: 1px solid var(--border-subtle);
-  /* The measured 16px chrome step (`--text-chrome`), same as `.toolbar`.
-     This bar used to hold one step lower: with ten FULL registry titles
+  /* The chrome step (`--text-chrome`), same as `.toolbar` and the tabs.
+     Truncation is not what this size buys: with ten FULL registry titles
      ("Copy to Other Pane", "Open Terminal Here") sharing one 1280px bar,
-     nine of ten ellipsised at every step from 12px to 16px alike, and the
-     bigger step only cut more of each title (mean visible text 92% at 12px
-     down to 64% at 16px). workspace-shell-redesign removes that constraint:
-     the roster is eight ids with SHORT typed labels ("View", "Copy",
-     "New folder" — `fnbar/shortcutRoster.ts` SHORTCUT_COMPACT_TITLES), each
-     in its own ~1/8 cell, so nothing truncates and the reference's 16px bar
-     is now reachable. The full registry title survives in each button's
+     nine of ten ellipsised at every step from 12px to 16px alike. The roster
+     is now eight ids with SHORT typed labels ("View", "Copy", "New folder" —
+     `fnbar/shortcutRoster.ts` SHORTCUT_COMPACT_TITLES), each in its own ~1/8
+     cell, so nothing truncates at any step and the size is free to follow the
+     user's 2026-09-08 correction (16px → 14px) rather than the reference's
+     measured 16px. The full registry title survives in each button's
      `aria-label`/`title`. */
   font-size: var(--text-chrome);
 }

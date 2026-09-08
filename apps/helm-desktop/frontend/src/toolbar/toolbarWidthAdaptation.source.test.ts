@@ -175,9 +175,18 @@ const groupButton = declarationsOf(TOP_LEVEL, ".toolbar__group-button");
 const icon = declarationsOf(TOP_LEVEL, ".toolbar__icon");
 const divider = declarationsOf(TOP_LEVEL, ".toolbar__divider");
 
+/** The step the advance widths below were measured at. */
+const MEASURED_AT_PX = 16;
+
 /**
- * Measured advance widths at `--text-chrome` (16px), widest of the system
+ * Measured advance widths at a 16px `--text-chrome`, widest of the system
  * stacks measured on the development host — see the file header.
+ *
+ * Read through {@link labelAdvancePx}, never directly: advance width is linear
+ * in font size, and `--text-chrome` is not a fixed 16px any more (the user's
+ * 2026-09-08 correction took it to 14px). Scaling by the live token keeps the
+ * model honest as the step moves, instead of charging the toolbar for words it
+ * no longer draws that wide.
  */
 const LABEL_ADVANCE_PX: Record<string, number> = {
   Locations: 76.29,
@@ -187,11 +196,34 @@ const LABEL_ADVANCE_PX: Record<string, number> = {
   Settings: 65.63,
 };
 
+/** A label's advance at the live `--text-chrome`, or undefined if unmeasured. */
+function labelAdvancePx(label: string): number | undefined {
+  const measured = LABEL_ADVANCE_PX[label];
+  if (measured === undefined) return undefined;
+  return (measured * px("var(--text-chrome)")) / MEASURED_AT_PX;
+}
+
 /** The JSX body, so the counts below cannot pick up the prop type declarations. */
 const jsx = component.slice(component.indexOf("export function Toolbar"));
 
 function occurrences(needle: string): number {
   return jsx.split(needle).length - 1;
+}
+
+/**
+ * The same count over the WHOLE component.
+ *
+ * `jsx` starts at `export function Toolbar`, which excludes the `GroupButton`
+ * helper above it — and that helper is where four of the five chevrons are
+ * actually rendered. Counting glyph markup inside `jsx` therefore sees one of
+ * five, which is how the chevron assertion below stayed green while four
+ * chevrons lost the class the narrow stage depends on (group-02 review,
+ * finding 2). Markup needles are safe to count file-wide: a `<Glyph …>` tag or
+ * a `class="…"` attribute cannot appear in an interface declaration, which is
+ * the only thing `jsx` was slicing away.
+ */
+function occurrencesInFile(needle: string): number {
+  return component.split(needle).length - 1;
 }
 
 /** The words the toolbar actually draws: one per `<GroupButton>`, plus every literal label span. */
@@ -241,7 +273,7 @@ function minimumContentWidthPx(stage: Stage): number {
   // Every labelled button: icon, optional word, optional chevron. A
   // `display: none` child is removed from flex layout, so its gap goes too.
   const labelled = labels.reduce((total, label) => {
-    const width = LABEL_ADVANCE_PX[label];
+    const width = labelAdvancePx(label);
     expect(width, `no measured advance width recorded for the toolbar label "${label}"`).toBeDefined();
     const children = 1 + (stage.labels ? 1 : 0) + (stage.caret ? 1 : 0);
     return (
@@ -302,9 +334,14 @@ describe("the toolbar yields width before it clips", () => {
     // `.toolbar__icon` or a positional selector. Every chevron, not just one:
     // a Settings control that kept its chevron while the others lost theirs
     // would be the one that overflows.
-    const chevrons = occurrences('<Glyph name="caretDown"');
-    expect(chevrons).toBeGreaterThan(0);
-    expect(occurrences('class="toolbar__caret"')).toBe(chevrons);
+    //
+    // Counted file-wide, not over `jsx`: four of the five chevrons live in the
+    // `GroupButton` helper, which sits ABOVE `export function Toolbar` and so
+    // falls outside that slice. Counting them there compared 1 against 1 and
+    // stayed green with four chevrons unclassed (group-02 review, finding 2).
+    const chevrons = occurrencesInFile('<Glyph name="caretDown"');
+    expect(chevrons).toBeGreaterThan(1);
+    expect(occurrencesInFile('class="toolbar__caret"')).toBe(chevrons);
   });
 
   it("every drawn word is accounted for in the width model", () => {

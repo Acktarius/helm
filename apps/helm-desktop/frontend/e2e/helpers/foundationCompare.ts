@@ -442,9 +442,35 @@ export const DISCLOSED_CORRECTIONS = [
 
 export type DisclosedCorrection = (typeof DISCLOSED_CORRECTIONS)[number];
 
+/**
+ * Enumerated corrections that are NOT contrast readings, and so cannot be
+ * measured as a colour the way `DISCLOSED_CORRECTIONS` are — the loops that
+ * walk that list expect a per-channel sample for every id in it.
+ *
+ * These are recorded in VISUAL-CONTRACT.md alongside the contrast ones and
+ * carry the same weight: a shipped value that departs from the reference for
+ * one of these reasons is corrected, not drift. `verdictForRegion` still
+ * accepts only a `DisclosedCorrection`, so a REGION verdict cannot reach for
+ * one of these — they are for the hand-written measurement records (type
+ * scale, geometry) whose departure is a recorded decision rather than a
+ * comparison result.
+ */
+export const DISCLOSED_CONTRACT_CORRECTIONS = [
+  /** 2026-09-08: `--text-chrome` 16px → 14px across tabs, column headers,
+   *  shortcut bar, activity strip and toolbar, at the user's request after
+   *  comparing the shipped product with the reference. */
+  "chrome:type-step",
+] as const;
+
+export type DisclosedContractCorrection = (typeof DISCLOSED_CONTRACT_CORRECTIONS)[number];
+
 export type RegionVerdict =
   | { kind: "match"; reason: string }
-  | { kind: "corrected"; correction: DisclosedCorrection; reason: string }
+  | {
+      kind: "corrected";
+      correction: DisclosedCorrection | DisclosedContractCorrection;
+      reason: string;
+    }
   | { kind: "deferred"; change: string; reason: string }
   | { kind: "supplemental"; reason: string }
   | { kind: "limit"; reason: string }

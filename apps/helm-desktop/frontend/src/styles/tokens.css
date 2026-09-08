@@ -64,15 +64,27 @@
      ink extents measured off the approved rasters. `src/styles/refreshPresentation.test.ts` records
      the sample, its measured ink box and the residual for every step, so a
      future change to one of these numbers has to argue with a measurement
-     rather than a taste. `--text-chrome` is the one new step: the reference
-     draws its chrome (tabs, column headers, fn bar, activity strip) a step
-     ABOVE the listing, which the four-step scale had no room to say. */
+     rather than a taste.
+
+     `--text-chrome` is the exception, and it is a user decision rather than a
+     measurement. It was introduced at 16px because the reference draws its
+     chrome (tabs, column headers, fn bar, activity strip) a step ABOVE the
+     listing. On 2026-09-08 the user compared the shipped product against the
+     reference and judged the pane tabs and the shortcut bar too large, and
+     chose to shrink the shared step rather than split the chrome in two. At
+     14px it is no longer a distinct step — it is an alias of `--text-sm`, kept
+     as a named role so the five chrome selectors that use it stay legible and
+     can move together again later. Chrome therefore now reads one step BELOW
+     the listing, which inverts what the reference draws: compact chrome,
+     readable content. Recorded as an enumerated correction in
+     `design/workspace-refresh/VISUAL-CONTRACT.md`; the region comparison must
+     cite it rather than report it as drift. */
   --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
   --font-mono: ui-monospace, "Cascadia Code", "Source Code Pro", Menlo, monospace;
   --text-xs: 0.8125rem;
   --text-sm: 0.875rem;
   --text-base: 0.9375rem;
-  --text-chrome: 1rem;
+  --text-chrome: 0.875rem;
   --text-lg: 1.25rem;
   --line-tight: 1.2;
 

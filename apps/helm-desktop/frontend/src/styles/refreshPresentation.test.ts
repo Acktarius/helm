@@ -128,12 +128,28 @@ const TYPE_FIT: TypeFit[] = [
   { sample: 'capacity copy "128 GB free of 512 GB"', measuredInk: [142, 11], weight: 400, fittedPx: 14, residualPx: 1.1, token: "text-sm" },
   { sample: 'listing date "06 Sep 2026"', measuredInk: [80, 16], weight: 400, fittedPx: 14, residualPx: -0.5, token: "text-sm" },
   { sample: 'settings label "Row density"', measuredInk: [78, 13], weight: 600, fittedPx: 13, residualPx: 0.4, token: "text-xs" },
-  { sample: 'tab label "Projects"', measuredInk: [65, 17], weight: 600, fittedPx: 16, residualPx: -1.6, token: "text-chrome" },
-  { sample: 'fn-bar label "View"', measuredInk: [35, 12], weight: 400, fittedPx: 16, residualPx: 0.4, token: "text-chrome" },
-  { sample: 'column header "Modified"', measuredInk: [65, 12], weight: 400, fittedPx: 16, residualPx: -0.2, token: "text-chrome" },
-  { sample: 'activity "Copying 2 files to Backup"', measuredInk: [198, 17], weight: 400, fittedPx: 16, residualPx: -10.5, token: "text-chrome" },
   { sample: 'settings heading "Appearance"', measuredInk: [110, 19], weight: 600, fittedPx: 20, residualPx: 8.2, token: "text-lg" },
 ];
+
+/**
+ * `--text-chrome` used to sit in the table above, fitted at 16px against four
+ * reference samples: the tab label "Projects" (ink 65×17, residual −1.6), the
+ * fn-bar label "View" (35×12, +0.4), the column header "Modified" (65×12,
+ * −0.2) and the activity line "Copying 2 files to Backup" (198×17, −10.5).
+ *
+ * On 2026-09-08 the user compared the shipped product against the reference,
+ * judged the pane tabs and the shortcut bar too large, and chose to shrink the
+ * shared chrome step to 14px. That is a decision, not a measurement, so these
+ * four rows are out of the fitted table rather than restated with a size that
+ * does not reproduce the ink they record — writing `fittedPx: 14` here would
+ * claim a measurement that is false.
+ *
+ * The step is kept as a named role (five selectors read it) but is no longer
+ * distinct: at 14px it equals `--text-sm`, which is why it is absent from the
+ * strict-ordering assertion below. Recorded as an enumerated correction in
+ * design/workspace-refresh/VISUAL-CONTRACT.md.
+ */
+const CHROME_STEP_PX = 14;
 
 describe("the type scale the reference measures", () => {
   it.each(TYPE_FIT)(
@@ -144,11 +160,25 @@ describe("the type scale the reference measures", () => {
   );
 
   it("keeps the scale strictly ordered, so a role cannot silently outgrow the next step up", () => {
-    const scale = ["text-xs", "text-sm", "text-base", "text-chrome", "text-lg"].map((t) =>
+    // `text-chrome` is deliberately absent: since the 2026-09-08 correction it
+    // is an alias of `text-sm`, not a distinct step, so it would fail the
+    // uniqueness check for the right reason and hide the ordering check's real
+    // job. It is pinned on its own below.
+    const scale = ["text-xs", "text-sm", "text-base", "text-lg"].map((t) =>
       remToPx(tokenValue(t)),
     );
     expect(scale).toEqual([...scale].sort((a, b) => a - b));
     expect(new Set(scale).size).toBe(scale.length);
+  });
+
+  it("holds the chrome step at the size the user chose, one step below the listing", () => {
+    expect(remToPx(tokenValue("text-chrome"))).toBe(CHROME_STEP_PX);
+    // The inversion is the point of the correction, not an accident: chrome
+    // now reads smaller than the content it frames. Assert the relationship so
+    // a later change cannot quietly restore the reference's larger chrome
+    // without arguing with this line.
+    expect(remToPx(tokenValue("text-chrome"))).toBeLessThan(remToPx(tokenValue("text-base")));
+    expect(remToPx(tokenValue("text-chrome"))).toBe(remToPx(tokenValue("text-sm")));
   });
 
   it("keeps the body at the listing's own size", () => {

@@ -232,8 +232,14 @@ const WORKSPACE_DEFS: Record<string, LiveRegionDef> = {
     singleElement: true,
     deferral: {
       change: "workspace-shell-redesign",
-      gap:
-        'the strip carries one aggregate queue control plus global Undo; the reference draws a per-job copy line ("Copying 2 files to Backup", a 64% bar, "164 KB of 248 KB") with Pause and Cancel beside it. Real non-idle job coverage is captured separately as `activity-real-job` — a real copy held parked on a real conflict, not a frozen percentage',
+      // CLOSED by workspace-shell-redesign task 2.4, which shipped the
+      // per-job line, the percentage inside the fill, the byte counts and the
+      // addressed Pause/Cancel. One known departure remains and is registered
+      // against that change: `JobInfo` carries no destination for a running
+      // job, so the strip reads "Copying 2 files" where the reference reads
+      // "Copying 2 files to Backup". Group 3 retires this entry and compares
+      // the region for real, naming that departure.
+      gap: "superseded: the per-job-line deferral is closed; the destination gap is registered against workspace-shell-redesign task 02-4",
       scope: "PLAN.md:13 (workspace-shell-redesign owns the activity/shortcut bars)",
     },
   },
@@ -242,7 +248,15 @@ const WORKSPACE_DEFS: Record<string, LiveRegionDef> = {
     singleElement: true,
     deferral: {
       change: "workspace-shell-redesign",
-      gap: "fn bar held at --text-sm (14px) carrying the full registry titles; the reference's short labels at the 16px chrome step are workspace-shell-redesign's (measured truncation table in foundation/fn-bar-type.json; see base.css .fnbar)",
+      // CLOSED by workspace-shell-redesign task 2.3, which shipped the short
+      // typed labels this deferral was waiting on. The bar now draws eight
+      // centred cells at `--text-chrome`, which the user's 2026-09-08
+      // correction set to 14px rather than the reference's 16px
+      // (VISUAL-CONTRACT.md). Group 3 of that change retires this entry and
+      // compares the region for real — leaving a deferral pointing at a change
+      // that has shipped would make the comparison skip the region it exists
+      // to judge.
+      gap: "superseded: the short-label deferral is closed; the region is now compared under the chrome:type-step correction",
       scope: "PLAN.md:13 (workspace-shell-redesign owns the activity/shortcut bars)",
     },
   },
@@ -1606,7 +1620,15 @@ test.describe("foundation region evidence", () => {
     expect(fnBarType, "the fn bar was not present to measure").not.toBeNull();
     // The shipped bar is the step tokens.css declares, resolved through the
     // real cascade — not a number typed here.
-    expect(fnBarType!.shipped).toBe(declaredTypeStepPx(":root", "text-sm"));
+    //
+    // `text-chrome`, not `text-sm`. The bar moved onto the chrome step in
+    // workspace-shell-redesign, and the user's 2026-09-08 correction then took
+    // that step from 16px to 14px. Asserting `text-sm` would now pass by
+    // arithmetic coincidence — the two tokens hold the same 14px — while
+    // claiming the bar ships at a step it does not name. Name the role the
+    // stylesheet actually declares, so the assertion still fails if the bar is
+    // moved off it.
+    expect(fnBarType!.shipped).toBe(declaredTypeStepPx(":root", "text-chrome"));
     // The recorded justification must be the measured one: if truncation were
     // what the size buys, the step below would show fewer truncated labels.
     const truncationBySize = Object.fromEntries(
@@ -1624,19 +1646,24 @@ test.describe("foundation region evidence", () => {
     }
     regionsFile.typography["fn-bar"] = {
       shipped: fnBarType!.shipped,
-      declaredToken: "--text-sm",
+      declaredToken: "--text-chrome",
       viewportWidth: fnBarType!.viewportWidth,
       truncatedLabelsBySize: truncationBySize,
       steps: fnBarType!.steps,
       finding:
         `${shippedStep.truncated} of ${shippedStep.labels} full registry titles ellipsise at the shipped ${fnBarType!.shipped}, and the same ${shippedStep.truncated} ellipsise at every step from 12px to 16px — ` +
-        "truncation here is the ten full titles sharing a 1280px bar, not the type step. What the step changes is how much of each title survives " +
+        "truncation here is the full titles sharing a 1280px bar, not the type step. What the step changes is how much of each title survives " +
         `(mean visible ${fnBarType!.steps.map((step) => `${step.size} ${(step.meanVisibleFraction * 100).toFixed(0)}%`).join(", ")}). ` +
-        "The bar holds one step under the measured 16px chrome step so the long titles stay as readable as they can until workspace-shell-redesign ships the short labels the reference's 16px bar assumes.",
+        "That trade-off is now historical: workspace-shell-redesign cut the roster to eight ids with SHORT typed labels (View, Copy, New folder — " +
+        "fnbar/shortcutRoster.ts SHORTCUT_COMPACT_TITLES), each centred in its own eighth of the bar, so nothing truncates at any step and the full " +
+        "registry title survives in each button's aria-label/title. The size is therefore free, and the user's 2026-09-08 correction set it at 14px " +
+        "rather than the reference's measured 16px — see design/workspace-refresh/VISUAL-CONTRACT.md.",
       verdict: {
-        kind: "deferred",
-        change: "workspace-shell-redesign",
-        reason: "the reference's 16px shortcut bar carries short presentation labels; the size and the labels land together (PLAN.md:13)",
+        kind: "corrected",
+        correction: "chrome:type-step",
+        reason:
+          "the reference's 16px shortcut bar is superseded by the user's 2026-09-08 type correction (--text-chrome 16px → 14px, VISUAL-CONTRACT.md); " +
+          "the short presentation labels the 16px bar assumed shipped in workspace-shell-redesign, closing the deferral this region used to carry",
       } satisfies RegionVerdict,
     };
 

@@ -50,6 +50,39 @@ These corrections preserve product truth from the written proposal; each must be
 
 Any further visible departure needs a concrete explanation and user agreement. Dynamic labels may be narrowly masked in subsequent regression comparisons, with mask rectangles recorded. Structural edges, selection/cursor states, whole icon columns, entire tables and missing controls must not be masked.
 
+
+## User type-size correction — September 8, 2026
+
+The user compared the shipped product against
+[`daylight-workspace.png`](daylight-workspace.png) and judged the pane tabs and
+the bottom shortcut bar too large. They chose to shrink the shared chrome type
+step rather than split the chrome into two sizes.
+
+`--text-chrome` therefore goes from 16px to 14px, and every role that reads it
+moves together: pane tabs, listing column headers, the shortcut bar, the
+activity strip and the toolbar. Two consequences are deliberate and must not be
+reported as drift:
+
+1. **Chrome now reads one step BELOW the listing** (14px against `--text-base`
+   15px), inverting what the reference draws. Compact chrome, readable content.
+2. **`--text-chrome` is no longer a distinct step** — at 14px it equals
+   `--text-sm`. It is kept as a named role so the five selectors that use it
+   stay legible and can move together again later, but it is excluded from the
+   strict-ordering assertion in `refreshPresentation.test.ts` and its four
+   fitted reference samples (tab label, fn-bar label, column header, activity
+   line) are removed from that file's measurement table rather than restated at
+   a size that does not reproduce their measured ink.
+
+The shortcut bar's height comes down with the type, 45px to 36px, keeping the
+cells' padding proportion.
+
+This is a decision, not a measurement, and it supersedes the reference for these
+regions. The comparison report records it as the `chrome:type-step` correction
+(`e2e/helpers/foundationCompare.ts` `DISCLOSED_CONTRACT_CORRECTIONS`) — a
+recorded departure, not a failing region. It does not license any other type or
+spacing change: every other step in the scale still has to argue with the
+measurement that fitted it.
+
 ## User-approved measurement corrections — September 6, 2026
 
 After reviewing measured row-pitch conflicts and real 22/33px spacing proofs, the
