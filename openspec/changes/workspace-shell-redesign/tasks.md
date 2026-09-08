@@ -7,9 +7,9 @@
 
 - [x] 2.1 Build the measured toolbar and app-owned frame with back/forward/up, Locations, New folder, Quick view, Find files and Settings; preserve native OS decorations and the real app icon.
 - [x] 2.2 Route toolbar commands and overlays through the existing gateway/helpers; update the command-boundary inventory and adversarial context-overlap tests for new dispatch sites.
-- [ ] 2.3 Implement the eight-action shortcut bar with typed compact labels, live keys/full accessible titles and persisted hide behavior; move Find and Settings/Help/Themes access into the toolbar without changing core keybindings.
-- [ ] 2.4 Restyle the activity strip for real single-job details and valid addressed controls, aggregate/multi-job panel access, truthful indeterminate/error/recovery states and compact idle status; retain global Undo.
-- [ ] 2.5 Complete window-width adaptation and focus order so toolbar overflow and bottom-bar visibility preserve keyboard and pointer access without clipping panes.
+- [x] 2.3 Implement the eight-action shortcut bar with typed compact labels, live keys/full accessible titles and persisted hide behavior; move Find and Settings/Help/Themes access into the toolbar without changing core keybindings.
+- [x] 2.4 Restyle the activity strip for real single-job details and valid addressed controls, aggregate/multi-job panel access, truthful indeterminate/error/recovery states and compact idle status; retain global Undo.
+- [x] 2.5 Complete window-width adaptation and focus order so toolbar overflow and bottom-bar visibility preserve keyboard and pointer access without clipping panes.
 
 ## 3. Final acceptance
 

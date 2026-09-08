@@ -17,7 +17,19 @@ import { createSignal, For, Show } from "solid-js";
 
 import type { CommandInfo } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths, type PhosphorIconName } from "../icons/phosphor";
-import type { ToolbarMenuItem } from "./toolbarMenu";
+import {
+  TOOLBAR_MENU_TEST_ID,
+  toolbarMenuItemTestId,
+  type ToolbarMenuItem,
+} from "./toolbarMenu";
+
+/**
+ * Test hook for the Find files control — the replacement handle for the
+ * bottom bar's retired `fnbar-find-start`, since Find left the eight-action
+ * shortcut roster for the toolbar. The rest of the toolbar's test ids land
+ * with the wider sweep in this change's group 3.
+ */
+export const TOOLBAR_FIND_TEST_ID = "toolbar-find-start";
 
 export interface ToolbarProps {
   /** The live registry from `Query::Commands`; back/forward/up read their binding from it. */
@@ -35,9 +47,14 @@ export interface ToolbarProps {
   findCommandId: string;
 }
 
-function Glyph(props: { name: PhosphorIconName }) {
+function Glyph(props: { name: PhosphorIconName; class?: string }) {
   return (
-    <svg class="toolbar__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+    <svg
+      class={props.class ? `toolbar__icon ${props.class}` : "toolbar__icon"}
+      viewBox={PHOSPHOR_VIEWBOX}
+      fill="currentColor"
+      aria-hidden="true"
+    >
       <path d={phosphorPaths[props.name]} />
     </svg>
   );
@@ -65,13 +82,35 @@ function NavButton(props: { icon: PhosphorIconName; label: string; keyCap: strin
   );
 }
 
-/** icon + label + chevron; fires its one command directly (not a real submenu). */
-function GroupButton(props: { icon: PhosphorIconName; label: string; onClick: () => void }) {
+/**
+ * icon + label + chevron; fires its one command directly (not a real submenu).
+ *
+ * The `aria-label`/`title` repeat the drawn word on purpose. Narrow windows
+ * hide `.toolbar__label` (base.css, "toolbar width adaptation"), and
+ * `display: none` takes the span out of the accessibility tree as well as the
+ * paint — so without a name of its own this button would go from "Locations"
+ * to an unnamed button at 52rem. Same name either way, so nothing changes for
+ * a wide window.
+ */
+function GroupButton(props: {
+  icon: PhosphorIconName;
+  label: string;
+  onClick: () => void;
+  /** Optional stable hook; omitted buttons get theirs in group 3's sweep. */
+  testId?: string;
+}) {
   return (
-    <button type="button" class="toolbar__group-button" onClick={props.onClick}>
+    <button
+      type="button"
+      class="toolbar__group-button"
+      data-testid={props.testId}
+      aria-label={props.label}
+      title={props.label}
+      onClick={props.onClick}
+    >
       <Glyph name={props.icon} />
       <span class="toolbar__label">{props.label}</span>
-      <Glyph name="caretDown" />
+      <Glyph name="caretDown" class="toolbar__caret" />
     </button>
   );
 }
@@ -129,22 +168,29 @@ export function Toolbar(props: ToolbarProps) {
       <GroupButton
         icon="magnifyingGlass"
         label="Find files"
+        testId={TOOLBAR_FIND_TEST_ID}
         onClick={() => activate(props.findCommandId)}
       />
 
       <span class="toolbar__spacer" aria-hidden="true" />
 
       <div class="toolbar__menu">
+        {/* Named independently of the drawn word, like `GroupButton` — this one
+            matters most, because with `ui.fn_bar_hidden` set it is the only
+            route to Settings, Help and Themes. */}
         <button
           type="button"
           class="toolbar__group-button"
+          data-testid={TOOLBAR_MENU_TEST_ID}
           aria-haspopup="menu"
           aria-expanded={menuOpen()}
+          aria-label="Settings"
+          title="Settings"
           onClick={() => setMenuOpen((open) => !open)}
         >
           <Glyph name="gear" />
           <span class="toolbar__label">Settings</span>
-          <Glyph name="caretDown" />
+          <Glyph name="caretDown" class="toolbar__caret" />
         </button>
         <Show when={menuOpen()}>
           <ul class="toolbar__menu-list" role="menu" aria-label="Settings">
@@ -155,6 +201,7 @@ export function Toolbar(props: ToolbarProps) {
                     type="button"
                     role="menuitem"
                     class="toolbar__menu-item"
+                    data-testid={toolbarMenuItemTestId(item.id)}
                     onClick={() => activate(item.id)}
                   >
                     {item.title}

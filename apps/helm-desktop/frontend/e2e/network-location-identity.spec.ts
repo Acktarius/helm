@@ -116,8 +116,10 @@ test.describe("network location identity", () => {
 
       const bar = page.getByTestId("function-key-bar");
       await expect(bar).toBeVisible();
-      await bar.getByTestId("fnbar-menu").click();
-      await page.getByTestId("fnbar-menu-ui-settings-open").click();
+      // The Settings menu relocated from the bar's right end to the toolbar,
+      // so it is scoped to the page rather than to `bar`.
+      await page.getByTestId("toolbar-menu").click();
+      await page.getByTestId("toolbar-menu-ui-settings-open").click();
       const settings = page.getByTestId("settings-overlay");
       await expect(settings).toBeVisible();
       await page.getByTestId("settings-section-tab-general").click();

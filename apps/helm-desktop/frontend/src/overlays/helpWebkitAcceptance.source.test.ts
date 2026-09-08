@@ -3,6 +3,8 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import { toolbarMenuItemTestId } from "../toolbar/toolbarMenu";
+
 const specUrl = new URL("../../e2e/live-keymap-help.spec.ts", import.meta.url);
 const helperUrl = new URL("../../e2e/helpers/help.ts", import.meta.url);
 
@@ -34,7 +36,11 @@ describe("packaged WebKit live-keymap Help acceptance", () => {
 
     expect(spec).toContain('getByTestId("keymap-rebind")');
     expect(spec).toContain('page.keyboard.press("F5")');
-    expect(spec).toContain('getByTestId("fnbar-menu-ui-help-open")');
+    // The Settings/Help/Themes menu relocated from the fn-bar's right end to
+    // the toolbar's Settings control (workspace-shell-redesign). Derived from
+    // `toolbarMenuItemTestId` rather than retyped, so the hook and the spec
+    // that drives Help through the real menu cannot drift apart.
+    expect(spec).toContain(`getByTestId("${toolbarMenuItemTestId("ui.help_open")}")`);
     expect(spec).toContain('page.keyboard.type("Keyboard Help")');
     expect(spec).toContain("activeSideBeforeSuppressedChord");
     expect(spec).toContain('page.keyboard.press("Tab")');

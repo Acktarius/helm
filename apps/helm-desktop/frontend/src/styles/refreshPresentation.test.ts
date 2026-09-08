@@ -262,15 +262,25 @@ describe("the compact control shape", () => {
     expect(cap.color).toBe("var(--action)");
     expect(cap.background).toBe("transparent");
     expect(cap.border).toBe("0");
-    // One step under the measured chrome size. Not a truncation fix: nine of
-    // the ten full registry titles ellipsise at every step from 12px to 16px
-    // in the real webview at 1280px, and none of them overflows the document
-    // (measured in visual-foundation.spec.ts, recorded in
-    // foundation/regions.json `typography.fn-bar`). The step is held at
-    // --text-sm because it keeps more of each long title visible (76% mean
-    // vs 64% at 16px) until workspace-shell-redesign ships the short labels
-    // the reference's 16px bar draws.
-    expect(styleOf(".fnbar")["font-size"]).toBe("var(--text-sm)");
+    // The measured chrome size, same step as `.toolbar`.
+    //
+    // The bar used to be held one step under it, at --text-sm. That was never
+    // a truncation fix: nine of the ten FULL registry titles ellipsised at
+    // every step from 12px to 16px alike in the real webview at 1280px, and
+    // none overflowed the document (measured in visual-foundation.spec.ts,
+    // recorded in foundation/regions.json `typography.fn-bar`). --text-sm
+    // simply kept more of each long title visible (76% mean vs 64% at 16px),
+    // and that trade-off was recorded as lasting only until
+    // workspace-shell-redesign shipped the short labels the reference's 16px
+    // bar draws.
+    //
+    // It shipped. The roster is now eight ids with short typed labels
+    // ("View", "Copy", "New folder" — fnbar/shortcutRoster.ts
+    // SHORTCUT_COMPACT_TITLES), each centred in its own equal cell, so
+    // nothing truncates and the full registry title survives in each button's
+    // aria-label/title instead. The reference's 16px step is what the bar
+    // draws now.
+    expect(styleOf(".fnbar")["font-size"]).toBe("var(--text-chrome)");
   });
 });
 

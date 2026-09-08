@@ -448,12 +448,10 @@ body {
 /* ---- toolbar ----
    The topmost app-owned chrome strip (workspace-shell-redesign), a flat
    surface with a hairline bottom border — the reference draws no elevation
-   here, just the seam into the panes below. Labels are already short
-   ("Locations", "New folder"...), unlike the fn-bar's still-full registry
-   titles, so this is the one place the measured 16px chrome step
-   (`--text-chrome`, tokens.css) lands in this change; the fn-bar itself
-   stays at `--text-sm` until its own roster shortens (see the comment on
-   `.fnbar` below). */
+   here, just the seam into the panes below. Labels are short ("Locations",
+   "New folder"...), so this takes the measured 16px chrome step
+   (`--text-chrome`, tokens.css) — as does `.fnbar` below, now that its own
+   roster carries short typed labels too. */
 .toolbar {
   display: flex;
   align-items: stretch;
@@ -556,42 +554,85 @@ body {
   background: var(--row-hover);
 }
 
-/* ---- function-key bar ---- */
+/* ---- toolbar width adaptation ----
+   The toolbar is one non-wrapping flex row in `.app`'s leading `auto` track,
+   so it may neither wrap (a second line comes straight out of the panes'
+   `1fr`) nor overflow (`e2e/responsive-layout.spec.ts` fails any visible
+   `.app` child whose scrollWidth exceeds its clientWidth). It has to give
+   width up instead, and it gives up words before glyphs — the same trade the
+   activity strip makes lower down, where the addressed controls drop their
+   words and keep their icons.
+
+   The two bounds are the widths the row measurably stops fitting at, not
+   round numbers. `toolbar/toolbarWidthAdaptation.source.test.ts` rebuilds all
+   three from the box model above plus the token values, so changing a
+   padding, an icon size or the number of buttons moves them and fails:
+
+     words + chevrons  766px = 47.9rem, at the widest of the system stacks
+                       measurable on the development host (DejaVu Sans at the
+                       16px --text-chrome step; Noto Sans wants 742px)
+     glyphs + chevrons 359px = 22.4rem, font-independent
+     glyphs alone      269px = 16.8rem, font-independent
+
+   52rem and 24rem sit about 8% and 7% above those two floors, which is the
+   slack for a `system-ui` wider than anything measurable here.
+
+   Neither step removes a control, only its decoration: every button keeps its
+   glyph, its dispatch and its own aria-label/title. That matters because when
+   `ui.fn_bar_hidden` is set this row is the only route to Find, Settings,
+   Help and Themes. */
+
+@media (max-width: 52rem) {
+  .toolbar__label {
+    display: none;
+  }
+}
+
+@media (max-width: 24rem) {
+  .toolbar__caret {
+    display: none;
+  }
+}
+
+/* ---- shortcut bar (the bottom function-key bar) ---- */
 
 .fnbar {
   display: flex;
   align-items: stretch;
-  gap: var(--space-1);
-  padding: var(--space-1) var(--space-2);
+  /* Eight equal cells edge to edge, separated only by a hairline — the
+     reference draws no gap and no outer padding here, so the dividers are
+     cell borders (below) rather than spacer elements. */
+  gap: 0;
+  min-height: 45px; /* measured region height, top border included */
+  padding: 0;
   background: var(--surface-raised);
   border-top: 1px solid var(--border-subtle);
-  /* One step under the measured 16px chrome size, on purpose — but NOT
-     because 16px is what makes the labels truncate. Measured in the real
-     webview at 1280px (foundation/regions.json `typography.fn-bar`): nine of
-     the ten labels ellipsise at 12px, 13px, 14px, 15px AND 16px alike, and no
-     step overflows the document. Truncation here is ten full registry titles
-     ("Copy to Other Pane", "Open Terminal Here") sharing one 1280px bar, not
-     the type step.
-     What the step does change is how much of each title survives: mean
-     visible text is 92% at 12px, 83% at 13px, 76% at 14px, 69% at 15px and
-     64% at 16px. So
-     the bar holds at `--text-sm`, where the long titles stay as readable as
-     they can, instead of taking the measured 16px chrome step that would cut
-     them further for no gain. The reference's 16px bar draws SHORT labels
-     ("View", "Copy"); those labels and that size land together in
-     workspace-shell-redesign, and until then this is recorded as a deferred
-     region in comparison.md. */
-  font-size: var(--text-sm);
+  /* The measured 16px chrome step (`--text-chrome`), same as `.toolbar`.
+     This bar used to hold one step lower: with ten FULL registry titles
+     ("Copy to Other Pane", "Open Terminal Here") sharing one 1280px bar,
+     nine of ten ellipsised at every step from 12px to 16px alike, and the
+     bigger step only cut more of each title (mean visible text 92% at 12px
+     down to 64% at 16px). workspace-shell-redesign removes that constraint:
+     the roster is eight ids with SHORT typed labels ("View", "Copy",
+     "New folder" — `fnbar/shortcutRoster.ts` SHORTCUT_COMPACT_TITLES), each
+     in its own ~1/8 cell, so nothing truncates and the reference's 16px bar
+     is now reachable. The full registry title survives in each button's
+     `aria-label`/`title`. */
+  font-size: var(--text-chrome);
 }
 
 .fnbar__button {
   display: flex;
+  /* Equal cells: flex-basis 0 so the eight share the bar width evenly
+     regardless of label length, content centred like the reference. */
+  flex: 1 1 0;
   align-items: center;
+  justify-content: center;
   gap: var(--space-2);
   min-width: 0;
   padding: var(--space-1) var(--space-2);
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: 0;
   color: var(--text-secondary);
   background: transparent;
   font: inherit;
@@ -603,6 +644,11 @@ body {
     color var(--motion-fast) var(--ease-out);
 }
 
+/* One hairline between adjacent cells, none at the two outer ends. */
+.fnbar__button + .fnbar__button {
+  border-left: 1px solid var(--border-subtle);
+}
+
 .fnbar__button:hover,
 .fnbar__button:focus-visible {
   color: var(--text-primary);
@@ -612,15 +658,23 @@ body {
 /* The reference draws a shortcut as action-coloured key text beside its
    label — no cap
    box, no border, no fill. The box was the old treatment; keeping it here
-   would put a bordered chip beside every one of the eight labels. */
+   would put a bordered chip beside every one of the eight labels.
+   No fixed cap column either: each cell centres its `cap label` pair as one
+   unit, and cap widths differ ("F3" vs "Ctrl+P" vs "Delete"), so a min-width
+   would push the short-cap cells off centre. */
 .fnbar__cap {
-  min-width: 2.5em;
-  padding: 0 var(--space-1);
   border: 0;
   color: var(--action);
   background: transparent;
   font-weight: 600;
   text-align: center;
+}
+
+/* Delete is the one destructive action in the roster
+   (`SHORTCUT_DESTRUCTIVE_COMMAND_ID`); the reference draws its cap in the
+   danger colour while every other cap takes the action colour. */
+.fnbar__cap--danger {
+  color: var(--danger);
 }
 
 .fnbar__cap:empty {
@@ -701,47 +755,10 @@ body {
   background: var(--border-subtle);
 }
 
-.fnbar__spacer {
-  flex: 1 1 auto;
-}
-
-.fnbar__menu {
-  position: relative;
-  flex: 0 0 auto;
-}
-
-.fnbar__menu-list {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + var(--space-1));
-  z-index: 1;
-  min-width: 9rem;
-  margin: 0;
-  padding: var(--space-1);
-  list-style: none;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--surface-raised);
-}
-
-.fnbar__menu-item {
-  display: block;
-  width: 100%;
-  padding: var(--space-1) var(--space-2);
-  border: 0;
-  border-radius: var(--radius-sm);
-  color: var(--text-secondary);
-  background: transparent;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.fnbar__menu-item:hover,
-.fnbar__menu-item:focus-visible {
-  color: var(--text-primary);
-  background: var(--row-hover);
-}
+/* `.fnbar__spacer` and the `.fnbar__menu*` rules that used to live here are
+   gone with the bar's right-end menu: eight equal cells fill the bar, so
+   there is nothing left to push apart, and Settings/Help/Themes now render
+   from `.toolbar__menu*` above. */
 
 /* ---- statusbar ---- */
 
@@ -1951,6 +1968,100 @@ img.row__icon {
   .activity-row__label {
     max-width: 8rem;
   }
+
+  /* Narrow: the addressed controls keep their glyphs and drop their words
+     rather than pushing the track out of the row. */
+  .activity-row__control span {
+    display: none;
+  }
+}
+
+/* ---- the single-job activity strip ----
+   The reference draws one active job as: operation glyph, what it is doing,
+   a wide track with the percentage inside the fill, the byte counts, then the
+   controls valid for that job (`activityStripTarget`). With two or more
+   active jobs the row keeps the thin aggregate bar and sends the user to the
+   job panel; idle drops the track entirely. */
+
+.activity-row__verb {
+  flex: 0 0 auto;
+  width: var(--row-icon);
+  height: var(--row-icon);
+  color: var(--text-secondary);
+}
+
+.activity-row__summary {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-row__state {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.activity-row--single .activity-row__track {
+  height: 1.375rem;
+  border-radius: var(--radius-sm);
+}
+
+.activity-row--single .activity-row__bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  border-radius: var(--radius-sm);
+}
+
+.activity-row__percent {
+  padding-inline: var(--space-2);
+  color: var(--action-ink);
+  font-size: var(--text-sm);
+}
+
+.activity-row--idle .activity-row__track {
+  display: none;
+}
+
+.activity-row__controls {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: stretch;
+}
+
+.activity-row__control {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-left: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--action);
+  font: inherit;
+  font-size: var(--text-chrome);
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+
+.activity-row__control svg {
+  width: var(--row-icon);
+  height: var(--row-icon);
+}
+
+.activity-row__control:hover,
+.activity-row__control:focus-visible {
+  background: var(--surface-hover);
+}
+
+.activity-row__control--danger {
+  color: var(--danger);
 }
 
 /* ---- shared control vocabulary ----

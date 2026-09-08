@@ -46,8 +46,17 @@ test.describe("function-key bar in the real WebKit product", () => {
     // Caps come from the live keymap (Query::Commands), not hardcoded strings.
     await expect(bar.locator('[data-testid="fnbar-view-open"] .fnbar__cap')).toHaveText("F3");
     await expect(bar.locator('[data-testid="fnbar-file-copy"] .fnbar__cap')).toHaveText("F5");
-    await expect(bar.locator('[data-testid="fnbar-find-start"] .fnbar__cap')).toHaveText("Alt+F7");
+    // `file.trash` is bound to BOTH F8 and Delete in the default keymap; the
+    // bar prefers the Delete alias when it is really bound (trashKeyCap).
+    // This slot used to assert `fnbar-find-start`/Alt+F7 — Find left the
+    // eight-action roster for the toolbar, asserted reachable below.
+    await expect(bar.locator('[data-testid="fnbar-file-trash"] .fnbar__cap')).toHaveText("Delete");
     await expect(bar.locator('[data-testid="fnbar-palette-open"] .fnbar__cap')).toHaveText("Ctrl+P");
+
+    // Find is still one click away, now from the toolbar rather than the bar.
+    await expect(page.getByTestId("toolbar-find-start")).toBeVisible({
+      timeout: ASSERT_TIMEOUT_MS,
+    });
 
     // Clicking a file-command button fires the mapped core command. Put the
     // cursor on a real file first (view.open resolves against the cursor), then
@@ -65,9 +74,11 @@ test.describe("function-key bar in the real WebKit product", () => {
       timeout: ASSERT_TIMEOUT_MS,
     });
 
-    // The right-end menu opens the same routed Settings overlay the palette would.
-    await bar.getByTestId("fnbar-menu").click();
-    await page.getByTestId("fnbar-menu-ui-settings-open").click();
+    // The relocated toolbar menu opens the same routed Settings overlay the
+    // palette would. It hangs off the toolbar, not `bar`, so it is scoped to
+    // the page.
+    await page.getByTestId("toolbar-menu").click();
+    await page.getByTestId("toolbar-menu-ui-settings-open").click();
     await expect(page.locator('[data-testid="settings-overlay"]')).toBeVisible({
       timeout: ASSERT_TIMEOUT_MS,
     });
@@ -91,8 +102,9 @@ test.describe("function-key bar in the real WebKit product", () => {
     await expect(page.getByTestId("function-key-bar")).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
 
     // Hide it from the Settings › General toggle, the sanctioned home (D12).
-    await page.getByTestId("fnbar-menu").click();
-    await page.getByTestId("fnbar-menu-ui-settings-open").click();
+    // Reached from the toolbar's Settings control, which outlives the bar.
+    await page.getByTestId("toolbar-menu").click();
+    await page.getByTestId("toolbar-menu-ui-settings-open").click();
     await expect(page.locator('[data-testid="settings-overlay"]')).toBeVisible({
       timeout: ASSERT_TIMEOUT_MS,
     });

@@ -4001,6 +4001,12 @@ function App(props: AppProps) {
             setMessage(err instanceof Error ? err.message : String(err));
           });
         }}
+        onJobAction={(jobId, action) => {
+          // The strip addresses a job by opaque id; the dispatch route is the
+          // job panel's, not a second one into the queue store.
+          const job = queue.jobs().find((candidate) => candidate.id === jobId);
+          if (job) void queue.runJobAction(job, action);
+        }}
       />
       <Show when={!fnBarHidden()}>
         <FunctionKeyBar

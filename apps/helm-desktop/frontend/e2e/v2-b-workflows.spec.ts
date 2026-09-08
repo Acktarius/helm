@@ -155,7 +155,7 @@ test.describe("V2-b complete discoverability workflows in packaged WebKit", () =
     await expect(page.getByTestId("viewer-scroller")).toContainText(fixture.payloadText);
     await page.getByTestId("viewer-close").click();
 
-    await page.getByTestId("fnbar-find-start").click();
+    await page.getByTestId("toolbar-find-start").click();
     await expect(page.getByTestId("find-overlay")).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
     await page.getByTestId("find-name-input").fill(fixture.renamedName);
     await page.getByTestId("find-start").click();
@@ -295,8 +295,9 @@ test.describe("V2-b complete discoverability workflows in packaged WebKit", () =
     for (const testId of [
       "fnbar-file-copy",
       "fnbar-view-open",
-      "fnbar-find-start",
-      "fnbar-menu",
+      // Find and the Settings/Help/Themes menu live in the toolbar now.
+      "toolbar-find-start",
+      "toolbar-menu",
       "pane-left-filter-toggle",
       "pane-right-filter-toggle",
     ]) {

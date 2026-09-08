@@ -31,6 +31,24 @@ export interface ToolbarMenuItem {
   title: string;
 }
 
+/** Slug a command id for a test hook: dots and underscores become hyphens. */
+function slugId(id: string): string {
+  return id.replace(/[._]/g, "-");
+}
+
+/**
+ * Stable test hook for the Settings control that opens this menu — the
+ * relocated counterpart of `fnbar/fnBar.ts` `FN_BAR_MENU_TEST_ID`
+ * (`"fnbar-menu"`). Same shape, `toolbar-` prefix, so the e2e specs that
+ * drove the old bottom menu re-point by name alone.
+ */
+export const TOOLBAR_MENU_TEST_ID = "toolbar-menu";
+
+/** Stable test hook for a menu item: `ui.settings_open` → `toolbar-menu-ui-settings-open`. */
+export function toolbarMenuItemTestId(id: string): string {
+  return `${TOOLBAR_MENU_TEST_ID}-${slugId(id)}`;
+}
+
 /** Project the ordered menu-id roster onto the live command registry. */
 export function toolbarMenuItems(commands: readonly CommandInfo[]): ToolbarMenuItem[] {
   const byId = new Map(commands.map((command) => [command.id, command]));

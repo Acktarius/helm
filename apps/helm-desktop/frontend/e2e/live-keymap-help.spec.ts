@@ -144,8 +144,8 @@ test.describe("live-keymap Help in the exact packaged WebKit product", () => {
     ).click();
     await expect(page.getByTestId("settings-overlay")).toHaveCount(0);
 
-    await page.getByTestId("fnbar-menu").click();
-    await page.getByTestId("fnbar-menu-ui-help-open").click();
+    await page.getByTestId("toolbar-menu").click();
+    await page.getByTestId("toolbar-menu-ui-help-open").click();
     await expect(page.getByTestId("help-dialog")).toBeVisible();
     await replaceSearch(page, REBOUND_CHORD);
     await expect(page.getByTestId("help-command-panel-switch")).toBeVisible();

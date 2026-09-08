@@ -1,23 +1,31 @@
 /**
- * The bottom function-key bar (V2-b, D12).
+ * The bottom shortcut bar (V2-b D12, re-shaped by workspace-shell-redesign).
  *
- * DOM glue only: the button model is the pure {@link fnBarButtons} projection of
- * the live command registry, and dispatch is the caller's `onActivate` — which
- * main.tsx routes through the same execute-then-shell-overlay path the command
- * palette uses, so a bar click behaves exactly like the palette or the chord.
- * The bar owns no file-panel, registry, or keymap state. Real click behaviour is
- * proven in `e2e/function-key-bar.spec.ts` (the shell has no DOM-render unit
- * harness; pure logic is covered in `fnBar.test.ts`).
+ * DOM glue only: the button model is the pure {@link shortcutRosterButtons}
+ * projection of the live command registry, and dispatch is the caller's
+ * `onActivate` — which main.tsx routes through the same
+ * execute-then-shell-overlay path the command palette uses, so a bar click
+ * behaves exactly like the palette or the chord. The bar owns no file-panel,
+ * registry, or keymap state.
+ *
+ * Under the redesign this is eight actions, not nine plus a menu: `find.start`
+ * and the Settings/Help/Themes menu both live in the toolbar now
+ * (`toolbar/Toolbar.tsx`, `toolbar/toolbarMenu.ts`), so they stay reachable
+ * with the bar hidden via `ui.fn_bar_hidden`. The visible label is the short
+ * compact title; the accessible name still carries the full live registry
+ * title so screen readers hear "Copy to Other Pane", not "Copy". Test ids
+ * remain `fnBarButtonTestId` so existing hooks (`fnbar-file-copy`, …) survive
+ * the roster change.
+ *
+ * Real click behaviour is proven in `e2e/function-key-bar.spec.ts` (the shell
+ * has no DOM-render unit harness; pure logic is covered in
+ * `shortcutRoster.test.ts` / `trashAlias.test.ts`).
  */
-import { createSignal, For, Show } from "solid-js";
+import { For } from "solid-js";
 
 import type { CommandInfo } from "../generated/api";
-import {
-  FN_BAR_MENU_TEST_ID,
-  fnBarButtons,
-  fnBarMenuItems,
-  fnBarMenuItemTestId,
-} from "./fnBar";
+import { fnBarButtonTestId } from "./fnBar";
+import { SHORTCUT_DESTRUCTIVE_COMMAND_ID, shortcutRosterButtons } from "./shortcutRoster";
 
 export interface FunctionKeyBarProps {
   /** The live registry from `Query::Commands`; labels and caps derive from it. */
@@ -27,14 +35,7 @@ export interface FunctionKeyBarProps {
 }
 
 export function FunctionKeyBar(props: FunctionKeyBarProps) {
-  const [menuOpen, setMenuOpen] = createSignal(false);
-  const buttons = () => fnBarButtons(props.commands);
-  const menuItems = () => fnBarMenuItems(props.commands);
-
-  function activate(id: string) {
-    setMenuOpen(false);
-    props.onActivate(id);
-  }
+  const buttons = () => shortcutRosterButtons(props.commands);
 
   return (
     <div
@@ -42,66 +43,34 @@ export function FunctionKeyBar(props: FunctionKeyBarProps) {
       role="toolbar"
       aria-label="Function keys"
       data-testid="function-key-bar"
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && menuOpen()) {
-          event.stopPropagation();
-          setMenuOpen(false);
-        }
-      }}
     >
       <For each={buttons()}>
         {(button) => (
           <button
             type="button"
             class="fnbar__button"
-            data-testid={button.testId}
+            data-testid={fnBarButtonTestId(button.id)}
             aria-label={
-              button.keyCap ? `${button.title} (${button.keyCap})` : button.title
+              button.keyCap ? `${button.fullTitle} (${button.keyCap})` : button.fullTitle
             }
-            title={button.keyCap ? `${button.title} · ${button.keyCap}` : button.title}
-            onClick={() => activate(button.id)}
+            title={
+              button.keyCap ? `${button.fullTitle} · ${button.keyCap}` : button.fullTitle
+            }
+            onClick={() => props.onActivate(button.id)}
           >
-            <span class="fnbar__cap" aria-hidden="true">
+            <span
+              class="fnbar__cap"
+              classList={{
+                "fnbar__cap--danger": button.id === SHORTCUT_DESTRUCTIVE_COMMAND_ID,
+              }}
+              aria-hidden="true"
+            >
               {button.keyCap}
             </span>
-            <span class="fnbar__label">{button.title}</span>
+            <span class="fnbar__label">{button.compactTitle}</span>
           </button>
         )}
       </For>
-
-      <span class="fnbar__spacer" aria-hidden="true" />
-
-      <div class="fnbar__menu">
-        <button
-          type="button"
-          class="fnbar__button fnbar__menu-trigger"
-          data-testid={FN_BAR_MENU_TEST_ID}
-          aria-haspopup="menu"
-          aria-expanded={menuOpen()}
-          onClick={() => setMenuOpen((open) => !open)}
-        >
-          <span class="fnbar__label">Menu</span>
-        </button>
-        <Show when={menuOpen()}>
-          <ul class="fnbar__menu-list" role="menu" aria-label="Menu">
-            <For each={menuItems()}>
-              {(item) => (
-                <li role="none">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    class="fnbar__menu-item"
-                    data-testid={fnBarMenuItemTestId(item.id)}
-                    onClick={() => activate(item.id)}
-                  >
-                    {item.label}
-                  </button>
-                </li>
-              )}
-            </For>
-          </ul>
-        </Show>
-      </div>
     </div>
   );
 }

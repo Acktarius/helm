@@ -54,6 +54,8 @@ const ROLES = {
   folderPlus: "folder-plus.svg",
   eye: "eye.svg",
   caretDown: "caret-down.svg",
+  copy: "copy.svg",
+  pause: "pause.svg",
 };
 
 function pathOf(file) {
