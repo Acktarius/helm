@@ -10,12 +10,11 @@
  * ordered command-id roster and derive each visible title from the live
  * `Query::Commands` result rather than hardcoded labels").
  *
- * NOT YET IMPLEMENTED — group-1 red half of the red/green cycle. The throw
- * below exists only so `toolbarMenu.test.ts` and
- * `toolbarOverlayAccess.source.test.ts` compile against a real shape; the
- * real projection, and wiring it into the toolbar's Settings control (and
- * removing the trigger from `FunctionKeyBar.tsx`), lands in group 2
- * (tasks.md 2.3/2.4).
+ * Real caller: `main.tsx` projects the live `fnBarCommands()` registry
+ * through this at the `<Toolbar>` call site (`menuItems={toolbarMenuItems(...)}`)
+ * and `Toolbar.tsx` renders the result as the Settings control's dropdown.
+ * Removing the old trigger from `FunctionKeyBar.tsx` is task 2.3/2.4's own
+ * diff, not this module's.
  */
 import type { CommandInfo } from "../generated/api";
 
@@ -33,6 +32,10 @@ export interface ToolbarMenuItem {
 }
 
 /** Project the ordered menu-id roster onto the live command registry. */
-export function toolbarMenuItems(_commands: readonly CommandInfo[]): ToolbarMenuItem[] {
-  throw new Error("toolbar Settings-menu projection is not implemented yet (group 2)");
+export function toolbarMenuItems(commands: readonly CommandInfo[]): ToolbarMenuItem[] {
+  const byId = new Map(commands.map((command) => [command.id, command]));
+  return TOOLBAR_MENU_COMMAND_IDS.map((id) => ({
+    id,
+    title: byId.get(id)?.title ?? id,
+  }));
 }

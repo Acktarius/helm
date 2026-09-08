@@ -1,4 +1,4 @@
-<!-- forge-brief-specs-hash:4b5e5281f5cfa271 -->
+<!-- forge-brief-specs-hash:044e6e5eb3bd861d -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -93,6 +93,13 @@ flowchart TB
       reported as unverified rather than claimed as passing.</li>
   <li>A known unrelated failure exists on this host: the desktop frame-rate gate
       fails on its software renderer regardless of these changes.</li>
+  <li>Four toolbar buttons &mdash; Locations, New folder, Quick view, Find files
+      &mdash; draw a small down-arrow after their label because the approved
+      picture has one, but only Locations actually opens anything. We are
+      keeping the arrow: the pictures are what this change is judged against,
+      and removing it would change the button widths and fail that comparison.
+      Screen readers are not misled &mdash; only the real Settings menu is
+      announced as a menu.</li>
 </ul>
 
 <h2>Out of scope</h2>

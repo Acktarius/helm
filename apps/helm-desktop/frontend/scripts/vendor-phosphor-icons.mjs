@@ -48,6 +48,12 @@ const ROLES = {
   house: "house.svg",
   plus: "plus.svg",
   check: "check.svg",
+  arrowLeft: "arrow-left.svg",
+  arrowRight: "arrow-right.svg",
+  arrowUp: "arrow-up.svg",
+  folderPlus: "folder-plus.svg",
+  eye: "eye.svg",
+  caretDown: "caret-down.svg",
 };
 
 function pathOf(file) {

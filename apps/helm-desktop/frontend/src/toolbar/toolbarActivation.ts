@@ -9,11 +9,12 @@
  * dispatch through the caller's own gateway call — never memoize the pane at
  * render time.
  *
- * NOT YET IMPLEMENTED — this is the group-1 red half of a red/green cycle;
- * the real projection lands in group 2 (`openspec/changes/
- * workspace-shell-redesign/tasks.md` 2.1/2.2). The throw below exists only so
- * `toolbarActivation.test.ts` compiles against a real shape; it must not be
- * mistaken for a passing implementation.
+ * Real caller: `main.tsx` builds the one production instance around
+ * `resolveActiveSide` (the same accessor `focusPaneRows`/`captureClipboardAction`
+ * already use) and `dispatchToolbarCommand` (`toolbarPaneDispatch.ts`), and
+ * `activateShellCommand` — the fn-bar's own dispatch path — calls through it,
+ * so every chrome activation, not only the toolbar's, now resolves its pane
+ * at click time.
  *
  * Scope note: `toolbarActivation.test.ts` proves this pure factory reads
  * `resolveActiveSide()` at call time, not once at creation. It cannot catch
@@ -23,8 +24,8 @@
  * closure that was stale from the start. That case is a wiring bug in the
  * Solid component, not this model, and belongs to task 2.2's adversarial
  * context-overlap tests (desktop-shell spec: "Concurrent pane action cannot
- * redirect a toolbar operation"). Do not read this module's tests as
- * covering that scenario.
+ * redirect a toolbar operation") — see `toolbarPaneDispatch.test.ts`. Do not
+ * read this module's tests as covering that scenario.
  */
 import type { PaneSide } from "../generated/api";
 
@@ -41,7 +42,7 @@ export interface ToolbarActivationDeps<T> {
  * factory is called.
  */
 export function createToolbarActivation<T>(
-  _deps: ToolbarActivationDeps<T>,
+  deps: ToolbarActivationDeps<T>,
 ): (id: string) => Promise<T> {
-  throw new Error("toolbar activation routing is not implemented yet (group 2)");
+  return (id) => deps.dispatch(deps.resolveActiveSide(), id);
 }

@@ -44,7 +44,9 @@ body {
 .app {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: 1fr auto auto auto;
+  /* toolbar, panes, activity, fn-bar, statusbar (workspace-shell-redesign
+     adds the toolbar row above the panes; every other row keeps its slot). */
+  grid-template-rows: auto 1fr auto auto auto;
   height: 100%;
 }
 
@@ -441,6 +443,117 @@ body {
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
+}
+
+/* ---- toolbar ----
+   The topmost app-owned chrome strip (workspace-shell-redesign), a flat
+   surface with a hairline bottom border — the reference draws no elevation
+   here, just the seam into the panes below. Labels are already short
+   ("Locations", "New folder"...), unlike the fn-bar's still-full registry
+   titles, so this is the one place the measured 16px chrome step
+   (`--text-chrome`, tokens.css) lands in this change; the fn-bar itself
+   stays at `--text-sm` until its own roster shortens (see the comment on
+   `.fnbar` below). */
+.toolbar {
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  background: var(--surface-raised);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--text-chrome);
+}
+
+.toolbar__nav-button,
+.toolbar__group-button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+
+.toolbar__nav-button {
+  justify-content: center;
+  padding: var(--space-1);
+}
+
+.toolbar__group-button {
+  padding: var(--space-1) var(--space-2);
+}
+
+.toolbar__nav-button:hover,
+.toolbar__nav-button:focus-visible,
+.toolbar__group-button:hover,
+.toolbar__group-button:focus-visible,
+.toolbar__group-button[aria-expanded="true"] {
+  color: var(--text-primary);
+  background: var(--row-hover);
+}
+
+.toolbar__icon {
+  width: var(--chrome-icon);
+  height: var(--chrome-icon);
+  flex: 0 0 auto;
+  fill: currentColor;
+  stroke: none;
+}
+
+.toolbar__divider {
+  align-self: stretch;
+  width: 1px;
+  margin: var(--space-1) 0;
+  background: var(--border-subtle);
+}
+
+.toolbar__spacer {
+  flex: 1 1 auto;
+}
+
+.toolbar__menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.toolbar__menu-list {
+  position: absolute;
+  right: 0;
+  top: calc(100% + var(--space-1));
+  z-index: 1;
+  min-width: 9rem;
+  margin: 0;
+  padding: var(--space-1);
+  list-style: none;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+}
+
+.toolbar__menu-item {
+  display: block;
+  width: 100%;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.toolbar__menu-item:hover,
+.toolbar__menu-item:focus-visible {
+  color: var(--text-primary);
+  background: var(--row-hover);
 }
 
 /* ---- function-key bar ---- */

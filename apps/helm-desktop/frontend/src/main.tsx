@@ -73,6 +73,9 @@ import {
 } from "./overlays/helpFocus";
 import { FunctionKeyBar } from "./fnbar/FunctionKeyBar";
 import { fnBarHiddenFromSettings } from "./fnbar/fnBar";
+import { Toolbar } from "./toolbar/Toolbar";
+import { createActivateAtResolvedPane } from "./toolbar/toolbarPaneDispatch";
+import { toolbarMenuItems } from "./toolbar/toolbarMenu";
 import {
   loadConfigDiagnostics,
   statusbarConfigProblems,
@@ -3109,10 +3112,31 @@ function App(props: AppProps) {
     onFailed: setMessage,
   });
 
+  /**
+   * Task 2.2: address to the pane resolved fresh at THIS call, not one
+   * memoized when the button was rendered — `panel.drive_menu` is the one
+   * toolbar command with an explicit `PaneArgs` target, so it alone routes
+   * through `driveMenuFor`; everything else keeps the existing implicit-
+   * active-pane path (desktop-shell spec: "Concurrent pane action cannot
+   * redirect a toolbar operation"; proven in `toolbarPaneDispatch.test.ts`).
+   *
+   * `onDriveMenuFailed: setMessage` gives `driveMenuFor` the same failure
+   * containment `routeShellActivation` already has, on the one path the
+   * fn-bar, palette, context menu and toolbar all share (fix round 1:
+   * without this, a `panel.drive_menu` failure was an unhandled rejection
+   * with no user-visible message).
+   */
+  const activateAtResolvedPane = createActivateAtResolvedPane({
+    resolveActiveSide,
+    routeShellActivation,
+    driveMenuFor,
+    onDriveMenuFailed: setMessage,
+  });
+
   async function activateShellCommand(id: string) {
     setMessage(null);
     if (await captureClipboardAction()(id)) return;
-    await routeShellActivation(id);
+    await activateAtResolvedPane(id);
   }
 
   /**
@@ -3674,6 +3698,22 @@ function App(props: AppProps) {
 
   return (
     <div class="app">
+      {/* Outside the fn-bar's `!fnBarHidden()` guard (desktop-shell spec:
+          "Overlay entries remain available without the bottom bar") — Find
+          and the relocated Settings/Help/Themes menu must stay reachable
+          whether or not the shortcut bar is shown. */}
+      <Toolbar
+        commands={fnBarCommands() ?? []}
+        menuItems={toolbarMenuItems(fnBarCommands() ?? [])}
+        onActivate={(id) => void activateShellCommand(id)}
+        backCommandId="nav.history_back"
+        forwardCommandId="nav.history_forward"
+        upCommandId="nav.parent"
+        locationsCommandId="panel.drive_menu"
+        newFolderCommandId="file.mkdir"
+        quickViewCommandId="view.quick_toggle"
+        findCommandId="find.start"
+      />
       {/* Native `<dialog>` renders in the top layer regardless of DOM
           position (D8) — mounted here, once, only while `introOpen()`. */}
       <Show when={introOpen()}>

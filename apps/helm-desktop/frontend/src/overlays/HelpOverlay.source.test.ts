@@ -66,7 +66,12 @@ describe("Help shell integration and restrained styles", () => {
     expect(main).not.toContain("setHelpOpen(true)");
     expect(main).toContain("onExecuted: handleExecutedCommand");
     expect(main).toContain("void activateShellCommand(id)");
-    expect(main.match(/void activateShellCommand\(id\)/g)).toHaveLength(2);
+    // Coordinator-recorded guard allowance (workspace-shell-redesign group
+    // 02a fix round 1): the toolbar is a legitimate third caller of this
+    // same shared activator (fn-bar, and now the toolbar, both route
+    // through it) — the "Help and the fn-bar share one activator"
+    // obligation this count proxies for is unchanged, only the count moved.
+    expect(main.match(/void activateShellCommand\(id\)/g)).toHaveLength(3);
   });
 
   it("uses tokens and adds no Help row motion, raw colors, shadows, or z-index", () => {

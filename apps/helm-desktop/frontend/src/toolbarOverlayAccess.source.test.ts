@@ -149,6 +149,27 @@ describe("toolbar overlay access survives a hidden fn-bar", () => {
     expect(block).toMatch(/toolbarMenuItems\(/);
   });
 
+  it("points Quick view at the real Ctrl+Q toggle command, not the F3 viewer (fix round 1)", () => {
+    // Derive the expected id from `handleExecutedCommand`'s own quick-view
+    // toggle branch — the one spot that carries the real Ctrl+Q side
+    // effects (focus return, revision reset, refetch) — rather than typing
+    // a second copy of the literal here. That keeps this test tied to
+    // whatever main.tsx actually treats as "the" quick-view toggle command,
+    // so a future rename cannot silently re-drift the toolbar button back
+    // onto the wrong command (as it did originally, pointing at `view.open`,
+    // the F3 internal viewer, instead of `view.quick_toggle`).
+    const toggleBranch = shell.match(
+      /if \(id === "([^"]+)" && isQuickViewPreviewFocusTarget/,
+    );
+    expect(toggleBranch).not.toBeNull();
+    const quickViewToggleCommandId = toggleBranch![1];
+
+    const toolbarIndex = shell.indexOf("<Toolbar");
+    expect(toolbarIndex).toBeGreaterThan(-1);
+    const openingTag = readOpeningTag(shell, toolbarIndex).attrs;
+    expect(openingTag).toContain(`quickViewCommandId="${quickViewToggleCommandId}"`);
+  });
+
   it("no longer leaves the menu trigger in FunctionKeyBar", () => {
     // Today's fn-bar owns the trigger (`fnbar__menu-trigger`,
     // `FN_BAR_MENU_TEST_ID`, `aria-haspopup="menu"`) — this must relocate
