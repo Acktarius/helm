@@ -13,8 +13,11 @@ const fnBarComponent = readFileSync(new URL("./fnbar/FunctionKeyBar.tsx", import
  * this asserts against `main.tsx` and `FunctionKeyBar.tsx` source text the
  * way those do.
  *
- * There is no `<Toolbar` in `main.tsx` today (measured: brief §Files — "There
- * is no toolbar today"), so every assertion below fails for that reason. It
+ * Written as group-1 RED tests, before any toolbar existed: at that point
+ * there was no `<Toolbar` in `main.tsx` at all (brief §Files), so every
+ * assertion below failed for that reason. The toolbar has since shipped and
+ * they pass — the present tense here was the state at authoring time, not a
+ * claim about the product. Each assertion still discriminates: it
  * would also fail against a toolbar wired *inside* the fn-bar's
  * `!fnBarHidden()` guard, one that bypasses the shared shell command route
  * with a bare `execute(...)` call, one that ships with no Find control, one

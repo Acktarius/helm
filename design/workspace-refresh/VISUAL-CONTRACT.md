@@ -120,7 +120,7 @@ activity strip stay on the 14px chrome step, and the listing keeps its 13px and
 its 27px row height. A future change that lowers them is a new decision, not an
 extension of this one.
 
-Two band heights came down with the type, for reasons of their own:
+Several band heights came down with the type, for reasons of their own:
 
 - **Tab strip 36px → 32px.** Its height was set by the new-tab `+` button at
   28px — not by a tab — which made the strip taller than the 31px toolbar above

@@ -139,8 +139,11 @@
   --surface-hover: oklch(0.28 0.01 255);
   /* The pane-framing strips that are NOT the listing surface. Consumers
      today (base.css): `.tabstrip`, `.panel__footer` (capacity lives here,
-     once per pane), and the pane splitter. There is no toolbar in the
-     render yet (workspace-shell-redesign).
+     once per pane), the pane splitter, and — since workspace-shell-redesign
+     shipped it — `.toolbar`. (This read "there is no toolbar in the render
+     yet" until that change landed and made the sentence false; `base.css`'s
+     `.toolbar` rule cites this comment for the Night split below, so the two
+     were pointing at each other while one of them was wrong.)
      The per-theme values come from the approved references
      (reference-manifest.json `toolbar`/`left-tabs`/`right-tabs`/`left-footer`
      surface samples): Daylight measures those strips at the pale chrome grey

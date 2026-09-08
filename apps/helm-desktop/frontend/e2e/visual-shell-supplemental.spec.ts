@@ -42,7 +42,7 @@
  * Change: openspec/changes/workspace-shell-redesign
  */
 import { execFile } from "node:child_process";
-import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
@@ -1362,9 +1362,12 @@ test.describe("shell redesign supplemental acceptance", () => {
     const documentOverflow: Record<string, string> = {};
 
     // Either side of each breakpoint, plus one well below the narrow stage.
-    // 720px is the window's declared minWidth (tauri.conf.json). Below it the
-    // WM will not go, so the stages under it are measured for the record only
-    // — they are what the minimum exists to make unreachable.
+    // 900px is the window's declared minWidth (tauri.conf.json). Below it the
+    // WM will not go, so the narrower stages are attempted for the record only
+    // — they are what the minimum exists to make unreachable. Both toolbar
+    // breakpoints (832px labels, 384px chevrons) now sit under the minimum, so
+    // the adaptation is unreachable in the shipped window; the sweep still
+    // asks for those widths so a lowered minimum is caught by the same test.
     for (const width of [900, 832, 800, 760, 720, 420, 384, 360]) {
       const resized = await resizeTo(page, width, 720);
       if (!resized) {
@@ -1445,10 +1448,32 @@ test.describe("shell redesign supplemental acceptance", () => {
       (key) => (stages[key] as Record<string, unknown>).measured === true &&
         (stages[key] as Record<string, unknown>).labelsVisible === false,
     );
-    const narrow = narrowKey ? (stages[narrowKey] as Record<string, unknown>) : undefined;
-    record.narrowestReachableStage = narrowKey ?? null;
+    // Fall back to the narrowest stage the WM allowed at all, so the keyboard
+    // walk still happens when the minimum sits above every breakpoint.
+    const reachable = Object.keys(stages).filter(
+      (key) => (stages[key] as Record<string, unknown>).measured === true,
+    );
+    const walkKey = narrowKey ?? reachable[reachable.length - 1];
+    const narrow = walkKey ? (stages[walkKey] as Record<string, unknown>) : undefined;
+    record.narrowestReachableStage = walkKey ?? null;
+    record.labelHidingStageReachable = narrowKey != null;
+
     if (!narrowKey) {
-      failures.push("no reachable toolbar stage hides its labels, so the narrow adaptation was never exercised");
+      // No stage hid its labels. That is only acceptable if the declared
+      // minimum is genuinely above the breakpoint — cross-checked against
+      // `tauri.conf.json`, not assumed, so a regression that stops the
+      // adaptation firing for any OTHER reason still fails here.
+      const conf = JSON.parse(
+        await readFile(join(REPO_ROOT, "apps/helm-desktop/tauri.conf.json"), "utf8"),
+      ) as { app: { windows: Array<{ label?: string; minWidth?: number }> } };
+      const minWidth = conf.app.windows.find((w) => w.label === "main")?.minWidth ?? 0;
+      const LABEL_BREAKPOINT_PX = 52 * 16;
+      if (minWidth <= LABEL_BREAKPOINT_PX) {
+        failures.push(
+          `no reachable stage hid the toolbar labels, and minWidth ${minWidth} is not above the ${LABEL_BREAKPOINT_PX}px breakpoint — the adaptation should have fired and did not`,
+        );
+      }
+      record.labelAdaptationUnreachableBecause = `minWidth ${minWidth} > ${LABEL_BREAKPOINT_PX}px label breakpoint`;
     }
     if (narrow?.measured === true) {
       const trigger = page.getByTestId("toolbar-menu");
@@ -1457,7 +1482,7 @@ test.describe("shell redesign supplemental acceptance", () => {
         `document.activeElement?.getAttribute('data-testid') ?? null`,
       );
       if (focusedTrigger !== "toolbar-menu") {
-        failures.push(`${narrowKey}: the Settings trigger could not take focus (got ${focusedTrigger})`);
+        failures.push(`${walkKey}: the Settings trigger could not take focus (got ${focusedTrigger})`);
       }
       // Opened by pointer, deliberately. The trigger is a native
       // `<button type="button">`, so Enter and Space activate it through the
@@ -1469,7 +1494,7 @@ test.describe("shell redesign supplemental acceptance", () => {
       const opened = await page.evaluate(
         `document.querySelector('[data-testid="toolbar-menu"]').getAttribute('aria-expanded')`,
       );
-      if (opened !== "true") failures.push(`${narrowKey}: the Settings menu did not open at the narrowest reachable stage`);
+      if (opened !== "true") failures.push(`${walkKey}: the Settings menu did not open at the narrowest reachable stage`);
 
       // Walk to the first item by focusing it, not by pressing Tab.
       //
@@ -1502,20 +1527,20 @@ test.describe("shell redesign supplemental acceptance", () => {
         focusTook?: boolean;
         focusedRole?: string | null;
       };
-      if (walked.items === 0) failures.push(`${narrowKey}: the open menu has no menuitem to walk to`);
-      if (walked.afterTrigger === false) failures.push(`${narrowKey}: menu items are not after the trigger in DOM order, so Tab cannot reach them`);
-      if (walked.allButtons === false) failures.push(`${narrowKey}: a menu item is not an enabled button`);
-      if (walked.focusTook === false) failures.push(`${narrowKey}: a menu item refused focus`);
-      if (walked.focusedRole !== "menuitem") failures.push(`${narrowKey}: focus landed on role ${walked.focusedRole}, not menuitem`);
+      if (walked.items === 0) failures.push(`${walkKey}: the open menu has no menuitem to walk to`);
+      if (walked.afterTrigger === false) failures.push(`${walkKey}: menu items are not after the trigger in DOM order, so Tab cannot reach them`);
+      if (walked.allButtons === false) failures.push(`${walkKey}: a menu item is not an enabled button`);
+      if (walked.focusTook === false) failures.push(`${walkKey}: a menu item refused focus`);
+      if (walked.focusedRole !== "menuitem") failures.push(`${walkKey}: focus landed on role ${walked.focusedRole}, not menuitem`);
 
       await page.keyboard.press("Escape");
       const afterEscape = (await page.evaluate(`(() => ({
         expanded: document.querySelector('[data-testid="toolbar-menu"]').getAttribute('aria-expanded'),
         focused: document.activeElement?.getAttribute('data-testid') ?? document.activeElement?.tagName ?? null,
       }))()`)) as { expanded: string; focused: string | null };
-      if (afterEscape.expanded !== "false") failures.push(`${narrowKey}: Escape did not close the menu`);
+      if (afterEscape.expanded !== "false") failures.push(`${walkKey}: Escape did not close the menu`);
       if (afterEscape.focused !== "toolbar-menu") {
-        failures.push(`${narrowKey}: Escape left focus on ${afterEscape.focused}, not back on the trigger`);
+        failures.push(`${walkKey}: Escape left focus on ${afterEscape.focused}, not back on the trigger`);
       }
     }
 

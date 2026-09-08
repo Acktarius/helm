@@ -1,0 +1,83 @@
+import { readFileSync } from "node:fs";
+
+import { describe, expect, it } from "vitest";
+
+const spec = readFileSync(new URL("../e2e/visual-shell-redesign.spec.ts", import.meta.url), "utf8");
+const contract = readFileSync(
+  new URL("../../../../design/workspace-refresh/VISUAL-CONTRACT.md", import.meta.url),
+  "utf8",
+);
+
+/**
+ * Every band the visual contract records a height correction for must be in
+ * the spec's `BAND_CORRECTIONS` table, so the machine record cites it.
+ *
+ * This exists because that table was missing the toolbar and the pane footers.
+ * `regions.json` therefore recorded `geometry[toolbar].correction: null` while
+ * the evidence prose said the toolbar band was enumerated — the machine record
+ * and the written record disagreeing, which is the defect the final review
+ * rejected on five rounds running. Prose can drift; a test cannot.
+ */
+describe("recorded band-height corrections match the visual contract", () => {
+  const table = /const BAND_CORRECTIONS[^=]*=\s*\{([\s\S]*?)\n\};/.exec(spec);
+
+  it("the spec still has a band-corrections table to check", () => {
+    expect(table, "visual-shell-redesign.spec.ts has no BAND_CORRECTIONS table").not.toBeNull();
+  });
+
+  it("covers every band whose height the contract corrects", () => {
+    // The contract's type-hierarchy section states each band correction as
+    // "<name> <from>px → <to>px". Read the names out of it rather than
+    // repeating them here, so adding a band to the contract fails this test
+    // until the table follows.
+    const section = /## User type-hierarchy correction[\s\S]*?(?=\n## )/.exec(contract);
+    expect(section, "VISUAL-CONTRACT.md has no type-hierarchy correction section").not.toBeNull();
+
+    const CONTRACT_BAND_TO_REGIONS: Record<string, string[]> = {
+      "tab strip": ["left-tabs", "right-tabs"],
+      "idle activity strip": ["activity"],
+      "pane footer": ["left-footer", "right-footer"],
+      "toolbar band": ["toolbar"],
+    };
+
+    const body = table![1]!;
+    for (const [band, regions] of Object.entries(CONTRACT_BAND_TO_REGIONS)) {
+      const stated = new RegExp(`\\*\\*${band}\\s+\\d+px\\s*→\\s*\\d+px`, "i").test(section![0]);
+      if (!stated) continue; // the contract does not correct this band
+      for (const region of regions) {
+        expect(
+          body,
+          `the contract corrects the ${band}, so BAND_CORRECTIONS must cite "${region}"`,
+        ).toMatch(new RegExp(`["']?${region}["']?\\s*:`));
+      }
+    }
+  });
+
+  it("cites a correction id the helper actually declares", () => {
+    const helper = readFileSync(
+      new URL("../e2e/helpers/foundationCompare.ts", import.meta.url),
+      "utf8",
+    );
+    const declared = new Set(
+      Array.from(helper.matchAll(/^\s*"([a-z]+:[a-z-]+)",$/gm), (m) => m[1]!),
+    );
+    expect(declared.size, "no correction ids found in foundationCompare.ts").toBeGreaterThan(0);
+    for (const [, id] of table![1]!.matchAll(/:\s*"([^"]+)"/g)) {
+      expect(declared, `BAND_CORRECTIONS cites "${id}", which no list declares`).toContain(id);
+    }
+  });
+
+  it("the contract's own band list and its introducing sentence agree", () => {
+    // "Two band heights came down with the type" over five bullets is how the
+    // count drifted the first time. Count the bullets rather than trusting the
+    // number, and require the sentence not to state a smaller one.
+    const section = /## User type-hierarchy correction[\s\S]*?(?=\n## )/.exec(contract)![0];
+    const bandBullets = section.match(/^- \*\*[^*]*\d+px\s*→\s*\d+px/gm) ?? [];
+    expect(bandBullets.length).toBeGreaterThan(0);
+    const claimsTwo = /\bTwo band heights came down\b/.test(section);
+    expect(
+      claimsTwo && bandBullets.length !== 2,
+      `the contract says "Two band heights" but lists ${bandBullets.length}`,
+    ).toBe(false);
+  });
+});

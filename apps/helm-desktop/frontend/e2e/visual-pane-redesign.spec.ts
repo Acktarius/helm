@@ -136,22 +136,25 @@ const WORKSPACE_DEFS: Record<string, LiveRegionDef> = {
   activity: {
     selectors: ['[data-testid="global-activity-row"]'],
     singleElement: true,
-    deferral: {
-      change: "workspace-shell-redesign",
-      gap: "activity strip still shows the aggregate queue control, not the pictured per-job copy line",
-      ownsSurface: true,
-      scope: SHELL_SCOPE,
-    },
+    // Deferral removed. Its gap read "activity strip still shows the aggregate
+    // queue control, not the pictured per-job copy line" — true when written,
+    // and made false by `workspace-shell-redesign`, which shipped the per-job
+    // line, the percentage inside the fill, the byte counts and the addressed
+    // Pause/Cancel. Surface Δ here is [0,0,0] in both themes, so the region
+    // reads `match` with no deferral to hide behind. The one remaining
+    // departure — a RUNNING job names no destination, because `JobInfo`
+    // carries none until it parks — is registered as deferral
+    // `02-4-activity-strip` against that change and compared for real in
+    // `visual-shell-redesign.spec.ts` against a real held job.
   },
   shortcuts: {
     selectors: [".fnbar"],
     singleElement: true,
-    deferral: {
-      change: "workspace-shell-redesign",
-      gap: "fn-bar still carries full registry titles at --text-sm",
-      ownsSurface: true,
-      scope: SHELL_SCOPE,
-    },
+    // Deferral removed, same reason. Its gap read "fn-bar still carries full
+    // registry titles at --text-sm" — the bar now draws eight short typed
+    // labels at `--text-chrome`, and the type step is recorded as the
+    // `chrome:type-step` correction rather than a deferral. Surface Δ is 1
+    // (Daylight) / 0 (Night) against a tolerance of 3.
   },
 };
 

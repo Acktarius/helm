@@ -198,12 +198,24 @@ const TYPE_PROBES: Record<
   },
 };
 
-/** Recorded band-height corrections, cited beside the measured geometry. */
+/**
+ * Recorded band-height corrections, cited beside the measured geometry.
+ *
+ * Must list EVERY band VISUAL-CONTRACT.md's type-hierarchy correction names.
+ * The toolbar and the pane footers were missing, so `geometry[toolbar]
+ * .correction` came out `null` while the evidence prose said the toolbar band
+ * was enumerated — the machine record and the record disagreeing, which is
+ * what the final review rejected on. `toolbarBandCorrectionsMatchContract` in
+ * `shellBandCorrections.test.ts` now pins this table against the contract.
+ */
 const BAND_CORRECTIONS: Partial<Record<string, DisclosedContractCorrection>> = {
+  toolbar: "chrome:type-hierarchy",
   shortcuts: "chrome:type-step",
   "left-tabs": "chrome:type-hierarchy",
   "right-tabs": "chrome:type-hierarchy",
   activity: "chrome:type-hierarchy",
+  "left-footer": "chrome:type-hierarchy",
+  "right-footer": "chrome:type-hierarchy",
 };
 
 let desktop: RunningDesktop | undefined;
