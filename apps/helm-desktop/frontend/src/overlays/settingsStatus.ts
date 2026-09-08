@@ -22,6 +22,7 @@ export class SettingsSaveTracker {
   #highestSettled = 0;
   #quiet: SettingsSaveState = { kind: "idle" };
   #state: SettingsSaveState = { kind: "idle" };
+  #waiters: Array<() => void> = [];
 
   constructor(private readonly onChange: (state: SettingsSaveState) => void) {}
 
@@ -51,6 +52,21 @@ export class SettingsSaveTracker {
     return this.#state;
   }
 
+  /**
+   * Resolves once nothing is in flight.
+   *
+   * Leaving Settings must not discard a write core has already been asked
+   * to make — "Back to Keyboard Help" waits on this rather than closing the
+   * dialog out from under a pending save, so a failure still reaches the
+   * footer under the existing settings lifecycle. Rejection is not
+   * propagated: this reports *quiescence*, and the outcome (idle or error)
+   * is already in `state()`.
+   */
+  settled(): Promise<void> {
+    if (this.#pending === 0) return Promise.resolve();
+    return new Promise<void>((resolve) => this.#waiters.push(resolve));
+  }
+
   #onSettle(generation: number, quiet: SettingsSaveState): void {
     this.#pending -= 1;
     if (generation >= this.#highestSettled) {
@@ -62,6 +78,9 @@ export class SettingsSaveTracker {
       return;
     }
     this.#set(this.#quiet);
+    const waiters = this.#waiters;
+    this.#waiters = [];
+    for (const resolve of waiters) resolve();
   }
 
   #set(state: SettingsSaveState): void {

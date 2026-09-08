@@ -58,16 +58,28 @@ import { Glyph } from "./Glyph";
 import {
   formatKeymapBindings,
   formatRebindNotice,
+  KEYMAP_MISSING_TARGET_TITLE,
   KEYMAP_PRESET_OPTIONS,
   keymapCaptureHint,
   keymapCommandCountLabel,
   KeymapEditorController,
+  keymapMissingTargetDetail,
+  keymapTargetIndex,
   loadKeymapPreset,
 } from "./keymap";
 import { clampChoiceIndex, segmentedKeyAction } from "./setting-controls";
 
 export interface KeymapSectionProps {
   onRegistryChange: () => void;
+  /**
+   * An exact command id handed over by Keyboard Help's "Customize this
+   * shortcut". The section narrows to that one command and selects it once
+   * the live registry has loaded — and when the registry no longer holds
+   * it, says so rather than leaving the highlight on whatever came first.
+   */
+  targetCommandId?: string | null;
+  /** Wrap keymap writes so the dialog footer (and Back) can see them. */
+  trackWrite?: <A extends unknown[], R>(write: (...args: A) => Promise<R>) => (...args: A) => Promise<R>;
 }
 
 export function KeymapSection(props: KeymapSectionProps) {
@@ -82,6 +94,8 @@ export function KeymapSection(props: KeymapSectionProps) {
   const [preset, setPreset] = createSignal<KeymapPreset | null>(null);
   const [filter, setFilter] = createSignal("");
   const [loaded, setLoaded] = createSignal(false);
+  /** True once the handoff target has been looked for in a loaded registry. */
+  const [targetResolved, setTargetResolved] = createSignal(false);
 
   let listRef: HTMLUListElement | undefined;
   /** Title of the command whose field is armed — captured at arm time, since
@@ -105,15 +119,31 @@ export function KeymapSection(props: KeymapSectionProps) {
     onPresetApplied: setPreset,
     onError: setError,
     onRegistryChange: props.onRegistryChange,
+    trackWrite: props.trackWrite,
   });
 
   onMount(() => {
     // Both reads are fresh queries, not signals seeded with a default: the
     // listing must be the keymap actually in effect (overrides included) and
     // the preset must be the one on disk, however it was last changed.
+    //
+    // The unfiltered listing is read first even on a Help handoff: it is
+    // the only honest denominator for "1 of 128", and seeding the filter
+    // straight away would leave the count reading "1 of 0". The handoff then
+    // narrows to the same filter a user would have typed, so the exact
+    // command is reachable through the section's own list rather than a
+    // second, parallel selection path.
     controller
       .setQuery("")
-      .then(() => setLoaded(true))
+      .then(async () => {
+        const target = props.targetCommandId;
+        if (target) {
+          setFilter(target);
+          await controller.setQuery(target);
+        }
+        setLoaded(true);
+        selectHandoffTarget();
+      })
       .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
     loadKeymapPreset()
       .then((current) => {
@@ -126,6 +156,22 @@ export function KeymapSection(props: KeymapSectionProps) {
   function highlighted(): CommandInfo | undefined {
     return commands()[highlightIndex()];
   }
+
+  /** Select the handed-over command, or report that it is gone. Never falls
+   *  back to "the first row" — that is the silent mis-selection this
+   *  refuses. */
+  function selectHandoffTarget() {
+    const target = props.targetCommandId;
+    if (!target) return;
+    const index = keymapTargetIndex(commands(), target);
+    setTargetResolved(true);
+    if (index >= 0) controller.select(index);
+  }
+
+  const missingTarget = () =>
+    targetResolved() &&
+    props.targetCommandId != null &&
+    keymapTargetIndex(commands(), props.targetCommandId) < 0;
 
   function presetLabel(): string {
     return KEYMAP_PRESET_OPTIONS.find((option) => option.id === preset())?.label ?? "…";
@@ -275,6 +321,18 @@ export function KeymapSection(props: KeymapSectionProps) {
         <Glyph name="magnifyingGlass" class="keymap-search__icon" />
       </div>
 
+      <Show when={missingTarget()}>
+        <div class="keymap-missing" data-testid="keymap-missing-target" role="status">
+          <Glyph name="warning" class="keymap-missing__icon" />
+          <span class="keymap-missing__copy">
+            <span class="keymap-missing__title">{KEYMAP_MISSING_TARGET_TITLE}</span>
+            <span class="keymap-missing__detail">
+              {keymapMissingTargetDetail(props.targetCommandId ?? "")}
+            </span>
+          </span>
+        </div>
+      </Show>
+
       <Show when={loaded()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
         <div class="keymap-commands" classList={{ "keymap-commands--armed": armed() }}>
           <ul
@@ -382,7 +440,7 @@ export function KeymapSection(props: KeymapSectionProps) {
                     type="button"
                     class="shell-overlay__btn shell-overlay__btn--primary keymap-actions__rebind"
                     data-testid="keymap-rebind"
-                    disabled={commands().length === 0}
+                    disabled={commands().length === 0 || missingTarget()}
                     onClick={armHighlighted}
                   >
                     Rebind…
@@ -425,6 +483,7 @@ export function KeymapSection(props: KeymapSectionProps) {
                 type="button"
                 class="shell-overlay__btn"
                 data-testid="keymap-reset-all"
+                disabled={missingTarget()}
                 onClick={() => controller.requestResetAll()}
               >
                 Reset all bindings

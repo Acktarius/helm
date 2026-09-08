@@ -12,14 +12,13 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 3 | [workspace-pane-redesign](../../openspec/changes/archive/2026-09-07-workspace-pane-redesign/proposal.md) | Reference-matched panes, filenames, icons, state styling and capacity footer — **archived 2026-09-07** | 2 |
 | 4 | [workspace-shell-redesign](../../openspec/changes/archive/2026-09-08-workspace-shell-redesign/proposal.md) | Toolbar, activity/shortcut bars and whole-window visual acceptance — **archived 2026-09-08** | 3 |
 | 4a | [workspace-settings-menu-redesign](../../openspec/changes/archive/2026-09-08-workspace-settings-menu-redesign/proposal.md) | Grouped Settings popover, four explicit themes and read/write recovery; S01–S07 — **archived 2026-09-08** | 4 completed and synced |
-| 4b | [workspace-keyboard-help-redesign](../../openspec/changes/workspace-keyboard-help-redesign/proposal.md) | Category/search shortcut reference, details, recovery and exact Keymap round trip; K01–K12 — **planned; artifacts complete** | 4a completed and synced |
+| 4b | [workspace-keyboard-help-redesign](../../openspec/changes/archive/2026-09-08-workspace-keyboard-help-redesign/proposal.md) | Category/search shortcut reference, details, recovery and exact Keymap round trip; K01–K12 — **archived 2026-09-08** | 4a completed and synced |
 | 5 | [workspace-operations-redesign](../../openspec/changes/workspace-operations-redesign/proposal.md) | Individual operation bands, active-first queue/history, core-backed transfer details and four-view acceptance — **planned; artifacts complete** | 4 completed and synced |
 | 6 | [workspace-network-browser](../../openspec/changes/workspace-network-browser/proposal.md) | Compact Locations, typed Network/server tabs, bounded discovery/share browsing and session route migration — **planned; artifacts complete** | 5 completed and synced |
 | 7 | [workspace-network-connections](../../openspec/changes/workspace-network-connections/proposal.md) | Stable saved IDs, shared connection attempts, unified editor, trust/sign-in and saved management — **planned; artifacts complete** | 6 completed and synced |
 | 8 | [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | Retained unavailable remote tabs, prompt local restore, SFTP retry observation and truthful job recovery — **planned; artifacts complete** | 7 completed and synced |
 
-Changes 0–4a are archived. Change 4b implements Keyboard Help after the
-Settings popover. Changes 5–8 have complete proposals, designs,
+Changes 0–4b are archived. Changes 5–8 have complete proposals, designs,
 capability deltas and implementation tasks; implementation follows the table
 order. The Settings/help pair follows shell directly and does not require the
 operations/network chain; existing 5–8 dependencies remain unchanged. OpenSpec
@@ -163,11 +162,11 @@ Two OpenSpec changes now carry the complete implementation artifacts:
 | Change | Tasks | Mockups |
 | --- | --- | --- |
 | [Settings menu](../../openspec/changes/archive/2026-09-08-workspace-settings-menu-redesign/proposal.md) | [17 tasks](../../openspec/changes/archive/2026-09-08-workspace-settings-menu-redesign/tasks.md) | S01–S07 |
-| [Keyboard Help](../../openspec/changes/workspace-keyboard-help-redesign/proposal.md) | [21 tasks](../../openspec/changes/workspace-keyboard-help-redesign/tasks.md) | K01–K12 |
+| [Keyboard Help](../../openspec/changes/archive/2026-09-08-workspace-keyboard-help-redesign/proposal.md) | [21 tasks](../../openspec/changes/archive/2026-09-08-workspace-keyboard-help-redesign/tasks.md) | K01–K12 |
 
 Implement the menu after shell completion/sync, then Help after menu completion/sync.
 Their deltas explicitly amend the old roster, default ID/category columns, Unbound
-copy and pane-only focus restoration. Shell is archived; 4a is archived.
+copy and pane-only focus restoration. Shell, 4a and 4b are all archived.
 Artifact readiness is not visual approval or permission to skip
 dependencies.
 
@@ -176,6 +175,13 @@ dependencies.
 - [x] Generate individual proposed mockups and preserve exact prompts/provenance.
 - [ ] Obtain visual approval of this extension; original approval does not extend automatically.
 - [x] Create and strictly validate both implementation OpenSpec changes from the delivery checklist.
-- [x] Implement the Settings popover (4a) with S01–S07 composition, theme persistence/recovery and product-loop proof. Keyboard Help (4b) still follows.
+- [x] Implement the Settings popover (4a) with S01–S07 composition, theme persistence/recovery and product-loop proof.
+- [x] Implement Keyboard Help (4b): fixed category navigation, intersecting
+  search/unassigned filters, per-row details, loading/failure/empty recovery and
+  the one shell-owned Help → Keymap → Help context. Live captures and measured
+  geometry/contrast are in
+  [evidence/workspace-keyboard-help-redesign](evidence/workspace-keyboard-help-redesign/README.md);
+  K06–K08 and the missing-Keymap-target state are recorded there as runtime
+  limits covered by unit tests, not as passes.
 
 Design-pass e2e: notApplicable — only design documents and generated images change.

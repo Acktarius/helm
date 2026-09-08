@@ -1461,6 +1461,23 @@ registry and keymap on each open, then searches titles, stable ids, categories,
 and chords locally. It shows all alternate bindings and unbound commands. Change
 a chord in Settings, close that dialog, and reopen Help to see the new mapping.
 
+Commands appear under eight fixed presentation groups (All commands, Files,
+Navigation, Panes, Selection, Tabs & history, Locations, Interface) derived from
+the registered category; `connections.*` is presented under Locations without
+changing its core category, and an unrecognised category still gets its own
+labelled group. The stable ID and the raw category moved into a per-row Details
+disclosure, whose **Customize this shortcut…** hands that exact command ID to
+Settings → Keymap through the one shared overlay owner; **Back to Keyboard Help**
+waits for any in-flight write, closes Settings and re-queries the registry.
+Verify a round trip against the stores the window actually writes:
+
+```bash
+helm-cli keymap list \
+  --settings-store "$HELM_SETTINGS_FILE" \
+  --keymap-store "$HELM_KEYMAP_FILE" \
+  --query panel.swap
+```
+
 The final packaged-WebKit acceptance uses an isolated, runtime-random fixture.
 Its pointer-driven and keyboard-only paths each complete navigate → filter →
 select → copy → rename → view → find and check the resulting bytes, listings,

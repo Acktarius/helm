@@ -47,18 +47,35 @@ export async function readPaletteRegistry(page: Page): Promise<RegistryRow[]> {
   });
 }
 
-/** Read Help's complete visible projection, including the category shown per row. */
+/**
+ * Read Help's complete visible projection.
+ *
+ * The redesigned row shows the action name and its keys; the stable id and
+ * the registered category moved behind the per-row Details disclosure, so
+ * registry parity is read from the row's own `data-command-*` metadata
+ * (exactly as `readPaletteRegistry` already does) rather than by expanding
+ * every disclosure. An unassigned command renders `No shortcut` as ordinary
+ * text, not a keycap, so its binding list is naturally empty.
+ */
 export async function readHelpRegistry(page: Page): Promise<RegistryRow[]> {
   return await page.evaluate(`Array.from(document.querySelectorAll(
     '.help-overlay__command[data-testid^="help-command-"]'
   )).map((row) => ({
-    id: row.querySelector('.help-overlay__command-id')?.textContent?.trim() ?? '',
+    id: row.querySelector('.help-overlay__row')?.getAttribute('data-command-id') ?? '',
     title: row.querySelector('.help-overlay__command-title')?.textContent?.trim() ?? '',
-    category: row.querySelector('.help-overlay__category-context')?.textContent?.trim() ?? '',
+    category: row.querySelector('.help-overlay__row')?.getAttribute('data-command-category') ?? '',
     bindings: Array.from(row.querySelectorAll('.help-overlay__binding-cap'))
-      .map((cap) => cap.textContent?.trim() ?? '')
-      .filter((binding) => binding.toLocaleLowerCase() !== 'unbound'),
+      .map((cap) => cap.textContent?.trim() ?? ''),
   }))`) as RegistryRow[];
+}
+
+/** The visible presentation group each search result names as context. */
+export async function readHelpRowContexts(page: Page): Promise<string[]> {
+  return JSON.parse(
+    (await page.evaluate(`JSON.stringify(Array.from(
+      document.querySelectorAll('.help-overlay__command-context')
+    ).map((el) => el.textContent.trim()))`)) as string,
+  ) as string[];
 }
 
 export function canonicalRegistry(rows: readonly RegistryRow[]) {

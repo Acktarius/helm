@@ -12,7 +12,10 @@ describe("shared command registry refresh", () => {
     expect(shell).toContain("refetch: refetchCommands");
     expect(shell).toContain("onCommandRegistryChange={() => void refetchCommands()}");
     expect(settings).toContain("onCommandRegistryChange: () => void");
-    expect(settings).toContain("<KeymapSection onRegistryChange={props.onCommandRegistryChange}");
+    // Multi-line now that the section also takes the Help handoff target and
+    // the footer's write tracker (workspace-keyboard-help-redesign).
+    expect(settings).toContain("<KeymapSection");
+    expect(settings).toContain("onRegistryChange={props.onCommandRegistryChange}");
     expect(section).toContain("onRegistryChange: () => void");
     expect(section).toContain("onRegistryChange: props.onRegistryChange");
     expect(keymap).toContain("onRegistryChange?: () => void");

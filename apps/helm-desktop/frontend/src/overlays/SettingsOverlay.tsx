@@ -51,6 +51,13 @@ export interface SettingsOverlayProps {
   onCommandRegistryChange: () => void;
   /** Open on this section instead of the default Appearance landing. */
   initialSection?: SettingsSectionId;
+  /** Exact command Keyboard Help asked to customize, if this is a handoff. */
+  keymapTargetCommandId?: string | null;
+  /**
+   * Present only for a Help-originated visit — an ordinary Settings opening
+   * must not carry a stale return action from someone else's round trip.
+   */
+  onBackToHelp?: () => void;
 }
 
 export function SettingsOverlay(props: SettingsOverlayProps) {
@@ -71,6 +78,9 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
   const saveTracker = new SettingsSaveTracker(setSaveState);
   let dialogRef: HTMLDialogElement | undefined;
   let sectionListRef: HTMLUListElement | undefined;
+  /** Set by Back so the one dialog close path can tell a contextual return
+   *  from an ordinary dismissal — same shape as Help's customize handoff. */
+  let returningToHelp = false;
 
   const search = new SettingsSearchController({
     onResultsChange: (results, highlightIndex) => {
@@ -147,8 +157,23 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
     closeShellDialog(dialogRef);
   }
 
+  /**
+   * Back to Keyboard Help. Waits for whatever this visit already dispatched
+   * before closing: a rebind in flight is not discarded to make the
+   * transition look quick, and a failure stays visible in the footer under
+   * the existing settings lifecycle.
+   */
+  async function requestBackToHelp() {
+    await saveTracker.settled();
+    returningToHelp = true;
+    closeShellDialog(dialogRef);
+  }
+
   function onDialogClose() {
-    props.onDismissed();
+    const back = returningToHelp;
+    returningToHelp = false;
+    if (back && props.onBackToHelp) props.onBackToHelp();
+    else props.onDismissed();
   }
 
   function onNavKeyDown(event: KeyboardEvent) {
@@ -288,6 +313,17 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
         <p class="settings-overlay__brand">Helm</p>
       </aside>
       <div class="settings-overlay__main">
+        <Show when={props.onBackToHelp}>
+          <button
+            type="button"
+            class="settings-overlay__back"
+            data-testid="settings-back-to-help"
+            onClick={() => void requestBackToHelp()}
+          >
+            <Glyph name="arrowLeft" class="settings-overlay__back-icon" />
+            Back to Keyboard Help
+          </button>
+        </Show>
         <button
           type="button"
           class="settings-overlay__close"
@@ -317,7 +353,11 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
                 <AppearanceSection trackWrite={(write) => saveTracker.track(write)} />
               </Match>
             <Match when={activeSection() === "keymap"}>
-              <KeymapSection onRegistryChange={props.onCommandRegistryChange} />
+              <KeymapSection
+                onRegistryChange={props.onCommandRegistryChange}
+                targetCommandId={props.keymapTargetCommandId}
+                trackWrite={(write) => saveTracker.track(write)}
+              />
             </Match>
             <Match when={activeSection() === "tools"}>
               <ToolsSection />

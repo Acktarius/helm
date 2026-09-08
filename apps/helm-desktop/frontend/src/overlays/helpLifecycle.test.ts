@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { CommandInfo } from "../generated/api";
 import { fnBarMenuItems, FN_BAR_MENU_COMMAND_IDS } from "../fnbar/fnBar";
-import { createHelpFocusRestorer } from "./helpFocus";
+import { createHelpFocusRestorer, createHelpOverlayLifecycle } from "./helpFocus";
 import { shellOverlayForCommand } from "./routing";
 import { shouldSuppressChords, type OverlayChordState } from "./suppress";
 
@@ -36,6 +36,11 @@ describe("Help shell lifecycle", () => {
     expect(shouldSuppressChords(closed())).toBe(false);
   });
 
+  it("keeps chords suppressed in the Help → Keymap gap where neither modal is open", () => {
+    expect(shouldSuppressChords({ ...closed(), helpHandoffActive: true })).toBe(true);
+    expect(shouldSuppressChords({ ...closed(), helpHandoffActive: false })).toBe(false);
+  });
+
   it("restores the exact captured pane list, with the active-pane helper as fallback", () => {
     const left = { isConnected: true, focus: vi.fn() };
     const right = { isConnected: true, focus: vi.fn() };
@@ -55,6 +60,60 @@ describe("Help shell lifecycle", () => {
     restorer.capture("right");
     restorer.restore("left");
     expect(fallback).toHaveBeenCalledWith("left");
+  });
+
+  it("restores a menu-originated control, and falls back to the pane when it is gone", () => {
+    const rows = { isConnected: true, focus: vi.fn() };
+    const trigger = { isConnected: true, focus: vi.fn() };
+    const fallback = vi.fn();
+    const restorer = createHelpFocusRestorer({
+      findPaneRows: () => rows,
+      activeControl: () => trigger,
+      fallback,
+    });
+
+    restorer.capture("left");
+    restorer.restore("left");
+    expect(trigger.focus).toHaveBeenCalledOnce();
+    expect(rows.focus).not.toHaveBeenCalled();
+
+    trigger.isConnected = false;
+    restorer.capture("left");
+    restorer.restore("left");
+    expect(rows.focus).toHaveBeenCalledOnce();
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it("keeps the first origin across a Keymap handoff instead of recapturing", () => {
+    const trigger = { isConnected: true, focus: vi.fn() };
+    let focused: { isConnected: boolean; focus: () => void } | null = trigger;
+    const capture = vi.fn();
+    const restore = vi.fn();
+    let open = false;
+    const lifecycle = createHelpOverlayLifecycle({
+      getOpen: () => open,
+      setOpen: (next) => {
+        open = next;
+      },
+      capture,
+      restore,
+    });
+
+    lifecycle.open();
+    expect(capture).toHaveBeenCalledOnce();
+
+    lifecycle.closeForHandoff();
+    expect(open).toBe(false);
+    expect(restore).not.toHaveBeenCalled();
+
+    focused = null;
+    lifecycle.reopen();
+    expect(open).toBe(true);
+    expect(capture).toHaveBeenCalledOnce();
+    expect(focused).toBeNull();
+
+    lifecycle.close();
+    expect(restore).toHaveBeenCalledOnce();
   });
 });
 

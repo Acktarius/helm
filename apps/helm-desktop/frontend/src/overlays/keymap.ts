@@ -114,6 +114,28 @@ export function keymapCommandCountLabel(shown: number, total: number, filtered: 
 }
 
 /**
+ * Copy for a Help handoff whose command has since left the registry.
+ *
+ * The refusal is deliberate: silently selecting a *different* command would
+ * put the user's next rebind on something they never asked for. Naming the
+ * id that is gone is what lets them recognise a stale reference (an
+ * uninstalled provider, a renamed command) instead of guessing.
+ */
+export const KEYMAP_MISSING_TARGET_TITLE = "Command no longer available";
+
+export function keymapMissingTargetDetail(commandId: string): string {
+  return `Helm no longer registers ${commandId}. Nothing was changed.`;
+}
+
+/** Index of an exact command id in a loaded list, or `-1` when absent. */
+export function keymapTargetIndex(
+  commands: readonly CommandInfo[],
+  commandId: string,
+): number {
+  return commands.findIndex((command) => command.id === commandId);
+}
+
+/**
  * What the armed capture banner says: which command is listening, and that
  * exactly one chord is taken.
  *
@@ -275,6 +297,12 @@ export interface KeymapListCallbacks {
   onError: (message: string | null) => void;
   /** A successful keymap write changed the shared command registry. */
   onRegistryChange?: () => void;
+  /**
+   * Wrap every keymap write so the dialog that owns this editor can see one
+   * in flight. "Back to Keyboard Help" waits on exactly this: leaving must
+   * not discard a rebind core has already been asked to make.
+   */
+  trackWrite?: <A extends unknown[], R>(write: (...args: A) => Promise<R>) => (...args: A) => Promise<R>;
 }
 
 /**
@@ -321,8 +349,8 @@ export class KeymapEditorController {
     // initialize before the constructor body, where `callbacks` is assigned.
     this.#preset = new SettingChoiceController<KeymapPreset>(
       KEYMAP_PRESET_OPTIONS,
-      (preset) =>
-        selectKeymapPreset(preset, () => callbacks.onRegistryChange?.()),
+      this.#tracked((preset: KeymapPreset) =>
+        selectKeymapPreset(preset, () => callbacks.onRegistryChange?.())),
       {
         onHighlightChange: (index) => callbacks.onPresetHighlightChange(index),
         onApplied: (preset) => callbacks.onPresetApplied(preset),
@@ -333,6 +361,12 @@ export class KeymapEditorController {
       // the keys. It runs only for a write that actually landed.
       () => this.#reload(),
     );
+  }
+
+  /** Route one write through the owner's tracker when it supplied one. */
+  #tracked<A extends unknown[], R>(write: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
+    const track = this.callbacks.trackWrite;
+    return track ? track(write) : write;
   }
 
   /** The currently loaded, filtered list. */
@@ -441,7 +475,7 @@ export class KeymapEditorController {
     if (!command) return;
 
     try {
-      const result = await rebindChord(chord, command.id);
+      const result = await this.#tracked(rebindChord)(chord, command.id);
       this.callbacks.onRegistryChange?.();
       this.callbacks.onRebound(chord, result.displaced);
       await this.#reload();
@@ -453,7 +487,7 @@ export class KeymapEditorController {
   /** Unbind one live chord entirely. */
   async unbind(chord: string): Promise<void> {
     try {
-      await unbindChord(chord);
+      await this.#tracked(unbindChord)(chord);
       this.callbacks.onRegistryChange?.();
       this.callbacks.onError(null);
       await this.#reload();
@@ -466,7 +500,7 @@ export class KeymapEditorController {
    *  (shipped default / preset) supplies for that exact chord. */
   async resetChord(chord: string): Promise<void> {
     try {
-      await resetKeymapChord(chord);
+      await this.#tracked(resetKeymapChord)(chord);
       this.callbacks.onRegistryChange?.();
       this.callbacks.onError(null);
       await this.#reload();
@@ -528,7 +562,7 @@ export class KeymapEditorController {
     this.#resetAllArmed = false;
     this.callbacks.onResetAllArmedChange(false);
     try {
-      await resetKeymapChord(null);
+      await this.#tracked(resetKeymapChord)(null);
       this.callbacks.onRegistryChange?.();
       this.callbacks.onError(null);
       await this.#reload();

@@ -403,6 +403,27 @@ command registry and keymap. It includes every command, all alternate bindings a
 unbound commands. A binding changed in Settings appears when you close and
 reopen Help; there is no separate shortcut list that can drift.
 
+Help leads with the action name and its keys:
+
+- **Categories** down the left — All commands, Files, Navigation, Panes,
+  Selection, Tabs & history, Locations, Interface — always in that order.
+  Picking one narrows the list without clearing your search. In a window
+  narrower than 1000px they collapse into a **Category** selector above the
+  results.
+- **Search** matches the title, the command ID, the category and every live
+  chord. `Ctrl + U` and `Ctrl+U` find the same binding. **Clear search** drops
+  only the query; **Reset filters** also clears the category and the checkbox.
+- **Without shortcuts** lists the commands that have no binding yet. They read
+  “No shortcut” — they still work from the palette and the menus.
+- The chevron on a row opens **Details**: the stable command ID, the registered
+  category, and **Customize this shortcut…**, which opens Settings → Keymap
+  with that exact command already selected. **Back to Keyboard Help** returns
+  you to the same search and category, with the new binding shown. Opening a
+  row's details never runs that command.
+
+If the registry cannot be read, Help says so and offers **Retry** rather than
+showing an empty list that looks like "you have no shortcuts".
+
 The **live keymap reference** is generated from whatever map is in effect:
 
 ```bash

@@ -71,6 +71,8 @@ import {
   createHelpFocusRestorer,
   createHelpOverlayLifecycle,
 } from "./overlays/helpFocus";
+import { initialHelpFilters, type HelpFilters } from "./overlays/help";
+import { HelpKeymapHandoff } from "./overlays/helpHandoff";
 import { FunctionKeyBar } from "./fnbar/FunctionKeyBar";
 import { fnBarHiddenFromSettings } from "./fnbar/fnBar";
 import { Toolbar } from "./toolbar/Toolbar";
@@ -659,6 +661,15 @@ function App(props: AppProps) {
   const [settingsEntrySection, setSettingsEntrySection] = createSignal<SettingsSectionId | undefined>(
     undefined,
   );
+  // Keyboard Help's filters survive a contextual Keymap visit and reset on
+  // any independent reopening; the shell owns them because Help unmounts in
+  // between. `helpHandoffOpen` is that visit itself — it keeps workspace
+  // chords suppressed across the gap where neither dialog is modal, and it
+  // is what makes "Back to Keyboard Help" appear for this visit only.
+  const [helpFilters, setHelpFilters] = createSignal<HelpFilters>(initialHelpFilters());
+  const [helpFocusCommandId, setHelpFocusCommandId] = createSignal<string | null>(null);
+  const [keymapTargetCommandId, setKeymapTargetCommandId] = createSignal<string | null>(null);
+  const [helpHandoffOpen, setHelpHandoffOpen] = createSignal(false);
   // F3 viewer modal (phase-7-iii). Opened after `view.open` executes; closed
   // via dismissViewer (Esc / Close / re-F3) which also runs `view.close`.
   const [viewerOpen, setViewerOpen] = createSignal(false);
@@ -2920,6 +2931,14 @@ function App(props: AppProps) {
   const helpFocus = createHelpFocusRestorer({
     findPaneRows: (side) =>
       document.querySelector<HTMLElement>(`[data-testid="${paneRowsTestId(side)}"]`),
+    // Menu-originated Help returns to the Settings trigger: the toolbar
+    // restores it before routing, so the focused control at capture time is
+    // already the right one. A pane-originated F1 captures the pane rows
+    // through the same read and keeps its existing restore path.
+    activeControl: () => {
+      const active = document.activeElement;
+      return active instanceof HTMLElement && active !== document.body ? active : null;
+    },
     fallback: (side) => focusPaneRows(side),
   });
   const helpLifecycle = createHelpOverlayLifecycle({
@@ -3013,7 +3032,50 @@ function App(props: AppProps) {
     });
   }
 
+  /**
+   * One shell-owned Help → Settings/Keymap → Help context.
+   *
+   * Help is closed before Settings opens and reopened only after Settings
+   * closes, so the two are never simultaneously modal, and the origin
+   * captured when Help first opened is the one Done hands back to.
+   */
+  const helpKeymapHandoff = new HelpKeymapHandoff({
+    closeHelp: () => helpLifecycle.closeForHandoff(),
+    openHelp: (filters, focusCommandId) => {
+      setHelpFilters(filters);
+      setHelpFocusCommandId(focusCommandId);
+      setHelpHandoffOpen(false);
+      helpLifecycle.reopen();
+    },
+    openKeymap: (targetCommandId) => {
+      setKeymapTargetCommandId(targetCommandId);
+      setSettingsEntrySection("keymap");
+      setHelpHandoffOpen(true);
+      setSettingsOpen(true);
+    },
+    closeSettings: () => {
+      setSettingsOpen(false);
+      setSettingsEntrySection(undefined);
+      setKeymapTargetCommandId(null);
+      void refreshFnBarHidden();
+    },
+    restoreOrigin: () => {
+      setHelpHandoffOpen(false);
+      // Done ends the visit for good: the workspace, not Help, is where the
+      // user asked to be, so the next independent F1 starts clean rather
+      // than reopening on filters from a round trip they already finished.
+      setHelpFilters(initialHelpFilters());
+      setHelpFocusCommandId(null);
+      helpFocus.restore(resolveActiveSide());
+    },
+  });
+
   function closeHelpOverlay() {
+    // A later independent opening starts on All commands, empty query,
+    // checkbox off — the visit's remembered filters die with the visit.
+    setHelpFilters(helpKeymapHandoff.reset());
+    setHelpFocusCommandId(null);
+    setHelpHandoffOpen(false);
     helpLifecycle.close();
   }
 
@@ -3384,6 +3446,7 @@ function App(props: AppProps) {
         addNetworkLocationOpen: networkLocationDraft() != null,
         settingsOpen: settingsOpen(),
         settingsMenuOpen: settingsMenuOpen(),
+        helpHandoffActive: helpHandoffOpen(),
         viewerOpen: viewerOpen(),
         findOpen: findOpen(),
         multiRenameOpen: multiRenameOpen(),
@@ -3880,7 +3943,15 @@ function App(props: AppProps) {
         />
       </Show>
       <Show when={helpOpen()}>
-        <HelpOverlay onDismissed={() => closeHelpOverlay()} />
+        <HelpOverlay
+          initialFilters={helpFilters()}
+          focusCommandId={helpFocusCommandId()}
+          onDismissed={() => closeHelpOverlay()}
+          onCustomize={(commandId, filters) => {
+            setHelpFocusCommandId(null);
+            helpKeymapHandoff.customize(filters, commandId);
+          }}
+        />
       </Show>
       <Show when={hotlistOpen()}>
         <HotlistOverlay
@@ -3940,12 +4011,21 @@ function App(props: AppProps) {
       <Show when={settingsOpen()}>
         <SettingsOverlay
           initialSection={settingsEntrySection()}
+          keymapTargetCommandId={keymapTargetCommandId()}
+          onBackToHelp={
+            helpHandoffOpen() ? () => void helpKeymapHandoff.back() : undefined
+          }
           onCommandRegistryChange={() => void refetchCommands()}
           onDismissed={() => {
+            const contextual = helpKeymapHandoff.active();
             setSettingsOpen(false);
             setSettingsEntrySection(undefined);
+            setKeymapTargetCommandId(null);
             // The General section may have toggled fn_bar_hidden — reflect it live.
             void refreshFnBarHidden();
+            // Done ends a contextual visit: the workspace, not Help, is what
+            // the user asked to get back to.
+            if (contextual) helpKeymapHandoff.done();
           }}
         />
       </Show>

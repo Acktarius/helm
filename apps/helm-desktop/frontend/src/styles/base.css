@@ -3488,25 +3488,276 @@ img.row__icon {
   }
 }
 
-/* ---- Keyboard Help: dense, read-only live registry ---- */
+/* ---- Keyboard Help: searchable shortcut reference ----
+   (workspace-keyboard-help-redesign, K01-K11.)
+
+   Header and footer are fixed rows of the dialog grid and the result column
+   is the only thing that scrolls: the search field, the dismissal controls
+   and every recovery action stay on screen at short heights, which is the
+   whole point of not letting the body grow the dialog. Below 1000px the
+   `--narrow` modifier collapses the sidebar into the labelled selector the
+   markup already renders, so the same content and state model survive the
+   smaller window. */
 .shell-overlay.help-overlay {
-  width: min(48rem, 92vw);
+  width: min(1040px, calc(100vw - 32px));
+  height: min(720px, calc(100vh - 32px));
+  max-height: min(720px, calc(100vh - 32px));
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
   animation: none;
 }
 
-.help-overlay__search-label,
-.help-overlay__result-count,
-.help-overlay__category-context {
+.help-overlay__header {
+  position: relative;
+  gap: var(--space-2);
+  padding: var(--space-6) var(--space-6) var(--space-4);
+  border-bottom: none;
+}
+
+.help-overlay__heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.help-overlay__subtitle {
+  margin: 0;
   color: var(--text-secondary);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
+}
+
+.help-overlay__close {
+  position: absolute;
+  top: var(--space-4);
+  right: var(--space-4);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.help-overlay__close:hover {
+  background: var(--surface-hover);
+}
+
+.help-overlay__close-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.help-overlay__search-label {
+  margin-top: var(--space-2);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.help-overlay__search-wrap {
+  position: relative;
+  display: flex;
+}
+
+.help-overlay__search {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 40px;
+  padding: var(--space-2) var(--space-8) var(--space-2) var(--space-8);
+  border-radius: var(--radius-md);
+  font-family: var(--font-ui);
+  font-size: var(--text-base);
+}
+
+/* A disabled field is not a place a keyboard user may be left, so it also
+   never wears the ring that would say it is. */
+.help-overlay__search:disabled {
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+}
+
+.help-overlay__search:disabled:focus,
+.help-overlay__search:disabled:focus-visible {
+  outline: none;
+  border-color: var(--border-subtle);
+  box-shadow: none;
+}
+
+.help-overlay__search-icon {
+  position: absolute;
+  top: 50%;
+  left: var(--space-3);
+  width: 18px;
+  height: 18px;
+  transform: translateY(-50%);
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+.help-overlay__search-clear {
+  position: absolute;
+  top: 50%;
+  right: var(--space-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  transform: translateY(-50%);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.help-overlay__search-clear:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.help-overlay__search-clear-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.help-overlay__layout {
+  display: grid;
+  grid-template-columns: 216px minmax(0, 1fr);
+  min-height: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.help-overlay--narrow .help-overlay__layout {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.help-overlay__sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  padding: var(--space-3);
+  overflow-y: auto;
+  border-right: 1px solid var(--border-subtle);
+}
+
+.help-overlay__category {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 40px;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.help-overlay__category:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.help-overlay__category--current,
+.help-overlay__category--current:hover:not(:disabled) {
+  background: var(--action);
+  color: var(--action-ink);
+}
+
+.help-overlay__category--current .help-overlay__category-icon {
+  color: var(--action-ink);
+}
+
+.help-overlay__category:disabled {
+  color: var(--text-secondary);
+  cursor: default;
+}
+
+.help-overlay__category-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--text-secondary);
+}
+
+.help-overlay__category-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.help-overlay__category-select {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-6) 0;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.help-overlay__category-select select {
+  min-height: 33px;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-base);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.help-overlay__results {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.help-overlay__results-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-6) var(--space-2);
+}
+
+.help-overlay__results-title {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--text-lg);
+  font-weight: 600;
 }
 
 .help-overlay__result-count {
-  margin: 0;
+  margin: 2px 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.help-overlay__unassigned {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-2);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
 }
 
 .help-overlay__body {
-  padding-block: var(--space-3);
+  flex: 1;
+  min-height: 0;
+  padding: 0 var(--space-6) var(--space-4);
+  overflow-y: auto;
 }
 
 .help-overlay__groups {
@@ -3515,16 +3766,15 @@ img.row__icon {
   gap: var(--space-4);
 }
 
-.help-overlay__group,
-.help-overlay__category {
+.help-overlay__group {
   margin: 0;
 }
 
-.help-overlay__category {
-  padding-bottom: var(--space-1);
-  border-bottom: 1px solid var(--border-subtle);
+.help-overlay__group-title {
+  margin: 0 0 var(--space-1) var(--space-2);
   color: var(--text-primary);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
+  font-weight: 600;
 }
 
 .help-overlay__commands {
@@ -3534,66 +3784,240 @@ img.row__icon {
 }
 
 .help-overlay__command {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(10rem, auto);
-  gap: var(--space-3);
-  align-items: center;
-  padding: var(--space-2) 0;
   border-bottom: 1px solid var(--border-subtle);
 }
 
+.help-overlay__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 40px;
+  padding: var(--space-2) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.help-overlay__row:hover {
+  background: var(--surface-hover);
+}
+
 .help-overlay__command-main {
-  display: grid;
-  grid-template-columns: minmax(8rem, 1fr) minmax(10rem, 1fr) auto;
-  gap: var(--space-2);
-  align-items: baseline;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
 }
 
 .help-overlay__command-title {
   color: var(--text-primary);
   font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 
-.help-overlay__command-id,
-.help-overlay__binding-cap {
+.help-overlay__command-context {
   color: var(--text-secondary);
-  font-family: var(--font-mono);
   font-size: var(--text-xs);
 }
 
-.help-overlay__command-id {
-  overflow-wrap: anywhere;
+/* The searched-for words, emphasised the way the rest of the shell marks an
+   ACTIVE match rather than a selected row: at row size the selection fill
+   read as "this row is selected" instead of "these letters matched". */
+.help-overlay__match {
+  padding: 0 1px;
+  border-radius: var(--radius-sm);
+  background: var(--match-active-bg);
+  color: var(--match-active-text);
+  font-weight: 600;
 }
 
 .help-overlay__bindings {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
   flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--space-1);
 }
 
 .help-overlay__binding-cap {
-  padding: var(--space-1) var(--space-2);
+  padding: 2px var(--space-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: var(--surface-sunken);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
   white-space: nowrap;
 }
 
-.help-overlay__binding-cap--unbound {
-  font-style: italic;
+.help-overlay__binding-or {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
 }
 
-@media (max-width: 40rem) {
-  .help-overlay__command,
-  .help-overlay__command-main {
-    grid-template-columns: 1fr;
-  }
+/* Ordinary muted text, deliberately not a keycap: an unassigned command
+   must not look like it has a key nobody can find. */
+.help-overlay__no-shortcut {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
 
-  .help-overlay__bindings {
-    justify-content: flex-start;
+.help-overlay__disclosure-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--text-secondary);
+}
+
+.help-overlay__details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0 var(--space-2) var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+}
+
+.help-overlay__detail-line {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.help-overlay__detail-value {
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.help-overlay__detail-action {
+  align-self: flex-start;
+  margin-top: var(--space-1);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--action);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.help-overlay__unassigned-hint {
+  margin: var(--space-3) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.help-overlay__state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-8) var(--space-4);
+  text-align: center;
+}
+
+.help-overlay__state-icon {
+  width: 36px;
+  height: 36px;
+  color: var(--text-secondary);
+}
+
+.help-overlay__state-title {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+.help-overlay__state-detail {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.help-overlay__state-actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.help-overlay__technical {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.help-overlay__technical-text {
+  margin: var(--space-1) 0 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+/* The one moving part in this dialog, and it respects reduced motion
+   below: rows and disclosures never animate. */
+.help-overlay__spinner {
+  width: 28px;
+  height: 28px;
+  border: 3px solid var(--action-track);
+  border-top-color: var(--action);
+  border-radius: 50%;
+  animation: help-overlay-spin 0.8s linear infinite;
+}
+
+@keyframes help-overlay-spin {
+  to {
+    transform: rotate(360deg);
   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .help-overlay__spinner {
+    animation: none;
+  }
+}
+
+.help-overlay__footer {
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-6);
+}
+
+.help-overlay__customize {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--action);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.help-overlay__customize:disabled {
+  color: var(--text-secondary);
+  cursor: default;
+}
+
+.help-overlay__customize-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+.help-overlay__esc-hint {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
 }
 
 /* ---- Find Files (Alt+F7) ----
@@ -4297,6 +4721,69 @@ img.row__icon {
 .settings-overlay__close-icon {
   width: 18px;
   height: 18px;
+}
+
+/* Contextual return from a Keyboard Help handoff. A static row above the
+   panel, not an overlay on it: it must not sit on top of a section's own
+   heading, and only a Help-originated visit renders it at all. */
+.settings-overlay__back {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-4) 0 0 var(--space-8);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--action);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.settings-overlay__back-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+.settings-overlay__back ~ .settings-overlay__panel {
+  padding-top: var(--space-4);
+}
+
+.keymap-missing {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+}
+
+.keymap-missing__icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--accent);
+}
+
+.keymap-missing__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.keymap-missing__title {
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.keymap-missing__detail {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
 }
 
 .settings-overlay__panel {

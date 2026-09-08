@@ -48,6 +48,11 @@ export interface OverlayChordState {
   /** Toolbar Settings popover. Nonmodal, but Escape and chords must not
    *  also drive the panes while it holds keyboard focus. */
   settingsMenuOpen?: boolean;
+  /** The Help → Keymap → Help handoff, between the two modals. Help has
+   *  closed and Settings has not opened yet (or the reverse), so neither
+   *  flag above is set — and for that one gap the workspace must still not
+   *  see the keys the user is pressing at a dialog. */
+  helpHandoffActive?: boolean;
 }
 
 /** True when workspace chords must not reach the resolver. */
@@ -69,6 +74,7 @@ export function shouldSuppressChords(state: OverlayChordState): boolean {
     state.connectionsOpen ||
     state.fileToolOpen === true ||
     state.contextMenuOpen ||
-    state.settingsMenuOpen === true
+    state.settingsMenuOpen === true ||
+    state.helpHandoffActive === true
   );
 }

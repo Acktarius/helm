@@ -7,6 +7,7 @@ import { createLivePaneChromeFixture } from "./helpers/fixture.ts";
 import {
   canonicalRegistry,
   readHelpRegistry,
+  readHelpRowContexts,
   readPaletteRegistry,
   replaceSearch,
   type RegistryRow,
@@ -93,9 +94,19 @@ test.describe("live-keymap Help in the exact packaged WebKit product", () => {
       .toBe(paletteRegistry.length);
     await expectRegistryParity(page, paletteRegistry);
 
-    const unbound = page.locator(".help-overlay__binding-cap--unbound");
-    await expect(unbound.first()).toHaveText("Unbound");
-    expect(await unbound.count()).toBeGreaterThan(0);
+    // Unassigned commands read as ordinary text, never as a key nobody can
+    // press — and the Without shortcuts filter keeps them reachable.
+    await page.getByTestId("help-unassigned").check();
+    await expect(page.getByTestId("help-unassigned-hint")).toBeVisible();
+    const noShortcut = page.getByTestId("help-no-shortcut");
+    await expect(noShortcut.first()).toHaveText("No shortcut");
+    expect(await page.evaluate(
+      `document.querySelectorAll('[data-testid="help-no-shortcut"]').length`,
+    )).toBeGreaterThan(0);
+    expect(await page.evaluate(
+      `document.querySelectorAll('.help-overlay__binding-cap').length`,
+    )).toBe(0);
+    await page.getByTestId("help-unassigned").uncheck();
 
     await replaceSearch(page, "F5");
     await expect(page.getByTestId("help-command-file-copy")).toBeVisible();
@@ -108,9 +119,32 @@ test.describe("live-keymap Help in the exact packaged WebKit product", () => {
     )).toEqual(["Backspace", "Ctrl+PgUp"]);
 
     await replaceSearch(page, "Selection");
-    const categoryValues = await page.allTextContents(".help-overlay__category-context");
+    const categoryValues = await readHelpRowContexts(page);
     expect(categoryValues.length).toBeGreaterThan(0);
-    expect(categoryValues.every((category) => category.trim() === "Selection")).toBe(true);
+    expect(categoryValues).toContain("Selection");
+    expect(categoryValues.every((category) => category.length > 0)).toBe(true);
+
+    // The fixed navigation never reorders around the selection, and the
+    // category narrows without forgetting the query.
+    await replaceSearch(page, "");
+    await page.getByTestId("help-category-panes").click();
+    await expect(page.getByTestId("help-results-title")).toHaveText("Panes");
+    const navOrder = JSON.parse(
+      (await page.evaluate(
+        `JSON.stringify(Array.from(document.querySelectorAll('.help-overlay__category-label')).map((el) => el.textContent.trim()))`,
+      )) as string,
+    ) as string[];
+    expect(navOrder).toEqual([
+      "All commands",
+      "Files",
+      "Navigation",
+      "Panes",
+      "Selection",
+      "Tabs & history",
+      "Locations",
+      "Interface",
+    ]);
+    await page.getByTestId("help-category-all").click();
     await closeHelp(page);
   });
 

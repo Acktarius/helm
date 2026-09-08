@@ -141,6 +141,41 @@ describe("SettingsSaveTracker", () => {
   });
 });
 
+describe("SettingsSaveTracker.settled", () => {
+  it("resolves immediately when nothing is in flight", async () => {
+    const tracker = new SettingsSaveTracker(() => undefined);
+    await expect(tracker.settled()).resolves.toBeUndefined();
+  });
+
+  it("waits for an in-flight write rather than letting the caller leave early", async () => {
+    const tracker = new SettingsSaveTracker(() => undefined);
+    const write = deferred<"done">();
+    const pending = tracker.track(() => write.promise)();
+    let left = false;
+    const leaving = tracker.settled().then(() => {
+      left = true;
+    });
+    await flush();
+    expect(left).toBe(false);
+
+    write.resolve("done");
+    await pending;
+    await leaving;
+    expect(left).toBe(true);
+    expect(tracker.state()).toEqual({ kind: "idle" });
+  });
+
+  it("releases the waiter on a failed write, leaving the error visible", async () => {
+    const tracker = new SettingsSaveTracker(() => undefined);
+    const write = deferred<"done">();
+    const pending = tracker.track(() => write.promise)();
+    const leaving = tracker.settled();
+    write.reject(new Error("store refused"));
+    await expect(pending).rejects.toThrow("store refused");
+    await expect(leaving).resolves.toBeUndefined();
+    expect(tracker.state()).toEqual({ kind: "error", reason: "store refused" });
+  });
+});
 describe("FOOTER_IDLE_COPY", () => {
   it("has exactly the SETTINGS_SECTIONS ids, and appearance uses the approved sentence", () => {
     const sectionIds = SETTINGS_SECTIONS.map((section) => section.id);
