@@ -53,7 +53,14 @@ describe("workspace-pane-redesign expected composition", () => {
     expect(styles).toMatch(/\.panel__filter--open\s*\{[^}]*display:\s*flex/s);
     expect(paneSource).toContain("tabstrip__new");
     expect(paneSource).toContain("tabstrip__active-mark");
-    expect(styles).toMatch(/\.tabstrip__tab--active[^{]*\{[^}]*box-shadow:\s*inset 0 -2px 0 var\(--action\)/s);
+    // The action-role bar marks the active tab's LABEL, at the label's own
+    // width, rather than ruling the whole cell — which is what the approved
+    // reference draws (76px bar inside a 166px tab, daylight-workspace.png
+    // region left-tabs). Anchored to the `.tabstrip__label` selector so moving
+    // it back onto the cell fails here.
+    expect(styles).toMatch(
+      /\.tabstrip__tab--active\s+\.tabstrip__label\s*\{[^}]*box-shadow:\s*inset 0 -2px 0 var\(--action\)/s,
+    );
   });
 });
 

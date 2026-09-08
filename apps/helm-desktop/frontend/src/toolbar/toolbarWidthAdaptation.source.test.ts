@@ -33,7 +33,8 @@ import { describe, expect, it } from "vitest";
  * words are, because `--font-ui` resolves to whatever the host calls
  * `system-ui`. `LABEL_ADVANCE_PX` records the widest of the two system stacks
  * measured on the development host, read straight from the font's `hmtx`
- * advance-width table at the toolbar's own 16px `--text-chrome` step:
+ * advance-width table at a 16px toolbar step, and scaled at run time to
+ * whatever `.toolbar` declares today:
  *
  *              Noto Sans   DejaVu Sans (recorded)
  *   Locations      71.86        76.29
@@ -179,14 +180,16 @@ const divider = declarationsOf(TOP_LEVEL, ".toolbar__divider");
 const MEASURED_AT_PX = 16;
 
 /**
- * Measured advance widths at a 16px `--text-chrome`, widest of the system
- * stacks measured on the development host — see the file header.
+ * Measured advance widths at a 16px toolbar, widest of the system stacks
+ * measured on the development host — see the file header.
  *
  * Read through {@link labelAdvancePx}, never directly: advance width is linear
- * in font size, and `--text-chrome` is not a fixed 16px any more (the user's
- * 2026-09-08 correction took it to 14px). Scaling by the live token keeps the
- * model honest as the step moves, instead of charging the toolbar for words it
- * no longer draws that wide.
+ * in font size, and the toolbar's step has moved twice — 16px to 14px with the
+ * user's 2026-09-08 chrome correction, then off `--text-chrome` entirely to
+ * `--text-xs` when the same review found the toolbar labels outweighing the
+ * listing. Scaling by whatever `.toolbar` actually declares keeps the model
+ * honest through both, instead of charging the toolbar for words it no longer
+ * draws that wide.
  */
 const LABEL_ADVANCE_PX: Record<string, number> = {
   Locations: 76.29,
@@ -196,11 +199,22 @@ const LABEL_ADVANCE_PX: Record<string, number> = {
   Settings: 65.63,
 };
 
-/** A label's advance at the live `--text-chrome`, or undefined if unmeasured. */
+/**
+ * The size `.toolbar` itself declares, resolved through `tokens.css` — read
+ * from the rule rather than named here, so moving the toolbar to another step
+ * moves the width model with it instead of silently invalidating the table.
+ */
+function toolbarFontPx(): number {
+  const declared = toolbar["font-size"];
+  expect(declared, ".toolbar declares no font-size for the width model to scale by").toBeDefined();
+  return px(declared!);
+}
+
+/** A label's advance at the toolbar's live step, or undefined if unmeasured. */
 function labelAdvancePx(label: string): number | undefined {
   const measured = LABEL_ADVANCE_PX[label];
   if (measured === undefined) return undefined;
-  return (measured * px("var(--text-chrome)")) / MEASURED_AT_PX;
+  return (measured * toolbarFontPx()) / MEASURED_AT_PX;
 }
 
 /** The JSX body, so the counts below cannot pick up the prop type declarations. */

@@ -459,7 +459,14 @@ body {
   padding: var(--space-1) var(--space-2);
   background: var(--surface-raised);
   border-bottom: 1px solid var(--border-subtle);
-  font-size: var(--text-chrome);
+  /* Five words — Locations, New folder, Quick view, Find files, Settings —
+     sitting above the listing all day. Dropped off the chrome step to the
+     listing's own size on 2026-09-08 so they stop competing with the content
+     (VISUAL-CONTRACT.md). `toolbarWidthAdaptation.source.test.ts` reads this
+     declaration to scale its advance-width model, so the breakpoints follow
+     the size down instead of being charged for words the toolbar no longer
+     draws that wide. */
+  font-size: var(--text-xs);
 }
 
 .toolbar__nav-button,
@@ -984,14 +991,28 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  flex: 0 0 36px;
-  height: 36px;
+  /* 26px, not the reference's measured 36px. Once the type came down to the
+     listing's size (below), 36px was nearly three times its own text height —
+     a status line spending more of the pane than four listing rows' worth of
+     chrome already does. 26px matches the status bar, which is the same kind
+     of line. Still a FIXED height, deliberately: it is what stops a long
+     capacity string or a wrapped summary from growing the band and shifting
+     the listing above it. User request, 2026-09-08; recorded in
+     design/workspace-refresh/VISUAL-CONTRACT.md. */
+  flex: 0 0 26px;
+  height: 26px;
   min-width: 0;
   padding: 0 var(--space-2);
   border-top: 1px solid var(--border-subtle);
   background: var(--surface-chrome);
   color: var(--text-secondary);
-  font-size: var(--text-base);
+  /* The listing's own size, not a step above it. The reference fits this line
+     at 15px, but the shipped listing reads at 13px — which made a status line
+     ("38 items", "3.9 TB free of 7.2 TB") the largest text in the shell and
+     larger than the filenames it counts. The user reviewed that on 2026-09-08
+     and chose to resolve the inversion downward. Recorded as an enumerated
+     correction in design/workspace-refresh/VISUAL-CONTRACT.md. */
+  font-size: var(--text-xs);
 }
 
 .panel__footer-summary {
@@ -1008,7 +1029,12 @@ body {
   gap: var(--space-2);
   min-width: 0;
   color: var(--text-secondary);
-  font-size: var(--text-sm);
+  /* Inherits the footer's size rather than keeping its own reference-fitted
+     14px step. It shares a line with the item count; a step between the two
+     halves of one status line reads as a mistake, and after the 2026-09-08
+     type correction it was also the only thing in the footer still larger
+     than the filenames above it. */
+  font-size: inherit;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1239,7 +1265,11 @@ body {
   padding-inline: var(--row-padding-x);
   border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-base);
-  font-size: var(--text-chrome);
+  /* The header labels the column; it must not outweigh the names under it.
+     Dropped off the chrome step to the listing's own size on 2026-09-08 with
+     the pane footer, for the same reason — see VISUAL-CONTRACT.md. Weight and
+     the sort caret carry the header's role instead of size. */
+  font-size: var(--text-xs);
 }
 
 .panel__sort-button {
@@ -1642,21 +1672,34 @@ img.row__icon {
 
 /* ---- tab strip ---- */
 
+/* `stretch`, not `center`: the reference draws tabs as full-height cells that
+   meet the listing surface at the strip's bottom edge, so the active one reads
+   as the mouth of the pane below it rather than a chip floating in chrome.
+   `.tabstrip__new` and `.tabstrip__active-mark` opt back out with
+   `align-self: center`. */
 .tabstrip {
   display: flex;
-  align-items: center;
-  gap: 2px;
+  align-items: stretch;
+  gap: var(--space-1);
   padding: var(--space-1) var(--space-2) 0;
   background: var(--surface-chrome);
   overflow-x: auto;
   scrollbar-width: none;
 }
 
+/* One shape for both states. The active/inactive difference is surface, weight
+   and the accent bar — never the silhouette. A tab that changes outline when
+   it activates makes the strip jump, and the reference draws both with the
+   same top-rounded, bottom-flush cell (measured: both tabs span the strip's
+   full height in design/workspace-refresh/daylight-workspace.png). */
 .tabstrip__tab {
   display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-1) var(--space-3);
+  align-items: stretch;
+  gap: var(--space-2);
+  /* The 2px floor is what the accent bar sits above: measured at y 162-163
+     with the tab bottom at y 165. The horizontal inset is split with the
+     label (below) so the two add up to the reference's 13px. */
+  padding: 0 var(--space-2) 2px;
   border-radius: var(--radius-md) var(--radius-md) 0 0;
   color: var(--text-secondary);
   font-size: var(--text-chrome);
@@ -1665,16 +1708,32 @@ img.row__icon {
   overflow: hidden;
   transition:
     background-color var(--motion-fast) var(--ease-out),
+    box-shadow var(--motion-fast) var(--ease-out),
     color var(--motion-fast) var(--ease-out);
 }
 
 /* The label carries the ellipsis now that the tab is a flex row (the ✕ must
-   never be what shrinks away). */
+   never be what shrinks away).
+   `align-self: stretch` makes the button's box span the cell so the active
+   accent bar can hang off its bottom edge; a button centres its own text, so
+   this costs no vertical alignment. It stays a button rather than a flex
+   container because `text-overflow: ellipsis` needs a block formatting
+   context — as a flex parent the text becomes an anonymous item and the
+   ellipsis silently stops working on long paths. */
 .tabstrip__label {
+  align-self: stretch;
   min-width: 0;
-  padding: 0;
+  /* Earns its keep three times: it carries the accent bar past the word's ink
+     the way the reference draws it (a 76px bar under 65px of "Projects"), it
+     stops the inset focus ring from landing on the glyphs, and with the tab's
+     own inset it sums to the reference's 13px from tab edge to bar. */
+  padding: 0 var(--space-1);
   overflow: hidden;
   border: 0;
+  /* The global `:focus-visible` ring is inset (base.css top). Matching the
+     tab's own top corners keeps the ring reading as "this tab" instead of
+     stamping a square inside a rounded cell. */
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -1687,6 +1746,7 @@ img.row__icon {
 .tabstrip__close {
   display: inline-flex;
   align-items: center;
+  align-self: center;
   flex-shrink: 0;
   padding: 1px;
   border: none;
@@ -1713,10 +1773,17 @@ img.row__icon {
   height: 10px;
 }
 
+/* A hairline on the top and sides, no bottom — the tab silhouette, and the one
+   thing that keeps an inactive tab legible in BOTH themes. The fill alone
+   cannot: `--surface-sunken` sits below `--surface-chrome` in Daylight and the
+   two are close enough in Night that an unbordered cell dissolves into the
+   strip. Inset so it costs no layout. */
 .tabstrip__tab:not(.tabstrip__tab--active) {
   background: var(--surface-sunken);
-  border-radius: var(--radius-md);
-  margin-bottom: var(--space-1);
+  box-shadow:
+    inset 0 1px 0 var(--border-subtle),
+    inset 1px 0 0 var(--border-subtle),
+    inset -1px 0 0 var(--border-subtle);
 }
 
 .tabstrip__tab:not(.tabstrip__tab--active):hover {
@@ -1724,22 +1791,41 @@ img.row__icon {
   color: var(--text-primary);
 }
 
-/* Active tab: listing surface + action-role underline, as the approved panes draw. */
+/* Active tab: the listing surface, unbroken into the pane below it. No border
+   along the bottom — the tab and the listing it owns are one surface, and a
+   line there would read as a boundary between them. The accent bar lives on
+   the label (below), not here. */
 .tabstrip__tab--active,
 .tabstrip__tab--active:hover {
   background: var(--surface-base);
   color: var(--text-primary);
   font-weight: 600;
+}
+
+/* The accent bar marks the WORD, not the cell.
+   Measured off the approved reference (daylight-workspace.png, region
+   left-tabs [14,115,750,50]): the bar runs x 29..104 — 76px — inside an active
+   tab spanning x 16..182, so it is label-width, stopping well before the ✕.
+   Drawn as an inset on the stretched label so it tracks the text: a path that
+   ellipsises shortens its own underline instead of stranding a full-width rule
+   under a truncated name. */
+.tabstrip__tab--active .tabstrip__label {
   box-shadow: inset 0 -2px 0 var(--action);
 }
 
+/* 1.5rem, not 1.75rem: this button — not a tab — was the strip's tallest item
+   and set its whole height. At 28px it made the tab strip 36px, taller than
+   the 31px toolbar above it, for a control that is one 14px glyph. Trimming it
+   takes the strip to 32px and nothing else moves; the tabs stretch into
+   whatever height it leaves. */
 .tabstrip__new {
   display: inline-flex;
   align-items: center;
+  align-self: center;
   justify-content: center;
   flex: 0 0 auto;
-  width: 1.75rem;
-  height: 1.75rem;
+  width: 1.5rem;
+  height: 1.5rem;
   margin: 0 0 var(--space-1);
   padding: 0;
   border: 0;
@@ -1763,6 +1849,7 @@ img.row__icon {
 .tabstrip__active-mark {
   display: none;
   align-items: center;
+  align-self: center;
   gap: var(--space-1);
   margin-left: auto;
   margin-bottom: var(--space-1);
@@ -1825,6 +1912,17 @@ img.row__icon {
 
 .activity-row__progress--idle {
   color: var(--text-secondary);
+}
+
+/* Idle is two words. It does not need the working strip's full band: the
+   vertical padding halves and the row lands near 24px instead of 33px, giving
+   the listing back most of a row. Only idle — the moment a job starts, the
+   track, the byte counts and the addressed controls need the room back, and
+   they get it without a reflow of anything above them because the strip is its
+   own grid row. */
+.activity-row--idle .activity-row__progress,
+.activity-row--idle .activity-row__undo-button {
+  padding-block: var(--space-1);
 }
 
 .activity-row__progress--open {

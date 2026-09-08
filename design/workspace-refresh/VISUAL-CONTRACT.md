@@ -85,6 +85,68 @@ recorded departure, not a failing region. It does not license any other type or
 spacing change: every other step in the scale still has to argue with the
 measurement that fitted it.
 
+
+## User type-hierarchy correction — September 8, 2026
+
+A second review the same day found the shell's type hierarchy inverted. Measured
+from the shipped stylesheet:
+
+| surface | was | token |
+| --- | --- | --- |
+| file names (the content) | 13px | `--text-xs` |
+| toolbar, tabs, column headers, shortcut bar, activity strip | 14px | `--text-chrome` |
+| pane footer (`38 items`, `3.9 TB free of 7.2 TB`) | 15px | `--text-base` |
+
+The listing was the smallest text in the application and a status line was the
+largest — larger than the filenames it counts. The reference fits both the row
+name and the pane footer at 15px, so the inversion came from the listing
+shipping two steps below its fitted size, not from the footer being wrong. The
+user chose to resolve it **downward**, keeping the direction of the earlier
+chrome correction rather than enlarging the listing:
+
+1. Pane footer 15px → 13px, the listing's own size.
+2. Listing column header 14px → 13px. It labels the column; weight and the sort
+   caret carry its role instead of size.
+3. Toolbar labels 14px → 13px.
+
+The pane-footer sample leaves `refreshPresentation.test.ts`'s fitted table for
+the same reason the four chrome samples did: 13px does not reproduce the
+measured 163×11 ink box, and restating the row at 13px would claim a
+measurement that is false. What replaces it is a relationship assertion — no
+surface that describes or acts on the listing may read larger than the listing.
+
+Deliberately **out** of this correction: the tab strip, shortcut bar and
+activity strip stay on the 14px chrome step, and the listing keeps its 13px and
+its 27px row height. A future change that lowers them is a new decision, not an
+extension of this one.
+
+Two band heights came down with the type, for reasons of their own:
+
+- **Tab strip 36px → 32px.** Its height was set by the new-tab `+` button at
+  28px — not by a tab — which made the strip taller than the 31px toolbar above
+  it for a control that draws one 14px glyph. The button is 24px now and the
+  tabs stretch into what it leaves.
+- **Idle activity strip 33px → 26px.** Halved vertical padding while the queue
+  is idle. The working strip keeps its full band, so the track, byte counts and
+  addressed controls lose nothing.
+- **Pane footer 36px → 26px**, on a follow-up request the same day. Once its
+  type came down, the reference's measured 36px band was nearly three times its
+  own text height. 26px matches the status bar, which is the same kind of line.
+  It stays a *fixed* height — that is what stops a long capacity string or a
+  wrapped summary from growing the band and shifting the listing above it — and
+  the guard that used to pin the literal 36px now asserts the flex basis and
+  the declared height agree, so the number can move without the guard going
+  stale.
+- **Capacity copy off its own step.** `.panel__capacity` was fitted at 14px
+  (`128 GB free of 512 GB`, ink 142×11, residual 1.1) and now inherits the
+  footer's size. It shares one line with the item count; a step between the two
+  halves of a single status line reads as a mistake, and it was the last thing
+  in the footer still larger than the filenames above it. Its row leaves the
+  fitted table for the same reason the pane-footer row did.
+
+Recorded here because the region comparison must cite these rather than report
+them as drift.
+
 ## User-approved measurement corrections — September 6, 2026
 
 After reviewing measured row-pitch conflicts and real 22/33px spacing proofs, the

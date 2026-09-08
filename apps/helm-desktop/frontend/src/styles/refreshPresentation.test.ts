@@ -124,8 +124,6 @@ interface TypeFit {
 
 const TYPE_FIT: TypeFit[] = [
   { sample: 'row name "apps"', measuredInk: [34, 12], weight: 400, fittedPx: 15, residualPx: -0.1, token: "text-base" },
-  { sample: 'pane footer "2 files selected · 248 KB"', measuredInk: [163, 11], weight: 400, fittedPx: 15, residualPx: -0.1, token: "text-base" },
-  { sample: 'capacity copy "128 GB free of 512 GB"', measuredInk: [142, 11], weight: 400, fittedPx: 14, residualPx: 1.1, token: "text-sm" },
   { sample: 'listing date "06 Sep 2026"', measuredInk: [80, 16], weight: 400, fittedPx: 14, residualPx: -0.5, token: "text-sm" },
   { sample: 'settings label "Row density"', measuredInk: [78, 13], weight: 600, fittedPx: 13, residualPx: 0.4, token: "text-xs" },
   { sample: 'settings heading "Appearance"', measuredInk: [110, 19], weight: 600, fittedPx: 20, residualPx: 8.2, token: "text-lg" },
@@ -144,12 +142,33 @@ const TYPE_FIT: TypeFit[] = [
  * does not reproduce the ink they record — writing `fittedPx: 14` here would
  * claim a measurement that is false.
  *
- * The step is kept as a named role (five selectors read it) but is no longer
- * distinct: at 14px it equals `--text-sm`, which is why it is absent from the
- * strict-ordering assertion below. Recorded as an enumerated correction in
+ * The step is kept as a named role but is no longer distinct: at 14px it
+ * equals `--text-sm`, which is why it is absent from the strict-ordering
+ * assertion below. Recorded as an enumerated correction in
  * design/workspace-refresh/VISUAL-CONTRACT.md.
  */
 const CHROME_STEP_PX = 14;
+
+/**
+ * The pane footer left the fitted table on 2026-09-08 for the same reason.
+ * It was fitted at 15px against the reference's `2 files selected · 248 KB`
+ * (ink 163×11, residual −0.1) — but the shipped listing reads at 13px, which
+ * made this status line the LARGEST text in the shell and larger than the
+ * filenames it counts. The user reviewed that inversion and chose to resolve
+ * it downward rather than raise the listing, so the footer, the column header
+ * and the toolbar labels all sit at the listing's own size now.
+ *
+ * 13px does not reproduce a 163×11 ink box, so restating the row with
+ * `fittedPx: 13` would claim a measurement that is false. The relationship
+ * that replaces it is asserted below: no chrome or status surface may read
+ * larger than the listing it describes.
+ *
+ * The capacity copy left the same table for the same reason when the footer
+ * was tightened: it was fitted at 14px against `128 GB free of 512 GB`
+ * (ink 142×11, residual 1.1), but it shares a line with the item count and
+ * now inherits the footer's size, so no fixed step reproduces that ink.
+ */
+const LISTING_STEP_TOKEN = "text-xs";
 
 describe("the type scale the reference measures", () => {
   it.each(TYPE_FIT)(
@@ -183,6 +202,33 @@ describe("the type scale the reference measures", () => {
 
   it("keeps the body at the listing's own size", () => {
     expect(styleOf("body")["font-size"]).toBe("var(--text-base)");
+  });
+
+  it("never lets a surface that describes the listing read larger than the listing", () => {
+    // The inversion this replaces was real and shipped: the pane footer was
+    // `--text-base` (15px) while `.row` was `--text-xs` (13px), so "38 items"
+    // outweighed the filenames it was counting. Asserted as a relationship,
+    // not as separate literals, so a future change to the listing step drags
+    // the ceiling with it instead of quietly re-opening the gap.
+    //
+    // Scoped to the surfaces that describe or act on the listing directly.
+    // The tab strip, shortcut bar and activity strip stay on the chrome step
+    // (14px, one above the listing) by the user's 2026-09-08 decision — that
+    // is a deliberate scope, not an oversight, and pinning them here would
+    // silently widen the change they approved.
+    const listingPx = remToPx(tokenValue(LISTING_STEP_TOKEN));
+    expect(styleOf(".row")["font-size"]).toBe(`var(--${LISTING_STEP_TOKEN})`);
+
+    for (const selector of [".panel__footer", ".panel__sort", ".toolbar"]) {
+      const declared = styleOf(selector)["font-size"];
+      expect(declared, `${selector} declares no font-size`).toBeDefined();
+      const token = /^var\(--([a-z0-9-]+)\)$/.exec(declared!)?.[1];
+      expect(token, `${selector} sets a raw font-size instead of a scale token`).toBeDefined();
+      expect(
+        remToPx(tokenValue(token!)),
+        `${selector} reads larger than the listing it describes`,
+      ).toBeLessThanOrEqual(listingPx);
+    }
   });
 });
 
@@ -246,7 +292,17 @@ describe("the pane chrome surfaces the reference measures", () => {
   });
 
   it("marks the active tab with the blue underline and the active pane with the brass EDGE role", () => {
-    expect(styleOf(".tabstrip__tab--active")["box-shadow"]).toBe("inset 0 -2px 0 var(--action)");
+    // The bar hangs off the LABEL, not the cell. Measured off the approved
+    // reference (daylight-workspace.png, region left-tabs [14,115,750,50]): it
+    // runs x 29..104 — 76px — inside an active tab spanning x 16..182, so it is
+    // label-width and stops well before the ✕. It used to sit on the tab at
+    // full width, which was an approximation of that, not the reference.
+    expect(styleOf(".tabstrip__tab--active .tabstrip__label")["box-shadow"]).toBe(
+      "inset 0 -2px 0 var(--action)",
+    );
+    // And nowhere else: a full-width rule on the cell would put a line between
+    // the active tab and the listing it opens onto.
+    expect(styleOf(".tabstrip__tab--active")["box-shadow"]).toBeUndefined();
     expect(styleOf('.pane[data-active="true"] .tabstrip')["box-shadow"]).toBe(
       "inset 0 2px 0 var(--accent-edge)",
     );
@@ -255,13 +311,25 @@ describe("the pane chrome surfaces the reference measures", () => {
   it("puts the path/filter strip and the column header on the listing surface", () => {
     expect(styleOf(".panel__path-filter").background).toBe("var(--surface-base)");
     expect(styleOf(".panel__sort").background).toBe("var(--surface-base)");
-    expect(styleOf(".panel__sort")["font-size"]).toBe("var(--text-chrome)");
+    expect(styleOf(".panel__sort")["font-size"]).toBe(`var(--${LISTING_STEP_TOKEN})`);
   });
 
-  it("puts the pane footer on the framing-strip surface, at its measured 36px height", () => {
+  it("puts the pane footer on the framing-strip surface, at the height the user tightened it to", () => {
     expect(styleOf(".panel__footer").background).toBe("var(--surface-chrome)");
-    expect(styleOf(".panel__footer").height).toBe("36px");
-    expect(styleOf(".panel__capacity")["font-size"]).toBe("var(--text-sm)");
+    // 26px, not the reference's measured 36px. Once the footer's type came
+    // down to the listing's size on 2026-09-08, 36px was nearly three times
+    // its own text height; the user asked for it tightened and 26px matches
+    // the status bar, which is the same kind of line. Asserted alongside the
+    // fixed-height guarantee, because a footer that sizes to content lets a
+    // long capacity string shift the listing above it.
+    expect(styleOf(".panel__footer").height).toBe("26px");
+    expect(styleOf(".panel__footer").flex).toBe("0 0 26px");
+    // The capacity copy shares this line with the item count, so it takes the
+    // footer's size rather than keeping its own reference-fitted 14px step —
+    // a step between the two halves of one status line reads as a mistake,
+    // and after the 2026-09-08 type correction it was the last thing in the
+    // footer still larger than the filenames above it.
+    expect(styleOf(".panel__capacity")["font-size"]).toBe("inherit");
   });
 });
 

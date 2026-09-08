@@ -24,8 +24,20 @@ describe("FilePanel capacity responsive layout", () => {
     expect(capacity).toBeGreaterThan(footer);
     expect(footer).toBeGreaterThan(scroller);
     expect(scroller).toBeGreaterThan(filter);
-    expect(ruleBody(".panel__footer")).toMatch(/flex:\s*0 0 36px/);
-    expect(ruleBody(".panel__footer")).toMatch(/height:\s*36px/);
+    // The obligation is that the footer is a FIXED band, not that it is any
+    // particular number of pixels — a footer that sizes to its content lets a
+    // long capacity string or a wrapped summary grow the band and shift the
+    // listing above it. The height moved (36px → 26px, user request
+    // 2026-09-08, VISUAL-CONTRACT.md) and will move again, so assert the
+    // relationship: a zero-grow, zero-shrink basis that agrees with the
+    // declared height. That also catches the two drifting apart, which the
+    // old literal could not.
+    const footerRule = ruleBody(".panel__footer");
+    const basis = /flex:\s*0 0 (\d+)px/.exec(footerRule);
+    const height = /(?:^|\s)height:\s*(\d+)px/.exec(footerRule);
+    expect(basis, ".panel__footer must declare a fixed `flex: 0 0 <n>px` basis").not.toBeNull();
+    expect(height, ".panel__footer must declare a matching fixed height").not.toBeNull();
+    expect(basis![1]).toBe(height![1]);
   });
 
   it("hides only the optional total phrase at the existing pane container threshold", () => {
