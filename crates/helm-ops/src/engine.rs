@@ -26,10 +26,11 @@
 //! link by construction. The prohibition on callbacks is about `helm-api` —
 //! the wire — which sits above both this crate and its caller.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use helm_api::JobId;
 use helm_platform::trash::{OsTrash, Trash};
@@ -62,6 +63,39 @@ use crate::{
 /// a native proof. We never reread a large destination just to make it
 /// undoable.
 const UNDO_PROOF_STREAM_LIMIT_BYTES: u64 = 64 * 1024;
+
+/// Largest number of completed file-outcome rows one job's retention ring
+/// keeps, oldest evicted first (task 2.5, `operation-engine` spec's "File
+/// observation windows have bounded retention").
+pub const MAX_FILE_OUTCOMES_PER_JOB: u64 = 1024;
+
+/// Largest number of completed file-outcome rows the whole engine keeps
+/// across every job combined, oldest evicted first regardless of which job
+/// owns it.
+pub const MAX_FILE_OUTCOMES_PER_ENGINE: u64 = 8192;
+
+/// Largest number of rows one [`Engine::file_outcomes`] call returns, however
+/// large `len` the caller asks for — the same shape as
+/// [`Engine::queue_window`]/[`Engine::failures`].
+pub const MAX_FILE_OUTCOME_WINDOW: u32 = 128;
+
+/// Largest number of byte/time samples [`Engine::observation`]'s rate/ETA
+/// math keeps, over the most recent [`TIMING_SAMPLE_WINDOW`] of active
+/// transfer — a fixed-size ring, never grown or reallocated per sample (task
+/// 2.6, `operation-engine` spec's "Transfer timing uses bounded monotonic
+/// samples").
+const MAX_TIMING_SAMPLES: usize = 32;
+
+/// How far back a sample may be and still count toward rate/ETA math.
+const TIMING_SAMPLE_WINDOW: Duration = Duration::from_secs(5);
+
+/// The minimum span between the oldest and newest kept sample before a rate
+/// is shown at all.
+const MIN_RATE_SAMPLE_SPAN: Duration = Duration::from_millis(250);
+
+/// How long a read tolerates no fresh transfer sample before rate/ETA are
+/// reported unavailable rather than stale.
+const RATE_FRESHNESS: Duration = Duration::from_secs(5);
 
 /// Lock a mutex, recovering the inner value even if a prior panic poisoned it.
 ///
@@ -188,13 +222,15 @@ pub struct QueueStateCounts {
 /// A fixed-size digest of the whole queue, for a band that must render
 /// without paging anything.
 ///
-/// `featured` names at most **two** unfinished jobs — the band shows two
-/// individually actionable rows for two unfinished jobs, and one named
-/// featured row plus [`Self::counts`] for three or more. Priority: awaiting
-/// a decision, then running, then paused or recovered (tied), then the next
-/// queued job. Does not consider terminal issues "still unreviewed" —
-/// session-scoped acknowledgement is a later task, and nothing here can call
-/// a terminal job unreviewed without it.
+/// `featured` names at most **two** jobs that need a look — an unfinished
+/// job, or a terminal one whose issues this session has not acknowledged
+/// (task 2.7). The band shows two individually actionable rows for two such
+/// jobs, and one named featured row plus [`Self::counts`] for three or more.
+/// Priority: awaiting a decision or a terminal job with unreviewed issues
+/// (tied), then running, then paused or recovered (tied), then the next
+/// queued job. A terminal job with no unreviewed issues — acknowledged, or
+/// never had any — is never featured; [`Self::history_total`] and
+/// [`Self::counts`] already account for it.
 #[derive(Debug, Clone)]
 pub struct QueueSummary {
     pub counts: QueueStateCounts,
@@ -343,12 +379,178 @@ pub struct CurrentItem {
 /// (`PlanItem::is_guarded`) is deliberately excluded from every field here:
 /// its copy half already counted the file once, and counting the cleanup
 /// delete too would report one moved file as two.
+///
+/// # Only safe to read alongside [`Observation::total`] and [`Observation::phase`]
+///
+/// A deferred job before its scan has `files_total == 0`, which makes this
+/// type read as a fully-known zero — `succeeded`/`skipped`/`failed`/`pending`
+/// all `0` with [`Self::split_known`] `true`, because there is nothing
+/// settled yet to make the split unknown. That reading is honest only in the
+/// company of the two fields it never travels with on its own:
+/// `Observation::total` is [`WorkTotal::Unknown`] and `Observation::phase` is
+/// [`Phase::Preparing`] for that same job, and *together* those three say "not
+/// scanned yet", not "zero files". Read alone, this type cannot tell that
+/// case apart from a job that genuinely has no files — an unenforced
+/// coupling: nothing in this type's own shape stops a caller from taking it
+/// out of `Observation` and forwarding it by itself. Any caller that puts
+/// this on the wire (groups 3-5 of `workspace-operations-redesign`) must
+/// carry `total`/`phase` alongside it, not drop them once this reads as
+/// zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FileOutcomes {
     pub succeeded: u64,
     pub skipped: u64,
     pub failed: u64,
     pub pending: u64,
+    /// Whether `succeeded`/`skipped`/`failed` are a real split of this job's
+    /// settled files, or an honest zero standing in for "unknown" (task
+    /// 2.8b). `pending` needs no such flag — it is always derivable from the
+    /// settled/total boundary the journal keeps faithfully — but a job
+    /// recovered from the journal never gets its pre-crash
+    /// succeeded/skipped/failed split back: the journal keeps only
+    /// aggregate `items_done`/`skipped`/`failures` counts, mixed with
+    /// directory-creation and -removal steps that the journal cannot tell
+    /// apart from files after the fact, so there is no honest way to derive
+    /// the file-only split for anything settled before the crash.
+    ///
+    /// `false` exactly when this job carries any such un-recovered settled
+    /// files — **permanently**, even after it resumes and racks up real
+    /// post-resume counts, because the pre-crash portion of the split never
+    /// becomes knowable. A bare `0` here would read as "no files
+    /// succeeded", which is exactly the fabricated success/failure state
+    /// the capability spec forbids.
+    pub split_known: bool,
+}
+
+/// How one settled file-shaped item's row in a [`FileOutcomeWindow`] came out
+/// — the same three terminal shapes [`FileOutcomes`] counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileOutcomeResult {
+    Succeeded,
+    Skipped,
+    Failed,
+}
+
+/// One row of a [`FileOutcomeWindow`]. Never a guess: a position whose detail
+/// is not retained reports [`Self::Expired`], not a fabricated
+/// [`Self::Pending`] or a fabricated settled result (`operation-engine`
+/// spec's "File observation windows have bounded retention" — a window must
+/// not relabel a missing observation as Waiting or Success).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileOutcomeRow {
+    /// Not yet reached — read straight from the job's own plan/cursor state
+    /// (task 2.5's "pending-plan state" reuse), never a second stored copy.
+    Pending { path: String },
+    /// Settled, with its retained detail.
+    Settled {
+        path: String,
+        result: FileOutcomeResult,
+    },
+    /// A settled position whose row detail is no longer retained — evicted
+    /// under the per-job or engine-wide cap, or (for a job recovered from the
+    /// journal) never captured in this process at all. Explicitly not a
+    /// success, skip, failure or pending guess.
+    Expired,
+}
+
+/// A bounded page over one job's file outcomes: pending rows straight from
+/// plan/cursor state, completed rows from the bounded retention ring,
+/// [`FileOutcomeRow::Expired`] for anything outside it. Same shape as
+/// [`QueueWindow`]/[`FailureWindow`] — see their docs for why `total` is
+/// reported alongside a capped page rather than assumed from `rows.len()`.
+#[derive(Debug, Clone)]
+pub struct FileOutcomeWindow {
+    pub rows: Vec<FileOutcomeRow>,
+    /// Every file-shaped item this job knows about, settled or pending —
+    /// exactly [`FileOutcomes`]' own denominator.
+    pub total: u64,
+    /// The first file-index position this call could answer with settled
+    /// detail rather than [`FileOutcomeRow::Expired`]. Equals the number of
+    /// settled files when nothing has been evicted.
+    pub retained_from: u64,
+    pub generation: u64,
+}
+
+/// One retained completed-file row, kept in per-job insertion order.
+/// `file_index` addresses it within its own job's file-shaped item order (for
+/// [`Engine::file_outcomes`]); `global_sequence` orders it against every
+/// other job's rows for engine-wide oldest-first eviction — the two numbers
+/// disagree across jobs by construction, which is exactly why eviction needs
+/// its own field rather than reusing `file_index`.
+#[derive(Debug, Clone)]
+struct FileOutcomeEntry {
+    file_index: u64,
+    global_sequence: u64,
+    path: String,
+    result: FileOutcomeResult,
+}
+
+/// Monotonic time source, injectable so tests can control elapsed/rate math
+/// deterministically (task 2.6).
+///
+/// `helm-ops` cannot depend on `helm-core` — that dependency runs the other
+/// way (`helm-core` depends on this crate) — so this is a small crate-local
+/// trait rather than reusing `helm_core::clock::Clock`, whose own docs
+/// independently reach the same crate-local-trait shape for the identical
+/// reason. `helm_testkit::TestClock` implements *that* trait, not this one,
+/// and `helm-testkit` is only a dev-dependency here in any case; this crate's
+/// own tests define their own stepped clock against this trait instead.
+pub trait Clock: Send + Sync {
+    fn now(&self) -> Instant;
+}
+
+/// The real wall clock. `Instant` is already monotonic, so this is a
+/// zero-cost pass-through — the default every [`Engine`] uses unless
+/// [`Engine::with_clock`] overrides it.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+/// One retained byte/time sample, feeding [`Engine::observation`]'s rate/ETA
+/// math. Bytes are cumulative *within the current sample window* — reset
+/// alongside [`JobRecord::current_item`] on every item/provider transition,
+/// resume and recovery (see `run_job`'s per-item setup block, the single
+/// reset point that covers all three).
+#[derive(Debug, Clone, Copy)]
+struct TimingSample {
+    at: Instant,
+    bytes: u64,
+}
+
+/// Elapsed time since a job's execution first started **in this process** —
+/// not since submission, not since a dialog opened. [`Self::Unavailable`] is
+/// not a fabricated zero: it is what a job recovered from the journal reports
+/// until it actually resumes running here (`operation-engine` spec: "unknown
+/// pre-recovery duration explicit").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElapsedTime {
+    Unavailable,
+    Known(Duration),
+}
+
+/// Elapsed/rate/ETA facts computed at read time from bounded monotonic
+/// samples — never advanced by a timer (`operation-engine` spec's
+/// "Observation does not amplify transfer events"). Sits beside
+/// [`Observation::current_item`]/[`Observation::total`] rather than folded
+/// into either, since elapsed applies to every job (bytes or items) while
+/// rate/ETA only ever populate for a job that streams bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timing {
+    pub elapsed: ElapsedTime,
+    /// Bytes per second, floored. `None` while queued, paused, blocked,
+    /// finalizing, before two fresh samples span
+    /// [`MIN_RATE_SAMPLE_SPAN`], or after [`RATE_FRESHNESS`] without a new
+    /// transfer sample.
+    pub rate_bytes_per_sec: Option<u64>,
+    /// Approximate remaining time. `None` under the same conditions as
+    /// [`Self::rate_bytes_per_sec`], or when the byte total is unknown (no
+    /// ETA without a denominator).
+    pub eta: Option<Duration>,
 }
 
 /// The engine-owned observation snapshot: route, phase and work-total facts
@@ -362,6 +564,7 @@ pub struct Observation {
     pub total: WorkTotal,
     pub current_item: Option<CurrentItem>,
     pub file_outcomes: FileOutcomes,
+    pub timing: Timing,
 }
 
 /// What the engine tells its caller. Identity and staleness, nothing more.
@@ -431,6 +634,20 @@ struct JobRecord {
     progress: Progress,
     failures: Vec<ItemFailure>,
     skipped: u64,
+    /// The failure count last acknowledged in **this** engine session, if
+    /// any (task 2.7, `operation-engine` spec's "Queue inspection separates
+    /// ordering from byte progress" — terminal issue acknowledgement is
+    /// session-scoped, versioned and separate from execution state).
+    ///
+    /// The version *is* `failures.len()` at the moment
+    /// [`Engine::acknowledge_issues`] was called — the same number
+    /// [`FailureWindow::total`] already reports, so a caller acknowledges
+    /// exactly what it was shown. Deliberately not journaled: this field
+    /// exists only on the in-memory `JobRecord`, which [`JobRecord::recovered`]
+    /// always rebuilds with this at `None`, so a restart honestly forgets it
+    /// and recovered terminal issues may be shown again rather than inventing
+    /// durable review state (design.md decision 4).
+    acknowledged_issue_version: Option<u64>,
     parked_on: Option<crate::ParkedConflict>,
     /// A decision that applies to the next item only, then clears.
     once: Option<ConflictDecision>,
@@ -487,6 +704,32 @@ struct JobRecord {
     files_succeeded: u64,
     files_skipped: u64,
     files_failed: u64,
+    /// How many file-shaped items sit at or before [`Self::cursor`] — the
+    /// settled/pending boundary [`Engine::file_outcomes`] pages against.
+    /// Equals `files_succeeded + files_skipped + files_failed` for a job that
+    /// has run entirely in this process; a recovered job seeds this from the
+    /// plan/cursor truth (`count_file_items(&items[..cursor])`) even though
+    /// its outcome *detail* was not journaled per file, so the boundary stays
+    /// correct without borrowing the (here, honestly zero) live counters.
+    files_settled_total: u64,
+    /// Bounded ring of retained completed-file rows, capped at
+    /// [`MAX_FILE_OUTCOMES_PER_JOB`], oldest evicted first — the storage
+    /// [`Engine::file_outcomes`] serves settled rows from.
+    file_outcome_rows: VecDeque<FileOutcomeEntry>,
+    /// When a worker first claimed this job to run **in this process** — set
+    /// once, by [`mark_execution_started`], at every "claim to run" site
+    /// (`start_ready`, `start_job`, `start_next`). `None` for a job recovered
+    /// from the journal that has not yet resumed running here: pre-recovery
+    /// elapsed time is explicitly unavailable, never a fabricated zero.
+    execution_started_at: Option<Instant>,
+    /// Bounded ring of recent byte/time samples, capped at
+    /// [`MAX_TIMING_SAMPLES`] over [`TIMING_SAMPLE_WINDOW`] — the rate/ETA
+    /// math's only storage. Reset (cleared) exactly where `current_item` is
+    /// reassigned to a new item: that single point covers resume (a redone
+    /// item reassigns fresh), item/provider transition (a new item always
+    /// does) and recovery (the first item taken after resuming reassigns for
+    /// the first time in this process).
+    samples: VecDeque<TimingSample>,
 }
 
 /// Where a job sits for queue-ordering purposes: the five non-terminal
@@ -541,14 +784,19 @@ fn active_rank(group: ActiveGroup) -> u8 {
     }
 }
 
-/// The closed band's featured priority: needs attention, then running, then
-/// paused/recovered together, then the next queued job.
+/// The closed band's featured priority for a non-terminal job: needs
+/// attention, then running, then paused/recovered together, then the next
+/// queued job.
 ///
 /// Deliberately different from [`active_rank`] — the band wants "paused or
 /// recovered" as one tier, where the Active list keeps them as separate
-/// groups. Does not include unreviewed terminal issues: session-scoped
-/// acknowledgement is task 2.7, and nothing here can call a terminal job
-/// "unreviewed" without it.
+/// groups. `Terminal`'s own arm is never actually read: a terminal
+/// candidate's real rank comes from [`unreviewed_issues`] instead (task 2.7
+/// resolves the deferral this function's previous docs recorded — a
+/// terminal job with unreviewed issues now shares rank 0 with
+/// `AwaitingDecision`, both being "needs attention"); the arm exists only so
+/// this stays a total function over every [`ActiveGroup`] variant, never a
+/// panic, this crate's own rule.
 fn featured_rank(group: ActiveGroup) -> u8 {
     match group {
         ActiveGroup::AwaitingDecision => 0,
@@ -559,20 +807,219 @@ fn featured_rank(group: ActiveGroup) -> u8 {
     }
 }
 
-/// How many items in this slice are file-shaped: not a directory-creation
-/// step (`ItemAction::makes_directory`), not a directory-removal step
-/// (`PlanItem::removes_directory`), and not a cross-device move's guarded
-/// delete half (`PlanItem::is_guarded`) — see [`FileOutcomes`]. The basis
+/// Whether a job's terminal issues still need a look in **this** engine
+/// session: terminal, at least one recorded failure, and the session's
+/// acknowledgement (if any) trails the job's current failure count (task
+/// 2.7). A job with no recorded failures — e.g. `CompletedWithErrors` from
+/// skips alone — is never "unreviewed": there is nothing an Issues view
+/// would show it, so acknowledgement has nothing to apply to.
+///
+/// [`JobRecord::acknowledged_issue_version`]'s own docs explain why the
+/// comparison is a plain count rather than a separately incremented counter,
+/// and why this can never regress across a restart.
+fn unreviewed_issues(record: &JobRecord) -> bool {
+    record.state.is_terminal()
+        && !record.failures.is_empty()
+        && record.acknowledged_issue_version.unwrap_or(0) < record.failures.len() as u64
+}
+
+/// Whether one plan item is file-shaped: not a directory-creation step
+/// (`ItemAction::makes_directory`), not a directory-shaped step
+/// (`PlanItem::is_directory_step` — a directory `Remove` or a directory
+/// `MoveEntry`/`Rename`), and not a cross-device move's guarded delete half
+/// (`PlanItem::is_guarded`) — see [`FileOutcomes`]'s docs. The single
+/// predicate every counting site uses ([`count_file_items`],
+/// [`nth_pending_file`], and `run_job`'s own `count_as_file`), so "a file"
+/// cannot mean two different things in two different places. Also the basis
 /// [`JobRecord::files_total`] is computed against, at submission, after a
 /// deferred scan, after a recovery, and again for each `Executed::Expanded`
 /// splice.
+fn is_file_item(item: &PlanItem) -> bool {
+    !item.action().makes_directory() && !item.is_directory_step() && !item.is_guarded()
+}
+
 fn count_file_items(items: &[PlanItem]) -> u64 {
+    items.iter().filter(|item| is_file_item(item)).count() as u64
+}
+
+/// The path of the `pending_index`-th file-shaped item at or after `cursor` —
+/// direct reuse of the job's existing plan/cursor state, per task 2.5's
+/// "do not keep a second copy of the plan" rule. `None` only if fewer
+/// file-shaped items remain than `pending_index` implies, which should not
+/// happen when the caller's `total`/`files_settled_total` bookkeeping is
+/// accurate; callers treat that as [`FileOutcomeRow::Expired`] rather than
+/// panicking (this crate denies panics in production code).
+fn nth_pending_file(items: &[PlanItem], cursor: usize, pending_index: u64) -> Option<String> {
     items
+        .get(cursor..)?
         .iter()
-        .filter(|item| {
-            !item.action().makes_directory() && !item.removes_directory() && !item.is_guarded()
-        })
-        .count() as u64
+        .filter(|item| is_file_item(item))
+        .nth(pending_index as usize)
+        .map(|item| item.target().display())
+}
+
+/// Retain one settled file's row, evicting this job's own oldest first once
+/// [`MAX_FILE_OUTCOMES_PER_JOB`] is reached. Only ever touches `record` — the
+/// caller (`run_job`'s checkpoint block) already holds it mutably borrowed
+/// from the jobs map, so this cannot also need `&mut` access to any other
+/// job; engine-wide eviction is [`evict_global_outcomes`]'s separate job,
+/// called once the per-item checkpoint's own borrow of `record` has ended.
+fn push_file_outcome_row(
+    shared: &Shared,
+    record: &mut JobRecord,
+    file_index: u64,
+    path: String,
+    result: FileOutcomeResult,
+) {
+    if record.file_outcome_rows.len() as u64 >= MAX_FILE_OUTCOMES_PER_JOB {
+        record.file_outcome_rows.pop_front();
+        shared.total_outcome_rows.fetch_sub(1, Ordering::Relaxed);
+    }
+    let global_sequence = shared.next_outcome_seq.fetch_add(1, Ordering::Relaxed);
+    record.file_outcome_rows.push_back(FileOutcomeEntry {
+        file_index,
+        global_sequence,
+        path,
+        result,
+    });
+    shared.total_outcome_rows.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Evict rows engine-wide, oldest first, until [`MAX_FILE_OUTCOMES_PER_ENGINE`]
+/// is no longer exceeded.
+///
+/// Each job's own ring keeps rows in insertion order, so the front of a job's
+/// ring is always *that job's* oldest surviving row — comparing every job's
+/// front finds the engine-wide oldest without any structure beyond the maps
+/// already in `Shared`. O(job count) per eviction, not per byte or per file:
+/// only reached when [`push_file_outcome_row`] has just pushed a row (a
+/// per-file event, far coarser than the per-chunk byte-accounting path the
+/// hot-path budget actually constrains), and the `while` guard makes the
+/// common case — nothing over cap — a single atomic load.
+fn evict_global_outcomes(shared: &Shared, jobs: &mut BTreeMap<u64, JobRecord>) {
+    while shared.total_outcome_rows.load(Ordering::Relaxed) > MAX_FILE_OUTCOMES_PER_ENGINE {
+        let oldest = jobs
+            .iter()
+            .filter_map(|(id, record)| {
+                record
+                    .file_outcome_rows
+                    .front()
+                    .map(|row| (*id, row.global_sequence))
+            })
+            .min_by_key(|(_, sequence)| *sequence);
+        let Some((oldest_id, _)) = oldest else {
+            // Nothing retained anywhere (every job's ring is empty) but the
+            // counter still claims otherwise. Should not happen; stop rather
+            // than spin, since there is nothing left to evict.
+            break;
+        };
+        if let Some(record) = jobs.get_mut(&oldest_id) {
+            record.file_outcome_rows.pop_front();
+        }
+        shared.total_outcome_rows.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Stamp [`JobRecord::execution_started_at`] the first time a worker actually
+/// claims this job — call at every "claim to run" site (`start_ready`,
+/// `start_job`, `start_next`), right where each already sets `record.running
+/// = true; record.state = JobState::Running;`. Idempotent by construction (an
+/// `is_none()` guard): a paused-then-resumed or recovered-then-resumed job
+/// keeps counting from its first process-local start, which is what
+/// "elapsed... including pauses" (`operation-engine` spec) means.
+fn mark_execution_started(shared: &Shared, record: &mut JobRecord) {
+    if record.execution_started_at.is_none() {
+        record.execution_started_at = Some(shared.clock.now());
+    }
+}
+
+/// Append one byte/time sample, evicting the oldest first once
+/// [`MAX_TIMING_SAMPLES`] is reached or a retained sample falls outside
+/// [`TIMING_SAMPLE_WINDOW`] of `at`. Popping before pushing keeps the ring's
+/// length at or under [`MAX_TIMING_SAMPLES`]; every `JobRecord` construction
+/// site seeds `samples` with `VecDeque::with_capacity(MAX_TIMING_SAMPLES)`,
+/// so that capacity is fixed at that size from the very first push, not just
+/// once warm-up happens to fill the ring — no growth, no reallocation, no
+/// allocation at all on this hot-path (the budget this task's
+/// chunk-accounting site must hold to).
+fn push_timing_sample(samples: &mut VecDeque<TimingSample>, at: Instant, bytes: u64) {
+    if samples.len() >= MAX_TIMING_SAMPLES {
+        samples.pop_front();
+    }
+    samples.push_back(TimingSample { at, bytes });
+    while let Some(front) = samples.front() {
+        if at.saturating_duration_since(front.at) > TIMING_SAMPLE_WINDOW {
+            samples.pop_front();
+        } else {
+            break;
+        }
+    }
+}
+
+/// Rate (bytes/sec, floored) and approximate remaining time from the
+/// retained samples, as of `now`. Both `None` when there are not yet two
+/// samples spanning [`MIN_RATE_SAMPLE_SPAN`], or when the newest sample is
+/// older than [`RATE_FRESHNESS`] relative to `now` — a stalled provider
+/// expires its own estimate on the next read, without anything having to
+/// notice and emit an event. `eta` is additionally `None` whenever `total` is
+/// [`WorkTotal::Unknown`]: no ETA without a denominator.
+fn rate_and_eta(
+    samples: &VecDeque<TimingSample>,
+    now: Instant,
+    bytes_done: u64,
+    total: WorkTotal,
+) -> (Option<u64>, Option<Duration>) {
+    let (Some(first), Some(last)) = (samples.front(), samples.back()) else {
+        return (None, None);
+    };
+    if now.saturating_duration_since(last.at) > RATE_FRESHNESS {
+        return (None, None);
+    }
+    if samples.len() < 2 {
+        return (None, None);
+    }
+    let span = last.at.saturating_duration_since(first.at);
+    if span < MIN_RATE_SAMPLE_SPAN {
+        return (None, None);
+    }
+    let byte_delta = last.bytes.saturating_sub(first.bytes);
+    let rate = byte_delta as f64 / span.as_secs_f64();
+    if rate <= 0.0 {
+        // No measured throughput yet — showing `0 B/s` would read as a
+        // measurement; this is indistinguishable from "nothing to report".
+        return (None, None);
+    }
+    let rate_bytes_per_sec = rate as u64;
+    let eta = match total {
+        WorkTotal::Known(total_bytes) => {
+            let remaining = total_bytes.saturating_sub(bytes_done);
+            Some(Duration::from_secs_f64(remaining as f64 / rate))
+        }
+        WorkTotal::Unknown => None,
+    };
+    (Some(rate_bytes_per_sec), eta)
+}
+
+/// The full [`Timing`] snapshot for one job, as of `shared.clock.now()`. A
+/// pure read: no lock beyond the one the caller already holds, no event, no
+/// mutation (`operation-engine` spec: "a read may compute freshness from the
+/// clock, but must not emit an event").
+fn timing_snapshot(shared: &Shared, record: &JobRecord, phase: Phase, total: WorkTotal) -> Timing {
+    let now = shared.clock.now();
+    let elapsed = match record.execution_started_at {
+        Some(started) => ElapsedTime::Known(now.saturating_duration_since(started)),
+        None => ElapsedTime::Unavailable,
+    };
+    let (rate_bytes_per_sec, eta) = if phase == Phase::Transferring {
+        rate_and_eta(&record.samples, now, record.progress.bytes_done, total)
+    } else {
+        (None, None)
+    };
+    Timing {
+        elapsed,
+        rate_bytes_per_sec,
+        eta,
+    }
 }
 
 /// A bounded summary of a path list: how many, plus the first — never the
@@ -706,6 +1153,12 @@ impl JobRecord {
             .iter()
             .fold(0u64, |sum, item| sum.saturating_add(item.bytes()));
         let files_total = count_file_items(&job.items);
+        // The settled/pending boundary `Engine::file_outcomes` pages against.
+        // Derived from plan/cursor truth rather than seeded from
+        // `files_succeeded` (which stays honestly zero below): the cursor
+        // already reflects real pre-crash progress even though the per-file
+        // succeeded/skipped/failed split was never journaled.
+        let files_settled_total = count_file_items(&job.items[..job.cursor.min(job.items.len())]);
         let mut failures = Vec::new();
         for _ in 0..job.failures {
             failures.push(ItemFailure {
@@ -743,6 +1196,9 @@ impl JobRecord {
             },
             failures,
             skipped: job.skipped,
+            // Session-scoped and never journaled — see the field's own docs.
+            // A restart always starts here, whatever was acknowledged before it.
+            acknowledged_issue_version: None,
             parked_on: None,
             once: None,
             for_the_rest: job.for_the_rest,
@@ -788,6 +1244,16 @@ impl JobRecord {
             files_succeeded: 0,
             files_skipped: 0,
             files_failed: 0,
+            files_settled_total,
+            // Per-file detail was never journaled (see the comment above), so
+            // there is nothing honest to seed the ring with — an evicted-look
+            // is exactly what a query below `files_settled_total` reports,
+            // never a fabricated success.
+            file_outcome_rows: VecDeque::new(),
+            // No worker has claimed this job in this process yet — see this
+            // field's own docs on `JobRecord`.
+            execution_started_at: None,
+            samples: VecDeque::with_capacity(MAX_TIMING_SAMPLES),
         }
     }
 
@@ -859,6 +1325,20 @@ struct Shared {
     /// engine's lifetime, not per job — that is what makes "newest terminal
     /// first" a total order across every job History holds.
     next_terminal_seq: AtomicU64,
+    /// Source of [`FileOutcomeEntry::global_sequence`]. Monotonic across the
+    /// engine's lifetime — comparing this value across *different* jobs'
+    /// rings is the only way to find the engine-wide oldest row, since each
+    /// job's own `file_index` restarts at zero.
+    next_outcome_seq: AtomicU64,
+    /// Sum of every job's `file_outcome_rows.len()`, kept as a running total
+    /// so [`evict_global_outcomes`] does not need to sum every job's ring on
+    /// every push to know whether [`MAX_FILE_OUTCOMES_PER_ENGINE`] is
+    /// exceeded.
+    total_outcome_rows: AtomicU64,
+    /// The monotonic time source elapsed/rate/ETA math reads. Defaults to
+    /// [`SystemClock`]; tests substitute a stepped clock via
+    /// [`Engine::with_clock`].
+    clock: Arc<dyn Clock>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1192,6 +1672,7 @@ fn reverse_job_record(
         },
         failures: Vec::new(),
         skipped: 0,
+        acknowledged_issue_version: None,
         parked_on: None,
         once: None,
         for_the_rest: None,
@@ -1212,6 +1693,10 @@ fn reverse_job_record(
         files_succeeded: 0,
         files_skipped: 0,
         files_failed: 0,
+        files_settled_total: 0,
+        file_outcome_rows: VecDeque::new(),
+        execution_started_at: None,
+        samples: VecDeque::with_capacity(MAX_TIMING_SAMPLES),
     }
 }
 
@@ -1531,6 +2016,9 @@ impl Engine {
                 submission_lock: Mutex::new(()),
                 order_generation: AtomicU64::new(0),
                 next_terminal_seq: AtomicU64::new(0),
+                next_outcome_seq: AtomicU64::new(0),
+                total_outcome_rows: AtomicU64::new(0),
+                clock: Arc::new(SystemClock),
             }),
         }
     }
@@ -1625,6 +2113,9 @@ impl Engine {
                 submission_lock: Mutex::new(()),
                 order_generation: AtomicU64::new(0),
                 next_terminal_seq: AtomicU64::new(next_terminal_seq),
+                next_outcome_seq: AtomicU64::new(0),
+                total_outcome_rows: AtomicU64::new(0),
+                clock: Arc::new(SystemClock),
             }),
         };
         engine.recover_consuming_undo()?;
@@ -1727,6 +2218,19 @@ impl Engine {
     pub fn with_provider_identity(mut self, identity: ProviderIdentity) -> Self {
         if let Some(shared) = Arc::get_mut(&mut self.shared) {
             shared.provider_identity = Some(identity);
+        }
+        self
+    }
+
+    /// Replace the monotonic clock elapsed/rate/ETA math reads (default
+    /// [`SystemClock`]). Tests inject a stepped clock so "two samples 250ms
+    /// apart" and "five seconds without a fresh sample" are deterministic
+    /// fixtures rather than real sleeps — see this crate's own tests for the
+    /// pattern (`helm_testkit::TestClock` implements a different trait and
+    /// cannot stand in here; [`Clock`]'s own docs say why).
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.clock = clock;
         }
         self
     }
@@ -1988,6 +2492,7 @@ impl Engine {
             state: JobState::Queued,
             control: Control::default(),
             skipped: 0,
+            acknowledged_issue_version: None,
             parked_on: None,
             once: None,
             for_the_rest: None,
@@ -2004,6 +2509,10 @@ impl Engine {
             files_succeeded: 0,
             files_skipped: 0,
             files_failed: 0,
+            files_settled_total: 0,
+            file_outcome_rows: VecDeque::new(),
+            execution_started_at: None,
+            samples: VecDeque::with_capacity(MAX_TIMING_SAMPLES),
         };
 
         journal_write(&self.shared, |journal| {
@@ -2188,22 +2697,44 @@ impl Engine {
     pub fn observation(&self, id: JobId) -> Option<Observation> {
         let jobs = lock(&self.shared.jobs);
         let record = jobs.get(&id.get())?;
+        let phase = phase(record);
+        let total = work_total(record);
         Some(Observation {
             route: route_summary(&record.spec.request),
-            phase: phase(record),
+            phase,
             unit: work_unit(&record.spec.request),
-            total: work_total(record),
+            total,
             current_item: record.current_item.clone(),
             file_outcomes: FileOutcomes {
                 succeeded: record.files_succeeded,
                 skipped: record.files_skipped,
                 failed: record.files_failed,
+                // `files_settled_total`, never the succeeded/skipped/failed
+                // sum (task 2.8a): for a job that has run entirely in this
+                // process the two are always equal (every branch that
+                // increments one increments the other in the same lock, see
+                // `run_job`'s checkpoint block), but for a job recovered
+                // from the journal only `files_settled_total` is seeded from
+                // real cursor truth — the three counters below stay honestly
+                // zero, and subtracting *them* from `files_total` would
+                // overstate pending by exactly the files that settled before
+                // the crash. Subtracting the settled total instead is
+                // correct for both, and never fabricates zero pending either
+                // (the mirror-image bug a reviewer already caught in this
+                // change).
                 pending: record
                     .files_total
-                    .saturating_sub(record.files_succeeded)
-                    .saturating_sub(record.files_skipped)
-                    .saturating_sub(record.files_failed),
+                    .saturating_sub(record.files_settled_total),
+                // Whether the three counters above are a real split or an
+                // honest zero standing in for "unknown" — see
+                // `FileOutcomes::split_known`'s own docs (task 2.8b).
+                split_known: record
+                    .files_succeeded
+                    .saturating_add(record.files_skipped)
+                    .saturating_add(record.files_failed)
+                    == record.files_settled_total,
             },
+            timing: timing_snapshot(&self.shared, record, phase, total),
         })
     }
 
@@ -2292,12 +2823,27 @@ impl Engine {
                 active_total += 1;
             }
         }
+        // A terminal job is only ever a featured candidate while its issues
+        // are unreviewed (task 2.7) — the deferral task 2.1 registered
+        // against this function, resolved by the `unreviewed_issues` check
+        // below rather than the plain `order_group` test alone.
         let mut candidates: Vec<(u64, &JobRecord)> = jobs
             .iter()
-            .filter(|(_, record)| record.order_group != ActiveGroup::Terminal)
+            .filter(|(_, record)| {
+                record.order_group != ActiveGroup::Terminal || unreviewed_issues(record)
+            })
             .map(|(id, record)| (*id, record))
             .collect();
-        candidates.sort_by_key(|(id, record)| (featured_rank(record.order_group), *id));
+        candidates.sort_by_key(|(id, record)| {
+            // Unreviewed terminal issues rank alongside `AwaitingDecision` —
+            // both are "needs attention" (`featured_rank`'s own docs).
+            let rank = if record.order_group == ActiveGroup::Terminal {
+                0
+            } else {
+                featured_rank(record.order_group)
+            };
+            (rank, *id)
+        });
         let featured = candidates
             .into_iter()
             .take(2)
@@ -2377,6 +2923,47 @@ impl Engine {
         })
     }
 
+    /// Whether `id`'s terminal issues still need a look in this engine
+    /// session (task 2.7). `None` for an unknown job, like [`Self::failures`].
+    ///
+    /// Never true for a job that is not terminal, or has no recorded
+    /// failures — see [`unreviewed_issues`]'s own docs for the exact rule
+    /// [`Self::queue_summary`]'s featured selection also uses.
+    pub fn has_unreviewed_issues(&self, id: JobId) -> Option<bool> {
+        let jobs = lock(&self.shared.jobs);
+        let record = jobs.get(&id.get())?;
+        Some(unreviewed_issues(record))
+    }
+
+    /// Record that this engine session has seen `id`'s issues as of
+    /// `version` — the failure count [`Self::failures`] reported when the
+    /// caller looked (`design.md` decision 4: "Viewing Issues sends
+    /// acknowledgement for the version actually displayed").
+    ///
+    /// `None` for an unknown job. Otherwise always `Some(())`: acknowledging
+    /// a version this job has not reached yet, or one it has long since
+    /// passed, is not an error — it just does or does not clear the
+    /// unreviewed flag, per the clamp below.
+    ///
+    /// Never touches `failures`, `state`, `control`, recovery or cancellation
+    /// — the one thing this changes is whether [`Self::has_unreviewed_issues`]
+    /// and [`Self::queue_summary`]'s featured selection still count this job
+    /// as needing a look. No lock beyond the one already held, no `touch`,
+    /// no event: acknowledgement is not an observable state change by the
+    /// crate's own event contract (`engine.rs` module docs), only a read-side
+    /// fact about this session.
+    pub fn acknowledge_issues(&self, id: JobId, version: u64) -> Option<()> {
+        let mut jobs = lock(&self.shared.jobs);
+        let record = jobs.get_mut(&id.get())?;
+        // Clamped to what this job has actually recorded: a version ahead of
+        // `failures.len()` cannot pre-silence a failure that has not
+        // happened yet (the "acknowledging a stale/future version" scenario
+        // stays honest either direction).
+        let clamped = version.min(record.failures.len() as u64);
+        record.acknowledged_issue_version = Some(clamped);
+        Some(())
+    }
+
     /// A bounded window over one job's failures.
     pub fn failures(&self, id: JobId, offset: u64, len: u32) -> Option<FailureWindow> {
         let jobs = lock(&self.shared.jobs);
@@ -2387,6 +2974,70 @@ impl Engine {
         Some(FailureWindow {
             failures: record.failures[start..end].to_vec(),
             total,
+        })
+    }
+
+    /// A bounded page over one job's file outcomes — pending rows read
+    /// straight from plan/cursor state, completed rows from the capped
+    /// retention ring (`design.md` decision 4, task 2.5). `len` is clamped to
+    /// [`MAX_FILE_OUTCOME_WINDOW`] regardless of what the caller asks for.
+    /// `None` for an unknown job, like [`Self::observation`].
+    pub fn file_outcomes(&self, id: JobId, offset: u64, len: u32) -> Option<FileOutcomeWindow> {
+        let len = len.min(MAX_FILE_OUTCOME_WINDOW);
+        let jobs = lock(&self.shared.jobs);
+        let record = jobs.get(&id.get())?;
+        let total = record.files_total;
+        let settled = record.files_settled_total;
+        // Nothing retained before this position: either it was evicted, or
+        // (a recovered job) it was never captured in this process. Either
+        // way, `Expired` — never a guess.
+        let retained_from = record
+            .file_outcome_rows
+            .front()
+            .map_or(settled, |row| row.file_index);
+        let start = offset.min(total);
+        let end = start.saturating_add(u64::from(len)).min(total);
+        let mut rows = Vec::with_capacity((end - start) as usize);
+        for index in start..end {
+            let row = if index < settled {
+                if index < retained_from {
+                    FileOutcomeRow::Expired
+                } else {
+                    let position = (index - retained_from) as usize;
+                    match record.file_outcome_rows.get(position) {
+                        Some(entry) => FileOutcomeRow::Settled {
+                            path: entry.path.clone(),
+                            result: entry.result,
+                        },
+                        // Structural fallback: `nth_pending_file`'s doc
+                        // comment above defends the identical assumption the
+                        // same way, for the identical reason — should not
+                        // happen when `total`/`retained_from` bookkeeping is
+                        // accurate, but this crate denies panics in
+                        // production code, so an index that ever turns out
+                        // to be wrong reports unavailable rather than
+                        // crashing a read query.
+                        None => FileOutcomeRow::Expired,
+                    }
+                }
+            } else {
+                let pending_index = index - settled;
+                match nth_pending_file(&record.items, record.cursor, pending_index) {
+                    Some(path) => FileOutcomeRow::Pending { path },
+                    // Structural fallback: `total`/`settled` promised a
+                    // file-shaped item here that the live plan no longer has.
+                    // Should not happen; report it as unavailable rather than
+                    // fabricating a path or panicking.
+                    None => FileOutcomeRow::Expired,
+                }
+            };
+            rows.push(row);
+        }
+        Some(FileOutcomeWindow {
+            rows,
+            total,
+            retained_from,
+            generation: record.generation,
         })
     }
 
@@ -2478,6 +3129,7 @@ impl Engine {
                     Some(record) if startable(record) => {
                         record.running = true;
                         record.state = JobState::Running;
+                        mark_execution_started(&self.shared, record);
                         self.shared.note_order(record);
                     }
                     // Somebody else claimed it between the two locks.
@@ -2515,6 +3167,7 @@ impl Engine {
                 Some(record) if startable(record) => {
                     record.running = true;
                     record.state = JobState::Running;
+                    mark_execution_started(&self.shared, record);
                     self.shared.note_order(record);
                 }
                 // Somebody else claimed it between the two locks.
@@ -2750,8 +3403,28 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                             WorkTotal::Unknown
                         },
                     });
+                    // A new item is a new sample window (task 2.6): this one
+                    // reset point covers resume (the redone item reassigns
+                    // `current_item` fresh here), item/provider transition
+                    // (every new item does) and recovery (the first item
+                    // taken after resuming assigns for the first time in this
+                    // process). Seeded with a real zero-byte sample rather
+                    // than left empty, so a rate can appear as soon as one
+                    // more qualifying sample lands, instead of always needing
+                    // two post-item-start chunk events.
+                    record.samples.clear();
+                    if streams_bytes {
+                        push_timing_sample(&mut record.samples, shared.clock.now(), 0);
+                    }
                 }
             }
+            // Whether a completed read of this track means every member's
+            // bytes have now been consumed — the read/publish boundary
+            // `Phase::Finalizing` must key off for a pack batch (see the
+            // `set_finalizing` comment below). `false` for every other
+            // action, so the extra comparison below is always skipped for
+            // the hot copy path.
+            let is_pack_member = item.action() == crate::ItemAction::PackMember;
             let announced = Arc::new(Mutex::new(0u64));
             let sink = {
                 let shared = Arc::clone(&shared);
@@ -2772,11 +3445,37 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                             // line above — the current-file track this feeds
                             // is the whole point of task 2.3/2.4, and it costs
                             // no extra lock acquisition to keep in step.
+                            let mut updated_transferred = None;
+                            // A pack batch's sink fires once per member, with
+                            // the cumulative total read so far — the same
+                            // number `current.total` holds once every member
+                            // has been read (see `current_item_total` above).
+                            // Reaching it here is the real read/publish
+                            // boundary: everything after this sink call in
+                            // `pack_and_publish_with_proof` is encode and the
+                            // one destination write, never another read.
+                            let mut reads_complete = false;
                             if let Some(current) = record.current_item.as_mut() {
                                 if let WorkTotal::Known(so_far) = current.transferred {
-                                    current.transferred =
-                                        WorkTotal::Known(so_far.saturating_add(delta));
+                                    let so_far = so_far.saturating_add(delta);
+                                    current.transferred = WorkTotal::Known(so_far);
+                                    updated_transferred = Some(so_far);
+                                    if is_pack_member {
+                                        if let WorkTotal::Known(total) = current.total {
+                                            reads_complete = so_far >= total;
+                                        }
+                                    }
                                 }
+                            }
+                            if reads_complete {
+                                record.finalizing = true;
+                            }
+                            // One more fixed-size ring push per chunk — no
+                            // allocation, no lock beyond the one already held,
+                            // no lock held across provider I/O (this closure
+                            // only runs after a chunk already landed).
+                            if let Some(so_far) = updated_transferred {
+                                push_timing_sample(&mut record.samples, shared.clock.now(), so_far);
                             }
                         }
                         shared.touch(&mut jobs, id)
@@ -2845,12 +3544,15 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 overwrite_backup,
             };
             let outcome = if item.action() == crate::ItemAction::PackMember {
-                // Reading is done; the archive encode-and-publish below is
-                // the one place this crate already does real post-transfer
-                // work before a job can complete. `Phase::Finalizing` reads
-                // this flag; nothing else does, and it is cleared whatever
-                // the outcome.
-                set_finalizing(&shared, id, true);
+                // `record.finalizing` is set from inside `sink` above, the
+                // moment its cumulative total reaches every member's summed
+                // bytes — the real boundary between "still reading" and the
+                // archive encode-and-publish, the one place this crate
+                // already does real post-transfer work before a job can
+                // complete. `Phase::Finalizing` reads this flag; nothing else
+                // sets it, and it is cleared here whatever the outcome —
+                // including a batch that never reaches full reads (skip,
+                // failure, interruption), where `sink` never sets it at all.
                 let result = execute_pack_members(&batch, &ctx);
                 set_finalizing(&shared, id, false);
                 result
@@ -2867,15 +3569,17 @@ fn run_job(shared: Arc<Shared>, id: u64) {
             1
         };
 
-        // Whether this item counts toward `FileOutcomes`: a directory-create
-        // or directory-remove step is a plan item but never a copied or
-        // removed file, and the guarded delete half of a cross-device move
-        // already had its file counted by the copy half that preceded it —
-        // counting it again would report one moved file as two
-        // (`FileOutcomes`' own docs, and the design's "Copy-then-delete move"
-        // requirement).
-        let count_as_file =
-            !item.action().makes_directory() && !item.removes_directory() && !item.is_guarded();
+        // Whether this item counts toward `FileOutcomes`: a directory-create,
+        // directory-remove or directory-move step is a plan item but never a
+        // copied, removed or moved file, and the guarded delete half of a
+        // cross-device move already had its file counted by the copy half
+        // that preceded it — counting it again would report one moved file
+        // as two (`FileOutcomes`' own docs, and the design's
+        // "Copy-then-delete move" requirement). Delegates to `is_file_item`
+        // rather than repeating its three predicates here — see that
+        // function's own docs on why "a file" cannot mean two different
+        // things in two different places.
+        let count_as_file = is_file_item(&item);
 
         // Fold the outcome back into the record. This is the checkpoint: the
         // item boundary, which is where the provider's atomic publish already
@@ -2927,14 +3631,31 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                     // and topping that up here would be exactly the
                     // fabricated "copied bytes" the no-invented-throughput
                     // scenario forbids.
+                    let mut had_stream = false;
                     if let Some(current) = record.current_item.as_mut() {
                         if let WorkTotal::Known(_) = current.transferred {
                             current.transferred = WorkTotal::Known(bytes);
+                            had_stream = true;
                         }
                     }
+                    if had_stream {
+                        push_timing_sample(&mut record.samples, shared.clock.now(), bytes);
+                    }
                     if count_as_file {
+                        let base_index = record.files_settled_total;
+                        for (offset, member) in batch.iter().enumerate() {
+                            push_file_outcome_row(
+                                &shared,
+                                record,
+                                base_index + offset as u64,
+                                member.target().display(),
+                                FileOutcomeResult::Succeeded,
+                            );
+                        }
                         record.files_succeeded =
                             record.files_succeeded.saturating_add(batch_len as u64);
+                        record.files_settled_total =
+                            record.files_settled_total.saturating_add(batch_len as u64);
                     }
                 }
                 Executed::Skipped => {
@@ -2951,8 +3672,20 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                     record.progress.items_done =
                         record.progress.items_done.saturating_add(batch_len as u64);
                     if count_as_file {
+                        let base_index = record.files_settled_total;
+                        for (offset, member) in batch.iter().enumerate() {
+                            push_file_outcome_row(
+                                &shared,
+                                record,
+                                base_index + offset as u64,
+                                member.target().display(),
+                                FileOutcomeResult::Skipped,
+                            );
+                        }
                         record.files_skipped =
                             record.files_skipped.saturating_add(batch_len as u64);
+                        record.files_settled_total =
+                            record.files_settled_total.saturating_add(batch_len as u64);
                     }
                 }
                 Executed::Failed(error) => {
@@ -2973,6 +3706,23 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                         error,
                     });
                     if count_as_file {
+                        let base_index = record.files_settled_total;
+                        push_file_outcome_row(
+                            &shared,
+                            record,
+                            base_index,
+                            item.target().display(),
+                            FileOutcomeResult::Failed,
+                        );
+                        for (offset, member) in batch.iter().enumerate().skip(1) {
+                            push_file_outcome_row(
+                                &shared,
+                                record,
+                                base_index + offset as u64,
+                                member.target().display(),
+                                FileOutcomeResult::Skipped,
+                            );
+                        }
                         record.files_failed = record.files_failed.saturating_add(1);
                         // The rest of a failed pack batch is recorded Skipped
                         // above (never attempted), so it belongs in the
@@ -2980,6 +3730,8 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                         record.files_skipped = record
                             .files_skipped
                             .saturating_add(batch_len.saturating_sub(1) as u64);
+                        record.files_settled_total =
+                            record.files_settled_total.saturating_add(batch_len as u64);
                     }
                     if record.spec.error_policy == helm_api::ErrorPolicy::Stop {
                         record.state = JobState::Failed;
@@ -3011,10 +3763,29 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                         error,
                     });
                     if count_as_file {
+                        let base_index = record.files_settled_total;
+                        push_file_outcome_row(
+                            &shared,
+                            record,
+                            base_index,
+                            item.target().display(),
+                            FileOutcomeResult::Failed,
+                        );
+                        for (offset, member) in batch.iter().enumerate().skip(1) {
+                            push_file_outcome_row(
+                                &shared,
+                                record,
+                                base_index + offset as u64,
+                                member.target().display(),
+                                FileOutcomeResult::Skipped,
+                            );
+                        }
                         record.files_failed = record.files_failed.saturating_add(1);
                         record.files_skipped = record
                             .files_skipped
                             .saturating_add(batch_len.saturating_sub(1) as u64);
+                        record.files_settled_total =
+                            record.files_settled_total.saturating_add(batch_len as u64);
                     }
                     if record.spec.error_policy == helm_api::ErrorPolicy::Stop {
                         record.state = JobState::Failed;
@@ -3085,6 +3856,12 @@ fn run_job(shared: Arc<Shared>, id: u64) {
             // when the next item is a guarded step that skips straight to
             // `Executed::Skipped` and never sets `current_item` for itself.
             record.current_item = None;
+            // `record`'s borrow ends above; only `jobs` itself is touched
+            // from here, so this may reach into any job's ring, not only the
+            // one just checkpointed — exactly what engine-wide (as opposed to
+            // per-job) eviction needs. Cheap when nothing is over cap: one
+            // atomic load and an early return.
+            evict_global_outcomes(&shared, &mut jobs);
             let event = shared.touch(&mut jobs, id);
             (event, stop)
         };
@@ -3422,6 +4199,7 @@ fn start_next(shared: &Arc<Shared>) {
             Some(record) if startable(record) => {
                 record.running = true;
                 record.state = JobState::Running;
+                mark_execution_started(shared, record);
                 shared.note_order(record);
             }
             _ => return,
@@ -3662,5 +4440,184 @@ mod mount_use_tests {
         engine.cancel(id).expect("cancel");
         engine.wait(id);
         assert_eq!(engine.job_using_path(&vp("/nas/Storage")), None);
+    }
+}
+
+/// Minor 1 (task 2.5) of the group-2 review: `Engine::file_outcomes` must
+/// never index its retention ring directly. `VecDeque`'s `Index` panics out
+/// of bounds, and this crate denies panics in production code. The
+/// invariant that keeps `position` in range holds on every real path (the
+/// reviewer traced it and confirmed so), so proving the guard needs the same
+/// technique `conflict_precedence_tests`/`mount_use_tests` above already
+/// use: reach into `JobRecord`'s private fields, from this same module, to
+/// construct a state the public API cannot reach on its own.
+#[cfg(test)]
+mod file_outcome_window_panic_guard_tests {
+    use super::*;
+    use crate::{JobRequest, JobSpec};
+    use helm_testkit::FakeVfs;
+    use helm_vfs::VPath;
+
+    fn vp(path: &str) -> VPath {
+        VPath::parse(path).expect("path")
+    }
+
+    /// `files_settled_total` says two files settled; the ring is made to
+    /// remember only one, without adjusting that count — the exact shape a
+    /// future refactor could still produce by accident, since nothing but
+    /// this file's own discipline keeps them in step. Row 0 stays genuinely
+    /// retained; row 1's `position` now points past the ring's end, and must
+    /// read back `Expired`, not panic and not fabricate a guess.
+    #[test]
+    fn a_desynced_outcome_ring_reports_expired_rather_than_panicking() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .file_with_content("/a.bin", vec![1, 2, 3])
+                .file_with_content("/b.bin", vec![4, 5, 6])
+                .dir("/dst")
+                .build(),
+        );
+        let engine = Engine::new(vfs as Arc<_>, |_| {});
+        let id = engine
+            .submit(JobSpec::new(
+                JobRequest::Copy {
+                    sources: vec![vp("/a.bin"), vp("/b.bin")],
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Fail,
+            ))
+            .expect("submit");
+        assert_eq!(engine.wait(id), Some(JobState::Completed));
+
+        {
+            let mut jobs = lock(&engine.shared.jobs);
+            let record = jobs.get_mut(&id.get()).expect("the completed job");
+            assert_eq!(
+                record.files_settled_total, 2,
+                "fixture precondition: two files must have really settled"
+            );
+            assert_eq!(
+                record.file_outcome_rows.len(),
+                2,
+                "fixture precondition: both rows still retained before the desync"
+            );
+            // Desync: forget the ring's second row without telling
+            // `files_settled_total` — `retained_from` (derived from the
+            // ring's own front, unaffected by a `pop_back`) stays 0, so
+            // index 1 now maps to a `position` the ring no longer has.
+            record.file_outcome_rows.pop_back();
+        }
+
+        let window = engine
+            .file_outcomes(id, 0, 2)
+            .expect("file outcomes window");
+        assert!(
+            matches!(window.rows[0], FileOutcomeRow::Settled { .. }),
+            "row 0 is still genuinely retained: {:?}",
+            window.rows[0]
+        );
+        assert!(
+            matches!(window.rows[1], FileOutcomeRow::Expired),
+            "row 1's retained detail is gone; this must read as Expired, \
+             never panic and never fabricate a Settled or Pending guess: {:?}",
+            window.rows[1]
+        );
+    }
+}
+
+/// Minor 2 (task 2.6) of the group-2 review: `samples` must not grow during
+/// a job's first `MAX_TIMING_SAMPLES` chunks. Every `JobRecord` construction
+/// site now seeds it with `VecDeque::with_capacity(MAX_TIMING_SAMPLES)`
+/// instead of `VecDeque::new()`, so `push_timing_sample`'s doc claim of "no
+/// allocation on the steady-state path" is true from the very first push,
+/// not only once warm-up happens to have filled the ring. Checked at all
+/// three sites `JobRecord` is ever built at: a fresh submission
+/// (`Engine::submit_inner`), `JobRecord::recovered`, and
+/// `reverse_job_record`.
+#[cfg(test)]
+mod samples_capacity_tests {
+    use super::*;
+    use crate::undo::{UndoOrigin, UndoReceipt};
+    use crate::{JobRequest, JobSpec};
+    use helm_testkit::FakeVfs;
+    use helm_vfs::VPath;
+
+    fn vp(path: &str) -> VPath {
+        VPath::parse(path).expect("path")
+    }
+
+    #[test]
+    fn a_freshly_submitted_jobs_sample_ring_is_pre_sized() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .file_with_content("/a.bin", vec![1])
+                .dir("/dst")
+                .build(),
+        );
+        let engine = Engine::new(vfs as Arc<_>, |_| {});
+        let id = engine
+            .submit(JobSpec::new(
+                JobRequest::Copy {
+                    sources: vec![vp("/a.bin")],
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Fail,
+            ))
+            .expect("submit");
+        let jobs = lock(&engine.shared.jobs);
+        let record = jobs.get(&id.get()).expect("job");
+        assert_eq!(
+            record.samples.capacity(),
+            MAX_TIMING_SAMPLES,
+            "a freshly submitted job's ring must start at its final \
+             capacity, not grow into it: {}",
+            record.samples.capacity()
+        );
+    }
+
+    #[test]
+    fn a_recovered_jobs_sample_ring_is_pre_sized() {
+        let record = JobRecord::recovered(crate::journal::RecoveredJob {
+            deferred_scan: false,
+            id: JobId::new(1),
+            request: JobRequest::Copy {
+                sources: Vec::new(),
+                destination: vp("/dst"),
+            },
+            conflict: ConflictPolicy::Fail,
+            error: helm_api::ErrorPolicy::Continue,
+            items: Vec::new(),
+            cursor: 0,
+            state: JobState::Completed,
+            items_done: 0,
+            bytes_done: 0,
+            failures: 0,
+            skipped: 0,
+            for_the_rest: None,
+            in_flight: Vec::new(),
+            exact: true,
+            undo_effects: Vec::new(),
+            undo_unavailable_reasons: Vec::new(),
+            reverse_items: Vec::new(),
+        });
+        assert_eq!(
+            record.samples.capacity(),
+            MAX_TIMING_SAMPLES,
+            "a recovered job's ring must start at its final capacity too: {}",
+            record.samples.capacity()
+        );
+    }
+
+    #[test]
+    fn a_reverse_jobs_sample_ring_is_pre_sized() {
+        let receipt = UndoReceipt::new(JobId::new(1), UndoOrigin::Copy, 1, Vec::new());
+        let record = reverse_job_record(&receipt, Vec::new(), false);
+        assert_eq!(
+            record.samples.capacity(),
+            MAX_TIMING_SAMPLES,
+            "an engine-created undo job's ring must start at its final \
+             capacity too: {}",
+            record.samples.capacity()
+        );
     }
 }

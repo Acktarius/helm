@@ -136,10 +136,11 @@ enum Record {
         target: PathRecord,
         bytes: u64,
         guarded: bool,
-        /// `PlanItem::removes_directory` — absent in journals written before
+        /// `PlanItem::is_directory_step` — absent in journals written before
         /// this field existed, which reads back as `false` (a directory
-        /// removal from an old journal is undercounted as a file until it
-        /// next gets replanned; never overcounted, and never a panic).
+        /// removal or move from an old journal is undercounted as a file
+        /// until it next gets replanned; never overcounted, and never a
+        /// panic).
         #[serde(default)]
         is_dir: bool,
     },
@@ -607,7 +608,7 @@ impl Journal {
                 target: PathRecord::of(item.target()),
                 bytes: item.bytes(),
                 guarded: item.is_guarded(),
-                is_dir: item.removes_directory(),
+                is_dir: item.is_directory_step(),
             })?;
         }
         self.write_record(&Record::Planned { job: job.get() })?;
@@ -638,7 +639,7 @@ impl Journal {
                     target: PathRecord::of(item.target()),
                     bytes: item.bytes(),
                     guarded: item.is_guarded(),
-                    is_dir: item.removes_directory(),
+                    is_dir: item.is_directory_step(),
                 })?;
             }
             self.write_record(&Record::Planned { job: job.get() })?;
@@ -743,7 +744,7 @@ impl Journal {
                     target: PathRecord::of(item.target()),
                     bytes: item.bytes(),
                     guarded: item.is_guarded(),
-                    is_dir: item.removes_directory(),
+                    is_dir: item.is_directory_step(),
                 })
                 .collect(),
         })
@@ -1436,11 +1437,18 @@ fn rebuild(
             target,
             bytes,
         ),
-        ItemAction::MoveEntry => PlanItem::move_entry(
-            source.map_or_else(empty_path, PathRecord::to_vpath),
-            target,
-            bytes,
-        ),
+        ItemAction::MoveEntry => {
+            let item = PlanItem::move_entry(
+                source.map_or_else(empty_path, PathRecord::to_vpath),
+                target,
+                bytes,
+            );
+            if is_dir {
+                item.as_directory()
+            } else {
+                item
+            }
+        }
         ItemAction::Remove => {
             let item = PlanItem::remove(target, bytes);
             if is_dir {

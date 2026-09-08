@@ -231,10 +231,11 @@ pub struct PlanItem {
     bytes: u64,
     collision: Option<Collision>,
     guarded: bool,
-    /// Known at scan time for [`ItemAction::Remove`] only — the scan already
-    /// has `Metadata::is_dir`/`FileType` in hand for every removed entry
-    /// (`plan.rs`'s delete walk). Meaningless for every other action; never
-    /// read except through [`Self::removes_directory`].
+    /// Known at scan time for [`ItemAction::Remove`] (the delete walk) and
+    /// [`ItemAction::MoveEntry`] (`scan_move`/the `Rename` request arm) —
+    /// both already have `Metadata::is_dir`/`FileType` in hand for their
+    /// target before the item is built. Meaningless for every other action;
+    /// never read except through [`Self::is_directory_step`].
     is_dir: bool,
 }
 
@@ -374,24 +375,29 @@ impl PlanItem {
         self.guarded
     }
 
-    /// Record that the scan already knows this [`ItemAction::Remove`]'s
-    /// target is a directory.
+    /// Record that the scan already knows this item's target (a `Remove`) or
+    /// source (a `MoveEntry`) is a directory.
     ///
     /// Meaningless on any other action — nothing reads the flag except
-    /// [`Self::removes_directory`], which is itself gated on
-    /// [`ItemAction::Remove`].
+    /// [`Self::is_directory_step`], and only `Remove`/`MoveEntry` scan sites
+    /// ever call this.
     pub fn as_directory(mut self) -> Self {
         self.is_dir = true;
         self
     }
 
-    /// Whether this item removes a directory rather than a file.
+    /// Whether this item's own entry is a directory rather than a file —
+    /// action-agnostic, so it answers the same question for a directory
+    /// `Remove` and a directory `MoveEntry`/`Rename` alike.
     ///
-    /// A directory-removal step is a plan item, but it is never a *copied* or
-    /// *removed file* for [`crate::FileOutcomes`]' purposes — the same
-    /// exclusion `ItemAction::makes_directory` already gives the create side.
-    pub fn removes_directory(&self) -> bool {
-        self.action == ItemAction::Remove && self.is_dir
+    /// A directory-shaped step is a plan item, but it is never a *copied*,
+    /// *moved* or *removed file* for [`crate::FileOutcomes`]' purposes — the
+    /// same exclusion `ItemAction::makes_directory` already gives the create
+    /// side. Only ever `true` where a scan site explicitly bound real
+    /// directory metadata via [`Self::as_directory`]; every other item
+    /// (including every non-`Remove`/`MoveEntry` action) reads `false`.
+    pub fn is_directory_step(&self) -> bool {
+        self.is_dir
     }
 
     /// Record that something already exists where this item would land.

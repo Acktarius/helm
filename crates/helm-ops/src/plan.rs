@@ -79,6 +79,9 @@ pub fn scan(provider: &dyn VfsProvider, spec: &JobSpec) -> Result<Plan> {
         JobRequest::Rename { from, to } => match provider.metadata(from) {
             Ok(meta) => {
                 let mut item = PlanItem::move_entry(from.clone(), to.clone(), meta.size);
+                if meta.is_dir() {
+                    item = item.as_directory();
+                }
                 if let Some(collision) = look_for_collision(provider, to) {
                     item = item.with_collision(collision);
                 }
@@ -469,11 +472,13 @@ fn scan_move(
         return;
     };
     match provider.metadata(source) {
-        Ok(meta) => items.push(with_collision(
-            provider,
-            PlanItem::move_entry(source.clone(), target.clone(), meta.size),
-            &target,
-        )),
+        Ok(meta) => {
+            let mut item = PlanItem::move_entry(source.clone(), target.clone(), meta.size);
+            if meta.is_dir() {
+                item = item.as_directory();
+            }
+            items.push(with_collision(provider, item, &target));
+        }
         Err(error) => errors.push(ScanError {
             path: source.clone(),
             error,
