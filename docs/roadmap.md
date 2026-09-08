@@ -200,6 +200,18 @@ queue/history, individually actionable progress and core-backed file-transfer
 details. This is planned everyday-use work; its artifacts do not establish a
 completed feature or a release commitment.
 
+The same plan now schedules three networking changes after operations:
+[workspace-network-browser](../openspec/changes/workspace-network-browser/proposal.md)
+for compact Locations and Network/server routes,
+[workspace-network-connections](../openspec/changes/workspace-network-connections/proposal.md)
+for shared attempts, stable saved records and unified setup, then
+[workspace-network-recovery](../openspec/changes/workspace-network-recovery/proposal.md)
+for retained remote tabs, local startup readiness and provider-aware job recovery.
+Their artifacts are complete and implementation is pending. Each includes shared
+core/API/CLI work and desktop acceptance; SFTP and OS-assisted SMB remain the
+provider split. This follows the shipped networking baseline without reopening it
+or assigning a release number.
+
 1. **Complete everyday use and release hardening:** R16, essential R17 actions,
    and R18/G1–G5. Fix outside-user blockers, document support, and demonstrate
    large-directory speed without introducing navigation regressions.

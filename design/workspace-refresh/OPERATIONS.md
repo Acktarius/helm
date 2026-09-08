@@ -14,6 +14,11 @@ Artifacts are complete; execution follows workspace-shell-redesign as order 5
 in [PLAN.md](PLAN.md). The checklist below remains the design acceptance map;
 the OpenSpec task list is the implementation tracker.
 
+Downstream [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md)
+will add provider-owned retry observation and location links to these same
+bands/queue/details after the browser and connections changes. This keeps one
+operation queue and truthful job outcomes; it adds no tasks to this change.
+
 ## Direction
 
 Keep current work visible, make every control belong to one operation, and let

@@ -12,8 +12,11 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 3 | [workspace-pane-redesign](../../openspec/changes/archive/2026-09-07-workspace-pane-redesign/proposal.md) | Reference-matched panes, filenames, icons, state styling and capacity footer — **archived 2026-09-07** | 2 |
 | 4 | [workspace-shell-redesign](../../openspec/changes/workspace-shell-redesign/proposal.md) | Toolbar, activity/shortcut bars and whole-window visual acceptance | 3 |
 | 5 | [workspace-operations-redesign](../../openspec/changes/workspace-operations-redesign/proposal.md) | Individual operation bands, active-first queue/history, core-backed transfer details and four-view acceptance — **planned; artifacts complete** | 4 completed and synced |
+| 6 | [workspace-network-browser](../../openspec/changes/workspace-network-browser/proposal.md) | Compact Locations, typed Network/server tabs, bounded discovery/share browsing and session route migration — **planned; artifacts complete** | 5 completed and synced |
+| 7 | [workspace-network-connections](../../openspec/changes/workspace-network-connections/proposal.md) | Stable saved IDs, shared connection attempts, unified editor, trust/sign-in and saved management — **planned; artifacts complete** | 6 completed and synced |
+| 8 | [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | Retained unavailable remote tabs, prompt local restore, SFTP retry observation and truthful job recovery — **planned; artifacts complete** | 7 completed and synced |
 
-Changes 0–3 are archived. 4 is in progress; its routing, toolbar, shortcut and activity-strip tasks have implementation checkpoints. Final acceptance remains tracked in its tasks. Change 5 has a complete proposal, design, five capability deltas and implementation tasks; it follows 4. OpenSpec artifact readiness does not waive these dependencies. Keep implementation sequential because these changes share tokens, CSS and main-window wiring. Read the dependency by slug under active changes or its dated archive after it is completed.
+Changes 0–3 are archived. 4 is in progress; its routing, toolbar, shortcut and activity-strip tasks have implementation checkpoints. Final acceptance remains tracked in its tasks. Changes 5–8 have complete proposals, designs, capability deltas and implementation tasks; implementation follows the table order. OpenSpec artifact readiness does not waive these dependencies. Keep implementation sequential because these changes share routes, API contracts, CSS and main-window wiring. Read the dependency by slug under active changes or its dated archive after it is completed.
 
 ## Operations extension — September 8, 2026
 
@@ -50,14 +53,25 @@ panes, saved records and failure states. [NETWORK-MOCKUPS.md](NETWORK-MOCKUPS.md
 is the visual walkthrough; [network-prompts.json](network-prompts.json) preserves
 the generation inputs.
 
-This is a design package for review, not an approved implementation target.
-It preserves native SFTP and OS-assisted SMB, but proposes shared contract work:
-stable saved IDs, bounded catalogue queries, observable attempts, safe late-result
-handling and retained unavailable remote routes. Create an OpenSpec change
-before implementing. **Proposed order 6 follows shell (4) and operations (5)**
-because recovery links into job states; implementation artifacts are not yet
-created. No existing task is reopened or marked complete. Design-pass e2e is
-notApplicable because no runtime behavior changed.
+Three implementation changes now track this design. Each includes core/API/CLI,
+desktop behavior, migration where needed, and its own product/visual acceptance:
+
+| Change | Implementation tasks | Mockup ownership |
+| --- | --- | --- |
+| 6 — Network browser | [24 tasks](../../openspec/changes/workspace-network-browser/tasks.md) | N01–N05, N17, N19, N22 |
+| 7 — Connection setup and management | [28 tasks](../../openspec/changes/workspace-network-connections/tasks.md) | N06–N12, N15–N16, N18, N20–N21; integrates N19 |
+| 8 — Remote recovery | [27 tasks](../../openspec/changes/workspace-network-recovery/tasks.md) | N13–N14 and recovery variants; final N01–N22 walkthrough |
+
+Browser first establishes typed routes and bounded navigation while keeping the
+current setup path reachable. Connections then replaces setup and adds stable
+records and shared attempts. Recovery consumes both and the operations detail
+contract. This split keeps each change independently verifiable without splitting
+core logic from its user-facing result. Native SFTP and OS-assisted SMB remain.
+
+Artifacts are complete; all implementation tasks remain unchecked. The 22 images
+remain proposed references awaiting visual review and do not replace the original
+approved shell/settings targets. No existing task is reopened or marked complete.
+Planning e2e is notApplicable because no runtime behavior changed.
 
 ## Visual authority
 

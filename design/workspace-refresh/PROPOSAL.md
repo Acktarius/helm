@@ -14,8 +14,12 @@ September 8 networking extension: [Network locations redesign](NETWORKING.md)
 and [22-screen visual walkthrough](NETWORK-MOCKUPS.md). The proposal replaces
 the overloaded network popover with a compact switcher and pane-based browsing,
 unifies setup/editing, and defines explicit connection, trust and recovery states.
-It retains SFTP and OS-assisted SMB. These new images await review; proposed
-core/session changes require a later OpenSpec change before implementation.
+It retains SFTP and OS-assisted SMB. Implementation is tracked by
+[browser](../../openspec/changes/workspace-network-browser/proposal.md),
+[connections](../../openspec/changes/workspace-network-connections/proposal.md),
+then [recovery](../../openspec/changes/workspace-network-recovery/proposal.md)
+after operations. Artifacts are complete; implementation is pending and these
+new images retain their proposed status awaiting visual review.
 
 September 8 extension: [Operations redesign](OPERATIONS.md), with mockups for
 [one](operations-single.png), [two](operations-two.png),
@@ -70,7 +74,7 @@ Settings search and the live sample are included in the approved delivery, becau
 3. Panes: match file-type cues, selection/cursor states, breadcrumb/filter, complete filenames and footer hierarchy; verify density and listing behavior.
 4. Main-window controls and whole-window acceptance: toolbar, activity strip, shortcuts and final visual/product-loop evidence. See PLAN.md for dependencies and gates.
 
-The four original workspace changes plus the operations follow-on define this delivery; see PLAN.md for status and dependencies. The operations change includes core-backed progress, active/history views and the detailed dialog, not just restyling. This planning work does not implement or archive a change.
+The four original workspace changes, operations follow-on and three networking changes define this delivery; see PLAN.md for status and dependencies. Operations includes core-backed progress, active/history views and the detailed dialog. Networking includes typed routes, shared connection attempts and retained remote recovery. This planning work does not implement or archive a change.
 
 ## Evidence reviewed
 

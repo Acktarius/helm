@@ -9,14 +9,25 @@
   ADR-0091 · [roadmap.md](roadmap.md) R12 ·
   [user-guide.md](user-guide.md) § Connections and network locations
 
-This document records where Helm's networking stands today and the proposed later
-slices. Slices 1–8 now ship: visible discovery, truthful remote pane identity, cached
+This document records the shipped networking baseline. Slices 1–8 now ship:
+visible discovery, truthful remote pane identity, cached
 network availability, a live desktop discovery cache, broader DNS-SD plus bounded
 WS-Discovery, OS-assisted SMB handoff, reconnect-before-restore under ADR-0091, and one
 typed manual/discovered network-location setup surface. Server/share controls now add
 explicit share browsing, separate per-share connection/disconnection, and opt-in saving.
 Saved SFTP reconnect precedes session restore, and missing remote mounts fail closed
 instead of resolving through a same-shaped local path.
+
+**September 8 workspace follow-on:** the [network redesign](../design/workspace-refresh/NETWORKING.md)
+is now planned as [workspace-network-browser](../openspec/changes/workspace-network-browser/proposal.md),
+[workspace-network-connections](../openspec/changes/workspace-network-connections/proposal.md)
+and [workspace-network-recovery](../openspec/changes/workspace-network-recovery/proposal.md),
+in that order after shell and operations. All three have proposal/design/specs/tasks;
+implementation is pending. The [delivery plan](../design/workspace-refresh/PLAN.md)
+and [22-state walkthrough](../design/workspace-refresh/NETWORK-MOCKUPS.md) track
+the new navigation, setup and recovery experience. The recovery change explicitly
+proposes local readiness before remote completion and unavailable remote tabs;
+the startup/fallback description below remains the current shipped behavior.
 
 ---
 

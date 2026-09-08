@@ -43,7 +43,11 @@ Match the reference's rectangular panes, gently rounded compact controls, corner
   status per context and fixed row actions; reserve capacity for file-pane
   footers. Keep discovered services, saved shortcuts and concrete mounts distinct
   in core. [22 mockups](NETWORK-MOCKUPS.md) are proposed references, not runtime
-  evidence or approval to replace the existing provider split.
+  evidence or approval to replace the existing provider split. Implementation
+  follows operations in three changes: [browser](../../openspec/changes/workspace-network-browser/proposal.md),
+  [connections](../../openspec/changes/workspace-network-connections/proposal.md)
+  and [recovery](../../openspec/changes/workspace-network-recovery/proposal.md).
+  Their artifacts are complete; [PLAN.md](PLAN.md) owns sequencing and status.
 - **Toolbar:** group navigation and common file tools; commands target the focused pane. Preserve the menu, command palette, and familiar shortcuts.
 - **Listings:** keep cursor and selection independent in both panes. Use existing Phosphor control icons and the themed file-icon work already underway.
 - **Operations:** the September 8 [operations extension](OPERATIONS.md) proposes individually actionable single/two-operation bands, an active-first queue with separate History, and a transfer-details dialog. Each unfinished operation has its own labelled track and aligned state-valid controls. Details adds separate overall/current-file progress, paths, measured rate/time and bounded file outcomes; missing backend fields are explicit implementation work. Preserve pause, cancellation, conflicts, failures, recovery and global Undo. The new mockups await review and are not runtime evidence.

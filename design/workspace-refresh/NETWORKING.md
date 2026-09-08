@@ -5,6 +5,13 @@ This extends workspace-refresh using its Daylight/Night identity. It preserves
 the approved shell and settings references. The user requested a better network
 model and mockups after supplying four screenshots of the running application.
 
+Implementation artifacts are complete in three sequential OpenSpec changes:
+[browser](../../openspec/changes/workspace-network-browser/proposal.md),
+[connections](../../openspec/changes/workspace-network-connections/proposal.md)
+and [recovery](../../openspec/changes/workspace-network-recovery/proposal.md).
+See [delivery and verification](#delivery-and-verification) for tasks and screen
+ownership; implementation remains pending after shell and operations.
+
 ## Recommendation
 
 Make network navigation feel like file navigation: use a small Locations switcher
@@ -387,30 +394,28 @@ captures; the Daylight concepts do not certify their contrast.
 
 ## Delivery and verification
 
-This is design work only: runtime e2e is **notApplicable — no product code or
-contracts changed**. Before implementation, create an OpenSpec change scoped to
-these decisions; do not silently reinterpret an existing completed shell task.
-Recommended order is after shell and operations, because recovery shares pane
-routes and operation-state presentation. Work below is proposed, not completed.
+Implementation is tracked by three sequential OpenSpec changes after shell and
+operations, orders 6–8 in [PLAN.md](PLAN.md). Their artifacts are complete;
+implementation is pending. Planning e2e is **notApplicable — no runtime behavior
+changed**. Proposed deltas do not change the current shipped contracts or image
+approval status, and no completed shell task is reopened.
 
-1. **Core model and headless slice:** stable records/migration, bounded catalogue,
-   exact identity, capabilities and typed Network routes. Prove a CLI session
-   opens two distinct SMB fixture shares and reads each marker; alias/rename
-   tests preserve identity and legacy records.
-2. **Attempt lifecycle:** bounded workers, stage events, cancellation, pane intent
-   guards and separate save/open outcomes. Prove a delayed mount cannot hijack a
-   navigated tab, old browse results cannot replace a newer server, and unrelated
-   local listing/commands continue while remote work is pending.
-3. **Navigation and setup:** compact switcher, Network/server tabs, shared editor,
-   sign-in/trust steps and Saved manager. Cover keyboard focus, empty/partial
-   results, protocol ambiguity, persistence failure and unsupported capabilities.
-4. **Recovery:** unavailable route/session migration, current SFTP retry
-   observation, busy disconnect and operation links. Prove byte-exact fixture
-   transfer through disconnect where supported; unsafe resume remains refused.
-5. **Visual/product acceptance:** drive the existing native harness at both
-   desktop sizes and pane splits, with Daylight/Night/Dark/System, long names,
-   density/icon variants and the N01–N22 state map. Record real captures and
-   differences under `evidence/<implementation-change>/`.
+| Change | Design and implementation tracker | Acceptance |
+| --- | --- | --- |
+| [workspace-network-browser](../../openspec/changes/workspace-network-browser/proposal.md) | [Design](../../openspec/changes/workspace-network-browser/design.md) · [tasks](../../openspec/changes/workspace-network-browser/tasks.md) | N01–N05, N17, N19, N22; typed routes, session migration, exact share markers, bounded catalogue and nonblocking browse |
+| [workspace-network-connections](../../openspec/changes/workspace-network-connections/proposal.md) | [Design](../../openspec/changes/workspace-network-connections/design.md) · [tasks](../../openspec/changes/workspace-network-connections/tasks.md) | N06–N12, N15–N16, N18, N20–N21; N19 integration, stable IDs, one editor, shared attempts, trust, save failure and busy refusal |
+| [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | [Design](../../openspec/changes/workspace-network-recovery/design.md) · [tasks](../../openspec/changes/workspace-network-recovery/tasks.md) | N13–N14 and recovery variants; retained remote intent, local startup readiness, provider retry and byte-exact transfer outcome |
+
+Every slice includes shared contracts, CLI domain-effect checks and desktop
+acceptance. Browser deliberately keeps the existing setup path until connections
+lands; recovery explicitly changes the previous remote fallback and startup
+ordering only after both predecessors complete and sync. The task lists are the
+execution authority; the state map above remains the design acceptance map.
+
+Each change drives the existing native harness at both desktop sizes and pane
+splits, with Daylight/Night/Dark/System, long names and density/icon variants.
+Record real captures and differences under `evidence/<implementation-change>/`.
+The recovery change closes with the complete N01–N22 walkthrough.
 
 Trace `helm-core`, `helm-api` snapshots, `helm-platform` adapters, `helm-vfs`
 recovery, `helm-ops` state, `helm-cli`, desktop, TUI and session loaders. Update
@@ -435,8 +440,10 @@ and OS command output that could contain them. Raw mount paths belong only in
 explicit details and diagnostics.
 
 The recommended choices are pane-based discovery, explicit shortcut identity,
-one core attempt model, and retained unavailable remote routes. They require
-OpenSpec and an ADR when implemented because they change shared boundaries and
-restore behavior. Current ADRs remain authoritative until then. Defer native
+one core attempt model, and retained unavailable remote routes. The three changes
+above track those decisions, with ADR judgment at implementation/archive because
+they change shared boundaries and restore behavior. Recovery explicitly amends
+ADR-0091's startup ordering and remote fallback. Current ADRs remain authoritative
+until then. Defer native
 SMB replacement, new protocols, background transfer daemons, automatic OS
 mounting of discovered servers, secret export and unproven resume support.
