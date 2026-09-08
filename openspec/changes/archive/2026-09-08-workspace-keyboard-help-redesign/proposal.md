@@ -44,3 +44,38 @@ shared contract rather than only presenting it.
 Depends on `workspace-settings-menu-redesign` completed and synced, which itself
 follows the shell. Operations and networking are not prerequisites. Planning e2e:
 notApplicable — artifacts only; implementation and visual approval remain pending.
+
+## Implementation outcome
+
+Implemented and archived 2026-09-08. The planning-time `notApplicable` above
+covered that artifacts-only pass; the implementation ran the real loops.
+
+**e2e: pass (Linux, packaged WebKit release binary).**
+`e2e/keyboard-help-redesign.spec.ts` (6 tests) drives F1 → row details →
+Customize this shortcut → exact Keymap command → rebind → Back, and reads the
+changed binding back through `helm-cli keymap list` against the stores the
+window writes, then restores the fixture binding. It also proves armed capture
+takes a destructive command's chord without running it, that no Help row
+executes file work, and that filters reset on an independent reopening.
+`e2e/live-keymap-help.spec.ts` (3) and
+`e2e/visual-keyboard-help-redesign.spec.ts` (1) also pass; the visual run
+captured K01–K05 and K09–K12 plus neutral Dark, both System resolutions,
+960×720, a short window and 200% text, with measured geometry and contrast in
+`design/workspace-refresh/evidence/workspace-keyboard-help-redesign/comparison.json`.
+
+**Recorded limits, not passes:** K06 (loading), K07 (failed query), K08 (empty
+registry) and the missing-Keymap-target state have no supported runtime seam in
+the shipped product; each is covered by `helpLoad.test.ts` / `keymap.test.ts`
+and recorded as a limit in `comparison.json`. Enter-activation of a disclosure
+is asserted structurally because the Tauri bridge dispatches untrusted key
+events, for which WebKit runs no default action.
+
+Frontend: 233 files / 2022 vitest tests pass, plus `tsc --noEmit` and the
+contrast / row-motion / icon-clamp gates. No Rust changed, so no
+package-scoped `cargo` run was required; `Query::Commands`, every command id
+and the CLI/TUI contracts are untouched. No soak targets were run.
+
+## Decision record
+
+This change is recorded as ADR-0103 (docs/adr/0103-help-groups-registry-metadata-without-refiling-it.md)
+and ADR-0104 (docs/adr/0104-one-shell-owned-context-for-dialog-handoffs.md).

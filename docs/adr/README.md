@@ -106,3 +106,5 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0100 | Pane redesign densifies the row grid and splits chrome icons from listing icons | Accepted | 2026-09-07 |
 | 0101 | The toolbar is one global strip that resolves its pane at activation | Accepted | 2026-09-08 |
 | 0102 | Chrome never reads larger than the listing it describes | Accepted | 2026-09-08 |
+| 0103 | Help groups registry metadata for reading, and never re-files it in core | Accepted | 2026-09-08 |
+| 0104 | A dialog handoff is owned by the shell, not by either dialog | Accepted | 2026-09-08 |
