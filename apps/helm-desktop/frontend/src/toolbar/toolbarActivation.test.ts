@@ -7,11 +7,11 @@ import { createToolbarActivation } from "./toolbarActivation";
  * Group 1 red tests for "toolbar active-pane routing"
  * (workspace-shell-redesign tasks.md 1.2, item 1).
  *
- * `createToolbarActivation` does not exist yet in a working form — it throws
- * (see toolbarActivation.ts). These tests fail today for that reason and
- * would also fail against a no-op implementation (one that never calls
- * `dispatch`, or one that reads the active pane once at creation instead of
- * per-activation) once group 2 replaces the throw with real code.
+ * Written as group-1 RED tests, when `createToolbarActivation` was a throwing
+ * stub — they failed for that reason. Group 2 replaced the throw with real
+ * code and they pass now. They still discriminate: each would fail against a
+ * no-op implementation (one that never calls `dispatch`, or one that reads the
+ * active pane once at creation instead of per-activation).
  */
 describe("toolbar active-pane routing", () => {
   it("resolves the active pane at activation time, not when the handler was created", async () => {

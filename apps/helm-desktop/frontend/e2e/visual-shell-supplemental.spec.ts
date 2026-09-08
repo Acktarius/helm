@@ -1439,7 +1439,7 @@ test.describe("shell redesign supplemental acceptance", () => {
     //
     // Deferral 02-5 asked for this "with the toolbar clipped to glyphs only".
     // That stage is now unreachable by construction: the glyph-only breakpoint
-    // is 24rem/384px and the window's declared `minWidth` is 720px, so the WM
+    // is 24rem/384px and the window's declared `minWidth` is 900px, so the WM
     // refuses to go there. Pinning the test to 384px would make it silently
     // stop asserting — so it binds to the narrowest measured stage instead and
     // records which one that was. If the minimum is ever lowered past a

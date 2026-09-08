@@ -60,10 +60,12 @@ describe("the desktop window cannot be resized below what the shell can render",
     // an 800px viewport).
     //
     // The toolbar term is 32, not the 31 an earlier version of this comment
-    // used. 31 is its height with the labels HIDDEN, which happens at or below
-    // 832px — unreachable now that the minimum is 900. Raising the minimum
-    // moved a term of this sum, which is the kind of cascade that made this
-    // number wrong twice before.
+    // used. 31 was its height with the labels HIDDEN, at or below 832px —
+    // unreachable now that the minimum is 900, so no committed measurement
+    // records it any more (`toolbarWidthStages` marks those widths
+    // `measured: false`). It is stated here as history, and the 32 above is
+    // what `regions.json` measures. Raising the minimum moved a term of this
+    // sum, which is the kind of cascade that made this number wrong twice.
     //
     // This number was wrong twice, both times from measuring a standalone HTML
     // mock of the rows: first 211 with the activity band at 26, then 211 again

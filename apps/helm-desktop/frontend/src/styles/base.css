@@ -449,9 +449,12 @@ body {
    The topmost app-owned chrome strip (workspace-shell-redesign), a flat
    surface with a hairline bottom border — the reference draws no elevation
    here, just the seam into the panes below. Labels are short ("Locations",
-   "New folder"...), so this takes the measured 16px chrome step
-   (`--text-chrome`, tokens.css) — as does `.fnbar` below, now that its own
-   roster carries short typed labels too. */
+   "New folder"...), so this took the measured 16px chrome step when it landed.
+   Two 2026-09-08 corrections have moved it since: `--text-chrome` came down to
+   14px, and the type-hierarchy correction then took the toolbar off that step
+   entirely to `--text-xs` (13px) so its five words stop competing with the
+   listing — see the `font-size` declaration below, which is the authority.
+   `.fnbar` stayed on `--text-chrome`. */
 .toolbar {
   display: flex;
   align-items: stretch;
@@ -1833,7 +1836,7 @@ img.row__icon {
 
 /* 1.5rem, not 1.75rem: this button — not a tab — was the strip's tallest item
    and set its whole height. At 28px it made the tab strip 36px, taller than
-   the 31px toolbar above it, for a control that is one 14px glyph. Trimming it
+   the 32px toolbar above it, for a control that is one 14px glyph. Trimming it
    takes the strip to 32px and nothing else moves; the tabs stretch into
    whatever height it leaves. */
 .tabstrip__new {

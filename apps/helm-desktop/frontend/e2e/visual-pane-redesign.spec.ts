@@ -6,8 +6,9 @@
  * design/workspace-refresh/evidence/workspace-pane-redesign/.
  *
  * Captures are diagnostic evidence, not accepted goldens. Reference PNGs are
- * never rewritten. Toolbar, activity strip and fn-bar remain deferred to
- * workspace-shell-redesign.
+ * never rewritten. The toolbar, activity strip and fn-bar were deferred to
+ * workspace-shell-redesign; that change has shipped all three and this spec
+ * measures them — every one reads `match`.
  *
  * Change: openspec/changes/workspace-pane-redesign
  */
@@ -154,7 +155,8 @@ const WORKSPACE_DEFS: Record<string, LiveRegionDef> = {
     // registry titles at --text-sm" — the bar now draws eight short typed
     // labels at `--text-chrome`, and the type step is recorded as the
     // `chrome:type-step` correction rather than a deferral. Surface Δ is 1
-    // (Daylight) / 0 (Night) against a tolerance of 3.
+    // (Daylight) / 0 (Night) against the manifest's calibrated tolerance of 4
+    // (`reference-manifest.json` `colorTolerance.maxChannelDelta`).
   },
 };
 

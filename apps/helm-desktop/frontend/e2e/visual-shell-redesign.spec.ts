@@ -205,8 +205,9 @@ const TYPE_PROBES: Record<
  * The toolbar and the pane footers were missing, so `geometry[toolbar]
  * .correction` came out `null` while the evidence prose said the toolbar band
  * was enumerated — the machine record and the record disagreeing, which is
- * what the final review rejected on. `toolbarBandCorrectionsMatchContract` in
- * `shellBandCorrections.test.ts` now pins this table against the contract.
+ * what the final review rejected on. `src/shellBandCorrections.test.ts` now
+ * pins this table against the contract: it reads the band list out of
+ * VISUAL-CONTRACT.md and fails if this table does not cover it.
  */
 const BAND_CORRECTIONS: Partial<Record<string, DisclosedContractCorrection>> = {
   toolbar: "chrome:type-hierarchy",

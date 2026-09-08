@@ -123,7 +123,7 @@ extension of this one.
 Several band heights came down with the type, for reasons of their own:
 
 - **Tab strip 36px → 32px.** Its height was set by the new-tab `+` button at
-  28px — not by a tab — which made the strip taller than the 31px toolbar above
+  28px — not by a tab — which made the strip taller than the 32px toolbar above
   it for a control that draws one 14px glyph. The button is 24px now and the
   tabs stretch into what it leaves.
 - **Idle activity strip 33px → 25px.** Halved vertical padding while the queue
