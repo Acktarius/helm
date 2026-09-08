@@ -14,6 +14,14 @@ The approved composition, surface hierarchy, palette, typography character, file
 
 ## Measurement before implementation
 
+The September 8 [operations extension](OPERATIONS.md) and its four new mockups
+document the requested strip, queue and transfer-dialog redesign. They await
+visual review and are not immutable acceptance inputs yet. Do not overwrite the
+three original images or relax acceptance for unrelated shell, pane or Settings
+regions. The operations implementation must record its reviewed references and
+compare single, two, many and detail states independently, including active-first
+ordering, per-job tracks and controls, unknown progress and narrow windows.
+
 The foundation change must create `reference-manifest.json` beside this file before bulk UI work. Record image hashes, reference-to-client crop, uniform pixel/CSS scale and DPR, renderer/OS/font/icon-theme versions, color samples from flat interiors, typography metrics and measured bounds for each region below. Record all coordinates in a named coordinate system.
 
 | View | Regions measured and reviewed separately |

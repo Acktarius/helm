@@ -39,7 +39,7 @@ Match the reference's rectangular panes, gently rounded compact controls, corner
 
 - **Toolbar:** group navigation and common file tools; commands target the focused pane. Preserve the menu, command palette, and familiar shortcuts.
 - **Listings:** keep cursor and selection independent in both panes. Use existing Phosphor control icons and the themed file-icon work already underway.
-- **Operations:** preserve pause, cancellation, conflicts, failures, and recovery. Progress arithmetic, counts, and file details must come from real state.
+- **Operations:** the September 8 [operations extension](OPERATIONS.md) proposes individually actionable single/two-operation bands, an active-first queue with separate History, and a transfer-details dialog. Each unfinished operation has its own labelled track and aligned state-valid controls. Details adds separate overall/current-file progress, paths, measured rate/time and bounded file outcomes; missing backend fields are explicit implementation work. Preserve pause, cancellation, conflicts, failures, recovery and global Undo. The new mockups await review and are not runtime evidence.
 - **Settings navigation:** retain Appearance, Keymap, Tools, and General. Working settings search is now included in the planned delivery to match the image.
 - **Theme choices:** miniature previews show appearance before selection. Retain all supported options, including neutral Dark, which the concept omits. Keep stored theme IDs; Daylight is only a proposed display name.
 - **Density and icons:** separate compact choice groups control row density and icon size independently; selected values need clear keyboard focus and accessible state.

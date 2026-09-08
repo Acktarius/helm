@@ -10,6 +10,12 @@ The main improvement is hierarchy, not simply a new accent color. Keep the exist
 
 ## Visual concepts
 
+September 8 extension: [Operations redesign](OPERATIONS.md), with mockups for
+[one](operations-single.png), [two](operations-two.png),
+[several operations](operations-queue.png), and [transfer details](operations-details.png).
+This requested follow-on addresses the supplied live screenshots; it is proposed
+design work and does not alter the approval status of the original three images.
+
 - [Daylight workspace](daylight-workspace.png): pale chrome, nearly white listing surfaces, blue folders, restrained file-type color, cobalt selection, and brass keyboard focus.
 - [Night workspace](night-workspace.png): deep ink listings, slate chrome, brighter file-type cues, and the same blue selection/brass cursor distinction.
 - [Appearance settings](appearance-settings.png): existing four sections, visual theme choices, compact density and icon-size controls, and a sample listing.
@@ -64,7 +70,11 @@ Four OpenSpec changes now define this delivery; see PLAN.md. This planning work 
 - Current working-tree `tokens.css`, `SettingsOverlay.tsx`, `AppearanceSection.tsx`, `settings.ts`, and file-type icon code: present controls and work in progress.
 - `AGENTS.md` and `docs/user-guide.md`: product constraints and keyboard workflow.
 
-No user-supplied screenshot was attached to this conversation. Exact current runtime appearance remains to be confirmed during implementation.
+The original September 6 proposal had no user-supplied runtime screenshot.
+On September 8 the user supplied four: a single running copy, two jobs in the
+collapsed strip, expanded history hiding active work, and the active rows at the
+bottom with poorly placed controls. These are the problem evidence for
+[OPERATIONS.md](OPERATIONS.md), not captures of the proposed redesign.
 
 ## Review outcome
 

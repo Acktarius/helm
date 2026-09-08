@@ -12,7 +12,28 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 3 | [workspace-pane-redesign](../../openspec/changes/archive/2026-09-07-workspace-pane-redesign/proposal.md) | Reference-matched panes, filenames, icons, state styling and capacity footer — **archived 2026-09-07** | 2 |
 | 4 | [workspace-shell-redesign](../../openspec/changes/workspace-shell-redesign/proposal.md) | Toolbar, activity/shortcut bars and whole-window visual acceptance | 3 |
 
-Changes 0–3 are archived. 4 remains specified and unimplemented. OpenSpec artifact readiness does not waive these dependencies. Keep implementation sequential because these changes share tokens, CSS and main-window wiring. Read the dependency by slug under active changes or its dated archive after it is completed.
+Changes 0–3 are archived. 4 is in progress; its routing, toolbar, shortcut and activity-strip tasks have implementation checkpoints. Final acceptance remains tracked in its tasks. OpenSpec artifact readiness does not waive these dependencies. Keep implementation sequential because these changes share tokens, CSS and main-window wiring. Read the dependency by slug under active changes or its dated archive after it is completed.
+
+## Operations extension — September 8, 2026
+
+The user requested a substantial queue redesign after reviewing the running
+shell. [OPERATIONS.md](OPERATIONS.md) defines the proposed follow-on, with
+separate mockups for [one operation](operations-single.png),
+[two operations](operations-two.png), [the active queue](operations-queue.png),
+and [transfer details](operations-details.png).
+
+Add a dedicated operations OpenSpec change after the shell: first the compact
+single/two/many presentation and Active/History drawer, then core-owned transfer
+details and the dialog. The completed shell tasks remain completed; this is
+additional requested work. Create the implementation artifacts from the state,
+data and acceptance requirements in OPERATIONS.md before implementing it.
+
+The current-file view, paths, measured speed, time estimate and file outcomes
+require new bounded core/API information, with CLI and TUI consumers checked.
+They must not be silently dropped as presentation-only work or filled with
+guessed values. All four new images are proposed references awaiting review;
+the original approved shell/settings images remain intact. Design-pass e2e is
+notApplicable because this update contains no runtime changes.
 
 ## Visual authority
 
