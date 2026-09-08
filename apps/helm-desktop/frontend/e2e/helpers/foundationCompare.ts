@@ -458,8 +458,26 @@ export type DisclosedCorrection = (typeof DISCLOSED_CORRECTIONS)[number];
 export const DISCLOSED_CONTRACT_CORRECTIONS = [
   /** 2026-09-08: `--text-chrome` 16px → 14px across tabs, column headers,
    *  shortcut bar, activity strip and toolbar, at the user's request after
-   *  comparing the shipped product with the reference. */
+   *  comparing the shipped product with the reference. The shortcut bar's
+   *  band came down with the type in the same decision, 45px → 36px. */
   "chrome:type-step",
+  /** 2026-09-08, the same day's second review: the type hierarchy was
+   *  inverted (the listing was the smallest text in the app). Resolved
+   *  downward — pane footer, listing column header and toolbar labels to the
+   *  listing's own 13px, and three bands came down with the type: tab strip
+   *  36px → 32px, idle activity strip 33px → 26px, pane footer 36px → 26px.
+   *  VISUAL-CONTRACT.md, "User type-hierarchy correction". */
+  "chrome:type-hierarchy",
+  /** VISUAL-CONTRACT.md enumerated correction 5: global Undo stays in the
+   *  activity strip although the reference crop does not draw it. A required
+   *  omitted control, not new decoration. */
+  "activity:undo-retained",
+  /** workspace-shell-redesign design.md decision 6: the caret-down after
+   *  Locations / New folder / Quick view / Find files is drawn by the
+   *  approved reference and is kept, even though only Locations opens
+   *  anything menu-like. Removing it would change both the glyph and the
+   *  button's measured width, failing the toolbar region comparison. */
+  "toolbar:chevron",
 ] as const;
 
 export type DisclosedContractCorrection = (typeof DISCLOSED_CONTRACT_CORRECTIONS)[number];

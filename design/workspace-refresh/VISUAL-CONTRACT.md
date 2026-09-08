@@ -127,8 +127,21 @@ Two band heights came down with the type, for reasons of their own:
   it for a control that draws one 14px glyph. The button is 24px now and the
   tabs stretch into what it leaves.
 - **Idle activity strip 33px → 26px.** Halved vertical padding while the queue
-  is idle. The working strip keeps its full band, so the track, byte counts and
-  addressed controls lose nothing.
+  is idle, Undo included. The working strip keeps its full band, so the track,
+  byte counts and addressed controls lose nothing. Undo is 36×24 in the idle
+  band — exactly WCAG 2.2 SC 2.5.8's minimum target and not below it. A first
+  attempt left Undo out of the rule on the argument that a control this
+  consequential should not sit on the floor; that left the band at 33px while
+  this document already claimed 26px, because Undo's 8+16+8 box was the floor.
+  The user chose the smaller Undo on 2026-09-08 once the trade was measured.
+- **Toolbar band 58px → 32px.** The largest single-band departure in the
+  change, and the last one without an approved number: the toolbar was rebuilt
+  here and its height fell out of its padding and content rather than being
+  chosen. Measured against the other accepted compactions it is consistent —
+  the path-filter strip and the listing column header were accepted at similar
+  proportions under the pane redesign — and it is what every screenshot in this
+  review has shown. Approved at 32px by the user on 2026-09-08 so the region
+  comparison cites it rather than leaving it unaccounted.
 - **Pane footer 36px → 26px**, on a follow-up request the same day. Once its
   type came down, the reference's measured 36px band was nearly three times its
   own text height. 26px matches the status bar, which is the same kind of line.
