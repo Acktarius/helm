@@ -512,23 +512,30 @@ fn scan_delete(
     // failed, and nothing was removed — which is the same outcome a scan-time
     // check would produce, without a second way to decide the same question.
     if !meta.is_dir() || !recursive {
-        items.push(PlanItem::remove(target.clone(), meta.size));
+        let mut item = PlanItem::remove(target.clone(), meta.size);
+        if meta.is_dir() {
+            item = item.as_directory();
+        }
+        items.push(item);
         return;
     }
 
-    let mut pre_order = vec![PlanItem::remove(target.clone(), meta.size)];
+    let mut pre_order = vec![PlanItem::remove(target.clone(), meta.size).as_directory()];
     let mut pending = vec![target.clone()];
     while let Some(dir) = pending.pop() {
         for entry in read_children(provider, &dir, errors) {
             let mut child = dir.clone();
             child.push(entry.name.clone());
-            pre_order.push(PlanItem::remove(child.clone(), entry.metadata.size));
             // Only a real directory is descended into. A symlink pointing at
             // one is removed as the link it is; following it would delete
             // somebody else's files.
-            if matches!(entry.metadata.file_type, FileType::Dir) {
+            let child_is_dir = matches!(entry.metadata.file_type, FileType::Dir);
+            let mut child_item = PlanItem::remove(child.clone(), entry.metadata.size);
+            if child_is_dir {
+                child_item = child_item.as_directory();
                 pending.push(child);
             }
+            pre_order.push(child_item);
         }
     }
     pre_order.reverse();

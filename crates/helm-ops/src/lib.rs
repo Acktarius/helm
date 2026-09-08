@@ -43,8 +43,10 @@ mod runner;
 mod undo;
 
 pub use engine::{
-    BackupCleanupFailure, BackupCleanupFailureKind, Engine, EngineUndoDescriptor, EngineUndoStatus,
-    FailureWindow, ItemFailure, JobEvent, JobSummary, JobUndoFacts, Progress,
+    BackupCleanupFailure, BackupCleanupFailureKind, CurrentItem, Engine, EngineUndoDescriptor,
+    EngineUndoStatus, FailureWindow, FileOutcomes, ItemFailure, JobEvent, JobSummary, JobUndoFacts,
+    Observation, Phase, Progress, QueueStateCounts, QueueSummary, QueueView, QueueWindow,
+    RouteSummary, SourceSummary, WorkTotal, WorkUnit,
 };
 pub use error::{OpsError, Result, UndoSubmitError};
 pub use helm_api::{ConflictDecision, ConflictPolicy, ErrorPolicy, JobState};

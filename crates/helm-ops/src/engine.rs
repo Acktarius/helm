@@ -138,6 +138,232 @@ pub struct JobSummary {
     pub awaiting_resume: bool,
 }
 
+/// Which paged queue view a caller wants from [`Engine::queue_window`].
+///
+/// Independent of each other by construction: reading any [`Self::History`]
+/// page never changes what [`Self::Active`] reports, and vice versa. That
+/// independence is the whole point — see the `engine.rs` module docs' bug
+/// report that [`Engine::jobs`] forces a caller to read the whole list to
+/// find running work, and a recent-N history window can bury it further.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueView {
+    /// Every non-terminal job: awaiting a decision, recovered awaiting
+    /// resume, running, paused, then queued, in that order.
+    Active,
+    /// Every terminal job, newest terminal first.
+    History,
+}
+
+/// One page of a [`QueueView`].
+///
+/// `total` is this view's count, not the other view's and not a blended
+/// figure — reading a History page must never report a total that implies
+/// Active shrank. `order_generation` is [`Engine::queue_window`]'s snapshot
+/// of the same counter [`QueueSummary::order_generation`] reports; a caller
+/// comparing the two knows whether its page and its summary describe the
+/// same membership/order.
+#[derive(Debug, Clone)]
+pub struct QueueWindow {
+    pub jobs: Vec<JobSummary>,
+    pub total: u64,
+    pub order_generation: u64,
+}
+
+/// One count per [`JobState`] variant, across every job the engine holds —
+/// not just the ones in either [`QueueView`]. Fixed size: the closed
+/// activity band renders this without paging anything, and its payload
+/// cannot grow with the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct QueueStateCounts {
+    pub queued: u64,
+    pub running: u64,
+    pub paused: u64,
+    pub awaiting_decision: u64,
+    pub completed: u64,
+    pub completed_with_errors: u64,
+    pub failed: u64,
+    pub cancelled: u64,
+}
+
+/// A fixed-size digest of the whole queue, for a band that must render
+/// without paging anything.
+///
+/// `featured` names at most **two** unfinished jobs — the band shows two
+/// individually actionable rows for two unfinished jobs, and one named
+/// featured row plus [`Self::counts`] for three or more. Priority: awaiting
+/// a decision, then running, then paused or recovered (tied), then the next
+/// queued job. Does not consider terminal issues "still unreviewed" —
+/// session-scoped acknowledgement is a later task, and nothing here can call
+/// a terminal job unreviewed without it.
+#[derive(Debug, Clone)]
+pub struct QueueSummary {
+    pub counts: QueueStateCounts,
+    pub active_total: u64,
+    pub history_total: u64,
+    pub featured: Vec<JobId>,
+    pub order_generation: u64,
+}
+
+/// A bounded description of how many paths a request named, plus one
+/// representative — never the whole list. `representative` is the first
+/// path in submission order, which is deterministic and cheap; it is a
+/// sample for display, not a claim about significance.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SourceSummary {
+    pub count: u64,
+    pub representative: String,
+}
+
+/// What an accepted operation *is*: captured once from the [`JobRequest`]
+/// the caller submitted, and read from nothing else. `Engine::observation`
+/// derives this straight from [`JobSpec::request`] on every call rather than
+/// caching it at submission — equivalent in truth (nothing in this crate
+/// ever rewrites a job's `spec.request` after it is inserted; see
+/// `tests/observation.rs`'s navigation-independence test) and it means there
+/// is no second copy of the route to let drift.
+///
+/// One arm per [`JobRequest`] variant grouping that shares a real shape —
+/// no catch-all: `Copy`/`Move`/`Pack` have a destination, `Rename` has a
+/// `to`, `MultiRename` has many `to`s (so it gets its own bounded
+/// representative pair), `Delete`/`Trash` have targets and no destination,
+/// `Mkdir`/`CreateFile` have one path, and `Undo` names the job it reverses
+/// rather than any path — `JobRequest::Undo` carries no path fields at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouteSummary {
+    /// `Copy`, `Move`, `Pack`.
+    Transfer {
+        sources: SourceSummary,
+        destination: String,
+    },
+    /// `Rename`.
+    Rename { from: String, to: String },
+    /// `MultiRename`. No single destination — each pair has its own — so
+    /// the representative carries both sides of one pair.
+    MultiRename {
+        pairs: SourceSummary,
+        representative_to: String,
+    },
+    /// `Delete`, `Trash`. No destination.
+    Remove { targets: SourceSummary },
+    /// `Mkdir`, `CreateFile`.
+    Create { path: String },
+    /// `Undo`. Describes the reversal by naming the job it reverses; the
+    /// request itself carries nothing else.
+    Undo { source_job: JobId },
+}
+
+/// Execution's sub-phases, distinct from [`JobState`] — added observation
+/// that sits beside state rather than a new state or control transition
+/// (`operation-engine` spec, "Transfer observation is engine-owned and
+/// truthful").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Not yet moving work: queued, parked, paused, or a deferred job whose
+    /// plan has not been scanned yet.
+    Preparing,
+    /// A worker is actively executing items.
+    Transferring,
+    /// Every item has been handed to its provider action, but the job has
+    /// not settled — today this is a pack batch's archive encode-and-publish
+    /// window (`runner::execute_pack_members`), the one place this crate
+    /// already does real post-transfer work before a job can complete.
+    Finalizing,
+    /// The job's [`JobState`] is terminal. Phase does not invent a fifth
+    /// terminal shape — it agrees with state here by construction.
+    Settled,
+}
+
+/// Whether a job's progress counts bytes or items — the two have no common
+/// unit, and a caller dividing bytes by an item total (or vice versa) would
+/// read a meaningless percentage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkUnit {
+    /// `Copy`, `Move`, `Pack` — real byte throughput.
+    Bytes,
+    /// Every other request: renames, deletes, trash, mkdir, create-file and
+    /// undo have no byte stream to report (`operation-engine` spec's
+    /// "Rename has no invented throughput" scenario, and the observation
+    /// inventory this task read confirms it structurally for every one of
+    /// these — see `runner.rs`'s one-syscall-per-item actions).
+    Items,
+}
+
+/// A total that can be honestly unknown — the gap the bare-`u64` [`Progress`]
+/// cannot express. `Unknown` is not zero: a job still scanning has no total
+/// yet, and rendering that as 0% or 100% would be a lie in both directions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkTotal {
+    Known(u64),
+    Unknown,
+}
+
+/// Identity, size and transfer progress of the item a job is executing right
+/// now — the "current file" track the details dialog draws beside the job's
+/// own overall percentage (`operation-engine` spec, "File and overall
+/// percentages differ").
+///
+/// `transferred` is [`WorkTotal::Unknown`] for an item whose action has no
+/// byte stream to observe (rename, trash, delete, mkdir, create-file) —
+/// deliberately never a fabricated zero or a copied-in-full guess. For an
+/// item that does stream bytes (copy, pack member), it starts at
+/// `Known(0)` — zero really have moved yet, which is a fact, not a guess —
+/// and is updated at the same chunk/segment accounting points that already
+/// feed the job's own byte total.
+///
+/// A pack job batches every consecutive `PackMember` item that shares one
+/// archive target into a single run (`runner::pack_batch_end`), and the
+/// underlying sink (`helm_vfs::archive::pack`) reports one running total
+/// across the *whole* batch, not per member. So for a pack batch this names
+/// the batch, not one file: `path` is the shared archive target, and `total`
+/// / `transferred` are the batch's summed bytes — matching exactly what the
+/// sink reports. Reporting a lone member's size as `total` while the sink's
+/// cumulative total keeps climbing across the rest of the batch is exactly
+/// the fabricated-over-100%, wrongly-labelled reading this type must not
+/// produce.
+///
+/// Only ever describes the item actually in flight: cleared the moment that
+/// item settles (`run_job`'s per-item checkpoint), before the next item's own
+/// entry replaces it — including when the next item is a guarded step that
+/// never runs at all (a blocked cross-device-move delete). Between items
+/// there is deliberately no "current" item to name, not a stale settled one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrentItem {
+    pub path: String,
+    pub total: WorkTotal,
+    pub transferred: WorkTotal,
+}
+
+/// File outcomes, counted separately from plan-item counters
+/// (`design.md` decision 3): directory-creation steps are plan items but are
+/// never copied files, so `items_done` is the wrong number for "files
+/// copied". `pending` is every file-shaped item this job knows about that has
+/// not yet settled — including the one [`Observation::current_item`] names.
+///
+/// The item that is the guarded delete-half of a cross-device move
+/// (`PlanItem::is_guarded`) is deliberately excluded from every field here:
+/// its copy half already counted the file once, and counting the cleanup
+/// delete too would report one moved file as two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FileOutcomes {
+    pub succeeded: u64,
+    pub skipped: u64,
+    pub failed: u64,
+    pub pending: u64,
+}
+
+/// The engine-owned observation snapshot: route, phase and work-total facts
+/// about one job, independent of anything a frontend is currently looking
+/// at. See `Engine::observation`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Observation {
+    pub route: RouteSummary,
+    pub phase: Phase,
+    pub unit: WorkUnit,
+    pub total: WorkTotal,
+    pub current_item: Option<CurrentItem>,
+    pub file_outcomes: FileOutcomes,
+}
+
 /// What the engine tells its caller. Identity and staleness, nothing more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JobEvent {
@@ -228,6 +454,240 @@ struct JobRecord {
     undo_facts: JobUndoFacts,
     /// Present only for an engine-created undo job.
     reverse_items: Option<Vec<ReversePlanItem>>,
+    /// This job's cached queue-ordering classification, as of the last call
+    /// to [`Shared::note_order`]. Compared against a freshly computed value
+    /// on every observable mutation so [`Shared::order_generation`] bumps
+    /// exactly when membership or priority group changes — never on a bare
+    /// progress update.
+    order_group: ActiveGroup,
+    /// The order this job became terminal, relative to every other job this
+    /// engine has ever finished. `None` until it settles. History sorts by
+    /// this, newest first, which is why it is a fact recorded once rather
+    /// than derived from `id` (submission order and finish order need not
+    /// agree once more than one job can be in flight, or after recovery).
+    terminal_sequence: Option<u64>,
+    /// True while a worker is inside `execute_pack_members` for this job's
+    /// current batch — reading is done, the archive encode-and-publish is
+    /// in flight. The only runtime writer is `run_job`, which sets it just
+    /// before that call and clears it right after, whatever the outcome.
+    /// Read by [`Phase`]; never affects [`JobState`] or queue ordering.
+    finalizing: bool,
+    /// The item a worker is executing right now, if any. Set once by symbol
+    /// (`item.target()`) when `run_job` takes an item, updated in place by
+    /// the same sink closure that folds bytes into `progress.bytes_done`, and
+    /// cleared when the job settles. Recovered and reverse (undo) jobs never
+    /// populate this — task 2.8's scope, not this one's; see `JobRecord::recovered`.
+    current_item: Option<CurrentItem>,
+    /// How many plan items are file-shaped (`!action.makes_directory()`,
+    /// excluding a cross-device move's guarded delete half) — the
+    /// denominator [`FileOutcomes::pending`] is computed against. Grows when
+    /// `Executed::Expanded` splices new items in, exactly like
+    /// `progress.items_total` does for the item-count aggregate.
+    files_total: u64,
+    files_succeeded: u64,
+    files_skipped: u64,
+    files_failed: u64,
+}
+
+/// Where a job sits for queue-ordering purposes: the five non-terminal
+/// priority groups [`QueueView::Active`] orders by, plus `Terminal` for
+/// everything [`QueueView::History`] holds instead.
+///
+/// Separate from [`JobState`]: `Queued` alone does not say whether a job is
+/// an ordinary submission or a recovered one still waiting to be armed, and
+/// that distinction is exactly what changes its place in Active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveGroup {
+    AwaitingDecision,
+    /// `Queued` and [`JobRecord::awaiting_resume`].
+    RecoveredQueued,
+    Running,
+    Paused,
+    /// `Queued` and not awaiting resume.
+    Queued,
+    Terminal,
+}
+
+/// Classify a job's queue-ordering group from the two fields that decide it.
+///
+/// A free function, not a method, so every `JobRecord` constructor —
+/// including the ones in `reverse_job_record` and `JobRecord::recovered`,
+/// which build a record before any [`Shared`] exists to call `note_order`
+/// against it — can compute the same answer.
+fn active_group(state: JobState, awaiting_resume: bool) -> ActiveGroup {
+    match state {
+        JobState::AwaitingDecision => ActiveGroup::AwaitingDecision,
+        JobState::Queued if awaiting_resume => ActiveGroup::RecoveredQueued,
+        JobState::Queued => ActiveGroup::Queued,
+        JobState::Running => ActiveGroup::Running,
+        JobState::Paused => ActiveGroup::Paused,
+        JobState::Completed
+        | JobState::CompletedWithErrors
+        | JobState::Failed
+        | JobState::Cancelled => ActiveGroup::Terminal,
+    }
+}
+
+/// Active's priority order: lower sorts first. Must agree with
+/// [`ActiveGroup`]'s doc order; `Terminal` never appears in an Active window.
+fn active_rank(group: ActiveGroup) -> u8 {
+    match group {
+        ActiveGroup::AwaitingDecision => 0,
+        ActiveGroup::RecoveredQueued => 1,
+        ActiveGroup::Running => 2,
+        ActiveGroup::Paused => 3,
+        ActiveGroup::Queued => 4,
+        ActiveGroup::Terminal => 5,
+    }
+}
+
+/// The closed band's featured priority: needs attention, then running, then
+/// paused/recovered together, then the next queued job.
+///
+/// Deliberately different from [`active_rank`] — the band wants "paused or
+/// recovered" as one tier, where the Active list keeps them as separate
+/// groups. Does not include unreviewed terminal issues: session-scoped
+/// acknowledgement is task 2.7, and nothing here can call a terminal job
+/// "unreviewed" without it.
+fn featured_rank(group: ActiveGroup) -> u8 {
+    match group {
+        ActiveGroup::AwaitingDecision => 0,
+        ActiveGroup::Running => 1,
+        ActiveGroup::Paused | ActiveGroup::RecoveredQueued => 2,
+        ActiveGroup::Queued => 3,
+        ActiveGroup::Terminal => 4,
+    }
+}
+
+/// How many items in this slice are file-shaped: not a directory-creation
+/// step (`ItemAction::makes_directory`), not a directory-removal step
+/// (`PlanItem::removes_directory`), and not a cross-device move's guarded
+/// delete half (`PlanItem::is_guarded`) — see [`FileOutcomes`]. The basis
+/// [`JobRecord::files_total`] is computed against, at submission, after a
+/// deferred scan, after a recovery, and again for each `Executed::Expanded`
+/// splice.
+fn count_file_items(items: &[PlanItem]) -> u64 {
+    items
+        .iter()
+        .filter(|item| {
+            !item.action().makes_directory() && !item.removes_directory() && !item.is_guarded()
+        })
+        .count() as u64
+}
+
+/// A bounded summary of a path list: how many, plus the first — never the
+/// whole list. Deterministic and cheap, so it costs nothing to compute on
+/// every [`Engine::observation`] call rather than caching it.
+fn source_summary(paths: &[helm_vfs::VPath]) -> SourceSummary {
+    SourceSummary {
+        count: paths.len() as u64,
+        representative: paths
+            .first()
+            .map(helm_vfs::VPath::display)
+            .unwrap_or_default(),
+    }
+}
+
+/// Classify the accepted request's route. See [`RouteSummary`]'s own docs for
+/// why each arm is shaped the way it is; every [`JobRequest`] variant has an
+/// explicit arm on purpose.
+fn route_summary(request: &JobRequest) -> RouteSummary {
+    match request {
+        JobRequest::Copy {
+            sources,
+            destination,
+        }
+        | JobRequest::Move {
+            sources,
+            destination,
+        }
+        | JobRequest::Pack {
+            sources,
+            destination,
+        } => RouteSummary::Transfer {
+            sources: source_summary(sources),
+            destination: destination.display(),
+        },
+        JobRequest::Rename { from, to } => RouteSummary::Rename {
+            from: from.display(),
+            to: to.display(),
+        },
+        JobRequest::MultiRename { pairs } => {
+            let count = pairs.len() as u64;
+            let (representative, representative_to) = pairs
+                .first()
+                .map(|(from, to)| (from.display(), to.display()))
+                .unwrap_or_default();
+            RouteSummary::MultiRename {
+                pairs: SourceSummary {
+                    count,
+                    representative,
+                },
+                representative_to,
+            }
+        }
+        JobRequest::Delete { targets, .. } => RouteSummary::Remove {
+            targets: source_summary(targets),
+        },
+        JobRequest::Trash { targets } => RouteSummary::Remove {
+            targets: source_summary(targets),
+        },
+        JobRequest::Mkdir { path } | JobRequest::CreateFile { path } => RouteSummary::Create {
+            path: path.display(),
+        },
+        JobRequest::Undo { source_job_id } => RouteSummary::Undo {
+            source_job: *source_job_id,
+        },
+    }
+}
+
+/// Bytes for the requests that stream bytes; items for everything else. See
+/// [`WorkUnit`]'s docs for why the "everything else" list is structural, not
+/// an oversight.
+fn work_unit(request: &JobRequest) -> WorkUnit {
+    match request {
+        JobRequest::Copy { .. } | JobRequest::Move { .. } | JobRequest::Pack { .. } => {
+            WorkUnit::Bytes
+        }
+        JobRequest::Delete { .. }
+        | JobRequest::Trash { .. }
+        | JobRequest::Rename { .. }
+        | JobRequest::MultiRename { .. }
+        | JobRequest::Mkdir { .. }
+        | JobRequest::CreateFile { .. }
+        | JobRequest::Undo { .. } => WorkUnit::Items,
+    }
+}
+
+/// The job's total in its own unit, or `Unknown` while a deferred plan has
+/// not been scanned yet. `needs_scan` is the same flag `prepare_deferred_plan`
+/// clears once `plan::scan` returns — the moment the total stops being a
+/// guess and becomes a measured fact, including a truthful zero.
+fn work_total(record: &JobRecord) -> WorkTotal {
+    if record.needs_scan {
+        return WorkTotal::Unknown;
+    }
+    WorkTotal::Known(match work_unit(&record.spec.request) {
+        WorkUnit::Bytes => record.progress.bytes_total,
+        WorkUnit::Items => record.progress.items_total,
+    })
+}
+
+/// This job's current phase. Terminal state wins outright; otherwise a
+/// worker actually finalizing (mid `execute_pack_members`) or actually
+/// transferring (running, plan already scanned) is reported as such, and
+/// everything else — queued, parked, paused, or running a not-yet-scanned
+/// deferred plan — is Preparing.
+fn phase(record: &JobRecord) -> Phase {
+    if record.state.is_terminal() {
+        Phase::Settled
+    } else if record.state == JobState::Running && record.finalizing {
+        Phase::Finalizing
+    } else if record.state == JobState::Running && !record.needs_scan {
+        Phase::Transferring
+    } else {
+        Phase::Preparing
+    }
 }
 
 impl JobRecord {
@@ -245,6 +705,7 @@ impl JobRecord {
             .items
             .iter()
             .fold(0u64, |sum, item| sum.saturating_add(item.bytes()));
+        let files_total = count_file_items(&job.items);
         let mut failures = Vec::new();
         for _ in 0..job.failures {
             failures.push(ItemFailure {
@@ -294,6 +755,39 @@ impl JobRecord {
                 unavailable_reasons: job.undo_unavailable_reasons,
             },
             reverse_items: (!job.reverse_items.is_empty()).then_some(job.reverse_items),
+            order_group: active_group(state, !state.is_terminal()),
+            // Recovered terminal jobs have no recorded finish order — the old
+            // journal did not keep one (design.md's migration risk section is
+            // explicit that this is not reconstructed). The caller stamps a
+            // best-effort sequence, in submission order, right after this
+            // returns; a fresh submission always starts `None` and gets its
+            // real one from `Shared::note_order`.
+            terminal_sequence: None,
+            // A crash cannot leave a job mid-finalize durably — that window
+            // exists only inside one live worker call and is never journaled.
+            finalizing: false,
+            // No worker is executing, so there is no current item to name.
+            current_item: None,
+            // The durable journal keeps aggregate skipped/failure *counts*,
+            // not which of them were files versus directory steps — recovery
+            // cannot honestly split *that* apart, so the outcome fields below
+            // stay at their default (all-zero) rather than presenting a
+            // partly-reconstructed, partly-guessed split. Reconstructing that
+            // split from journal/request facts is task 2.8's scope, not this
+            // one's.
+            //
+            // The denominator is a different question: `job.items` (cleared
+            // above only when `deferred_scan` — an honestly-unknown plan, not
+            // a zero-file one) is a structural fact of the recovered plan,
+            // free of guessing, exactly like `bytes_total` two lines above.
+            // Leaving it 0 while a resumed job increments `files_succeeded`
+            // against it is the bug this field exists to prevent: `pending`
+            // saturating-subs to 0 while real files are still unresolved,
+            // which the capability spec forbids outright.
+            files_total,
+            files_succeeded: 0,
+            files_skipped: 0,
+            files_failed: 0,
         }
     }
 
@@ -355,6 +849,16 @@ struct Shared {
     undo_slot: Mutex<RecoveredUndo>,
     /// Serializes ordinary and undo submission through their active-state check.
     submission_lock: Mutex<()>,
+    /// Bumped whenever any job's [`ActiveGroup`] changes — a job entering or
+    /// leaving Active, or moving between its priority groups — and on every
+    /// fresh submission. Never bumped by a bare progress update. Read by
+    /// [`Engine::queue_window`] and [`Engine::queue_summary`] so a caller can
+    /// tell whether two pages still describe the same membership/order.
+    order_generation: AtomicU64,
+    /// Source of [`JobRecord::terminal_sequence`]. Monotonic across the
+    /// engine's lifetime, not per job — that is what makes "newest terminal
+    /// first" a total order across every job History holds.
+    next_terminal_seq: AtomicU64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -590,6 +1094,14 @@ fn receipt_backup_ownerships(shared: &Arc<Shared>, receipt: &UndoReceipt) -> Vec
         .collect()
 }
 
+/// Set or clear [`JobRecord::finalizing`]. A no-op if the job has vanished
+/// (cancelled/dropped mid-batch) — there is nothing left to mark.
+fn set_finalizing(shared: &Arc<Shared>, id: u64, value: bool) {
+    if let Some(record) = lock(&shared.jobs).get_mut(&id) {
+        record.finalizing = value;
+    }
+}
+
 fn arm_terminal_job(shared: &Arc<Shared>, id: u64) {
     let Some(candidate) = terminal_candidate(shared, id) else {
         return;
@@ -688,6 +1200,18 @@ fn reverse_job_record(
         awaiting_resume,
         undo_facts: JobUndoFacts::default(),
         reverse_items: Some(items),
+        order_group: active_group(JobState::Queued, awaiting_resume),
+        terminal_sequence: None,
+        finalizing: false,
+        // `run_reverse_job` never calls `ctx.progress` or classifies a
+        // reversed action as file-shaped — an undo job's route is always
+        // `WorkUnit::Items`, and per-item byte/file accounting for it is out
+        // of this unit's `engine.rs`/`runner.rs` scope.
+        current_item: None,
+        files_total: 0,
+        files_succeeded: 0,
+        files_skipped: 0,
+        files_failed: 0,
     }
 }
 
@@ -751,10 +1275,42 @@ impl Shared {
     fn touch(self: &Arc<Self>, jobs: &mut BTreeMap<u64, JobRecord>, id: u64) -> Option<JobEvent> {
         let record = jobs.get_mut(&id)?;
         record.generation += 1;
+        self.note_order(record);
         Some(JobEvent {
             job: JobId::new(id),
             generation: record.generation,
         })
+    }
+
+    /// Re-classify one job's [`ActiveGroup`] and bump [`Self::order_generation`]
+    /// exactly when that classification actually changed. Must run after
+    /// every mutation of `state` or `awaiting_resume` on a record already in
+    /// the map, with the jobs lock held — which is every call site that also
+    /// calls [`Self::touch`] (folded in above), plus the handful that change
+    /// state without bumping the per-job generation: `resume`,
+    /// `resolve_conflict`, the `start_*` functions' Queued→Running claim, and
+    /// bulk/one-job `resume_recovered`.
+    ///
+    /// Stamps [`JobRecord::terminal_sequence`] the first time a job's group
+    /// becomes [`ActiveGroup::Terminal`]. Idempotent: calling it again on an
+    /// already-terminal, already-stamped record is a no-op.
+    fn note_order(&self, record: &mut JobRecord) {
+        let group = active_group(record.state, record.awaiting_resume);
+        if group != record.order_group {
+            record.order_group = group;
+            self.order_generation.fetch_add(1, Ordering::Relaxed);
+        }
+        if group == ActiveGroup::Terminal && record.terminal_sequence.is_none() {
+            record.terminal_sequence = Some(self.next_terminal_seq.fetch_add(1, Ordering::Relaxed));
+        }
+    }
+
+    /// Unconditionally count a brand-new job entering Active. Submission
+    /// always changes Active membership, so — unlike [`Self::note_order`],
+    /// which must diff against a previous classification — there is nothing
+    /// to compare against and nothing to skip.
+    fn bump_order(&self) {
+        self.order_generation.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -973,6 +1529,8 @@ impl Engine {
                 known_backups: Mutex::new(Vec::new()),
                 undo_slot: Mutex::new(RecoveredUndo::Empty),
                 submission_lock: Mutex::new(()),
+                order_generation: AtomicU64::new(0),
+                next_terminal_seq: AtomicU64::new(0),
             }),
         }
     }
@@ -1020,8 +1578,17 @@ impl Engine {
         let require_live_provider_identity = provider.stable_undo_identity().is_some();
         let recovered = journal.take_recovered();
 
+        // Sorted by id (submission order) before assigning terminal
+        // sequence below: the old journal recorded no finish order to
+        // recover (design.md's migration risk list says so explicitly), so
+        // submission order is the best-effort stand-in for jobs that were
+        // already terminal before this restart.
+        let mut recovered_jobs = recovered.jobs;
+        recovered_jobs.sort_by_key(|job| job.id.get());
+
         let mut jobs = BTreeMap::new();
-        for job in recovered.jobs {
+        let mut next_terminal_seq = 0u64;
+        for job in recovered_jobs {
             // Whatever the kill left is removed before anything runs. The
             // provider knows how it stages; the engine supplies the one fact
             // it cannot have — that this write is no longer in flight.
@@ -1030,7 +1597,13 @@ impl Engine {
                     let _ = provider.discard_incomplete(dest, &tag);
                 }
             }
-            jobs.insert(job.id.get(), JobRecord::recovered(job));
+            let id = job.id.get();
+            let mut record = JobRecord::recovered(job);
+            if record.order_group == ActiveGroup::Terminal {
+                record.terminal_sequence = Some(next_terminal_seq);
+                next_terminal_seq += 1;
+            }
+            jobs.insert(id, record);
         }
 
         let engine = Self {
@@ -1050,6 +1623,8 @@ impl Engine {
                 known_backups: Mutex::new(recovered.pending_backups),
                 undo_slot: Mutex::new(recovered.undo),
                 submission_lock: Mutex::new(()),
+                order_generation: AtomicU64::new(0),
+                next_terminal_seq: AtomicU64::new(next_terminal_seq),
             }),
         };
         engine.recover_consuming_undo()?;
@@ -1069,6 +1644,7 @@ impl Engine {
             let mut jobs = lock(&self.shared.jobs);
             for record in jobs.values_mut() {
                 record.awaiting_resume = false;
+                self.shared.note_order(record);
             }
         }
         self.start_ready();
@@ -1121,6 +1697,7 @@ impl Engine {
                 });
             }
             record.awaiting_resume = false;
+            self.shared.note_order(record);
         }
         self.start_job(id.get());
         Ok(())
@@ -1318,6 +1895,7 @@ impl Engine {
 
         let record = reverse_job_record(&receipt, plan.items().to_vec(), false);
         lock(&self.shared.jobs).insert(id.get(), record);
+        self.shared.bump_order();
 
         if journal_write(&self.shared, |journal| journal.record_undo_spent(&receipt)).is_ok() {
             *slot = RecoveredUndo::Spent(receipt);
@@ -1418,6 +1996,14 @@ impl Engine {
             awaiting_resume: false,
             undo_facts: JobUndoFacts::default(),
             reverse_items: None,
+            order_group: ActiveGroup::Queued,
+            terminal_sequence: None,
+            finalizing: false,
+            current_item: None,
+            files_total: count_file_items(plan.items()),
+            files_succeeded: 0,
+            files_skipped: 0,
+            files_failed: 0,
         };
 
         journal_write(&self.shared, |journal| {
@@ -1436,6 +2022,7 @@ impl Engine {
         let mut jobs = lock(&self.shared.jobs);
         jobs.insert(id, record);
         drop(jobs);
+        self.shared.bump_order();
 
         self.emit(JobEvent {
             job: JobId::new(id),
@@ -1464,6 +2051,7 @@ impl Engine {
             }
             record.control.resume();
             record.state = JobState::Queued;
+            self.shared.note_order(record);
         }
         self.start_ready();
         Ok(())
@@ -1504,6 +2092,7 @@ impl Engine {
             }
             record.parked_on = None;
             record.state = JobState::Queued;
+            self.shared.note_order(record);
         }
         journal_write(&self.shared, |journal| {
             journal.resolved(id, decision, apply_to_all)
@@ -1588,12 +2177,139 @@ impl Engine {
             .map(|record| record.summary(id))
     }
 
+    /// The engine-owned observation snapshot for one job: route, phase and
+    /// work-total facts, independent of anything a frontend is currently
+    /// looking at. `None` for an unknown job, exactly like [`Self::job`].
+    ///
+    /// Route is derived from [`JobSpec::request`] on every call — that field
+    /// is written once, at submission, and nothing in this crate's
+    /// production code ever reassigns it afterward, so a query made after
+    /// the job has run or completed still describes the accepted request.
+    pub fn observation(&self, id: JobId) -> Option<Observation> {
+        let jobs = lock(&self.shared.jobs);
+        let record = jobs.get(&id.get())?;
+        Some(Observation {
+            route: route_summary(&record.spec.request),
+            phase: phase(record),
+            unit: work_unit(&record.spec.request),
+            total: work_total(record),
+            current_item: record.current_item.clone(),
+            file_outcomes: FileOutcomes {
+                succeeded: record.files_succeeded,
+                skipped: record.files_skipped,
+                failed: record.files_failed,
+                pending: record
+                    .files_total
+                    .saturating_sub(record.files_succeeded)
+                    .saturating_sub(record.files_skipped)
+                    .saturating_sub(record.files_failed),
+            },
+        })
+    }
+
     /// Every job the queue holds, oldest first.
     pub fn jobs(&self) -> Vec<JobSummary> {
         lock(&self.shared.jobs)
             .iter()
             .map(|(id, record)| record.summary(JobId::new(*id)))
             .collect()
+    }
+
+    /// One page of [`QueueView::Active`] or [`QueueView::History`].
+    ///
+    /// Bounded the way [`Self::failures`] already bounds its own window: an
+    /// explicit `len` from the caller, clamped to what actually exists,
+    /// never an unbounded read. The two views are independently paged —
+    /// reading any `History` page, at any offset or length, cannot change
+    /// what `Active` reports, and cannot make an unfinished job unreachable.
+    pub fn queue_window(&self, view: QueueView, offset: u64, len: u32) -> QueueWindow {
+        let jobs = lock(&self.shared.jobs);
+        let order_generation = self.shared.order_generation.load(Ordering::Relaxed);
+        let mut rows: Vec<(u64, &JobRecord)> = jobs
+            .iter()
+            .filter(|(_, record)| match view {
+                QueueView::Active => record.order_group != ActiveGroup::Terminal,
+                QueueView::History => record.order_group == ActiveGroup::Terminal,
+            })
+            .map(|(id, record)| (*id, record))
+            .collect();
+        match view {
+            QueueView::Active => {
+                rows.sort_by_key(|(id, record)| (active_rank(record.order_group), *id));
+            }
+            QueueView::History => {
+                // Newest terminal first: highest `terminal_sequence` sorts
+                // first. Every row here has `order_group == Terminal`, and
+                // `Shared::note_order` stamps `terminal_sequence` in the same
+                // update that sets that group, so `unwrap_or(0)` never masks
+                // a real job — it only keeps the sort total if that
+                // invariant is ever violated, instead of panicking.
+                rows.sort_by(|(a_id, a), (b_id, b)| {
+                    b.terminal_sequence
+                        .unwrap_or(0)
+                        .cmp(&a.terminal_sequence.unwrap_or(0))
+                        .then_with(|| b_id.cmp(a_id))
+                });
+            }
+        }
+        let total = rows.len() as u64;
+        let start = (offset.min(total)) as usize;
+        let end = start.saturating_add(len as usize).min(rows.len());
+        let jobs = rows[start..end]
+            .iter()
+            .map(|(id, record)| record.summary(JobId::new(*id)))
+            .collect();
+        QueueWindow {
+            jobs,
+            total,
+            order_generation,
+        }
+    }
+
+    /// A fixed-size digest of the whole queue: state counts, both views'
+    /// totals, the featured ids and the ordering generation — everything the
+    /// closed activity band needs without paging anything.
+    pub fn queue_summary(&self) -> QueueSummary {
+        let jobs = lock(&self.shared.jobs);
+        let order_generation = self.shared.order_generation.load(Ordering::Relaxed);
+        let mut counts = QueueStateCounts::default();
+        let mut active_total = 0u64;
+        let mut history_total = 0u64;
+        for record in jobs.values() {
+            match record.state {
+                JobState::Queued => counts.queued += 1,
+                JobState::Running => counts.running += 1,
+                JobState::Paused => counts.paused += 1,
+                JobState::AwaitingDecision => counts.awaiting_decision += 1,
+                JobState::Completed => counts.completed += 1,
+                JobState::CompletedWithErrors => counts.completed_with_errors += 1,
+                JobState::Failed => counts.failed += 1,
+                JobState::Cancelled => counts.cancelled += 1,
+            }
+            if record.order_group == ActiveGroup::Terminal {
+                history_total += 1;
+            } else {
+                active_total += 1;
+            }
+        }
+        let mut candidates: Vec<(u64, &JobRecord)> = jobs
+            .iter()
+            .filter(|(_, record)| record.order_group != ActiveGroup::Terminal)
+            .map(|(id, record)| (*id, record))
+            .collect();
+        candidates.sort_by_key(|(id, record)| (featured_rank(record.order_group), *id));
+        let featured = candidates
+            .into_iter()
+            .take(2)
+            .map(|(id, _)| JobId::new(id))
+            .collect();
+        QueueSummary {
+            counts,
+            active_total,
+            history_total,
+            featured,
+            order_generation,
+        }
     }
 
     /// First nonterminal job referencing this mount, including reverse plans.
@@ -1762,6 +2478,7 @@ impl Engine {
                     Some(record) if startable(record) => {
                         record.running = true;
                         record.state = JobState::Running;
+                        self.shared.note_order(record);
                     }
                     // Somebody else claimed it between the two locks.
                     _ => continue,
@@ -1798,6 +2515,7 @@ impl Engine {
                 Some(record) if startable(record) => {
                     record.running = true;
                     record.state = JobState::Running;
+                    self.shared.note_order(record);
                 }
                 // Somebody else claimed it between the two locks.
                 _ => return,
@@ -1889,6 +2607,7 @@ fn prepare_deferred_plan(shared: &Arc<Shared>, id: u64) -> bool {
         record.items = plan.items().to_vec();
         record.progress.items_total = plan.item_count();
         record.progress.bytes_total = plan.total_bytes();
+        record.files_total = count_file_items(plan.items());
         record.failures = plan
             .scan_errors()
             .iter()
@@ -1994,6 +2713,45 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                     return;
                 }
             }
+            // Whether this item's action has any byte stream to observe at
+            // all — copy and pack-member reads/writes do; a same-filesystem
+            // rename, trash, delete, mkdir and create-file are one syscall
+            // with nothing to chunk (`operation-engine` spec's "Rename has no
+            // invented throughput" scenario). Computed once per item, not
+            // per chunk.
+            let streams_bytes = matches!(
+                item.action(),
+                crate::ItemAction::CopyFile | crate::ItemAction::PackMember
+            );
+            // A pack batch's sink (`helm_vfs::archive::pack`) reports one
+            // running total across every member sharing the archive target,
+            // not per member — so the truthful `total` for the track is the
+            // whole batch's summed bytes, not `item.bytes()` (which is only
+            // the first member's size). Summed once here, off the per-chunk
+            // path: `batch` is already a materialised `Vec` from this
+            // iteration's cursor slice, so this costs one bounded iteration
+            // per batch, not per chunk.
+            let current_item_total = if item.action() == crate::ItemAction::PackMember {
+                batch
+                    .iter()
+                    .fold(0u64, |sum, member| sum.saturating_add(member.bytes()))
+            } else {
+                item.bytes()
+            };
+            {
+                let mut jobs = lock(&shared.jobs);
+                if let Some(record) = jobs.get_mut(&id) {
+                    record.current_item = Some(CurrentItem {
+                        path: item.target().display(),
+                        total: WorkTotal::Known(current_item_total),
+                        transferred: if streams_bytes {
+                            WorkTotal::Known(0)
+                        } else {
+                            WorkTotal::Unknown
+                        },
+                    });
+                }
+            }
             let announced = Arc::new(Mutex::new(0u64));
             let sink = {
                 let shared = Arc::clone(&shared);
@@ -2010,6 +2768,16 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                         if let Some(record) = jobs.get_mut(&id) {
                             record.progress.bytes_done =
                                 record.progress.bytes_done.saturating_add(delta);
+                            // Same lock, same update shape as the job-total
+                            // line above — the current-file track this feeds
+                            // is the whole point of task 2.3/2.4, and it costs
+                            // no extra lock acquisition to keep in step.
+                            if let Some(current) = record.current_item.as_mut() {
+                                if let WorkTotal::Known(so_far) = current.transferred {
+                                    current.transferred =
+                                        WorkTotal::Known(so_far.saturating_add(delta));
+                                }
+                            }
                         }
                         shared.touch(&mut jobs, id)
                     };
@@ -2077,7 +2845,15 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 overwrite_backup,
             };
             let outcome = if item.action() == crate::ItemAction::PackMember {
-                execute_pack_members(&batch, &ctx)
+                // Reading is done; the archive encode-and-publish below is
+                // the one place this crate already does real post-transfer
+                // work before a job can complete. `Phase::Finalizing` reads
+                // this flag; nothing else does, and it is cleared whatever
+                // the outcome.
+                set_finalizing(&shared, id, true);
+                let result = execute_pack_members(&batch, &ctx);
+                set_finalizing(&shared, id, false);
+                result
             } else {
                 execute(&item, &ctx)
             };
@@ -2090,6 +2866,16 @@ fn run_job(shared: Arc<Shared>, id: u64) {
         } else {
             1
         };
+
+        // Whether this item counts toward `FileOutcomes`: a directory-create
+        // or directory-remove step is a plan item but never a copied or
+        // removed file, and the guarded delete half of a cross-device move
+        // already had its file counted by the copy half that preceded it —
+        // counting it again would report one moved file as two
+        // (`FileOutcomes`' own docs, and the design's "Copy-then-delete move"
+        // requirement).
+        let count_as_file =
+            !item.action().makes_directory() && !item.removes_directory() && !item.is_guarded();
 
         // Fold the outcome back into the record. This is the checkpoint: the
         // item boundary, which is where the provider's atomic publish already
@@ -2135,6 +2921,21 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                         .progress
                         .bytes_done
                         .saturating_add(bytes.saturating_sub(announced_bytes));
+                    // Same top-up for the current-file track, but only when
+                    // this item ever had bytes to report: a rename's `Done`
+                    // reports `item.bytes()` too (the pre-scanned estimate),
+                    // and topping that up here would be exactly the
+                    // fabricated "copied bytes" the no-invented-throughput
+                    // scenario forbids.
+                    if let Some(current) = record.current_item.as_mut() {
+                        if let WorkTotal::Known(_) = current.transferred {
+                            current.transferred = WorkTotal::Known(bytes);
+                        }
+                    }
+                    if count_as_file {
+                        record.files_succeeded =
+                            record.files_succeeded.saturating_add(batch_len as u64);
+                    }
                 }
                 Executed::Skipped => {
                     for offset in 0..batch_len {
@@ -2149,6 +2950,10 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                     record.skipped = record.skipped.saturating_add(batch_len as u64);
                     record.progress.items_done =
                         record.progress.items_done.saturating_add(batch_len as u64);
+                    if count_as_file {
+                        record.files_skipped =
+                            record.files_skipped.saturating_add(batch_len as u64);
+                    }
                 }
                 Executed::Failed(error) => {
                     checkpoints.push((cursor, ItemOutcome::Failed, 0, JobUndoFacts::default()));
@@ -2167,6 +2972,15 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                         path: item.target().display(),
                         error,
                     });
+                    if count_as_file {
+                        record.files_failed = record.files_failed.saturating_add(1);
+                        // The rest of a failed pack batch is recorded Skipped
+                        // above (never attempted), so it belongs in the
+                        // skipped tally, not the succeeded or failed one.
+                        record.files_skipped = record
+                            .files_skipped
+                            .saturating_add(batch_len.saturating_sub(1) as u64);
+                    }
                     if record.spec.error_policy == helm_api::ErrorPolicy::Stop {
                         record.state = JobState::Failed;
                         stop = true;
@@ -2196,6 +3010,12 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                         path: item.target().display(),
                         error,
                     });
+                    if count_as_file {
+                        record.files_failed = record.files_failed.saturating_add(1);
+                        record.files_skipped = record
+                            .files_skipped
+                            .saturating_add(batch_len.saturating_sub(1) as u64);
+                    }
                     if record.spec.error_policy == helm_api::ErrorPolicy::Stop {
                         record.state = JobState::Failed;
                         stop = true;
@@ -2219,6 +3039,13 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                     stop = true;
                 }
                 Executed::Expanded(items) => {
+                    // A cross-device move's original `MoveEntry` item is
+                    // file-shaped and counted in `files_total` already; it
+                    // expands into a `CopyFile` (file-shaped) and a guarded
+                    // `Remove` (excluded — see `count_as_file`'s docs), so
+                    // the net change is "no change" for an ordinary move
+                    // expansion, and never double-counts the moved file.
+                    let expanded_files = count_file_items(&items);
                     expanded = Some(items.clone());
                     let at = record.cursor;
                     let added = items.len();
@@ -2232,6 +3059,14 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                         .items
                         .iter()
                         .fold(0u64, |sum, item| sum.saturating_add(item.bytes()));
+                    record.files_total = if count_as_file {
+                        record
+                            .files_total
+                            .saturating_add(expanded_files)
+                            .saturating_sub(1)
+                    } else {
+                        record.files_total.saturating_add(expanded_files)
+                    };
                 }
                 // Neither consumed nor recorded: a resumed job redoes this
                 // item from the start, which is what an item-boundary
@@ -2239,6 +3074,17 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 // archive encode runs again — never a half-published dest.
                 Executed::Interrupted => {}
             }
+            // This item has settled (or, for `Interrupted`, will redo from
+            // scratch either way) — whatever `current_item` named is no
+            // longer an honest description of anything in flight. Cleared
+            // unconditionally, in the same lock already held for this
+            // checkpoint: no new lock acquisition, and it is what makes the
+            // next iteration's own `current_item` assignment the only source
+            // of truth, rather than leaving this settled item's numbers
+            // showing during the gap before the next one starts — including
+            // when the next item is a guarded step that skips straight to
+            // `Executed::Skipped` and never sets `current_item` for itself.
+            record.current_item = None;
             let event = shared.touch(&mut jobs, id);
             (event, stop)
         };
@@ -2417,6 +3263,8 @@ fn fail_job(shared: &Arc<Shared>, id: u64, err: &OpsError) {
                     message: err.to_string(),
                 },
             });
+            // Terminal: nothing is "current" any more.
+            record.current_item = None;
         }
         shared.touch(&mut jobs, id)
     };
@@ -2475,6 +3323,11 @@ fn finish(shared: &Arc<Shared>, id: u64) {
         };
         if !settled.is_terminal() {
             record.running = false;
+        } else {
+            // Terminal: the job that was "current" is done or gone, and
+            // resuming a paused/queued job re-sets it fresh at its own item
+            // boundary — see `run_job`'s per-item block.
+            record.current_item = None;
         }
         record.state = settled;
         shared.touch(&mut jobs, id)
@@ -2512,6 +3365,9 @@ fn mark_stopped(shared: &Arc<Shared>, id: u64) {
             return;
         };
         record.running = false;
+        if terminal {
+            record.current_item = None;
+        }
         terminal.then(|| shared.touch(&mut jobs, id)).flatten()
     };
     if let Some(event) = event {
@@ -2566,6 +3422,7 @@ fn start_next(shared: &Arc<Shared>) {
             Some(record) if startable(record) => {
                 record.running = true;
                 record.state = JobState::Running;
+                shared.note_order(record);
             }
             _ => return,
         }

@@ -231,6 +231,11 @@ pub struct PlanItem {
     bytes: u64,
     collision: Option<Collision>,
     guarded: bool,
+    /// Known at scan time for [`ItemAction::Remove`] only — the scan already
+    /// has `Metadata::is_dir`/`FileType` in hand for every removed entry
+    /// (`plan.rs`'s delete walk). Meaningless for every other action; never
+    /// read except through [`Self::removes_directory`].
+    is_dir: bool,
 }
 
 impl PlanItem {
@@ -243,6 +248,7 @@ impl PlanItem {
             bytes: 0,
             collision: None,
             guarded: false,
+            is_dir: false,
         }
     }
 
@@ -255,6 +261,7 @@ impl PlanItem {
             bytes: 0,
             collision: None,
             guarded: false,
+            is_dir: false,
         }
     }
 
@@ -267,6 +274,7 @@ impl PlanItem {
             bytes,
             collision: None,
             guarded: false,
+            is_dir: false,
         }
     }
 
@@ -286,6 +294,7 @@ impl PlanItem {
             bytes,
             collision: None,
             guarded: false,
+            is_dir: false,
         }
     }
 
@@ -298,6 +307,7 @@ impl PlanItem {
             bytes,
             collision: None,
             guarded: false,
+            is_dir: false,
         }
     }
 
@@ -311,6 +321,7 @@ impl PlanItem {
             bytes: 0,
             collision: None,
             guarded: false,
+            is_dir: false,
         }
     }
 
@@ -324,6 +335,7 @@ impl PlanItem {
             bytes: 0,
             collision: None,
             guarded: false,
+            is_dir: false,
         }
     }
 
@@ -336,6 +348,7 @@ impl PlanItem {
             bytes,
             collision: None,
             guarded: false,
+            is_dir: false,
         }
     }
 
@@ -359,6 +372,26 @@ impl PlanItem {
     /// Whether this item is conditional on a clean run so far.
     pub fn is_guarded(&self) -> bool {
         self.guarded
+    }
+
+    /// Record that the scan already knows this [`ItemAction::Remove`]'s
+    /// target is a directory.
+    ///
+    /// Meaningless on any other action — nothing reads the flag except
+    /// [`Self::removes_directory`], which is itself gated on
+    /// [`ItemAction::Remove`].
+    pub fn as_directory(mut self) -> Self {
+        self.is_dir = true;
+        self
+    }
+
+    /// Whether this item removes a directory rather than a file.
+    ///
+    /// A directory-removal step is a plan item, but it is never a *copied* or
+    /// *removed file* for [`crate::FileOutcomes`]' purposes — the same
+    /// exclusion `ItemAction::makes_directory` already gives the create side.
+    pub fn removes_directory(&self) -> bool {
+        self.action == ItemAction::Remove && self.is_dir
     }
 
     /// Record that something already exists where this item would land.

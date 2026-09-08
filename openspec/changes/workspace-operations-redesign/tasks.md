@@ -6,10 +6,10 @@
 
 ## 2. Build bounded queue and transfer observation in core
 
-- [ ] 2.1 Add independently paged active/history ordering, fixed-size state-count/featured-job summary and membership/order generation; test that byte updates do not reorder jobs and history limits cannot hide active work.
-- [ ] 2.2 Capture bounded route/phase/unit metadata and explicit known/unknown totals from accepted requests; test navigation independence, multi-source summaries, empty files and finalization distinct from completion.
-- [ ] 2.3 Add current-item counters and separate file outcomes at generic-copy accounting points; prove distinct overall/file progress and skipped/failed/directory accounting with FakeVfs.
-- [ ] 2.4 Connect native copy segments and copy-then-delete move paths to the same observation contract; test fast-path accounting and truthful no-throughput fallback for rename/trash/delete.
+- [x] 2.1 Add independently paged active/history ordering, fixed-size state-count/featured-job summary and membership/order generation; test that byte updates do not reorder jobs and history limits cannot hide active work.
+- [x] 2.2 Capture bounded route/phase/unit metadata and explicit known/unknown totals from accepted requests; test navigation independence, multi-source summaries, empty files and finalization distinct from completion.
+- [x] 2.3 Add current-item counters and separate file outcomes at generic-copy accounting points; prove distinct overall/file progress and skipped/failed/directory accounting with FakeVfs.
+- [x] 2.4 Connect native copy segments and copy-then-delete move paths to the same observation contract; test fast-path accounting and truthful no-throughput fallback for rename/trash/delete.
 - [ ] 2.5 Add 128-row file windows and capped outcome retention (1,024 per job / 8,192 per engine), reusing pending-plan state; test expiry, current-item survival, global eviction and large-job work/memory bounds.
 - [ ] 2.6 Add monotonic elapsed/rate/ETA sampling and freshness rules using the stepped clock; test pause/conflict/resume, provider transition, stalls, unknown totals and recovery without timer-driven progress emissions.
 - [ ] 2.7 Add session-scoped versioned terminal-issue acknowledgement; test that newer errors remain visible and acknowledgement neither clears failures nor changes execution/recovery.

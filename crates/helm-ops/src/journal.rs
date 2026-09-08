@@ -136,6 +136,12 @@ enum Record {
         target: PathRecord,
         bytes: u64,
         guarded: bool,
+        /// `PlanItem::removes_directory` — absent in journals written before
+        /// this field existed, which reads back as `false` (a directory
+        /// removal from an old journal is undercounted as a file until it
+        /// next gets replanned; never overcounted, and never a panic).
+        #[serde(default)]
+        is_dir: bool,
     },
     /// One versioned inverse item in an engine-created reverse job.
     ReverseItem {
@@ -283,6 +289,8 @@ struct ExpandedItem {
     target: PathRecord,
     bytes: u64,
     guarded: bool,
+    #[serde(default)]
+    is_dir: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -599,6 +607,7 @@ impl Journal {
                 target: PathRecord::of(item.target()),
                 bytes: item.bytes(),
                 guarded: item.is_guarded(),
+                is_dir: item.removes_directory(),
             })?;
         }
         self.write_record(&Record::Planned { job: job.get() })?;
@@ -629,6 +638,7 @@ impl Journal {
                     target: PathRecord::of(item.target()),
                     bytes: item.bytes(),
                     guarded: item.is_guarded(),
+                    is_dir: item.removes_directory(),
                 })?;
             }
             self.write_record(&Record::Planned { job: job.get() })?;
@@ -733,6 +743,7 @@ impl Journal {
                     target: PathRecord::of(item.target()),
                     bytes: item.bytes(),
                     guarded: item.is_guarded(),
+                    is_dir: item.removes_directory(),
                 })
                 .collect(),
         })
@@ -1163,14 +1174,20 @@ fn fold(records: Vec<Record>) -> Recovered {
                 target,
                 bytes,
                 guarded,
+                is_dir,
             } => {
                 if let Some(entry) = jobs.get_mut(&job) {
                     if !target.exact || source.as_ref().is_some_and(|s| !s.exact) {
                         entry.exact = false;
                     }
-                    entry
-                        .items
-                        .push(rebuild(action, source.as_ref(), &target, bytes, guarded));
+                    entry.items.push(rebuild(
+                        action,
+                        source.as_ref(),
+                        &target,
+                        bytes,
+                        guarded,
+                        is_dir,
+                    ));
                 }
             }
             Record::ReverseItem { job, item, .. } => {
@@ -1229,6 +1246,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                                 &item.target,
                                 item.bytes,
                                 item.guarded,
+                                item.is_dir,
                             )
                         })
                         .collect();
@@ -1406,6 +1424,7 @@ fn rebuild(
     target: &PathRecord,
     bytes: u64,
     guarded: bool,
+    is_dir: bool,
 ) -> PlanItem {
     let target = target.to_vpath();
     let item = match action {
@@ -1422,7 +1441,14 @@ fn rebuild(
             target,
             bytes,
         ),
-        ItemAction::Remove => PlanItem::remove(target, bytes),
+        ItemAction::Remove => {
+            let item = PlanItem::remove(target, bytes);
+            if is_dir {
+                item.as_directory()
+            } else {
+                item
+            }
+        }
         ItemAction::Trash => PlanItem::trash(target),
         ItemAction::PackMember => PlanItem::pack_member(
             source.map_or_else(empty_path, PathRecord::to_vpath),
