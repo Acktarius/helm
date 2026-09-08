@@ -2043,8 +2043,8 @@ img.row__icon {
 }
 
 .activity-row__undo-button svg {
-  width: var(--row-icon);
-  height: var(--row-icon);
+  width: var(--chrome-icon);
+  height: var(--chrome-icon);
 }
 
 .activity-row__undo-tooltip {
@@ -2102,10 +2102,18 @@ img.row__icon {
    active jobs the row keeps the thin aggregate bar and sends the user to the
    job panel; idle drops the track entirely. */
 
+/* `--chrome-icon`, not `--row-icon`. The activity strip is chrome, not
+   listing: sizing its glyphs from the LISTING's icon setting made the whole
+   band grow 25px → 29px at icon-size large, in every density, so a preference
+   about how big file icons are moved a shell band. `tokens.css` and `theme.ts`
+   both say the icon-size axis re-picks `--row-icon` and nothing else — true of
+   the listing, and this row was quietly outside it. Same correction applied to
+   `.activity-row__undo-button svg` and `.activity-row__control svg`. Found by
+   the task 3.4 density × icon-size sweep. */
 .activity-row__verb {
   flex: 0 0 auto;
-  width: var(--row-icon);
-  height: var(--row-icon);
+  width: var(--chrome-icon);
+  height: var(--chrome-icon);
   color: var(--text-secondary);
 }
 
@@ -2170,8 +2178,8 @@ img.row__icon {
 }
 
 .activity-row__control svg {
-  width: var(--row-icon);
-  height: var(--row-icon);
+  width: var(--chrome-icon);
+  height: var(--chrome-icon);
 }
 
 .activity-row__control:hover,

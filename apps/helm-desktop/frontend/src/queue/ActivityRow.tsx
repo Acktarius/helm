@@ -20,8 +20,35 @@ import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { formatBytes } from "../panel/format";
 import { aggregateProgress, type AggregateProgress } from "./aggregate";
 import { canActivateUndo, undoPresentation } from "./activityRow";
-import { activeJobs, activityStripTarget } from "./activityStripTargeting";
+import { activityStripTarget } from "./activityStripTargeting";
+import {
+  operationSummary,
+  stateNote,
+  verbIconRole,
+  type VerbIconRole,
+} from "./activitySummary";
 import type { JobAction } from "./controls";
+
+/**
+ * The vendored glyph for each verb role (`activitySummary.ts` picks the role).
+ *
+ * `trash` and `rename` deliberately share the generic file glyph: the identity
+ * set has no trash or rename artwork, and authoring one here would add another
+ * hand-matched SVG to the eight already awaiting upstream verification
+ * (deferral `02-1-toolbar-frame`). The ROLES are still distinguished in the
+ * model, so vendoring a real `trash.svg` later is a one-line change here rather
+ * than a hunt through the component. The wording carries the distinction in the
+ * meantime — a trash job reads "Moving to Trash", not "Trash".
+ */
+const VERB_GLYPH: Record<VerbIconRole, string> = {
+  copy: phosphorPaths.copy,
+  move: phosphorPaths.arrowRight,
+  trash: phosphorPaths.file,
+  mkdir: phosphorPaths.folderPlus,
+  rename: phosphorPaths.file,
+  generic: phosphorPaths.file,
+};
+
 
 export interface ActivityRowProps {
   jobs: JobInfo[];
@@ -82,65 +109,6 @@ function barWidth(agg: AggregateProgress): string | undefined {
   return undefined;
 }
 
-const VERB_GERUND: Record<string, string> = {
-  copy: "Copying",
-  move: "Moving",
-  delete: "Deleting",
-  mkdir: "Creating folder",
-};
-
-/** Icon for the operation, from the same vendored regular Phosphor set. */
-function verbGlyph(verb: string): string {
-  switch (verb.trim().toLowerCase()) {
-    case "copy":
-      return phosphorPaths.copy;
-    case "move":
-      return phosphorPaths.arrowRight;
-    case "mkdir":
-      return phosphorPaths.folderPlus;
-    default:
-      return phosphorPaths.file;
-  }
-}
-
-/**
- * What the job is doing, in the words the payload actually supports.
- *
- * `JobInfo` carries `verb` and the four progress counters, and a destination
- * only once the job has *parked on a conflict* (`parked_on.target`). A running
- * copy has `parked_on: null`, so the destination is appended when it exists
- * and left off otherwise rather than invented (deferral 02-4-activity-strip).
- */
-function operationSummary(job: JobInfo): string {
-  const verb = job.verb.trim();
-  const lead =
-    VERB_GERUND[verb.toLowerCase()] ??
-    (verb ? `${verb.charAt(0).toUpperCase()}${verb.slice(1)}` : "Working");
-  const items = job.progress.items_total;
-  const scope = items > 0 ? ` ${items} ${items === 1 ? "file" : "files"}` : "";
-  const target = job.parked_on?.target;
-  return `${lead}${scope}${target ? ` to ${target}` : ""}`;
-}
-
-/**
- * The job's real state beside the summary — a paused, parked, recovered or
- * errored job must not read as quiet progress.
- */
-function stateNote(job: JobInfo): string | undefined {
-  switch (job.state) {
-    case "Running":
-      return undefined;
-    case "Queued":
-      return job.awaiting_resume ? "Recovered — needs resume" : "Queued";
-    case "Paused":
-      return "Paused";
-    case "AwaitingDecision":
-      return "Waiting on a conflict";
-    default:
-      return job.state;
-  }
-}
-
 function actionLabel(action: JobAction): string {
   switch (action) {
     case "pause":
@@ -184,7 +152,14 @@ export function ActivityRow(props: ActivityRowProps) {
     const t = target();
     return t.kind === "aggregate" ? t : undefined;
   };
-  const singleJob = () => (single() ? activeJobs(props.jobs)[0] : undefined);
+  // Resolve by the target's own opaque id, not `activeJobs[0]`: the strip's
+  // single state now also covers a job that finished WITH ERRORS, which is
+  // terminal to `isActiveJob` and would never appear in that list.
+  const singleJob = () => {
+    const addressed = single();
+    if (!addressed) return undefined;
+    return props.jobs.find((job) => job.id === addressed.jobId);
+  };
   const undo = () => undoPresentation(props.undo);
 
   return (
@@ -203,7 +178,11 @@ export function ActivityRow(props: ActivityRowProps) {
         class="activity-row__progress"
         classList={{
           "activity-row__progress--open": props.panelOpen,
-          "activity-row__progress--idle": aggregate().kind === "idle",
+          // Idle means the STRIP has nothing addressed, not that the
+          // aggregate has no percentage. A job that finished with errors is
+          // terminal, so it contributes nothing to `aggregateProgress` — it
+          // was drawing an idle track under a real, addressed failure.
+          "activity-row__progress--idle": target().kind === "idle",
           "activity-row__progress--indeterminate": aggregate().kind === "indeterminate",
         }}
         aria-expanded={props.panelOpen}
@@ -219,7 +198,7 @@ export function ActivityRow(props: ActivityRowProps) {
                 fill="currentColor"
                 aria-hidden="true"
               >
-                <path d={verbGlyph(job().verb)} />
+                <path d={VERB_GLYPH[verbIconRole(job().verb)]} />
               </svg>
               <span class="activity-row__summary" title={operationSummary(job())}>
                 {operationSummary(job())}
