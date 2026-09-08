@@ -1,5 +1,9 @@
 # Helm app icon options
 
+**Selected: Split H (2026-09-08).** The user approved it for the app and installers.
+The shipping source is now [../app-icon.svg](../app-icon.svg); this directory
+preserves the three candidate designs and their comparison exports.
+
 Open [index.html](index.html) directly in a browser to compare all three candidates
 on light and dark surfaces at actual pixel sizes. No server or network is needed.
 The [preview screenshot](preview.png) shows the desktop comparison at 1440px.
@@ -11,7 +15,8 @@ The [preview screenshot](preview.png) shows the desktop comparison at 1440px.
 These are editable vector implementations of the three image-generated concepts
 shown in the conversation. Geometry and shading are simplified for small sizes;
 the presentation captions and outside shadows are not part of the icons.
-They do not change the selected identity or the desktop bundle configuration.
+The candidate exports remain an exploration record; shipping assets are generated
+from the canonical source as described in [packaging](../../../docs/packaging.md#app-icon).
 
 Each named ZIP includes its SVG, nine transparent PNG sizes (16, 24, 32, 48, 64,
 128, 256, 512, 1024), a Windows ICO, and a macOS ICNS. All artwork is local and

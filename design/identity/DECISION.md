@@ -1,5 +1,22 @@
 # V2-d identity decision
 
+## App icon selection — 2026-09-08
+
+The user selected **Split H** from the [three built app-icon options](app-icon-options/index.html)
+and requested it throughout the app and installers. The canonical artwork is
+[`app-icon.svg`](app-icon.svg): blue and ice-blue file panes forming an H on navy.
+All shipped Tauri icon formats and the frontend favicon derive from this source.
+This replaces the ship's-wheel app mark; workspace colors and Phosphor action
+icons remain governed by their existing decisions.
+
+Validation: Tauri CLI 2.11.4 regenerated all platform variants; all 49 PNGs
+changed at their original dimensions. The frontend build and desktop-packaging
+spec validation passed. A local debug Debian installer was built, and its five
+launcher icons matched the generated artwork byte-for-byte. Windows/macOS
+installer builds and native installation were not run on this Linux host.
+
+The V2-d decision below remains the historical record of the earlier selection.
+
 > **Superseded in part — 2026-09-06.** The palette, row-icon-colour and
 > density-grid clauses below are superseded by
 > [ADR-0099](../../docs/adr/0099-workspace-refresh-amends-the-identity-palette-and-icon-rules.md)

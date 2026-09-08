@@ -55,6 +55,30 @@ Equivalent with a global Tauri CLI from the same directory:
 cargo tauri build
 ```
 
+## App icon
+
+The selected app icon is **Split H** (2026-09-08). Its editable source is
+[`design/identity/app-icon.svg`](../design/identity/app-icon.svg).
+Tauri's `bundle.icon` list supplies the default window icon and the Linux,
+Windows, and macOS bundle/installer icons. The release workflow uses that same
+configuration; it has no separate installer artwork override.
+
+Regenerate all platform assets from the repository root (Node/npm and
+`rsvg-convert` required):
+
+```bash
+npm exec --yes --package=@tauri-apps/cli@2.11.4 -- tauri icon \
+  design/identity/app-icon.svg --output apps/helm-desktop/icons
+rsvg-convert --width 1024 --height 1024 \
+  --output apps/helm-desktop/icons/app-icon-1024.png design/identity/app-icon.svg
+cp design/identity/app-icon.svg apps/helm-desktop/frontend/public/helm.svg
+```
+
+This also refreshes the checked-in Windows Store, Android, and iOS variants.
+`frontend/index.html` references `public/helm.svg` as its favicon; Vite copies it
+into the frontend build. Historical design comparisons and spike assets are not
+shipping icon sources.
+
 ## Artifact matrix
 
 Tauri writes under Cargo’s release target dir, then `bundle/`. With the default

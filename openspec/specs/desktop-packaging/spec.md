@@ -20,6 +20,15 @@ The desktop app SHALL ship icon assets under `apps/helm-desktop/icons/` that
 satisfy Tauri's bundler requirements for Linux, Windows, and macOS (including
 formats such as `.icns` / sized PNGs as required by the configured Tauri
 version), derived from the canonical product artwork already in the tree.
+The canonical artwork SHALL be the selected Split H mark at
+`design/identity/app-icon.svg`. Every shipped app-icon size and native icon
+container SHALL derive from this source, including the frontend favicon.
+
+#### Scenario: Selected app mark reaches every packaging surface
+- **WHEN** desktop application and installer artifacts are built
+- **THEN** the window icon, Linux launcher icons, Windows executable and installer
+  icons, and macOS application icon use Split H
+- **AND** the frontend browser favicon uses the same canonical artwork
 
 #### Scenario: Bundler does not fail for missing icons
 - **WHEN** a release or local `tauri build` runs on a supported OS with
@@ -37,4 +46,3 @@ secrets are configured.
 - **WHEN** a contributor opens `docs/packaging.md`
 - **THEN** they can follow the documented steps to attempt a local installer
   build without reading the GitHub workflow source
-

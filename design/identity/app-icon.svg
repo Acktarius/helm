@@ -1,25 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
+  <title id="title">Helm — Split H</title>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#1a3a41"/>
-      <stop offset="1" stop-color="#071d21"/>
+    <linearGradient id="tile" x2="0.8" y2="1">
+      <stop stop-color="#203f7e"/><stop offset="1" stop-color="#081a40"/>
     </linearGradient>
-    <clipPath id="round"><rect x="0" y="0" width="1024" height="1024" rx="228"/></clipPath>
+    <linearGradient id="blue" x2="0.7" y2="1">
+      <stop stop-color="#4faaff"/><stop offset="1" stop-color="#2869ef"/>
+    </linearGradient>
+    <linearGradient id="ice" x2="0.8" y2="1">
+      <stop stop-color="#d9f5ff"/><stop offset="1" stop-color="#98d4fa"/>
+    </linearGradient>
   </defs>
-  <g clip-path="url(#round)">
-    <rect width="1024" height="1024" fill="url(#bg)"/>
-    <g stroke="#e7ff54" stroke-width="54" stroke-linecap="round" fill="none">
-      <line x1="576.7" y1="538.8" x2="855.7" y2="654.4" />
-<line x1="538.8" y1="576.7" x2="654.4" y2="855.7" />
-<line x1="485.2" y1="576.7" x2="369.6" y2="855.7" />
-<line x1="447.3" y1="538.8" x2="168.3" y2="654.4" />
-<line x1="447.3" y1="485.2" x2="168.3" y2="369.6" />
-<line x1="485.2" y1="447.3" x2="369.6" y2="168.3" />
-<line x1="538.8" y1="447.3" x2="654.4" y2="168.3" />
-<line x1="576.7" y1="485.2" x2="855.7" y2="369.6" />
-      <circle cx="512.0" cy="512.0" r="272"/>
-    </g>
-    <circle cx="512.0" cy="512.0" r="86" fill="#e7ff54"/>
-    <circle cx="512.0" cy="512.0" r="30" fill="#071d21"/>
-  </g>
+  <rect x="32" y="32" width="960" height="960" rx="220" fill="url(#tile)"/>
+  <path d="M360 456H664V568H360Z" fill="url(#blue)"/>
+  <path d="M212 208H292Q310 208 322 222L370 276Q380 288 400 288H410Q432 288 432 314V780Q432 816 396 816H212Q176 816 176 780V244Q176 208 212 208Z" fill="url(#blue)"/>
+  <path d="M628 208H708Q726 208 738 222L786 276Q796 288 816 288Q848 288 848 320V780Q848 816 812 816H628Q592 816 592 780V244Q592 208 628 208Z" fill="url(#ice)"/>
 </svg>

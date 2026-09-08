@@ -31,9 +31,10 @@ every candidate palette at the real sizes (14 px rows, 16 px chrome).
   inherit no legacy exemption).
 - `DECISION.md` — written at pick time: winning identity, icon-set decision,
   rationale, R9 hardware plan. The input contract for `v2-d-implement-identity`.
-- `app-icon.svg` — the Helm app icon (ship's wheel on Night Helm navy),
-  hand-drawn; the shipped app icons in `apps/helm-desktop/icons/` are rendered
-  from it (`tauri icon`).
+- `app-icon.svg` — the selected Split H app icon: blue and ice-blue file panes
+  forming an H on navy. The shipped icons in `apps/helm-desktop/icons/` are
+  rendered from it. See [packaging instructions](../../docs/packaging.md#app-icon)
+  for regeneration, including the frontend favicon.
 - `icons/` — comparison assets, mockup-use only (never imported by the app):
 
 | Set | Source | License |
