@@ -81,19 +81,24 @@ Desktop SHALL offer locations through an on-demand, pane-anchored menu opened by
 ### Requirement: Function-key bar is a live, hideable, active-pane surface
 Desktop SHALL render a single global function-key bar along the bottom of the
 shell that acts on the active pane. The bar SHALL present one accessible button
-per command in a fixed roster — F3 `view.open`, F4 `file.edit`, F5 `file.copy`,
-F6 `file.move`, F7 `file.mkdir`, F8 `file.trash`, F9 `shell.open_terminal`,
-Alt+F7 `find.start`, Ctrl+P `palette.open` — plus a right-end menu button.
-Each button's visible label and key-cap SHALL be derived from the live
-`Query::Commands` result (`title` and current `bindings`), never from hardcoded
-text, so the bar cannot drift from the loaded keymap. The bar SHALL be hideable
+per command in the ordered roster: `view.open`, `file.edit`, `file.copy`,
+`file.move`, `file.mkdir`, `file.trash`, `shell.open_terminal`, `palette.open`.
+The visible compact titles SHALL be View, Edit, Copy, Move, New folder, Delete,
+Terminal and Commands from a typed presentation map keyed by those command IDs.
+Full accessible titles and tooltips SHALL include the live `Query::Commands`
+registry title, and key-caps SHALL come only from its current bindings. For trash,
+Delete SHALL be preferred when bound; otherwise another actual binding or an
+empty cap SHALL be shown. The redesign MUST NOT change or remove F8, Delete,
+Alt+F7 or any existing core chord. Find SHALL remain available in the toolbar;
+the former bottom menu SHALL relocate to the toolbar's Settings control.
+The bar SHALL be hideable
 via the persisted `ui.fn_bar_hidden` preference. Every button SHALL dispatch
 through the one workspace-wide `CoreCommandGateway`; the bar SHALL hold no
 file-panel or registry domain state.
 
 #### Scenario: Buttons carry live titles and key-caps
 - **WHEN** the fn-bar renders with the default keymap loaded
-- **THEN** each button shows the command's registry `title` and its live binding key-cap (e.g. `F5` for `file.copy`, `Alt+F7` for `find.start`)
+- **THEN** each button shows its compact presentation title and a live binding cap, with the full registry title available accessibly; Find remains in the toolbar
 
 #### Scenario: A file-command button acts on the active pane
 - **WHEN** the user focuses a pane and clicks the F5 (`file.copy`) button
@@ -108,14 +113,14 @@ file-panel or registry domain state.
 - **THEN** its button renders the title with an empty key-cap and still dispatches the command by id on click
 
 ### Requirement: Function-key bar menu opens routed overlays
-The fn-bar's right-end menu button SHALL open Settings, Keyboard Help, and Themes through the same overlay routing helper the command palette uses, so an overlay-opening command behaves identically whether invoked from the palette or the fn-bar. The menu SHALL use an ordered command-id roster and derive each visible title from the live `Query::Commands` result rather than hardcoded labels. The `palette.open` button and menu items SHALL route through that helper rather than a bare command execute.
+The former fn-bar menu, relocated to the toolbar's Settings control, SHALL open Settings, Keyboard Help, and Themes through the same overlay routing helper the command palette uses, so an overlay-opening command behaves identically whether invoked from the palette, toolbar or fn-bar. The menu SHALL use an ordered command-id roster and derive each visible title from the live `Query::Commands` result rather than hardcoded labels. The `palette.open` button and menu items SHALL route through that helper rather than a bare command execute.
 
 #### Scenario: Menu opens Settings like the palette does
 - **WHEN** the user activates the menu button and chooses Settings
 - **THEN** the same Settings overlay opens that the palette's Settings entry opens, via the shared routing helper
 
 #### Scenario: Menu opens live Help
-- **WHEN** the user chooses Keyboard Help from the fn-bar menu
+- **WHEN** the user chooses Keyboard Help from the relocated toolbar menu
 - **THEN** the same Help dialog opens as the active keymap's `ui.help_open` command and its label comes from the live registry
 
 #### Scenario: Palette button opens the palette overlay
