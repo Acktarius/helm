@@ -1,0 +1,30 @@
+{
+  "change": "workspace-operations-redesign",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build the real product under test",
+      "cmd": "cd apps/helm-desktop/frontend && npm run build && cd \"$OLDPWD\" && cargo build -p helm-desktop --features e2e-testing --release && test -x target/release/helm-desktop"
+    },
+    {
+      "name": "headless copy proves per-file observation and real destination bytes through helm-cli",
+      "cmd": "cargo test -p helm-cli --test operation_observation -- --nocapture",
+      "expect": "test result: ok"
+    },
+    {
+      "name": "Active opens on unfinished work after a long history, and each control keeps its job identity",
+      "cmd": "cd apps/helm-desktop/frontend && DISPLAY=:0 HELM_DESKTOP_BIN=../../../target/release/helm-desktop npx playwright test e2e/operations-queue.spec.ts --reporter=line",
+      "expect": "passed"
+    },
+    {
+      "name": "Details shows independent overall and current-file progress; closing it leaves the copy running and the file lands complete",
+      "cmd": "cd apps/helm-desktop/frontend && DISPLAY=:0 HELM_DESKTOP_BIN=../../../target/release/helm-desktop npx playwright test e2e/operations-details.spec.ts --reporter=line",
+      "expect": "passed"
+    },
+    {
+      "name": "pause, resume and cancel through the redesigned surfaces produce the documented file outcomes",
+      "cmd": "cd apps/helm-desktop/frontend && DISPLAY=:0 HELM_DESKTOP_BIN=../../../target/release/helm-desktop npx playwright test e2e/operations-controls.spec.ts --reporter=line",
+      "expect": "passed"
+    }
+  ]
+}

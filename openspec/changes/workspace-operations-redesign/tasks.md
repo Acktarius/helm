@@ -1,8 +1,8 @@
 ## 1. Confirm the base and protect existing behavior
 
-- [ ] 1.1 Confirm workspace-shell-redesign is completed and synced; read its final queue-ui spec and evidence, and reconcile this delta's modification of “Reference activity strip preserves truthful job controls” before applying it.
-- [ ] 1.2 Add failing regressions for 100 terminal jobs before running/queued work, single/two/many targeting, fixed action slots and row regrouping during pointer/keyboard activation.
-- [ ] 1.3 Inventory existing pause/resume/recovered-resume/cancel/conflict/error/Undo routes and provider accounting paths; record supported and unavailable observation fields without expanding product scope.
+- [x] 1.1 Confirm workspace-shell-redesign is completed and synced; read its final queue-ui spec and evidence, and reconcile this delta's modification of “Reference activity strip preserves truthful job controls” before applying it.
+- [x] 1.2 Add failing regressions for 100 terminal jobs before running/queued work, single/two/many targeting, fixed action slots and row regrouping during pointer/keyboard activation.
+- [x] 1.3 Inventory existing pause/resume/recovered-resume/cancel/conflict/error/Undo routes and provider accounting paths; record supported and unavailable observation fields without expanding product scope.
 
 ## 2. Build bounded queue and transfer observation in core
 

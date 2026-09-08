@@ -1,0 +1,87 @@
+{
+  "change": "workspace-operations-redesign",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "operation-engine — transfer observation is engine-owned and truthful (route/phase/units, current file, separate file outcomes)",
+      "library": "crates/helm-ops/src/engine.rs observation snapshot beside JobRecord, fed from crates/helm-ops/src/runner.rs accounting call sites",
+      "runtimeOwner": "the runner's per-item execution path (copy_bytes_generic, the fast_copy segment callback and execute_move's copy-then-delete arm) updating the engine's observation state as it counts bytes",
+      "writes": "per-job observation snapshot: phase, route summary, current item identity and its byte counters, succeeded/skipped/failed/pending file counts",
+      "reads": "the accepted JobSpec/JobRequest, plan items and the provider byte callbacks already delivered to ItemContext::progress",
+      "uiConsumer": "Query::Jobs consumers plus the new transfer-detail query read by the desktop details dialog and helm-cli",
+      "evidence": "pending — group 2 (tasks 2.2, 2.3, 2.4) tdd-runs.jsonl under .forge/sessions/20260908T175132Z-workspace-operations-redesign-2bab0e/tasks/"
+    },
+    {
+      "capability": "operation-engine — transfer timing uses bounded monotonic samples (rate, ETA, elapsed)",
+      "library": "crates/helm-ops/src/engine.rs bounded sample ring (<=32 samples over 5s) on the injectable monotonic clock",
+      "runtimeOwner": "the same runner byte-accounting path pushes samples; reads happen inside the engine's observation query, never on a timer",
+      "writes": "sampled rate, approximate remaining time and execution-start elapsed time on the observation snapshot",
+      "reads": "monotonic clock ticks and transferred-byte deltas; pause/conflict intervals are excluded",
+      "uiConsumer": "the details dialog's speed/remaining/elapsed row and the single-job activity band",
+      "evidence": "pending — group 2 (task 2.6) tdd-runs.jsonl"
+    },
+    {
+      "capability": "operation-engine — file observation windows have bounded retention (128-row windows, 1024/job and 8192/engine caps)",
+      "library": "crates/helm-ops/src/engine.rs outcome ring plus the existing plan window for pending rows",
+      "runtimeOwner": "the runner records one compact outcome per finished item; eviction runs on insert",
+      "writes": "bounded per-job outcome ring with retained ranges, totals and an expired marker",
+      "reads": "plan items and per-item completion results",
+      "uiConsumer": "the details dialog Files tab and the CLI file-window query",
+      "evidence": "pending — group 2 (task 2.5) tdd-runs.jsonl"
+    },
+    {
+      "capability": "operation-engine — queue inspection separates ordering from byte progress; session-scoped versioned issue acknowledgement",
+      "library": "crates/helm-ops/src/engine.rs independently paged unfinished/terminal views, fixed-size summary and ordering generation",
+      "runtimeOwner": "Engine queue-view methods called from crates/helm-core/src/dispatch.rs for the new queue queries and the acknowledgement command",
+      "writes": "ordering generation, state counts, featured job ids and the session acknowledgement version",
+      "reads": "the existing job map, submission sequence and terminal order",
+      "uiConsumer": "the activity band's summary, the Active/History drawer and helm-cli queue inspection",
+      "evidence": "pending — group 2 (tasks 2.1, 2.7) tdd-runs.jsonl"
+    },
+    {
+      "capability": "frontend-api — typed, bounded operation observation queries and terminal-issue acknowledgement",
+      "library": "crates/helm-api/src/lib.rs new Query/QueryResult/Command variants and their bounded window types",
+      "runtimeOwner": "crates/helm-core/src/dispatch.rs query and command arms answering from the attached engine",
+      "writes": "no domain state for the queries; the acknowledgement command writes the engine's session-scoped review version",
+      "reads": "the engine observation snapshot, outcome ring and queue views",
+      "uiConsumer": "the desktop generated bindings (apps/helm-desktop/frontend/src/generated/api.ts), helm-cli's query-api/command directives and the TUI decoder",
+      "evidence": "pending — group 3 (tasks 3.1, 3.2) tdd-runs.jsonl and the helm-api schema snapshot test"
+    },
+    {
+      "capability": "helm-cli-ls — headless proof of operation detail, bounded file outcomes and cancellation outcomes",
+      "library": "apps/helm-cli/src/lib.rs workspace-session directives and the queue subcommands",
+      "runtimeOwner": "run_workspace's scripted session and QueueSession, driving a real in-process engine",
+      "writes": "actual destination bytes and job outcomes on disk for the controlled copy under test",
+      "reads": "the new API queries against the same in-process engine",
+      "uiConsumer": "helm-cli stdout — the P2 headless product entry point",
+      "evidence": "pending — group 3 (tasks 3.3, 3.4) tdd-runs.jsonl"
+    },
+    {
+      "capability": "queue-ui — adaptive activity band, Active/History drawer, fixed action slots and identity-safe activation",
+      "library": "apps/helm-desktop/frontend/src/queue/queueOrdering.ts, bandMode.ts, actionSlots.ts and activation.ts over the existing store.ts",
+      "runtimeOwner": "ActivityRow.tsx and the queue drawer rendered by apps/helm-desktop/frontend/src/main.tsx, dispatching through the existing queue.runJobAction route",
+      "writes": "addressed pause/resume/resumeRecovered/cancel commands and conflict review routing; no new command shapes",
+      "reads": "the new queue summary/window queries and the existing Query::Jobs, Query::Job and Query::Undo",
+      "uiConsumer": "the desktop activity band, the Queue drawer and global Undo",
+      "evidence": "pending — group 4; the red stamp for the regressions is at .forge/sessions/20260908T175132Z-workspace-operations-redesign-2bab0e/tasks/1.2/tdd-runs.jsonl and its green stamp lands in task 4.3"
+    },
+    {
+      "capability": "queue-ui — transfer details dialog exposing overall and current-file work with bounded Files/Issues tabs",
+      "library": "apps/helm-desktop/frontend/src/queue transfer-detail component and its detail query store",
+      "runtimeOwner": "main.tsx overlay coordination opening the job-addressed dialog from the band, the drawer row and the current-file summary",
+      "writes": "the terminal-issue acknowledgement command when Issues is displayed; no execution commands on open or close",
+      "reads": "the new transfer-detail and file-window queries, refreshed on JobUpdated invalidation only while open",
+      "uiConsumer": "the desktop details dialog and its focus-return path",
+      "evidence": "pending — group 5 tdd-runs.jsonl"
+    },
+    {
+      "capability": "desktop-playwright — real WebKit proof of active-first inspection and operation visual acceptance",
+      "library": "apps/helm-desktop/frontend/e2e operation specs over the instrumented release binary",
+      "runtimeOwner": "the recorded e2e harness (forge e2e run) driving real controlled operations",
+      "writes": "real destination files and job outcomes asserted after the run",
+      "reads": "the running desktop app's DOM and the domain state behind it",
+      "uiConsumer": "the captured evidence under design/workspace-refresh/evidence/workspace-operations-redesign/",
+      "evidence": "pending — group 6 (tasks 6.2, 6.3, 6.4) and e2e-results.json"
+    }
+  ]
+}

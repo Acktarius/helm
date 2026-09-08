@@ -1,0 +1,164 @@
+<!-- forge-brief-specs-hash:7b12cb34f94057ba -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Operations redesign — operator brief</title>
+<style>
+  body { max-width: 48rem; margin: 2rem auto; padding: 0 1rem;
+         font-family: system-ui, sans-serif; line-height: 1.55; color: #1a1a1a; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.15rem; margin-top: 1.8rem; }
+  li { margin: 0.25rem 0; }
+  pre.mermaid { background: #f6f7f9; padding: 0.75rem; border-radius: 6px; }
+  table { border-collapse: collapse; margin-top: 0.5rem; }
+  td, th { border: 1px solid #ddd; padding: 0.35rem 0.6rem; text-align: left; }
+  code { background: #f2f3f5; padding: 0 0.25rem; border-radius: 3px; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+<h1>Operations redesign</h1>
+
+<h2>TL;DR</h2>
+<p>Today a running copy is a thin bar with a blended percentage, and opening the
+job queue shows old finished work first. After this change, the strip at the
+bottom names the operation it is talking about, every job gets its own progress
+track and its own buttons, the queue opens on work that is still running, and
+you can open a copy and watch which file is moving, how fast, and how much is
+left. The numbers behind all of that are produced by the engine that actually
+does the copying — the UI never guesses.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li><strong>A band that adapts to how much is happening.</strong> Nothing
+      running: one quiet line with History access and Undo. One job: its name,
+      destination, current filename, an <em>Overall</em> track, bytes, speed and
+      time left, with Details / Pause / Cancel. Two jobs: two compact rows, each
+      with its own track and its own buttons. Three or more: one featured
+      operation (whatever needs attention first) plus counts like
+      &ldquo;1 running &middot; 1 paused &middot; 1 queued&rdquo; and a
+      <code>Queue N</code> button.</li>
+  <li><strong>No more blended queue percentage.</strong> A percentage always
+      belongs to the one operation named next to it.</li>
+  <li><strong>A queue drawer that opens on current work.</strong> Active and
+      History are separate tabs. Active lists everything unfinished — needs
+      attention first, then recovered, running, paused, queued — and 100 finished
+      jobs can no longer bury a running one.</li>
+  <li><strong>Buttons that stay put.</strong> Every row has the same three slots:
+      Details, then Pause/Resume/Review, then Cancel. A queued row leaves the
+      middle slot empty rather than sliding Cancel left. If a neighbouring job
+      finishes mid-click, your click still goes to the job you aimed at.</li>
+  <li><strong>A transfer details window.</strong> From and To paths (copyable,
+      no passwords), overall progress with copied/skipped/failed counts, measured
+      speed, remaining and elapsed time, plus a separate <em>Current file</em>
+      track — a file at 55% inside a job at 64% shows both. Files and Issues tabs
+      list per-file outcomes in bounded pages. Closing it keeps the copy running.</li>
+  <li><strong>Honest empty states.</strong> &ldquo;Preparing files…&rdquo; and
+      unknown sizes show an indeterminate bar instead of a fake 0%. Speed and
+      time-left disappear while paused and come back only after fresh
+      measurements. Finished-writing-but-still-finalizing is not reported as
+      Completed.</li>
+  <li><strong>The same facts headlessly.</strong> <code>helm-cli</code> can query
+      the queue, a job's transfer details and its file outcomes, and can pause,
+      resume and cancel, so the behaviour is provable without the GUI.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>The copy engine already knows everything needed; it just never published it.
+This change adds a small, fixed-size observation record next to each running job:
+what phase it is in, what it is copying right now, how many bytes of that file
+are done, and separate tallies for copied / skipped / failed. Speed comes from a
+short rolling window of byte samples (at most 32, covering the last five seconds)
+measured on a monotonic clock, so a long pause cannot drag the average down and a
+stalled drive makes the estimate disappear instead of lying. Per-file outcomes go
+into a capped ring buffer — 1,024 rows per job, 8,192 across the app — and the UI
+reads them 128 rows at a time. Nothing keeps a full copy of the job plan, and
+nothing new is written to disk.</p>
+<p>The UI keeps its existing rule: a job event only means &ldquo;something
+changed&rdquo;, and the frontend then re-reads authoritative state. The detail
+window only subscribes while it is open.</p>
+
+<pre class="mermaid">
+flowchart LR
+  E[Copy engine<br/>chunk / segment accounting] --> O[Observation record<br/>phase, current file,<br/>counts, byte samples]
+  O --> Q[Queue views<br/>Active / History, bounded pages]
+  O --> D[Transfer detail<br/>+ 128-row file window]
+  Q --> B[Activity band]
+  Q --> DR[Queue drawer]
+  D --> DLG[Details dialog]
+  Q --> CLI[helm-cli]
+  D --> CLI
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>The bottom activity strip looks different and gains per-job buttons; Undo
+      stays where it is.</li>
+  <li><code>Queue</code> now opens a resizable drawer (about 40% of the window,
+      draggable by mouse or keyboard) instead of the old panel ordering.</li>
+  <li>New: clicking an operation's name, its current-file line, or
+      <code>Details</code> opens the transfer window. Escape closes it; the copy
+      keeps going.</li>
+  <li>New CLI queries for queue, transfer detail and file outcomes, plus a
+      command to mark failures as reviewed.</li>
+  <li>No new settings, no new dependency, no background service.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li><strong>Detail is session data.</strong> Restart the app and per-file
+      history and timing for an interrupted job are gone. The window says
+      &ldquo;unavailable&rdquo; rather than reconstructing a plausible story. We
+      deliberately did not add a durable per-file log.</li>
+  <li><strong>A second CLI process cannot watch a live transfer</strong> in
+      another process — it reports volatile values as unavailable. Adding a daemon
+      was rejected.</li>
+  <li><strong>Speed on the copy path.</strong> The extra bookkeeping sits in the
+      hot loop. It is fixed-size per update and guarded by work-count tests, but
+      it is the thing to watch if copies get slower.</li>
+  <li><strong>Not every provider reports byte progress.</strong> Where it can't,
+      the current-file track is simply absent — implementation must check each
+      provider and write down which ones.</li>
+  <li><strong>The four mockups have design review only.</strong> Visual sign-off
+      on the built result is a separate step; where a generated image is
+      arithmetically wrong, the written rules win.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Reordering the queue, Retry, Run now, Pause all / Cancel all.</li>
+  <li>Retention preferences, automatic history deletion, speed graphs.</li>
+  <li>Any change to conflict handling, undo safety or recovery policy.</li>
+  <li>Unrelated shell or file-pane restyling; no new test infrastructure.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>Size</th><th>What it does</th></tr>
+  <tr><td>1. Confirm the base</td><td>3 tasks</td>
+      <td>Check the shell change landed, write the failing tests for the reported
+          bugs, and inventory which controls and provider fields actually exist.</td></tr>
+  <tr><td>2. Engine observation</td><td>8 tasks</td>
+      <td>Active/History ordering, route and phase metadata, current-file and
+          per-file outcome accounting, bounded windows and retention, monotonic
+          speed/ETA sampling, issue acknowledgement, recovery honesty.</td></tr>
+  <tr><td>3. Shared contracts</td><td>4 tasks</td>
+      <td>New typed queries and acknowledgement in the shared API, regenerated
+          bindings and snapshots, CLI grammar, and a real end-to-end CLI copy test
+          that checks bytes on disk.</td></tr>
+  <tr><td>4. Band and drawer</td><td>4 tasks</td>
+      <td>The four band modes, Active/History tabs with paging, fixed action
+          slots and ID-safe activation, resizable drawer.</td></tr>
+  <tr><td>5. Details dialog</td><td>5 tasks</td>
+      <td>Route, two progress tracks, timing, Files/Issues tabs, overlay and focus
+          behaviour, coalesced refresh, accessibility and small-window layout.</td></tr>
+  <tr><td>6. Verification</td><td>4 tasks</td>
+      <td>Scoped Rust/frontend suites, real desktop harness runs, screenshots at
+          two sizes in both themes, and the comparison against the mockups.</td></tr>
+  <tr><td>7. Documentation and finish</td><td>3 tasks</td>
+      <td>User and developer docs, roadmap status, review and archive.</td></tr>
+</table>
+
+</body>
+</html>
