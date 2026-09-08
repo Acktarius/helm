@@ -292,12 +292,12 @@ describe("the toolbar's Settings menu is reachable and escapable from the keyboa
   const toolbar = readFileSync(new URL("./toolbar/Toolbar.tsx", import.meta.url), "utf8");
 
   it("uses real buttons, so the menu sits in the natural tab order", () => {
-    // No `tabindex` juggling and no roving index: the trigger and each item
-    // are plain `<button type="button">`, reached by tab in DOM order.
+    // No `tabindex` juggling and no roving index: the trigger and popover
+    // actions are plain `<button type="button">`, reached by tab in DOM order.
     expect(tabIndexLiterals(toolbar)).toEqual([]);
-    expect(toolbar).toMatch(/role="menuitem"/);
-    expect(toolbar).toMatch(/aria-haspopup="menu"/);
+    expect(toolbar).toMatch(/aria-haspopup="dialog"/);
     expect(toolbar).toMatch(/aria-expanded=\{menuOpen\(\)\}/);
+    expect(toolbar).toContain("SettingsPopover");
   });
 
   it("closes the open menu on Escape without letting it reach the shell", () => {

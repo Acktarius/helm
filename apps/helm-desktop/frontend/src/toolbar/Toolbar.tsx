@@ -13,14 +13,19 @@
  * `activateShellCommand` path the fn-bar and palette use. This component
  * owns no command truth, only which icon/label pairs with which prop.
  */
-import { createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 
 import type { CommandInfo } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths, type PhosphorIconName } from "../icons/phosphor";
+import { SettingsPopover } from "./SettingsPopover";
+import { clampSettingsPopoverBounds, type SettingsPopoverBounds } from "./settingsMenuGeometry";
+import {
+  SettingsMenuThemeController,
+  type SettingsMenuThemeSnapshot,
+} from "./settingsMenuTheme";
 import {
   TOOLBAR_MENU_TEST_ID,
-  toolbarMenuItemTestId,
-  type ToolbarMenuItem,
+  type ToolbarMenuAction,
 } from "./toolbarMenu";
 
 /**
@@ -44,10 +49,14 @@ export const TOOLBAR_NEW_FOLDER_TEST_ID = "toolbar-file-mkdir";
 export interface ToolbarProps {
   /** The live registry from `Query::Commands`; back/forward/up read their binding from it. */
   commands: readonly CommandInfo[];
-  /** Ordered Settings/Help/Themes items, already projected from the live registry. */
-  menuItems: readonly ToolbarMenuItem[];
+  /** Ordered Settings/Help actions, already projected from the live registry. */
+  menuItems: readonly ToolbarMenuAction[];
   /** Dispatch a command id through the shell's one gateway + routing. */
   onActivate: (id: string) => void;
+  /** Open Settings directly in Appearance through the shared overlay route. */
+  onOpenAppearance: () => void;
+  onMenuOpenChange?: (open: boolean) => void;
+  onThemeLateError?: (message: string) => void;
   backCommandId: string;
   forwardCommandId: string;
   upCommandId: string;
@@ -132,11 +141,59 @@ function GroupButton(props: {
   );
 }
 
+function emptyThemeSnapshot(): SettingsMenuThemeSnapshot {
+  return {
+    read: "loading",
+    write: "idle",
+    current: null,
+    highlight: null,
+    pending: null,
+    readError: null,
+    saveError: null,
+    status: null,
+  };
+}
+
+function initialPopoverBounds(): SettingsPopoverBounds {
+  return clampSettingsPopoverBounds({
+    trigger: { left: 0, top: 0, right: 0, bottom: 0 },
+    viewport: { width: 1280, height: 800 },
+  });
+}
+
 export function Toolbar(props: ToolbarProps) {
   const [menuOpen, setMenuOpen] = createSignal(false);
+  const [themeSnap, setThemeSnap] = createSignal(emptyThemeSnapshot());
+  const [bounds, setBounds] = createSignal(initialPopoverBounds());
   const keyCapFor = (id: string) => props.commands.find((c) => c.id === id)?.bindings[0] ?? "";
   let menuRef: HTMLDivElement | undefined;
   let triggerRef: HTMLButtonElement | undefined;
+  let popoverEl: HTMLDivElement | undefined;
+
+  const themeController = new SettingsMenuThemeController({
+    onChange: setThemeSnap,
+    onLateError: (message) => props.onThemeLateError?.(message),
+  });
+
+  function updateBounds() {
+    const rect = triggerRef?.getBoundingClientRect();
+    setBounds(
+      clampSettingsPopoverBounds({
+        trigger: {
+          left: rect?.left ?? 0,
+          top: rect?.top ?? 0,
+          right: rect?.right ?? 0,
+          bottom: rect?.bottom ?? 0,
+        },
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+      }),
+    );
+  }
+
+  function focusFirstPopoverControl() {
+    const first = popoverEl?.querySelector<HTMLElement>("button, [role='radiogroup']");
+    first?.focus();
+  }
 
   /**
    * Close the menu and put focus back where it came from.
@@ -149,12 +206,15 @@ export function Toolbar(props: ToolbarProps) {
   function closeMenu(restoreFocus: boolean) {
     if (!menuOpen()) return;
     setMenuOpen(false);
+    themeController.close();
+    props.onMenuOpenChange?.(false);
     // Drop the document listener here too, not only in `toggleMenu`. Escape
     // and choosing an item both close through this function, and without this
     // line the capture-phase handler outlived every one of them — harmless at
     // runtime, but it made the comment above and the test named "registers the
     // listener only while the menu is open" both untrue.
     document.removeEventListener("pointerdown", onDocumentPointerDown, true);
+    window.removeEventListener("resize", updateBounds);
     if (restoreFocus) triggerRef?.focus();
   }
 
@@ -179,15 +239,41 @@ export function Toolbar(props: ToolbarProps) {
       closeMenu(false);
       return;
     }
-    setMenuOpen(true);
-    document.addEventListener("pointerdown", onDocumentPointerDown, true);
+    openMenu();
   }
 
+  function onMenuFocusOut(event: FocusEvent) {
+    const next = event.relatedTarget;
+    if (next instanceof Node && menuRef?.contains(next)) return;
+    closeMenu(false);
+  }
+
+  function openMenu() {
+    if (menuOpen()) return;
+    updateBounds();
+    setMenuOpen(true);
+    props.onMenuOpenChange?.(true);
+    document.addEventListener("pointerdown", onDocumentPointerDown, true);
+    window.addEventListener("resize", updateBounds);
+    void themeController.open();
+    queueMicrotask(focusFirstPopoverControl);
+  }
+
+  createEffect(() => {
+    if (menuOpen()) updateBounds();
+  });
+
   onCleanup(() => document.removeEventListener("pointerdown", onDocumentPointerDown, true));
+  onCleanup(() => window.removeEventListener("resize", updateBounds));
 
   function activate(id: string) {
     closeMenu(true);
     props.onActivate(id);
+  }
+
+  function openAppearance() {
+    closeMenu(true);
+    props.onOpenAppearance();
   }
 
   return (
@@ -254,7 +340,7 @@ export function Toolbar(props: ToolbarProps) {
 
       <span class="toolbar__spacer" aria-hidden="true" />
 
-      <div class="toolbar__menu" ref={menuRef}>
+      <div class="toolbar__menu" ref={menuRef} onFocusOut={onMenuFocusOut}>
         {/* Named independently of the drawn word, like `GroupButton` — this one
             matters most, because with `ui.fn_bar_hidden` set it is the only
             route to Settings, Help and Themes. */}
@@ -262,35 +348,36 @@ export function Toolbar(props: ToolbarProps) {
           type="button"
           class="toolbar__group-button"
           data-testid={TOOLBAR_MENU_TEST_ID}
-          aria-haspopup="menu"
+          aria-haspopup="dialog"
           aria-expanded={menuOpen()}
+          aria-controls="toolbar-settings-popover"
           aria-label="Settings"
           title="Settings"
           ref={triggerRef}
           onClick={() => toggleMenu()}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowDown" && !menuOpen()) {
+              event.preventDefault();
+              openMenu();
+            }
+          }}
         >
           <Glyph name="gear" />
           <span class="toolbar__label">Settings</span>
           <Glyph name="caretDown" class="toolbar__caret" />
         </button>
         <Show when={menuOpen()}>
-          <ul class="toolbar__menu-list" role="menu" aria-label="Settings">
-            <For each={props.menuItems}>
-              {(item) => (
-                <li role="none">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    class="toolbar__menu-item"
-                    data-testid={toolbarMenuItemTestId(item.id)}
-                    onClick={() => activate(item.id)}
-                  >
-                    {item.title}
-                  </button>
-                </li>
-              )}
-            </For>
-          </ul>
+          <SettingsPopover
+            actions={props.menuItems}
+            snapshot={themeSnap()}
+            bounds={bounds()}
+            controller={themeController}
+            onActivate={activate}
+            onOpenAppearance={openAppearance}
+            popoverRef={(el) => {
+              popoverEl = el;
+            }}
+          />
         </Show>
       </div>
     </div>

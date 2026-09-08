@@ -33,10 +33,15 @@ export function defaultSettingsSection(): SettingsSectionId {
  *  `SettingsOverlay.tsx` seeds its keyboard-nav index signal with, derived
  *  rather than assumed to be `0` so the two can never silently disagree. */
 export function defaultSettingsIndex(): number {
-  const index = SETTINGS_SECTIONS.findIndex(
-    (section) => section.id === defaultSettingsSection(),
+  return settingsSectionIndex(defaultSettingsSection());
+}
+
+/** Index of a named section within `SETTINGS_SECTIONS`, clamped. */
+export function settingsSectionIndex(id: SettingsSectionId): number {
+  return clampSettingsIndex(
+    SETTINGS_SECTIONS.findIndex((section) => section.id === id),
+    SETTINGS_SECTIONS.length,
   );
-  return clampSettingsIndex(index, SETTINGS_SECTIONS.length);
 }
 
 /** Keep the highlighted index inside `[0, count)` (or `0` when empty) — same

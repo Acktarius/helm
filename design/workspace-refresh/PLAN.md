@@ -10,15 +10,23 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 1 | [workspace-visual-foundation](../../openspec/changes/archive/2026-09-07-workspace-visual-foundation/proposal.md) | Measured visual contract, shared palette/control foundation, real-webview comparison path, terminal color parity — **archived 2026-09-07** | 0 |
 | 2 | [workspace-settings-redesign](../../openspec/changes/archive/2026-09-07-workspace-settings-redesign/proposal.md) | Complete reference-matched Settings, including theme previews, independent controls, live sample and working search — **archived 2026-09-07** | 1 |
 | 3 | [workspace-pane-redesign](../../openspec/changes/archive/2026-09-07-workspace-pane-redesign/proposal.md) | Reference-matched panes, filenames, icons, state styling and capacity footer — **archived 2026-09-07** | 2 |
-| 4 | [workspace-shell-redesign](../../openspec/changes/workspace-shell-redesign/proposal.md) | Toolbar, activity/shortcut bars and whole-window visual acceptance | 3 |
-| 4a | [workspace-settings-menu-redesign](../../openspec/changes/workspace-settings-menu-redesign/proposal.md) | Grouped Settings popover, four explicit themes and read/write recovery; S01–S07 — **planned; artifacts complete** | 4 completed and synced |
+| 4 | [workspace-shell-redesign](../../openspec/changes/archive/2026-09-08-workspace-shell-redesign/proposal.md) | Toolbar, activity/shortcut bars and whole-window visual acceptance — **archived 2026-09-08** | 3 |
+| 4a | [workspace-settings-menu-redesign](../../openspec/changes/workspace-settings-menu-redesign/proposal.md) | Grouped Settings popover, four explicit themes and read/write recovery; S01–S07 | 4 completed and synced |
 | 4b | [workspace-keyboard-help-redesign](../../openspec/changes/workspace-keyboard-help-redesign/proposal.md) | Category/search shortcut reference, details, recovery and exact Keymap round trip; K01–K12 — **planned; artifacts complete** | 4a completed and synced |
 | 5 | [workspace-operations-redesign](../../openspec/changes/workspace-operations-redesign/proposal.md) | Individual operation bands, active-first queue/history, core-backed transfer details and four-view acceptance — **planned; artifacts complete** | 4 completed and synced |
 | 6 | [workspace-network-browser](../../openspec/changes/workspace-network-browser/proposal.md) | Compact Locations, typed Network/server tabs, bounded discovery/share browsing and session route migration — **planned; artifacts complete** | 5 completed and synced |
 | 7 | [workspace-network-connections](../../openspec/changes/workspace-network-connections/proposal.md) | Stable saved IDs, shared connection attempts, unified editor, trust/sign-in and saved management — **planned; artifacts complete** | 6 completed and synced |
 | 8 | [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | Retained unavailable remote tabs, prompt local restore, SFTP retry observation and truthful job recovery — **planned; artifacts complete** | 7 completed and synced |
 
-Changes 0–3 are archived. 4 is in progress; its routing, toolbar, shortcut and activity-strip tasks have implementation checkpoints. Final acceptance remains tracked in its tasks. Changes 4a–4b and 5–8 have complete proposals, designs, capability deltas and implementation tasks; implementation follows the table order. The Settings/help pair follows shell directly and does not require the operations/network chain; existing 5–8 dependencies remain unchanged. OpenSpec artifact readiness does not waive these dependencies. Keep implementation sequential because these changes share routes, API contracts, CSS and main-window wiring. Read the dependency by slug under active changes or its dated archive after it is completed.
+Changes 0–4 are archived. Change 4a implements the Settings popover on the
+archived shell toolbar. Changes 4b and 5–8 have complete proposals, designs,
+capability deltas and implementation tasks; implementation follows the table
+order. The Settings/help pair follows shell directly and does not require the
+operations/network chain; existing 5–8 dependencies remain unchanged. OpenSpec
+artifact readiness does not waive these dependencies. Keep implementation
+sequential because these changes share routes, API contracts, CSS and
+main-window wiring. Read the dependency by slug under active changes or its
+dated archive after it is completed.
 
 ## Operations extension — September 8, 2026
 
@@ -159,16 +167,15 @@ Two OpenSpec changes now carry the complete implementation artifacts:
 
 Implement the menu after shell completion/sync, then Help after menu completion/sync.
 Their deltas explicitly amend the old roster, default ID/category columns, Unbound
-copy and pane-only focus restoration. All implementation tasks remain unchecked;
-no existing completed tasks are reopened. Artifact readiness is not visual
-approval or permission to skip dependencies.
+copy and pane-only focus restoration. Shell is archived; 4a is implemented and
+awaiting commit/archive. Artifact readiness is not visual approval or permission
+to skip dependencies.
 
 - [x] Inspect supplied screenshots and current toolbar, Help and settings code.
 - [x] Define scope, states, category mapping, keyboard behavior and persistence.
 - [x] Generate individual proposed mockups and preserve exact prompts/provenance.
 - [ ] Obtain visual approval of this extension; original approval does not extend automatically.
 - [x] Create and strictly validate both implementation OpenSpec changes from the delivery checklist.
-- [ ] Implement and prove the real menu → Help → Keymap → Help flow, theme
-      persistence/recovery and all variants using the existing harnesses.
+- [x] Implement the Settings popover (4a) with S01–S07 composition, theme persistence/recovery and product-loop proof. Keyboard Help (4b) still follows.
 
 Design-pass e2e: notApplicable — only design documents and generated images change.

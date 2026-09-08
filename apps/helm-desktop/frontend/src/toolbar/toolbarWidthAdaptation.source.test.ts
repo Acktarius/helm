@@ -468,7 +468,7 @@ describe("hiding the words costs nothing to assistive tech", () => {
         ).toBe(false);
       }
     }
-    expect(jsx).toContain('aria-haspopup="menu"');
+    expect(jsx).toContain('aria-haspopup="dialog"');
     expect(jsx).toContain("aria-expanded={menuOpen()}");
   });
 });

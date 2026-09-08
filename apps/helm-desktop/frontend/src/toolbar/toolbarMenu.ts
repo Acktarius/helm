@@ -1,59 +1,77 @@
 /**
- * Pure model for the toolbar's Settings-control menu (workspace-shell-redesign).
+ * Pure model for the toolbar Settings popover (workspace-settings-menu-redesign).
  *
- * This is today's fn-bar right-end menu (`fnbar/fnBar.ts` `FN_BAR_MENU_COMMAND_IDS`
- * / `fnBarMenuItems`), relocated: the same three command ids, still routed
- * through the shared overlay helper (`overlays/routing.ts`), but reachable
- * from the toolbar's Settings control instead, so Find/menu access survives
- * with the fn-bar hidden (desktop-discoverability spec: "the former bottom
- * menu SHALL relocate to the toolbar's Settings control" and "SHALL use an
- * ordered command-id roster and derive each visible title from the live
- * `Query::Commands` result rather than hardcoded labels").
- *
- * Real caller: `main.tsx` projects the live `fnBarCommands()` registry
- * through this at the `<Toolbar>` call site (`menuItems={toolbarMenuItems(...)}`)
- * and `Toolbar.tsx` renders the result as the Settings control's dropdown.
- * Removing the old trigger from `FunctionKeyBar.tsx` is task 2.3/2.4's own
- * diff, not this module's.
+ * Replaces the three-command roster (`Open Settings`, `Keyboard Help`,
+ * `Cycle Theme`) with grouped routed actions plus explicit theme choices.
+ * `ui.theme_cycle` stays in the command catalogue; it is no longer a row
+ * here. Titles and shortcut hints come from the live registry. Absent
+ * commands are omitted; a missing title is never replaced with the raw id.
  */
 import type { CommandInfo } from "../generated/api";
+import type { PhosphorIconName } from "../icons/phosphor";
 
-/** Same three ids as today's fn-bar menu — relocated, not renamed or reordered. */
-export const TOOLBAR_MENU_COMMAND_IDS = [
-  "ui.settings_open",
-  "ui.help_open",
-  "ui.theme_cycle",
-] as const;
+/** Routed command actions, in pictured order. Theme-cycle is intentionally absent. */
+export const TOOLBAR_MENU_ACTION_IDS = ["ui.settings_open", "ui.help_open"] as const;
 
-export interface ToolbarMenuItem {
-  id: string;
-  /** Live registry title — never a hardcoded label. */
+export type ToolbarMenuActionId = (typeof TOOLBAR_MENU_ACTION_IDS)[number];
+
+/** Kept callable through the palette and any existing binding; not a popover row. */
+export const THEME_CYCLE_COMMAND_ID = "ui.theme_cycle";
+
+export const MORE_APPEARANCE_ACTION_ID = "settings.appearance";
+export const MORE_APPEARANCE_LABEL = "More appearance settings";
+
+const ACTION_ICONS: Record<ToolbarMenuActionId, PhosphorIconName> = {
+  "ui.settings_open": "gear",
+  "ui.help_open": "keyboard",
+};
+
+export interface ToolbarMenuAction {
+  id: ToolbarMenuActionId;
+  /** Live registry title — never a hardcoded label or a raw id fallback. */
   title: string;
+  /** First live binding, or null when the command is unbound. */
+  binding: string | null;
+  icon: PhosphorIconName;
 }
 
-/** Slug a command id for a test hook: dots and underscores become hyphens. */
-function slugId(id: string): string {
-  return id.replace(/[._]/g, "-");
+export const TOOLBAR_MENU_TEST_ID = "toolbar-menu";
+export const TOOLBAR_POPOVER_TEST_ID = "toolbar-settings-popover";
+export const TOOLBAR_THEME_LIST_TEST_ID = "toolbar-theme-list";
+export const MORE_APPEARANCE_TEST_ID = "toolbar-menu-more-appearance";
+
+/** Stable test hook for a routed action: `ui.settings_open` → `toolbar-menu-ui-settings-open`. */
+export function toolbarMenuItemTestId(id: string): string {
+  return `${TOOLBAR_MENU_TEST_ID}-${id.replace(/[._]/g, "-")}`;
+}
+
+export function toolbarThemeOptionTestId(id: string): string {
+  return `toolbar-theme-${id}`;
 }
 
 /**
- * Stable test hook for the Settings control that opens this menu — the
- * relocated counterpart of `fnbar/fnBar.ts` `FN_BAR_MENU_TEST_ID`
- * (`"fnbar-menu"`). Same shape, `toolbar-` prefix, so the e2e specs that
- * drove the old bottom menu re-point by name alone.
+ * Project the ordered action roster onto the live command registry.
+ *
+ * Absent commands are omitted. Unbound commands keep their title and drop
+ * the shortcut hint. A registered command without a title is omitted rather
+ * than showing its id as product copy.
  */
-export const TOOLBAR_MENU_TEST_ID = "toolbar-menu";
-
-/** Stable test hook for a menu item: `ui.settings_open` → `toolbar-menu-ui-settings-open`. */
-export function toolbarMenuItemTestId(id: string): string {
-  return `${TOOLBAR_MENU_TEST_ID}-${slugId(id)}`;
-}
-
-/** Project the ordered menu-id roster onto the live command registry. */
-export function toolbarMenuItems(commands: readonly CommandInfo[]): ToolbarMenuItem[] {
+export function toolbarMenuActions(commands: readonly CommandInfo[]): ToolbarMenuAction[] {
   const byId = new Map(commands.map((command) => [command.id, command]));
-  return TOOLBAR_MENU_COMMAND_IDS.map((id) => ({
-    id,
-    title: byId.get(id)?.title ?? id,
-  }));
+  const actions: ToolbarMenuAction[] = [];
+  for (const id of TOOLBAR_MENU_ACTION_IDS) {
+    const command = byId.get(id);
+    const title = command?.title?.trim() ?? "";
+    if (!command || title.length === 0) continue;
+    actions.push({
+      id,
+      title,
+      binding: command.bindings[0] ?? null,
+      icon: ACTION_ICONS[id],
+    });
+  }
+  return actions;
 }
+
+/** Same projector; name kept for the toolbar overlay-access source pin. */
+export const toolbarMenuItems = toolbarMenuActions;

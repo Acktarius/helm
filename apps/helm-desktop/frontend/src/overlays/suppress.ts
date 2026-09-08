@@ -45,6 +45,9 @@ export interface OverlayChordState {
   /** File context menu. Its own key handler owns menu traversal; unhandled
    *  bound keys must not leak through to workspace commands. */
   contextMenuOpen: boolean;
+  /** Toolbar Settings popover. Nonmodal, but Escape and chords must not
+   *  also drive the panes while it holds keyboard focus. */
+  settingsMenuOpen?: boolean;
 }
 
 /** True when workspace chords must not reach the resolver. */
@@ -65,6 +68,7 @@ export function shouldSuppressChords(state: OverlayChordState): boolean {
     state.multiRenameOpen ||
     state.connectionsOpen ||
     state.fileToolOpen === true ||
-    state.contextMenuOpen
+    state.contextMenuOpen ||
+    state.settingsMenuOpen === true
   );
 }

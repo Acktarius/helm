@@ -87,6 +87,7 @@ import { routeExecutedShellOverlay } from "./overlays/routing";
 import { createShellCommandActivator } from "./shellCommandRoute";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
 import { loadSettingsSnapshot, updateSettings } from "./overlays/setting-controls";
+import type { SettingsSectionId } from "./overlays/settings";
 import { FindOverlay } from "./overlays/FindOverlay";
 import { MultiRenameOverlay } from "./overlays/MultiRenameOverlay";
 import { ViewerOverlay } from "./overlays/ViewerOverlay";
@@ -654,6 +655,10 @@ function App(props: AppProps) {
   // groups 4-7's own tasks). Same mutual-exclusion / chord-suppression
   // membership as the other discoverability overlays.
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [settingsMenuOpen, setSettingsMenuOpen] = createSignal(false);
+  const [settingsEntrySection, setSettingsEntrySection] = createSignal<SettingsSectionId | undefined>(
+    undefined,
+  );
   // F3 viewer modal (phase-7-iii). Opened after `view.open` executes; closed
   // via dismissViewer (Esc / Close / re-F3) which also runs `view.close`.
   const [viewerOpen, setViewerOpen] = createSignal(false);
@@ -3378,6 +3383,7 @@ function App(props: AppProps) {
         locationsOpen: locationsOpen(),
         addNetworkLocationOpen: networkLocationDraft() != null,
         settingsOpen: settingsOpen(),
+        settingsMenuOpen: settingsMenuOpen(),
         viewerOpen: viewerOpen(),
         findOpen: findOpen(),
         multiRenameOpen: multiRenameOpen(),
@@ -3706,6 +3712,12 @@ function App(props: AppProps) {
         commands={fnBarCommands() ?? []}
         menuItems={toolbarMenuItems(fnBarCommands() ?? [])}
         onActivate={(id) => void activateShellCommand(id)}
+        onOpenAppearance={() => {
+          setSettingsEntrySection("appearance");
+          void activateShellCommand("ui.settings_open");
+        }}
+        onMenuOpenChange={setSettingsMenuOpen}
+        onThemeLateError={setMessage}
         backCommandId="nav.history_back"
         forwardCommandId="nav.history_forward"
         upCommandId="nav.parent"
@@ -3927,9 +3939,11 @@ function App(props: AppProps) {
       </Show>
       <Show when={settingsOpen()}>
         <SettingsOverlay
+          initialSection={settingsEntrySection()}
           onCommandRegistryChange={() => void refetchCommands()}
           onDismissed={() => {
             setSettingsOpen(false);
+            setSettingsEntrySection(undefined);
             // The General section may have toggled fn_bar_hidden — reflect it live.
             void refreshFnBarHidden();
           }}

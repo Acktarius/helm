@@ -25,6 +25,7 @@ import {
   clampSettingsIndex,
   defaultSettingsIndex,
   SETTINGS_SECTIONS,
+  settingsSectionIndex,
   settingsSectionLabel,
   type SettingsSectionId,
 } from "./settings";
@@ -48,6 +49,8 @@ export interface SettingsOverlayProps {
   onDismissed: () => void;
   /** A keymap edit changed live command labels or bindings. */
   onCommandRegistryChange: () => void;
+  /** Open on this section instead of the default Appearance landing. */
+  initialSection?: SettingsSectionId;
 }
 
 export function SettingsOverlay(props: SettingsOverlayProps) {
@@ -58,7 +61,9 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
   // location or runs a command). `sectionIndex` is the single source of
   // truth; `activeSection()` derives the id from it so mouse and keyboard
   // can never disagree about which section is active.
-  const [sectionIndex, setSectionIndex] = createSignal(defaultSettingsIndex());
+  const [sectionIndex, setSectionIndex] = createSignal(
+    props.initialSection ? settingsSectionIndex(props.initialSection) : defaultSettingsIndex(),
+  );
   const [saveState, setSaveState] = createSignal<SettingsSaveState>({ kind: "idle" });
   const [searchQuery, setSearchQuery] = createSignal("");
   const [searchResults, setSearchResults] = createSignal<SettingsSearchEntry[]>([]);

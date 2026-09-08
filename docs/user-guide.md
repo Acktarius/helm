@@ -70,11 +70,14 @@ panes, so every button resolves the active pane at the moment you click it —
 New folder with the right pane focused creates the folder in the right pane's
 directory. Nothing is decided when the button is drawn.
 
-**Settings, Keyboard Help and Themes live in the toolbar's Settings control**,
+**Settings, Keyboard Help and theme choices live in the toolbar's Settings control**,
 and **Find files** is a toolbar button. That matters if you hide the bottom
-shortcut bar: those four stay reachable, because they are not in the bar you
-hid. Every toolbar action is an existing command taking its existing route, so
-the keyboard shortcut for each one is unchanged.
+shortcut bar: those stay reachable, because they are not in the bar you
+hid. The Settings popover opens Open Settings and Keyboard Help, then four
+named themes (Daylight, Night Helm, System, Dark) and More appearance settings.
+Cycle Theme remains available from the command palette; it is no longer a row
+in this menu. Every toolbar action is an existing command taking its existing
+route, so the keyboard shortcut for each one is unchanged.
 
 The window's own titlebar, minimise, maximise and close remain the ones your
 operating system draws. Helm does not paint its own.
