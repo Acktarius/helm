@@ -126,8 +126,14 @@ Two band heights came down with the type, for reasons of their own:
   28px — not by a tab — which made the strip taller than the 31px toolbar above
   it for a control that draws one 14px glyph. The button is 24px now and the
   tabs stretch into what it leaves.
-- **Idle activity strip 33px → 26px.** Halved vertical padding while the queue
-  is idle, Undo included. The working strip keeps its full band, so the track,
+- **Idle activity strip 33px → 25px.** Halved vertical padding while the queue
+  is idle, Undo included. Recorded as 26px when the decision was taken and
+  corrected to 25px after measurement: the idle Undo box is 24px and
+  `.activity-row` carries a 1px `border-top`, so 26 was never reachable as the
+  rule is written. The measured value is in
+  `evidence/workspace-shell-redesign/regions.json`
+  (`geometry[activity].liveHeight`) and holds at all nine density × icon-size
+  pairs in `supplemental.json`. The working strip keeps its full band, so the track,
   byte counts and addressed controls lose nothing. Undo is 36×24 in the idle
   band — exactly WCAG 2.2 SC 2.5.8's minimum target and not below it. A first
   attempt left Undo out of the rule on the argument that a control this
