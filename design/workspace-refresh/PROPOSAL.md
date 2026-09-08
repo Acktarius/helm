@@ -10,6 +10,13 @@ The main improvement is hierarchy, not simply a new accent color. Keep the exist
 
 ## Visual concepts
 
+September 8 networking extension: [Network locations redesign](NETWORKING.md)
+and [22-screen visual walkthrough](NETWORK-MOCKUPS.md). The proposal replaces
+the overloaded network popover with a compact switcher and pane-based browsing,
+unifies setup/editing, and defines explicit connection, trust and recovery states.
+It retains SFTP and OS-assisted SMB. These new images await review; proposed
+core/session changes require a later OpenSpec change before implementation.
+
 September 8 extension: [Operations redesign](OPERATIONS.md), with mockups for
 [one](operations-single.png), [two](operations-two.png),
 [several operations](operations-queue.png), and [transfer details](operations-details.png).

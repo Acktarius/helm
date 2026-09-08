@@ -40,6 +40,25 @@ guessed values. All four new images are proposed references awaiting review;
 the original approved shell/settings images remain intact. Design-pass e2e is
 notApplicable because this update contains no runtime changes.
 
+## Networking extension — September 8, 2026
+
+[NETWORKING.md](NETWORKING.md) reviews the current code and four supplied network
+screenshots, then proposes a compact Locations switcher, a typed Network pane
+route, one connection editor and local recovery states. Its 22 linked mockups
+cover browsing, setup, authentication/trust, OS handoff, connected/interrupted
+panes, saved records and failure states. [NETWORK-MOCKUPS.md](NETWORK-MOCKUPS.md)
+is the visual walkthrough; [network-prompts.json](network-prompts.json) preserves
+the generation inputs.
+
+This is a design package for review, not an approved implementation target.
+It preserves native SFTP and OS-assisted SMB, but proposes shared contract work:
+stable saved IDs, bounded catalogue queries, observable attempts, safe late-result
+handling and retained unavailable remote routes. Create an OpenSpec change
+before implementing. **Proposed order 6 follows shell (4) and operations (5)**
+because recovery links into job states; implementation artifacts are not yet
+created. No existing task is reopened or marked complete. Design-pass e2e is
+notApplicable because no runtime behavior changed.
+
 ## Visual authority
 
 - [Daylight workspace](daylight-workspace.png): light surfaces, blue folders, full filenames, cobalt selected rows, brass cursor, tabs/path/filter/columns/footer, toolbar and bottom bars.

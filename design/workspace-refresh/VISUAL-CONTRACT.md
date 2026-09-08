@@ -135,6 +135,22 @@ enumerated corrections; the shipped values and ratios are recorded in
 `evidence/workspace-visual-foundation/comparison.md`. No other reference colour
 is altered.
 
+## Network proposal scope — September 8, 2026
+
+The [network design](NETWORKING.md) and [N01–N22 mockups](NETWORK-MOCKUPS.md)
+are additional proposed surfaces. They do not change the approval status of the
+original Daylight/Night/Appearance images, the latest pane density corrections,
+or completed shell/settings acceptance. Preserve existing shell geometry,
+icon-only pane search, one capacity footer and independent selection/cursor
+states despite incidental generated background differences.
+
+Network acceptance, after design approval, must cover empty/partial discovery,
+share errors, protocol validation, sign-in, first/changed host identity, OS
+handoff, save failure after successful connection, several mounts, busy
+disconnect and retained unavailable routes. Runtime state and written safety
+rules override generated labels and decorative progress. No generated image
+demonstrates working protocol support, accessibility or native integration.
+
 ## Deterministic evidence
 
 Extend the existing Playwright/Tauri WebKitGTK harness, using isolated fixture files and real commands. Pin sort, paths, locale/timezone, timestamps, theme, density, icon size, pane split, focus/selection, font environment and output scale. Use fixture data representing the supplied project/backup listings rather than arbitrary three-file smoke data.

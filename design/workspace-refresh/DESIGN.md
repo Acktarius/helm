@@ -37,6 +37,13 @@ Match the reference's rectangular panes, gently rounded compact controls, corner
 
 ## Components
 
+- **Network locations (proposed September 8):** [NETWORKING.md](NETWORKING.md)
+  separates a compact known-location switcher, a Network/server pane route, one
+  connection editor, saved-list details and pane-local recovery. Show one short
+  status per context and fixed row actions; reserve capacity for file-pane
+  footers. Keep discovered services, saved shortcuts and concrete mounts distinct
+  in core. [22 mockups](NETWORK-MOCKUPS.md) are proposed references, not runtime
+  evidence or approval to replace the existing provider split.
 - **Toolbar:** group navigation and common file tools; commands target the focused pane. Preserve the menu, command palette, and familiar shortcuts.
 - **Listings:** keep cursor and selection independent in both panes. Use existing Phosphor control icons and the themed file-icon work already underway.
 - **Operations:** the September 8 [operations extension](OPERATIONS.md) proposes individually actionable single/two-operation bands, an active-first queue with separate History, and a transfer-details dialog. Each unfinished operation has its own labelled track and aligned state-valid controls. Details adds separate overall/current-file progress, paths, measured rate/time and bounded file outcomes; missing backend fields are explicit implementation work. Preserve pause, cancellation, conflicts, failures, recovery and global Undo. The new mockups await review and are not runtime evidence.

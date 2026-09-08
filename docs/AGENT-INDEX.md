@@ -25,6 +25,7 @@ Paths are relative to the repo root unless noted.
 | Operations redesign (planned) | [../design/workspace-refresh/OPERATIONS.md](../design/workspace-refresh/OPERATIONS.md) · [OpenSpec proposal](../openspec/changes/workspace-operations-redesign/proposal.md) · [tasks](../openspec/changes/workspace-operations-redesign/tasks.md) | Active-first queue/history, one/two/many operation bands, bounded core/API/CLI transfer detail and four mockups; implementation follows shell completion |
 | Stable-release roadmap | [roadmap.md](roadmap.md) | Current capabilities and large-directory speed, competitor references, release gates G1–G5, candidates R1–R18, and proposed sequencing (not committed scope) |
 | Networking plan (proposal) | [networking-plan.md](networking-plan.md) | LAN discovery, connections, and remote-pane UX — current state, gaps G1–G7, proposed slices (not committed scope) |
+| Network workspace redesign (proposed) | [../design/workspace-refresh/NETWORKING.md](../design/workspace-refresh/NETWORKING.md) · [22 mockups](../design/workspace-refresh/NETWORK-MOCKUPS.md) | Compact Locations switcher, Network/server pane routes, unified setup, saved records, connection attempts and recovery; design only, later OpenSpec implementation |
 
 ## Architecture decisions (ADRs)
 
