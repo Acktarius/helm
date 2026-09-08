@@ -13,8 +13,10 @@ The main improvement is hierarchy, not simply a new accent color. Keep the exist
 September 8 extension: [Operations redesign](OPERATIONS.md), with mockups for
 [one](operations-single.png), [two](operations-two.png),
 [several operations](operations-queue.png), and [transfer details](operations-details.png).
-This requested follow-on addresses the supplied live screenshots; it is proposed
-design work and does not alter the approval status of the original three images.
+This requested follow-on addresses the supplied live screenshots and is tracked
+by [workspace-operations-redesign](../../openspec/changes/workspace-operations-redesign/proposal.md)
+after the shell. Its artifacts are complete; implementation is pending. It does
+not alter the approval status of the original three images.
 
 - [Daylight workspace](daylight-workspace.png): pale chrome, nearly white listing surfaces, blue folders, restrained file-type color, cobalt selection, and brass keyboard focus.
 - [Night workspace](night-workspace.png): deep ink listings, slate chrome, brighter file-type cues, and the same blue selection/brass cursor distinction.
@@ -61,7 +63,7 @@ Settings search and the live sample are included in the approved delivery, becau
 3. Panes: match file-type cues, selection/cursor states, breadcrumb/filter, complete filenames and footer hierarchy; verify density and listing behavior.
 4. Main-window controls and whole-window acceptance: toolbar, activity strip, shortcuts and final visual/product-loop evidence. See PLAN.md for dependencies and gates.
 
-Four OpenSpec changes now define this delivery; see PLAN.md. This planning work does not archive or alter the existing themed-file-icons implementation.
+The four original workspace changes plus the operations follow-on define this delivery; see PLAN.md for status and dependencies. The operations change includes core-backed progress, active/history views and the detailed dialog, not just restyling. This planning work does not implement or archive a change.
 
 ## Evidence reviewed
 

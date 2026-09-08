@@ -192,6 +192,14 @@ first stable release.
 
 ## 7. Proposed sequence and decision boundaries
 
+The workspace-refresh delivery has a concrete
+[operations redesign change](../openspec/changes/workspace-operations-redesign/proposal.md)
+scheduled after workspace-shell-redesign in
+[its delivery plan](../design/workspace-refresh/PLAN.md). It covers active-first
+queue/history, individually actionable progress and core-backed file-transfer
+details. This is planned everyday-use work; its artifacts do not establish a
+completed feature or a release commitment.
+
 1. **Complete everyday use and release hardening:** R16, essential R17 actions,
    and R18/G1–G5. Fix outside-user blockers, document support, and demonstrate
    large-directory speed without introducing navigation regressions.

@@ -5,6 +5,15 @@ user supplied four screenshots of the running application. This package defines
 the next implementation; it does not claim the application has changed. The new
 mockups await visual review and do not replace the three approved source images.
 
+Implementation is tracked by
+[workspace-operations-redesign](../../openspec/changes/workspace-operations-redesign/proposal.md):
+[technical design](../../openspec/changes/workspace-operations-redesign/design.md),
+[capability deltas](../../openspec/changes/workspace-operations-redesign/specs/queue-ui/spec.md)
+and [tasks](../../openspec/changes/workspace-operations-redesign/tasks.md).
+Artifacts are complete; execution follows workspace-shell-redesign as order 5
+in [PLAN.md](PLAN.md). The checklist below remains the design acceptance map;
+the OpenSpec task list is the implementation tracker.
+
 ## Direction
 
 Keep current work visible, make every control belong to one operation, and let
@@ -177,7 +186,10 @@ elapsed time, rate or ETA. These are real backend work, not just new labels.
 | File outcomes | Windowed query with total count and generation, bounded retention and explicit unavailable/expired state; no full job plan over the API |
 | Queue/history | Complete unfinished-job access independent of terminal-history pages; stable submission and completion ordering, attention acknowledgement |
 
-Choose concrete API names and limits in the implementation OpenSpec change.
+The [OpenSpec design](../../openspec/changes/workspace-operations-redesign/design.md)
+sets 128-row windows, capped session outcome retention, timing and acknowledgement
+semantics. Select concrete API names alongside typed-contract tests; keep missing
+or expired detail explicit rather than inventing file outcomes.
 Coalesce progress notifications within existing budgets; subscribe to detailed
 file state only while Details is open. Re-read authoritative snapshots after
 events and reconnects. An unavailable field gets a plain fallback, never a
@@ -213,10 +225,11 @@ existing theme tokens and verify Daylight, Night, Dark and System contrasts.
 
 ## Delivery and acceptance
 
-Add a dedicated operations change after the existing shell work, with two
-implementation slices: queue presentation using current truthful fields, then
-core-backed detail data and the dialog. Both are required for this request's
-design to be implemented. Keep the current shell's completed tasks intact;
+Use the dedicated [operations change](../../openspec/changes/workspace-operations-redesign/tasks.md)
+after the existing shell work. Land shared observation contracts, the queue
+presentation and the full details dialog in its recorded dependency order.
+Both queue and detail work are required for this design to be implemented.
+Keep the current shell's completed tasks intact;
 its former aggregate-only multiple-job rule is replaced by this proposal when
 the operations change is implemented.
 

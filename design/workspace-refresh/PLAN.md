@@ -6,13 +6,14 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 
 | Order | OpenSpec change | Outcome | Depends on |
 | --- | --- | --- | --- |
-| 0 | [themed-file-icons](../../openspec/changes/themed-file-icons/proposal.md) | Finish its remaining ADR, verification and archive tasks; retain its code and independent icon-size setting | Existing work |
-| 1 | [workspace-visual-foundation](../../openspec/changes/workspace-visual-foundation/proposal.md) | Measured visual contract, shared palette/control foundation, real-webview comparison path, terminal color parity | 0 |
+| 0 | [themed-file-icons](../../openspec/changes/archive/2026-09-06-themed-file-icons/proposal.md) | Themed icons and independent icon-size setting — **archived 2026-09-06** | Existing work |
+| 1 | [workspace-visual-foundation](../../openspec/changes/archive/2026-09-07-workspace-visual-foundation/proposal.md) | Measured visual contract, shared palette/control foundation, real-webview comparison path, terminal color parity — **archived 2026-09-07** | 0 |
 | 2 | [workspace-settings-redesign](../../openspec/changes/archive/2026-09-07-workspace-settings-redesign/proposal.md) | Complete reference-matched Settings, including theme previews, independent controls, live sample and working search — **archived 2026-09-07** | 1 |
 | 3 | [workspace-pane-redesign](../../openspec/changes/archive/2026-09-07-workspace-pane-redesign/proposal.md) | Reference-matched panes, filenames, icons, state styling and capacity footer — **archived 2026-09-07** | 2 |
 | 4 | [workspace-shell-redesign](../../openspec/changes/workspace-shell-redesign/proposal.md) | Toolbar, activity/shortcut bars and whole-window visual acceptance | 3 |
+| 5 | [workspace-operations-redesign](../../openspec/changes/workspace-operations-redesign/proposal.md) | Individual operation bands, active-first queue/history, core-backed transfer details and four-view acceptance — **planned; artifacts complete** | 4 completed and synced |
 
-Changes 0–3 are archived. 4 is in progress; its routing, toolbar, shortcut and activity-strip tasks have implementation checkpoints. Final acceptance remains tracked in its tasks. OpenSpec artifact readiness does not waive these dependencies. Keep implementation sequential because these changes share tokens, CSS and main-window wiring. Read the dependency by slug under active changes or its dated archive after it is completed.
+Changes 0–3 are archived. 4 is in progress; its routing, toolbar, shortcut and activity-strip tasks have implementation checkpoints. Final acceptance remains tracked in its tasks. Change 5 has a complete proposal, design, five capability deltas and implementation tasks; it follows 4. OpenSpec artifact readiness does not waive these dependencies. Keep implementation sequential because these changes share tokens, CSS and main-window wiring. Read the dependency by slug under active changes or its dated archive after it is completed.
 
 ## Operations extension — September 8, 2026
 
@@ -22,11 +23,15 @@ separate mockups for [one operation](operations-single.png),
 [two operations](operations-two.png), [the active queue](operations-queue.png),
 and [transfer details](operations-details.png).
 
-Add a dedicated operations OpenSpec change after the shell: first the compact
-single/two/many presentation and Active/History drawer, then core-owned transfer
-details and the dialog. The completed shell tasks remain completed; this is
-additional requested work. Create the implementation artifacts from the state,
-data and acceptance requirements in OPERATIONS.md before implementing it.
+Implement [workspace-operations-redesign](../../openspec/changes/workspace-operations-redesign/proposal.md)
+after the shell completes and syncs its requirements. Its
+[design](../../openspec/changes/workspace-operations-redesign/design.md) and
+[tasks](../../openspec/changes/workspace-operations-redesign/tasks.md) cover
+bounded core/API/CLI observation, compact single/two/many presentation and the
+Active/History drawer, then the complete transfer dialog and product loops.
+Both the queue and detailed inspection are required. The completed shell tasks
+remain completed; this follow-on explicitly replaces its aggregate-only
+multiple-job rule when implemented.
 
 The current-file view, paths, measured speed, time estimate and file outcomes
 require new bounded core/API information, with CLI and TUI consumers checked.

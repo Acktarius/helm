@@ -18,7 +18,9 @@ The September 8 [operations extension](OPERATIONS.md) and its four new mockups
 document the requested strip, queue and transfer-dialog redesign. They await
 visual review and are not immutable acceptance inputs yet. Do not overwrite the
 three original images or relax acceptance for unrelated shell, pane or Settings
-regions. The operations implementation must record its reviewed references and
+regions. [workspace-operations-redesign](../../openspec/changes/workspace-operations-redesign/proposal.md)
+tracks implementation after the shell and includes dedicated visual acceptance
+tasks. The operations implementation must record its reviewed references and
 compare single, two, many and detail states independently, including active-first
 ordering, per-job tracks and controls, unknown progress and narrow windows.
 

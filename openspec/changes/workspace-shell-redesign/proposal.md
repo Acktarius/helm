@@ -28,3 +28,11 @@ None.
 main.tsx and extracted shell presentation components as needed, FunctionKeyBar, existing queue views, styles, existing desktop e2e harness and docs. No new product command semantics or aggregate API. Depends on workspace-pane-redesign; full acceptance also requires workspace-settings-redesign and workspace-visual-foundation. Native titlebar replacement and new platform test infrastructure are not implied.
 
 Implementation order and binding acceptance: [PLAN.md](../../../design/workspace-refresh/PLAN.md) and [VISUAL-CONTRACT.md](../../../design/workspace-refresh/VISUAL-CONTRACT.md). All tasks are planned; no implementation or product-loop result is claimed by this proposal.
+
+## Follow-on operations work
+
+[workspace-operations-redesign](../workspace-operations-redesign/proposal.md)
+follows this change's completion and spec sync. It replaces aggregate-only
+multiple-job presentation with individual progress/controls, Active/History and
+core-backed transfer details. Keep this change's tasks and acceptance intact;
+the follow-on owns the new behavior and its API work.
