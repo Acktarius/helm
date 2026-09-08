@@ -36,3 +36,8 @@ follows this change's completion and spec sync. It replaces aggregate-only
 multiple-job presentation with individual progress/controls, Active/History and
 core-backed transfer details. Keep this change's tasks and acceptance intact;
 the follow-on owns the new behavior and its API work.
+
+## Decision record
+
+This change is recorded as ADR-0101 (docs/adr/0101-the-toolbar-resolves-its-pane-at-activation.md)
+and ADR-0102 (docs/adr/0102-chrome-never-reads-larger-than-the-listing.md).

@@ -104,3 +104,5 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0098 | Cache name-derived themed icons off listing | Accepted | 2026-09-06 |
 | 0099 | Workspace refresh amends the identity palette and icon rules | Accepted | 2026-09-07 |
 | 0100 | Pane redesign densifies the row grid and splits chrome icons from listing icons | Accepted | 2026-09-07 |
+| 0101 | The toolbar is one global strip that resolves its pane at activation | Accepted | 2026-09-08 |
+| 0102 | Chrome never reads larger than the listing it describes | Accepted | 2026-09-08 |
