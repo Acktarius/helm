@@ -59,6 +59,39 @@ changed in Settings appears the next time the menu opens. Use Arrow keys,
 **Home**, **End**, **Enter** / **Space**, and **Escape**; keyboard dismissal
 returns focus to the originating file list.
 
+### Toolbar (desktop)
+
+A single toolbar runs along the top of the window, above both panes. It carries
+back, forward and up, then Locations, New folder, Quick view, Find files, and
+Settings at the right end.
+
+**It acts on the pane you are in.** The toolbar is one global strip over two
+panes, so every button resolves the active pane at the moment you click it —
+New folder with the right pane focused creates the folder in the right pane's
+directory. Nothing is decided when the button is drawn.
+
+**Settings, Keyboard Help and Themes live in the toolbar's Settings control**,
+and **Find files** is a toolbar button. That matters if you hide the bottom
+shortcut bar: those four stay reachable, because they are not in the bar you
+hid. Every toolbar action is an existing command taking its existing route, so
+the keyboard shortcut for each one is unchanged.
+
+The window's own titlebar, minimise, maximise and close remain the ones your
+operating system draws. Helm does not paint its own.
+
+### Shortcut bar (desktop)
+
+Along the bottom, eight actions with their live key caps: View, Edit, Copy,
+Move, New folder, Delete, Terminal and Commands. The caps come from the keymap
+you are actually running — rebind a command and the cap follows it, and a
+command with no binding shows a button with no cap rather than a key that lies.
+Delete shows `Delete` when that key is really bound to it, otherwise whatever
+is.
+
+Hide the bar from **Settings → General**; the preference persists across
+restarts, and the rest of the window lays out as though the bar were never
+there.
+
 ### Pane layout (desktop)
 
 The visible separator between the panes can be dragged, but clamps the left pane
