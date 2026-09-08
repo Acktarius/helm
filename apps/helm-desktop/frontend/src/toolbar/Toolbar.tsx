@@ -13,7 +13,7 @@
  * `activateShellCommand` path the fn-bar and palette use. This component
  * owns no command truth, only which icon/label pairs with which prop.
  */
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, onCleanup, Show } from "solid-js";
 
 import type { CommandInfo } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths, type PhosphorIconName } from "../icons/phosphor";
@@ -26,14 +26,14 @@ import {
 /**
  * Test hook for the Find files control — the replacement handle for the
  * bottom bar's retired `fnbar-find-start`, since Find left the eight-action
- * shortcut roster for the toolbar. The rest of the toolbar's test ids land
- * with the wider sweep in this change's group 3.
+ * shortcut roster for the toolbar. Every other control now carries one too;
+ * the sweep landed with the final review's findings.
  */
 export const TOOLBAR_FIND_TEST_ID = "toolbar-find-start";
 
 /**
- * Test hook for New folder. Not part of group 3's wider test-id sweep — this
- * one is owed by name: the desktop-shell spec's "Toolbar action follows active
+ * Test hook for New folder, owed by name rather than by the sweep: the
+ * desktop-shell spec's "Toolbar action follows active
  * context" scenario needs a PRODUCT test that creating a folder with the right
  * pane focused creates it in the RIGHT pane's directory, and that test has to
  * be able to click this button on the real binary
@@ -77,12 +77,19 @@ function Glyph(props: { name: PhosphorIconName; class?: string }) {
  * toolbar must carry over, not silently drop; it just does not draw a cap
  * chip the way the eight-item fn-bar roster does.
  */
-function NavButton(props: { icon: PhosphorIconName; label: string; keyCap: string; onClick: () => void }) {
+function NavButton(props: {
+  icon: PhosphorIconName;
+  label: string;
+  keyCap: string;
+  testId: string;
+  onClick: () => void;
+}) {
   const accessibleName = () => (props.keyCap ? `${props.label} (${props.keyCap})` : props.label);
   return (
     <button
       type="button"
       class="toolbar__nav-button"
+      data-testid={props.testId}
       aria-label={accessibleName()}
       title={accessibleName()}
       onClick={props.onClick}
@@ -106,8 +113,8 @@ function GroupButton(props: {
   icon: PhosphorIconName;
   label: string;
   onClick: () => void;
-  /** Optional stable hook; omitted buttons get theirs in group 3's sweep. */
-  testId?: string;
+  /** Stable test hook. Every toolbar control carries one. */
+  testId: string;
 }) {
   return (
     <button
@@ -128,9 +135,53 @@ function GroupButton(props: {
 export function Toolbar(props: ToolbarProps) {
   const [menuOpen, setMenuOpen] = createSignal(false);
   const keyCapFor = (id: string) => props.commands.find((c) => c.id === id)?.bindings[0] ?? "";
+  let menuRef: HTMLDivElement | undefined;
+  let triggerRef: HTMLButtonElement | undefined;
+
+  /**
+   * Close the menu and put focus back where it came from.
+   *
+   * Without the second half, dismissing an open menu drops focus to `<body>`
+   * and a keyboard user loses their place in the toolbar entirely — the menu
+   * items they were on are unmounted. Raised by the group-02a review, deferred
+   * to group 3, and landed with the final review's findings.
+   */
+  function closeMenu(restoreFocus: boolean) {
+    if (!menuOpen()) return;
+    setMenuOpen(false);
+    if (restoreFocus) triggerRef?.focus();
+  }
+
+  /**
+   * A click anywhere outside dismisses it, which is what every other menu on
+   * this platform does — previously only Escape closed it, so a click on a
+   * pane left an open menu floating over the listing.
+   *
+   * Bound on `document` in the CAPTURE phase and registered lazily, only while
+   * the menu is open: a bubble-phase listener would race the trigger's own
+   * click and reopen what it just closed. Focus is NOT restored here — the
+   * pointer has already moved the user somewhere deliberately.
+   */
+  function onDocumentPointerDown(event: MouseEvent) {
+    const target = event.target;
+    if (target instanceof Node && menuRef?.contains(target)) return;
+    closeMenu(false);
+  }
+
+  function toggleMenu() {
+    const opening = !menuOpen();
+    setMenuOpen(opening);
+    if (opening) {
+      document.addEventListener("pointerdown", onDocumentPointerDown, true);
+    } else {
+      document.removeEventListener("pointerdown", onDocumentPointerDown, true);
+    }
+  }
+
+  onCleanup(() => document.removeEventListener("pointerdown", onDocumentPointerDown, true));
 
   function activate(id: string) {
-    setMenuOpen(false);
+    closeMenu(true);
     props.onActivate(id);
   }
 
@@ -143,39 +194,52 @@ export function Toolbar(props: ToolbarProps) {
       onKeyDown={(event) => {
         if (event.key === "Escape" && menuOpen()) {
           event.stopPropagation();
-          setMenuOpen(false);
+          closeMenu(true);
         }
       }}
     >
       <NavButton
         icon="arrowLeft"
         label="Back"
+        testId="toolbar-nav-back"
         keyCap={keyCapFor(props.backCommandId)}
         onClick={() => activate(props.backCommandId)}
       />
       <NavButton
         icon="arrowRight"
         label="Forward"
+        testId="toolbar-nav-forward"
         keyCap={keyCapFor(props.forwardCommandId)}
         onClick={() => activate(props.forwardCommandId)}
       />
       <NavButton
         icon="arrowUp"
         label="Up"
+        testId="toolbar-nav-up"
         keyCap={keyCapFor(props.upCommandId)}
         onClick={() => activate(props.upCommandId)}
       />
 
       <span class="toolbar__divider" aria-hidden="true" />
 
-      <GroupButton icon="dir" label="Locations" onClick={() => activate(props.locationsCommandId)} />
+      <GroupButton
+        icon="dir"
+        label="Locations"
+        testId="toolbar-panel-drive-menu"
+        onClick={() => activate(props.locationsCommandId)}
+      />
       <GroupButton
         icon="folderPlus"
         label="New folder"
         testId={TOOLBAR_NEW_FOLDER_TEST_ID}
         onClick={() => activate(props.newFolderCommandId)}
       />
-      <GroupButton icon="eye" label="Quick view" onClick={() => activate(props.quickViewCommandId)} />
+      <GroupButton
+        icon="eye"
+        label="Quick view"
+        testId="toolbar-view-quick-toggle"
+        onClick={() => activate(props.quickViewCommandId)}
+      />
       <GroupButton
         icon="magnifyingGlass"
         label="Find files"
@@ -185,7 +249,7 @@ export function Toolbar(props: ToolbarProps) {
 
       <span class="toolbar__spacer" aria-hidden="true" />
 
-      <div class="toolbar__menu">
+      <div class="toolbar__menu" ref={menuRef}>
         {/* Named independently of the drawn word, like `GroupButton` — this one
             matters most, because with `ui.fn_bar_hidden` set it is the only
             route to Settings, Help and Themes. */}
@@ -197,7 +261,8 @@ export function Toolbar(props: ToolbarProps) {
           aria-expanded={menuOpen()}
           aria-label="Settings"
           title="Settings"
-          onClick={() => setMenuOpen((open) => !open)}
+          ref={triggerRef}
+          onClick={() => toggleMenu()}
         >
           <Glyph name="gear" />
           <span class="toolbar__label">Settings</span>

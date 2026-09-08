@@ -307,6 +307,13 @@ describe("the toolbar's Settings menu is reachable and escapable from the keyboa
     expect(handler, "Toolbar.tsx has no onKeyDown handler").not.toBeNull();
     expect(handler!).toMatch(/event\.key === "Escape" && menuOpen\(\)/);
     expect(handler!).toMatch(/event\.stopPropagation\(\)/);
-    expect(handler!).toMatch(/setMenuOpen\(false\)/);
+    // Escape must CLOSE it, and — since the focused menu item is unmounted by
+    // that close — must put focus back on the trigger rather than dropping it
+    // to `<body>`. `closeMenu(true)` is the one call that does both; asserting
+    // the bare `setMenuOpen(false)` this used to check would pass on a handler
+    // that closes the menu and strands the keyboard user.
+    expect(handler!).toMatch(/closeMenu\(true\)/);
+    expect(toolbar).toMatch(/function closeMenu\(restoreFocus: boolean\)/);
+    expect(toolbar).toMatch(/if \(restoreFocus\) triggerRef\?\.focus\(\)/);
   });
 });

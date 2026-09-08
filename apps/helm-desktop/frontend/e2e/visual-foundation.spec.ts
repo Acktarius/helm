@@ -230,35 +230,24 @@ const WORKSPACE_DEFS: Record<string, LiveRegionDef> = {
   activity: {
     selectors: ['[data-testid="global-activity-row"]'],
     singleElement: true,
-    deferral: {
-      change: "workspace-shell-redesign",
-      // CLOSED by workspace-shell-redesign task 2.4, which shipped the
-      // per-job line, the percentage inside the fill, the byte counts and the
-      // addressed Pause/Cancel. One known departure remains and is registered
-      // against that change: `JobInfo` carries no destination for a running
-      // job, so the strip reads "Copying 2 files" where the reference reads
-      // "Copying 2 files to Backup". Group 3 retires this entry and compares
-      // the region for real, naming that departure.
-      gap: "superseded: the per-job-line deferral is closed; the destination gap is registered against workspace-shell-redesign task 02-4",
-      scope: "PLAN.md:13 (workspace-shell-redesign owns the activity/shortcut bars)",
-    },
+    // Deferral RETIRED. workspace-shell-redesign task 2.4 shipped the per-job
+    // line, the percentage inside the fill, the byte counts and the addressed
+    // Pause/Cancel this region was waiting for, and its task 3.3 compares the
+    // region for real in `visual-shell-redesign.spec.ts`. Leaving the entry
+    // here would keep `verdictForRegion` returning `deferred` for a change
+    // that has shipped — the comparison skipping the region it exists to
+    // judge. The one remaining departure (a RUNNING job names no destination,
+    // because `JobInfo` carries none until it parks) is registered as deferral
+    // `02-4-activity-strip` against that change, not hidden here.
   },
   shortcuts: {
     selectors: [".fnbar"],
     singleElement: true,
-    deferral: {
-      change: "workspace-shell-redesign",
-      // CLOSED by workspace-shell-redesign task 2.3, which shipped the short
-      // typed labels this deferral was waiting on. The bar now draws eight
-      // centred cells at `--text-chrome`, which the user's 2026-09-08
-      // correction set to 14px rather than the reference's 16px
-      // (VISUAL-CONTRACT.md). Group 3 of that change retires this entry and
-      // compares the region for real — leaving a deferral pointing at a change
-      // that has shipped would make the comparison skip the region it exists
-      // to judge.
-      gap: "superseded: the short-label deferral is closed; the region is now compared under the chrome:type-step correction",
-      scope: "PLAN.md:13 (workspace-shell-redesign owns the activity/shortcut bars)",
-    },
+    // Deferral RETIRED, same reason as `activity` above. Task 2.3 shipped the
+    // short typed labels this region was waiting for — eight centred cells at
+    // `--text-chrome`, which the user's 2026-09-08 correction set to 14px
+    // rather than the reference's 16px (VISUAL-CONTRACT.md) — and task 3.3
+    // compares the region for real under `chrome:type-step`.
   },
 };
 

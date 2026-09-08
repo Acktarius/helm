@@ -360,7 +360,11 @@ describe("the compact control shape", () => {
     expect(cap.color).toBe("var(--action)");
     expect(cap.background).toBe("transparent");
     expect(cap.border).toBe("0");
-    // The measured chrome size, same step as `.toolbar`.
+    // The chrome step, `--text-chrome`. Same step as the TABS — not as
+    // `.toolbar`, which the 2026-09-08 type-hierarchy correction dropped
+    // further, to `--text-xs`. (The relationship test earlier in this file
+    // asserts `.toolbar` is at or below the listing size, which is what pins
+    // that.)
     //
     // The bar used to be held one step under it, at --text-sm. That was never
     // a truncation fix: nine of the ten FULL registry titles ellipsised at
@@ -376,8 +380,9 @@ describe("the compact control shape", () => {
     // ("View", "Copy", "New folder" — fnbar/shortcutRoster.ts
     // SHORTCUT_COMPACT_TITLES), each centred in its own equal cell, so
     // nothing truncates and the full registry title survives in each button's
-    // aria-label/title instead. The reference's 16px step is what the bar
-    // draws now.
+    // aria-label/title instead. The size was therefore free, and the user's
+    // 2026-09-08 correction set `--text-chrome` at 14px rather than the
+    // reference's measured 16px (VISUAL-CONTRACT.md).
     expect(styleOf(".fnbar")["font-size"]).toBe("var(--text-chrome)");
   });
 });

@@ -585,13 +585,20 @@ body {
    padding, an icon size or the number of buttons moves them and fails:
 
      words + chevrons  766px = 47.9rem, at the widest of the system stacks
-                       measurable on the development host (DejaVu Sans at the
-                       16px --text-chrome step; Noto Sans wants 742px)
+                       measurable on the development host (DejaVu Sans; Noto
+                       Sans wants 742px) — measured at a 16px toolbar, which is
+                       what the advance-width table in
+                       `toolbarWidthAdaptation.source.test.ts` records
      glyphs + chevrons 359px = 22.4rem, font-independent
      glyphs alone      269px = 16.8rem, font-independent
 
-   52rem and 24rem sit about 8% and 7% above those two floors, which is the
-   slack for a `system-ui` wider than anything measurable here.
+   The words floor MOVES with the type step, and the toolbar is no longer 16px:
+   the 2026-09-08 type-hierarchy correction took it to `--text-xs` (13px), so
+   the real floor is nearer 630px and 52rem sits well above it rather than the
+   ~8% the 16px figure implied. That is slack, not a bug — labels give way
+   slightly earlier than strictly necessary. The test does not use these
+   numbers; `labelAdvancePx()` scales the table by whatever `.toolbar` actually
+   declares, so the model follows the step and this comment is history.
 
    Neither step removes a control, only its decoration: every button keeps its
    glyph, its dispatch and its own aria-label/title. That matters because when
@@ -630,7 +637,9 @@ body {
   padding: 0;
   background: var(--surface-raised);
   border-top: 1px solid var(--border-subtle);
-  /* The chrome step (`--text-chrome`), same as `.toolbar` and the tabs.
+  /* The chrome step (`--text-chrome`, 14px), same as the tabs. NOT the same as
+     `.toolbar`, which the 2026-09-08 type-hierarchy correction dropped to
+     `--text-xs` (13px) so its five words stop competing with the listing.
      Truncation is not what this size buys: with ten FULL registry titles
      ("Copy to Other Pane", "Open Terminal Here") sharing one 1280px bar,
      nine of ten ellipsised at every step from 12px to 16px alike. The roster
