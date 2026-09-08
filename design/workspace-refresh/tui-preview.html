@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Helm — terminal workspace studies</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 28px; background: #e9edf0; color: #182631; font: 15px/1.5 system-ui,sans-serif; }
+  main { max-width: 1320px; margin: auto; }
+  h1 { margin: 0; font-size: 28px; font-weight: 650; letter-spacing: -.02em; }
+  p { max-width: 78ch; margin: 8px 0 20px; }
+  nav { display: flex; flex-wrap: wrap; gap: 12px 20px; margin-bottom: 20px; }
+  label { display: flex; gap: 8px; align-items: center; }
+  select { font: inherit; color: inherit; background: #fff; border: 1px solid #667783; padding: 6px 10px; border-radius: 4px; }
+  :focus-visible { outline: 3px solid #2059ae; outline-offset: 3px; }
+  a { color: #204f95; text-underline-offset: 3px; }
+  .viewport { overflow: auto; width: max-content; max-width: 100%; background: #0b1620; }
+  #terminal { width: max-content; margin: 0; padding: 16px; font: 15px/21px 'DejaVu Sans Mono',Consolas,monospace; }
+  #caption { margin-top: 16px; }
+  footer { margin-top: 24px; color: #485965; }
+  @media(max-width:700px) { body { padding: 16px; } #terminal { font-size: 13px; line-height: 19px; padding: 10px; } }
+</style>
+<main>
+  <h1>Helm, in the terminal</h1>
+  <p>Proposed workspace refresh. Files lead; focus and selection stay separate. These cell-based studies use illustrative data, not a live filesystem.</p>
+  <nav aria-label="Design preview controls">
+    <label>Screen <select id="screen">
+      <option value="workspace">T01 Workspace</option><option value="jobs">T02 Jobs &amp; transfer details</option>
+      <option value="dialog">T03 Conflict dialog</option><option value="find">T04 Find files</option>
+      <option value="viewer">T05 Quick view</option><option value="network">T06 Network &amp; connections</option>
+      <option value="settings">T07 Settings</option><option value="help">T08 Keyboard Help</option>
+    </select></label>
+    <label>Theme <select id="theme"><option value="night">Night Helm</option><option value="light">Daylight</option><option value="ansi">ANSI fallback</option><option value="mono">Without color</option></select></label>
+    <label>Workspace size <select id="size"><option value="120">120 × 36</option><option value="80">80 × 24</option><option value="60">60 × 20</option></select></label>
+  </nav>
+  <div class="viewport" tabindex="0" role="region" aria-label="Scrollable terminal design study"><pre id="terminal" aria-label="Proposed terminal screen"></pre></div>
+  <p id="caption" aria-live="polite"></p>
+  <footer>Screen and theme controls change this study only. <a href="TUI.md">Design and state coverage</a> · <a href="PLAN.md">Delivery plan — order 9</a></footer>
+</main>
+<script>
+const palettes = {
+  night: {base:'#0b1620',chrome:'#182530',text:'#f0f3f6',muted:'#a9b4bf',line:'#465762',brass:'#d5ad59',blue:'#66a6ff',select:'#184c96',selected:'#ffffff',red:'#ff8c8c'},
+  light: {base:'#ffffff',chrome:'#eaf0f5',text:'#172431',muted:'#53616f',line:'#8998a5',brass:'#805a13',blue:'#205bb4',select:'#215abd',selected:'#ffffff',red:'#af2b37'},
+  ansi: {base:'#000000',chrome:'#000000',text:'#ffffff',muted:'#c0c0c0',line:'#c0c0c0',brass:'#ffff00',blue:'#00ffff',select:'#000080',selected:'#ffffff',red:'#ff8080'},
+  mono: {base:'#111111',chrome:'#111111',text:'#eeeeee',muted:'#eeeeee',line:'#eeeeee',brass:'#eeeeee',blue:'#eeeeee',select:'#111111',selected:'#eeeeee',red:'#eeeeee'}
+};
+let cells, width, height;
+function put(x,y,text,role='text',bg='base') {
+  if (y<0 || y>=height) return;
+  [...text].forEach((ch,i)=>{ if (x+i>=0 && x+i<width) cells[y][x+i]={ch,role,bg}; });
+}
+function band(y,role='chrome',x=0,w=width) { for(let i=x;i<Math.min(x+w,width);i++) cells[y][i]={ch:' ',role:'text',bg:role}; }
+function rule(y,x=0,w=width) { put(x,y,'─'.repeat(w),'line'); }
+function cut(text,len) { return text.length>len ? text.slice(0,len-2)+'..' : text; }
+function title(text,hint='Esc Back to files') { band(0);put(2,0,text,'brass','chrome');put(width-hint.length-2,0,hint,'muted','chrome');rule(2); }
+function actions(text) {band(height-1);put(2,height-1,cut(text,width-4),'blue','chrome');}
+const names=['..','apps/','crates/','design/','docs/','openspec/','scripts/','Cargo.lock','Cargo.toml','CHANGELOG.md','LICENSE','README.md','architecture.pdf','benchmarks.csv','preview.png','release-notes.md','settings.toml'];
+const backup=['..','helm-2026-09-01/','helm-2026-09-03/','helm-2026-09-05/','backup-manifest.json','helm-source.tar.zst','notes.txt','settings.toml','verification.log'];
+function pane(x,w,right=false) {
+  const active=!right, rows=right?backup:names, path=right?'Archive SSD / Backups / Helm':'Home / Projects / Helm';
+  band(0,'chrome',x,w);put(x+1,0,cut(right?'[Backup]  Documents':'[Projects]  Downloads',w-2),'text','chrome');
+  put(x+1,1,cut((active?'L active':'R')+'  '+path,w-2),active?'brass':'muted');
+  band(2,'chrome',x,w);put(x+3,2,'Name ^','muted','chrome');
+  if(w>=56) {put(x+w-28,2,'Ext','muted','chrome');put(x+w-18,2,'Size','muted','chrome');put(x+w-12,2,'Modified','muted','chrome');}
+  else if(w>=40) put(x+w-9,2,'Size','muted','chrome');
+  const maxRows=height-6;
+  rows.slice(0,maxRows).forEach((name,i)=>{
+    const y=3+i,selected=right?i===5:i===12||i===13,cursor=right?i===5:i===11;
+    if(selected) band(y,'select',x,w);
+    const bg=selected?'select':'base',role=selected?'selected':name.endsWith('/')?'blue':'text';
+    put(x,y,(cursor?'>':' ')+(selected?'*':' '),cursor&&active?'brass':role,bg);
+    const nameWidth=w>=56?w-32:w>=40?w-13:w-4;
+    put(x+3,y,cut(name,nameWidth),role,bg);
+    const bytes=name.endsWith('/')||name==='..'?'--':i===12?'142 KB':i===13?'106 KB':i===5?'1.2 GB':'12 KB';
+    if(w>=56){ put(x+w-28,y,cut(name.includes('.')?name.split('.').pop():'--',5),selected?'selected':'muted',bg);put(x+w-23,y,bytes.padStart(10),selected?'selected':'muted',bg);put(x+w-11,y,'06 Sep 2026',selected?'selected':'muted',bg); }
+    else if(w>=40) put(x+w-10,y,bytes.padStart(9),selected?'selected':'muted',bg);
+  });
+  band(height-3,'chrome',x,w);put(x+1,height-3,cut(right?'1 selected | 218 GB free':'2 selected | 248 KB | 128 GB free',w-2),'muted','chrome');
+}
+function workspace() {
+  if(width>=80){const half=Math.floor(width/2);pane(0,half-1);pane(half,width-half,true);for(let y=0;y<height-2;y++)put(half-1,y,'│','line');}
+  else {pane(0,width);put(1,0,'[Projects]  L active | To: Backup','text','chrome');}
+  put(1,height-2,width<80?'Copy to Backup  66% | 164/248 KB | F2 Jobs | Undo busy':'Copy to Backup  [======----] 66%   164 / 248 KB   F2 Jobs   Undo: busy','blue');
+  actions(width>=100?'F2 Jobs   F3 View   F4 Edit   F5 Copy   F6 Move   F7 Folder   F8 Trash   Ctrl+P Commands':'F2 Jobs  F3 View  F5 Copy  F8 Trash  Ctrl+P Commands');
+}
+const captions={
+ workspace:'T01 · Aligned metadata, separate > cursor and * selection markers, one capacity footer. Try Daylight, monochrome and the smaller workspace sizes. Inactive selection remains visible.',
+ jobs:'T02 · Active work leads. A stable selected job owns the detail panel; History is separate. Values here are illustrative; production progress and actions come from shared job state.',
+ dialog:'T03 · The decision has its own readable space. Cancel starts focused; source and destination stay visible. Escape leaves the job waiting for a decision.',
+ find:'T04 · Fields, results and progress have separate regions. Real input and find hide/cancel semantics will stay on the existing core path.',
+ viewer:'T05 · Quick view preserves the source listing. Content and its controls belong to the preview; toggling it off restores the other pane.',
+ network:'T06 · Saved records, discovered servers and mounted locations are distinct. A selected server has context and explicit actions; recovery uses shared route state.',
+ settings:'T07 · A readable settings workspace with section navigation and a terminal sample. Desktop-only density and icon preferences remain labelled and preserved.',
+ help:'T08 · Search action names and actual terminal bindings. Categories narrow the list; details and Keymap editing are a deliberate next step.'
+};
+function study(screen) {
+ if(screen==='workspace') return workspace();
+ if(screen==='dialog') {
+   workspace(); const x=22,w=76;for(let y=8;y<=26;y++)band(y,'chrome',x,w);
+   put(x+2,9,'File already exists','brass','chrome');put(x+2,11,'Copy README.md to Backup?','text','chrome');
+   put(x+2,13,'Source       Home / Projects / Helm / README.md','muted','chrome');
+   put(x+15,14,'12 KB    06 Sep 2026 11:15','text','chrome');
+   put(x+2,16,'Destination  Archive SSD / Backups / Helm / README.md','muted','chrome');
+   put(x+15,17,'10 KB    01 Sep 2026 08:14','text','chrome');
+   put(x+2,19,'Replacing overwrites the destination file.','text','chrome');
+   put(x+2,21,'> [Cancel]   [o Replace]   [s Skip]   [r Rename]   [f Fail]','brass','chrome');
+   put(x+2,24,'Esc closes this dialog; the job stays waiting.','muted','chrome');return;
+ }
+ if(screen==='viewer') {
+   workspace();for(let y=0;y<height-2;y++)band(y,'base',60,60);
+   band(0,'chrome',60,60);put(62,0,'Quick view  README.md','brass','chrome');put(62,1,'Text | UTF-8 | 12 KB','muted');rule(2,60,60);
+   ['# Helm','','A keyboard-first, dual-pane file manager.','','## Development','','cargo test -p helm-core','cargo run -p helm-tui -- .','','## Principles','','Headless core. Bounded listing windows.','Shared commands across every frontend.'].forEach((s,i)=>{put(62,i+4,String(i+1).padStart(2),'muted');put(67,i+4,s,s.startsWith('#')?'blue':'text');});
+   put(62,height-4,'Lines 1-13 | PgUp/PgDn scroll preview','muted');put(62,height-3,'Ctrl+Q Close preview','blue');return;
+ }
+ const titles={jobs:'Jobs',find:'Find files',network:'Network & connections',settings:'Settings',help:'Keyboard Help'};
+ title(titles[screen]);
+ if(screen==='jobs') {
+   put(2,4,'[Active 3]   History','brass');put(2,6,'Operation                         State','muted');
+   band(8,'select',1,54);put(2,8,'> Copy 2 files to Backup           Running','selected','select');
+   put(4,9,'[============------] 66%','blue');put(2,12,'  Copy photos to Archive SSD       Waiting','text');put(4,13,'File already exists: IMG_0412.jpg','brass');put(2,16,'  Move release build               Paused');
+   for(let y=4;y<height-3;y++)put(56,y,'│','line');
+   put(60,4,'Copy to Backup','brass');put(60,6,'Overall     164 KB / 248 KB   66%');put(60,7,'[==================----------]','blue');
+   put(60,10,'Current file  benchmarks.csv');put(60,11,'22 KB / 106 KB','muted');put(60,14,'From  Home / Projects / Helm','muted');put(60,16,'To    Archive SSD / Backups / Helm','muted');
+   put(60,19,'Rate: measuring   Time left: calculating','muted');put(60,22,'Files  1 of 2 complete');put(60,24,'Done     architecture.pdf');put(60,25,'Copying  benchmarks.csv','blue');
+   actions('Up/Down Select   Tab Active/History   p Pause   c Cancel...   Enter Details   Esc Files');
+ } else if(screen==='find') {
+   put(2,4,'Name     [*.rs                                  ]','brass');put(2,6,'Content  [                                      ]');put(2,8,'Root     [Home / Projects / Helm                ]');put(65,8,'[Enter Find]','blue');rule(10);
+   put(2,12,'Found 24 files | Complete','muted');put(3,14,'Name                         Path                                                   Size','muted');
+   ['app.rs','layout.rs','theme.rs','queue.rs','viewer.rs','search.rs'].forEach((s,i)=>{if(!i)band(16+i,'select');put(2,16+i,(i?'  ':'> ')+s.padEnd(29)+'apps/helm-tui/src/'.padEnd(55)+'12 KB',i?'text':'selected',i?'base':'select');});
+   actions('Tab Fields/Results   Enter Jump   f Feed to pane   Alt+F7 Hide   Esc Cancel search');
+ } else if(screen==='network') {
+   put(2,4,'Locations                 Network / Servers','brass');put(2,7,'  Home');put(2,9,'  Archive SSD');put(2,11,'> Network','blue');put(2,14,'  Saved connections');
+   put(30,7,'Server                      Source         State','muted');band(9,'select',28,90);put(30,9,'> Studio NAS                Discovered     Available','selected','select');put(30,11,'  Build server              Saved          Disconnected');put(30,13,'  Office files              Saved          Unavailable','red');
+   rule(17,28,90);put(30,19,'Studio NAS','brass');put(30,21,'Browse shares through the operating system.');put(30,23,'Sign-in may open an operating-system prompt.','muted');put(30,26,'[Enter Browse shares]   [Save connection...]','blue');
+   actions('Up/Down Select   Enter Open   Tab Section   Ctrl+P Commands   Esc Files');
+ } else if(screen==='settings') {
+   put(2,4,'Search settings [                    ]','muted');put(2,7,'> Appearance','brass');put(2,10,'  Keymap');put(2,13,'  Tools');put(2,16,'  General');
+   put(29,5,'Appearance','brass');put(29,8,'Theme');put(29,10,'( ) System   ( ) Dark   ( ) Daylight   (*) Night Helm');put(29,12,'System uses your terminal colors.','muted');
+   put(29,16,'Terminal preview','muted');band(18,'chrome',29,78);put(31,18,'L active  Projects / Helm','brass','chrome');put(31,20,'>  README.md                                    12 KB','brass');band(21,'select',29,78);put(31,21,' * architecture.pdf                            142 KB','selected','select');
+   put(29,25,'Density and icon size apply to desktop only.','muted');put(29,28,'Saved','blue');actions('Tab Section/Fields   Arrows Choose   Space Select   Esc Done');
+ } else if(screen==='help') {
+   put(2,4,'Search [copy                          ]','brass');put(2,7,'> All commands');put(2,10,'  File operations');put(2,13,'  Navigation');put(2,16,'  View & find');put(2,19,'  Workspace');put(2,23,'[ ] Unassigned only','muted');
+   put(30,7,'Action                                Terminal binding','muted');band(9,'select',28,90);put(30,9,'> Copy to other pane                  F5','selected','select');put(30,11,'  Copy path                           Unassigned');put(30,13,'  Copy names                          Unassigned');
+   rule(18,28,90);put(30,21,'Copy to other pane','brass');put(30,23,'Copies selected files, or the cursor file, to the other pane.');put(30,26,'[Enter Details]   [Edit in Keymap]','blue');
+   actions('Type Search   Up/Down Select   Tab Category/Results   Enter Details   Esc Files');
+ }
+}
+function render(){
+ const screen=document.querySelector('#screen').value,p=palettes[document.querySelector('#theme').value];
+ const size=document.querySelector('#size');size.disabled=screen!=='workspace';width=screen==='workspace'?Number(size.value):120;height=width===120?36:width===80?24:20;
+ cells=Array.from({length:height},()=>Array.from({length:width},()=>({ch:' ',role:'text',bg:'base'})));study(screen);
+ const terminal=document.querySelector('#terminal');terminal.replaceChildren();terminal.style.background=p.base;terminal.style.color=p.text;
+ cells.forEach((row,y)=>{let run='',prev=row[0];function flush(){const span=document.createElement('span');span.textContent=run;span.style.color=p[prev.role];span.style.background=p[prev.bg];terminal.append(span);run='';}
+ row.forEach(cell=>{if(cell.role!==prev.role||cell.bg!==prev.bg){flush();prev=cell;}run+=cell.ch;});flush();if(y<height-1)terminal.append('\n');});
+ document.querySelector('#caption').textContent=captions[screen]+(screen!=='workspace'?' Task-screen study shown at 120 × 36; narrow adaptations are specified in TUI.md.':'');
+}
+document.querySelectorAll('select').forEach(el=>el.addEventListener('change',render));render();
+</script>
+</html>

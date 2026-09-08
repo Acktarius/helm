@@ -17,8 +17,9 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 6 | [workspace-network-browser](../../openspec/changes/workspace-network-browser/proposal.md) | Compact Locations, typed Network/server tabs, bounded discovery/share browsing and session route migration — **planned; artifacts complete** | 5 completed and synced |
 | 7 | [workspace-network-connections](../../openspec/changes/workspace-network-connections/proposal.md) | Stable saved IDs, shared connection attempts, unified editor, trust/sign-in and saved management — **planned; artifacts complete** | 6 completed and synced |
 | 8 | [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | Retained unavailable remote tabs, prompt local restore, SFTP retry observation and truthful job recovery — **planned; artifacts complete** | 7 completed and synced |
+| 9 | [workspace-tui-redesign](../../openspec/changes/workspace-tui-redesign/proposal.md) | Modern terminal workspace, consistent task screens, Settings/Help and terminal visual/product acceptance — **planned; artifacts complete** | 8 completed and synced |
 
-Changes 0–4b are archived. Changes 5–8 have complete proposals, designs,
+Changes 0–4b are archived. Changes 5–9 have complete proposals, designs,
 capability deltas and implementation tasks; implementation follows the table
 order. The Settings/help pair follows shell directly and does not require the
 operations/network chain; existing 5–8 dependencies remain unchanged. OpenSpec
@@ -26,6 +27,26 @@ artifact readiness does not waive these dependencies. Keep implementation
 sequential because these changes share routes, API contracts, CSS and
 main-window wiring. Read the dependency by slug under active changes or its
 dated archive after it is completed.
+
+## TUI extension — September 8, 2026
+
+The user requested a modern terminal frontend with the same level of quality
+as the desktop, placed at the end of this redesign. Order 9,
+[workspace-tui-redesign](../../openspec/changes/workspace-tui-redesign/proposal.md),
+follows completed and synced network recovery. [TUI.md](TUI.md) defines the
+terminal design; [tui-preview.html](tui-preview.html) provides eight switchable
+screen studies, four color treatments and wide/compact workspace variants.
+
+The [implementation tasks](../../openspec/changes/workspace-tui-redesign/tasks.md)
+cover terminal layout/themes, panes, dialogs, operations, find/view,
+network/connections, Settings/Help, then real-terminal and visual acceptance.
+The proposal inherits desktop colors and interaction quality, translating
+them into terminal cells and portable keyboard controls. It consumes the
+final contracts from orders 5–8; it does not reopen completed desktop work.
+
+Artifacts are complete and all implementation tasks remain unchecked. The
+preview contains synthetic design data and is proposed, not approved runtime
+evidence. Planning e2e is `notApplicable` because no product behavior changed.
 
 ## Operations extension — September 8, 2026
 

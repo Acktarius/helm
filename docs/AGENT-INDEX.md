@@ -27,6 +27,7 @@ Paths are relative to the repo root unless noted.
 | Networking plan (shipped baseline) | [networking-plan.md](networking-plan.md) | Shipped discovery/connections slices 1–8, platform limits and links to the planned workspace redesign |
 | Network workspace redesign (planned) | [../design/workspace-refresh/NETWORKING.md](../design/workspace-refresh/NETWORKING.md) · [22 mockups](../design/workspace-refresh/NETWORK-MOCKUPS.md) · [delivery plan](../design/workspace-refresh/PLAN.md) | Three complete OpenSpec artifact sets: browser, connections, recovery; orders 6–8 after shell/operations, implementation pending |
 | Network implementation changes | [browser](../openspec/changes/workspace-network-browser/proposal.md) · [connections](../openspec/changes/workspace-network-connections/proposal.md) · [recovery](../openspec/changes/workspace-network-recovery/proposal.md) | Typed routes/bounded catalogue; stable saved IDs/shared attempts/editor; unavailable remote restore/provider retry and queue integration |
+| TUI workspace redesign (planned) | [design](../design/workspace-refresh/TUI.md) · [interactive preview](../design/workspace-refresh/tui-preview.html) · [tasks](../openspec/changes/workspace-tui-redesign/tasks.md) | Final workspace-refresh phase, order 9 after network recovery: terminal panes, dialogs, jobs, find/view, network, Settings/Help and real-terminal acceptance |
 
 ## Architecture decisions (ADRs)
 
