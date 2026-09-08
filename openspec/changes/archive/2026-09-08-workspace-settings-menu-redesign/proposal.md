@@ -41,3 +41,8 @@ requirements. Does not depend on operations/network changes. This change owns
 S01–S07; `workspace-keyboard-help-redesign` owns K01–K12 and follows it to avoid
 concurrent edits to routing and focus handling. Planning e2e: notApplicable —
 artifacts only, implementation pending. New images retain proposed status.
+
+## Decision record
+
+No ADR — non-architectural change
+

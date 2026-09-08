@@ -9,7 +9,7 @@ follow-on. Original approved shell/settings images remain unchanged.
 PNG embeds its prompt. These images illustrate composition, not measured CSS
 geometry, verified bindings or a tested implementation.
 
-Implementation ownership: [Settings menu tasks](../../openspec/changes/workspace-settings-menu-redesign/tasks.md)
+Implementation ownership: [Settings menu tasks](../../openspec/changes/archive/2026-09-08-workspace-settings-menu-redesign/tasks.md)
 cover S01–S07; [Keyboard Help tasks](../../openspec/changes/workspace-keyboard-help-redesign/tasks.md)
 cover K01–K12. Menu follows shell, Help follows menu; implementation is pending.
 

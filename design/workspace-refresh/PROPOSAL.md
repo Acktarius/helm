@@ -15,7 +15,7 @@ and [state-by-state mockups](SETTINGS-HELP-MOCKUPS.md). The menu exposes explici
 theme choices; Help prioritizes action names, live shortcuts, categories and
 search, with an exact-command handoff to Keymap. These are proposed design
 artifacts, not runtime changes or newly approved pixel targets. Implementation
-is tracked by [Settings menu](../../openspec/changes/workspace-settings-menu-redesign/proposal.md)
+is tracked by [Settings menu](../../openspec/changes/archive/2026-09-08-workspace-settings-menu-redesign/proposal.md)
 then [Keyboard Help](../../openspec/changes/workspace-keyboard-help-redesign/proposal.md)
 after shell completion; both artifact sets are complete.
 

@@ -44,7 +44,7 @@ Match the reference's rectangular panes, gently rounded compact controls, corner
   only in details. Search, unassigned commands, recovery, narrow layouts and
   the Keymap handoff are covered by the [mockup walkthrough](SETTINGS-HELP-MOCKUPS.md).
   This proposal changes the current three-command menu roster only when a
-  follow-on implementation updates its specs. [Menu](../../openspec/changes/workspace-settings-menu-redesign/proposal.md)
+  follow-on implementation updates its specs. [Menu](../../openspec/changes/archive/2026-09-08-workspace-settings-menu-redesign/proposal.md)
   and [Help](../../openspec/changes/workspace-keyboard-help-redesign/proposal.md)
   now have complete planning artifacts, with implementation pending in that order
   after shell completion. Original approved targets stand.
