@@ -48,14 +48,23 @@ describe("the desktop window cannot be resized below what the shell can render",
   });
 
   it("keeps the minimum height above the shell's own chrome plus a usable listing", () => {
-    // Measured from the live stylesheet with zero rows: toolbar 31 + tab strip
-    // 32 + path strip 19 + column header 17 + pane footer 26 + activity 25 +
-    // shortcut bar 36 + status bar 25 = 211px before a single file is shown.
-    // The activity term is 25, not 26 — `regions.json` and every pair in
-    // `supplemental.json` measure it there.
-    // A window that only fits chrome is not a file manager, so the floor also
-    // has to buy some rows.
-    const CHROME_PX = 211;
+    // The shell's fixed vertical chrome, at the 720px minimum width:
+    //
+    //   toolbar 31 + tab strip 32 + path strip 31 + column header 24
+    //   + pane footer 26 + activity 25 + shortcut bar 36 + status bar 24 = 229
+    //
+    // Read from the PRODUCT's own measurements, not from a mock: the seven
+    // manifest bands come from `regions.json` →
+    // `daylight.geometry[*].liveHeight`, and the status bar is derived from
+    // `supplemental.json`'s recorded band layout (`shortcuts` ends at y=776 in
+    // an 800px viewport). At 1280px the toolbar reads 32, for 230.
+    //
+    // This number was wrong twice, both times from measuring a standalone HTML
+    // mock of the rows: first 211 with the activity band at 26, then 211 again
+    // with the activity term fixed but path strip, column header and status
+    // bar still carrying the mock's values. A window that only fits chrome is
+    // not a file manager, so the floor also has to buy some rows.
+    const CHROME_PX = 229;
     const ROW_PX = 27; // --row-height at the default density
     const USABLE_ROWS = 8;
     expect(mainWindow!.minHeight as number).toBeGreaterThanOrEqual(CHROME_PX + ROW_PX * USABLE_ROWS);

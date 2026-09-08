@@ -251,15 +251,15 @@ const WORKSPACE_DEFS: Record<string, LiveRegionDef> = {
   shortcuts: {
     selectors: [".fnbar"],
     singleElement: true,
-    deferral: {
-      change: "workspace-shell-redesign",
-      // Same shape as `activity` above: the comparison, not the work, is what
-      // is deferred out of this spec. Task 2.3 shipped the short typed labels,
-      // and `visual-shell-redesign.spec.ts` compares this region for real
-      // under the `chrome:type-step` correction.
-      gap: "compared for real in visual-shell-redesign.spec.ts under the chrome:type-step correction (--text-chrome 14px, not the reference's 16px); this spec reads only the surface",
-      scope: "PLAN.md:13 (workspace-shell-redesign owns the activity/shortcut bars)",
-    },
+    // No deferral, unlike `activity` above — and the difference is real, not
+    // an oversight. `activity`'s entry is load-bearing: the guard further down
+    // names that region and would trip on the `match` a surface-only reading
+    // returns. Nothing guards this one, its surface is within tolerance, and
+    // this spec's own fn-bar typography entry already records a `corrected`
+    // verdict whose reason says the deferral it used to carry is closed. A
+    // deferral here would have this file disagreeing with itself in the same
+    // `regions.json`. Restored alongside `activity` in one commit and removed
+    // again once the round-3 review showed only one of the two was doing work.
   },
 };
 
