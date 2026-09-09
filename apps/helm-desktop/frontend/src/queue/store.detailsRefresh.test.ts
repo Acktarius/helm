@@ -41,7 +41,7 @@ function observation(partial: Partial<Observation> = {}): Observation {
 
 function filePage(partial: Partial<FileOutcomeWindow> = {}): FileOutcomeWindow {
   return {
-    rows: [{ Settled: { path: "/a.jpg", result: "Succeeded" } }],
+    rows: [{ Settled: { path: "/a.jpg", result: "Succeeded", transferred: { Known: 10 }, total: { Known: 10 } } }],
     total: 4,
     retained_from: 1,
     generation: 1,
@@ -102,11 +102,11 @@ describe("createQueueStore — Details refresh honesty", () => {
       timing: { elapsed: { KnownMs: 2000 }, eta_ms: null, rate_bytes_per_sec: null },
     });
     const firstFiles = filePage({
-      rows: [{ Settled: { path: "/first.jpg", result: "Succeeded" } }],
+      rows: [{ Settled: { path: "/first.jpg", result: "Succeeded", transferred: { Known: 10 }, total: { Known: 10 } } }],
       generation: 1,
     });
     const recoveredFiles = filePage({
-      rows: [{ Settled: { path: "/recovered.jpg", result: "Succeeded" } }, "Expired"],
+      rows: [{ Settled: { path: "/recovered.jpg", result: "Succeeded", transferred: { Known: 10 }, total: { Known: 10 } } }, "Expired"],
       generation: 4,
       total: firstFiles.total,
     });
@@ -214,11 +214,11 @@ describe("createQueueStore — Details refresh honesty", () => {
       current_item: { path: "/late.bin", total: "Unknown", transferred: "Unknown" },
     });
     const initialFiles = filePage({
-      rows: [{ Settled: { path: "/keep.jpg", result: "Succeeded" } }],
+      rows: [{ Settled: { path: "/keep.jpg", result: "Succeeded", transferred: { Known: 10 }, total: { Known: 10 } } }],
       generation: 1,
     });
     const lateFiles = filePage({
-      rows: [{ Settled: { path: "/late.jpg", result: "Succeeded" } }],
+      rows: [{ Settled: { path: "/late.jpg", result: "Succeeded", transferred: { Known: 10 }, total: { Known: 10 } } }],
       generation: 99,
     });
 
@@ -373,15 +373,15 @@ describe("createQueueStore — Details refresh honesty", () => {
   it("two onJobUpdated calls before the first FileOutcomeWindow settles produce one extra fetch, not overlapping writes", async () => {
     const inspected = jobInfo(7);
     const first = filePage({
-      rows: [{ Settled: { path: "/open.jpg", result: "Succeeded" } }],
+      rows: [{ Settled: { path: "/open.jpg", result: "Succeeded", transferred: { Known: 10 }, total: { Known: 10 } } }],
     });
     const refresh = filePage({
-      rows: [{ Settled: { path: "/refresh.jpg", result: "Succeeded" } }],
+      rows: [{ Settled: { path: "/refresh.jpg", result: "Succeeded", transferred: { Known: 10 }, total: { Known: 10 } } }],
       generation: first.generation + 1,
       total: first.total,
     });
     const extra = filePage({
-      rows: [{ Settled: { path: "/extra.jpg", result: "Succeeded" } }],
+      rows: [{ Settled: { path: "/extra.jpg", result: "Succeeded", transferred: { Known: 10 }, total: { Known: 10 } } }],
       generation: refresh.generation + 1,
       total: first.total,
     });
@@ -435,15 +435,15 @@ describe("createQueueStore — Details refresh honesty", () => {
   it("overlapping FileOutcomeWindow refreshes cannot apply an older generation last", async () => {
     const inspected = jobInfo(7);
     const first = filePage({
-      rows: [{ Settled: { path: "/open.jpg", result: "Succeeded" } }],
+      rows: [{ Settled: { path: "/open.jpg", result: "Succeeded", transferred: { Known: 10 }, total: { Known: 10 } } }],
     });
     const newer = filePage({
-      rows: [{ Settled: { path: "/newer.jpg", result: "Succeeded" } }],
+      rows: [{ Settled: { path: "/newer.jpg", result: "Succeeded", transferred: { Known: 10 }, total: { Known: 10 } } }],
       generation: first.generation + 4,
       total: first.total,
     });
     const older = filePage({
-      rows: [{ Settled: { path: "/older.jpg", result: "Succeeded" } }],
+      rows: [{ Settled: { path: "/older.jpg", result: "Succeeded", transferred: { Known: 10 }, total: { Known: 10 } } }],
       generation: first.generation + 1,
       total: first.total,
     });

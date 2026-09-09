@@ -9,6 +9,7 @@
 import type { JobInfo, Observation, RouteSummary } from "../generated/api";
 import { formatBytes } from "../panel/format";
 import { bytesText, headline } from "./bandText";
+import { operationTitle } from "./operationTitle";
 
 export const OVERALL_PROGRESS_LABEL = "Overall progress";
 export const CURRENT_FILE_TRACK_LABEL = "Current file";
@@ -39,21 +40,12 @@ export interface DetailsPresentation {
   speed?: string;
   remaining?: string;
   elapsed?: string;
+  totalWork?: string;
 }
 
 function basename(path: string): string {
   const segments = path.split(/[/\\]+/).filter((segment) => segment.length > 0);
   return segments[segments.length - 1] ?? path;
-}
-
-function capitalize(value: string): string {
-  if (value.length === 0) return value;
-  return value[0]!.toUpperCase() + value.slice(1);
-}
-
-function gerund(verb: string): string {
-  if (verb.endsWith("e") && !verb.endsWith("ee")) return `${verb.slice(0, -1)}ing`;
-  return `${verb}ing`;
 }
 
 export function overallPercent(job: JobInfo, observation: Observation | undefined): number | undefined {
@@ -94,29 +86,6 @@ function routeLegs(route: RouteSummary | undefined): { from?: RouteLeg; to?: Rou
   return {};
 }
 
-function detailsTitle(job: JobInfo, observation: Observation | undefined): string {
-  const verb = capitalize(gerund(job.verb));
-  if (!observation) return verb;
-  const route = observation.route;
-  if ("Transfer" in route) {
-    const count = route.Transfer.sources.count;
-    const dest = basename(route.Transfer.destination);
-    const unit = count === 1 ? "file" : "files";
-    return `${verb} ${count} ${unit} to ${dest}`;
-  }
-  if ("Rename" in route) return `${verb} ${basename(route.Rename.from)}`;
-  if ("Remove" in route) {
-    const count = route.Remove.targets.count;
-    return `${verb} ${count} ${count === 1 ? "item" : "items"}`;
-  }
-  if ("Create" in route) return `${verb} ${basename(route.Create.path)}`;
-  if ("MultiRename" in route) {
-    const count = route.MultiRename.pairs.count;
-    return `${verb} ${count} ${count === 1 ? "item" : "items"}`;
-  }
-  return verb;
-}
-
 function formatClock(ms: number): string {
   const totalSeconds = Math.round(ms / 1000);
   if (totalSeconds < 60) return `${totalSeconds} sec`;
@@ -135,6 +104,19 @@ function outcomeCountsText(job: JobInfo, observation: Observation): string | und
   const total = outcomes.succeeded + outcomes.skipped + outcomes.failed + outcomes.pending;
   const noun = job.verb === "copy" || job.verb === "move" ? "files copied" : "items";
   return `${outcomes.succeeded} of ${total} ${noun}`;
+}
+
+/**
+ * The mockup's fourth stat: how much work the operation holds in total.
+ * Read from `JobProgress.items_total` — the plan's own count — never from the
+ * file-outcome window, which is a running tally that lags the plan. An
+ * uncounted plan is `Unavailable`, not a fabricated zero.
+ */
+function totalWorkText(job: JobInfo): string {
+  const items = job.progress.items_total;
+  if (items <= 0) return "Unavailable";
+  const noun = job.verb === "copy" || job.verb === "move" ? "file" : "item";
+  return `${items} ${noun}${items === 1 ? "" : "s"}`;
 }
 
 function currentFileBytes(observation: Observation): string | undefined {
@@ -192,7 +174,7 @@ export function detailsPresentation(
   }
 
   return {
-    title: detailsTitle(job, observation),
+    title: operationTitle(job, observation),
     stateLabel: headline(job, observation),
     from: legs.from,
     to: legs.to,
@@ -202,6 +184,7 @@ export function detailsPresentation(
     speed,
     remaining,
     elapsed,
+    totalWork: observation ? totalWorkText(job) : "Unavailable",
   };
 }
 

@@ -1,18 +1,25 @@
 # Operations redesign
 
-September 8, 2026. Proposed extension to workspace-refresh, requested after the
-user supplied four screenshots of the running application. This package defines
-the next implementation; it does not claim the application has changed. The new
-mockups await visual review and do not replace the three approved source images.
+September 8, 2026 (design). Order 5 is **implemented, finishing docs/evidence** —
+not archived. The desktop band, Active/History drawer and transfer-details
+dialog are in the product. Archive (task 7.3) remains open.
+
+Live captures, geometry/contrast notes and environment records are under
+[evidence/workspace-operations-redesign](evidence/workspace-operations-redesign/).
+`comparison.md` in that directory was rewritten from the 10.1 recapture;
+remaining mockup differences are accepted written-spec corrections, not pixel
+goldens. The four mockups remain proposal-level visual targets. Original
+approved shell/settings/pane images are unchanged.
 
 Implementation is tracked by
 [workspace-operations-redesign](../../openspec/changes/workspace-operations-redesign/proposal.md):
 [technical design](../../openspec/changes/workspace-operations-redesign/design.md),
 [capability deltas](../../openspec/changes/workspace-operations-redesign/specs/queue-ui/spec.md)
 and [tasks](../../openspec/changes/workspace-operations-redesign/tasks.md).
-Artifacts are complete; execution follows workspace-shell-redesign as order 5
-in [PLAN.md](PLAN.md). The checklist below remains the design acceptance map;
-the OpenSpec task list is the implementation tracker.
+It follows archived
+[workspace-shell-redesign](../../openspec/changes/archive/2026-09-08-workspace-shell-redesign/proposal.md)
+as order 5 in [PLAN.md](PLAN.md). The checklist below remains the design
+acceptance map; the OpenSpec task list is the implementation tracker.
 
 Downstream [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md)
 will add provider-owned retry observation and location links to these same
@@ -175,12 +182,11 @@ not announce completion until the engine does. No speed graph is needed.
 
 ## Truthful progress and required data
 
-The existing `JobInfo` / `JobProgress` and engine `JobSummary` expose job identity,
-state, four aggregate counters, skipped/error counts, recovery and parked
-conflicts. `ActivityRow.tsx` explicitly notes that a running job has no general
-destination field; `destinationSummary` currently reads the conflict target.
-Neither component exposes current-file byte progress, a file-outcome window,
-elapsed time, rate or ETA. These are real backend work, not just new labels.
+Those contracts now exist: `Query::QueueSummary` / `QueueWindow` / `TransferDetail` /
+`FileOutcomeWindow` and `Command::AcknowledgeIssues`, with existing `Jobs` /
+`Job` / `JobErrors` unchanged. File-outcome row bytes stay engine-owned; the
+frontend must not infer a row's bytes from the current item. The table below
+is the original requirement map.
 
 | Needed information | Implementation requirement |
 | --- | --- |
@@ -230,13 +236,14 @@ existing theme tokens and verify Daylight, Night, Dark and System contrasts.
 
 ## Delivery and acceptance
 
-Use the dedicated [operations change](../../openspec/changes/workspace-operations-redesign/tasks.md)
-after the existing shell work. Land shared observation contracts, the queue
-presentation and the full details dialog in its recorded dependency order.
-Both queue and detail work are required for this design to be implemented.
-Keep the current shell's completed tasks intact;
-its former aggregate-only multiple-job rule is replaced by this proposal when
-the operations change is implemented.
+Shared observation contracts, the adaptive band, Active/History drawer and
+details dialog have landed. Keep the archived shell's completed tasks intact;
+its former aggregate-only multiple-job rule is replaced. Remaining OpenSpec
+work is archive (7.3). The 10.1 comparison rewrite is in
+[evidence/workspace-operations-redesign](evidence/workspace-operations-redesign/).
+
+The checklist below is the original design acceptance map, not the live task
+tracker.
 
 - [ ] Regress the supplied failure: after 100 completed jobs plus running and
   queued jobs, opening Active shows current work without scrolling.

@@ -4114,6 +4114,12 @@ function App(props: AppProps) {
           void queue.openDetails(jobId);
         }}
         onClose={() => queue.closePanel()}
+        undo={queue.undo()}
+        onUndo={() => {
+          void queue.runUndo().catch((err) => {
+            setMessage(err instanceof Error ? err.message : String(err));
+          });
+        }}
       />
       <Show when={queue.detailsJobId()}>
         {(detailsId) => {

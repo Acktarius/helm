@@ -8,22 +8,22 @@
     },
     {
       "name": "headless copy proves per-file observation and real destination bytes through helm-cli",
-      "cmd": "cargo test -p helm-cli --test operation_observation -- --nocapture",
+      "cmd": "cargo test -p helm-cli --test queue_entry_point_operations --test queue_observation_scripted -- --nocapture",
       "expect": "test result: ok"
     },
     {
       "name": "Active opens on unfinished work after a long history, and each control keeps its job identity",
-      "cmd": "cd apps/helm-desktop/frontend && DISPLAY=:0 HELM_DESKTOP_BIN=../../../target/release/helm-desktop npx playwright test e2e/operations-queue.spec.ts --reporter=line",
+      "cmd": "cd apps/helm-desktop/frontend && DISPLAY=:0 PLAYWRIGHT_BROWSERS_PATH=/home/irena/.cache/ms-playwright HELM_DESKTOP_BIN=../../../target/release/helm-desktop npx playwright test -c e2e/playwright.config.ts operations-queue.spec.ts --reporter=line",
       "expect": "passed"
     },
     {
       "name": "Details shows independent overall and current-file progress; closing it leaves the copy running and the file lands complete",
-      "cmd": "cd apps/helm-desktop/frontend && DISPLAY=:0 HELM_DESKTOP_BIN=../../../target/release/helm-desktop npx playwright test e2e/operations-details.spec.ts --reporter=line",
+      "cmd": "cd apps/helm-desktop/frontend && DISPLAY=:0 PLAYWRIGHT_BROWSERS_PATH=/home/irena/.cache/ms-playwright HELM_DESKTOP_BIN=../../../target/release/helm-desktop npx playwright test -c e2e/playwright.config.ts operations-details.spec.ts --reporter=line",
       "expect": "passed"
     },
     {
       "name": "pause, resume and cancel through the redesigned surfaces produce the documented file outcomes",
-      "cmd": "cd apps/helm-desktop/frontend && DISPLAY=:0 HELM_DESKTOP_BIN=../../../target/release/helm-desktop npx playwright test e2e/operations-controls.spec.ts --reporter=line",
+      "cmd": "cd apps/helm-desktop/frontend && DISPLAY=:0 PLAYWRIGHT_BROWSERS_PATH=/home/irena/.cache/ms-playwright HELM_DESKTOP_BIN=../../../target/release/helm-desktop npx playwright test -c e2e/playwright.config.ts operations-controls.spec.ts --reporter=line",
       "expect": "passed"
     }
   ]

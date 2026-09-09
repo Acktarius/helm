@@ -53,8 +53,9 @@ cargo run --release -p helm-desktop -- /some/directory
 You should get dual-pane browse of real dirs, mouse and modifier selection, clickable tab
 labels with separate close controls, and a visible keyboard- and pointer-operable splitter,
 plus F5–F8 / Delete (trash) / Shift+Delete (permanent) / Shift+F4 (new empty file),
-**Ctrl+Z** global undo, the activity row, job panel, and conflict UI. The undo arrow is at
-the activity row's right edge, above the function-key bar and outside both panes. Queue and
+**Ctrl+Z** global undo, the adaptive activity band (idle / one / two / many), Queue/History
+drawer, Details dialog, and conflict UI. The undo arrow is at
+the activity band's right edge, above the function-key bar and outside both panes. Queue and
 hotlist storage default to the platform
 data dir; override them with `HELM_QUEUE_DIR` and `HELM_HOTLIST_FILE` (see
 `apps/helm-desktop/.env.example`).
@@ -262,7 +263,7 @@ binary. It simulates a process that gave up partway, **not** an I/O error from t
 | `helm-cli copy [--queue DIR] [--wait] [--on-conflict P] <SRC>... <DEST-DIR>` | Copy paths into a directory, as a job |
 | `helm-cli move [--queue DIR] [--wait] [--on-conflict P] <SRC>... <DEST-DIR>` | Move paths into a directory, as a job |
 | `helm-cli queue list --queue DIR` | One line per job, with state and progress |
-| `helm-cli queue show <JOB> --queue DIR` | One job, plus its parked collision and failures |
+| `helm-cli queue show <JOB> --queue DIR` | One job: state/progress, a folded `detail` line (`Query::TransferDetail`), parked collision, and a bounded failure window. Same subcommand as before — there is no `queue files` (or similar) |
 | `helm-cli queue pause \| resume \| cancel <JOB> --queue DIR` | Control one job |
 | `helm-cli queue resolve <JOB> --decision D [--all] --queue DIR` | Settle a parked collision |
 | `helm-cli queue recover [--resume] --queue DIR` | Report what a killed run left; `--resume` restarts it |
@@ -322,6 +323,28 @@ helm-cli queue list --queue /tmp/demo-queue
   that job before its own. "A reopened queue starts nothing" means *nothing on its own* — it is
   about `queue list`/`show`/`pause` reading a still queue, not a promise that recovered work
   stays parked once something else asks the queue to run.
+- **`queue show` folds `Query::TransferDetail` into one `detail` line.** Fields (from
+  `helm-cli queue show --help` and the `detail_line` formatter): `phase`, `current_item`
+  (or `(none)` with `n/a` totals), `current_item_total`, `current_item_transferred`,
+  `files_succeeded`, `files_skipped`, `files_failed`, `files_pending`, `files_split_known`,
+  `elapsed_ms`, `rate_bytes_per_sec`, `eta_ms`. Unknown totals print `unknown`; missing
+  timing/rate/ETA print `unavailable`, never `0`. `current_item` is only a file mid-transfer:
+  the engine clears it the instant an item stops, including a parked collision (that path is
+  `conflict target=…` on a later line). File-outcome *rows* are not on this line — they stay
+  on workspace `query-api {"FileOutcomeWindow":…}` (see [§3](#3-the-workspace-session--the-actual-file-manager)).
+- **A second process cannot see another process's volatile samples.** Live pause/resume/detail
+  work runs against the in-process engine. A later `helm-cli` reading the same journal still
+  shows durable state, but `elapsed_ms=unavailable`, no rate/ETA, and
+  `files_split_known=false`. There is no daemon and no new one-shot subcommand to invent one.
+- **Queue and file-outcome windows are capped at 128 rows** (`helm_api::MAX_ROW_WINDOW_LEN`).
+  `len: 0` is a valid count-only read. A larger `len` is refused with typed
+  `WindowLenExceeded` (the stderr names the requested length and the cap). The engine retains
+  at most 1,024 file-outcome rows per job and 8,192 engine-wide; oldest evicted; the current
+  item is never evicted while it runs. Elapsed time is time since execution started **in this
+  process**, including pauses. Rate/ETA use at most 32 samples over five seconds of active
+  transfer, expire after five seconds without a fresh sample, and are absent while queued,
+  paused, blocked, or finalizing. `Jobs` / `Job` / `JobErrors` / pause / resume / cancel /
+  conflict / recovery / Undo shapes are unchanged; the new queries are additive.
 
 `HELM_ABORT_AFTER_BYTES=N` makes the foreground wait kill its own process — `abort()`, so no
 destructor runs — once the job it is waiting on reports at least `N` bytes done. It is the
@@ -579,6 +602,25 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `query tab-history` | Print the active tab's back/forward stacks (`back: <path>` / `forward: <path>` per entry, or empty) |
 | `query session` | Print the workspace session snapshot (active side, a `session: quick_view=` enablement line, per-pane tabs/paths/cursor/selection/history) |
 | `flush-session` | Write the attached session store immediately (`Command::SessionFlush`) |
+
+Queue observation uses that same `query-api` / `command` grammar — no new stdin
+verb and no new `helm-cli` subcommand. Against a live in-process job:
+
+```text
+query-api {"QueueSummary"}
+query-api {"QueueWindow":{"view":"Active","offset":0,"len":10}}
+query-api {"QueueWindow":{"view":"History","offset":0,"len":10}}
+query-api {"TransferDetail":{"job":1}}
+query-api {"FileOutcomeWindow":{"job":1,"offset":0,"len":10}}
+command {"AcknowledgeIssues":{"job":1,"version":0}}
+```
+
+`QueueWindow` / `FileOutcomeWindow` `len` is required and capped at 128;
+`len: 0` is a count-only read; `len: 200` is refused with `WindowLenExceeded`.
+`AcknowledgeIssues` is session-scoped and versioned: it records the issue
+version actually displayed, does not clear failures or history, and does not
+resolve a conflict. Existing `Jobs` / `Job` / `JobErrors` queries and
+pause / resume / cancel / conflict / recovery / Undo commands remain.
 
 `<pane>` is `left` or `right`. For the five structured prefixes, parse the
 entire text after the fixed prefix as JSON; do not split it on whitespace.
@@ -1728,7 +1770,7 @@ cargo run --release -p helm-desktop -- /some/directory   # defaults to the worki
 Queue directory: platform data dir `…/queue` by default, or set `HELM_QUEUE_DIR` to a full
 override (see `apps/helm-desktop/.env.example`). Opening the shell attaches one engine,
 recovers the journal, and **does not** auto-resume abandoned work — show-and-wait until you
-Resume / Resolve in the job panel (or `helm-cli queue recover --resume`).
+Resume / Resolve in the Queue drawer (or `helm-cli queue recover --resume`).
 
 **Session restore:** on open the shell attaches `data_dir()/session.toml` (or
 `HELM_SESSION_FILE` for a full path override — same shape as `HELM_SETTINGS_FILE`).
@@ -1780,11 +1822,17 @@ the other configuration diagnostics.
 - Live refresh: change a directory underneath and the panel updates without being asked
 - **File operations and the queue UI:** `F5`/`F6`/`Shift+F6`/`F7`/`Shift+F4`/`F8`/`Delete`/`Shift+Delete`
   submit through the attached engine; `F8`/`Delete` trash, `Shift+Delete` deletes permanently,
-  `Shift+F4` creates an empty file (`file.create`, Fail on collide). One global activity row sits
-  outside both panes above the function-key bar: queue progress is on the left and a focusable
-  `Ctrl+Z` undo arrow is on the right. Its query-derived label/tooltip names the pending action or
-  why undo is unavailable. The expandable job panel (pause / resume / cancel / ResumeRecovered)
-  and focused conflict card cover the ordinary original and reverse jobs
+  `Shift+F4` creates an empty file (`file.create`, Fail on collide). One global activity band sits
+  outside both panes above the function-key bar: idle, one detailed row, two compact rows, or a
+  featured row plus state counts. Idle labels the disclosure **History**; with unfinished work it
+  is **Queue N**. Queue opens the Active-first drawer (the drawer replaces the band while open);
+  History is a separate newest-finished-first tab. **Details** is a separate dialog — Close or
+  Escape leaves work running. A focusable `Ctrl+Z` undo arrow stays on the right. Its
+  query-derived label/tooltip names the pending action or why undo is unavailable. Pause /
+  resume / recovered resume / cancel / Review and the focused conflict card keep their existing
+  addressed commands. File-outcome row bytes are engine-owned; the frontend does not infer a
+  row's bytes from the current item. User-facing limits and acknowledgement semantics:
+  [user-guide.md](user-guide.md) File operations.
 - **File drag and drop:** drag a rendered file or directory row to the opposite pane's current
   directory. Normal and Ctrl-modified drops copy; Shift-modified drops move, and Ctrl wins when
   both are held. An existing selection wins over the dragged row. When the selection is empty,
@@ -2011,11 +2059,17 @@ core commands, but does not yet provide a hotlist picker.
 - The queue strip is always visible and distinguishes unavailable, waiting, failed, active, and
   idle states without pretending unknown progress is zero percent. It also shows the bounded
   global undo query state; `Ctrl+Z` submits one reverse job only when Ready, while Empty, Busy,
-  Unavailable, and stale refusals use the existing queue/message surfaces.
+  Unavailable, and stale refusals use the existing queue/message surfaces. The strip is still
+  built from `Query::Jobs` / `Query::Job` / `Query::JobErrors` (plus Undo). Additive observation
+  variants (`QueueSummary`, `QueueWindow`, `TransferDetail`, `FileOutcomeWindow`,
+  `AcknowledgeIssues`) decode in exhaustive `QueryResult` matches as unexpected answers when
+  the TUI asked for something else; the TUI does not query them and has **no** Active/History
+  drawer or transfer-details dialog. The strip may still show a blended active percent. That
+  is decode/fallback only — no TUI visual operations redesign shipped with the desktop change.
 - `F2` opens the full-screen Jobs panel after core resolves and executes `queue.panel_open`.
   Arrow/Page/Home/End keys navigate by stable job id; `p` pauses, resumes, or resumes recovered
   work as valid; `c` asks before cancellation; parked conflicts retain `o/s/r/f` and `1`–`4`.
-  Failed-job details are fetched only when opened, in bounded 20-row pages.
+  Failed-job details are fetched only when opened, in bounded 20-row `JobErrors` pages.
 - `F3` opens the cursor file in a full-screen bounded viewer. Up/Down and PgUp/PgDn scroll;
   Left/Right clip; Home resets; `t`, `h`, `i`, and `a` select text, hex, image metadata, or
   auto mode; `g` goes to an unsigned offset; Esc or F3 closes.

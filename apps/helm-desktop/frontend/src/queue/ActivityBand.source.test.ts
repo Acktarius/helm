@@ -248,8 +248,19 @@ describe("activity band — two-mode rows show byte counts", () => {
 });
 
 describe("activity band — narrow two-operation view remains actionable", () => {
-  it("lets the compact row wrap so the track can sit under the label", () => {
-    expect(styles).toMatch(/\.activity-row__compact-row\s*\{[^}]*flex-wrap:\s*wrap;/s);
+  /**
+   * Task 8.4 replaces the per-row wrap with one shared row grid: wrapping the
+   * track onto its own line is exactly what put the two rows' bars at
+   * different x positions. The narrow rule now frees the hidden metadata
+   * columns and lets the single flexible track column take the width back —
+   * `operations-band-layout.spec.ts` measures that at 1024×768.
+   */
+  it("gives the track the freed width through the shared row grid, not a per-row wrap", () => {
+    expect(styles).toMatch(/\.activity-row__compact-row\s*\{[^}]*display:\s*contents;/s);
+    expect(styles).not.toMatch(/\.activity-row__compact-row\s*\{[^}]*flex-wrap:\s*wrap;/s);
+    expect(styles).toMatch(
+      /\.activity-row__two,\s*\.activity-row__many\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:/s,
+    );
   });
 
   it("at 64rem hides two-mode speed/ETA and bytes before truncating the title or dropping Details", () => {
@@ -275,7 +286,7 @@ describe("activity band — Details addresses the job", () => {
 
 describe("activity band — progress is a named widget", () => {
   it("the track is a progressbar with min/max, valuetext, and an operation name — not aria-hidden", () => {
-    const trackFn = component.slice(component.indexOf("function Track"), component.indexOf("function RowSlots"));
+    const trackFn = component.slice(component.indexOf("function Track("), component.indexOf("function TrackPercent"));
     expect(trackFn).toContain('role="progressbar"');
     expect(trackFn).toContain("aria-valuemin={0}");
     expect(trackFn).toContain("aria-valuemax={100}");
@@ -291,5 +302,194 @@ describe("activity band — progress is a named widget", () => {
     const singleRow = component.slice(component.indexOf("function SingleRow"), component.indexOf("function CompactRow"));
     expect(singleRow).toContain("OVERALL_TRACK_LABEL");
     expect(singleRow).toMatch(/<Track[\s\S]*label=\{OVERALL_TRACK_LABEL\}/);
+  });
+});
+
+/**
+ * Task 8.1 — one prose title (`operationTitle.ts`), shared by the band, the
+ * drawer and the details dialog, replacing the wire shorthand
+ * `` `${verb} job ${id}` `` this band used to build inline.
+ */
+describe("activity band — one shared prose title, not an inline wire shorthand", () => {
+  it("derives every row's title through the shared operationTitle helper, not an inline wire shorthand", () => {
+    expect(component).toContain("operationTitle(");
+    const detailsButtonFn = component.slice(component.indexOf("function DetailsButton"), component.indexOf("function Track"));
+    expect(detailsButtonFn).not.toMatch(/\.verb\(\)/);
+  });
+
+  it("feeds SingleRow's title the fetched Observation, not undefined", () => {
+    const singleRow = component.slice(component.indexOf("function SingleRow"), component.indexOf("function CompactRow"));
+    expect(singleRow).toMatch(/operationTitle\([\s\S]*?props\.observation\(/);
+  });
+
+  it("feeds ManyRow's featured row an Observation accessor, closing the many-mode title gap", () => {
+    const manyRow = component.slice(component.indexOf("function ManyRow"), component.indexOf("export function ActivityRow"));
+    expect(manyRow).toContain("observation");
+    expect(manyRow).toMatch(/<CompactRow[\s\S]*observation=\{props\.observation\}/);
+  });
+
+  it("keeps the Details button's aria-label unambiguous now the visible label is prose, not id-bearing text", () => {
+    const detailsButtonFn = component.slice(component.indexOf("function DetailsButton"), component.indexOf("function Track"));
+    expect(detailsButtonFn).toMatch(/aria-label=\{`[^`]*\$\{props\.jobId\}[^`]*`\}/);
+  });
+});
+
+/**
+ * Task 8.2 — rebuild the closed band to `operations-single.png` /
+ * `operations-two.png`: percent outside the fill, an operation icon, title
+ * stacked over a state badge, bordered Details/Pause/Cancel slots, a
+ * labelled Undo, and the dropped "Overall" word (kept as the track's
+ * accessible name only).
+ */
+function trackFnBody(): string {
+  return component.slice(component.indexOf("function Track("), component.indexOf("function TrackPercent"));
+}
+
+describe("closed band — percent lives outside the fill (task 8.2)", () => {
+  it("never nests activity-row__percent inside the filled bar span — the clipped-digits defect", () => {
+    expect(component).not.toMatch(/<span class="activity-row__bar"[^>]*>[\s\S]{0,80}activity-row__percent/);
+  });
+
+  it("derives the visible percent through the shared, tested percentText helper, not a local recompute", () => {
+    expect(component).toContain("percentText(");
+  });
+
+  it("Track itself no longer renders any activity-row__percent — callers place it outside the track", () => {
+    expect(trackFnBody()).not.toContain("activity-row__percent");
+  });
+});
+
+describe("closed band — operation icon, title over a state badge (task 8.2)", () => {
+  it("renders a per-row operation glyph through the shared operationIcon helper", () => {
+    expect(component).toContain("operationIcon(");
+  });
+
+  it("groups the title with its state in both single and compact rows", () => {
+    const singleRow = component.slice(component.indexOf("function SingleRow"), component.indexOf("function CompactRow"));
+    const compactRow = component.slice(component.indexOf("function CompactRow"), component.indexOf("function TwoRows"));
+    expect(singleRow).toContain("activity-row__title-state");
+    expect(compactRow).toContain("activity-row__title-state");
+  });
+});
+
+/**
+ * Task 8.4, from a live run of the 8.2 band: the state pill and the stacked
+ * title/state pair were applied to every mode, but the mockups only draw them
+ * that way in one each. `operations-single.png` puts plain secondary state
+ * text under a heading-weight title; `operations-two.png` puts a tinted badge
+ * beside the title on one line, because there the badge is what separates two
+ * rows' titles. Geometry and colour are measured in
+ * `e2e/operations-band-layout.spec.ts`; these pin the DOM/CSS wiring.
+ */
+describe("closed band — state badge belongs to the compact rows only (task 8.4)", () => {
+  it("gives single mode plain state text, not a tinted pill", () => {
+    const singleRow = component.slice(component.indexOf("function SingleRow"), component.indexOf("function CompactRow"));
+    expect(singleRow).toContain("activity-row__state");
+    expect(singleRow).not.toContain("activity-row__state--badge");
+  });
+
+  it("keeps the badge on the compact rows and puts it beside the title", () => {
+    const compactRow = component.slice(component.indexOf("function CompactRow"), component.indexOf("function TwoRows"));
+    expect(compactRow).toContain("activity-row__state--badge");
+    expect(compactRow).toContain("activity-row__title-state--inline");
+    expect(styles).toMatch(/\.activity-row__title-state--inline\s*\{[^}]*flex-direction:\s*row;/s);
+  });
+
+  it("sizes single mode's title and state as distinct type steps", () => {
+    expect(styles).toMatch(/\.activity-row--single \.activity-row__title\s*\{[^}]*font-size:\s*var\(--text-base\)/s);
+    expect(styles).toMatch(/\.activity-row--single \.activity-row__state\s*\{[^}]*font-size:\s*var\(--text-xs\)/s);
+  });
+});
+
+describe("closed band — Queue and Undo ride the first line (task 8.4)", () => {
+  it("renders one trailing cluster component, mounted by each mode's own first line", () => {
+    expect(component).toContain("function BandTrailing");
+    const modes = ["function IdleRow", "function SingleRow", "function TwoRows", "function ManyRow"];
+    for (const marker of modes) {
+      const start = component.indexOf(marker);
+      expect(start, `${marker} exists`).toBeGreaterThan(-1);
+      const body = component.slice(start, start + 2600);
+      expect(body, `${marker} mounts the trailing cluster`).toContain("<BandTrailing");
+    }
+  });
+
+  it("no longer leaves Queue/Undo as full-height siblings of the whole band", () => {
+    const bandBody = component.slice(component.indexOf("export function ActivityRow"));
+    // Markup, not any mention: task 8.5's focus handoff between the two
+    // halves of the Queue disclosure names the toggle as a CSS selector here,
+    // which is not the same thing as rendering it as a sibling of the band.
+    expect(bandBody).not.toContain('class="activity-row__queue-toggle"');
+    expect(bandBody).not.toContain('class="activity-row__undo-control"');
+    expect(styles).not.toMatch(/\.activity-row__undo-control\s*\{[^}]*align-self:\s*stretch;/s);
+    expect(styles).toMatch(/\.activity-row__undo-button\s*\{[^}]*display:\s*inline-flex;/s);
+    expect(styles).toMatch(/\.activity-row__undo-button\s*\{[^}]*min-height:\s*var\(--control-height\)/s);
+  });
+});
+
+describe("closed band — fixed slot columns and one operation mark (task 8.4)", () => {
+  it("sizes all three slots from one width token, so an empty slot holds its column", () => {
+    expect(styles).toMatch(/\.activity-row\s*\{[^}]*--band-slot:/s);
+    expect(styles).toMatch(/\.activity-row__controls\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*var\(--band-slot\)\)/s);
+    expect(styles).toMatch(/\.activity-row__slot-empty\s*\{[^}]*min-width:\s*var\(--band-slot\)/s);
+  });
+
+  it("places every compact-row cell in a named column of the shared grid", () => {
+    for (const cell of ["icon", "title-state", "track", "percent", "bytes", "speed-eta", "controls"]) {
+      expect(
+        styles,
+        `${cell} names its column`,
+      ).toMatch(new RegExp(`\\.activity-row__compact-row > \\.activity-row__${cell}\\s*\\{[^}]*grid-column:`, "s"));
+    }
+  });
+
+  it("draws the operation glyph in the accent role, control-sized in single mode", () => {
+    expect(styles).toMatch(/\.activity-row__icon\s*\{[^}]*color:\s*var\(--action\)/s);
+    expect(styles).toMatch(
+      /\.activity-row--single \.activity-row__icon\s*\{[^}]*height:\s*calc\(var\(--control-height\)/s,
+    );
+  });
+});
+
+describe("closed band — bordered action slots on consistent baselines (task 8.2)", () => {
+  it("gives every addressed control (Details/Pause/Resume/Review/Cancel) a full border, not just a left divider", () => {
+    expect(styles).toMatch(/\.activity-row__control\s*\{[^}]*border:\s*1px solid var\(--border-subtle\);[^}]*border-radius:/s);
+  });
+
+  it("keeps the title button borderless — it is the row's own label, not an addressed slot", () => {
+    expect(styles).toMatch(/\.activity-row__title\s*\{[^}]*border:\s*0;/s);
+  });
+
+  it("borders the Queue disclosure the same way as the addressed slots", () => {
+    expect(styles).toMatch(/\.activity-row__queue-toggle\s*\{[^}]*border:\s*1px solid var\(--border-subtle\);[^}]*border-radius:/s);
+  });
+});
+
+describe("closed band — Undo is a labelled control (task 8.2)", () => {
+  it("shows the word Undo beside its icon, not an icon-only control", () => {
+    const undoControlMarkup = component.slice(
+      component.indexOf('class="activity-row__undo-control"'),
+      component.indexOf('id="global-undo-explanation"'),
+    );
+    expect(undoControlMarkup).toMatch(/>Undo</);
+  });
+});
+
+describe("closed band — Overall stays an accessible name, never printed text (task 8.2)", () => {
+  it("no longer prints a standalone Overall label span in the single-mode detail line", () => {
+    const singleRow = component.slice(component.indexOf("function SingleRow"), component.indexOf("function CompactRow"));
+    expect(singleRow).not.toContain("activity-row__track-label");
+  });
+
+  it("still carries Overall as the single-mode track's own accessible name", () => {
+    const singleRow = component.slice(component.indexOf("function SingleRow"), component.indexOf("function CompactRow"));
+    expect(singleRow).toMatch(/<Track[\s\S]*label=\{OVERALL_TRACK_LABEL\}/);
+  });
+});
+
+describe("closed band — two-mode header names the surface, per the mockup (task 8.2)", () => {
+  it("says 'Operations' beside the running/queued counts summary", () => {
+    const twoRows = component.slice(component.indexOf("function TwoRows"), component.indexOf("function ManyRow"));
+    expect(twoRows).toContain("Operations");
+    expect(twoRows).toContain("stateCountsSummary(");
   });
 });

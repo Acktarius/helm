@@ -2208,12 +2208,20 @@ fn to_api_file_outcome_result(result: helm_ops::FileOutcomeResult) -> ApiFileOut
 
 fn to_api_file_outcome_row(row: &helm_ops::FileOutcomeRow) -> ApiFileOutcomeRow {
     match row {
-        helm_ops::FileOutcomeRow::Pending { path } => ApiFileOutcomeRow::Pending {
+        helm_ops::FileOutcomeRow::Pending { path, total } => ApiFileOutcomeRow::Pending {
             path: VPathRepr::from(path.as_str()),
+            total: to_api_work_total(*total),
         },
-        helm_ops::FileOutcomeRow::Settled { path, result } => ApiFileOutcomeRow::Settled {
+        helm_ops::FileOutcomeRow::Settled {
+            path,
+            result,
+            transferred,
+            total,
+        } => ApiFileOutcomeRow::Settled {
             path: VPathRepr::from(path.as_str()),
             result: to_api_file_outcome_result(*result),
+            transferred: to_api_work_total(*transferred),
+            total: to_api_work_total(*total),
         },
         helm_ops::FileOutcomeRow::Expired => ApiFileOutcomeRow::Expired,
     }

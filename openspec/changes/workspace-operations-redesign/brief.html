@@ -1,4 +1,4 @@
-<!-- forge-brief-specs-hash:7b12cb34f94057ba -->
+<!-- forge-brief-specs-hash:3cdc662ad3ab4a14 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -158,7 +158,37 @@ flowchart LR
           two sizes in both themes, and the comparison against the mockups.</td></tr>
   <tr><td>7. Documentation and finish</td><td>3 tasks</td>
       <td>User and developer docs, roadmap status, review and archive.</td></tr>
+  <tr><td>8. Band and drawer to the mockups</td><td>4 tasks</td>
+      <td>Real operation titles instead of "copy job 24", and the band and queue
+          drawer rebuilt to look like the approved pictures.</td></tr>
+  <tr><td>9. Details dialog to the mockups</td><td>3 tasks</td>
+      <td>Fix the dialog that currently shows only its top strip, complete the
+          progress and timing regions, and give the file list real per-file bytes.</td></tr>
+  <tr><td>10. Re-verify the look</td><td>1 task</td>
+      <td>Re-run the desktop tests, take fresh screenshots, and rewrite the
+          mockup comparison.</td></tr>
 </table>
+<p>Group 8 gained a fourth task after the user ran the rebuilt band and
+reported what still did not match: the Queue and Undo controls sitting off the
+action buttons’ line, the operation icon, the single-band title and state
+fonts, and rows whose progress bars and buttons did not line up with each
+other.</p>
+
+<h2>Follow-up after the first pass (September 9, 2026)</h2>
+<p>The first implementation pass shipped truthful data but not the approved
+look. Running the real application showed three things the pictures do not
+have: operations are titled <em>"copy job 24"</em> instead of
+<em>"Copying 4 files to temp"</em>; the progress percentage is printed inside
+the coloured fill, so at 8% it is clipped down to a bare "%"; and the transfer
+details window renders only its header, one path row and its buttons — the
+progress bars and file list are laid out but squeezed into a 32-pixel strip by
+a stylesheet rule the native web view resolves differently from a browser.</p>
+<p>Groups 8-10 close those gaps. The one contract change is per-file
+transferred bytes on file-outcome rows, which the file table needs and cannot
+honestly invent; it reaches the shared API, the generated bindings, the CLI and
+the terminal UI. The compact band keeps its "Overall" track label for screen
+readers but drops the printed word, which the approved pictures do not
+show.</p>
 
 </body>
 </html>

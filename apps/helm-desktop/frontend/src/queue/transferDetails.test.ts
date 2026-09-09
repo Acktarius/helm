@@ -94,6 +94,11 @@ describe("absent Observation fields — Unavailable / omit, never a guess", () =
     expect(presented.title).not.toMatch(/\/home\/|placeholder|unknown path/i);
   });
 
+  it("falls back to the same '<verb> job <id>' text the band and drawer show when Observation is missing — one shared title, not a second copy", () => {
+    const j = job();
+    expect(detailsPresentation(j, undefined).title).toBe(`${j.verb} job ${j.id}`);
+  });
+
   it("does not guess a byte rate when timing has none", () => {
     const obs = observation({
       timing: { elapsed: { KnownMs: 32_000 }, eta_ms: null, rate_bytes_per_sec: null },
@@ -241,5 +246,51 @@ describe("byte text is formatted from the fixture, not a guessed unit", () => {
     const presented = detailsPresentation(running, obs);
     expect(presented.overall.bytesText).toContain(formatBytes(running.progress.bytes_done));
     expect(presented.overall.bytesText).toContain(formatBytes(obs.total !== "Unknown" ? obs.total.Known : 0));
+  });
+});
+
+describe("total work — the fourth stat the mockup shows beside speed/remaining/elapsed", () => {
+  it("reports the plan's own item total, never the outcome window's running sum", () => {
+    const running = job("Running", {
+      progress: { items_done: 1, items_total: 7, bytes_done: 640_000_000, bytes_total: 1_000_000_000 },
+    });
+    // Discriminating fixture: the outcome window has settled a different
+    // number of items than the plan holds, so a presentation that read the
+    // window instead of the plan would report the wrong total.
+    const obs = observation({
+      file_outcomes: { succeeded: 1, skipped: 1, failed: 0, pending: 1, split_known: true },
+    });
+    const windowSum =
+      obs.file_outcomes.succeeded +
+      obs.file_outcomes.skipped +
+      obs.file_outcomes.failed +
+      obs.file_outcomes.pending;
+    expect(windowSum).not.toBe(running.progress.items_total);
+    expect(detailsPresentation(running, obs).totalWork).toBe(`${running.progress.items_total} files`);
+  });
+
+  it("uses the verb's own noun and agrees in number", () => {
+    const removing = job("Running", {
+      verb: "delete",
+      progress: { items_done: 0, items_total: 1, bytes_done: 0, bytes_total: 0 },
+    });
+    expect(detailsPresentation(removing, observation()).totalWork).toBe(
+      `${removing.progress.items_total} item`,
+    );
+    const moving = job("Running", {
+      verb: "move",
+      progress: { items_done: 0, items_total: 1, bytes_done: 0, bytes_total: 0 },
+    });
+    expect(detailsPresentation(moving, observation()).totalWork).toBe(
+      `${moving.progress.items_total} file`,
+    );
+  });
+
+  it("stays Unavailable rather than fabricating a zero before the plan is counted", () => {
+    const enumerating = job("Running", {
+      progress: { items_done: 0, items_total: 0, bytes_done: 0, bytes_total: 0 },
+    });
+    expect(detailsPresentation(enumerating, observation()).totalWork).toBe("Unavailable");
+    expect(detailsPresentation(job(), undefined).totalWork).toBe("Unavailable");
   });
 });

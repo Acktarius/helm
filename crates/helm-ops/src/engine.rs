@@ -373,6 +373,13 @@ pub enum WorkTotal {
 /// the fabricated-over-100%, wrongly-labelled reading this type must not
 /// produce.
 ///
+/// `total` is the item's own plan-time size ([`PlanItem::known_bytes`]), or
+/// the batch's summed member sizes for a pack. It too can be
+/// [`WorkTotal::Unknown`]: a trash item's plan size is a sentinel rather than
+/// a measurement (`plan::scan_trash` keeps no size), and reporting that as
+/// `Known(0)` would say a real file is empty — the same rule
+/// [`FileOutcomeRow::Pending`] follows for the very same items.
+///
 /// Only ever describes the item actually in flight: cleared the moment that
 /// item settles (`run_job`'s per-item checkpoint), before the next item's own
 /// entry replaces it — including when the next item is a guarded step that
@@ -456,16 +463,69 @@ pub enum FileOutcomeResult {
 pub enum FileOutcomeRow {
     /// Not yet reached — read straight from the job's own plan/cursor state
     /// (task 2.5's "pending-plan state" reuse), never a second stored copy.
-    Pending { path: String },
-    /// Settled, with its retained detail.
+    /// `total` is the item's own plan-time size — [`PlanItem::known_bytes`],
+    /// not `PlanItem::bytes` (task 9.3). The two differ exactly where it
+    /// matters here: a trash item's `bytes` is `0` as a sentinel for "no byte
+    /// contribution" (`plan::scan_trash` reads the target's metadata and
+    /// keeps no size), so reporting it as `Known(0)` would state, as a fact,
+    /// that a real file with real content is empty. `WorkTotal::Unknown` is
+    /// what that case reports instead. Never the currently-transferring
+    /// item's *live* bytes either — those belong to
+    /// [`Observation::current_item`], read alongside this row by path, not
+    /// folded into it.
+    Pending { path: String, total: WorkTotal },
+    /// Settled, with its retained detail — including what this row's own
+    /// item actually transferred and its known total (task 9.3). Never
+    /// borrowed from a different row's [`Observation::current_item`]
+    /// progress: `transferred` is captured once, at this item's own
+    /// checkpoint (`run_job`'s `Executed::Done`/`Skipped`/`Failed` arms), the
+    /// same moment [`push_file_outcome_row`] retains the row at all.
+    ///
+    /// `transferred` is only ever a *measured* amount. It is
+    /// [`WorkTotal::Known`] exactly when this row's own item streamed bytes
+    /// and the engine has that item's own measurement:
+    ///
+    /// - A [`FileOutcomeResult::Succeeded`] row from an action with no byte
+    ///   stream — a same-filesystem rename, a delete, a trash — reports
+    ///   `Unknown`. Their `Executed::Done` carries `item.bytes()`, the
+    ///   pre-scan estimate handed straight back, so repeating it in a field
+    ///   called "transferred" would be exactly the fabricated copied-bytes
+    ///   the `operation-engine` spec's no-invented-throughput scenario
+    ///   forbids — and would contradict [`Observation::current_item`], which
+    ///   already reports `Unknown` for the very same item while it runs.
+    /// - A succeeded *multi-member pack* row reports `Unknown` too: the pack
+    ///   sink (`helm_vfs::archive::pack`) reports one running total across
+    ///   the whole batch and `Executed::Done` carries that aggregate, which
+    ///   is never split back out per member. Substituting the member's plan
+    ///   size would print an estimate as a measurement — and one always
+    ///   equal to the `total` beside it. The measured aggregate stays where
+    ///   it is honest: the job's own byte total.
+    /// - A [`FileOutcomeResult::Failed`] row reports `Unknown`. Bytes may
+    ///   well have been read and streamed before the fault (the sink's
+    ///   `announced_bytes` counted them), but a failed publish is atomic —
+    ///   nothing landed at the destination — so no amount was transferred,
+    ///   and no partial figure that column could honestly show exists.
+    /// - [`FileOutcomeResult::Skipped`] is the one place a zero is a fact:
+    ///   skipped means never attempted, so `WorkTotal::Known(0)` is a real
+    ///   measurement (the same "seeded with a real zero" reasoning
+    ///   [`CurrentItem`]'s own docs give for a stream that has not moved any
+    ///   bytes yet).
+    ///
+    /// `total` is [`PlanItem::known_bytes`], with the same unknown-size case
+    /// [`Self::Pending`]'s doc comment describes.
     Settled {
         path: String,
         result: FileOutcomeResult,
+        transferred: WorkTotal,
+        total: WorkTotal,
     },
     /// A settled position whose row detail is no longer retained — evicted
     /// under the per-job or engine-wide cap, or (for a job recovered from the
     /// journal) never captured in this process at all. Explicitly not a
-    /// success, skip, failure or pending guess.
+    /// success, skip, failure or pending guess, and — task 9.3 — carries no
+    /// bytes either: an evicted row has no retained detail to report, and
+    /// inventing any number here would be exactly the fabrication this
+    /// type's whole shape exists to forbid.
     Expired,
 }
 
@@ -499,6 +559,13 @@ struct FileOutcomeEntry {
     global_sequence: u64,
     path: String,
     result: FileOutcomeResult,
+    /// What this item actually transferred, captured once at settle time —
+    /// see [`FileOutcomeRow::Settled`]'s own doc comment for why this is
+    /// never re-derived from `current_item` later (task 9.3).
+    transferred: WorkTotal,
+    /// This item's own known size, same source [`FileOutcomeRow::Pending`]'s
+    /// `total` reads (`PlanItem::bytes`).
+    total: WorkTotal,
 }
 
 /// Monotonic time source, injectable so tests can control elapsed/rate math
@@ -914,20 +981,29 @@ fn count_file_items(items: &[PlanItem]) -> u64 {
     items.iter().filter(|item| is_file_item(item)).count() as u64
 }
 
-/// The path of the `pending_index`-th file-shaped item at or after `cursor` —
-/// direct reuse of the job's existing plan/cursor state, per task 2.5's
-/// "do not keep a second copy of the plan" rule. `None` only if fewer
-/// file-shaped items remain than `pending_index` implies, which should not
-/// happen when the caller's `total`/`files_settled_total` bookkeeping is
+/// The path and size of the `pending_index`-th file-shaped item at or after
+/// `cursor` — direct reuse of the job's existing plan/cursor state, per task
+/// 2.5's "do not keep a second copy of the plan" rule. The size (task 9.3) is
+/// [`PlanItem::known_bytes`], which is `WorkTotal::Unknown` for the one
+/// action whose plan size is a sentinel rather than a measurement (trash) —
+/// never the live [`Observation::current_item`] value either, not even for
+/// the one pending position that happens to be in flight right now: that is a
+/// different, separately-read field, not this row's own total. `None` only if
+/// fewer file-shaped items remain than `pending_index` implies, which should
+/// not happen when the caller's `total`/`files_settled_total` bookkeeping is
 /// accurate; callers treat that as [`FileOutcomeRow::Expired`] rather than
 /// panicking (this crate denies panics in production code).
-fn nth_pending_file(items: &[PlanItem], cursor: usize, pending_index: u64) -> Option<String> {
+fn nth_pending_file(
+    items: &[PlanItem],
+    cursor: usize,
+    pending_index: u64,
+) -> Option<(String, WorkTotal)> {
     items
         .get(cursor..)?
         .iter()
         .filter(|item| is_file_item(item))
         .nth(pending_index as usize)
-        .map(|item| item.target().display())
+        .map(|item| (item.target().display(), item.known_bytes()))
 }
 
 /// Retain one settled file's row, evicting this job's own oldest first once
@@ -942,6 +1018,8 @@ fn push_file_outcome_row(
     file_index: u64,
     path: String,
     result: FileOutcomeResult,
+    transferred: WorkTotal,
+    total: WorkTotal,
 ) {
     if record.file_outcome_rows.len() as u64 >= MAX_FILE_OUTCOMES_PER_JOB {
         record.file_outcome_rows.pop_front();
@@ -953,6 +1031,8 @@ fn push_file_outcome_row(
         global_sequence,
         path,
         result,
+        transferred,
+        total,
     });
     shared.total_outcome_rows.fetch_add(1, Ordering::Relaxed);
 }
@@ -3111,6 +3191,8 @@ impl Engine {
                         Some(entry) => FileOutcomeRow::Settled {
                             path: entry.path.clone(),
                             result: entry.result,
+                            transferred: entry.transferred,
+                            total: entry.total,
                         },
                         // Structural fallback: `nth_pending_file`'s doc
                         // comment above defends the identical assumption the
@@ -3126,7 +3208,7 @@ impl Engine {
             } else {
                 let pending_index = index - settled;
                 match nth_pending_file(&record.items, record.cursor, pending_index) {
-                    Some(path) => FileOutcomeRow::Pending { path },
+                    Some((path, total)) => FileOutcomeRow::Pending { path, total },
                     // Structural fallback: `total`/`settled` promised a
                     // file-shaped item here that the live plan no longer has.
                     // Should not happen; report it as unavailable rather than
@@ -3487,19 +3569,27 @@ fn run_job(shared: Arc<Shared>, id: u64) {
             // path: `batch` is already a materialised `Vec` from this
             // iteration's cursor slice, so this costs one bounded iteration
             // per batch, not per chunk.
+            //
+            // For a single item the size is [`PlanItem::known_bytes`], not
+            // `bytes()`: a trash item's `0` is a sentinel for a size the scan
+            // never kept, and reporting it here would tell the details dialog
+            // a real file is empty — the same lie `FileOutcomeRow` refuses one
+            // field over.
             let current_item_total = if item.action() == crate::ItemAction::PackMember {
-                batch
-                    .iter()
-                    .fold(0u64, |sum, member| sum.saturating_add(member.bytes()))
+                WorkTotal::Known(
+                    batch
+                        .iter()
+                        .fold(0u64, |sum, member| sum.saturating_add(member.bytes())),
+                )
             } else {
-                item.bytes()
+                item.known_bytes()
             };
             {
                 let mut jobs = lock(&shared.jobs);
                 if let Some(record) = jobs.get_mut(&id) {
                     record.current_item = Some(CurrentItem {
                         path: item.target().display(),
-                        total: WorkTotal::Known(current_item_total),
+                        total: current_item_total,
                         transferred: if streams_bytes {
                             WorkTotal::Known(0)
                         } else {
@@ -3746,6 +3836,34 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                     }
                     if count_as_file {
                         let base_index = record.files_settled_total;
+                        // `bytes` is a *measured* amount for exactly one
+                        // shape of successful item: a lone item that actually
+                        // streamed. Two things disqualify it, and both are
+                        // already decided above, not re-derived here.
+                        //
+                        // `had_stream` false — a same-filesystem rename, a
+                        // delete, a trash — means `Executed::Done` handed the
+                        // pre-scan `item.bytes()` straight back without
+                        // reading or writing anything (`runner.rs`'s
+                        // one-syscall actions). That is the same estimate the
+                        // top-up above refuses for `current_item`, for the
+                        // same reason; reporting it here as "transferred"
+                        // would make this row contradict the current-item
+                        // track about one item's work.
+                        //
+                        // `batch_len > 1` — a multi-member pack — means
+                        // `bytes` is the sink's one aggregate across the whole
+                        // batch, which is never split back out per member.
+                        // Substituting `member.bytes()` would print a plan
+                        // estimate in a field that means "measured", always
+                        // equal to the `total` beside it. The aggregate is
+                        // still reported where it is honest: the job's own
+                        // `bytes_done`, updated above.
+                        let transferred = if had_stream && batch_len == 1 {
+                            WorkTotal::Known(bytes)
+                        } else {
+                            WorkTotal::Unknown
+                        };
                         for (offset, member) in batch.iter().enumerate() {
                             push_file_outcome_row(
                                 &shared,
@@ -3753,6 +3871,8 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                                 base_index + offset as u64,
                                 member.target().display(),
                                 FileOutcomeResult::Succeeded,
+                                transferred,
+                                member.known_bytes(),
                             );
                         }
                         record.files_succeeded =
@@ -3783,6 +3903,11 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                                 base_index + offset as u64,
                                 member.target().display(),
                                 FileOutcomeResult::Skipped,
+                                // Never attempted — a real zero, not a guess
+                                // (see `FileOutcomeRow::Settled`'s own doc
+                                // comment).
+                                WorkTotal::Known(0),
+                                member.known_bytes(),
                             );
                         }
                         record.files_skipped =
@@ -3816,6 +3941,16 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                             base_index,
                             item.target().display(),
                             FileOutcomeResult::Failed,
+                            // Bytes may well have been streamed before the
+                            // fault — `announced_bytes` counted them — but a
+                            // failed publish is atomic, so none of them
+                            // landed at the destination: nothing was
+                            // transferred, and no partial figure this column
+                            // could honestly show exists. `Unknown`, never a
+                            // fabricated `0` or the planned total (see
+                            // `FileOutcomeRow::Settled`'s own doc comment).
+                            WorkTotal::Unknown,
+                            item.known_bytes(),
                         );
                         for (offset, member) in batch.iter().enumerate().skip(1) {
                             push_file_outcome_row(
@@ -3824,6 +3959,8 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                                 base_index + offset as u64,
                                 member.target().display(),
                                 FileOutcomeResult::Skipped,
+                                WorkTotal::Known(0),
+                                member.known_bytes(),
                             );
                         }
                         record.files_failed = record.files_failed.saturating_add(1);
@@ -3873,6 +4010,11 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                             base_index,
                             item.target().display(),
                             FileOutcomeResult::Failed,
+                            // Same reasoning as the plain `Executed::Failed`
+                            // arm above: streamed bytes that never published
+                            // are not transferred bytes.
+                            WorkTotal::Unknown,
+                            item.known_bytes(),
                         );
                         for (offset, member) in batch.iter().enumerate().skip(1) {
                             push_file_outcome_row(
@@ -3881,6 +4023,8 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                                 base_index + offset as u64,
                                 member.target().display(),
                                 FileOutcomeResult::Skipped,
+                                WorkTotal::Known(0),
+                                member.known_bytes(),
                             );
                         }
                         record.files_failed = record.files_failed.saturating_add(1);

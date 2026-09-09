@@ -13,14 +13,16 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 4 | [workspace-shell-redesign](../../openspec/changes/archive/2026-09-08-workspace-shell-redesign/proposal.md) | Toolbar, activity/shortcut bars and whole-window visual acceptance — **archived 2026-09-08** | 3 |
 | 4a | [workspace-settings-menu-redesign](../../openspec/changes/archive/2026-09-08-workspace-settings-menu-redesign/proposal.md) | Grouped Settings popover, four explicit themes and read/write recovery; S01–S07 — **archived 2026-09-08** | 4 completed and synced |
 | 4b | [workspace-keyboard-help-redesign](../../openspec/changes/archive/2026-09-08-workspace-keyboard-help-redesign/proposal.md) | Category/search shortcut reference, details, recovery and exact Keymap round trip; K01–K12 — **archived 2026-09-08** | 4a completed and synced |
-| 5 | [workspace-operations-redesign](../../openspec/changes/workspace-operations-redesign/proposal.md) | Individual operation bands, active-first queue/history, core-backed transfer details and four-view acceptance — **planned; artifacts complete** | 4 completed and synced |
+| 5 | [workspace-operations-redesign](../../openspec/changes/workspace-operations-redesign/proposal.md) | Individual operation bands, active-first queue/history, core-backed transfer details and four-view acceptance — **implemented, finishing docs/evidence** | 4 completed and synced |
 | 6 | [workspace-network-browser](../../openspec/changes/workspace-network-browser/proposal.md) | Compact Locations, typed Network/server tabs, bounded discovery/share browsing and session route migration — **planned; artifacts complete** | 5 completed and synced |
 | 7 | [workspace-network-connections](../../openspec/changes/workspace-network-connections/proposal.md) | Stable saved IDs, shared connection attempts, unified editor, trust/sign-in and saved management — **planned; artifacts complete** | 6 completed and synced |
 | 8 | [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | Retained unavailable remote tabs, prompt local restore, SFTP retry observation and truthful job recovery — **planned; artifacts complete** | 7 completed and synced |
 | 8a | [workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md) | Tabbed Find workspace, everyday depth control, reusable criteria, scoped/excluded/content search, bounded result refinement/preview and Close results — **planned; artifacts complete** | 8 completed and synced |
 | 9 | [workspace-tui-redesign](../../openspec/changes/workspace-tui-redesign/proposal.md) | Modern terminal workspace, consistent task screens, Settings/Help and terminal visual/product acceptance — **planned; artifacts complete** | 8a completed and synced |
 
-Changes 0–4b are archived. Changes 5–9 (including 8a) have complete proposals, designs,
+Changes 0–4b are archived. Change 5 is **implemented, finishing docs/evidence**
+(tasks 7.3 archive and 10.1 comparison rewrite still open; not archived).
+Changes 6–9 (including 8a) have complete proposals, designs,
 capability deltas and implementation tasks; implementation follows the table
 order. The Settings/help pair follows shell directly and does not require the
 operations/network chain; existing 5–8 dependencies remain unchanged. OpenSpec
@@ -87,27 +89,27 @@ evidence. Planning e2e is `notApplicable` because no product behavior changed.
 ## Operations extension — September 8, 2026
 
 The user requested a substantial queue redesign after reviewing the running
-shell. [OPERATIONS.md](OPERATIONS.md) defines the proposed follow-on, with
+shell. [OPERATIONS.md](OPERATIONS.md) defines the follow-on, with
 separate mockups for [one operation](operations-single.png),
 [two operations](operations-two.png), [the active queue](operations-queue.png),
 and [transfer details](operations-details.png).
 
-Implement [workspace-operations-redesign](../../openspec/changes/workspace-operations-redesign/proposal.md)
-after the shell completes and syncs its requirements. Its
+[workspace-operations-redesign](../../openspec/changes/workspace-operations-redesign/proposal.md)
+is **implemented, finishing docs/evidence** (order 5). Archive (task 7.3) and
+the final visual comparison rewrite (task 10.1) are still open; this is not
+archived. Its
 [design](../../openspec/changes/workspace-operations-redesign/design.md) and
 [tasks](../../openspec/changes/workspace-operations-redesign/tasks.md) cover
 bounded core/API/CLI observation, compact single/two/many presentation and the
 Active/History drawer, then the complete transfer dialog and product loops.
-Both the queue and detailed inspection are required. The completed shell tasks
-remain completed; this follow-on explicitly replaces its aggregate-only
-multiple-job rule when implemented.
+Both the queue and detailed inspection shipped. The completed shell tasks
+remain completed; this follow-on replaced its aggregate-only multiple-job rule.
 
-The current-file view, paths, measured speed, time estimate and file outcomes
-require new bounded core/API information, with CLI and TUI consumers checked.
-They must not be silently dropped as presentation-only work or filled with
-guessed values. All four new images are proposed references awaiting review;
-the original approved shell/settings images remain intact. Design-pass e2e is
-notApplicable because this update contains no runtime changes.
+Live captures sit under
+[evidence/workspace-operations-redesign](evidence/workspace-operations-redesign/).
+`comparison.md` there is a diagnostic draft; task 10.1 rewrites it. Original
+approved shell/settings/pane images remain intact. The four mockups stay
+proposal-level visual targets, not replacements for those approved references.
 
 ## Networking extension — September 8, 2026
 

@@ -250,10 +250,55 @@ OS-accessible location — or its Helm path when the provider has none — and C
 Names the exact filenames, one per line. Both write plain text, so neither needs
 a native file handoff.
 
-Jobs run in a background **queue**: watch the global activity row, open the job panel
-for pause/resume/cancel, and resolve conflicts when Helm asks (overwrite / skip /
-rename / apply to all). After a crash, recovered jobs can be resumed — the queue
-is durable on disk.
+Jobs run in a background **queue**. Watch the activity band between the pane
+footers and the shortcut bar; pause, resume, review conflicts, and cancel from
+there. After a crash, recovered jobs can be resumed — the queue is durable on
+disk.
+
+The closed band adapts to how much unfinished work there is:
+
+- **Idle** — “No active operations”, a **History** button, and Undo. Unreviewed
+  failures stay visible as an issue summary. The idle label is History because
+  nothing is active; it still opens the same drawer.
+- **One** unfinished job — title, state, Details / Pause-Resume-Review / Cancel,
+  current filename, an **Overall** track, bytes, and speed/ETA when known.
+- **Two** — two compact rows, each with its own track and addressed controls.
+- **Three or more** — one featured job plus state counts and **Queue N**. The
+  percentage belongs only to that named job. There is no blended queue percent.
+
+**Queue** opens a drawer on **Active** (every unfinished job: running, paused,
+recovered, queued, waiting for a decision). **History** is a separate
+newest-finished-first list of completed, cancelled, and failed work. Opening
+Queue never dumps you into old history; finishing the last job does not switch
+tabs. The drawer replaces the band while it is open.
+
+**Details** is a separate dialog for that job — route, overall and current-file
+progress, timing, and bounded Files / Issues tabs. Close or Escape leaves the
+job running. Review still opens the existing conflict card; it does not stack a
+second modal.
+
+These limits are fixed product bounds, not Settings:
+
+- Queue and file-outcome windows are at most **128** rows. A larger request is
+  refused (`WindowLenExceeded`). A length of zero is a valid count-only read.
+- Helm keeps at most **1,024** file-outcome rows per job and **8,192**
+  engine-wide, dropping the oldest. The file currently transferring is never
+  dropped while it runs. An evicted row is **expired**, not Waiting or Copied.
+- **Elapsed** time is how long this process has been executing the job,
+  including pauses. Time from before a restart is unavailable.
+- Speed and ETA come from recent transfer samples (at most 32 over five seconds
+  of active work). They disappear after five seconds without a fresh sample,
+  and they are never shown while queued, paused, blocked, or finalizing.
+- Opening Issues acknowledges the version you actually saw. Later errors stay
+  unreviewed. Acknowledgement does not clear failures, delete history, or
+  resolve a conflict. After a restart, recovered issues may show as unreviewed
+  again.
+- Each file-outcome row’s bytes come from the engine. Helm does not invent a
+  row’s size from the current item.
+
+Pause, resume, recovered resume, cancel, conflict decisions, recovery, and
+global Undo keep their existing meaning. Navigating to another folder does not
+change an already-accepted copy’s source or destination.
 
 ### Global undo
 

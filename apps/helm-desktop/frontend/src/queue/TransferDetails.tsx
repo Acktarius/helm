@@ -6,7 +6,7 @@
  * Runtime caller: `main.tsx` mounts this while `queue.detailsJobId` is set.
  * Details from `ActivityRow` and `JobPanel` call `queue.openDetails`.
  */
-import { For, Show, createEffect, createSignal, onMount } from "solid-js";
+import { For, Index, Show, createEffect, createSignal, onMount } from "solid-js";
 
 import type { FileOutcomeWindow, JobErrorWindow, JobInfo, Observation } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
@@ -16,6 +16,8 @@ import { controlsFor, type JobAction } from "./controls";
 import type { PendingAction } from "./store";
 import {
   FILE_OUTCOME_PAGE_SIZE,
+  fileOutcomeIcon,
+  fileOutcomeIconTone,
   fileOutcomeName,
   fileOutcomeState,
   fileOutcomeTransferred,
@@ -88,6 +90,12 @@ export function TransferDetails(props: TransferDetailsProps) {
         action === "reopenConflict",
     );
   const currentPath = () => props.observation?.current_item?.path;
+  /** The current file's own percentage. A file at 55% may belong to an
+   * operation at 64%; this never reads the overall track. */
+  const currentFilePercentText = (): string | undefined => {
+    const file = presented().currentFile;
+    return file.kind === "known" ? `${file.percent}%` : undefined;
+  };
   const filesTotal = () =>
     props.fileOutcomes?.total ??
     (props.observation
@@ -225,22 +233,28 @@ export function TransferDetails(props: TransferDetailsProps) {
               <dt>Elapsed</dt>
               <dd>{presented().elapsed ?? "Unavailable"}</dd>
             </div>
+            <div>
+              <dt>Total</dt>
+              <dd>{presented().totalWork ?? "Unavailable"}</dd>
+            </div>
           </dl>
         </section>
 
         <section class="transfer-details__block" aria-label="Current file">
           <div class="transfer-details__block-head">
             <h3 class="transfer-details__block-title">Current file</h3>
-            <Show when={presented().currentFile.kind === "known"}>
-              <span class="transfer-details__percent">{presented().currentFile.percent}%</span>
+          </div>
+          <div class="transfer-details__current-line">
+            <Show when={presented().currentFile.phaseNote}>
+              {(note) => <p class="transfer-details__current-name">{note()}</p>}
+            </Show>
+            <Show when={presented().currentFile.name}>
+              {(name) => <p class="transfer-details__current-name">{name()}</p>}
+            </Show>
+            <Show when={currentFilePercentText()}>
+              {(text) => <span class="transfer-details__percent">{text()}</span>}
             </Show>
           </div>
-          <Show when={presented().currentFile.phaseNote}>
-            {(note) => <p class="transfer-details__current-name">{note()}</p>}
-          </Show>
-          <Show when={presented().currentFile.name}>
-            {(name) => <p class="transfer-details__current-name">{name()}</p>}
-          </Show>
           <span
             class="transfer-details__track"
             classList={{ "transfer-details__track--indeterminate": presented().currentFile.kind === "indeterminate" }}
@@ -258,7 +272,19 @@ export function TransferDetails(props: TransferDetailsProps) {
               <span class="transfer-details__bar" style={{ width: `${trackPercent(presented().currentFile)}%` }} />
             </Show>
           </span>
-          <p class="transfer-details__meta">{presented().currentFile.bytesText}</p>
+          <p class="transfer-details__meta">
+            <Show when={presented().currentFile.bytesText}>{(text) => <>{text()}</>}</Show>
+            <Show when={currentFilePercentText()}>
+              {(text) => (
+                <>
+                  <Show when={presented().currentFile.bytesText}>
+                    <span aria-hidden="true"> • </span>
+                  </Show>
+                  {text()}
+                </>
+              )}
+            </Show>
+          </p>
         </section>
 
         <section class="transfer-details__tabs-block">
@@ -272,7 +298,8 @@ export function TransferDetails(props: TransferDetailsProps) {
               aria-label={filesTabLabel(filesTotal())}
               onClick={() => setTab("files")}
             >
-              {filesTabLabel(filesTotal())}
+              Files
+              <span class="transfer-details__tab-count">{filesTotal()}</span>
             </button>
             <button
               type="button"
@@ -283,7 +310,8 @@ export function TransferDetails(props: TransferDetailsProps) {
               aria-label={issuesTabLabel(issuesTotal())}
               onClick={() => setTab("issues")}
             >
-              {issuesTabLabel(issuesTotal())}
+              Issues
+              <span class="transfer-details__tab-count">{issuesTotal()}</span>
             </button>
           </div>
 
@@ -307,17 +335,39 @@ export function TransferDetails(props: TransferDetailsProps) {
                     </tr>
                   </thead>
                   <tbody>
-                    <For each={props.fileOutcomes?.rows ?? []}>
+                    {/* `<Index>`, not `<For>` (task 9.4). `<For>` keys by item
+                        REFERENCE, and every authoritative refresh delivers a
+                        fresh `FileOutcomeWindow` whose rows are new objects —
+                        so every `<tr>` was destroyed and rebuilt several times
+                        a second, and the in-progress row's spin animation
+                        restarted from zero each time (the "twitching" icon the
+                        user reported). A row's identity in this table IS its
+                        position: it is a bounded window over a retained range,
+                        whose entries stay in place while their status and
+                        transferred bytes legitimately change as the copy
+                        advances. `<Index>` keys by position and updates the
+                        cells in place, which is what that shape wants. The
+                        spinner's `prefers-reduced-motion` rule is unaffected —
+                        it applies to the class, which resolves the same way. */}
+                    <Index each={props.fileOutcomes?.rows ?? []}>
                       {(row) => (
                         <tr>
-                          <td>{fileOutcomeName(row)}</td>
+                          <td>{fileOutcomeName(row())}</td>
                           <td>
-                            {fileOutcomeState(row, { verb: props.job.verb, currentPath: currentPath() })}
+                            <svg
+                              class={`transfer-details__table-icon transfer-details__table-icon--${fileOutcomeIconTone(row(), { currentPath: currentPath() })}`}
+                              viewBox={PHOSPHOR_VIEWBOX}
+                              fill="currentColor"
+                              aria-hidden="true"
+                            >
+                              <path d={phosphorPaths[fileOutcomeIcon(row(), { currentPath: currentPath() })]} />
+                            </svg>
+                            {fileOutcomeState(row(), { verb: props.job.verb, currentPath: currentPath() })}
                           </td>
-                          <td>{fileOutcomeTransferred(row, props.observation?.current_item ?? undefined)}</td>
+                          <td>{fileOutcomeTransferred(row(), props.observation?.current_item ?? undefined)}</td>
                         </tr>
                       )}
-                    </For>
+                    </Index>
                   </tbody>
                 </table>
               </div>

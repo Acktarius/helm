@@ -65,14 +65,19 @@ fn file_outcome_row_pending_settled_and_expired_all_round_trip_in_one_window() {
             FileOutcomeRow::Settled {
                 path: "/dst/a.txt".into(),
                 result: FileOutcomeResult::Succeeded,
+                transferred: WorkTotal::Known(512),
+                total: WorkTotal::Known(512),
             },
             FileOutcomeRow::Settled {
                 path: "/dst/b.txt".into(),
                 result: FileOutcomeResult::Failed,
+                transferred: WorkTotal::Unknown,
+                total: WorkTotal::Known(1_024),
             },
             FileOutcomeRow::Expired,
             FileOutcomeRow::Pending {
                 path: "/dst/c.txt".into(),
+                total: WorkTotal::Known(2_048),
             },
         ],
         total: 4,

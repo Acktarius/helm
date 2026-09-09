@@ -49,6 +49,7 @@ import { promisify } from "node:util";
 import type { Page } from "@playwright/test";
 
 import { startDesktopWithFixture, stopDesktop, type RunningDesktop } from "./helpers/app.ts";
+import { activateControl, closeQueue, openQueue } from "./helpers/operations.ts";
 import { waitForIconsSettled } from "./helpers/iconSettle.ts";
 import { clampedIconPx, rowHeightPx } from "./helpers/rowGeometry.ts";
 import { REPO_ROOT, collectEnvironment, verifyBinaryFrontendAssets } from "./helpers/visualCapture.ts";
@@ -246,8 +247,8 @@ const STRIP_SCRIPT = `(() => {
     label: text(row.querySelector('.activity-row__label')),
     percent: text(row.querySelector('.activity-row__percent')),
     indeterminate: row.querySelector('.activity-row__bar--indeterminate') != null,
-    idleProgress: row.querySelector('.activity-row__progress--idle') != null,
-    controls: [...row.querySelectorAll('.activity-row__control')].map((c) => ({
+    idleProgress: row.getAttribute('data-activity') === 'idle',
+    controls: [...row.querySelectorAll('.activity-row__controls .activity-row__control')].map((c) => ({
       action: c.getAttribute('data-action'),
       jobId: c.getAttribute('data-job-id'),
       label: text(c),
@@ -984,14 +985,14 @@ test.describe("shell redesign supplemental acceptance", () => {
     };
 
     // ---- paused -----------------------------------------------------------
-    await page.locator('.activity-row__control[data-action="pause"]').click();
+    await activateControl(page, '.activity-row__control[data-action="pause"]');
     let paused: StripState | undefined;
     await expect(async () => {
       const strip = await readStrip(page);
       paused = strip;
       expect(strip.state, `the strip never read Paused (state=${strip.state})`).toBe("Paused");
     }).toPass({ timeout: 60_000, intervals: [250, 500] });
-    expect(paused!.controls.map((c) => c.action).sort()).toEqual(["cancel", "resume"]);
+    expect(paused!.controls.map((c) => c.action).sort()).toEqual(["cancel", "details", "resume"]);
     states.paused = {
       strip: paused,
       capture: await capture("paused"),
@@ -1009,32 +1010,38 @@ test.describe("shell redesign supplemental acceptance", () => {
     await expect(async () => {
       const strip = await readStrip(page);
       many = strip;
-      expect(strip.kind, `the strip did not aggregate two active jobs (kind=${strip.kind})`).toBe("aggregate");
+      expect(strip.kind, `the strip did not show two individually addressed jobs (kind=${strip.kind})`).toBe("two");
     }).toPass({ timeout: 60_000, intervals: [100, 250] });
-    expect(many!.controls, "an aggregate strip must not address an unidentified job").toEqual([]);
+    const twoJobIds = [...new Set(many!.controls.map((c) => c.jobId).filter((id) => id != null))];
+    expect(twoJobIds, "two-mode rows must address two distinct jobs").toHaveLength(2);
+    expect(many!.controls.filter((c) => c.action === "details")).toHaveLength(2);
+    expect(many!.controls.filter((c) => c.action === "cancel")).toHaveLength(2);
+    expect(
+      many!.controls.some((c) => c.action === "pause") && many!.controls.some((c) => c.action === "resume"),
+      `two-mode controls were ${JSON.stringify(many!.controls.map((c) => c.action))}`,
+    ).toBe(true);
     states.multiple = {
       strip: many,
       capture: await capture("multiple"),
       verdict: {
         kind: "match",
         reason:
-          "two real active jobs — the strip shows aggregate progress and no inline control, sending the user to the job panel",
+          "two real active jobs — the strip shows two individually addressed rows with per-row Details/Pause/Cancel, not a blended aggregate",
       },
     };
 
     // ---- clear the queue through its own controls -------------------------
-    await page.locator(".activity-row__progress").click();
-    await expect(page.locator("#job-panel")).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
+    await openQueue(page);
     await expect(async () => {
       const remaining = Number(
         await page.evaluate(`document.querySelectorAll('#job-panel [data-action="cancel"]').length`),
       );
       if (remaining > 0) {
-        await page.locator('#job-panel [data-action="cancel"]').first().click();
+        await activateControl(page, '#job-panel [data-action="cancel"]');
       }
       expect(remaining, "jobs are still cancellable in the panel").toBe(0);
     }).toPass({ timeout: 120_000, intervals: [500, 1000] });
-    await page.keyboard.press("Escape");
+    await closeQueue(page);
     await expect(async () => {
       const strip = await readStrip(page);
       expect(strip.kind, "the queue did not return to idle").toBe("idle");
@@ -1058,7 +1065,7 @@ test.describe("shell redesign supplemental acceptance", () => {
     });
     const conflicted = await readStrip(page);
     expect(conflicted.state).toBe("Waiting on a conflict");
-    expect(conflicted.controls.map((c) => c.action).sort()).toEqual(["cancel", "reopenConflict"]);
+    expect(conflicted.controls.map((c) => c.action).sort()).toEqual(["cancel", "details", "reopenConflict"]);
     states.conflicted = {
       strip: conflicted,
       capture: await capture("conflicted"),

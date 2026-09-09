@@ -5,6 +5,7 @@ import { expect, test } from "./fixtures.ts";
 import { startDesktopWithFixture, stopDesktop, type RunningDesktop } from "./helpers/app.ts";
 import { dragInApp, exactRowId, navigatePaneToChild } from "./helpers/drag.ts";
 import { createDragDropFixture, type DragDropFixture } from "./helpers/fixture.ts";
+import { closeQueue, nativeClickSelector, openQueue } from "./helpers/operations.ts";
 
 const ASSERT_TIMEOUT_MS = 20_000;
 let desktop: RunningDesktop | undefined;
@@ -95,18 +96,35 @@ test.describe("workspace-global undo in packaged WebKit", () => {
     const undoJobStates = () =>
       page.evaluate<string[]>(`(() => Array.from(
         document.querySelectorAll('#job-panel .job-panel__row')
-      ).filter((row) => row.querySelector('.job-panel__verb')?.textContent === 'undo')
+      ).filter((row) => /Undo|undo/i.test(row.querySelector('.job-panel__title')?.textContent ?? ''))
         .map((row) => row.getAttribute('data-job-state') ?? 'missing'))()`);
+    const openHistory = async () => {
+      await openQueue(page);
+      const historyTab = page.locator('#job-panel [role="tab"]').filter({ hasText: /^History/ });
+      await page.evaluate(`(() => {
+        const tab = [...document.querySelectorAll('#job-panel [role="tab"]')].find((el) =>
+          /^\s*History/.test(el.textContent || "")
+        );
+        if (!(tab instanceof HTMLElement)) throw new Error("History tab missing");
+        tab.click();
+      })()`);
+      await expect(historyTab).toHaveAttribute("aria-selected", "true");
+      await expect(page.locator("#job-panel .job-panel__row").first()).toBeVisible({
+        timeout: ASSERT_TIMEOUT_MS,
+      });
+    };
 
     // Pointer activation removes the copied output and records an ordinary reverse job.
+    // After native XTEST drags, Playwright's locator.click is a no-op on the
+    // band — same as the Queue toggle, so reuse the native click helper.
     const pointerCopy = await copyIntoDestination("copy");
-    await undo.click();
+    await nativeClickSelector(page, '[data-testid="global-undo"]');
     await expectDestinationRemoved(pointerCopy.name);
-    await page.locator(".activity-row__progress").click();
+    await openHistory();
     await expect(async () => expect(await undoJobStates()).toContain("Completed")).toPass({
       timeout: ASSERT_TIMEOUT_MS,
     });
-    await page.locator(".activity-row__progress").click();
+    await closeQueue(page);
 
     // The shipped Ctrl+Z binding reaches the same command and has the same domain result.
     const keyboardCopy = await copyIntoDestination("move");
@@ -115,10 +133,10 @@ test.describe("workspace-global undo in packaged WebKit", () => {
 
     // A changed output is never guessed away. The reverse job may fail, but bytes stay exact.
     const staleCopy = await copyIntoDestination("chosen-a");
-    await page.locator(".activity-row__progress").click();
+    await openHistory();
     const undoJobsBeforeStaleRefusal = (await undoJobStates()).length;
     expect(undoJobsBeforeStaleRefusal).toBe(2);
-    await page.locator(".activity-row__progress").click();
+    await closeQueue(page);
     const changedBytes = Buffer.from(`externally changed ${staleCopy.name}`, "utf8");
     const staleDestination = join(fixture.destinationDir, staleCopy.name);
     await writeFile(staleDestination, changedBytes);
@@ -127,9 +145,9 @@ test.describe("workspace-global undo in packaged WebKit", () => {
       timeout: ASSERT_TIMEOUT_MS,
     });
     expect(await readFile(staleDestination)).toEqual(changedBytes);
-    await page.locator(".activity-row__progress").click();
+    await openHistory();
     expect((await undoJobStates()).length).toBe(undoJobsBeforeStaleRefusal);
-    await page.locator(".activity-row__progress").click();
+    await closeQueue(page);
 
     // A parked copy keeps the queue active, so global undo reports Busy and cannot activate.
     const busyCopy = sourceFile("chosen-b");

@@ -80,6 +80,15 @@ try:
         modifiers()
         move(args["target"])
         time.sleep(.1)
+    elif phase == "click":
+        x.XRaiseWindow(d, window)
+        x.XSetInputFocus(d, window, 1, 0)
+        modifiers()
+        move(args["target"])
+        time.sleep(.1)
+        xt.XTestFakeButtonEvent(d, 1, True, 0)
+        x.XFlush(d)
+        time.sleep(.05)
     else:
         key("Escape", True)
         key("Escape", False)

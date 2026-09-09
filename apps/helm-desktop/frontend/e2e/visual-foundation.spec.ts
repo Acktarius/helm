@@ -40,6 +40,7 @@ import {
   type RegionVerdict,
 } from "./helpers/foundationCompare.ts";
 import { waitForIconsSettled } from "./helpers/iconSettle.ts";
+import { activateControl, closeQueue, openQueue } from "./helpers/operations.ts";
 import {
   EVIDENCE_DIR,
   REPO_ROOT,
@@ -2360,23 +2361,21 @@ test.describe("foundation region evidence", () => {
     });
 
     const readJobs = async () => {
-      await page.locator(".activity-row__progress").click();
-      await expect(page.locator("#job-panel")).toBeVisible({ timeout: 15_000 });
+      await openQueue(page);
       const jobs = (await page.evaluate(`(() => [...document.querySelectorAll('#job-panel .job-panel__row')].map((row) => ({
         id: row.getAttribute("data-job-id"),
         state: row.getAttribute("data-job-state"),
-        verb: row.querySelector(".job-panel__verb")?.textContent ?? null,
+        title: row.querySelector(".job-panel__title")?.textContent ?? null,
         progress: row.querySelector(".job-panel__progress")?.textContent ?? null,
-      })))()`)) as { id: string | null; state: string | null; verb: string | null; progress: string | null }[];
-      await page.locator(".activity-row__progress").click();
-      await expect(page.locator("#job-panel")).toHaveCount(0, { timeout: 15_000 });
+      })))()`)) as { id: string | null; state: string | null; title: string | null; progress: string | null }[];
+      await closeQueue(page);
       return jobs;
     };
 
     const jobs = await readJobs();
     const parked = jobs.filter((job) => job.state === "AwaitingDecision");
     expect(parked, `no parked copy job; queue was ${JSON.stringify(jobs)}`).toHaveLength(1);
-    expect(parked[0]!.verb).toBe("copy");
+    expect(parked[0]!.title, `parked job title was ${JSON.stringify(parked[0]!.title)}`).toMatch(/copy/i);
 
     // The copy changes the destination listing, and the right pane refreshes
     // on its own clock: capturing before that settles makes the window bytes
@@ -2410,13 +2409,12 @@ test.describe("foundation region evidence", () => {
     const strip = (await page.evaluate(`(() => {
       const row = document.querySelector('[data-testid="global-activity-row"]');
       if (!row) return null;
-      const progress = row.querySelector(".activity-row__progress");
       const bar = row.querySelector(".activity-row__bar");
       const rect = row.getBoundingClientRect();
       return {
         rect: [rect.x, rect.y, rect.width, rect.height],
         label: row.querySelector(".activity-row__label")?.textContent ?? null,
-        idleClass: progress ? progress.classList.contains("activity-row__progress--idle") : null,
+        activity: row.getAttribute("data-activity"),
         barWidth: bar ? getComputedStyle(bar).width : null,
         trackWidth: row.querySelector(".activity-row__track")
           ? getComputedStyle(row.querySelector(".activity-row__track")).width
@@ -2425,15 +2423,16 @@ test.describe("foundation region evidence", () => {
     })()`)) as {
       rect: [number, number, number, number];
       label: string | null;
-      idleClass: boolean | null;
+      activity: string | null;
       barWidth: string | null;
       trackWidth: string | null;
     } | null;
     expect(strip, "the activity strip was not present").not.toBeNull();
     // The strip is genuinely showing work, not the idle copy the earlier
     // captures record. An implementation that never reached a real job state
-    // fails right here.
-    expect(strip!.idleClass, "the activity strip is still in its idle state").toBe(false);
+    // fails right here. Close the drawer first (task 8.5 unmounts the band
+    // while it is open); idle is `data-activity="idle"`, not the old class.
+    expect(strip!.activity, "the activity strip is still in its idle state").not.toBe("idle");
     expect(strip!.label).not.toBe("Queue idle");
     expect(strip!.barWidth, "a running job must draw a progress bar").not.toBeNull();
     expect(
@@ -2517,15 +2516,12 @@ test.describe("foundation region evidence", () => {
 
     // Leave the queue as it was found: cancel the parked job through its real
     // control, so nothing downstream inherits an active operation.
-    await page.locator(".activity-row__progress").click();
-    await expect(page.locator("#job-panel")).toBeVisible({ timeout: 15_000 });
-    await page.locator('#job-panel .job-panel__row[data-job-state="AwaitingDecision"] [data-action="cancel"]').click();
-    await expect(async () => {
-      expect(
-        await page.evaluate(`(() => document.querySelector(".activity-row__progress")?.classList.contains("activity-row__progress--idle") ?? null)()`),
-      ).toBe(true);
-    }).toPass({ timeout: 20_000 });
-    await page.locator(".activity-row__progress").click();
+    await openQueue(page);
+    await activateControl(page, '#job-panel .job-panel__row[data-job-state="AwaitingDecision"] [data-action="cancel"]');
+    await closeQueue(page);
+    await expect(page.getByTestId("global-activity-row")).toHaveAttribute("data-activity", "idle", {
+      timeout: 20_000,
+    });
 
     await flushRegions();
   });
@@ -2654,10 +2650,10 @@ test.describe("foundation region evidence", () => {
     expect(realJob, "no real-job activity capture was recorded").toBeDefined();
     expect(realJob.verdict.kind).toBe("deferred");
     const realJobState = regions.themes.daylight!.states?.["activity-real-job"] as
-      | { strip: { label: string | null; idleClass: boolean | null }; jobs: { state: string | null }[] }
+      | { strip: { label: string | null; activity: string | null }; jobs: { state: string | null }[] }
       | undefined;
     expect(realJobState, "the real-job state was not recorded").toBeDefined();
-    expect(realJobState!.strip.idleClass).toBe(false);
+    expect(realJobState!.strip.activity).not.toBe("idle");
     expect(realJobState!.jobs.some((job) => job.state === "AwaitingDecision")).toBe(true);
 
     const daylight = regions.themes.daylight!;

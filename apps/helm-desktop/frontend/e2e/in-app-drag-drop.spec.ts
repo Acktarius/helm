@@ -14,6 +14,7 @@ import {
   updateInAppDrag,
 } from "./helpers/drag.ts";
 import { createDragDropFixture, type DragDropFixture } from "./helpers/fixture.ts";
+import { closeQueue, nativeClickSelector, openQueue } from "./helpers/operations.ts";
 
 const ASSERT_TIMEOUT_MS = 20_000;
 let desktop: RunningDesktop | undefined;
@@ -65,13 +66,29 @@ test.describe("in-app drag and drop in packaged WebKit", () => {
         timeout: ASSERT_TIMEOUT_MS,
       });
     };
+    // The Queue disclosure, not the band's progress area: task 4.1 retired the
+    // whole-row toggle (`.activity-row__progress` is a plain container now)
+    // and task 8.5 made the open drawer replace the band, so opening and
+    // closing address two different controls. `openQueue`/`closeQueue`
+    // (helpers/operations.ts) own that pair. Completed copy/move jobs live on
+    // History (Active-first empty state); identify the new move by title.
     const openJobPanel = async () => {
-      await page.locator(".activity-row__progress").click();
-      await expect(page.locator("#job-panel")).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
+      await openQueue(page);
+      const historyTab = page.locator('#job-panel [role="tab"]').filter({ hasText: /^History/ });
+      await page.evaluate(`(() => {
+        const tab = [...document.querySelectorAll('#job-panel [role="tab"]')].find((el) =>
+          /^\s*History/.test(el.textContent || "")
+        );
+        if (!(tab instanceof HTMLElement)) throw new Error("History tab missing");
+        tab.click();
+      })()`);
+      await expect(historyTab).toHaveAttribute("aria-selected", "true");
+      await expect(page.locator("#job-panel .job-panel__row").first()).toBeVisible({
+        timeout: ASSERT_TIMEOUT_MS,
+      });
     };
     const closeJobPanel = async () => {
-      await page.locator(".activity-row__progress").click();
-      await expect(page.locator("#job-panel")).toHaveCount(0, { timeout: ASSERT_TIMEOUT_MS });
+      await closeQueue(page);
     };
     const visibleJobIds = async () => {
       const rows = await page.locator("#job-panel .job-panel__row").all();
@@ -117,7 +134,7 @@ test.describe("in-app drag and drop in packaged WebKit", () => {
     const moveJob = page.locator(
       `#job-panel .job-panel__row[data-job-id="${newMoveJobIds[0]}"]`,
     );
-    await expect(moveJob.locator(".job-panel__verb")).toHaveText("move");
+    await expect(moveJob.locator(".job-panel__title")).toContainText(/Moving|move/);
     await expect(moveJob).toHaveAttribute("data-job-state", "Completed", {
       timeout: ASSERT_TIMEOUT_MS,
     });
@@ -127,14 +144,9 @@ test.describe("in-app drag and drop in packaged WebKit", () => {
     const chosenB = file("chosen-b");
     const unselected = file("unselected");
     for (const chosen of [chosenA, chosenB]) {
-      await page.evaluate(`(() => {
-        const rows = document.querySelector('[data-testid="pane-left-rows"]');
-        const row = Array.from(rows?.querySelectorAll('.row') ?? []).find((candidate) =>
-          candidate.getAttribute("aria-label") === ${JSON.stringify(chosen.name)}
-        );
-        if (!(row instanceof HTMLElement)) throw new Error('chosen row missing');
-        row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true, view: window }));
-      })()`);
+      await nativeClickSelector(page, `#${await exactRowId(page, "left", chosen.name)}`, {
+        ctrlKey: true,
+      });
     }
     await expect(page.locator('[data-testid="pane-left-rows"] .row--selected')).toHaveCount(2, {
       timeout: ASSERT_TIMEOUT_MS,
@@ -155,11 +167,9 @@ test.describe("in-app drag and drop in packaged WebKit", () => {
     });
     // Clear task 3.2's selected set using the same Ctrl-click production input.
     for (const chosen of [file("chosen-a"), file("chosen-b")]) {
-      await page.evaluate(`(() => {
-        const row = document.getElementById(${JSON.stringify(await exactRowId(page, "left", chosen.name))});
-        if (!(row instanceof HTMLElement)) throw new Error('selected row missing');
-        row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true, view: window }));
-      })()`);
+      await nativeClickSelector(page, `#${await exactRowId(page, "left", chosen.name)}`, {
+        ctrlKey: true,
+      });
     }
     await expect(page.locator('[data-testid="pane-left-rows"] .row--selected')).toHaveCount(0, {
       timeout: ASSERT_TIMEOUT_MS,
@@ -195,7 +205,10 @@ test.describe("in-app drag and drop in packaged WebKit", () => {
       '.pane[data-side="right"] button[data-tab-id][aria-current="page"]',
     );
     const capturedTab = await currentRightTab.getAttribute("data-tab-id");
-    await currentRightTab.click();
+    await nativeClickSelector(
+      page,
+      '.pane[data-side="right"] button[data-tab-id][aria-current="page"]',
+    );
     await expect(page.locator('.pane[data-side="right"][data-active="true"]')).toBeVisible();
     const stale = file("stale-tab");
     const beforeStale = await snapshot();
@@ -225,7 +238,7 @@ test.describe("in-app drag and drop in packaged WebKit", () => {
     const staleBarrierRow = page.locator(
       `#${await exactRowId(page, "left", stale.name)}`,
     );
-    await staleBarrierRow.click();
+    await nativeClickSelector(page, `#${await exactRowId(page, "left", stale.name)}`);
     await expect(page.locator('.pane[data-side="left"][data-active="true"]')).toBeVisible({
       timeout: ASSERT_TIMEOUT_MS,
     });

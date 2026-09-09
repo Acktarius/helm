@@ -2,7 +2,7 @@
 
 ## Overview
 
-**Status: foundation implemented, September 6, 2026 (ADR-0099); composition changes pending.** The user approved [Daylight](daylight-workspace.png), [Night](night-workspace.png), and [Appearance](appearance-settings.png), explicitly requiring an exact visual match. [VISUAL-CONTRACT.md](VISUAL-CONTRACT.md) governs acceptance and [PLAN.md](PLAN.md) tracks delivery. The foundation change (`workspace-visual-foundation`) landed the measured tokens and recorded [ADR-0099](../../docs/adr/0099-workspace-refresh-amends-the-identity-palette-and-icon-rules.md), amending [the existing identity decision](../identity/DECISION.md); the settings, pane and shell composition changes that consume this foundation are still pending.
+**Status: foundation through shell (orders 0–4b) archived; operations (order 5) implemented, finishing docs/evidence — not archived.** The user approved [Daylight](daylight-workspace.png), [Night](night-workspace.png), and [Appearance](appearance-settings.png), explicitly requiring an exact visual match. [VISUAL-CONTRACT.md](VISUAL-CONTRACT.md) governs acceptance and [PLAN.md](PLAN.md) tracks delivery. The foundation change (`workspace-visual-foundation`) landed the measured tokens and recorded [ADR-0099](../../docs/adr/0099-workspace-refresh-amends-the-identity-palette-and-icon-rules.md), amending [the existing identity decision](../identity/DECISION.md). Settings, pane, shell, settings-menu and keyboard-help composition changes that consume this foundation are archived. Network, Find and TUI orders remain planned.
 
 The direction gives files the strongest emphasis while retaining two panes, dense listings, and keyboard operation. Image color, spacing and type measurements are required foundation outputs; this record does not pretend they have already been measured.
 
@@ -57,9 +57,8 @@ Match the reference's rectangular panes, gently rounded compact controls, corner
   the Keymap handoff are covered by the [mockup walkthrough](SETTINGS-HELP-MOCKUPS.md).
   This proposal changes the current three-command menu roster only when a
   follow-on implementation updates its specs. [Menu](../../openspec/changes/archive/2026-09-08-workspace-settings-menu-redesign/proposal.md)
-  and [Help](../../openspec/changes/workspace-keyboard-help-redesign/proposal.md)
-  now have complete planning artifacts, with implementation pending in that order
-  after shell completion. Original approved targets stand.
+  and [Help](../../openspec/changes/archive/2026-09-08-workspace-keyboard-help-redesign/proposal.md)
+  are archived (orders 4a–4b). Original approved targets stand.
 - **Network locations (proposed September 8):** [NETWORKING.md](NETWORKING.md)
   separates a compact known-location switcher, a Network/server pane route, one
   connection editor, saved-list details and pane-local recovery. Show one short
@@ -73,7 +72,7 @@ Match the reference's rectangular panes, gently rounded compact controls, corner
   Their artifacts are complete; [PLAN.md](PLAN.md) owns sequencing and status.
 - **Toolbar:** group navigation and common file tools; commands target the focused pane. Preserve the menu, command palette, and familiar shortcuts.
 - **Listings:** keep cursor and selection independent in both panes. Use existing Phosphor control icons and the themed file-icon work already underway.
-- **Operations:** the September 8 [operations extension](OPERATIONS.md) proposes individually actionable single/two-operation bands, an active-first queue with separate History, and a transfer-details dialog. Each unfinished operation has its own labelled track and aligned state-valid controls. Details adds separate overall/current-file progress, paths, measured rate/time and bounded file outcomes; missing backend fields are explicit implementation work. Preserve pause, cancellation, conflicts, failures, recovery and global Undo. The new mockups await review and are not runtime evidence.
+- **Operations:** the September 8 [operations extension](OPERATIONS.md) is implemented (finishing docs/evidence; not archived). Individually actionable single/two/many bands, an active-first Queue/History drawer, and a transfer-details dialog are in the desktop product. Each unfinished operation has its own labelled track and aligned state-valid controls. Details shows separate overall/current-file progress, paths, measured rate/time and bounded file outcomes from engine queries. Pause, cancellation, conflicts, failures, recovery and global Undo remain. Live captures: [evidence/workspace-operations-redesign](evidence/workspace-operations-redesign/). The four mockups remain proposal-level visual targets; original approved shell/settings images are unchanged. `comparison.md` in the evidence directory is a diagnostic draft — task 10.1 rewrites it.
 - **Settings navigation:** retain Appearance, Keymap, Tools, and General. Working settings search is now included in the planned delivery to match the image.
 - **Theme choices:** miniature previews show appearance before selection. Retain all supported options, including neutral Dark, which the concept omits. Keep stored theme IDs; Daylight is only a proposed display name.
 - **Density and icons:** separate compact choice groups control row density and icon size independently; selected values need clear keyboard focus and accessible state.
@@ -86,5 +85,5 @@ Match the reference's rectangular panes, gently rounded compact controls, corner
 - Do verify text and state contrast, every theme/density combination, high DPI, and the smallest supported desktop window before shipping UI.
 - Do keep file rows still; any chrome or dialog transitions follow existing motion tokens and reduced-motion preferences.
 - Don't treat generated counts, labels, platform icons, geometry, or progress as production evidence. The images prove neither accessibility nor performance.
-- Treat the original three images as the approved desktop workspace targets. Unpictured surfaces inherit shared styling while retaining their behavior; the four original OpenSpec changes define that delivery. The additional [workspace-operations-redesign](../../openspec/changes/workspace-operations-redesign/proposal.md) supplies the queue/detail implementation plan after the shell, with the new mockups retaining their proposal status.
+- Treat the original three images as the approved desktop workspace targets. Unpictured surfaces inherit shared styling while retaining their behavior; the four original OpenSpec changes define that delivery. [workspace-operations-redesign](../../openspec/changes/workspace-operations-redesign/proposal.md) is implemented (finishing docs/evidence; not archived); the new mockups retain proposal status as visual targets, not replacements for the approved references.
 - The independent review accepted Daylight and Appearance at proposal scope only. Night was outside that review; inactive states, capacity cleanup, complete theme choices, and preview wording remain explicit implementation requirements.

@@ -30,13 +30,14 @@ export type BandSelection =
 
 /**
  * Which job id(s) the band needs `Query::TransferDetail` for — single mode's
- * one job, or both of a two-mode band's jobs (task 4.1 fix brief, gap 1: a
+ * one job, both of a two-mode band's jobs (task 4.1 fix brief, gap 1: a
  * two-mode running row needs measured speed/ETA same as single, not only the
- * lone single-mode job). Many/idle need none: OPERATIONS.md's single/two-row
- * description is the one case that asks for current-file/speed/ETA, and the
- * "many" featured row degrades from the already-resident `JobInfo` alone
- * (`ActivityRow.tsx`'s own doc comment). The array literal below is what
- * keeps this bounded at two — never one fetch per queued job.
+ * lone single-mode job), or many mode's one featured job (task 8.1: the
+ * featured row needs the same prose title — `operationTitle.ts` — every
+ * other row already gets; the queued jobs behind it are never fetched).
+ * Idle needs none — a terminal job has no live transfer to observe. Every
+ * branch names at most one job, so this stays bounded at two overall —
+ * never one fetch per queued job.
  */
 export function transferDetailIds(selection: BandSelection): number[] {
   switch (selection.kind) {
@@ -44,8 +45,9 @@ export function transferDetailIds(selection: BandSelection): number[] {
       return [selection.jobId];
     case "two":
       return selection.jobIds;
-    case "idle":
     case "many":
+      return [selection.featuredJobId];
+    case "idle":
       return [];
   }
 }

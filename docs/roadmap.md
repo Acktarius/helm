@@ -194,11 +194,11 @@ first stable release.
 
 The workspace-refresh delivery has a concrete
 [operations redesign change](../openspec/changes/workspace-operations-redesign/proposal.md)
-scheduled after workspace-shell-redesign in
+after archived workspace-shell-redesign in
 [its delivery plan](../design/workspace-refresh/PLAN.md). It covers active-first
 queue/history, individually actionable progress and core-backed file-transfer
-details. This is planned everyday-use work; its artifacts do not establish a
-completed feature or a release commitment.
+details. That work is **implemented, finishing docs/evidence** (not archived;
+tasks 7.3 and 10.1 still open). It is not a release commitment.
 
 The same plan now schedules three networking changes after operations:
 [workspace-network-browser](../openspec/changes/workspace-network-browser/proposal.md)

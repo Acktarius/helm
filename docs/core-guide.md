@@ -330,6 +330,45 @@ script.close();
 > defines a local `LocalTestClock` for this reason — see the comment on it in
 > `session.rs`. Tests **outside** helm-core use `TestClock` normally.
 
+### Operation observation (queue, transfer detail, file windows)
+
+The engine owns transfer observation. Frontends (and tests) read it through
+additive `helm-api` queries — `QueueSummary`, `QueueWindow`, `TransferDetail`,
+`FileOutcomeWindow` — and `Command::AcknowledgeIssues`. Existing `Jobs` /
+`Job` / `JobErrors` and pause / resume / cancel / conflict / recovery / Undo
+shapes stay compatible.
+
+Product bounds, not preferences:
+
+- `QueueWindow` and `FileOutcomeWindow` take an explicit `len`, capped at 128
+  (`MAX_ROW_WINDOW_LEN` / `MAX_FILE_OUTCOME_WINDOW`). Oversize requests return
+  typed `WindowLenExceeded` before the engine is asked. `len: 0` is a
+  count-only read (totals and generation, no rows).
+- Completed file-outcome rows sit in an engine-owned ring: 1,024 per job,
+  8,192 engine-wide; oldest evicted first. The current item is stored
+  separately and is never evicted while it runs. An evicted or never-recorded
+  position is `Expired` / unavailable — not Waiting or Success, and not the
+  same as `UnknownJob`.
+- Rate and approximate ETA come from at most 32 byte/time samples over the
+  last five seconds of **active** transfer. Tests drive this with the stepped
+  clock: assert sample/work counts, not wall-clock. Rate needs two samples
+  spanning 250ms; pause/conflict intervals do not count; resume, item/provider
+  change, and recovery reset the window. Rate/ETA expire after five seconds
+  without a fresh sample, and are absent while queued, paused, blocked, or
+  finalizing.
+- Elapsed time is monotonic time since execution started **in this process**,
+  including user pauses. Recovered pre-process elapsed is unavailable.
+- File-outcome row bytes are engine-owned. Do not infer a row's transferred /
+  total bytes from the current item.
+- Acknowledgement is session-scoped and versioned. It does not clear failures,
+  remove history, or resolve a conflict. After restart, recovered terminal
+  issues may show as unreviewed again.
+
+Use `FakeVfs` for copy accounting and the injected clock for timing
+freshness. Progress events still follow existing item/byte thresholds — no
+timer per job and no event per file-list row. A second process reading the
+journal reports volatile samples unavailable; there is no daemon.
+
 ### Fault injection
 
 Faults are **scheduled**, not flagged: a rule says which operation on which

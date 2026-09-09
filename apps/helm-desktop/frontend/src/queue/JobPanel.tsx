@@ -33,20 +33,22 @@
  */
 import { For, Index, Show, createEffect, createSignal, onMount } from "solid-js";
 
-import type { JobErrorWindow, JobInfo, Observation, QueueSummary, QueueView } from "../generated/api";
+import type { JobErrorWindow, JobInfo, Observation, QueueSummary, QueueView, UndoInfo } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { actionSlots, type ActionSlot } from "./actionSlots";
 import { resolveActivation } from "./activation";
+import { canActivateUndo, undoPresentation } from "./activityRow";
 import { isActiveJob } from "./aggregate";
 import { attentionCount, firstAttentionJobId } from "./attentionCount";
 import { isAttentionState } from "./attentionState";
-import { rowPresentation, track } from "./bandText";
+import { operationIcon, rowPresentation, stateCountsSummary, track } from "./bandText";
 import type { JobAction } from "./controls";
 import { createDrawerResizeInteraction } from "./DrawerResizeInteraction";
 import { resolveDrawerAnchor } from "./drawerAnchor";
 import { ACTIVE_PAGE_SIZE, HISTORY_PAGE_SIZE, hasMore, loadedOfTotalText, type QueueWindowState } from "./drawerPaging";
 import { MIN_DRAWER_HEIGHT_PX, defaultDrawerHeight, clampDrawerHeight, maxDrawerHeight } from "./drawerResize";
 import { historyRowPresentation } from "./historyRow";
+import { operationTitle } from "./operationTitle";
 import { routeDestination } from "./routeDestination";
 import type { PendingAction } from "./store";
 import { trackLabelText } from "./trackLabel";
@@ -76,6 +78,14 @@ export interface JobPanelProps {
   onLoadWindow: (view: QueueView, offset: number, len: number) => void;
   onOpenDetails: (jobId: number) => void;
   onClose: () => void;
+  /**
+   * Task 8.3 — the footer's Undo addresses the same single global undo
+   * action the band's Undo does (`ActivityRow.tsx`'s `undo`/`onUndo`), not a
+   * second undo concept: one action, two surfaces, same availability rules
+   * (`activityRow.ts`'s `undoPresentation`/`canActivateUndo`).
+   */
+  undo: UndoInfo | undefined;
+  onUndo: () => void;
 }
 
 /**
@@ -218,6 +228,10 @@ function ActiveRow(props: {
   const job = () => findJob(props.jobs, props.jobId);
   const upNext = () => upNextJobId(props.jobs) === props.jobId;
   const obs = () => props.observation(props.jobId);
+  const title = () => {
+    const j = job();
+    return j ? operationTitle(j, obs()) : "";
+  };
   const presentation = () => {
     const j = job();
     return j ? rowPresentation(j, obs(), { upNext: upNext() }) : undefined;
@@ -245,39 +259,46 @@ function ActiveRow(props: {
     <Show when={job()}>
       {(currentJob) => (
         <li
-          class="job-panel__row"
+          class="job-panel__row job-panel__row--active"
           classList={{ "job-panel__row--attention": isAttentionState(currentJob()) }}
           data-job-id={currentJob().id}
           data-job-state={currentJob().state}
           ref={(el) => props.registerRow(currentJob().id, el)}
           tabindex="-1"
         >
-          <div class="job-panel__meta">
-            <span class="job-panel__id">#{currentJob().id}</span>
-            <Show when={isAttentionState(currentJob())}>
-              <svg class="job-panel__attention-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-                <path d={phosphorPaths.warning} />
-              </svg>
-            </Show>
+          {/* Task 8.5 — one cell per column of `.job-panel__row--active`'s
+              grid, and no wrapper in between: `operations-queue.png` draws no
+              `#id` and no destination column, because `operationTitle` already
+              names the destination ("Copy to Backup"). The full route stays
+              reachable as the title's tooltip rather than as a column that
+              crowded the row it belonged to. */}
+          <svg class="job-panel__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+            <path d={phosphorPaths[operationIcon(currentJob().verb)]} />
+          </svg>
+          <div class="job-panel__title-state">
             <button
               type="button"
               class="job-panel__title"
               data-action="details"
+              title={routeDestination(obs())}
+              aria-label={`Details for ${title()} (job ${currentJob().id})`}
               onClick={() => props.onOpenDetails(currentJob().id)}
             >
-              {currentJob().verb} job {currentJob().id}
+              {title()}
             </button>
             <span
               class="job-panel__state"
               classList={{ "job-panel__state--attention": isAttentionState(currentJob()) }}
             >
+              <Show when={isAttentionState(currentJob())}>
+                <svg class="job-panel__attention-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                  <path d={phosphorPaths.warning} />
+                </svg>
+              </Show>
               {isAttentionState(currentJob()) ? `Needs attention · ${presentation()?.headline}` : presentation()?.headline}
             </span>
-            <span class="job-panel__dest" title={routeDestination(obs())}>
-              {routeDestination(obs())}
-            </span>
           </div>
-          <div class="job-panel__track-row">
+          <span class="job-panel__track-wrap">
             <span
               class="job-panel__track"
               classList={{
@@ -305,6 +326,12 @@ function ActiveRow(props: {
               </Show>
             </span>
             <span class="job-panel__track-label">{trackLabelText(rowTrack())}</span>
+          </span>
+          {/* One metadata column, not three cells that each moved the track
+              when their text changed length (task 8.6). Nothing is invented
+              to fill it: a paused job renders no speed and no ETA, and the
+              column simply carries less. */}
+          <div class="job-panel__metrics">
             <Show when={presentation()?.bytesText}>{(text) => <span class="job-panel__bytes">{text()}</span>}</Show>
             <Show when={presentation()?.currentFile}>
               {(name) => <span class="job-panel__current-file">{name()}</span>}
@@ -362,6 +389,7 @@ function HistoryRow(props: {
   errorsFor: (id: number) => JobErrorWindow | undefined;
 }) {
   const presentation = () => historyRowPresentation(props.job, props.observation(props.job.id));
+  const title = () => operationTitle(props.job, props.observation(props.job.id));
   const errors = () => props.errorsFor(props.job.id);
 
   createEffect(() => {
@@ -377,7 +405,17 @@ function HistoryRow(props: {
       tabindex="-1"
     >
       <div class="job-panel__meta">
-        <span class="job-panel__id">#{props.job.id}</span>
+        {/* No `#id` here either (task 8.5): the id identifies the job in every
+            control's `aria-label`, and the mockup prints none. */}
+        <button
+          type="button"
+          class="job-panel__title"
+          data-action="details"
+          aria-label={`Details for ${title()} (job ${props.job.id})`}
+          onClick={() => props.onOpenDetails(props.job.id)}
+        >
+          {title()}
+        </button>
         <span
           class="job-panel__state"
           classList={{ "job-panel__state--danger": props.job.state === "Failed" || props.job.state === "CompletedWithErrors" }}
@@ -423,6 +461,11 @@ function JobPanelOpen(props: JobPanelProps) {
   const [pendingFocus, setPendingFocus] = createSignal(props.focusJobId !== undefined);
   const rowEls = new Map<number, HTMLLIElement>();
   let previousActiveOrder: number[] = [];
+
+  // Task 8.3 — the footer's Undo is the same global action the band's Undo
+  // is (`ActivityRow.tsx`), projected through the same pure presentation
+  // (`activityRow.ts`), not a second undo concept re-derived here.
+  const undo = () => undoPresentation(props.undo);
 
   // Bounded, resizable height — task 4.4: defaults to roughly 40% of the
   // client height, capped so file panes keep useful rows
@@ -508,6 +551,7 @@ function JobPanelOpen(props: JobPanelProps) {
         onKeyDown={resize.onKeyDown}
       />
       <div class="job-panel__header">
+        <span class="job-panel__heading">Operations</span>
         <div class="job-panel__tabs" role="tablist" aria-label="Operations views">
           <button
             type="button"
@@ -517,7 +561,10 @@ function JobPanelOpen(props: JobPanelProps) {
             classList={{ "job-panel__tab--active": tab() === "Active" }}
             onClick={() => setTab("Active")}
           >
-            Active {props.queueSummary?.active_total ?? props.activeWindow?.total ?? 0}
+            Active
+            <span class="job-panel__tab-count" classList={{ "job-panel__tab-count--active": tab() === "Active" }}>
+              {props.queueSummary?.active_total ?? props.activeWindow?.total ?? 0}
+            </span>
           </button>
           <button
             type="button"
@@ -527,7 +574,10 @@ function JobPanelOpen(props: JobPanelProps) {
             classList={{ "job-panel__tab--active": tab() === "History" }}
             onClick={() => setTab("History")}
           >
-            History {props.queueSummary?.history_total ?? props.historyWindow?.total ?? 0}
+            History
+            <span class="job-panel__tab-count" classList={{ "job-panel__tab-count--active": tab() === "History" }}>
+              {props.queueSummary?.history_total ?? props.historyWindow?.total ?? 0}
+            </span>
           </button>
         </div>
         <Show when={attention() > 0}>
@@ -540,7 +590,19 @@ function JobPanelOpen(props: JobPanelProps) {
             </span>
           </button>
         </Show>
-        <button type="button" class="job-panel__collapse" aria-label="Collapse operations" onClick={() => props.onClose()}>
+        {/* The Queue disclosure in its EXPANDED state (task 8.5). While the
+            drawer is open the band is not rendered, so the band's toggle is
+            not on screen to carry `aria-expanded`; this control is the same
+            disclosure and carries it, still naming the region it closes.
+            `ActivityRow.tsx` hands focus between the two halves. */}
+        <button
+          type="button"
+          class="job-panel__collapse"
+          aria-label="Collapse operations"
+          aria-expanded={true}
+          aria-controls="job-panel"
+          onClick={() => props.onClose()}
+        >
           <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
             <path d={phosphorPaths.caretUp} />
           </svg>
@@ -637,6 +699,28 @@ function JobPanelOpen(props: JobPanelProps) {
             </Show>
           </Show>
         </Show>
+      </div>
+      <div class="job-panel__footer">
+        <span class="job-panel__footer-counts">
+          {props.queueSummary ? stateCountsSummary(props.queueSummary.counts) : ""}
+        </span>
+        <button
+          type="button"
+          class="job-panel__footer-undo"
+          classList={{ "job-panel__footer-undo--ready": undo().enabled }}
+          data-testid="drawer-undo"
+          aria-disabled={!undo().enabled}
+          aria-label={undo().explanation}
+          title={undo().explanation}
+          onClick={() => {
+            if (canActivateUndo(props.undo)) props.onUndo();
+          }}
+        >
+          <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+            <path d={phosphorPaths.arrowCounterClockwise} />
+          </svg>
+          <span>Undo</span>
+        </button>
       </div>
     </aside>
   );

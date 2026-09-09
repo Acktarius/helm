@@ -348,8 +348,19 @@ export function createQueueStore(deps: {
       if (history !== undefined) {
         tasks.push(refreshQueueWindow("History", 0, Math.max(history.jobs.length, 1)));
       }
-      for (const id of queueSummary()?.featured ?? []) {
-        tasks.push(refreshTransferDetail(id));
+      // Featured (closed band) plus already-cached observations for jobs
+      // actually in the loaded windows. A Details-only cache for a job that
+      // is neither featured nor in those windows stays idle — closing the
+      // dialog must not keep a hidden detail subscription alive.
+      const visibleIds = new Set<number>([
+        ...(queueSummary()?.featured ?? []),
+        ...(active?.jobs.map((job) => job.id) ?? []),
+        ...(history?.jobs.map((job) => job.id) ?? []),
+      ]);
+      for (const id of Object.keys(transferDetailById()).map(Number)) {
+        if (visibleIds.has(id)) {
+          tasks.push(refreshTransferDetail(id));
+        }
       }
     }
     const details = detailsJobId();

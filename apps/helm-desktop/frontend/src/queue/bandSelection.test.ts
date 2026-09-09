@@ -96,8 +96,14 @@ describe("transferDetailIds — which job(s) the band needs Query::TransferDetai
     expect(transferDetailIds({ kind: "two", jobIds: [3, 9] })).toEqual([3, 9]);
   });
 
-  it("is empty for many — the featured row does not add a new per-row fetch", () => {
-    expect(transferDetailIds({ kind: "many", featuredJobId: 11 })).toEqual([]);
+  it("names only the many-mode featured job — never the queued jobs behind it (task 8.1)", () => {
+    expect(transferDetailIds({ kind: "many", featuredJobId: 11 })).toEqual([11]);
+  });
+
+  it("many-mode's one id differs per featured job — not a stray constant", () => {
+    expect(transferDetailIds({ kind: "many", featuredJobId: 11 })).not.toEqual(
+      transferDetailIds({ kind: "many", featuredJobId: 12 }),
+    );
   });
 
   it("never names more than two ids for any selection — the band's fetch bound", () => {

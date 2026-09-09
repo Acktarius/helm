@@ -6,6 +6,8 @@
 //! pre-scan, the runner and the journal each be tested without the other two.
 
 use helm_api::{ConflictPolicy, ErrorPolicy, JobId, JobState};
+
+use crate::engine::WorkTotal;
 use helm_vfs::{FileType, VPath};
 use serde::{Deserialize, Serialize};
 
@@ -312,8 +314,14 @@ impl PlanItem {
         }
     }
 
-    /// Move `target` into the OS trash. Always zero bytes — trash has no
-    /// byte progress.
+    /// Move `target` into the OS trash. Always zero *byte progress* — trash
+    /// moves an entry, it does not stream content — and the item's own size
+    /// is genuinely not known: `plan::scan_trash` reads the target's
+    /// metadata only to prove it exists and keeps no size, and a trash item
+    /// takes a directory as a single unit, whose own entry size says nothing
+    /// about what it holds. So this `0` is a sentinel for "no byte
+    /// contribution", never a measured size — [`Self::known_bytes`] is what
+    /// reports that difference honestly to anything that *displays* a size.
     pub fn trash(target: VPath) -> Self {
         Self {
             action: ItemAction::Trash,
@@ -421,8 +429,32 @@ impl PlanItem {
     }
 
     /// The item's contribution to the job's byte total.
+    ///
+    /// Not the same question as [`Self::known_bytes`]: every item must
+    /// contribute *some* number here, so an action with no byte progress
+    /// contributes a real `0` — which is correct for a total and wrong for a
+    /// displayed size.
     pub fn bytes(&self) -> u64 {
         self.bytes
+    }
+
+    /// The item's own size as a reportable fact, or [`WorkTotal::Unknown`]
+    /// when the plan never learned one.
+    ///
+    /// [`Self::bytes`] cannot answer this: its `0` means two different
+    /// things. For [`ItemAction::CreateFile`] it is a real measurement — the
+    /// published file genuinely has no content — while for
+    /// [`ItemAction::Trash`] it is the sentinel [`Self::trash`] documents,
+    /// so a trashed 4 MB file and a trashed empty one are indistinguishable
+    /// through it. Any surface that *shows* a size (task 9.3's
+    /// `FileOutcomeRow`, and the current-item track beside it) must read it
+    /// here instead, so an unknown size renders as unknown rather than as a
+    /// confident `0 B` about a file that has real content.
+    pub fn known_bytes(&self) -> WorkTotal {
+        match self.action {
+            ItemAction::Trash => WorkTotal::Unknown,
+            _ => WorkTotal::Known(self.bytes),
+        }
     }
 
     /// What the scan found already occupying [`Self::target`], if anything.
@@ -593,6 +625,25 @@ mod tests {
         assert_eq!(item.bytes(), 0);
         assert!(item.source().is_none());
         assert_eq!(item.target().display(), "/a");
+    }
+
+    /// The two zeroes `bytes()` reports are not the same claim: a trashed
+    /// file's size was never learned, an empty created file's really is zero.
+    #[test]
+    fn only_a_trash_items_zero_is_a_sentinel_for_an_unknown_size() {
+        assert_eq!(PlanItem::trash(vp("/a")).bytes(), 0);
+        assert_eq!(PlanItem::create_file(vp("/a.txt")).bytes(), 0);
+        assert_eq!(PlanItem::trash(vp("/a")).known_bytes(), WorkTotal::Unknown);
+        assert_eq!(
+            PlanItem::create_file(vp("/a.txt")).known_bytes(),
+            WorkTotal::Known(0),
+            "an empty published file's zero is a real measurement"
+        );
+        assert_eq!(
+            PlanItem::remove(vp("/a"), 10).known_bytes(),
+            WorkTotal::Known(10),
+            "the delete walk read this size from real metadata"
+        );
     }
 
     #[test]

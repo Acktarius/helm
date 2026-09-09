@@ -11,7 +11,9 @@ it("identifies the newly added move job and waits for that job to complete", () 
   expect(source).toContain("moveJobIdsAfter");
   expect(source).toContain("newMoveJobIds");
   expect(source).toContain("expect(newMoveJobIds).toHaveLength(1)");
-  expect(source).toContain(".job-panel__verb");
-  expect(source).toContain('toHaveText("move")');
+  expect(source).toContain('hasText: /^History/');
+  expect(source).toContain(".job-panel__title");
+  expect(source).toMatch(/toContainText\(\/Moving\|move/);
   expect(source).toContain('data-job-state", "Completed"');
+  expect(source).not.toContain(".job-panel__verb");
 });

@@ -2403,16 +2403,37 @@ pub enum FileOutcomeResult {
 /// history remains distinguishable").
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum FileOutcomeRow {
-    /// Not yet reached.
-    Pending { path: VPathRepr },
-    /// Settled, with its retained detail.
+    /// Not yet reached. `total` is the item's own plan-time size — wire
+    /// mirror of `helm_ops::FileOutcomeRow::Pending`'s own doc comment
+    /// (task 9.3, `workspace-operations-redesign`), including its
+    /// [`WorkTotal::Unknown`] case: an item whose size the plan never learned
+    /// (a trash item, whose scan keeps no size) reports unknown rather than a
+    /// `0` that would state a real file is empty. Never the live
+    /// [`CurrentItem`] value either, not even for the one pending row that
+    /// happens to be in flight right now — that is a separate field on
+    /// [`Observation`], read alongside this row by path, not folded into it.
+    Pending { path: VPathRepr, total: WorkTotal },
+    /// Settled, with its retained detail, including what this row's own
+    /// item actually transferred and its total — wire mirror of
+    /// `helm_ops::FileOutcomeRow::Settled`'s own doc comment, which carries
+    /// the full reasoning. `transferred` is only ever a measured amount, so
+    /// it is [`WorkTotal::Unknown`] wherever no measurement of *this row's*
+    /// item exists: a failed item (bytes may have streamed, but a failed
+    /// publish is atomic, so nothing was transferred), an action with no byte
+    /// stream at all (rename, delete, trash), and a multi-member pack row
+    /// (the sink reports one aggregate across the batch and never splits it
+    /// per member). A skipped row's `Known(0)` is the one real zero: it was
+    /// never attempted.
     Settled {
         path: VPathRepr,
         result: FileOutcomeResult,
+        transferred: WorkTotal,
+        total: WorkTotal,
     },
     /// A settled position whose row detail is no longer retained — evicted,
     /// or (for a job recovered from the journal) never captured in this
-    /// process at all.
+    /// process at all. Carries no bytes either: an evicted row has no
+    /// retained detail to report.
     Expired,
 }
 
@@ -3950,10 +3971,13 @@ mod tests {
                     FileOutcomeRow::Settled {
                         path: VPathRepr::from("/src/a.txt"),
                         result: FileOutcomeResult::Succeeded,
+                        transferred: WorkTotal::Known(1_024),
+                        total: WorkTotal::Known(1_024),
                     },
                     FileOutcomeRow::Expired,
                     FileOutcomeRow::Pending {
                         path: VPathRepr::from("/src/c.txt"),
+                        total: WorkTotal::Known(2_048),
                     },
                 ],
                 total: 3,

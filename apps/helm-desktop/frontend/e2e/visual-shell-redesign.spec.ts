@@ -60,6 +60,7 @@ import {
   type RegionVerdict,
 } from "./helpers/foundationCompare.ts";
 import { waitForIconsSettled } from "./helpers/iconSettle.ts";
+import { activateControl, closeQueue, openQueue } from "./helpers/operations.ts";
 import {
   REPO_ROOT,
   collectEnvironment,
@@ -1184,20 +1185,14 @@ test.describe("shell redesign whole-window visual acceptance", () => {
     );
 
     // Leave the queue as it was found: cancel the parked job through its own
-    // real control, so a later run starts from the same state.
-    await page.locator(".activity-row__progress").click();
-    await expect(page.locator("#job-panel")).toBeVisible({ timeout: 15_000 });
-    await page
-      .locator('#job-panel .job-panel__row[data-job-state="AwaitingDecision"] [data-action="cancel"]')
-      .click();
-    await expect(async () => {
-      expect(
-        await page.evaluate(
-          `(() => document.querySelector(".activity-row__progress")?.classList.contains("activity-row__progress--idle") ?? null)()`,
-        ),
-        "the parked job did not clear",
-      ).toBe(true);
-    }).toPass({ timeout: 30_000, intervals: [500, 1000] });
+    // real control, so a later run starts from the same state. Close first —
+    // task 8.5 unmounts the band while the drawer is open.
+    await openQueue(page);
+    await activateControl(page, '#job-panel .job-panel__row[data-job-state="AwaitingDecision"] [data-action="cancel"]');
+    await closeQueue(page);
+    await expect(page.getByTestId("global-activity-row")).toHaveAttribute("data-activity", "idle", {
+      timeout: 30_000,
+    });
 
     expect(
       verdict.kind === "match" || verdict.kind === "corrected",

@@ -1,3 +1,9 @@
+/**
+ * `FileOutcomeRow::Settled` fixtures here carry `transferred`/`total`
+ * (task 9.3, `workspace-operations-redesign`) — these tests exercise paging
+ * and generation replacement, not byte values, so the numbers are
+ * placeholders rather than fixture-derived facts.
+ */
 import { describe, expect, it } from "vitest";
 
 import type {
@@ -28,7 +34,7 @@ function job(id: number, state: JobInfo["state"] = "Running"): JobInfo {
 describe("createQueueStore — FileOutcomeWindow", () => {
   it("is undefined until fetched, then holds that job's page and asks with an explicit bounded len", async () => {
     const page: FileOutcomeWindow = {
-      rows: [{ Settled: { path: "/a.jpg", result: "Succeeded" } }, "Expired"],
+      rows: [{ Settled: { path: "/a.jpg", result: "Succeeded", transferred: { Known: 10 }, total: { Known: 10 } } }, "Expired"],
       total: 4,
       retained_from: 1,
       generation: 3,
@@ -59,13 +65,13 @@ describe("createQueueStore — FileOutcomeWindow", () => {
 
   it("queues a follow-up FileOutcomeWindow using the latest offset and len for that job", async () => {
     const first: FileOutcomeWindow = {
-      rows: [{ Settled: { path: "/first.jpg", result: "Succeeded" } }],
+      rows: [{ Settled: { path: "/first.jpg", result: "Succeeded", transferred: { Known: 10 }, total: { Known: 10 } } }],
       total: 8,
       retained_from: 1,
       generation: 2,
     };
     const followUp: FileOutcomeWindow = {
-      rows: [{ Settled: { path: "/follow.jpg", result: "Succeeded" } }],
+      rows: [{ Settled: { path: "/follow.jpg", result: "Succeeded", transferred: { Known: 10 }, total: { Known: 10 } } }],
       total: first.total,
       retained_from: 2,
       generation: first.generation + 1,
@@ -109,13 +115,13 @@ describe("createQueueStore — FileOutcomeWindow", () => {
 
   it("a newer FileOutcomeWindow generation replaces rows instead of merging with the previous generation", async () => {
     const shown: FileOutcomeWindow = {
-      rows: [{ Settled: { path: "/kept-from-old.jpg", result: "Succeeded" } }],
+      rows: [{ Settled: { path: "/kept-from-old.jpg", result: "Succeeded", transferred: { Known: 10 }, total: { Known: 10 } } }],
       total: 4,
       retained_from: 1,
       generation: 2,
     };
     const newer: FileOutcomeWindow = {
-      rows: [{ Settled: { path: "/only-new.jpg", result: "Succeeded" } }],
+      rows: [{ Settled: { path: "/only-new.jpg", result: "Succeeded", transferred: { Known: 10 }, total: { Known: 10 } } }],
       total: shown.total,
       retained_from: 2,
       generation: shown.generation + 1,

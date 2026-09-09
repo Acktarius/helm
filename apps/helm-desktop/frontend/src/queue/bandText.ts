@@ -14,6 +14,7 @@
  * fetch, called only for the at-most-two jobs a band mode names).
  */
 import type { JobInfo, Observation, QueueStateCounts } from "../generated/api";
+import type { PhosphorIconName } from "../icons/phosphor";
 import { formatBytes } from "../panel/format";
 
 /** The compact band's progress track — OPERATIONS.md: known / not-started / indeterminate. */
@@ -36,6 +37,32 @@ export interface RowPresentation {
 
 /** The compact band's track label next to the current filename (OPERATIONS.md). */
 export const OVERALL_TRACK_LABEL = "Overall";
+
+/**
+ * The row's operation glyph (task 8.2 — the mockups draw a distinct icon
+ * per row, e.g. a copy-files icon vs. a move arrow). Only these two verbs
+ * have a distinct vendored glyph today (ADR-0072's Phosphor set); vendoring
+ * a new icon per remaining verb (rename/remove/create) is out of scope for
+ * this visual-parity unit, so every other verb shares the generic file
+ * glyph rather than inventing a meaning no icon actually carries.
+ */
+export function operationIcon(verb: string): PhosphorIconName {
+  if (verb === "move") return "arrowRight";
+  if (verb === "copy") return "copy";
+  return "file";
+}
+
+/**
+ * The band's outside-the-fill percent text (task 8.2 — moving it out of
+ * `.activity-row__bar` is the fix for the clipped-digits defect: a narrow
+ * fill can no longer clip a percentage that never renders inside it).
+ * Undefined for not-started/indeterminate tracks — OPERATIONS.md's empty
+ * "Not started" track and clearly-labelled indeterminate track carry their
+ * own text; a bare "0%" here would be an invented number, not a fact.
+ */
+export function percentText(track: RowTrack): string | undefined {
+  return track.kind === "known" ? `${track.percent}%` : undefined;
+}
 
 function basename(path: string): string {
   const segments = path.split(/[/\\]+/).filter((segment) => segment.length > 0);

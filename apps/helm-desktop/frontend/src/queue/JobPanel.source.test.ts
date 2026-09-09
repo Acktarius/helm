@@ -277,6 +277,27 @@ describe("drawer — attention jump can land on History", () => {
   });
 });
 
+/**
+ * Task 8.1 — Active and History rows show the same shared prose title
+ * (`operationTitle.ts`) the band and details dialog use, instead of the
+ * bare `` `${verb} job ${id}` `` wire text.
+ */
+describe("drawer — one shared prose title, not an inline wire shorthand", () => {
+  it("derives ActiveRow's and HistoryRow's title through the shared operationTitle helper", () => {
+    const activeRow = drawerActiveRowBody();
+    const historyRow = component.slice(component.indexOf("function HistoryRow"), component.indexOf("export function JobPanel"));
+    expect(activeRow).toContain("operationTitle(");
+    expect(historyRow).toContain("operationTitle(");
+  });
+
+  it("keeps every row title button's aria-label carrying the job id, even though the visible text is now prose", () => {
+    const activeRow = drawerActiveRowBody();
+    const historyRow = component.slice(component.indexOf("function HistoryRow"), component.indexOf("export function JobPanel"));
+    expect(activeRow).toMatch(/job-panel__title[\s\S]{0,200}aria-label=\{`[^`]*\$\{currentJob\(\)\.id\}[^`]*`\}/);
+    expect(historyRow).toMatch(/job-panel__title[\s\S]{0,200}aria-label=\{`[^`]*\$\{props\.job\.id\}[^`]*`\}/);
+  });
+});
+
 describe("drawer — progress is a named widget", () => {
   it("Active tracks are progressbars with min/max, valuetext, and an operation name — not aria-hidden", () => {
     const activeRow = drawerActiveRowBody();
@@ -289,5 +310,80 @@ describe("drawer — progress is a named widget", () => {
     expect(activeRow).not.toMatch(/class="job-panel__track"[\s\S]*aria-hidden="true"/);
     expect(activeRow).toContain("Not started");
     expect(activeRow).toContain("Indeterminate");
+  });
+});
+
+/**
+ * Task 8.3 — rebuild the expanded drawer to `operations-queue.png`:
+ * Operations header with count chips, an operation icon per row, title
+ * stacked over state, a centred track percentage, an amber attention
+ * accent, and a footer carrying state counts beside Undo.
+ */
+describe("drawer — header names the surface and chips its counts (task 8.3)", () => {
+  it("shows a visible 'Operations' heading, not only the aside's aria-label", () => {
+    const header = component.slice(component.indexOf('class="job-panel__header"'), component.indexOf('class="job-panel__body"'));
+    expect(header).toContain("Operations");
+    expect(header).toContain("job-panel__heading");
+  });
+
+  it("wraps each tab's count in its own chip element", () => {
+    const header = component.slice(component.indexOf('class="job-panel__header"'), component.indexOf('class="job-panel__body"'));
+    const chips = header.match(/job-panel__tab-count/g) ?? [];
+    expect(chips.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("drawer — Active rows carry an operation icon and a stacked title/state (task 8.3)", () => {
+  it("renders a per-row operation glyph through the shared operationIcon helper", () => {
+    const activeRow = drawerActiveRowBody();
+    expect(activeRow).toContain("operationIcon(");
+  });
+
+  it("stacks the title above the state, not a side-by-side pair", () => {
+    const activeRow = drawerActiveRowBody();
+    expect(activeRow).toContain("job-panel__title-state");
+  });
+});
+
+describe("drawer — the track percentage is centred in the track well, not a trailing label (task 8.3)", () => {
+  it("wraps the track and its percent label in one positioned element", () => {
+    const activeRow = drawerActiveRowBody();
+    const wrapStart = activeRow.indexOf('class="job-panel__track-wrap"');
+    expect(wrapStart).toBeGreaterThan(-1);
+    const bytesAt = activeRow.indexOf("job-panel__bytes");
+    const wrapBody = activeRow.slice(wrapStart, bytesAt);
+    expect(wrapBody).toContain('role="progressbar"');
+    expect(wrapBody).toContain("job-panel__track-label");
+  });
+
+  it("centres the label over the track via CSS, not by nesting text inside the fill", () => {
+    expect(styles).toMatch(/\.job-panel__track-wrap\s*\{[^}]*position:\s*relative;/s);
+    expect(styles).toMatch(/\.job-panel__track-label\s*\{[^}]*position:\s*absolute;[^}]*justify-content:\s*center;/s);
+  });
+});
+
+describe("drawer — attention row keeps an accent stripe as well as the tint (task 8.3)", () => {
+  it("gives the attention row a left border accent from the shared --attention token", () => {
+    expect(styles).toMatch(/\.job-panel__row--attention\s*\{[^}]*border-inline-start:[^;]*var\(--attention\)/s);
+  });
+});
+
+describe("drawer — footer carries state counts beside the one global Undo (task 8.3)", () => {
+  it("renders a footer with the state counts summary and an Undo control, addressing the same global action", () => {
+    expect(component).toContain("job-panel__footer");
+    expect(component).toContain("stateCountsSummary(");
+    expect(component).toContain("undoPresentation(");
+    expect(component).toContain("canActivateUndo(");
+  });
+
+  it("takes undo/onUndo through JobPanelProps rather than inventing a second undo concept", () => {
+    expect(component).toMatch(/undo:\s*UndoInfo\s*\|\s*undefined/);
+    expect(component).toContain("onUndo: () => void");
+  });
+
+  it("main.tsx feeds the drawer the same undo signal and handler as the band", () => {
+    const jobPanelUsage = shell.slice(shell.indexOf("<JobPanel"), shell.indexOf("<ActivityRow"));
+    expect(jobPanelUsage).toMatch(/undo=\{queue\.undo\(\)\}/);
+    expect(jobPanelUsage).toContain("onUndo=");
   });
 });

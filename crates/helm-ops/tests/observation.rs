@@ -1458,7 +1458,7 @@ fn file_outcomes_window_bounds_response_and_retention_for_a_job_over_the_per_job
 
     let newest = engine.file_outcomes(id, (n - 1) as u64, 1).expect("window");
     match &newest.rows[0] {
-        FileOutcomeRow::Settled { path, result } => {
+        FileOutcomeRow::Settled { path, result, .. } => {
             assert_eq!(
                 path,
                 &targets.last().expect("at least one target").display()
@@ -1532,7 +1532,7 @@ fn current_item_survives_file_outcome_eviction_pressure() {
         .file_outcomes(id, in_flight_position, 1)
         .expect("window");
     match &in_flight_window.rows[0] {
-        FileOutcomeRow::Pending { path } => {
+        FileOutcomeRow::Pending { path, .. } => {
             assert!(path.ends_with(&format!("f{hold_at_file:05}.bin")));
         }
         other => panic!("the in-flight file has not settled yet, must be Pending: {other:?}"),

@@ -8,6 +8,8 @@ import {
   conflictReason,
   currentFileName,
   headline,
+  operationIcon,
+  percentText,
   rowPresentation,
   speedEtaText,
   stateCountsSummary,
@@ -263,6 +265,35 @@ describe("stateCountsSummary — the two/many shared header", () => {
         cancelled: 0,
       }),
     ).toBe("3 paused · 2 awaiting decision");
+  });
+});
+
+describe("operationIcon — a distinct glyph per operation kind (task 8.2)", () => {
+  it("copy and move use different glyphs — a discriminating fixture, not the same fallback for both", () => {
+    expect(operationIcon("copy")).not.toBe(operationIcon("move"));
+  });
+
+  it("falls back to the generic file glyph for a verb with no dedicated icon, e.g. rename", () => {
+    expect(operationIcon("rename")).toBe("file");
+  });
+});
+
+describe("percentText — outside-the-fill percent text, never for a track with nothing known (task 8.2)", () => {
+  it("reads the known percent as its own string, derived from the fixture's own track value", () => {
+    const knownTrack = track(
+      job("Running", { progress: { items_done: 1, items_total: 4, bytes_done: 80, bytes_total: 1000 } }),
+      observation({ total: { Known: 1000 }, unit: "Bytes" }),
+    );
+    expect(knownTrack).toEqual({ kind: "known", percent: 8 });
+    expect(percentText(knownTrack)).toBe("8%");
+  });
+
+  it("is undefined for a fresh queued (not-started) track — no stray '0%'", () => {
+    expect(percentText({ kind: "not-started" })).toBeUndefined();
+  });
+
+  it("is undefined for an indeterminate track — never invents a number", () => {
+    expect(percentText({ kind: "indeterminate" })).toBeUndefined();
   });
 });
 

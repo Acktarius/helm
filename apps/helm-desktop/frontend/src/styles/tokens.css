@@ -133,6 +133,25 @@
      regardless of what type size their label happens to be. */
   --control-height: 30px;
 
+  /* The compact control height, used only where a band is deliberately
+     quieter than the working chrome around it: today the idle activity strip
+     (`VISUAL-CONTRACT.md`, "Idle activity strip 33px → 25px" — a user
+     decision of 2026-09-08). 24px is exactly WCAG 2.2 SC 2.5.8's minimum
+     target size, chosen as the floor and never crossed; a control that must
+     be smaller than this does not belong in a pointer target. */
+  --control-height-compact: 24px;
+
+  /* One width for every fixed action slot (Details, then Pause/Resume/Review
+     when available, then Cancel) on every surface that draws that cluster —
+     the band (`.activity-row`) and the expanded queue drawer
+     (`.job-panel`). OPERATIONS.md: "the implementation must enforce the same
+     columns across all rows"; two surfaces reading one token is what makes
+     "the same columns" true across both of them rather than twice by
+     coincidence. Wide enough for the longest label a slot carries with its
+     glyph; the band's narrow rule re-points its own `--band-slot` at the bare
+     control height. */
+  --action-slot-width: 6rem;
+
   /* ---- colour roles: dark is the default surface ---- */
   --surface-base: oklch(0.21 0.008 255);
   --surface-raised: oklch(0.245 0.009 255);

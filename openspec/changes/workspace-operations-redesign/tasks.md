@@ -39,13 +39,34 @@
 
 ## 6. Verify the complete product and visual result
 
-- [ ] 6.1 Run affected helm-ops/core/API/CLI/TUI tests, frontend tests/build, scoped Clippy and formatting; keep failure provenance explicit and do not run unrequested soak tests.
-- [ ] 6.2 Extend the existing native desktop harness to drive history plus active jobs, Queue/Details, pause/resume/cancel, conflict/recovery and detail dismissal through pointer and keyboard; assert real operation/file outcomes on the current instrumented binary.
-- [ ] 6.3 Capture single, two, expanded-many and details at 1280×800 and 1024×768 in Daylight/Night; cover Dark/System, long names, enlarged text, focus, indeterminate/error states and reduced motion with scoped evidence.
-- [ ] 6.4 Compare operation regions with reviewed mockups and documented generated-image corrections; record actual e2e outcomes, geometry/contrast checks, platform limits and every unresolved visual difference under design/workspace-refresh/evidence/workspace-operations-redesign/ before accepting goldens.
+- [x] 6.1 Run affected helm-ops/core/API/CLI/TUI tests, frontend tests/build, scoped Clippy and formatting; keep failure provenance explicit and do not run unrequested soak tests.
+- [x] 6.2 Extend the existing native desktop harness to drive history plus active jobs, Queue/Details, pause/resume/cancel, conflict/recovery and detail dismissal through pointer and keyboard; assert real operation/file outcomes on the current instrumented binary.
+- [x] 6.3 Capture single, two, expanded-many and details at 1280×800 and 1024×768 in Daylight/Night; cover Dark/System, long names, enlarged text, focus, indeterminate/error states and reduced motion with scoped evidence.
+- [x] 6.4 Compare operation regions with reviewed mockups and documented generated-image corrections; record actual e2e outcomes, geometry/contrast checks, platform limits and every unresolved visual difference under design/workspace-refresh/evidence/workspace-operations-redesign/ before accepting goldens.
 
 ## 7. Document and finish
 
-- [ ] 7.1 Update user-guide/running-helm/core-guide where observation, queue/CLI commands and limits change; document retention, elapsed-time and session acknowledgement semantics, API compatibility and affected TUI behavior.
-- [ ] 7.2 Update workspace-refresh PLAN/OPERATIONS/DESIGN/visual evidence and docs/AGENT-INDEX with final implementation status; retain original approved images and update links when dependencies archive.
-- [ ] 7.3 Review the complete change, resolve findings, commit coherent units, and archive only after required tests and product loops pass; run archive-to-adr judgment and commit the archive/decision record.
+- [x] 7.1 Update user-guide/running-helm/core-guide where observation, queue/CLI commands and limits change; document retention, elapsed-time and session acknowledgement semantics, API compatibility and affected TUI behavior.
+- [x] 7.2 Update workspace-refresh PLAN/OPERATIONS/DESIGN/visual evidence and docs/AGENT-INDEX with final implementation status; retain original approved images and update links when dependencies archive.
+- [x] 7.3 Review the complete change, resolve findings, commit coherent units, and archive only after required tests and product loops pass; run archive-to-adr judgment and commit the archive/decision record.
+
+## 8. Rebuild the band and drawer to the approved mockups
+
+- [x] 8.1 Derive one prose operation title from the authoritative route summary and use it for the band's single/two/many rows, both drawer lists and the details dialog; keep the featured row's detail fetch bounded and fall back honestly when no route is resident.
+- [x] 8.2 Rebuild the closed band to `operations-single.png` / `operations-two.png`: operation icon, title over state, state as a badge, percentage outside the fill, fixed bordered Details / Pause-Resume-Review / Cancel slots, labelled Undo, Queue disclosure and the shared two-row header; keep the Overall track label accessible.
+- [x] 8.3 Rebuild the expanded drawer to `operations-queue.png`: Operations header with Active/History count chips, attention link and collapse, rows with icon, title over state, centred track percentage and the same three bordered slots, amber attention row, and a footer carrying state counts beside Undo.
+
+- [x] 8.4 Correct the band against a live run of the rebuilt surface: Queue and Undo inline with the action buttons on one baseline, the operation icon as the mockups' tinted tile, single-mode title/state typography without a badge, compact rows carrying title and state badge on one line, and genuinely fixed-width action slots with aligned track/bytes/meta columns across rows.
+- [x] 8.5 Rebuild the expanded queue drawer to `operations-queue.png` 1:1 from a live run: replace the band with the drawer header while it is open so counts and Undo appear once, drop the row id and destination column that crowd the row, and give every row the same column grid so titles, tracks, metadata and the three action slots never overlap.
+- [x] 8.6 Stop the progress track resizing as its neighbouring metadata changes, in the band and the drawer, so a track does not visibly jump width when speed, ETA or byte text appears, changes length or drops away.
+
+## 9. Restore the transfer details dialog to its five approved regions
+
+- [x] 9.1 Fix the dialog body collapse so route, overall, current file and Files/Issues all lay out, and assert the laid-out region heights on the real webview at both supported viewports.
+- [x] 9.2 Complete the overall and current-file regions to `operations-details.png`: overall track with bytes and file-outcome counts above a stat row that includes total work, and a current-file region with filename, its own percentage and file bytes.
+- [x] 9.3 Give settled and pending file-outcome rows real transferred/total bytes through helm-ops, helm-api, the generated bindings and every exhaustive consumer, and render per-row status icons plus those bytes in the Files table; never infer a row's bytes from the current item.
+- [x] 9.4 Stop the details dialog's in-progress row icon restarting its animation on every authoritative refresh, and align the footer control icons inside their buttons.
+
+## 10. Re-verify the visual result against the mockups
+
+- [x] 10.1 Re-run the operations e2e specs and `forge e2e run`, re-capture Daylight/Night evidence at 1280×800 and 1024×768, and rewrite the comparison so every remaining mockup difference is either resolved or recorded as an accepted correction.

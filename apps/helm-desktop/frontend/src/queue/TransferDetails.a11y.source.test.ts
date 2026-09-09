@@ -66,14 +66,24 @@ describe("TransferDetails — reduced motion and 200% text", () => {
 });
 
 describe("TransferDetails — 1024×768 (64rem): scrolling body, fixed chrome, reachable actions", () => {
-  it("keeps header and footer outside the scrolling body, which has max-height and overflow", () => {
+  it("keeps header and footer outside the scrolling body, and caps height on the dialog", () => {
     const headerAt = component.indexOf("transfer-details__header");
     const bodyAt = component.indexOf("transfer-details__body");
     const footerAt = component.indexOf("transfer-details__footer");
     expect(headerAt).toBeGreaterThan(-1);
     expect(bodyAt).toBeGreaterThan(headerAt);
     expect(footerAt).toBeGreaterThan(bodyAt);
-    expect(detailsCss).toMatch(/\.transfer-details__body\s*\{[^}]*max-height:/s);
+    // The height cap belongs to the dialog. This rule used to demand a
+    // `max-height` on the *body* as well, and the body carried `max-height:
+    // 100%` to satisfy it — a percentage against the dialog's own
+    // content-derived height, which WebKitGTK resolved to 0 and collapsed the
+    // whole dialog to a 144px strip (task 9.1). Measured geometry lives in
+    // `e2e/operations-details.spec.ts`; what belongs here is the rule that a
+    // percentage maximum must never come back.
+    expect(detailsCss).toMatch(/\.shell-overlay\.transfer-details\s*\{[^}]*max-height:/s);
+    expect(detailsCss).not.toMatch(/\.transfer-details__body\s*\{[^}]*max-height:\s*\d+%/s);
+    expect(detailsCss).toMatch(/\.transfer-details__body\s*\{[^}]*flex:\s*1 1 auto;/s);
+    expect(detailsCss).toMatch(/\.transfer-details__body\s*\{[^}]*min-height:\s*0;/s);
     expect(detailsCss).toMatch(/\.transfer-details__body\s*\{[^}]*overflow:\s*auto;/s);
     expect(detailsCss).toMatch(/\.transfer-details__header\s*\{[^}]*flex:\s*0 0 auto;/s);
     expect(detailsCss).toMatch(/\.transfer-details__footer\s*\{[^}]*flex:\s*0 0 auto;/s);
