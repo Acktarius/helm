@@ -21,4 +21,4 @@ Implementation pending. Dependencies and decisions are in [design.md](design.md)
 - [x] 3.2 Extend existing native-input acceptance with empty/six/10,000-file fixtures, checkbox clicks, right-click targets, Shift keys, I-beam inspection and text-selection checks on an isolated display.
 - [x] 3.3 Run affected core/API/CLI tests, frontend interaction tests and scoped Rust formatting/clippy; update keymap docs, command inventory and API consumers.
 - [x] 3.4 Record native build hash, platform, screenshots, filesystem checks and actual e2e outcome in e2e.json; append fix verification to the audit without rewriting historical observations.
-- [ ] 3.5 Validate the change strictly and reconcile shared deltas with pane-parent-entry and landed changes before marking implementation complete; archive only after all tasks pass and perform the required ADR judgment.
+- [x] 3.5 Validate the change strictly and reconcile shared deltas with pane-parent-entry and landed changes before marking implementation complete; archive only after all tasks pass and perform the required ADR judgment.

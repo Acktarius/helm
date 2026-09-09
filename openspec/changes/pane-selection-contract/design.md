@@ -30,3 +30,7 @@ Land core tests and contracts, consumers, then native acceptance as one coherent
 ## Open Questions
 
 None blocking proposal readiness. During implementation, inspect the existing native checkbox/input driver before deciding whether any new harness infrastructure is needed; follow the repository's approval rule if it is.
+
+## Deferred
+
+- **Synthetic parent flag on `Row` (`pane-parent-entry`).** Range skip, context prepare (`parent_only`), and selection-summary walks already call `is_synthetic_parent(name, is_parent)` and pass `None`, which falls back to basename `".."`. `Row` still has no explicit flag; this change must not invent one. When `pane-parent-entry` lands, switch those three sites from `None` to `Some(row.is_parent)` (or the equivalent field). Do not merge or rebase this change onto `pane-parent-entry`.

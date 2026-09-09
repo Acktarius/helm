@@ -1060,7 +1060,7 @@ impl ListingSession {
             .filter_map(|id| {
                 let row = table.get(id)?;
                 Some(crate::SelectionEntryInput {
-                    is_parent: false,
+                    is_parent: crate::is_synthetic_parent(row.name(), None),
                     in_view: in_view.contains(&id),
                     is_dir: row.is_dir(),
                     size: row.size(),
