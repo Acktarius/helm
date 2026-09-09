@@ -14,8 +14,8 @@
 
 ## 3. Redesign criteria and results
 
-- [ ] 3.1 Build refresh header, criteria/results columns and narrow Criteria/Results navigation with independent scrolling, fixed actions and focus return; preserve all fields/defaults.
-- [ ] 3.2 Implement Advanced/inline validation, readable remote identity/full path access, collapsed filter summaries and submitted-versus-draft separation; prove rejected input retains valid results.
+- [ ] 3.1 Build refresh header and main Search/Advanced/Saved tabs, short everyday criteria/results columns and Search-only narrow Criteria/Results navigation with independent scrolling, fixed actions and focus return; preserve all fields/defaults.
+- [ ] 3.2 Implement full-width Advanced/Saved pages, shared Search/Stop/status footer, keyboard tab navigation, owning-page inline validation, readable remote identity/full path access, collapsed filter summaries and submitted-versus-draft separation; prove rejected input retains valid results.
 - [ ] 3.3 Rebuild bounded result rows with filename/relative location, aligned size/date and match/cursor styling; retain full hit identity, paging and jump across long/multibyte names.
 - [ ] 3.4 Implement Ready/searching/stopped/complete/empty/error/stale states; protect results at 1280×800, 1024×768, narrow widths and enlarged text.
 
@@ -53,5 +53,5 @@
 - [ ] 7.4 Introduce stable hit identity/session generations and bounded core result refinement/sort/counts; test more than one window, equal-key ties, incoming hits, cursor retention, stale jumps and no additional traversal.
 - [ ] 7.5 Add CLI refine/sort/page/jump product loop and update legacy index compatibility; expose the same shared commands to TUI. Keep fed-pane sort/selection restrictions explicit.
 - [ ] 7.6 Wire desktop result toolbar and F3 text context using bounded viewer reads; test late responses, changed files, unsupported previews, nested Escape and focus restoration.
-- [ ] 7.7 Build upgraded everyday/Advanced fields, summaries and multi-root controls with full submitted-versus-draft separation; document Show in pane feeds all collected matches, not only filtered rows.
+- [ ] 7.7 Build upgraded everyday fields and full-width Advanced/Saved tabs, active-option counts, retained page/result state and summaries and multi-root controls with full submitted-versus-draft separation; document Show in pane feeds all collected matches, not only filtered rows.
 - [ ] 7.8 Extend native acceptance to F11–F15 plus invalid dates/regex, saved conflicts/failures, no-result refinement, narrow/text-enlarged layouts and scoped preview; record real e2e evidence before section 5 completion/archive.

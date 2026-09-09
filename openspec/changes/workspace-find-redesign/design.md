@@ -21,9 +21,12 @@ multi-selectable fed overlays, new providers, new theme IDs or dependencies.
 
 ## Decisions
 
-1. **Separate criteria from results.** Wide dialogs use independently scrolling
-   columns; narrow dialogs use Criteria/Results tabs. Merely increasing the
-   old dialog's height cannot protect results when Advanced expands.
+1. **Separate everyday search from advanced tasks.** Dialog-level Search,
+   Advanced and Saved searches tabs replace the crowded expanding sidebar.
+   Search keeps five common fields beside results; Advanced and Saved use the
+   full body width. Returning restores result state without a new query. Keep
+   Search/Stop and current status in a shared footer; narrow Criteria/Results
+   navigation appears only within Search. Invalid input opens its owning tab.
 2. **Add a core close-results operation.** `find.close_results` accepts an
    optional opaque TabId, using the active tab only when omitted. It clears
    only that tab's overlay and refreshes affected projections. Calling

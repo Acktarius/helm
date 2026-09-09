@@ -31,12 +31,14 @@ root, and the fed pane's **Close results → normal folder** transition.
 Controls manipulate synthetic fixtures only. These are proposed compositions,
 not screenshots of Helm or approved replacements for the desktop references.
 
-At a 1280×800 client viewport, use a roughly 1080×650 dialog with a 300px
+At a 1280×800 client viewport, use a roughly 1080×700 dialog with a 300px
 criteria column and a flexible results region. Match the refresh's existing
 system typography, surfaces, blue actions and brass focus treatment. The
 header names the task and has an accessible Close button; avoid a paragraph
-of shortcuts competing with the task title. Criteria scroll independently;
-opening Advanced never reduces result height.
+of shortcuts competing with the task title. Main dialog tabs separate Search,
+Advanced and Saved searches. The Search tab keeps everyday criteria beside
+results; returning from another tab restores the same result viewport. Clamp
+the dialog to actual available client height; scroll its body, not its actions.
 
 The results region has a compact query summary/status line, aligned Name,
 Location, Size and Modified columns, bounded rows and a fixed local action
@@ -59,8 +61,8 @@ Preserve name/content patterns, root and Current pane refill, Match case,
 Regex, Whole words, All/Files/Directories, inclusive size bounds, modified
 presets and depth (0 = root entries only). Keep All as the default and send
 only non-default args. Group matching options beside their fields; summarize
-active advanced filters when collapsed and put errors next to the failed
-field. Invalid drafts never replace valid results or start a search.
+active advanced options in the Advanced tab label and put errors next to the
+failed field, switching to its page before moving focus. Invalid drafts never replace valid results or start a search.
 
 Use the readable location label and trailing folder for known remote roots,
 with the actual editable/copyable path available on demand. Resolve through
@@ -126,7 +128,7 @@ from resulting authoritative state; no stale hit may remain an action target.
 | --- | --- |
 | F01 Ready | Clear name/root, all existing filters, no fake zero-results state |
 | F02 Results | Readable names/locations, count/scanned summary, bounded paging, one highlighted hit |
-| F03 Advanced | All options and inline validation; results retain their viewport |
+| F03 Advanced | Full-width tab with grouped options and inline validation; return to Search retains results/viewport |
 | F04 Searching | Actual count/scanned/current folder, Stop and close-in-background behavior |
 | F05 Stopped | Partial-result wording persists after hide/reopen; no false complete claim |
 | F06 Empty | Successful no matches, explicit submitted scope and Edit criteria |
@@ -165,7 +167,7 @@ New infrastructure requires a separate scoped decision under AGENTS.md; no
 new harness is necessary merely to plan this work. Planning e2e:
 `notApplicable`; implementation and regression tests remain pending.
 
-Design-pass checks: both OpenSpec changes pass strict validation and the new
+Historical pre-tab design-pass checks: both OpenSpec changes passed strict validation and the new
 artifact links resolve. Browser checks exercised all ten illustrative views,
 Advanced retaining a 376px result body at the captured wide size, Show in
 pane → Close results, Stop → Reopen, and narrow Criteria/Results access without
@@ -186,13 +188,26 @@ not restricting the new design to the old argument set.
 
 ### Criteria that earn their place
 
-The left column remains independently scrollable. Saved/recent searches sit
-in a collapsed section at the top. File name, explicit matching mode, optional
-content, scope/locations and file type are everyday fields. Text options and
-Advanced reveal detail locally, keeping results and actions in place. Advanced
-summarizes active exclusions, hidden handling, dates, size and depth even closed.
-The primary Search action stays pinned. A changed draft gets “Search to apply”;
-field-linked errors never clear, relabel or replace valid results.
+The revised dialog has three main tabs: **Search**, **Advanced**, and **Saved
+searches**. Search keeps file name, containing text, scope/location and file type
+at hand, without expanding sections; at the standard desktop size they fit
+without scrolling. Results keep their own region beside this short form.
+
+Advanced uses the dialog's full width for name/content matching, exclusions,
+size/dates and scope details. Saved searches gives load/save/rename/delete and
+recent searches their own page. Both pages scroll when needed. Results are
+hidden while those pages are open, but remain untouched; returning to Search
+restores their cursor, refinement, sort and scroll position. This intentionally
+replaces the earlier accordion proposal and its side-by-side Advanced layout.
+
+An active-option count on Advanced and a summary in Search expose criteria that
+are not on the current page. Search/Stop and the current result count stay in
+the dialog footer on every tab; submitting successfully returns to Search and,
+on narrow layouts, its Results view. Changing tabs never starts a search.
+Validation reveals the owning tab before focusing its field; invalid drafts
+never replace results. Main tabs use arrow keys/Home/End and one tab stop.
+On narrow windows, Criteria/Results navigation exists only inside Search, so
+Advanced and Saved never acquire a second irrelevant navigation row.
 
 - Name modes: text/wildcards (preserve existing semicolon alternatives), exact
   name, or regex. Match file name by default; relative path is explicit. Name
@@ -292,3 +307,14 @@ Use FakeVfs counters to prove excluded folders were never listed and preview /
 refinement never triggers a second walk. Preserve cancellation responsiveness and
 bounded reads/windows. Archive 8a only after the expanded tasks are complete;
 this design update does not make the planned change ready to archive.
+
+
+### Tabbed preview verification
+
+The user's follow-up replaces the crowded expanding sidebar with main dialog
+tabs. The updated browser checks prove draft, selected-hit and result-scroll
+retention across pages; standard-desktop common fields fit without scrolling;
+Search can start from Saved; and off-page validation opens Advanced. Eleven
+Daylight/Night, narrow and enlarged captures are in
+[evidence](evidence/workspace-find-redesign/capability-preview/README.md).
+These are synthetic preview checks only; native implementation remains pending.

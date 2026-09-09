@@ -26,11 +26,19 @@ Enter on a highlighted hit SHALL dispatch `find.jump` for that hit, close the pa
 ## ADDED Requirements
 
 ### Requirement: Find criteria cannot collapse the results viewport
-The desktop Find dialog SHALL preserve every existing filter, validation rule and bounded result-window contract. Wide layouts SHALL separate criteria and results into independently scrollable regions. Narrow layouts SHALL provide explicit Criteria/Results navigation with retained drafts and result position. Advanced expansion SHALL NOT shrink results to an unusable strip. Name, relative location and aligned metadata SHALL remain readable; full paths SHALL remain inspectable. Invalid drafts SHALL leave the previous successful query and results intact.
+The desktop Find dialog SHALL preserve every existing filter, validation rule and bounded result-window contract. The dialog SHALL provide Search, Advanced and Saved searches main tabs. Wide Search layouts SHALL keep name, content, scope/location and file type visible without expanding sections, beside an independently scrollable result region. Advanced and Saved SHALL use full-width pages. Narrow layouts SHALL provide explicit Criteria/Results navigation with retained drafts and result position. Tab changes SHALL preserve drafts, submitted criteria, result cursor, refinement, sort and scroll position without starting a search. The shared footer SHALL retain Search/Stop and current status on every tab. An active Advanced option count SHALL expose off-page criteria. Name, relative location and aligned metadata SHALL remain readable; full paths SHALL remain inspectable. Invalid drafts SHALL leave the previous successful query and results intact.
 
-#### Scenario: Advanced stays usable alongside results
-- **WHEN** the user expands Advanced at 1280×800 or 1024×768 client size
-- **THEN** all filter fields remain reachable and the results region retains useful rows and its visible action footer
+#### Scenario: Advanced has room without losing results
+- **WHEN** the user opens Advanced and then returns to Search at 1280×800 or 1024×768 client size
+- **THEN** Advanced uses the full body width, all fields and the shared Search action stay reachable, and returning restores the same result viewport and selection
+
+#### Scenario: Keyboard navigation and validation cross pages
+- **WHEN** the user navigates main tabs by arrow keys or submits an invalid off-page field
+- **THEN** main tabs use one tab stop with arrow/Home/End navigation, and validation reveals and focuses the owning page without replacing results
+
+#### Scenario: Starting from Saved returns to results
+- **WHEN** the user submits valid criteria from Saved searches
+- **THEN** the search starts and the dialog returns to Search, showing Results on narrow layouts
 
 #### Scenario: Narrow dialog retains both tasks
 - **WHEN** available dialog width requires Criteria/Results tabs or text is enlarged
