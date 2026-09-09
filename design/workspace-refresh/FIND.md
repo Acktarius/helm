@@ -173,3 +173,122 @@ page overflow at 1024, 760 and 390px. Daylight, Night, Advanced and pane views
 were visually inspected. The detector's border-plus-shadow advisory is kept
 because the existing desktop dialog visual language uses both; it is not a
 runtime acceptance result. No product code or product test was changed here.
+
+## Capability upgrade — September 9, 2026
+
+The user requested the **design and interactive preview first**. The
+[competitor comparison](FIND-RESEARCH.md) records the supplied Total Commander
+screenshots, five other references, priorities and deliberate deferrals.
+This expands order 8a from presentation and lifecycle work into a planned
+search-capability change. It does not implement those features in Helm.
+Earlier preservation requirements mean retaining existing behavior by default,
+not restricting the new design to the old argument set.
+
+### Criteria that earn their place
+
+The left column remains independently scrollable. Saved/recent searches sit
+in a collapsed section at the top. File name, explicit matching mode, optional
+content, scope/locations and file type are everyday fields. Text options and
+Advanced reveal detail locally, keeping results and actions in place. Advanced
+summarizes active exclusions, hidden handling, dates, size and depth even closed.
+The primary Search action stays pinned. A changed draft gets “Search to apply”;
+field-linked errors never clear, relabel or replace valid results.
+
+- Name modes: text/wildcards (preserve existing semicolon alternatives), exact
+  name, or regex. Match file name by default; relative path is explicit. Name
+  and content case controls are separate; regex syntax and invalid input are
+  explained next to the relevant field. Existing callers' shared flags keep
+  their old meaning through a documented compatibility mapping.
+- Scope: current folder by default; Both pane folders and Selected folders
+  resolve concrete folder identities once when Search is submitted. Disable
+  selected scope with a reason when no folders are selected. Custom locations
+  are individually editable/removable, at most 16, never a separator-delimited
+  wire string. The preview uses one line per path. Resolve overlaps and duplicate
+  roots in core; visit each entry once. Relative paths are based on the matched
+  root, with its location label available for disambiguation. No implicit drives.
+- Exclusions: semicolon-separated basename wildcards for files and folders in
+  the first slice; `*`/`?`, same explicit case rule as the name query. A matching
+  folder is pruned before listing it. “Common project exclusions” fills visible
+  `.git;node_modules;target` patterns only when chosen. Include hidden entries
+  preserves the engine baseline by default; verify platform/provider semantics
+  and report unavailable attributes instead of silently treating them as visible.
+- Type: named extension groups, ANDed with the name and other fields; show the
+  mapping in help and own it in versioned structured core data with an example.
+  No MIME sniffing or document extraction implied. File-only filters do not
+  accidentally include directories. Archive type matches archive files only.
+- Date/size: retain inclusive binary-unit size ranges and modified presets;
+  add older-than with an editable age/unit and an inclusive calendar date range.
+  Convert local start-of-day through the exclusive next-day boundary in core
+  with a recorded zone; do not assume every day has 24 hours. Relative ages are
+  resolved once at submission; unknown metadata is skipped/reported when needed.
+- Content: contains, does not contain, or regex, optional whole words and
+  independent case. First scope is readable UTF-8 text, with bounded streaming
+  and documented match-span limits. A negative match requires reaching EOF
+  without a match; decoding/read errors or scan limits yield skipped/unknown,
+  never a hit. No content search is triggered by typing alone.
+
+### Reuse criteria safely
+
+Save the complete validated draft under a unique name, including explicit
+roots or an explicit “current folder on load” scope, matching modes and filters.
+Loading changes only the draft, never starts a walk or replaces current results.
+The production dialog offers rename/delete and Reset criteria; deleting a saved
+search never discards a running search. Recent searches contain the last 10
+successfully submitted criteria; users can clear/disable history. Content text
+is private input: history recording defaults off until enabled; explicitly saved
+searches include it. The preview's recent list is volatile demonstration data.
+
+Core owns a versioned `saved-searches.json` schema and loader under the documented
+user configuration root; ship an example and typed errors, bounded names/records,
+atomic writes and no credentials. Bound saved entries to 100 and UTF-8 names to
+120 bytes. Resolve saved connection IDs through the network contracts, with an
+unavailable state rather than an invented URI. Unsupported future schemas are
+reported and preserved. Persistence failure keeps the draft/results and offers
+retry; never claim success before the write completes.
+
+### Work with matches before leaving
+
+A compact results toolbar filters collected matches by name/path and sorts by
+discovery order, name, size or modified time. **This deliberately adds new core
+result-query behavior**; do not filter or sort only the frontend's 50 rows.
+Keep total collected and filtered counts distinct, retain stable hit identity
+across paging/sort, and label refinement as applying to collected hits. Discovery
+order remains the running default; explicit sorts may receive new hits without
+changing the selected hit. Result refinement is not an additional filesystem walk.
+
+F3 or Preview opens optional text context below results. Display the full path,
+matched text and line/offset when available, bounded to the highlighted hit.
+Use the existing viewer session seam; lazy fetches and generation IDs prevent
+late responses showing another file. Preserve the result cursor and scrolling;
+closing preview returns focus to its trigger, and nested Escape closes it first.
+Do not claim content is still current if the file changed since search. Unsupported
+preview types show an explanation and retain Open containing folder.
+
+Show skipped/unreadable/limited coverage separately from successful exhaustion,
+with counts by reason and a paged details route; permission-denied descendants
+are partial coverage, while a failed root retains its own failure state. Name-only
+search does not count binary content as skipped when it never needed to read it.
+Negative-content results and multi-root failures must never claim complete coverage.
+
+The fed pane still has its original restrictions: this slice adds filtering and
+sorting **in the Find dialog**, not general selection, destructive bulk actions or
+sort in the fed overlay. Show in pane feeds the collected search session, not just
+the currently filtered window; label that scope in the action tooltip/help. Jump
+and preview address stable core hit IDs after refinement, not old row offsets.
+
+### Added preview states and delivery proof
+
+F11 demonstrates saving/loading/deleting criteria and recent drafts; F12 shows
+text context; F13 exclusions; F14 multiple roots; F15 skipped coverage. Existing
+F01–F10 lifecycle views remain. Custom-date validation, no matching refinement,
+and saved-name conflicts are interactive states rather than extra static screens.
+The preview uses a fixed fixture date and simplified browser text matching; it
+cannot serve as a reference implementation of core regex, timezones or traversal.
+
+Implement through `helm-core`, `helm-api`, CLI, desktop and TUI consumers together.
+Add CLI product loops for multi-root deduplication/exclusion, saved round-trip,
+negative text with a read failure, and refine/sort/page/jump retaining hit identity.
+Use FakeVfs counters to prove excluded folders were never listed and preview /
+refinement never triggers a second walk. Preserve cancellation responsiveness and
+bounded reads/windows. Archive 8a only after the expanded tasks are complete;
+this design update does not make the planned change ready to archive.

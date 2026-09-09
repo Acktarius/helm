@@ -74,3 +74,45 @@ acceptance; perform the repository ADR judgment for the find API/behavior.
 Visual studies are proposed and reviewable, not approved app captures. Exact
 completion-reason/query metadata shapes must be reconciled with the final
 synced API at task 1; the required observable behavior is already specified.
+
+## September 9 capability extension (supersedes narrower impact above)
+
+The user chose design/preview first. FIND.md's capability-upgrade section is the
+full behavioral design; FIND-RESEARCH.md records primary-source comparisons.
+Retain the visual world and single shared search session. Add these decisions:
+
+1. **One typed criteria model in core.** Add up to 16 root identities, explicit
+   name mode/path target, independently scoped matching flags, exclusions,
+   hidden handling, extension groups, dates and negative content rules. Preserve
+   omitted legacy arguments and shared-flag behavior; reject contradictory old
+   and new arguments with clear errors. Resolve current/selected/both-pane roots
+   and relative dates atomically on submission; an unsent draft is not observation.
+2. **Prune before reading.** Excluded folder basenames prevent descent. Overlapping
+   roots use provider-qualified canonical identity, with cycle/duplicate protection
+   and no new directory-link traversal. Date range boundaries carry local zone;
+   bounds, missing metadata, UTF-8 errors and scan limits are explicit outcomes.
+   Negative content requires a completed read; skipped files cannot match it.
+3. **Persist criteria, not results.** A versioned, bounded, atomic-write
+   saved-searches.json under the documented user config root owns up to 100 named
+   searches. Ship schema/example; never overwrite an unknown schema. Saved names
+   have a 120-byte UTF-8 bound. Recent criteria are capped at 10 with clear/disable;
+   persistence of history is opt-in, and explicit saved criteria may contain text.
+   Saved connection roots use shared connection identities, never credentials.
+4. **Refine the whole collected set in core.** Keep frontend windows bounded to
+   50 rows. Add stable hit IDs, filtered/total counts and deterministic sort with
+   a tie-breaker; snapshot/generation metadata protects page, jump and preview
+   when new hits arrive. Preserve old index-based calls on the legacy query view
+   or reject stale versions explicitly. No frontend filtering of only one page.
+5. **Read match context lazily.** Reuse viewer-backed bounded reads and report
+   changed/unreadable/unsupported files. Carry hit/session/request identity so
+   late responses cannot alter a different selection. No file read on every row.
+6. **Keep pane restrictions explicit.** New refinement/sort belongs to the Find
+   dialog. Show in pane feeds the collected session, including matches hidden
+   by dialog refinement; fed overlays retain existing operation restrictions.
+
+These decisions expand the earlier goals and migration plan: a new structured
+saved-search file is required, with schema version handling and preserved unknown
+files on rollback. Do not change existing persisted workspace sessions. No new
+engine or library is selected at design stage; inspect tech-stack and ADRs before
+choosing dependencies. The CLI proves every new behavior, and TUI shares the
+criteria/query/preset commands without inheriting desktop Escape behavior.

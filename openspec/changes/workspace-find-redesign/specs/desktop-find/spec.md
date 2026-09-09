@@ -61,3 +61,25 @@ Ready, searching, stopped, complete, no-match, failed and stale-result states SH
 #### Scenario: Failed refresh retains labelled useful context
 - **WHEN** refreshing prior results fails
 - **THEN** prior rows are labelled stale with a retry action, and the UI does not present them as a fresh successful search
+
+### Requirement: Advanced search remains understandable and reusable
+The dialog SHALL offer explicit matching modes and field-scoped flags, current/both/selected/custom locations, extension type groups, file/folder exclusions, hidden handling, date ranges/age and negative content rules. Selected-folder scope SHALL be unavailable with a reason when no folders are selected. Defaults SHALL preserve legacy behavior. Saved/recent criteria SHALL be accessible without replacing results; load SHALL only populate the draft. Save/rename/delete/reset and history clear/disable SHALL report actual outcomes. Invalid fields SHALL receive linked errors and focus without losing useful results. Active criteria SHALL be summarized from the submitted query, separately from changed drafts.
+
+#### Scenario: Loading a preset is safe on a remote location
+- **WHEN** a user loads criteria containing a remote root
+- **THEN** the draft shows that root and any unavailability, but no search starts until explicit submission
+
+#### Scenario: Conflicting size or date bounds
+- **WHEN** the draft has reversed bounds and the user searches
+- **THEN** the invalid field is identified and focused, and existing results keep their submitted label and identity
+
+### Requirement: Collected matches can be narrowed and inspected
+The dialog SHALL offer result name/path refinement, discovery/name/size/modified sorts and optional F3 context using bounded core queries, never frontend-only filtering of one page. It SHALL distinguish filtered and collected counts, preserve hit identity/focus and label incomplete coverage with paged reason details. Preview SHALL retain useful result space, full-path access and nested Escape ownership. Show in pane SHALL make its all-collected-matches scope discoverable and SHALL NOT imply unsupported fed-pane selection or sorting.
+
+#### Scenario: No collected matches satisfy refinement
+- **WHEN** a result filter hides all collected hits
+- **THEN** the UI offers Clear result filter and retains the original search session and total count
+
+#### Scenario: Preview closes before the search dialog
+- **WHEN** text context is open and Escape is pressed
+- **THEN** only the preview closes and focus returns to its trigger with search/results intact

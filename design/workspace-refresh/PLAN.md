@@ -17,7 +17,7 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 6 | [workspace-network-browser](../../openspec/changes/workspace-network-browser/proposal.md) | Compact Locations, typed Network/server tabs, bounded discovery/share browsing and session route migration — **planned; artifacts complete** | 5 completed and synced |
 | 7 | [workspace-network-connections](../../openspec/changes/workspace-network-connections/proposal.md) | Stable saved IDs, shared connection attempts, unified editor, trust/sign-in and saved management — **planned; artifacts complete** | 6 completed and synced |
 | 8 | [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | Retained unavailable remote tabs, prompt local restore, SFTP retry observation and truthful job recovery — **planned; artifacts complete** | 7 completed and synced |
-| 8a | [workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md) | Desktop Find workspace, readable Advanced/results and direct Close results restoration — **planned; artifacts complete** | 8 completed and synced |
+| 8a | [workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md) | Desktop Find workspace, reusable criteria, scoped/excluded/content search, bounded result refinement/preview and Close results — **planned; artifacts complete** | 8 completed and synced |
 | 9 | [workspace-tui-redesign](../../openspec/changes/workspace-tui-redesign/proposal.md) | Modern terminal workspace, consistent task screens, Settings/Help and terminal visual/product acceptance — **planned; artifacts complete** | 8a completed and synced |
 
 Changes 0–4b are archived. Changes 5–9 (including 8a) have complete proposals, designs,

@@ -34,3 +34,24 @@
 - [ ] 5.3 Capture F01–F10 in Daylight/Night and supplemental Dark/System, narrow splits, keyboard-only and enlarged-text states; record provenance, comparisons and actual e2e under design/workspace-refresh/evidence/workspace-find-redesign/.
 - [ ] 5.4 Update user-guide, running-helm, command/keymap docs, PLAN/AGENT-INDEX and TUI handoff for close-results and intentional desktop Escape change; record platform limits.
 - [ ] 5.5 Review/fix findings, commit, then archive only after tasks and product/visual acceptance pass; run archive-to-adr judgment for the overlay/API decision and commit the archive.
+
+## 6. Expanded search criteria (September 9 design; implement before section 5)
+
+- [ ] 6.1 Define the shared typed criteria model, legacy-argument mapping and limits; reject contradictory flags. Update API/catalog/generated types and CLI/TUI args together.
+- [ ] 6.2 Test then implement current/both/selected/custom folder roots (max 16), snapshot scope at submission, deduplicate overlaps by provider identity and retain per-root status; CLI proves no repeated visits.
+- [ ] 6.3 Test then implement file/folder basename exclusions, prune-before-list counters, explicit hidden semantics and common-project preset; no new default exclusions or directory-link following.
+- [ ] 6.4 Add exact/pattern/regex and relative-path matching with separate name/content case flags, field-local errors and documented Unicode/regex semantics; retain old shared flags for legacy callers.
+- [ ] 6.5 Add versioned extension groups with example, calendar date ranges and editable older-than ages; test timezone/DST boundaries, inclusive size bounds and unknown metadata with the controlled clock.
+- [ ] 6.6 Add negative text rule and bounded UTF-8 content handling; regression tests cover chunk-boundary matches, invalid encoding, unreadable files, size/read limits and cancellation. CLI proves unreadable files never become negative hits.
+- [ ] 6.7 Expose paged skipped-reason details and per-root failure/partial coverage; test mixed root failures and distinguish name-only searches from content reads.
+
+## 7. Reusable criteria and useful result inspection (before section 5)
+
+- [ ] 7.1 Define saved-searches.json schema/config root/example and typed persistence errors; core supports list/save/load/rename/delete (100 entries, 120-byte names), atomic writes and unknown-version preservation.
+- [ ] 7.2 Add bounded recent criteria (10), opt-in recording, clear/disable, duplicate-name handling and scope-on-load semantics; saved connection IDs resolve unavailable roots without leaking credentials.
+- [ ] 7.3 Prove saved round-trip and failure retention through CLI; wire desktop Saved/Recent, Reset criteria and truthful save feedback. Load only changes the draft; it never starts a search.
+- [ ] 7.4 Introduce stable hit identity/session generations and bounded core result refinement/sort/counts; test more than one window, equal-key ties, incoming hits, cursor retention, stale jumps and no additional traversal.
+- [ ] 7.5 Add CLI refine/sort/page/jump product loop and update legacy index compatibility; expose the same shared commands to TUI. Keep fed-pane sort/selection restrictions explicit.
+- [ ] 7.6 Wire desktop result toolbar and F3 text context using bounded viewer reads; test late responses, changed files, unsupported previews, nested Escape and focus restoration.
+- [ ] 7.7 Build upgraded everyday/Advanced fields, summaries and multi-root controls with full submitted-versus-draft separation; document Show in pane feeds all collected matches, not only filtered rows.
+- [ ] 7.8 Extend native acceptance to F11–F15 plus invalid dates/regex, saved conflicts/failures, no-result refinement, narrow/text-enlarged layouts and scoped preview; record real e2e evidence before section 5 completion/archive.

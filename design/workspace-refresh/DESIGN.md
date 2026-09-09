@@ -37,6 +37,16 @@ Match the reference's rectangular panes, gently rounded compact controls, corner
 
 ## Components
 
+- **Find capability preview (proposed September 9):** [FIND.md](FIND.md) and
+  [the competitor comparison](FIND-RESEARCH.md) extend the existing visual language.
+  The [interactive preview](find-preview.html) pairs independently scrolling
+  criteria and results, with file name and optional content visible together,
+  collapsed saved/recent searches, multiple locations and richer matching filters.
+  More filters and Search stay pinned; the results toolbar filters and sorts
+  collected matches above an optional text preview, retaining the keyboard cursor
+  when its hit remains visible. Narrow layouts switch between Criteria and Results.
+  This is a proposal and fixture-based preview only; Helm product implementation
+  remains pending.
 - **Settings menu and Keyboard Help (proposed September 8):**
   [SETTINGS-HELP.md](SETTINGS-HELP.md) extends this visual language with an
   anchored settings popover, explicit theme choices, and a category-based

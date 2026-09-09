@@ -194,3 +194,13 @@ infrastructure, describe that gap and cost before adding it per AGENTS.md.
 
 Planning e2e is `notApplicable`: this change adds design material and tasks.
 Implementation tasks remain unchecked, and the proposal is not archived.
+
+## Find capability handoff — September 9
+
+Order 8a now includes the [expanded Find design](FIND.md#capability-upgrade--september-9-2026):
+saved/recent criteria, multiple roots/exclusions, independent name/content rules,
+date/type filters, skip coverage and bounded refinement/sort/preview. Consume the
+synced typed model, hit identities and commands in order 9; do not recreate search
+logic in the terminal. Extend T04 criteria and command access as needed after sync,
+retaining TUI Escape-to-cancel. The current terminal preview does not demonstrate
+these new controls and must not count as their acceptance evidence.

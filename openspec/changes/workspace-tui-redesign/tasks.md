@@ -56,3 +56,7 @@
 - [ ] 8.4 Compare real captures against TUI.md and the proposed preview, resolve material differences and record user decisions before accepting terminal regression goldens.
 - [ ] 8.5 Update running-helm, user-guide, terminal keymap documentation, PLAN and AGENT-INDEX to actual behavior/archive links; account for desktop/API/CLI/spec consumers.
 - [ ] 8.6 Review and fix findings, commit implementation, then archive only after all tasks and product loops pass; perform archive-to-adr judgment and commit the archive.
+
+## Expanded Find handoff from order 8a
+
+- [ ] Reconcile T04 and shared command access with the September 9 Find criteria/preset/refinement contracts after 8a sync; extend terminal tests for new arguments, stable hit targets and skip/partial states while preserving TUI Escape cancellation. Update the terminal preview/acceptance matrix before claiming these controls delivered.

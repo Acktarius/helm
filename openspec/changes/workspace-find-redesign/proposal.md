@@ -28,3 +28,22 @@ None.
 Touches planned work in `helm-core` find/tab commands, `helm-api` observations/catalog snapshots, CLI workspace dispatch, desktop Find controller/dialog/pane chrome and TUI catalog consumption. No new provider, search engine, dependency or persisted session schema is proposed. Existing safety restrictions on fed results remain.
 
 Design: `design/workspace-refresh/FIND.md`; interactive synthetic mockup: `find-preview.html`. Planning e2e is `notApplicable` — no product code changes in this proposal. Implementation stays pending; earlier desktop work remains complete.
+
+## September 9 scope extension: useful search parity
+
+The user requested upgrading the design and preview first. The cited
+`design/workspace-refresh/FIND-RESEARCH.md` prioritizes features from the supplied
+Total Commander screenshots and Directory Opus, Double Commander, Dolphin,
+Finder and Everything documentation. Add saved/recent criteria, explicit multiple
+roots and selected-folder scope, early exclusions, file-type/date filters,
+independent name/content matching, negative text search with honest skip coverage,
+and bounded result refinement/sort/preview to the planned 8a implementation.
+
+This expands `find-files`, `desktop-find` and `frontend-api` beyond presentation:
+core traversal/query identity, structured saved-search persistence and CLI/TUI
+consumers need corresponding work. The previous “no persisted schema” statement
+is superseded by a versioned saved-search schema; existing session schema stays
+unchanged. Indexing, document extraction, archive members, duplicate detection,
+platform metadata plugins and general Boolean rule trees are explicitly deferred.
+No dependency is selected here. Product implementation and all acceptance tasks
+remain pending; this planning change is not ready to archive.
