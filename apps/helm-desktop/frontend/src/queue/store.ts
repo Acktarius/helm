@@ -12,16 +12,39 @@ import { createSignal, type Accessor } from "solid-js";
 import type {
   Command,
   ConflictDecision,
+  FileOutcomeWindow,
   JobErrorWindow,
   JobInfo,
+  Observation,
   Query,
   QueryResult,
+  QueueSummary,
+  QueueView,
+  QueueWindow,
   UndoInfo,
 } from "../generated/api";
 import { createConflictFocus, remainingParkedCount, resolveConflictCommand } from "./conflict";
 import { commandForAction, type JobAction } from "./controls";
+import { mergeQueueWindowPage, type QueueWindowState } from "./drawerPaging";
 
 const JOB_ERRORS_WINDOW = 50;
+
+/**
+ * Command pending/refusal feedback for one job's addressed control
+ * (OPERATIONS.md "Controls and states": "After sending a command, show
+ * pending state until acknowledged and display any error next to that
+ * operation; never optimistically claim it paused.").
+ *
+ * `error` absent means "dispatched, not yet confirmed" (pending spinner).
+ * `error` present means the engine refused it — kept on screen until the
+ * *next* `runJobAction` on the same job overwrites it, deliberately not
+ * auto-cleared by the next unrelated `onJobUpdated`: a refusal is a fact
+ * worth reading, not a spinner to time out.
+ */
+export interface PendingAction {
+  action: JobAction;
+  error?: string;
+}
 
 export type QueueQueryFn = (q: Query) => Promise<QueryResult>;
 export type QueueDispatchFn = (command: Command) => Promise<QueryResult | null>;
@@ -32,15 +55,55 @@ export interface QueueStore {
   undo: Accessor<UndoInfo | undefined>;
   job: (id: number) => Accessor<JobInfo | null | undefined>;
   jobErrors: (id: number) => Accessor<JobErrorWindow | undefined>;
+  /** `Query::QueueSummary` — the closed band's authority; undefined until the first query lands. */
+  queueSummary: Accessor<QueueSummary | undefined>;
+  /**
+   * A bounded, paginated `Query::QueueWindow` view (Active or History),
+   * loaded independently per view — undefined until `refreshQueueWindow` has
+   * been called for that view at least once. See `drawerPaging.ts`.
+   */
+  queueWindow: (view: QueueView) => Accessor<QueueWindowState | undefined>;
+  refreshQueueWindow: (view: QueueView, offset: number, len: number) => Promise<QueueWindow>;
+  /**
+   * `Query::TransferDetail` for one job, bounded per id — undefined until
+   * `refreshTransferDetail(id)` has been called for that id at least once.
+   * Never paged: the band fetches this only for the at-most-two jobs a mode
+   * actually names (`bandSelection.ts`).
+   */
+  transferDetail: (id: number) => Accessor<Observation | undefined>;
+  /** Pending/refusal feedback per addressed job id — see `PendingAction`. */
+  pendingActions: Accessor<Record<number, PendingAction>>;
   panelOpen: Accessor<boolean>;
-  openPanel: () => void;
+  /**
+   * Job the next drawer open should address (Queue targeting). Undefined when
+   * Queue opened the drawer without targeting a row.
+   */
+  panelFocusJobId: Accessor<number | undefined>;
+  openPanel: (jobId?: number) => void;
   closePanel: () => void;
+  /**
+   * Job whose transfer-details dialog is open. Fetching `TransferDetail`
+   * happens while this id is set; closing it dispatches no pause/cancel.
+   */
+  detailsJobId: Accessor<number | undefined>;
+  openDetails: (jobId: number) => Promise<void>;
+  closeDetails: () => void;
   focusedConflictId: Accessor<number | null>;
   remainingParked: Accessor<number>;
   refreshJobs: () => Promise<JobInfo[]>;
   refreshUndo: () => Promise<UndoInfo>;
   refreshJob: (id: number) => Promise<JobInfo | null>;
   refreshJobErrors: (id: number) => Promise<JobErrorWindow>;
+  refreshQueueSummary: () => Promise<QueueSummary>;
+  refreshTransferDetail: (id: number) => Promise<Observation>;
+  /**
+   * `Query::FileOutcomeWindow` for one job — undefined until
+   * `refreshFileOutcomeWindow` has been called for that id at least once.
+   */
+  fileOutcomeWindow: (id: number) => Accessor<FileOutcomeWindow | undefined>;
+  refreshFileOutcomeWindow: (id: number, offset: number, len: number) => Promise<FileOutcomeWindow>;
+  /** `Command::AcknowledgeIssues` for the failure-count version actually displayed. */
+  acknowledgeIssues: (jobId: number, version: number) => Promise<void>;
   /** Dispatch the shared command only for an authoritative Ready state. */
   runUndo: () => Promise<boolean>;
   /** Invalidate from `JobUpdated`: Jobs + Job + Undo; JobErrors only if already visible. */
@@ -67,10 +130,36 @@ export function createQueueStore(deps: {
   const [undo, setUndo] = createSignal<UndoInfo>();
   const [jobById, setJobById] = createSignal<Record<number, JobInfo | null>>({});
   const [errorsById, setErrorsById] = createSignal<Record<number, JobErrorWindow>>({});
+  const [queueSummary, setQueueSummary] = createSignal<QueueSummary>();
+  const [activeWindow, setActiveWindow] = createSignal<QueueWindowState>();
+  const [historyWindow, setHistoryWindow] = createSignal<QueueWindowState>();
+  const [transferDetailById, setTransferDetailById] = createSignal<Record<number, Observation>>(
+    {},
+  );
+  const [fileOutcomeById, setFileOutcomeById] = createSignal<Record<number, FileOutcomeWindow>>({});
+  const [pendingActions, setPendingActions] = createSignal<Record<number, PendingAction>>({});
   const [panelOpen, setPanelOpen] = createSignal(false);
+  const [panelFocusJobId, setPanelFocusJobId] = createSignal<number | undefined>(undefined);
+  const [detailsJobId, setDetailsJobId] = createSignal<number | undefined>(undefined);
+  /** Bumped on open/close/replace so a late Details fetch cannot write. */
+  let detailsEpoch = 0;
+  const transferDetailInFlight = new Map<number, Promise<Observation>>();
+  const transferDetailQueued = new Set<number>();
+  const fileOutcomeInFlight = new Map<number, Promise<FileOutcomeWindow>>();
+  const fileOutcomeQueued = new Map<number, { offset: number; len: number }>();
   /** Job ids for which the errors view has been opened (failures visible). */
   const visibleErrors = new Set<number>();
   const conflict = createConflictFocus();
+
+  function dropFileOutcomes(id: number): void {
+    fileOutcomeQueued.delete(id);
+    setFileOutcomeById((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }
 
   async function send(command: Command): Promise<void> {
     if (!deps.dispatch) {
@@ -119,12 +208,171 @@ export function createQueueStore(deps: {
     return result.JobErrors;
   }
 
+  async function refreshQueueSummary(): Promise<QueueSummary> {
+    const result = await deps.query("QueueSummary");
+    if (!("QueueSummary" in result)) {
+      throw new Error(`expected a QueueSummary result, got ${Object.keys(result)[0]}`);
+    }
+    setQueueSummary(result.QueueSummary);
+    return result.QueueSummary;
+  }
+
+  async function refreshQueueWindow(view: QueueView, offset: number, len: number): Promise<QueueWindow> {
+    const result = await deps.query({ QueueWindow: { view, offset, len } });
+    if (!("QueueWindow" in result)) {
+      throw new Error(`expected a QueueWindow result, got ${Object.keys(result)[0]}`);
+    }
+    const setWindow = view === "Active" ? setActiveWindow : setHistoryWindow;
+    const getWindow = view === "Active" ? activeWindow : historyWindow;
+    const prev = getWindow() ?? { jobs: [], total: 0 };
+    setWindow(mergeQueueWindowPage(prev, { jobs: result.QueueWindow.jobs, offset, total: result.QueueWindow.total }));
+    return result.QueueWindow;
+  }
+
+  async function loadTransferDetail(id: number): Promise<Observation> {
+    const epoch = detailsEpoch;
+    const forDetails = detailsJobId() === id;
+    const result = await deps.query({ TransferDetail: { job: id } });
+    if (!("TransferDetail" in result)) {
+      throw new Error(`expected a TransferDetail result, got ${Object.keys(result)[0]}`);
+    }
+    if (forDetails && (detailsEpoch !== epoch || detailsJobId() !== id)) {
+      return result.TransferDetail;
+    }
+    setTransferDetailById((prev) => ({ ...prev, [id]: result.TransferDetail }));
+    return result.TransferDetail;
+  }
+
+  async function refreshTransferDetail(id: number): Promise<Observation> {
+    const existing = transferDetailInFlight.get(id);
+    if (existing) {
+      transferDetailQueued.add(id);
+      return existing;
+    }
+    const run = (async () => {
+      try {
+        return await loadTransferDetail(id);
+      } finally {
+        transferDetailInFlight.delete(id);
+        if (transferDetailQueued.delete(id)) {
+          void refreshTransferDetail(id);
+        }
+      }
+    })();
+    transferDetailInFlight.set(id, run);
+    return run;
+  }
+
+  async function loadFileOutcomeWindow(
+    id: number,
+    offset: number,
+    len: number,
+  ): Promise<FileOutcomeWindow> {
+    const epoch = detailsEpoch;
+    const result = await deps.query({ FileOutcomeWindow: { job: id, offset, len } });
+    if (!("FileOutcomeWindow" in result)) {
+      throw new Error(`expected a FileOutcomeWindow result, got ${Object.keys(result)[0]}`);
+    }
+    const page = result.FileOutcomeWindow;
+    if (detailsEpoch !== epoch) {
+      return page;
+    }
+    setFileOutcomeById((prev) => {
+      const existing = prev[id];
+      if (existing !== undefined && page.generation < existing.generation) {
+        return prev;
+      }
+      const sameGeneration = existing !== undefined && page.generation === existing.generation;
+      const rows =
+        offset === 0 || existing === undefined || !sameGeneration
+          ? page.rows
+          : [...existing.rows.slice(0, offset), ...page.rows];
+      return { ...prev, [id]: { ...page, rows } };
+    });
+    return page;
+  }
+
+  async function refreshFileOutcomeWindow(
+    id: number,
+    offset: number,
+    len: number,
+  ): Promise<FileOutcomeWindow> {
+    const existing = fileOutcomeInFlight.get(id);
+    if (existing) {
+      fileOutcomeQueued.set(id, { offset, len });
+      return existing;
+    }
+    const epoch = detailsEpoch;
+    const run = (async () => {
+      try {
+        return await loadFileOutcomeWindow(id, offset, len);
+      } finally {
+        fileOutcomeInFlight.delete(id);
+        const queued = fileOutcomeQueued.get(id);
+        if (queued !== undefined) {
+          fileOutcomeQueued.delete(id);
+          if (detailsEpoch === epoch) {
+            void refreshFileOutcomeWindow(id, queued.offset, queued.len);
+          }
+        }
+      }
+    })();
+    fileOutcomeInFlight.set(id, run);
+    return run;
+  }
+
+  async function acknowledgeIssues(jobId: number, version: number): Promise<void> {
+    await send({ AcknowledgeIssues: { job: jobId, version } });
+  }
+
+  function closeDetails(): void {
+    detailsEpoch += 1;
+    const closed = detailsJobId();
+    setDetailsJobId(undefined);
+    if (closed !== undefined) {
+      dropFileOutcomes(closed);
+    }
+  }
+
   async function onJobUpdated(jobId: number): Promise<void> {
     const tasks: Promise<unknown>[] = [refreshJobs(), refreshJob(jobId), refreshUndo()];
     if (visibleErrors.has(jobId)) {
       tasks.push(refreshJobErrors(jobId));
     }
+    if (panelOpen()) {
+      const active = activeWindow();
+      if (active !== undefined) {
+        tasks.push(refreshQueueWindow("Active", 0, Math.max(active.jobs.length, 1)));
+      }
+      const history = historyWindow();
+      if (history !== undefined) {
+        tasks.push(refreshQueueWindow("History", 0, Math.max(history.jobs.length, 1)));
+      }
+      for (const id of queueSummary()?.featured ?? []) {
+        tasks.push(refreshTransferDetail(id));
+      }
+    }
+    const details = detailsJobId();
+    if (details === jobId) {
+      tasks.push(refreshTransferDetail(details));
+      const outcomes = fileOutcomeById()[details];
+      if (outcomes !== undefined) {
+        tasks.push(refreshFileOutcomeWindow(details, 0, Math.max(outcomes.rows.length, 1)));
+      }
+    }
     await Promise.all(tasks);
+    // Authoritative state has landed for this job: a plain pending mark is
+    // now stale and clears. A refusal's error text is a fact worth keeping
+    // on screen — it persists until the user tries the control again
+    // (`runJobAction` overwrites it below), not until the next unrelated
+    // authoritative snapshot.
+    setPendingActions((prev) => {
+      const current = prev[jobId];
+      if (!current || current.error) return prev;
+      const next = { ...prev };
+      delete next[jobId];
+      return next;
+    });
   }
 
   async function runJobAction(info: JobInfo, action: JobAction): Promise<void> {
@@ -133,12 +381,21 @@ export function createQueueStore(deps: {
       return;
     }
     if (action === "reopenConflict") {
+      closeDetails();
       conflict.reopen(info.id);
       return;
     }
     const command = commandForAction(info.id, action);
-    if (command) {
+    if (!command) return;
+    setPendingActions((prev) => ({ ...prev, [info.id]: { action } }));
+    try {
       await send(command);
+    } catch (err) {
+      setPendingActions((prev) => ({
+        ...prev,
+        [info.id]: { action, error: err instanceof Error ? err.message : String(err) },
+      }));
+      throw err;
     }
   }
 
@@ -163,15 +420,43 @@ export function createQueueStore(deps: {
     undo,
     job: (id) => () => jobById()[id],
     jobErrors: (id) => () => errorsById()[id],
+    queueSummary,
+    queueWindow: (view) => (view === "Active" ? activeWindow : historyWindow),
+    refreshQueueWindow,
+    transferDetail: (id) => () => transferDetailById()[id],
+    pendingActions,
     panelOpen,
-    openPanel: () => setPanelOpen(true),
-    closePanel: () => setPanelOpen(false),
+    panelFocusJobId,
+    openPanel: (jobId?: number) => {
+      setPanelFocusJobId(jobId);
+      setPanelOpen(true);
+    },
+    closePanel: () => {
+      setPanelFocusJobId(undefined);
+      setPanelOpen(false);
+    },
+    detailsJobId,
+    openDetails: async (jobId: number) => {
+      detailsEpoch += 1;
+      const previous = detailsJobId();
+      if (previous !== undefined && previous !== jobId) {
+        dropFileOutcomes(previous);
+      }
+      setDetailsJobId(jobId);
+      await refreshTransferDetail(jobId);
+    },
+    closeDetails,
     focusedConflictId: conflict.focusedId,
     remainingParked: () => remainingParkedCount(jobs(), conflict.focusedId()),
     refreshJobs,
     refreshUndo,
     refreshJob,
     refreshJobErrors,
+    refreshQueueSummary,
+    refreshTransferDetail,
+    fileOutcomeWindow: (id) => () => fileOutcomeById()[id],
+    refreshFileOutcomeWindow,
+    acknowledgeIssues,
     runUndo,
     onJobUpdated,
     pauseJob: (id) => send({ PauseJob: { job: id } }),

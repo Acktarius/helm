@@ -198,6 +198,9 @@ mod tests {
             skipped: 0,
             parked_on: None,
             awaiting_resume: false,
+            // Fixtures for jobs that never settled in this process, or
+            // whose finish time is not what the test is about.
+            finish_time: None,
         }
     }
 

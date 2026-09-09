@@ -209,6 +209,16 @@
   --accent-edge: oklch(0.85 0.13 80);
   --focus-ring: oklch(0.8 0.13 80 / 0.4);
   --danger: oklch(0.72 0.16 25);
+  /* Attention: "this needs your decision" (a parked conflict, an unreviewed
+     terminal failure) — distinct from `--danger` ("something failed") and
+     from `--accent` (keyboard focus/active-pane identity, deliberately
+     reserved — see this block's own `--accent` comment). Operations-queue
+     concept art (`design/workspace-refresh/operations-queue.png`, not one of
+     the three measured/binding references) draws this role amber; chosen
+     here at hue 45 — between `--danger`'s 25 and `--accent`'s 80 — so all
+     three read as separate colours side by side rather than a warm blend.
+     Contrast-gated same as `--danger` (`scripts/check-contrast.mjs`'s PAIRS). */
+  --attention: oklch(0.76 0.15 45);
 
   /* Action blue: the "do the thing" channel — the primary button fill, the
      function-key caps, the progress fill. Deliberately NOT the accent: the
@@ -402,6 +412,13 @@
      smallest step that clears it (4.87/4.70/4.50:1). Not in the September 6
      enumerated set; signed off separately September 7 (VISUAL-CONTRACT.md). */
   --danger: oklch(0.5712 0.1941 19.4);
+  /* Attention role — see the default `:root` block's `--attention` comment.
+     Not a reference measurement; hue 45 kept between `--danger`'s 19.4 and
+     `--accent`'s 60 for the same "read as three colours" reason, darkened to
+     clear 4.5:1 on all three light surfaces the same way `--danger` above
+     was. Kept byte-identical in the system-mode block below —
+     `scripts/check-contrast.mjs`'s light-block parity check enforces that. */
+  --attention: oklch(0.555 0.16 45);
 
   --action: oklch(0.5151 0.2069 259.7);
   --action-hover: oklch(0.4751 0.19 259.7);
@@ -488,6 +505,13 @@
        smallest step that clears it (4.87/4.70/4.50:1). Not in the September 6
        enumerated set; signed off separately September 7 (VISUAL-CONTRACT.md). */
     --danger: oklch(0.5712 0.1941 19.4);
+    /* Attention role — see the default `:root` block's `--attention` comment.
+       Not a reference measurement; hue 45 kept between `--danger`'s 19.4 and
+       `--accent`'s 60 for the same "read as three colours" reason, darkened to
+       clear 4.5:1 on all three light surfaces the same way `--danger` above
+       was. Kept byte-identical in the system-mode block below —
+       `scripts/check-contrast.mjs`'s light-block parity check enforces that. */
+    --attention: oklch(0.555 0.16 45);
 
     --action: oklch(0.5151 0.2069 259.7);
     --action-hover: oklch(0.4751 0.19 259.7);
@@ -573,6 +597,12 @@
      step that clears it (4.74/4.52/4.82:1). Not in the September 6 enumerated
      set; signed off separately September 7 (VISUAL-CONTRACT.md). */
   --danger: oklch(0.6306 0.2068 25.7);
+  /* Attention role — see the default `:root` block's `--attention` comment.
+     Not a reference measurement; hue 50 kept between `--danger`'s 25.7 and
+     `--accent`'s 82.9. Night's ink surfaces clear 4.5:1 with room to spare
+     the same way `--danger`/`--accent` already do here, so no correction
+     step was needed. */
+  --attention: oklch(0.72 0.15 50);
 
   /* Corrected the same way: the measured (59,126,233) is 4.44:1 on the
      shortcut bar, where the F-key caps are drawn as text. Lightened by the

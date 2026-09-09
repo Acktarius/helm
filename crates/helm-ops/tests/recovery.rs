@@ -483,3 +483,39 @@ fn a_terminal_jobs_acknowledgement_does_not_survive_a_restart() {
         "acknowledgement is session-scoped and must not survive a restart"
     );
 }
+
+// ------------------------------------------------------------ finish time ---
+
+/// A job recovered already-terminal — fully settled before the crash, then a
+/// durable `Terminal` checkpoint written for it, exactly like
+/// `a_terminal_jobs_acknowledgement_does_not_survive_a_restart`'s fixture —
+/// has **no** finish time, even though it does get a (best-effort,
+/// submission-order) `terminal_sequence` so it still sorts into History. The
+/// old journal recorded no wall-clock moment for it, and there is no honest
+/// way to invent one: not the recovery time (that is when the *process*
+/// restarted, not when the job finished), not zero. Same honesty rule as
+/// `ElapsedTime::Unavailable` and `FileOutcomeRow::Expired`.
+#[test]
+fn a_recovered_terminal_job_reports_no_finish_time() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = journal_path(&dir);
+    write_partial_copy_journal(&path, 1, 3, 3);
+    append_line(
+        &path,
+        &serde_json::json!({ "Terminal": { "job": 1, "state": "Completed" } }),
+    );
+
+    let engine = open_recovered(&dir);
+    let id = JobId::new(1);
+    let info = engine.job(id).expect("recovered job must be known");
+    assert_eq!(
+        info.state,
+        JobState::Completed,
+        "the fixture's own Terminal record must have taken effect"
+    );
+    assert_eq!(
+        info.finish_time, None,
+        "a recovered terminal job has no real finish moment to report — \
+         must be absent, not a fabricated recovery-time or zero value"
+    );
+}

@@ -1908,10 +1908,11 @@ fn to_vpaths(paths: &[VPathRepr]) -> Result<Vec<VPath>> {
 /// Map the engine's [`helm_ops::JobSummary`] onto the wire's [`JobInfo`] —
 /// the answer to `Query::Jobs`/`Query::Job`.
 ///
-/// Field for field, with two type changes and nothing else: `verb` is a
+/// Field for field, with three type changes and nothing else: `verb` is a
 /// `&'static str` in the engine (a label it owns) and an owned `String` on the
-/// wire (which cannot borrow), and `parked_on` becomes [`JobConflict`] — see
-/// [`to_api_job_conflict`].
+/// wire (which cannot borrow), `parked_on` becomes [`JobConflict`] — see
+/// [`to_api_job_conflict`] — and `finish_time` becomes milliseconds since the
+/// Unix epoch — see [`to_api_finish_time`].
 fn to_api_job_info(summary: &helm_ops::JobSummary) -> JobInfo {
     JobInfo {
         id: summary.id,
@@ -1923,7 +1924,26 @@ fn to_api_job_info(summary: &helm_ops::JobSummary) -> JobInfo {
         skipped: summary.skipped,
         parked_on: summary.parked_on.as_ref().map(to_api_job_conflict),
         awaiting_resume: summary.awaiting_resume,
+        finish_time: to_api_finish_time(summary.finish_time),
     }
+}
+
+/// Map an engine [`std::time::SystemTime`] finish moment onto the wire's
+/// milliseconds-since-epoch — `None` stays `None` (not yet terminal, or a
+/// recovered/legacy job with no real finish moment; see
+/// `helm_ops::JobRecord::finish_time`'s own docs), never a fabricated `0`.
+///
+/// `duration_since(UNIX_EPOCH)` only errs for a time before the epoch, which
+/// a real wall clock never reports; `.ok()` folds that theoretical case into
+/// `None` rather than panicking (this crate denies panics on a mapping path
+/// like every other). `as_millis()` returns `u128`; a real timestamp never
+/// approaches `u64::MAX` milliseconds (that's several hundred million
+/// years), so the truncating `as u64` here is exact in practice, not a
+/// silent wrap.
+fn to_api_finish_time(finish_time: Option<std::time::SystemTime>) -> Option<u64> {
+    finish_time
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
 }
 
 /// Project the engine-owned global undo slot onto its bounded wire shape.
@@ -2051,6 +2071,7 @@ fn to_api_queue_summary(summary: &helm_ops::QueueSummary) -> ApiQueueSummary {
         active_total: summary.active_total,
         history_total: summary.history_total,
         featured: summary.featured.clone(),
+        unreviewed_issue_total: summary.unreviewed_issue_total,
         order_generation: summary.order_generation,
     }
 }

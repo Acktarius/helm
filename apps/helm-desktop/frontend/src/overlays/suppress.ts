@@ -53,6 +53,8 @@ export interface OverlayChordState {
    *  flag above is set — and for that one gap the workspace must still not
    *  see the keys the user is pressing at a dialog. */
   helpHandoffActive?: boolean;
+  /** Transfer details dialog. Workspace chords must not leak while it owns focus. */
+  transferDetailsOpen?: boolean;
 }
 
 /** True when workspace chords must not reach the resolver. */
@@ -75,6 +77,7 @@ export function shouldSuppressChords(state: OverlayChordState): boolean {
     state.fileToolOpen === true ||
     state.contextMenuOpen ||
     state.settingsMenuOpen === true ||
-    state.helpHandoffActive === true
+    state.helpHandoffActive === true ||
+    state.transferDetailsOpen === true
   );
 }

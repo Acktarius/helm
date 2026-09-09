@@ -1,24 +1,81 @@
 /**
- * Expandable job panel — every job's id, kind, state, progress, destination,
- * and state-gated controls. CompletedWithErrors is distinct and loads JobErrors.
+ * The expanded queue drawer — task 4.2, OPERATIONS.md "Expanded queue".
+ *
+ * Sticky `Active N` / `History N` tabs, an attention summary and a collapse
+ * control sit above two independently paginated lists. Opens at the top of
+ * Active every time (the whole subtree unmounts on close via the outer
+ * `<Show when={props.open}>`, same as before this task — see this module's
+ * previous doc comment/`base.css`'s `.job-panel` comment — so no local signal
+ * needs an explicit reset): task 4.2 exists because the old flat list let 100
+ * finished jobs bury the running one.
+ *
+ * Active/History pages come from `Query::QueueWindow` (bounded, independent
+ * per view — `drawerPaging.ts`), never from treating "the latest N jobs" as
+ * the whole queue. Every row lays its controls out through the fixed
+ * three-slot contract (`actionSlots.ts`) and guards activation against a
+ * mid-gesture regroup (`activation.ts`'s `resolveActivation`) exactly like
+ * the band (`ActivityRow.tsx`) does — the same already-tested rules, not a
+ * second copy of them. Row order/anchor stability across a regroup is
+ * `drawerAnchor.ts`'s `resolveDrawerAnchor`, applied to the Active tab's
+ * ordered id list.
+ *
+ * Terminal failures/errors stay linked from the attention summary
+ * (`attentionCount.ts`) without inflating the Active count — that summary
+ * counts awaiting-decision jobs and terminal-unreviewed jobs both exactly,
+ * straight from `QueueSummary.counts.awaiting_decision`/
+ * `unreviewed_issue_total` (see that module's doc comment). History rows use
+ * `historyRow.ts`'s presentation, which renders `JobInfo.finish_time` when
+ * the wire has one and "Time unavailable" for a genuinely legacy/recovered
+ * job that does not.
+ *
+ * Runtime caller: `src/main.tsx`'s `<JobPanel>` usage, fed by
+ * `createQueueStore`'s `queueWindow`/`refreshQueueWindow` (`store.ts`).
  */
-import { For, Show } from "solid-js";
-import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
+import { For, Index, Show, createEffect, createSignal, onMount } from "solid-js";
 
-import type { JobErrorWindow, JobInfo } from "../generated/api";
-import {
-  controlsFor,
-  destinationSummary,
-  formatProgress,
-  type JobAction,
-} from "./controls";
+import type { JobErrorWindow, JobInfo, Observation, QueueSummary, QueueView } from "../generated/api";
+import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
+import { actionSlots, type ActionSlot } from "./actionSlots";
+import { resolveActivation } from "./activation";
+import { isActiveJob } from "./aggregate";
+import { attentionCount, firstAttentionJobId } from "./attentionCount";
+import { isAttentionState } from "./attentionState";
+import { rowPresentation, track } from "./bandText";
+import type { JobAction } from "./controls";
+import { createDrawerResizeInteraction } from "./DrawerResizeInteraction";
+import { resolveDrawerAnchor } from "./drawerAnchor";
+import { ACTIVE_PAGE_SIZE, HISTORY_PAGE_SIZE, hasMore, loadedOfTotalText, type QueueWindowState } from "./drawerPaging";
+import { MIN_DRAWER_HEIGHT_PX, defaultDrawerHeight, clampDrawerHeight, maxDrawerHeight } from "./drawerResize";
+import { historyRowPresentation } from "./historyRow";
+import { routeDestination } from "./routeDestination";
+import type { PendingAction } from "./store";
+import { trackLabelText } from "./trackLabel";
+import { upNextJobId } from "./upNext";
+
+/** `window.innerHeight` when available; a stable fallback keeps this module import-safe outside a browser (tests, SSR-shaped tooling). */
+function getClientHeight(): number {
+  return typeof window !== "undefined" ? window.innerHeight : 800;
+}
 
 export interface JobPanelProps {
   open: boolean;
+  /** Already-resident `Query::Jobs` — used only to resolve `QueueSummary.featured` ids for the attention summary, per `attentionCount.ts`. */
   jobs: JobInfo[];
+  queueSummary: QueueSummary | undefined;
+  activeWindow: QueueWindowState | undefined;
+  historyWindow: QueueWindowState | undefined;
   remainingParked: number;
   errorsFor: (id: number) => JobErrorWindow | undefined;
+  observation: (jobId: number) => Observation | undefined;
+  onNeedTransferDetail: (jobId: number) => void;
+  pendingActions: Record<number, PendingAction>;
+  /** Details-addressed job; undefined when Queue opened the drawer with no row target. */
+  focusJobId?: number;
   onAction: (job: JobInfo, action: JobAction) => void;
+  /** Ask the caller to fetch/append one `Query::QueueWindow` page for a view. */
+  onLoadWindow: (view: QueueView, offset: number, len: number) => void;
+  onOpenDetails: (jobId: number) => void;
+  onClose: () => void;
 }
 
 /**
@@ -33,106 +90,554 @@ function EmptyQueueIcon() {
   );
 }
 
-function actionLabel(action: JobAction): string {
-  switch (action) {
+function findJob(jobs: JobInfo[] | undefined, id: number): JobInfo | undefined {
+  return jobs?.find((job) => job.id === id);
+}
+
+function slotLabel(slot: ActionSlot): string {
+  switch (slot.kind) {
     case "pause":
       return "Pause";
     case "resume":
     case "resumeRecovered":
       return "Resume";
+    case "review":
+      return "Review";
     case "cancel":
       return "Cancel";
-    case "showErrors":
-      return "Errors";
-    case "reopenConflict":
-      return "Conflict";
+    case "details":
+      return "Details";
+    case "empty":
+      return "";
   }
+}
+
+function slotAction(slot: ActionSlot): JobAction | undefined {
+  switch (slot.kind) {
+    case "pause":
+      return "pause";
+    case "resume":
+      return "resume";
+    case "resumeRecovered":
+      return "resumeRecovered";
+    case "review":
+      return "reopenConflict";
+    case "cancel":
+      return "cancel";
+    case "details":
+    case "empty":
+      return undefined;
+  }
+}
+
+/** One action-cluster cell. Empty occupies the column; Details and commands capture the live job id. */
+function RowActionButton(props: {
+  jobId: number;
+  slot: ActionSlot;
+  getCurrentJobId: () => number | undefined;
+  pending?: PendingAction;
+  onJobAction: (jobId: number, action: JobAction) => void;
+  onOpenDetails: (jobId: number) => void;
+}) {
+  let captured: number | undefined;
+  const action = () => slotAction(props.slot);
+  const isPending = () => props.pending?.action === action() && !props.pending?.error;
+
+  function onPointerDown(event: { currentTarget: { setPointerCapture: (id: number) => void }; pointerId: number }): void {
+    captured = props.getCurrentJobId();
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function onKeyDown(event: { key: string }): void {
+    if (event.key === "Enter" || event.key === " ") {
+      captured = props.getCurrentJobId();
+    }
+  }
+
+  if (props.slot.kind === "empty") {
+    return <span class="job-panel__slot-empty" aria-hidden="true" />;
+  }
+
+  if (props.slot.kind === "details") {
+    return (
+      <button
+        type="button"
+        class="job-panel__btn"
+        data-action="details"
+        data-job-id={props.jobId}
+        onPointerDown={onPointerDown}
+        onKeyDown={onKeyDown}
+        onClick={() => {
+          const current = props.getCurrentJobId();
+          if (captured === undefined || captured !== current) return;
+          props.onOpenDetails(captured);
+        }}
+      >
+        <span>Details</span>
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      class="job-panel__btn"
+      classList={{
+        "job-panel__btn--danger": action() === "cancel",
+        "job-panel__btn--pending": isPending(),
+      }}
+      data-action={action()}
+      data-job-id={props.jobId}
+      aria-busy={isPending()}
+      onPointerDown={onPointerDown}
+      onKeyDown={onKeyDown}
+      onClick={() => {
+        const resolvedAction = action();
+        if (!resolvedAction || captured === undefined) return;
+        const command = resolveActivation(captured, props.getCurrentJobId(), resolvedAction);
+        if (command) props.onJobAction(captured, resolvedAction);
+      }}
+    >
+      {slotLabel(props.slot)}
+    </button>
+  );
+}
+
+/** One Active row — track, destination, current file/speed/ETA from Observation when fetched. */
+function ActiveRow(props: {
+  jobId: number;
+  jobs: JobInfo[];
+  getCurrentJobId: () => number | undefined;
+  observation: (jobId: number) => Observation | undefined;
+  onNeedTransferDetail: (jobId: number) => void;
+  pendingActions: Record<number, PendingAction>;
+  registerRow: (jobId: number, el: HTMLLIElement | null) => void;
+  onJobAction: (jobId: number, action: JobAction) => void;
+  onOpenDetails: (jobId: number) => void;
+}) {
+  const job = () => findJob(props.jobs, props.jobId);
+  const upNext = () => upNextJobId(props.jobs) === props.jobId;
+  const obs = () => props.observation(props.jobId);
+  const presentation = () => {
+    const j = job();
+    return j ? rowPresentation(j, obs(), { upNext: upNext() }) : undefined;
+  };
+  const rowTrack = () => {
+    const j = job();
+    return j ? track(j, obs()) : { kind: "indeterminate" as const };
+  };
+  const percent = () => {
+    const t = rowTrack();
+    return t.kind === "known" ? t.percent : 0;
+  };
+  const slots = () => {
+    const j = job();
+    return j ? actionSlots(j) : undefined;
+  };
+  const pending = () => props.pendingActions[props.jobId];
+
+  createEffect(() => {
+    const id = props.getCurrentJobId() ?? props.jobId;
+    if (id !== undefined) props.onNeedTransferDetail(id);
+  });
+
+  return (
+    <Show when={job()}>
+      {(currentJob) => (
+        <li
+          class="job-panel__row"
+          classList={{ "job-panel__row--attention": isAttentionState(currentJob()) }}
+          data-job-id={currentJob().id}
+          data-job-state={currentJob().state}
+          ref={(el) => props.registerRow(currentJob().id, el)}
+          tabindex="-1"
+        >
+          <div class="job-panel__meta">
+            <span class="job-panel__id">#{currentJob().id}</span>
+            <Show when={isAttentionState(currentJob())}>
+              <svg class="job-panel__attention-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                <path d={phosphorPaths.warning} />
+              </svg>
+            </Show>
+            <button
+              type="button"
+              class="job-panel__title"
+              data-action="details"
+              onClick={() => props.onOpenDetails(currentJob().id)}
+            >
+              {currentJob().verb} job {currentJob().id}
+            </button>
+            <span
+              class="job-panel__state"
+              classList={{ "job-panel__state--attention": isAttentionState(currentJob()) }}
+            >
+              {isAttentionState(currentJob()) ? `Needs attention · ${presentation()?.headline}` : presentation()?.headline}
+            </span>
+            <span class="job-panel__dest" title={routeDestination(obs())}>
+              {routeDestination(obs())}
+            </span>
+          </div>
+          <div class="job-panel__track-row">
+            <span
+              class="job-panel__track"
+              classList={{
+                "job-panel__track--not-started": rowTrack().kind === "not-started",
+                "job-panel__track--attention": isAttentionState(currentJob()),
+              }}
+              role="progressbar"
+              aria-label={`${currentJob().verb} job ${currentJob().id}`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={rowTrack().kind === "known" ? percent() : undefined}
+              aria-valuetext={
+                rowTrack().kind === "not-started"
+                  ? "Not started"
+                  : rowTrack().kind === "indeterminate"
+                    ? "Indeterminate"
+                    : `${percent()}%`
+              }
+            >
+              <Show when={rowTrack().kind === "indeterminate"}>
+                <span class="job-panel__bar job-panel__bar--indeterminate" />
+              </Show>
+              <Show when={rowTrack().kind === "known"}>
+                <span class="job-panel__bar" style={{ width: `${percent()}%` }} />
+              </Show>
+            </span>
+            <span class="job-panel__track-label">{trackLabelText(rowTrack())}</span>
+            <Show when={presentation()?.bytesText}>{(text) => <span class="job-panel__bytes">{text()}</span>}</Show>
+            <Show when={presentation()?.currentFile}>
+              {(name) => <span class="job-panel__current-file">{name()}</span>}
+            </Show>
+            <Show when={presentation()?.speedEta}>
+              {(text) => <span class="job-panel__speed-eta">{text()}</span>}
+            </Show>
+          </div>
+          <Show when={slots()}>
+            {(resolvedSlots) => (
+              <div class="job-panel__actions">
+                <RowActionButton
+                  jobId={currentJob().id}
+                  slot={resolvedSlots()[0]}
+                  getCurrentJobId={props.getCurrentJobId}
+                  pending={pending()}
+                  onJobAction={props.onJobAction}
+                  onOpenDetails={props.onOpenDetails}
+                />
+                <RowActionButton
+                  jobId={currentJob().id}
+                  slot={resolvedSlots()[1]}
+                  getCurrentJobId={props.getCurrentJobId}
+                  pending={pending()}
+                  onJobAction={props.onJobAction}
+                  onOpenDetails={props.onOpenDetails}
+                />
+                <RowActionButton
+                  jobId={currentJob().id}
+                  slot={resolvedSlots()[2]}
+                  getCurrentJobId={props.getCurrentJobId}
+                  pending={pending()}
+                  onJobAction={props.onJobAction}
+                  onOpenDetails={props.onOpenDetails}
+                />
+              </div>
+            )}
+          </Show>
+          <Show when={pending()?.error}>
+            {(error) => <div class="job-panel__error">{error()}</div>}
+          </Show>
+        </li>
+      )}
+    </Show>
+  );
+}
+
+/** One History row — "outcome, destination when known, finish time and Details"; no full progress controls. */
+function HistoryRow(props: {
+  job: JobInfo;
+  observation: (jobId: number) => Observation | undefined;
+  onNeedTransferDetail: (jobId: number) => void;
+  registerRow: (jobId: number, el: HTMLLIElement | null) => void;
+  onOpenDetails: (jobId: number) => void;
+  errorsFor: (id: number) => JobErrorWindow | undefined;
+}) {
+  const presentation = () => historyRowPresentation(props.job, props.observation(props.job.id));
+  const errors = () => props.errorsFor(props.job.id);
+
+  createEffect(() => {
+    props.onNeedTransferDetail(props.job.id);
+  });
+
+  return (
+    <li
+      class="job-panel__row"
+      data-job-id={props.job.id}
+      data-job-state={props.job.state}
+      ref={(el) => props.registerRow(props.job.id, el)}
+      tabindex="-1"
+    >
+      <div class="job-panel__meta">
+        <span class="job-panel__id">#{props.job.id}</span>
+        <span
+          class="job-panel__state"
+          classList={{ "job-panel__state--danger": props.job.state === "Failed" || props.job.state === "CompletedWithErrors" }}
+        >
+          {presentation().headline}
+        </span>
+        <span class="job-panel__dest" title={presentation().destination}>
+          {presentation().destination}
+        </span>
+        <span class="job-panel__finish-time">{presentation().finishTime}</span>
+      </div>
+      <div class="job-panel__actions">
+        <button type="button" class="job-panel__btn" data-action="details" onClick={() => props.onOpenDetails(props.job.id)}>
+          Details
+        </button>
+      </div>
+      <Show when={errors()}>
+        {(window_) => (
+          <ul class="job-panel__errors" aria-label={`Errors for job ${props.job.id}`}>
+            <For each={window_().errors}>{(err) => <li>{err.path}: {err.reason}</li>}</For>
+            <Show when={window_().total > window_().errors.length}>
+              <li>… {window_().total} total</li>
+            </Show>
+          </ul>
+        )}
+      </Show>
+    </li>
+  );
 }
 
 export function JobPanel(props: JobPanelProps) {
   return (
     <Show when={props.open}>
-      <aside id="job-panel" class="job-panel" aria-label="Job queue">
-        <Show when={props.remainingParked > 0}>
-          <p class="job-panel__badge" role="status">
-            {props.remainingParked} parked conflict
-            {props.remainingParked === 1 ? "" : "s"}
-          </p>
-        </Show>
-        <Show
-          when={props.jobs.length > 0}
-          fallback={
-            <div class="empty-state">
-              <EmptyQueueIcon />
-              <p class="empty-state__title">Queue is empty</p>
-              <p class="empty-state__hint">
-                Copy, move, or delete a file to see it appear here.
-              </p>
-            </div>
-          }
-        >
-          <ul class="job-panel__list">
-            <For each={props.jobs}>
-              {(job) => {
-                const actions = () => controlsFor(job);
-                const errors = () => props.errorsFor(job.id);
-                return (
-                  <li
-                    class="job-panel__row"
-                    classList={{
-                      "job-panel__row--errors": job.state === "CompletedWithErrors",
-                      "job-panel__row--parked": job.state === "AwaitingDecision",
-                      "job-panel__row--queued": job.state === "Queued",
-                    }}
-                    data-job-id={job.id}
-                    data-job-state={job.state}
-                  >
-                    <div class="job-panel__meta">
-                      <span class="job-panel__id">#{job.id}</span>
-                      <span class="job-panel__verb">{job.verb}</span>
-                      <span class="job-panel__state">{job.state}</span>
-                      <span class="job-panel__progress">{formatProgress(job.progress)}</span>
-                      <span class="job-panel__dest" title={destinationSummary(job)}>
-                        {destinationSummary(job)}
-                      </span>
-                    </div>
-                    <div class="job-panel__actions">
-                      <For each={actions()}>
-                        {(action) => (
-                          <button
-                            type="button"
-                            class="job-panel__btn"
-                            data-action={action}
-                            onClick={() => props.onAction(job, action)}
-                          >
-                            {actionLabel(action)}
-                          </button>
-                        )}
-                      </For>
-                    </div>
-                    <Show when={errors()}>
-                      {(window_) => (
-                        <ul class="job-panel__errors" aria-label={`Errors for job ${job.id}`}>
-                          <For each={window_().errors}>
-                            {(err) => (
-                              <li>
-                                {err.path}: {err.reason}
-                              </li>
-                            )}
-                          </For>
-                          <Show when={window_().total > window_().errors.length}>
-                            <li>… {window_().total} total</li>
-                          </Show>
-                        </ul>
-                      )}
-                    </Show>
-                  </li>
-                );
-              }}
-            </For>
-          </ul>
-        </Show>
-      </aside>
+      <JobPanelOpen {...props} />
     </Show>
+  );
+}
+
+/** Split out so every local signal below is freshly created on each open (the outer `<Show>` unmounts on close). */
+function JobPanelOpen(props: JobPanelProps) {
+  const [tab, setTab] = createSignal<QueueView>("Active");
+  const [focusedJobId, setFocusedJobId] = createSignal<number | undefined>(props.focusJobId);
+  const [pendingFocus, setPendingFocus] = createSignal(props.focusJobId !== undefined);
+  const rowEls = new Map<number, HTMLLIElement>();
+  let previousActiveOrder: number[] = [];
+
+  // Bounded, resizable height — task 4.4: defaults to roughly 40% of the
+  // client height, capped so file panes keep useful rows
+  // (`drawerResize.ts`'s `defaultDrawerHeight`/`maxDrawerHeight`). Resized by
+  // pointer and keyboard through `DrawerResizeInteraction.ts` — the same
+  // capture/filter/clamp discipline `panel/PaneSplitterInteraction.ts` uses
+  // for the pane splitter, not a hand-rolled drag handler.
+  const [heightPx, setHeightPx] = createSignal(defaultDrawerHeight(getClientHeight()));
+  const resize = createDrawerResizeInteraction({
+    getValue: heightPx,
+    getClientHeight,
+    onPreview: setHeightPx,
+    onComplete: (px) => setHeightPx(clampDrawerHeight(px, getClientHeight())),
+  });
+
+  onMount(() => {
+    props.onLoadWindow("Active", 0, ACTIVE_PAGE_SIZE);
+    props.onLoadWindow("History", 0, HISTORY_PAGE_SIZE);
+    const incoming = props.focusJobId;
+    if (incoming === undefined) return;
+    const found =
+      findJob(props.jobs, incoming) ??
+      findJob(props.activeWindow?.jobs, incoming) ??
+      findJob(props.historyWindow?.jobs, incoming);
+    if (found && !isActiveJob(found.state)) setTab("History");
+  });
+
+  const activeIds = () => props.activeWindow?.jobs.map((job) => job.id) ?? [];
+
+  function focusRowIfAllowed(jobId: number): void {
+    if (typeof document === "undefined") return;
+    const panel = document.getElementById("job-panel");
+    const active = document.activeElement;
+    const inside = !!(panel && active && panel.contains(active));
+    if (!inside && !pendingFocus()) return;
+    rowEls.get(jobId)?.focus();
+    setPendingFocus(false);
+  }
+
+  // Stable anchors through regrouping (queue-ui spec: "Regrouping SHALL
+  // preserve keyboard focus and scroll anchors by job ID"). Ordinary
+  // progress updates keep the same id order, so this is a no-op most of the
+  // time; when the order/membership actually changes, move focus only if
+  // the user is already in the drawer or just invoked Queue/Details/attention.
+  createEffect(() => {
+    const nextOrder = activeIds();
+    const resolution = resolveDrawerAnchor(previousActiveOrder, nextOrder, focusedJobId());
+    previousActiveOrder = nextOrder;
+    if (resolution.anchorJobId !== focusedJobId()) setFocusedJobId(resolution.anchorJobId);
+    if (resolution.regrouped && resolution.anchorJobId !== undefined) {
+      focusRowIfAllowed(resolution.anchorJobId);
+    }
+  });
+
+  const attention = () => (props.queueSummary ? attentionCount(props.queueSummary) : 0);
+
+  function jumpToAttention(): void {
+    const jobId = props.queueSummary ? firstAttentionJobId(props.queueSummary, props.jobs) : undefined;
+    if (jobId === undefined) return;
+    const job = findJob(props.jobs, jobId);
+    setPendingFocus(true);
+    setTab(job && job.state === "AwaitingDecision" ? "Active" : "History");
+    setFocusedJobId(jobId);
+    queueMicrotask(() => focusRowIfAllowed(jobId));
+  }
+
+  return (
+    <aside id="job-panel" class="job-panel" aria-label="Operations" style={{ height: `${heightPx()}px` }}>
+      <div
+        class="job-panel__resize-handle"
+        role="separator"
+        aria-label="Resize operations drawer"
+        aria-orientation="horizontal"
+        aria-valuemin={MIN_DRAWER_HEIGHT_PX}
+        aria-valuemax={maxDrawerHeight(getClientHeight())}
+        aria-valuenow={heightPx()}
+        aria-valuetext={`${heightPx()}px`}
+        tabindex="0"
+        onPointerDown={resize.onPointerDown}
+        onPointerMove={resize.onPointerMove}
+        onPointerUp={resize.onPointerUp}
+        onPointerCancel={resize.onPointerCancel}
+        onKeyDown={resize.onKeyDown}
+      />
+      <div class="job-panel__header">
+        <div class="job-panel__tabs" role="tablist" aria-label="Operations views">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab() === "Active"}
+            class="job-panel__tab"
+            classList={{ "job-panel__tab--active": tab() === "Active" }}
+            onClick={() => setTab("Active")}
+          >
+            Active {props.queueSummary?.active_total ?? props.activeWindow?.total ?? 0}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab() === "History"}
+            class="job-panel__tab"
+            classList={{ "job-panel__tab--active": tab() === "History" }}
+            onClick={() => setTab("History")}
+          >
+            History {props.queueSummary?.history_total ?? props.historyWindow?.total ?? 0}
+          </button>
+        </div>
+        <Show when={attention() > 0}>
+          <button type="button" class="job-panel__attention-summary" onClick={jumpToAttention}>
+            <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+              <path d={phosphorPaths.warning} />
+            </svg>
+            <span>
+              {attention()} needs attention
+            </span>
+          </button>
+        </Show>
+        <button type="button" class="job-panel__collapse" aria-label="Collapse operations" onClick={() => props.onClose()}>
+          <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+            <path d={phosphorPaths.caretUp} />
+          </svg>
+        </button>
+      </div>
+
+      <Show when={props.remainingParked > 0}>
+        <p class="job-panel__badge" role="status">
+          {props.remainingParked} parked conflict{props.remainingParked === 1 ? "" : "s"}
+        </p>
+      </Show>
+
+      <div class="job-panel__body" role="tabpanel">
+        <Show when={tab() === "Active"}>
+          <Show
+            when={activeIds().length > 0}
+            fallback={
+              <div class="empty-state">
+                <EmptyQueueIcon />
+                <p class="empty-state__title">No active operations</p>
+                <p class="empty-state__hint">
+                  <button type="button" class="job-panel__link" onClick={() => setTab("History")}>
+                    View History
+                  </button>
+                </p>
+              </div>
+            }
+          >
+            <ul class="job-panel__list">
+              <Index each={activeIds()}>
+                {(jobId, index) => (
+                  <ActiveRow
+                    jobId={jobId()}
+                    jobs={props.activeWindow?.jobs ?? []}
+                    getCurrentJobId={() => activeIds()[index]}
+                    observation={props.observation}
+                    onNeedTransferDetail={props.onNeedTransferDetail}
+                    pendingActions={props.pendingActions}
+                    registerRow={(id, el) => {
+                      if (el) rowEls.set(id, el);
+                      else rowEls.delete(id);
+                    }}
+                    onJobAction={(id, action) => {
+                      const job = findJob(props.activeWindow?.jobs, id);
+                      if (job) props.onAction(job, action);
+                    }}
+                    onOpenDetails={props.onOpenDetails}
+                  />
+                )}
+              </Index>
+            </ul>
+            <Show when={props.activeWindow && hasMore(props.activeWindow)}>
+              <button
+                type="button"
+                class="job-panel__load-more"
+                onClick={() => props.onLoadWindow("Active", props.activeWindow?.jobs.length ?? 0, ACTIVE_PAGE_SIZE)}
+              >
+                Load more ({props.activeWindow ? loadedOfTotalText(props.activeWindow) : "0 loaded"})
+              </button>
+            </Show>
+          </Show>
+        </Show>
+
+        <Show when={tab() === "History"}>
+          <Show
+            when={(props.historyWindow?.jobs.length ?? 0) > 0}
+            fallback={<p class="empty-state__title">No history yet</p>}
+          >
+            <ul class="job-panel__list">
+              <For each={props.historyWindow?.jobs ?? []}>
+                {(job) => (
+                  <HistoryRow
+                    job={job}
+                    observation={props.observation}
+                    onNeedTransferDetail={props.onNeedTransferDetail}
+                    registerRow={(id, el) => {
+                      if (el) rowEls.set(id, el);
+                      else rowEls.delete(id);
+                    }}
+                    onOpenDetails={props.onOpenDetails}
+                    errorsFor={props.errorsFor}
+                  />
+                )}
+              </For>
+            </ul>
+            <Show when={props.historyWindow && hasMore(props.historyWindow)}>
+              <button
+                type="button"
+                class="job-panel__load-more"
+                onClick={() => props.onLoadWindow("History", props.historyWindow?.jobs.length ?? 0, HISTORY_PAGE_SIZE)}
+              >
+                Load more ({props.historyWindow ? loadedOfTotalText(props.historyWindow) : "0 loaded"})
+              </button>
+            </Show>
+          </Show>
+        </Show>
+      </div>
+    </aside>
   );
 }

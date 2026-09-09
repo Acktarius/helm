@@ -24,18 +24,18 @@
 
 ## 4. Replace the band and expanded queue
 
-- [ ] 4.1 Implement idle/single/two/many band modes from authoritative summary data, explicit Overall labels, truthful tracks/counts and separate Queue/Details targets; preserve availability-honest global Undo.
-- [ ] 4.2 Implement Active/History tabs with sticky counts, initial active-first position, bounded pagination, stable anchors and issue links; keep terminal errors discoverable without inflating active counts.
-- [ ] 4.3 Implement per-row tracks and fixed Details / Pause-Resume-Review / Cancel slots, command pending/refusal feedback and ID-safe activation through regrouping; make the regressions in 1.2 pass.
-- [ ] 4.4 Add bounded drawer sizing with pointer/keyboard resize, narrow-window row wrapping and safe focus order; retain useful file-pane space and existing command gateway coverage.
+- [x] 4.1 Implement idle/single/two/many band modes from authoritative summary data, explicit Overall labels, truthful tracks/counts and separate Queue/Details targets; preserve availability-honest global Undo.
+- [x] 4.2 Implement Active/History tabs with sticky counts, initial active-first position, bounded pagination, stable anchors and issue links; keep terminal errors discoverable without inflating active counts.
+- [x] 4.3 Implement per-row tracks and fixed Details / Pause-Resume-Review / Cancel slots, command pending/refusal feedback and ID-safe activation through regrouping; make the regressions in 1.2 pass.
+- [x] 4.4 Add bounded drawer sizing with pointer/keyboard resize, narrow-window row wrapping and safe focus order; retain useful file-pane space and existing command gateway coverage.
 
 ## 5. Implement transfer inspection
 
-- [ ] 5.1 Add a job-addressed details dialog with route/copy-path controls, overall/current-file tracks, truthful phase/outcome counts and sampled timing; test absent/expired fields and non-copy operations.
-- [ ] 5.2 Add bounded Files/Issues tabs, retained-range/paging feedback and versioned review acknowledgement, with current-file summary independent of scroll; reuse the existing conflict/error routes.
-- [ ] 5.3 Wire open/close/completion/conflict transitions through existing overlay coordination; prove Escape/Close leaves work running, focus returns safely and only one modal focus trap is active.
-- [ ] 5.4 Coalesce authoritative refreshes for visible queue/detail windows, release detail work on close, expire visible stale timing and discard late responses; test missed-event/reconnect recovery without listing invalidation.
-- [ ] 5.5 Apply existing semantic themes and accessible labels/values, meaningful state announcements, reduced motion and 200% text adaptation; test long paths and individually addressed controls at 1024×768.
+- [x] 5.1 Add a job-addressed details dialog with route/copy-path controls, overall/current-file tracks, truthful phase/outcome counts and sampled timing; test absent/expired fields and non-copy operations.
+- [x] 5.2 Add bounded Files/Issues tabs, retained-range/paging feedback and versioned review acknowledgement, with current-file summary independent of scroll; reuse the existing conflict/error routes.
+- [x] 5.3 Wire open/close/completion/conflict transitions through existing overlay coordination; prove Escape/Close leaves work running, focus returns safely and only one modal focus trap is active.
+- [x] 5.4 Coalesce authoritative refreshes for visible queue/detail windows, release detail work on close, expire visible stale timing and discard late responses; test missed-event/reconnect recovery without listing invalidation.
+- [x] 5.5 Apply existing semantic themes and accessible labels/values, meaningful state announcements, reduced motion and 200% text adaptation; test long paths and individually addressed controls at 1024×768.
 
 ## 6. Verify the complete product and visual result
 

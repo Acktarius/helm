@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use helm_api::JobId;
 use helm_platform::trash::{OsTrash, Trash};
@@ -170,6 +170,12 @@ pub struct JobSummary {
     /// [`Engine::resume_recovered`]) before [`start_next`] may pick it up.
     /// Fresh submissions are never awaiting resume.
     pub awaiting_resume: bool,
+    /// The wall-clock moment this job settled — mirrors
+    /// [`JobRecord::finish_time`], `None` for exactly the same reason
+    /// (not yet terminal, or a recovered/legacy job that has no real finish
+    /// moment to report). History renders "Time unavailable" for the latter
+    /// rather than a fabricated timestamp.
+    pub finish_time: Option<SystemTime>,
 }
 
 /// Which paged queue view a caller wants from [`Engine::queue_window`].
@@ -237,6 +243,16 @@ pub struct QueueSummary {
     pub active_total: u64,
     pub history_total: u64,
     pub featured: Vec<JobId>,
+    /// Every terminal job whose issues are unreviewed in this engine session
+    /// (task 2.7's [`unreviewed_issues`] predicate — the exact rule
+    /// [`Self::featured`] restricts itself to a two-id cap for), not just the
+    /// ones [`Self::featured`] has room to name. `featured` stays capped at
+    /// two because it also names *which* job the band's single featured row
+    /// shows; this is the honest *count* a header needs when a third or
+    /// later unreviewed terminal job would otherwise go uncounted. Computed
+    /// with the identical predicate `Engine::has_unreviewed_issues` answers
+    /// per-job — never a second definition of "unreviewed".
+    pub unreviewed_issue_total: u64,
     pub order_generation: u64,
 }
 
@@ -497,6 +513,25 @@ struct FileOutcomeEntry {
 /// own tests define their own stepped clock against this trait instead.
 pub trait Clock: Send + Sync {
     fn now(&self) -> Instant;
+
+    /// A wall-clock reading, for the one fact this crate needs to render
+    /// rather than merely compare: [`JobRecord::finish_time`], stamped once
+    /// when a job settles. `Instant` cannot answer this — it is deliberately
+    /// not tied to any epoch — so this is a second method rather than a
+    /// second trait: one seam, two readings of it, so a caller injecting a
+    /// [`Clock`] for elapsed/rate determinism (task 2.6) does not also have
+    /// to reimplement a wall-clock stub it never asked for.
+    ///
+    /// Defaulted to `SystemTime::now()` so every existing implementor —
+    /// [`SystemClock`] and this crate's own test `SteppedClock`s — keeps
+    /// compiling unchanged; only a caller that actually needs a controlled
+    /// wall-clock reading overrides it. Tests exercising finish-time facts
+    /// assert *presence*, not an exact value, so the real clock behind this
+    /// default is enough — see `queue_views.rs`/`recovery.rs`'s finish-time
+    /// tests.
+    fn wall_now(&self) -> SystemTime {
+        SystemTime::now()
+    }
 }
 
 /// The real wall clock. `Instant` is already monotonic, so this is a
@@ -508,6 +543,10 @@ pub struct SystemClock;
 impl Clock for SystemClock {
     fn now(&self) -> Instant {
         Instant::now()
+    }
+
+    fn wall_now(&self) -> SystemTime {
+        SystemTime::now()
     }
 }
 
@@ -704,6 +743,18 @@ struct JobRecord {
     /// than derived from `id` (submission order and finish order need not
     /// agree once more than one job can be in flight, or after recovery).
     terminal_sequence: Option<u64>,
+    /// The wall-clock moment this job settled, stamped once by
+    /// [`Shared::note_order`] in the same branch that stamps
+    /// [`Self::terminal_sequence`] — `None` until it settles, exactly like
+    /// that field, and for the identical recovery reason: a job recovered
+    /// from a journal written before this field existed (or one forced
+    /// terminal by recovery itself, e.g. an inexact reopen) has no real
+    /// finish moment to report, and [`JobRecord::recovered`] leaves this
+    /// `None` rather than inventing one from the recovery time or the
+    /// best-effort `terminal_sequence` recovery stamps instead. A displayable
+    /// timestamp, so [`crate::Clock::wall_now`] — not [`crate::Clock::now`],
+    /// which is deliberately not tied to any epoch — is the source.
+    finish_time: Option<SystemTime>,
     /// True while a worker is inside `execute_pack_members` for this job's
     /// current batch — reading is done, the archive encode-and-publish is
     /// in flight. The only runtime writer is `run_job`, which sets it just
@@ -1240,6 +1291,13 @@ impl JobRecord {
             // returns; a fresh submission always starts `None` and gets its
             // real one from `Shared::note_order`.
             terminal_sequence: None,
+            // Same honesty rule, same reason: the old journal recorded no
+            // wall-clock finish moment either, and the best-effort
+            // `terminal_sequence` stamped right after this returns is an
+            // order, not a time — there is nothing to derive a real
+            // timestamp from without inventing one (see this field's own
+            // docs on `JobRecord`).
+            finish_time: None,
             // A crash cannot leave a job mid-finalize durably — that window
             // exists only inside one live worker call and is never journaled.
             finalizing: false,
@@ -1289,6 +1347,7 @@ impl JobRecord {
             skipped: self.skipped,
             parked_on: self.parked_on.clone(),
             awaiting_resume: self.awaiting_resume,
+            finish_time: self.finish_time,
         }
     }
 
@@ -1704,6 +1763,7 @@ fn reverse_job_record(
         reverse_items: Some(items),
         order_group: active_group(JobState::Queued, awaiting_resume),
         terminal_sequence: None,
+        finish_time: None,
         finalizing: false,
         // `run_reverse_job` never calls `ctx.progress` or classifies a
         // reversed action as file-shaped — an undo job's route is always
@@ -1797,9 +1857,16 @@ impl Shared {
     /// `resolve_conflict`, the `start_*` functions' Queued→Running claim, and
     /// bulk/one-job `resume_recovered`.
     ///
-    /// Stamps [`JobRecord::terminal_sequence`] the first time a job's group
-    /// becomes [`ActiveGroup::Terminal`]. Idempotent: calling it again on an
-    /// already-terminal, already-stamped record is a no-op.
+    /// Stamps [`JobRecord::terminal_sequence`] and [`JobRecord::finish_time`]
+    /// the first time a job's group becomes [`ActiveGroup::Terminal`].
+    /// Idempotent: calling it again on an already-terminal, already-stamped
+    /// record is a no-op — so a job settling for real in this session always
+    /// gets a real [`Clock::wall_now`] reading here, exactly once, and a
+    /// recovered terminal record (whose `terminal_sequence` a different code
+    /// path already stamped directly, bypassing this method — see
+    /// `Engine::open_with_optional_provider_identity`) never has this branch
+    /// run for it at all, so `finish_time` stays the `None` `JobRecord::recovered`
+    /// left it at.
     fn note_order(&self, record: &mut JobRecord) {
         let group = active_group(record.state, record.awaiting_resume);
         if group != record.order_group {
@@ -1808,6 +1875,7 @@ impl Shared {
         }
         if group == ActiveGroup::Terminal && record.terminal_sequence.is_none() {
             record.terminal_sequence = Some(self.next_terminal_seq.fetch_add(1, Ordering::Relaxed));
+            record.finish_time = Some(self.clock.wall_now());
         }
     }
 
@@ -2524,6 +2592,7 @@ impl Engine {
             reverse_items: None,
             order_group: ActiveGroup::Queued,
             terminal_sequence: None,
+            finish_time: None,
             finalizing: false,
             current_item: None,
             files_total: count_file_items(plan.items()),
@@ -2832,6 +2901,7 @@ impl Engine {
         let mut counts = QueueStateCounts::default();
         let mut active_total = 0u64;
         let mut history_total = 0u64;
+        let mut unreviewed_issue_total = 0u64;
         for record in jobs.values() {
             match record.state {
                 JobState::Queued => counts.queued += 1,
@@ -2847,6 +2917,12 @@ impl Engine {
                 history_total += 1;
             } else {
                 active_total += 1;
+            }
+            // The exact count, unbounded by `featured`'s two-id cap — same
+            // predicate `has_unreviewed_issues`/`featured`'s own filter use,
+            // counted here rather than derived from `featured` afterwards.
+            if unreviewed_issues(record) {
+                unreviewed_issue_total += 1;
             }
         }
         // A terminal job is only ever a featured candidate while its issues
@@ -2880,6 +2956,7 @@ impl Engine {
             active_total,
             history_total,
             featured,
+            unreviewed_issue_total,
             order_generation,
         }
     }

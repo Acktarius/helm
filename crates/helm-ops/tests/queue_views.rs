@@ -11,7 +11,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use helm_ops::{
     ConflictDecision, ConflictPolicy, Engine, JobRequest, JobSpec, JobState, QueueView, QueueWindow,
@@ -692,4 +692,64 @@ fn paging_past_the_end_returns_empty_with_the_true_total_and_honors_length() {
     gate.open();
     engine.wait(running);
     engine.wait(queued);
+}
+
+// ------------------------------------------------------------ finish time ---
+
+/// A job that genuinely settles in this session gets a real wall-clock
+/// finish time — bracketed against `SystemTime::now()` taken just before and
+/// after the wait, rather than pinned to an exact value: this crate's own
+/// `Clock::wall_now` docs are explicit that a finish-time test asserts
+/// *presence*, never a controlled/fake reading (elapsed/rate math is what
+/// `Clock::now`'s injectable `Instant` is for).
+#[test]
+fn a_job_that_settles_this_session_gets_a_real_wall_clock_finish_time() {
+    let vfs = many_sources(1);
+    let engine = Engine::new(Arc::clone(&vfs) as Arc<_>, |_| {});
+    let id = engine
+        .submit(JobSpec::new(
+            copy_one("/src0.bin", "/dst0"),
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit copy");
+
+    let before = SystemTime::now();
+    assert_eq!(engine.wait(id), Some(JobState::Completed));
+    let after = SystemTime::now();
+
+    let finish_time = engine
+        .job(id)
+        .expect("job exists")
+        .finish_time
+        .expect("a job that settled this session must report a finish time");
+    assert!(
+        finish_time >= before && finish_time <= after,
+        "finish_time must be a real, current wall-clock reading; got {finish_time:?}, \
+         expected inside [{before:?}, {after:?}]"
+    );
+}
+
+/// A job still running — genuinely not yet terminal — has no finish time.
+/// Not a fabricated "now": the field must stay `None` until the job actually
+/// settles.
+#[test]
+fn a_job_still_running_has_no_finish_time_yet() {
+    let vfs = many_sources(1);
+    let (engine, gate) = gated_engine(&vfs, Held::Write, 0);
+    let id = engine
+        .submit(JobSpec::new(
+            copy_one("/src0.bin", "/dst0"),
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit copy");
+    until("the write to be held", || gate.arrivals() >= 1);
+
+    assert_eq!(
+        engine.job(id).expect("job exists").finish_time,
+        None,
+        "a still-running job has not settled yet"
+    );
+
+    gate.open();
+    engine.wait(id);
 }

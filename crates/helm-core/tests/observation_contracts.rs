@@ -971,3 +971,117 @@ fn transfer_detail_generation_matches_the_jobs_own_info_and_tracks_a_real_change
          generation apart from a fixed one"
     );
 }
+
+// -------------------------------------------------------- finish_time ---
+
+/// `JobInfo::finish_time` is absent while a job is still active, and a real
+/// wall-clock reading — bracketed, not pinned — once `dispatch.rs` maps its
+/// settled `helm_ops::JobSummary` onto the wire. Proves the mapping
+/// (`to_api_job_info`/`to_api_finish_time`), not just the engine field
+/// `helm-ops`'s own `queue_views.rs` already covers.
+#[test]
+fn job_info_finish_time_is_absent_while_running_and_a_real_reading_once_settled() {
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/panes")
+            .file_with_content("/a.txt", b"hello".to_vec())
+            .dir("/out")
+            .build(),
+    );
+    let (mut wire, gate) = gated_wire(&vfs, 0);
+    let job = wire.submit(copy_one("/a.txt", "/out"), ConflictPolicy::Fail);
+    until("the destination write to be held", || gate.arrivals() >= 1);
+
+    let info_while_running = match wire
+        .ask(Query::Job { job })
+        .expect("Query::Job must answer while the job is active")
+    {
+        QueryResult::Job(Some(info)) => info,
+        other => panic!("expected QueryResult::Job(Some(_)), got {other:?}"),
+    };
+    assert_eq!(
+        info_while_running.finish_time, None,
+        "a running job has not settled yet"
+    );
+
+    let before_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("real clock")
+        .as_millis() as u64;
+    gate.open();
+    assert_eq!(wire.wait(job), JobState::Completed);
+    let after_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("real clock")
+        .as_millis() as u64;
+
+    let info_after = match wire
+        .ask(Query::Job { job })
+        .expect("Query::Job must answer once the job is terminal")
+    {
+        QueryResult::Job(Some(info)) => info,
+        other => panic!("expected QueryResult::Job(Some(_)), got {other:?}"),
+    };
+    let finish_time = info_after
+        .finish_time
+        .expect("a job that settled must carry a wire finish_time");
+    assert!(
+        (before_ms..=after_ms).contains(&finish_time),
+        "finish_time must be a real, current wall-clock reading in \
+         milliseconds; got {finish_time}, expected inside [{before_ms}, {after_ms}]"
+    );
+}
+
+// ------------------------------------------------- unreviewed_issue_total ---
+
+/// `QueueSummary.featured` caps at two ids, but the header's attention count
+/// must not undercount past that cap — proved through the API
+/// (`Query::QueueSummary`'s `unreviewed_issue_total`), the wire counterpart
+/// of `helm-ops`'s own
+/// `queue_summary_unreviewed_issue_total_counts_every_unreviewed_terminal_job_past_the_featured_cap`.
+/// Three independently-failing jobs, so the true count (3) is provably past
+/// what two `featured` ids could ever represent.
+#[test]
+fn queue_summary_unreviewed_issue_total_through_the_api_counts_past_the_featured_cap() {
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/panes")
+            .file_with_content("/a1.bin", payload(10))
+            .file_with_content("/a2.bin", payload(10))
+            .file_with_content("/a3.bin", payload(10))
+            .dir("/out")
+            .build(),
+    );
+    for path in ["/a1.bin", "/a2.bin", "/a3.bin"] {
+        vfs.schedule(
+            FaultRule::fail(
+                OpKind::Read,
+                VfsError::Io {
+                    message: "disk error".to_owned(),
+                },
+            )
+            .on_path(&vp(path)),
+        );
+    }
+    let mut wire = Wire::new(&vfs);
+
+    for path in ["/a1.bin", "/a2.bin", "/a3.bin"] {
+        let job = wire.submit(copy_one(path, "/out"), ConflictPolicy::Fail);
+        assert_eq!(wire.wait(job), JobState::CompletedWithErrors);
+    }
+
+    let summary = match wire
+        .ask(Query::QueueSummary)
+        .expect("Query::QueueSummary must answer")
+    {
+        QueryResult::QueueSummary(summary) => summary,
+        other => panic!("expected QueryResult::QueueSummary, got {other:?}"),
+    };
+    assert_eq!(
+        summary.unreviewed_issue_total, 3,
+        "all three terminal jobs have unreviewed issues; featured's own \
+         two-id cap must not leak into this count: featured={:?}",
+        summary.featured
+    );
+    assert!(summary.featured.len() <= 2);
+}

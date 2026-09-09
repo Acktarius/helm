@@ -2088,6 +2088,13 @@ pub struct JobInfo {
     /// True when the job reopened from a journal and still needs
     /// [`Command::ResumeRecovered`] before a worker may start it.
     pub awaiting_resume: bool,
+    /// Wall-clock milliseconds since the Unix epoch when this job settled —
+    /// wire mirror of `helm_ops::JobSummary::finish_time`. `None` for a job
+    /// not yet terminal, and — the honest case History exists to render as
+    /// "Time unavailable" rather than a guess — for a job recovered from a
+    /// journal written before this field existed, which has no real finish
+    /// moment to report.
+    pub finish_time: Option<u64>,
 }
 
 impl JobInfo {
@@ -2204,6 +2211,11 @@ pub struct QueueSummary {
     /// At most two job ids that need a look. See `helm_ops::QueueSummary`'s
     /// doc comment for the exact priority.
     pub featured: Vec<JobId>,
+    /// Every terminal job with unreviewed issues, unbounded by `featured`'s
+    /// two-id cap — wire mirror of `helm_ops::QueueSummary::unreviewed_issue_total`.
+    /// The header's attention count is this plus `counts.awaiting_decision`;
+    /// `featured` alone undercounts past two.
+    pub unreviewed_issue_total: u64,
     pub order_generation: u64,
 }
 
@@ -3836,6 +3848,7 @@ mod tests {
                 skipped: 0,
                 parked_on: None,
                 awaiting_resume: false,
+                finish_time: None,
             }]),
             query_result_job: QueryResult::Job(Some(JobInfo {
                 id: JobId::new(4),
@@ -3855,6 +3868,7 @@ mod tests {
                     existing_size: 12,
                 }),
                 awaiting_resume: false,
+                finish_time: None,
             })),
             query_result_job_errors: QueryResult::JobErrors(JobErrorWindow {
                 errors: vec![JobError {
@@ -3879,6 +3893,7 @@ mod tests {
                     skipped: 0,
                     parked_on: None,
                     awaiting_resume: false,
+                    finish_time: None,
                 }],
                 total: 1,
                 order_generation: 2,
@@ -3897,6 +3912,7 @@ mod tests {
                 active_total: 2,
                 history_total: 3,
                 featured: vec![JobId::new(6)],
+                unreviewed_issue_total: 1,
                 order_generation: 2,
             }),
             query_result_transfer_detail: QueryResult::TransferDetail(Observation {
@@ -4293,6 +4309,7 @@ mod tests {
             skipped: 1,
             parked_on: None,
             awaiting_resume: false,
+            finish_time: None,
         };
         let text = serde_json::to_string(&info).expect("serialises");
         for expected in [
@@ -4325,6 +4342,7 @@ mod tests {
             skipped,
             parked_on: None,
             awaiting_resume: false,
+            finish_time: None,
         };
 
         let skipped_only = job(JobState::CompletedWithErrors, 0, 3);
@@ -4395,6 +4413,7 @@ mod tests {
                 existing_size: 9,
             }),
             awaiting_resume: false,
+            finish_time: None,
         }));
         let answered = Command::ResolveConflict {
             job: JobId::new(1),

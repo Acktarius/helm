@@ -2784,6 +2784,15 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "finish_time": {
+          "description": "Wall-clock milliseconds since the Unix epoch when this job settled — wire mirror of `helm_ops::JobSummary::finish_time`. `None` for a job not yet terminal, and — the honest case History exists to render as \"Time unavailable\" rather than a guess — for a job recovered from a journal written before this field existed, which has no real finish moment to report.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "generation": {
           "description": "Monotonic, bumped on every observable change. A consumer compares it with the last one it saw to know whether its view is stale — which is what makes a missed [`Event::JobUpdated`] recoverable.",
           "type": "integer",
@@ -4766,7 +4775,8 @@ expression: rendered
         "counts",
         "featured",
         "history_total",
-        "order_generation"
+        "order_generation",
+        "unreviewed_issue_total"
       ],
       "properties": {
         "active_total": {
@@ -4792,6 +4802,12 @@ expression: rendered
           "minimum": 0.0
         },
         "order_generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "unreviewed_issue_total": {
+          "description": "Every terminal job with unreviewed issues, unbounded by `featured`'s two-id cap — wire mirror of `helm_ops::QueueSummary::unreviewed_issue_total`. The header's attention count is this plus `counts.awaiting_decision`; `featured` alone undercounts past two.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0

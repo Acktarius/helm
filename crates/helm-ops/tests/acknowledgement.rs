@@ -464,3 +464,68 @@ fn queue_summary_ranks_unreviewed_terminal_and_awaiting_decision_together() {
         .expect("resolve parked job");
     engine.wait(parked);
 }
+
+/// `QueueSummary.featured` caps at two ids by construction
+/// (`the_summary_stays_fixed_size_as_unfinished_jobs_grow` in
+/// `tests/queue_views.rs`), but a header's attention count must not
+/// undercount past that cap. Three independently-failing, independently
+/// unreviewed terminal jobs on one engine: `unreviewed_issue_total` must
+/// read `3`, the true count, while `featured` still names at most two.
+#[test]
+fn queue_summary_unreviewed_issue_total_counts_every_unreviewed_terminal_job_past_the_featured_cap()
+{
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/a1.bin", payload(10))
+            .file_with_content("/b1.bin", payload(20))
+            .file_with_content("/a2.bin", payload(10))
+            .file_with_content("/b2.bin", payload(20))
+            .file_with_content("/a3.bin", payload(10))
+            .file_with_content("/b3.bin", payload(20))
+            .dir("/dst")
+            .build(),
+    );
+    for path in [
+        "/a1.bin", "/b1.bin", "/a2.bin", "/b2.bin", "/a3.bin", "/b3.bin",
+    ] {
+        vfs.schedule(read_fault(path));
+    }
+    let engine = engine(&vfs);
+
+    let mut ids = Vec::new();
+    for (a, b) in [
+        ("/a1.bin", "/b1.bin"),
+        ("/a2.bin", "/b2.bin"),
+        ("/a3.bin", "/b3.bin"),
+    ] {
+        let id = engine
+            .submit(JobSpec::new(
+                JobRequest::Copy {
+                    sources: vec![vp(a), vp(b)],
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Fail,
+            ))
+            .expect("submit failing copy");
+        assert_eq!(engine.wait(id), Some(JobState::CompletedWithErrors));
+        ids.push(id);
+    }
+
+    let summary = engine.queue_summary();
+    assert_eq!(
+        summary.unreviewed_issue_total, 3,
+        "all three terminal jobs have unreviewed issues — the exact count \
+         must not be capped the way `featured` is"
+    );
+    assert!(
+        summary.featured.len() <= 2,
+        "featured itself must still stay bounded: got {:?}",
+        summary.featured
+    );
+
+    // Control: acknowledging one drops the total back to 2, proving this
+    // reads the live unreviewed state and not a fixed job count.
+    let version = engine.failures(ids[0], 0, 10).expect("failures").total;
+    engine.acknowledge_issues(ids[0], version).expect("ack");
+    assert_eq!(engine.queue_summary().unreviewed_issue_total, 2);
+}

@@ -210,6 +210,13 @@ const PAIRS = [
   ["danger", "surface-base", BODY_TEXT_FLOOR, "danger text on base surface"],
   ["danger", "surface-raised", BODY_TEXT_FLOOR, "danger text on raised surface"],
   ["danger", "surface-sunken", BODY_TEXT_FLOOR, "danger text on sunken surface"],
+  // Attention text/icon (base.css: JobPanel's attention row, ActivityRow's
+  // awaiting-decision headline) — "needs a decision", gated the same way and
+  // at the same floor as `--danger` ("something failed") above, since both
+  // render as body text/icons, not a stray underline.
+  ["attention", "surface-base", BODY_TEXT_FLOOR, "attention text on base surface"],
+  ["attention", "surface-raised", BODY_TEXT_FLOOR, "attention text on raised surface"],
+  ["attention", "surface-sunken", BODY_TEXT_FLOOR, "attention text on sunken surface"],
   // Selection (base.css .row--selected / inactive pane variant).
   ["selection-text", "selection-bg", BODY_TEXT_FLOOR, "selection text on selection fill"],
   ["text-primary", "selection-bg-inactive", BODY_TEXT_FLOOR, "primary text on inactive selection fill"],

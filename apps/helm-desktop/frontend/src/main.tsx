@@ -168,6 +168,7 @@ import { focusQuickFilter } from "./panel/quickFilterFocus";
 import { ConflictCard } from "./queue/ConflictCard";
 import { JobPanel } from "./queue/JobPanel";
 import { ActivityRow } from "./queue/ActivityRow";
+import { TransferDetails } from "./queue/TransferDetails";
 import { createQueueStore } from "./queue/store";
 import { applyDensity, applyIconSize, applyTheme } from "./theme";
 import {
@@ -3453,6 +3454,7 @@ function App(props: AppProps) {
         connectionsOpen: connectionsOpen(),
         fileToolOpen: fileToolPurpose() != null,
         contextMenuOpen: contextMenuIntent() != null,
+        transferDetailsOpen: queue.detailsJobId() != null,
       }),
       activeTab: activeTabId,
       gate: confirmDeleteGate,
@@ -3737,6 +3739,12 @@ function App(props: AppProps) {
     void onJobUpdated((job) => {
       recordEvent();
       void queue.onJobUpdated(job);
+      // The band's own authority (`QueueSummary.active_total`/`featured`) is
+      // a separate query from Jobs/Job/Undo — re-query it on the same
+      // address rather than re-deriving it from `queue.jobs()`.
+      void queue.refreshQueueSummary().catch(() => {
+        // Engine may be absent in some test fixtures; band stays idle.
+      });
       void clipboardNative.reconcile().catch(error => setMessage(String(error)));
     });
 
@@ -3759,6 +3767,9 @@ function App(props: AppProps) {
 
     void queue.refreshJobs().catch(() => {
       // Engine may be absent in some test fixtures; strip stays idle.
+    });
+    void queue.refreshQueueSummary().catch(() => {
+      // Engine may be absent in some test fixtures; band stays idle.
     });
     void queue.refreshUndo().catch(() => {
       // Engine may be absent in some test fixtures; undo stays in its loading state.
@@ -4076,14 +4087,85 @@ function App(props: AppProps) {
       <JobPanel
         open={queue.panelOpen()}
         jobs={queue.jobs()}
+        queueSummary={queue.queueSummary()}
+        activeWindow={queue.queueWindow("Active")()}
+        historyWindow={queue.queueWindow("History")()}
         remainingParked={queue.remainingParked()}
         errorsFor={(id) => queue.jobErrors(id)()}
+        observation={(jobId) => queue.transferDetail(jobId)()}
+        onNeedTransferDetail={(jobId) => {
+          void queue.refreshTransferDetail(jobId).catch(() => {
+            // Best-effort: the drawer degrades honestly when this has not landed.
+          });
+        }}
+        pendingActions={queue.pendingActions()}
+        focusJobId={queue.panelFocusJobId()}
         onAction={(job, action) => {
           void queue.runJobAction(job, action);
         }}
+        onLoadWindow={(view, offset, len) => {
+          void queue.refreshQueueWindow(view, offset, len).catch(() => {
+            // Best-effort: the drawer degrades honestly (its current loaded
+            // page stays as-is) when a page fetch fails, same as a slow
+            // first query elsewhere in this store.
+          });
+        }}
+        onOpenDetails={(jobId) => {
+          void queue.openDetails(jobId);
+        }}
+        onClose={() => queue.closePanel()}
       />
+      <Show when={queue.detailsJobId()}>
+        {(detailsId) => {
+          const detailsJob = () =>
+            queue.jobs().find((candidate) => candidate.id === detailsId()) ??
+            queue.job(detailsId())() ??
+            null;
+          return (
+            <Show when={detailsJob()}>
+              {(job) => (
+                <TransferDetails
+                  job={job()}
+                  observation={queue.transferDetail(job().id)()}
+                  pending={queue.pendingActions()[job().id]}
+                  fileOutcomes={queue.fileOutcomeWindow(job().id)()}
+                  jobErrors={queue.jobErrors(job().id)()}
+                  onClose={() => queue.closeDetails()}
+                  onAction={(target, action) => {
+                    void queue.runJobAction(target, action);
+                  }}
+                  onLoadFileOutcomes={(id, offset, len) => {
+                    void queue.refreshFileOutcomeWindow(id, offset, len).catch(() => {
+                      // Best-effort: the dialog keeps the last honest page.
+                    });
+                  }}
+                  onNeedJobErrors={(id) => {
+                    void queue.refreshJobErrors(id).catch(() => {
+                      // Best-effort: Issues stays empty until a later retry.
+                    });
+                  }}
+                  onAcknowledgeIssues={(id, version) => {
+                    void queue.acknowledgeIssues(id, version).catch(() => {
+                      // Acknowledgement is session-scoped; a refusal is not a UI crash.
+                    });
+                  }}
+                />
+              )}
+            </Show>
+          );
+        }}
+      </Show>
       <ActivityRow
+        queueSummary={queue.queueSummary()}
         jobs={queue.jobs()}
+        observation={(jobId) => queue.transferDetail(jobId)()}
+        onNeedTransferDetail={(jobId) => {
+          void queue.refreshTransferDetail(jobId).catch(() => {
+            // Best-effort: the band degrades honestly (no current file/speed/
+            // ETA) when this has not landed yet, same as a slow first query.
+          });
+        }}
+        pendingActions={queue.pendingActions()}
         panelOpen={queue.panelOpen()}
         undo={queue.undo()}
         onTogglePanel={() => {
@@ -4100,6 +4182,9 @@ function App(props: AppProps) {
           // job panel's, not a second one into the queue store.
           const job = queue.jobs().find((candidate) => candidate.id === jobId);
           if (job) void queue.runJobAction(job, action);
+        }}
+        onOpenDetails={(jobId) => {
+          void queue.openDetails(jobId);
         }}
       />
       <Show when={!fnBarHidden()}>

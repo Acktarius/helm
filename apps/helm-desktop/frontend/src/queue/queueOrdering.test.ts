@@ -39,7 +39,15 @@ const TERMINAL_STATES: JobState[] = [
 
 /** `count` terminal jobs, cycling through the mix of terminal states. */
 function terminalJobs(count: number): JobInfo[] {
-  return Array.from({ length: count }, (_, i) => job(TERMINAL_STATES[i % TERMINAL_STATES.length]));
+  return Array.from({ length: count }, (_, i) => {
+    // `noUncheckedIndexedAccess` types an index read as possibly-undefined even
+    // though the modulo makes it in-range. Assert rather than default: a silent
+    // fallback would quietly stop cycling through the terminal states, which is
+    // the one property this fixture exists to provide.
+    const state = TERMINAL_STATES[i % TERMINAL_STATES.length];
+    if (!state) throw new Error("TERMINAL_STATES must not be empty");
+    return job(state);
+  });
 }
 
 describe("splitQueue — history cannot bury active work", () => {

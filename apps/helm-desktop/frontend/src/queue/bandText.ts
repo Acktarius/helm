@@ -1,0 +1,185 @@
+/**
+ * Truthful per-row wording, track shape and current-file/speed/ETA text for
+ * the closed activity band — OPERATIONS.md "Controls and states" table.
+ *
+ * `JobInfo.progress` alone cannot tell a real zero from an unknown total
+ * (`bytes_total: 0` means both). `Query::TransferDetail`'s `Observation`
+ * (`total: WorkTotal`) can, so every function here takes it as an optional
+ * second argument: present once the band has fetched it for the job being
+ * shown, absent before that fetch lands or while it is not fetched at all
+ * (e.g. a job the band is not currently displaying). Every function
+ * degrades honestly when it is absent — no invented percentage, no
+ * placeholder filename, no fabricated rate — never a page over every active
+ * job to obtain it (`store.ts`'s `transferDetail` is a per-job, bounded
+ * fetch, called only for the at-most-two jobs a band mode names).
+ */
+import type { JobInfo, Observation, QueueStateCounts } from "../generated/api";
+import { formatBytes } from "../panel/format";
+
+/** The compact band's progress track — OPERATIONS.md: known / not-started / indeterminate. */
+export type RowTrack =
+  | { kind: "known"; percent: number }
+  | { kind: "not-started" }
+  | { kind: "indeterminate" };
+
+export interface RowPresentation {
+  /** The state text — e.g. "Running", "Paused", "notes.txt already exists". */
+  headline: string;
+  track: RowTrack;
+  /** "640 MB of 1 GB" / "Size unknown" / undefined when there is nothing truthful to say yet. */
+  bytesText?: string;
+  /** Basename only; undefined means genuinely unknown — never a placeholder. */
+  currentFile?: string;
+  /** Undefined while paused/blocked or genuinely unavailable — never invented. */
+  speedEta?: string;
+}
+
+/** The compact band's track label next to the current filename (OPERATIONS.md). */
+export const OVERALL_TRACK_LABEL = "Overall";
+
+function basename(path: string): string {
+  const segments = path.split(/[/\\]+/).filter((segment) => segment.length > 0);
+  return segments[segments.length - 1] ?? path;
+}
+
+/** "notes.txt already exists" — OPERATIONS.md's Awaiting decision example. */
+export function conflictReason(job: JobInfo): string | undefined {
+  const target = job.parked_on?.target;
+  return target ? `${basename(target)} already exists` : undefined;
+}
+
+/**
+ * `upNext` is true only when the caller has independent evidence this is the
+ * next job execution will start — the "many" mode's tier-3 featured fallback
+ * (`bandMode`'s/the engine's "next queued job") is the one case the band can
+ * assert this truthfully without paging the whole queue; single/two mode
+ * never set it.
+ */
+export function headline(
+  job: JobInfo,
+  observation: Observation | undefined,
+  opts: { upNext?: boolean } = {},
+): string {
+  switch (job.state) {
+    case "Queued":
+      if (job.awaiting_resume) return "Interrupted · Resume required";
+      return opts.upNext ? "Queued · Up next" : "Queued";
+    case "Running":
+      if (observation?.phase === "Preparing") return "Preparing files…";
+      return "Running";
+    case "Paused":
+      return "Paused";
+    case "AwaitingDecision":
+      return conflictReason(job) ?? "Waiting on a decision";
+    case "CompletedWithErrors":
+      return job.failure_count === 1
+        ? "Finished with 1 error"
+        : `Finished with ${job.failure_count} errors`;
+    case "Failed":
+      return "Failed";
+    case "Cancelled":
+      return "Cancelled";
+    case "Completed":
+      return "Completed";
+  }
+}
+
+export function track(job: JobInfo, observation?: Observation): RowTrack {
+  // Fresh queued work — never a stray leftover percentage.
+  if (job.state === "Queued" && !job.awaiting_resume) return { kind: "not-started" };
+
+  if (observation) {
+    if (observation.total === "Unknown") return { kind: "indeterminate" };
+    const total = observation.total.Known;
+    if (total <= 0) return { kind: "indeterminate" };
+    const done = observation.unit === "Bytes" ? job.progress.bytes_done : job.progress.items_done;
+    return { kind: "known", percent: Math.min(100, Math.round((done / total) * 100)) };
+  }
+
+  // Observation not loaded yet — best-effort from the bounded JobInfo
+  // counters, same honesty rule: no total means indeterminate, not zero.
+  if (job.progress.bytes_total > 0) {
+    return {
+      kind: "known",
+      percent: Math.min(100, Math.round((job.progress.bytes_done / job.progress.bytes_total) * 100)),
+    };
+  }
+  return { kind: "indeterminate" };
+}
+
+export function bytesText(job: JobInfo, observation?: Observation): string | undefined {
+  if (observation) {
+    if (observation.total === "Unknown") return "Size unknown";
+    if (observation.unit === "Bytes") {
+      return `${formatBytes(job.progress.bytes_done)} of ${formatBytes(observation.total.Known)}`;
+    }
+    return `${job.progress.items_done} of ${job.progress.items_total} items`;
+  }
+  if (job.progress.bytes_total > 0) {
+    return `${formatBytes(job.progress.bytes_done)} of ${formatBytes(job.progress.bytes_total)}`;
+  }
+  return undefined;
+}
+
+/**
+ * The current filename, or undefined — deliberately never a placeholder.
+ *
+ * Finding F127: a file under 1 MiB never emits a byte-progress callback, and
+ * starting an item sets the current file without emitting an event, so a
+ * `JobUpdated`-triggered re-query legitimately answers with no current item
+ * most of the time. Returning undefined (never "Reading…" or a stale name)
+ * is what lets the caller degrade honestly instead of inventing activity.
+ */
+export function currentFileName(observation?: Observation): string | undefined {
+  const path = observation?.current_item?.path;
+  return path ? basename(path) : undefined;
+}
+
+function formatEta(ms: number): string {
+  const totalSeconds = Math.round(ms / 1000);
+  if (totalSeconds < 60) return `About ${totalSeconds}s left`;
+  const totalMinutes = Math.round(totalSeconds / 60);
+  if (totalMinutes < 60) return `About ${totalMinutes}m left`;
+  const hours = Math.round(totalMinutes / 60);
+  return `About ${hours}h left`;
+}
+
+/** Undefined while paused or blocked (AwaitingDecision), or genuinely not yet known — never invented. */
+export function speedEtaText(job: JobInfo, observation?: Observation): string | undefined {
+  if (job.state === "Paused" || job.state === "AwaitingDecision") return undefined;
+  if (!observation) return undefined;
+  const { rate_bytes_per_sec, eta_ms } = observation.timing;
+  const parts: string[] = [];
+  if (rate_bytes_per_sec != null) parts.push(`${formatBytes(rate_bytes_per_sec)}/s`);
+  if (eta_ms != null) parts.push(formatEta(eta_ms));
+  if (parts.length > 0) return parts.join(" · ");
+  return job.state === "Running" ? "Calculating…" : undefined;
+}
+
+/**
+ * The "two"/"many" band header — OPERATIONS.md: "Shared header says
+ * '1 running · 1 queued', for example." Only non-zero groups appear, in a
+ * fixed order, so the header never claims a group that is not there.
+ */
+export function stateCountsSummary(counts: QueueStateCounts): string {
+  const parts: string[] = [];
+  if (counts.running > 0) parts.push(`${counts.running} running`);
+  if (counts.queued > 0) parts.push(`${counts.queued} queued`);
+  if (counts.paused > 0) parts.push(`${counts.paused} paused`);
+  if (counts.awaiting_decision > 0) parts.push(`${counts.awaiting_decision} awaiting decision`);
+  return parts.join(" · ");
+}
+
+export function rowPresentation(
+  job: JobInfo,
+  observation: Observation | undefined,
+  opts: { upNext?: boolean } = {},
+): RowPresentation {
+  return {
+    headline: headline(job, observation, opts),
+    track: track(job, observation),
+    bytesText: bytesText(job, observation),
+    currentFile: currentFileName(observation),
+    speedEta: speedEtaText(job, observation),
+  };
+}

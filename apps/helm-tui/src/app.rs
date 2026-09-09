@@ -11146,6 +11146,9 @@ auto_reconnect = true
             skipped: 0,
             parked_on: None,
             awaiting_resume: false,
+            // Fixtures for jobs that never settled in this process, or
+            // whose finish time is not what the test is about.
+            finish_time: None,
         };
         let running = JobInfo {
             id: JobId::new(77),
@@ -11219,6 +11222,9 @@ auto_reconnect = true
             skipped: 0,
             parked_on: None,
             awaiting_resume: false,
+            // Fixtures for jobs that never settled in this process, or
+            // whose finish time is not what the test is about.
+            finish_time: None,
         };
         app.queue_jobs = vec![job.clone()];
         app.mode = UiMode::Jobs {
@@ -11268,6 +11274,9 @@ auto_reconnect = true
             skipped: 0,
             parked_on: None,
             awaiting_resume: false,
+            // Fixtures for jobs that never settled in this process, or
+            // whose finish time is not what the test is about.
+            finish_time: None,
         };
         let second = JobInfo {
             id: JobId::new(92),
@@ -11328,6 +11337,9 @@ auto_reconnect = true
             skipped: 0,
             parked_on: None,
             awaiting_resume: false,
+            // Fixtures for jobs that never settled in this process, or
+            // whose finish time is not what the test is about.
+            finish_time: None,
         };
         app.queue_jobs = vec![replacement.clone()];
         app.mode = UiMode::Jobs {
