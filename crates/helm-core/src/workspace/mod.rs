@@ -77,6 +77,7 @@ mod open_system;
 mod pane;
 mod quick_view;
 mod selection;
+mod selection_summary;
 mod session_persist;
 mod tab;
 mod terminal;

@@ -60,6 +60,11 @@ pub struct Tab {
     /// and cleared wherever `cursor` is.
     cursor_basename: Option<String>,
     selection: HashSet<EntryId>,
+    /// Bumped on every selection mutation so summary queries can key a cache.
+    selection_revision: u64,
+    summary_cache: Option<CachedSelectionSummary>,
+    /// How many times this tab walked selected entries to build a summary.
+    summary_scan_count: u64,
     history: History,
     /// Cached [`ListingSession::enumeration_epoch`] as of the last time this
     /// tab reconciled against it — see [`Self::sync_enumeration_epoch`].
@@ -77,6 +82,12 @@ pub struct Tab {
     /// listing, which stays alive underneath. Runtime-only — session
     /// persistence captures the underlying directory, never this overlay.
     find_view: Option<FindViewState>,
+    /// Core-owned keyboard Shift-range session: original anchor, additive
+    /// flag, and the selection captured when the gesture started.
+    keyboard_range: Option<KeyboardRangeSession>,
+    /// Last context-menu scope, validated by `select.context_validate`.
+    context_scope: Option<CapturedContextScope>,
+    context_token: u64,
 }
 
 /// State for a tab's find-results overlay: an index-based cursor into the
@@ -87,6 +98,31 @@ pub struct Tab {
 pub(crate) struct FindViewState {
     /// Index into the find session's hits.
     pub cursor: usize,
+}
+
+/// Persistent keyboard range gesture: the original anchor identity plus the
+/// selection captured before the first Shift/Ctrl+Shift step of this session.
+#[derive(Debug, Clone)]
+pub(super) struct KeyboardRangeSession {
+    pub(super) anchor: EntryId,
+    pub(super) epoch: u64,
+    pub(super) additive: bool,
+    pub(super) baseline: HashSet<EntryId>,
+}
+
+struct CachedSelectionSummary {
+    revision: u64,
+    listing_generation: u64,
+    summary: helm_api::SelectionSummary,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct CapturedContextScope {
+    pub(super) token: u64,
+    pub(super) generation: u64,
+    pub(super) source_id: u64,
+    pub(super) selection_revision: u64,
+    pub(super) epoch: u64,
 }
 
 /// A cursor landing a tab owes itself once its listing settles.
@@ -113,11 +149,17 @@ impl Tab {
             cursor: None,
             cursor_basename: None,
             selection: HashSet::new(),
+            selection_revision: 0,
+            summary_cache: None,
+            summary_scan_count: 0,
             history: History::new(),
             enumeration_epoch,
             pending_cursor: None,
             pending_selected_names: None,
             find_view: None,
+            keyboard_range: None,
+            context_scope: None,
+            context_token: 0,
         }
     }
 
@@ -190,6 +232,7 @@ impl Tab {
             if let Some(selected) = selected_names {
                 let (ids, epoch) = self.session.resolve_basenames(&selected);
                 self.adopt_epoch_of(epoch);
+                self.touch_selection();
                 self.selection = ids.into_iter().flatten().collect();
             }
             return;
@@ -219,6 +262,7 @@ impl Tab {
             self.record_cursor(ids.next().flatten());
         }
         if selected_names.is_some() {
+            self.touch_selection();
             self.selection = ids.flatten().collect();
         }
     }
@@ -291,7 +335,9 @@ impl Tab {
         if epoch != self.enumeration_epoch {
             self.cursor = None;
             self.cursor_basename = None;
+            self.touch_selection();
             self.selection.clear();
+            self.keyboard_range = None;
             self.enumeration_epoch = epoch;
         }
     }
@@ -446,7 +492,78 @@ impl Tab {
     /// Mutable access to the selection set, for group 6's selection
     /// commands to build on. Nothing in this crate calls this yet.
     pub fn selection_mut(&mut self) -> &mut HashSet<EntryId> {
+        self.touch_selection();
         &mut self.selection
+    }
+
+    pub(super) fn keyboard_range(&self) -> Option<&KeyboardRangeSession> {
+        self.keyboard_range.as_ref()
+    }
+
+    pub(super) fn set_keyboard_range(&mut self, session: KeyboardRangeSession) {
+        self.keyboard_range = Some(session);
+    }
+
+    pub(super) fn clear_keyboard_range(&mut self) {
+        self.keyboard_range = None;
+    }
+
+    pub(super) fn selection_revision(&self) -> u64 {
+        self.selection_revision
+    }
+
+    pub(super) fn context_scope(&self) -> Option<&CapturedContextScope> {
+        self.context_scope.as_ref()
+    }
+
+    pub(super) fn capture_context_scope(
+        &mut self,
+        generation: u64,
+        source_id: u64,
+        epoch: u64,
+    ) -> u64 {
+        self.context_token = self.context_token.wrapping_add(1);
+        let token = self.context_token;
+        self.context_scope = Some(CapturedContextScope {
+            token,
+            generation,
+            source_id,
+            selection_revision: self.selection_revision,
+            epoch,
+        });
+        token
+    }
+
+    fn touch_selection(&mut self) {
+        self.selection_revision = self.selection_revision.wrapping_add(1);
+        self.summary_cache = None;
+    }
+
+    /// Walk selected entries into a bounded summary, or return the
+    /// revision-keyed cache when the selection and listing generation are
+    /// unchanged.
+    pub fn selection_summary(&mut self) -> helm_api::SelectionSummary {
+        let listing_generation = self.session.generation();
+        if let Some(cache) = &self.summary_cache {
+            if cache.revision == self.selection_revision
+                && cache.listing_generation == listing_generation
+            {
+                return cache.summary.clone();
+            }
+        }
+        let entries = self.session.selection_entry_inputs(&self.selection);
+        self.summary_scan_count = self.summary_scan_count.saturating_add(entries.len() as u64);
+        let summary = crate::summarize_selection_entries(entries, self.selection_revision);
+        self.summary_cache = Some(CachedSelectionSummary {
+            revision: self.selection_revision,
+            listing_generation,
+            summary: summary.clone(),
+        });
+        summary
+    }
+
+    pub fn selection_summary_scan_count(&self) -> u64 {
+        self.summary_scan_count
     }
 
     /// This tab's directory history.
@@ -504,9 +621,11 @@ impl Tab {
         self.session = new_session;
         self.cursor = None;
         self.cursor_basename = None;
+        self.touch_selection();
         self.selection.clear();
         self.pending_cursor = None;
         self.pending_selected_names = None;
+        self.keyboard_range = None;
         // Every navigation (enter/parent/root/refresh/swap/history/
         // breadcrumb) funnels through here, so this is the single place that
         // exits a find-results overlay: the pane goes back to showing a real
@@ -555,7 +674,9 @@ impl Tab {
                 }
                 None => {
                     self.cursor = None;
+                    self.touch_selection();
                     self.selection.clear();
+                    self.keyboard_range = None;
                     self.enumeration_epoch = current;
                 }
             }

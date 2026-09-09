@@ -141,6 +141,7 @@ impl Workspace {
     /// based, clamped to the hit count, and never absent — the
     /// absent-cursor rule does not apply there.
     fn move_cursor_relative(&mut self, delta: i64) -> Result<()> {
+        self.clear_keyboard_range_session();
         if let Some((cursor, session)) = self.active_find_view() {
             let total = session.query_window(0, 0).total;
             if total == 0 {
@@ -195,6 +196,7 @@ impl Workspace {
     /// `cursor.first`: move the cursor to the view's first row. A no-op on
     /// an empty view.
     pub fn cursor_first(&mut self) -> Result<()> {
+        self.clear_keyboard_range_session();
         if let Some((_, session)) = self.active_find_view() {
             if session.query_window(0, 0).total == 0 {
                 return Ok(());
@@ -213,6 +215,7 @@ impl Workspace {
     /// `cursor.last`: move the cursor to the view's last row. A no-op on an
     /// empty view.
     pub fn cursor_last(&mut self) -> Result<()> {
+        self.clear_keyboard_range_session();
         if let Some((_, session)) = self.active_find_view() {
             let total = session.query_window(0, 0).total;
             if total == 0 {
@@ -255,6 +258,7 @@ impl Workspace {
         index: u64,
         expected_generation: Option<u64>,
     ) -> Result<()> {
+        self.clear_keyboard_range_session();
         if let Some((_, session)) = self.active_find_view() {
             let actual = session.generation();
             if let Some(expected) = expected_generation {

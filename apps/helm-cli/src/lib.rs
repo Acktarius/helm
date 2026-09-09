@@ -947,6 +947,7 @@ Stdin grammar:
   flush-session
   query window <left|right>
   query pane-chrome <left|right>
+  query selection-summary <left|right>
   query selection|cursor|path|listing-status <left|right>
   query locations
   query network-shares
@@ -3580,6 +3581,9 @@ enum Directive {
     /// `query selection <pane>`: print `selection: <name> <name> …` (sorted)
     /// or `selection: (none)`.
     QuerySelection { pane: PaneSide },
+    /// `query selection-summary <pane>`: print bounded whole-selection
+    /// aggregates for the pane's active tab, never the selected names.
+    QuerySelectionSummary { pane: PaneSide },
     /// `query cursor <pane>`: print `cursor: <name>` or `cursor: (none)`.
     QueryCursor { pane: PaneSide },
     /// `query path <pane>`: print `path: <vpath>` for the pane's active tab.
@@ -3765,7 +3769,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     }
                     Ok(Directive::QuerySession)
                 }
-                "export" | "properties-route" | "destination" | "window" | "pane-chrome" | "selection" | "cursor" | "path"
+                "export" | "properties-route" | "destination" | "window" | "pane-chrome" | "selection-summary" | "selection" | "cursor" | "path"
                 | "listing-status" => {
                     let pane = parse_pane(it.next().unwrap_or("").trim())?;
                     Ok(match sub {
@@ -3774,6 +3778,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                         "destination" => Directive::QueryDestination { pane },
                         "window" => Directive::QueryWindow { pane },
                         "pane-chrome" => Directive::QueryPaneChrome { pane },
+                        "selection-summary" => Directive::QuerySelectionSummary { pane },
                         "selection" => Directive::QuerySelection { pane },
                         "cursor" => Directive::QueryCursor { pane },
                         "path" => Directive::QueryPath { pane },
@@ -3782,7 +3787,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `pane-chrome`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `discovered-locations`, `connections`, `hotlist`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
+                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `pane-chrome`, `selection-summary`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `discovered-locations`, `connections`, `hotlist`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
@@ -4131,6 +4136,42 @@ fn format_pane_chrome(
     json_record("pane-chrome", &record)
 }
 
+fn format_selection_summary(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    pane: PaneSide,
+) -> Result<String, CliError> {
+    let tab = active_tab_id(ws, ctx, pane)?;
+    let result = handle_query(
+        Some(ws),
+        &ctx.registry,
+        &ctx.keymap,
+        Query::SelectionSummary { tab },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let summary = match result {
+        QueryResult::SelectionSummary(summary) => summary,
+        other => unreachable!(
+            "Query::SelectionSummary always answers with QueryResult::SelectionSummary, got {other:?}"
+        ),
+    };
+    let pane = match pane {
+        PaneSide::Left => "left",
+        PaneSide::Right => "right",
+    };
+    json_record(
+        "selection-summary",
+        &serde_json::json!({
+            "pane": pane,
+            "selected_count": summary.selected_count,
+            "hidden_selected_count": summary.hidden_selected_count,
+            "known_bytes": summary.known_bytes,
+            "unknown_size_count": summary.unknown_size_count,
+            "revision": summary.revision,
+        }),
+    )
+}
+
 fn format_connections(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String, CliError> {
     let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Connections)
         .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
@@ -4249,6 +4290,9 @@ fn format_location_line(loc: &helm_core::Location) -> String {
 /// - `query pane-chrome <pane>` — one `pane-chrome: <json>` record containing
 ///   side/provider/path/sort/filter and the typed breadcrumb array for the
 ///   internally resolved active opaque tab. Chrome has no listing rows/total.
+/// - `query selection-summary <pane>` — one `selection-summary: <json>` record
+///   of bounded counts/bytes/revision for the pane's active tab. Never names
+///   or ids.
 /// - `query selection <pane>` — `selection: <name> <name> …` sorted, or
 ///   `selection: (none)`.
 /// - `query cursor <pane>` — `cursor: <name>`, or `cursor: (none)` when
@@ -4575,7 +4619,10 @@ pub fn run_workspace_with_queue(
                 } else {
                     None
                 };
-                execute_workspace_command(&mut ws, Command::Execute { id, args })?;
+                let outcome = execute_workspace_command(&mut ws, Command::Execute { id, args })?;
+                if let Some(QueryResult::ContextScope(scope)) = outcome {
+                    print!("{}", json_record("context-scope", &scope)?);
+                }
                 // A file operation returns once the job is *queued*; the next
                 // directive must see what it did, not race it.
                 settle_workspace_queue(&mut ws, &ctx, &mut reported_through)?;
@@ -4599,7 +4646,10 @@ pub fn run_workspace_with_queue(
                 } else {
                     args
                 };
-                execute_workspace_command(&mut ws, Command::Execute { id, args })?;
+                let outcome = execute_workspace_command(&mut ws, Command::Execute { id, args })?;
+                if let Some(QueryResult::ContextScope(scope)) = outcome {
+                    print!("{}", json_record("context-scope", &scope)?);
+                }
             }
             Directive::Navigate { path } => {
                 handle_command(&mut ws, &ctx.registry, Command::Navigate { path })
@@ -4632,6 +4682,9 @@ pub fn run_workspace_with_queue(
             }
             Directive::QueryPaneChrome { pane } => {
                 print!("{}", format_pane_chrome(&mut ws, &ctx, pane)?);
+            }
+            Directive::QuerySelectionSummary { pane } => {
+                print!("{}", format_selection_summary(&mut ws, &ctx, pane)?);
             }
             Directive::QuerySelection { pane } => {
                 let window = window_for_pane(&mut ws, &ctx, pane)?;

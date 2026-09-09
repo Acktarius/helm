@@ -110,6 +110,7 @@ impl From<&Metadata> for EntryFlags {
 pub struct RowRef<'a> {
     name: &'a str,
     size: u64,
+    size_cached: bool,
     mtime: Option<i64>,
     flags: EntryFlags,
 }
@@ -122,6 +123,12 @@ impl<'a> RowRef<'a> {
 
     pub fn size(&self) -> u64 {
         self.size
+    }
+
+    /// True when [`Self::size`] is a known total: files from enumeration,
+    /// directories only after a cached recursive size lands.
+    pub fn size_cached(&self) -> bool {
+        self.size_cached
     }
 
     pub fn mtime(&self) -> Option<i64> {
@@ -211,6 +218,10 @@ struct Columns {
     /// the common case, in one contiguous 28-byte record (Task 7.4).
     keys: Vec<NameKey>,
     sizes: Vec<u64>,
+    /// Whether `sizes[i]` is a known total. Files are known from enumeration;
+    /// directories stay false until `set_size` records a cached recursive
+    /// total, so an uncomputed directory is not treated as zero bytes.
+    size_cached: Vec<bool>,
     mtimes: Vec<Option<i64>>,
     flags: Vec<EntryFlags>,
     /// Occupied bitmap — see struct-level invariants.
@@ -551,6 +562,7 @@ impl ListingTable {
         Some(RowRef {
             name: self.columns.display_names.get(idx)?.as_str(),
             size: *self.columns.sizes.get(idx)?,
+            size_cached: *self.columns.size_cached.get(idx)?,
             mtime: *self.columns.mtimes.get(idx)?,
             flags: *self.columns.flags.get(idx)?,
         })
@@ -1007,6 +1019,9 @@ impl ListingTable {
             return false;
         };
         *slot = size;
+        if let Some(cached) = self.columns.size_cached.get_mut(idx) {
+            *cached = true;
+        }
         self.rebuild_view();
         true
     }
@@ -1053,6 +1068,7 @@ impl ListingTable {
             self.columns.casefolded.push(casefolded);
             self.columns.keys.push(key);
             self.columns.sizes.push(size);
+            self.columns.size_cached.push(!flags.is_dir());
             self.columns.mtimes.push(mtime);
             self.columns.flags.push(flags);
             self.columns.occupied.push(true);
@@ -1088,6 +1104,9 @@ impl ListingTable {
         }
         if let Some(v) = self.columns.sizes.get_mut(i) {
             *v = size;
+        }
+        if let Some(v) = self.columns.size_cached.get_mut(i) {
+            *v = !flags.is_dir();
         }
         if let Some(v) = self.columns.mtimes.get_mut(i) {
             *v = mtime;

@@ -1508,6 +1508,101 @@ expression: rendered
     ]
   },
   {
+    "id": "select.context_prepare",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "`select.context_prepare`: optional row index (omitted = current cursor), plus optional source identity/generation so a stale menu cannot land.",
+      "properties": {
+        "generation": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "index": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pane": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PaneSide"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_id": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tab": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "title": "SelectContextPrepareArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "select.context_validate",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "`select.context_validate`: the token returned by prepare.",
+      "properties": {
+        "token": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "token"
+      ],
+      "title": "SelectContextValidateArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
     "id": "select.invert",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -1562,6 +1657,113 @@ expression: rendered
     ]
   },
   {
+    "id": "select.range_down",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Keyboard range step (`select.range_up`/`down`/`first`/`last`). `additive` defaults to false (plain Shift). Ctrl+Shift sends `true`. A keymap chord dispatches `null`, which must mean the same as `{}`.",
+      "properties": {
+        "additive": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "title": "SelectRangeMoveArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Ctrl+Shift+Down",
+      "Shift+Down"
+    ]
+  },
+  {
+    "id": "select.range_first",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Keyboard range step (`select.range_up`/`down`/`first`/`last`). `additive` defaults to false (plain Shift). Ctrl+Shift sends `true`. A keymap chord dispatches `null`, which must mean the same as `{}`.",
+      "properties": {
+        "additive": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "title": "SelectRangeMoveArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Ctrl+Shift+Home",
+      "Shift+Home"
+    ]
+  },
+  {
+    "id": "select.range_last",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Keyboard range step (`select.range_up`/`down`/`first`/`last`). `additive` defaults to false (plain Shift). Ctrl+Shift sends `true`. A keymap chord dispatches `null`, which must mean the same as `{}`.",
+      "properties": {
+        "additive": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "title": "SelectRangeMoveArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Ctrl+Shift+End",
+      "Shift+End"
+    ]
+  },
+  {
+    "id": "select.range_page_down",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Keyboard page-range (`select.range_page_up`/`select.range_page_down`). `rows` is the frontend-injected viewport height, same default as [`PageArgs`]. `additive` is Ctrl+Shift.",
+      "properties": {
+        "additive": {
+          "default": false,
+          "type": "boolean"
+        },
+        "rows": {
+          "default": 1,
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "title": "SelectRangePageArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Ctrl+Shift+PgDn",
+      "Shift+PgDn"
+    ]
+  },
+  {
+    "id": "select.range_page_up",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Keyboard page-range (`select.range_page_up`/`select.range_page_down`). `rows` is the frontend-injected viewport height, same default as [`PageArgs`]. `additive` is Ctrl+Shift.",
+      "properties": {
+        "additive": {
+          "default": false,
+          "type": "boolean"
+        },
+        "rows": {
+          "default": 1,
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "title": "SelectRangePageArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Ctrl+Shift+PgUp",
+      "Shift+PgUp"
+    ]
+  },
+  {
     "id": "select.range_to",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -1584,6 +1786,25 @@ expression: rendered
       "type": "object"
     },
     "bindings": []
+  },
+  {
+    "id": "select.range_up",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Keyboard range step (`select.range_up`/`down`/`first`/`last`). `additive` defaults to false (plain Shift). Ctrl+Shift sends `true`. A keymap chord dispatches `null`, which must mean the same as `{}`.",
+      "properties": {
+        "additive": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "title": "SelectRangeMoveArgs",
+      "type": "object"
+    },
+    "bindings": [
+      "Ctrl+Shift+Up",
+      "Shift+Up"
+    ]
   },
   {
     "id": "select.toggle",

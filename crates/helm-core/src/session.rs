@@ -53,7 +53,7 @@
 //! [`ListingUpdated`] (`generation`/`total` only, never a re-listing) to
 //! whoever's subscribed via [`ListingSession::events`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 #[cfg(feature = "soak-diag")]
 use std::sync::atomic::{AtomicI64, AtomicUsize};
@@ -646,6 +646,24 @@ pub(crate) struct RangeContext {
     pub(crate) epoch: u64,
 }
 
+/// Visible ids, parent-omission flags, cursor index, and epoch for a
+/// keyboard range command, observed under one table lock.
+pub(crate) struct KeyboardRangeView {
+    pub(crate) view_ids: Vec<EntryId>,
+    pub(crate) markable: Vec<bool>,
+    pub(crate) epoch: u64,
+    pub(crate) cursor: Option<usize>,
+}
+
+/// One atomic row observation for context-menu prepare.
+pub(crate) struct ContextRow {
+    pub(crate) id: EntryId,
+    pub(crate) name: String,
+    pub(crate) epoch: u64,
+    pub(crate) generation: u64,
+    pub(crate) source_id: u64,
+}
+
 impl ListingSession {
     /// Start enumerating `path` via `provider`.
     ///
@@ -1028,6 +1046,30 @@ impl ListingSession {
         table.get(id).map(row_from)
     }
 
+    /// Facts for every still-valid selected id, under one table lock.
+    /// Missing ids are omitted; parent exclusion is applied by the helper.
+    pub(crate) fn selection_entry_inputs(
+        &self,
+        selected: &HashSet<EntryId>,
+    ) -> Vec<crate::SelectionEntryInput> {
+        let table = lock_or_recover(&self.shared.table);
+        let in_view: HashSet<EntryId> = table.view_ids().into_iter().collect();
+        selected
+            .iter()
+            .copied()
+            .filter_map(|id| {
+                let row = table.get(id)?;
+                Some(crate::SelectionEntryInput {
+                    is_parent: false,
+                    in_view: in_view.contains(&id),
+                    is_dir: row.is_dir(),
+                    size: row.size(),
+                    size_known: row.size_cached(),
+                })
+            })
+            .collect()
+    }
+
     /// Export exact basenames from one source, epoch and rendered generation.
     /// The caller bounds the id count; this accessor bounds bytes before cloning.
     pub(crate) fn export_names(
@@ -1279,6 +1321,39 @@ impl ListingSession {
         })
     }
 
+    /// Resolve the active view for a keyboard range in one lock hold so a
+    /// racing rescan cannot pair a stale cursor with current indices.
+    pub(crate) fn resolve_keyboard_range_view(
+        &self,
+        cursor: Option<EntryId>,
+        cursor_epoch: u64,
+    ) -> KeyboardRangeView {
+        self.run_view_resolve_interleave();
+        let table = lock_or_recover(&self.shared.table);
+        let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
+        let view_ids = table.view_ids();
+        let markable = view_ids
+            .iter()
+            .map(|&id| {
+                table
+                    .get(id)
+                    .map(|row| !crate::is_synthetic_parent(row.name(), None))
+                    .unwrap_or(false)
+            })
+            .collect();
+        let cursor = if cursor_epoch == epoch {
+            cursor.and_then(|id| view_ids.iter().position(|&visible| visible == id))
+        } else {
+            None
+        };
+        KeyboardRangeView {
+            view_ids,
+            markable,
+            epoch,
+            cursor,
+        }
+    }
+
     /// The id at `index`, the active-view total, and their enumeration epoch,
     /// all observed under one table-lock hold. Index-addressed commands that
     /// must report the observed bound without mutating on refusal use this
@@ -1317,6 +1392,70 @@ impl ListingSession {
             .then(|| table.id_at(index as usize))
             .flatten();
         Ok((id, total, epoch))
+    }
+
+    /// The listing identity callers pair with generation when addressing rows.
+    pub(crate) fn source_id(&self) -> u64 {
+        self.shared.source_id
+    }
+
+    /// Resolve a context-menu row (index or current cursor) with source
+    /// identity and generation under one table-lock hold.
+    pub(crate) fn resolve_context_row(
+        &self,
+        index: Option<u64>,
+        cursor: Option<EntryId>,
+        cursor_epoch: u64,
+        expected_generation: Option<u64>,
+        expected_source_id: Option<u64>,
+    ) -> Result<ContextRow> {
+        self.run_view_resolve_interleave();
+        let table = lock_or_recover(&self.shared.table);
+        let actual_generation = self.generation();
+        if let Some(expected) = expected_generation {
+            if expected != actual_generation {
+                return Err(CoreError::CursorGenerationMismatch {
+                    expected,
+                    actual: actual_generation,
+                });
+            }
+        }
+        if let Some(expected) = expected_source_id {
+            if expected == 0 || expected != self.shared.source_id {
+                return Err(CoreError::ContextScopeStale);
+            }
+        }
+        let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
+        let view_ids = table.view_ids();
+        let total = view_ids.len() as u64;
+        let resolved = match index {
+            Some(index) => {
+                if index >= total {
+                    return Err(CoreError::CursorIndexOutOfRange { index, total });
+                }
+                index as usize
+            }
+            None => {
+                if cursor_epoch != epoch {
+                    return Err(CoreError::NothingChosen);
+                }
+                cursor
+                    .and_then(|id| view_ids.iter().position(|&visible| visible == id))
+                    .ok_or(CoreError::NothingChosen)?
+            }
+        };
+        let id = view_ids[resolved];
+        let name = table
+            .get(id)
+            .map(|row| row.name().to_owned())
+            .ok_or(CoreError::NothingChosen)?;
+        Ok(ContextRow {
+            id,
+            name,
+            epoch,
+            generation: actual_generation,
+            source_id: self.shared.source_id,
+        })
     }
 
     /// Monotonically increasing counter, bumped once per landed batch and

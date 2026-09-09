@@ -1,0 +1,51 @@
+{
+  "change": "pane-selection-contract",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "selection-model — whole-selection summaries independent of the rendered window",
+      "library": "crates/helm-core/src/workspace/selection.rs (aggregates/revision-keyed cache) plus listing metadata reads",
+      "runtimeOwner": "crates/helm-core/src/dispatch.rs answering the new bounded selection-summary query; helm-cli workspace query directive",
+      "writes": "revision-keyed per-tab aggregates: selected count, hidden-selected count, known bytes, unknown-size count",
+      "reads": "the tab's EntryId selection set, listing metadata, filter membership, cached directory totals",
+      "uiConsumer": "apps/helm-desktop/frontend/src/panel/FilePanel.tsx footer via paneFooter.ts; helm-cli stdout; helm-tui decoder",
+      "evidence": "pending — group 1 tasks 1.1–1.2 tdd-runs.jsonl"
+    },
+    {
+      "capability": "frontend-api — bounded selection summary and coherent selection/action intents",
+      "library": "crates/helm-api/src/lib.rs Query/QueryResult plus schema snapshot",
+      "runtimeOwner": "crates/helm-core/src/dispatch.rs query and command arms",
+      "writes": "no domain state for the summary query; range and context-target commands write cursor/marks under source identity/generation checks",
+      "reads": "tab id, listing source identity, generation, selection revision",
+      "uiConsumer": "helm-cli query/exec, desktop generated api.ts, helm-tui QueryResult match",
+      "evidence": "pending — group 1 task 1.2 helm-api schema snapshot plus CLI/desktop/TUI decode tests"
+    },
+    {
+      "capability": "selection-model — keyboard range anchors and context-action targeting",
+      "library": "crates/helm-core/src/workspace/selection.rs range session + context-target command",
+      "runtimeOwner": "Command dispatch for Shift-range commands and the context-scope prepare/validate commands; helm-cli exec",
+      "writes": "range anchor/baseline, captured action scope, cursor and marks",
+      "reads": "visible order, viewport page size, filter-hidden marks, listing identity/generation",
+      "uiConsumer": "desktop FilePanel pointer/keyboard context menu and keymap; helm-cli",
+      "evidence": "pending — group 1 tasks 1.3–1.5 tdd-runs.jsonl"
+    },
+    {
+      "capability": "keymap — default Shift navigation range bindings",
+      "library": "crates/helm-core/src/keymap/default.toml",
+      "runtimeOwner": "Query::ResolveChord in pane context, then Command::Execute",
+      "writes": "no persistent state; bindings resolve to core range commands",
+      "reads": "default keymap plus user overrides; text-input context retains its own keys",
+      "uiConsumer": "desktop and TUI chord routing; command inventory/docs",
+      "evidence": "pending — group 1 task 1.4 keymap tests"
+    },
+    {
+      "capability": "file-panel — truthful footer, checkbox toggles, menu targets, non-editable rows",
+      "library": "apps/helm-desktop/frontend/src/panel/FilePanel.tsx, paneFooter.ts, styles/base.css",
+      "runtimeOwner": "the shipped helm-desktop webview rendering FilePanel and dispatching core commands",
+      "writes": "core selection commands (toggle_at, context-scope, range); no local selection model",
+      "reads": "the bounded selection-summary query and window rows",
+      "uiConsumer": "the desktop pane footer, row checkbox, context menu, pointer",
+      "evidence": "pending — group 2 tasks 2.1–2.4 and group 3 native/cli product loop"
+    }
+  ]
+}

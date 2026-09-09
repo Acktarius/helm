@@ -20,6 +20,7 @@ expression: rendered
     "query_result_chord_resolution",
     "query_result_commands",
     "query_result_connections",
+    "query_result_context_scope",
     "query_result_cursor_path",
     "query_result_discovered_locations",
     "query_result_file_outcome_window",
@@ -35,6 +36,7 @@ expression: rendered
     "query_result_pane_chrome",
     "query_result_queue_summary",
     "query_result_queue_window",
+    "query_result_selection_summary",
     "query_result_session",
     "query_result_settings",
     "query_result_smb_mount_assistance",
@@ -87,6 +89,9 @@ expression: rendered
     "query_result_connections": {
       "$ref": "#/definitions/QueryResult"
     },
+    "query_result_context_scope": {
+      "$ref": "#/definitions/QueryResult"
+    },
     "query_result_cursor_path": {
       "$ref": "#/definitions/QueryResult"
     },
@@ -130,6 +135,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_queue_window": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_selection_summary": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_session": {
@@ -438,6 +446,13 @@ expression: rendered
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "A context-menu scope token no longer matches the live listing or selection, or prepare named a replaced source identity.",
+          "type": "string",
+          "enum": [
+            "ContextScopeStale"
+          ]
         },
         {
           "description": "A workspace-scoped query (`Query::ListWindow`/`Workspace`/`Hotlist`/ `Locations`/`TabHistory`) was dispatched with no live workspace — `Query::Commands`/`ResolveChord` need none, but the rest do.",
@@ -1749,6 +1764,42 @@ expression: rendered
           ]
         }
       ]
+    },
+    "ContextScope": {
+      "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list.",
+      "type": "object",
+      "required": [
+        "count",
+        "name",
+        "parent_only",
+        "revision",
+        "token"
+      ],
+      "properties": {
+        "count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "name": {
+          "type": "string"
+        },
+        "parent_only": {
+          "description": "Synthetic parent rows expose only navigation/folder actions.",
+          "type": "boolean"
+        },
+        "revision": {
+          "description": "Selection revision captured with the token.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "token": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
     },
     "CurrentItem": {
       "description": "Identity, size and transfer progress of the item a job is executing right now — wire mirror of `helm_ops::CurrentItem`.",
@@ -3857,6 +3908,29 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Bounded per-tab selection aggregates: counts, known bytes, unknown-size count, and a selection revision. Never a selected-entry list. Requires a live workspace.",
+          "type": "object",
+          "required": [
+            "SelectionSummary"
+          ],
+          "properties": {
+            "SelectionSummary": {
+              "type": "object",
+              "required": [
+                "tab"
+              ],
+              "properties": {
+                "tab": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "The workspace's pane/tab structure: each pane's open tabs with their path, sort, filter, and counts. Bounded by tab count, never by directory size (ADR-0002) — see [`WorkspaceSnapshot`].\n\nRequires a live workspace — `helm_core::dispatch::handle_query` answers this (and `ListWindow`/`Hotlist`) with `ApiErrorKind::NoWorkspace` when dispatched with none.",
           "type": "string",
           "enum": [
@@ -4355,6 +4429,32 @@ expression: rendered
           "properties": {
             "PaneChrome": {
               "$ref": "#/definitions/PaneChromeSnapshot"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::SelectionSummary`].",
+          "type": "object",
+          "required": [
+            "SelectionSummary"
+          ],
+          "properties": {
+            "SelectionSummary": {
+              "$ref": "#/definitions/SelectionSummary"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers `select.context_prepare`: captured menu-action scope.",
+          "type": "object",
+          "required": [
+            "ContextScope"
+          ],
+          "properties": {
+            "ContextScope": {
+              "$ref": "#/definitions/ContextScope"
             }
           },
           "additionalProperties": false
@@ -5089,6 +5189,45 @@ expression: rendered
         "confirm_trash": {
           "description": "Ask for confirmation before `file.trash`, governed independently of `confirm_permanent_delete`.",
           "type": "boolean"
+        }
+      }
+    },
+    "SelectionSummary": {
+      "description": "Bounded whole-selection aggregates for one opaque tab.\n\nThis is the footer/status contract: exact selected and hidden-selected counts, known bytes, and how many selected items still lack a size. It never carries names, ids, or listing rows.",
+      "type": "object",
+      "required": [
+        "hidden_selected_count",
+        "known_bytes",
+        "revision",
+        "selected_count",
+        "unknown_size_count"
+      ],
+      "properties": {
+        "hidden_selected_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "known_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "revision": {
+          "description": "Coherent revision of the tab's selection set. Unchanged across viewport queries that do not mutate marks.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "selected_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "unknown_size_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
         }
       }
     },

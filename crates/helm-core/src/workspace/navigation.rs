@@ -407,6 +407,7 @@ impl Workspace {
         if self.active_tab_in_find_mode() {
             return Ok(());
         }
+        self.clear_keyboard_range_session();
         self.column(self.active_side)
             .active()
             .session()
@@ -422,6 +423,7 @@ impl Workspace {
         if self.active_tab_in_find_mode() {
             return;
         }
+        self.clear_keyboard_range_session();
         self.column(self.active_side)
             .active()
             .session()
@@ -482,6 +484,7 @@ impl Workspace {
                 }
             }
         };
+        self.clear_keyboard_range_session();
         self.set_sort(core_key, core_direction);
         Ok(())
     }
@@ -526,6 +529,7 @@ impl Workspace {
     /// one has to reach the store). A direct `Tab::set_cursor` bypasses that
     /// choke point; `super::find` carries the same note at its own.
     pub fn toggle_hidden(&mut self) -> Result<()> {
+        self.clear_keyboard_range_session();
         let cursor_cleared = {
             let tab = self.active_tab_mut();
             let next = !tab.session().show_hidden();

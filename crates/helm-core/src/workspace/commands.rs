@@ -104,9 +104,10 @@ use crate::command::{
     FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs,
     LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
     LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
-    Registry, SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs,
-    TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs,
-    ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
+    Registry, SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs,
+    SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs,
+    TabCloseArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs,
+    ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 use crate::connections::{ConnectionKind, SavedConnection};
 use crate::error::{ConfirmationSubject, CoreError, Result};
@@ -427,6 +428,38 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<SelectRangeToArgs, _>(
         CommandId::new("select.range_to"),
         |ws, args: SelectRangeToArgs| ws.select_range_to(args.index, args.additive),
+    )?;
+    registry.attach_handler::<SelectRangeMoveArgs, _>(
+        CommandId::new("select.range_up"),
+        |ws, args: SelectRangeMoveArgs| ws.select_range_up(args.additive),
+    )?;
+    registry.attach_handler::<SelectRangeMoveArgs, _>(
+        CommandId::new("select.range_down"),
+        |ws, args: SelectRangeMoveArgs| ws.select_range_down(args.additive),
+    )?;
+    registry.attach_handler::<SelectRangeMoveArgs, _>(
+        CommandId::new("select.range_first"),
+        |ws, args: SelectRangeMoveArgs| ws.select_range_first(args.additive),
+    )?;
+    registry.attach_handler::<SelectRangeMoveArgs, _>(
+        CommandId::new("select.range_last"),
+        |ws, args: SelectRangeMoveArgs| ws.select_range_last(args.additive),
+    )?;
+    registry.attach_handler::<SelectRangePageArgs, _>(
+        CommandId::new("select.range_page_up"),
+        |ws, args: SelectRangePageArgs| ws.select_range_page_up(args.rows, args.additive),
+    )?;
+    registry.attach_handler::<SelectRangePageArgs, _>(
+        CommandId::new("select.range_page_down"),
+        |ws, args: SelectRangePageArgs| ws.select_range_page_down(args.rows, args.additive),
+    )?;
+    registry.attach_handler::<SelectContextPrepareArgs, _>(
+        CommandId::new("select.context_prepare"),
+        |ws, args: SelectContextPrepareArgs| ws.prepare_context_target(args).map(|_| ()),
+    )?;
+    registry.attach_handler::<SelectContextValidateArgs, _>(
+        CommandId::new("select.context_validate"),
+        |ws, args: SelectContextValidateArgs| ws.validate_context_scope(args.token),
     )?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("select.toggle_size"), |ws, NoArgs| {
         ws.toggle_selection_and_size()

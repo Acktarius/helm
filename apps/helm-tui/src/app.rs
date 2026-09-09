@@ -616,12 +616,21 @@ impl App {
         match id.as_str() {
             "cursor.up" => self.pending_travel.set(Some(Travel::Up)),
             "cursor.down" => self.pending_travel.set(Some(Travel::Down)),
-            "cursor.page_up" | "cursor.page_down" | "cursor.first" | "cursor.last" => {
-                self.pending_travel.set(Some(Travel::Jump))
-            }
+            "cursor.page_up"
+            | "cursor.page_down"
+            | "select.range_page_up"
+            | "select.range_page_down"
+            | "cursor.first"
+            | "cursor.last" => self.pending_travel.set(Some(Travel::Jump)),
             _ => {}
         }
-        let paging = matches!(id.as_str(), "cursor.page_up" | "cursor.page_down");
+        let paging = matches!(
+            id.as_str(),
+            "cursor.page_up"
+                | "cursor.page_down"
+                | "select.range_page_up"
+                | "select.range_page_down"
+        );
         if paging {
             // Total Commander page semantics: PgUp/PgDn move the VIEWPORT by
             // the same amount as the cursor, so the highlighted row keeps
@@ -640,7 +649,9 @@ impl App {
                 };
                 let max_top = scroll.total.saturating_sub(rows);
                 scroll.top = match id.as_str() {
-                    "cursor.page_down" => scroll.top.saturating_add(rows).min(max_top),
+                    "cursor.page_down" | "select.range_page_down" => {
+                        scroll.top.saturating_add(rows).min(max_top)
+                    }
                     _ => scroll.top.saturating_sub(rows),
                 };
             }
@@ -816,20 +827,33 @@ impl App {
         }
     }
 
-    /// Fill in the page size for `cursor.page_up`/`cursor.page_down` when the
-    /// chord carried none: core's `PageArgs.rows` is frontend-supplied
-    /// viewport geometry (a bare chord dispatch defaults it to 1, which is
+    /// Fill in the page size for cursor and range page commands when the
+    /// chord carried none: core's `rows` is frontend-supplied viewport
+    /// geometry (a bare chord dispatch defaults it to 1, which is
     /// "PgUp moves one row" — the bug this closes), and the TUI's viewport is
     /// the last rendered pane height. An explicit `rows` in the keymap
-    /// binding always wins.
+    /// binding always wins. Other binding args (e.g. `additive` on
+    /// Ctrl+Shift page-range) are preserved.
     fn with_page_rows(&self, id: &str, args: serde_json::Value) -> serde_json::Value {
-        if id != "cursor.page_up" && id != "cursor.page_down" {
+        if !matches!(
+            id,
+            "cursor.page_up"
+                | "cursor.page_down"
+                | "select.range_page_up"
+                | "select.range_page_down"
+        ) {
             return args;
         }
         if args.get("rows").is_some() {
             return args;
         }
-        serde_json::json!({ "rows": self.page_rows.get() })
+        let mut map = match args {
+            serde_json::Value::Object(map) => map,
+            serde_json::Value::Null => serde_json::Map::new(),
+            other => return other,
+        };
+        map.insert("rows".to_string(), serde_json::json!(self.page_rows.get()));
+        serde_json::Value::Object(map)
     }
 
     fn enter_full_view(&mut self) {
@@ -4203,6 +4227,21 @@ impl App {
             match handle_query(Some(ws), reg, km, Query::Locations)? {
                 QueryResult::Locations(locations) => Ok(locations),
                 other => Err(api_internal(format!("expected Locations, got {other:?}"))),
+            }
+        })
+    }
+
+    #[allow(dead_code)] // footer wiring lands in pane-selection-contract task 2.1
+    fn query_selection_summary(
+        &self,
+        tab: helm_api::TabId,
+    ) -> Result<helm_api::SelectionSummary, ApiError> {
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::SelectionSummary { tab })? {
+                QueryResult::SelectionSummary(summary) => Ok(summary),
+                other => Err(api_internal(format!(
+                    "expected SelectionSummary, got {other:?}"
+                ))),
             }
         })
     }

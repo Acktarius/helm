@@ -139,6 +139,76 @@ fn default_page_rows() -> u32 {
     1
 }
 
+/// Keyboard range step (`select.range_up`/`down`/`first`/`last`).
+/// `additive` defaults to false (plain Shift). Ctrl+Shift sends `true`.
+/// A keymap chord dispatches `null`, which must mean the same as `{}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
+pub struct SelectRangeMoveArgs {
+    #[serde(default)]
+    pub additive: bool,
+}
+
+impl<'de> Deserialize<'de> for SelectRangeMoveArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            additive: bool,
+        }
+        let raw = Option::<Raw>::deserialize(deserializer)?;
+        Ok(match raw {
+            None => Self::default(),
+            Some(r) => Self {
+                additive: r.additive,
+            },
+        })
+    }
+}
+
+/// Keyboard page-range (`select.range_page_up`/`select.range_page_down`).
+/// `rows` is the frontend-injected viewport height, same default as
+/// [`PageArgs`]. `additive` is Ctrl+Shift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct SelectRangePageArgs {
+    #[serde(default)]
+    pub additive: bool,
+    #[serde(default = "default_page_rows")]
+    pub rows: u32,
+}
+
+impl Default for SelectRangePageArgs {
+    fn default() -> Self {
+        Self {
+            additive: false,
+            rows: default_page_rows(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SelectRangePageArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            additive: bool,
+            #[serde(default = "default_page_rows")]
+            rows: u32,
+        }
+        let raw = Option::<Raw>::deserialize(deserializer)?;
+        Ok(match raw {
+            None => Self::default(),
+            Some(r) => Self {
+                additive: r.additive,
+                rows: r.rows,
+            },
+        })
+    }
+}
+
 /// `cursor.to`'s public plain-data argument contract.
 pub use helm_api::CursorToArgs;
 
@@ -158,6 +228,59 @@ pub struct SelectRangeToArgs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SelectToggleAtArgs {
     pub index: u64,
+}
+
+/// `select.context_prepare`: optional row index (omitted = current cursor),
+/// plus optional source identity/generation so a stale menu cannot land.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
+pub struct SelectContextPrepareArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<PaneSide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<u64>,
+}
+
+impl<'de> Deserialize<'de> for SelectContextPrepareArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            index: Option<u64>,
+            #[serde(default)]
+            generation: Option<u64>,
+            #[serde(default)]
+            source_id: Option<u64>,
+            #[serde(default)]
+            pane: Option<PaneSide>,
+            #[serde(default)]
+            tab: Option<u64>,
+        }
+        let raw = Option::<Raw>::deserialize(deserializer)?;
+        Ok(match raw {
+            None => Self::default(),
+            Some(r) => Self {
+                index: r.index,
+                generation: r.generation,
+                source_id: r.source_id,
+                pane: r.pane,
+                tab: r.tab,
+            },
+        })
+    }
+}
+
+/// `select.context_validate`: the token returned by prepare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SelectContextValidateArgs {
+    pub token: u64,
 }
 
 /// `tab.activate`'s required opaque tab identity.
@@ -537,6 +660,21 @@ mod tests {
         assert_eq!(schema["required"], serde_json::json!(["index"]));
         assert_eq!(schema["properties"]["index"]["type"], "integer");
         assert_eq!(schema["properties"]["additive"]["type"], "boolean");
+    }
+
+    #[test]
+    fn select_context_prepare_args_accept_null_as_the_current_row() {
+        let omitted: SelectContextPrepareArgs =
+            serde_json::from_value(serde_json::Value::Null).expect("null means current row");
+        let from_empty: SelectContextPrepareArgs =
+            serde_json::from_value(serde_json::json!({})).expect("empty object");
+        assert_eq!(
+            omitted, from_empty,
+            "a bare exec (null) must mean the same as an empty object"
+        );
+        assert_eq!(omitted.index, None);
+        assert_eq!(omitted.generation, None);
+        assert_eq!(omitted.source_id, None);
     }
 
     #[test]

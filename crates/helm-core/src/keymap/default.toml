@@ -153,6 +153,62 @@ command = "cursor.page_up"
 chord = "PgDn"
 command = "cursor.page_down"
 
+# Keyboard range sessions: Shift extends/contracts around a core-owned
+# anchor; Ctrl+Shift is additive against the pre-gesture selection.
+[[binding]]
+chord = "Shift+Up"
+command = "select.range_up"
+
+[[binding]]
+chord = "Shift+Down"
+command = "select.range_down"
+
+[[binding]]
+chord = "Shift+Home"
+command = "select.range_first"
+
+[[binding]]
+chord = "Shift+End"
+command = "select.range_last"
+
+[[binding]]
+chord = "Shift+PgUp"
+command = "select.range_page_up"
+
+[[binding]]
+chord = "Shift+PgDn"
+command = "select.range_page_down"
+
+[[binding]]
+chord = "Ctrl+Shift+Up"
+command = "select.range_up"
+args = { additive = true }
+
+[[binding]]
+chord = "Ctrl+Shift+Down"
+command = "select.range_down"
+args = { additive = true }
+
+[[binding]]
+chord = "Ctrl+Shift+Home"
+command = "select.range_first"
+args = { additive = true }
+
+[[binding]]
+chord = "Ctrl+Shift+End"
+command = "select.range_last"
+args = { additive = true }
+
+[[binding]]
+chord = "Ctrl+Shift+PgUp"
+command = "select.range_page_up"
+args = { additive = true }
+
+[[binding]]
+chord = "Ctrl+Shift+PgDn"
+command = "select.range_page_down"
+args = { additive = true }
+
 # cursor.to has no default binding — it's what a mouse click on a rendered
 # row becomes (see catalog.rs's module docs), not something a chord drives.
 

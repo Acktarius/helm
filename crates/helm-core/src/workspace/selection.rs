@@ -88,6 +88,12 @@ use crate::selection as sel;
 
 use super::Workspace;
 
+enum KeyboardRangeTarget {
+    Relative(i64),
+    First,
+    Last,
+}
+
 /// Handle to a live, cancellable `select.toggle_size` job. Dropping it sets
 /// its shared cancel flag, which [`crate::selection::compute_dir_size`]
 /// polls between directory listings and once per entry — see the module
@@ -138,6 +144,7 @@ impl Workspace {
         if self.active_tab_in_find_mode() {
             return Ok(());
         }
+        self.clear_keyboard_range_session();
         let (id, total, epoch) = self.active_tab().session().resolve_id_at_with_total(index);
         let Some(id) = id else {
             return Err(CoreError::CursorIndexOutOfRange { index, total });
@@ -163,6 +170,7 @@ impl Workspace {
         if self.active_tab_in_find_mode() {
             return Ok(());
         }
+        self.clear_keyboard_range_session();
         let (cursor, cursor_epoch) = self.active_tab().cursor_with_epoch();
         let context = self
             .active_tab()
@@ -192,6 +200,205 @@ impl Workspace {
         Ok(())
     }
 
+    pub(super) fn clear_keyboard_range_session(&mut self) {
+        let side = self.active_side();
+        self.column_mut(side).active_mut().clear_keyboard_range();
+    }
+
+    /// `select.context_prepare`: place the cursor on the target, keep marks
+    /// when it is already marked, otherwise replace the whole set (including
+    /// hidden marks) with that item. Synthetic parent rows are never marked.
+    pub fn prepare_context_target(
+        &mut self,
+        args: crate::command::SelectContextPrepareArgs,
+    ) -> Result<helm_api::ContextScope> {
+        if self.active_tab_in_find_mode() {
+            return Err(CoreError::NothingChosen);
+        }
+        if let Some(pane) = args.pane {
+            if pane != self.active_side() {
+                return Err(CoreError::ContextScopeStale);
+            }
+        }
+        if let Some(tab) = args.tab {
+            if helm_api::TabId::new(tab) != self.active_tab().id() {
+                return Err(CoreError::ContextScopeStale);
+            }
+        }
+        let (cursor, cursor_epoch) = self.active_tab().cursor_with_epoch();
+        let row = self.active_tab().session().resolve_context_row(
+            args.index,
+            cursor,
+            cursor_epoch,
+            args.generation,
+            args.source_id,
+        )?;
+        self.clear_keyboard_range_session();
+        let parent = sel::is_synthetic_parent(&row.name, None);
+
+        let side = self.active_side();
+        let tab = self.column_mut(side).active_mut();
+        tab.adopt_epoch_of(row.epoch);
+        tab.set_cursor(Some(row.id));
+        if parent || !tab.selection().contains(&row.id) {
+            let selection = tab.selection_mut();
+            selection.clear();
+            if !parent {
+                selection.insert(row.id);
+            }
+        }
+        let count = tab.selection().len() as u64;
+        let revision = tab.selection_revision();
+        let token = tab.capture_context_scope(row.generation, row.source_id, row.epoch);
+
+        self.sync_quick_view();
+        self.mark_session_dirty();
+        Ok(helm_api::ContextScope {
+            count,
+            name: row.name,
+            token,
+            revision,
+            parent_only: parent,
+        })
+    }
+
+    /// `select.context_validate`: refuse if the captured listing or selection
+    /// has changed since prepare.
+    pub fn validate_context_scope(&self, token: u64) -> Result<()> {
+        let tab = self.active_tab();
+        let captured = tab.context_scope().ok_or(CoreError::ContextScopeStale)?;
+        if captured.token != token {
+            return Err(CoreError::ContextScopeStale);
+        }
+        let session = tab.session();
+        if session.generation() != captured.generation
+            || session.source_id() != captured.source_id
+            || session.enumeration_epoch() != captured.epoch
+            || tab.selection_revision() != captured.selection_revision
+        {
+            return Err(CoreError::ContextScopeStale);
+        }
+        Ok(())
+    }
+
+    /// `select.range_up`: inclusive keyboard range one row toward the start.
+    pub fn select_range_up(&mut self, additive: bool) -> Result<()> {
+        self.apply_keyboard_range(KeyboardRangeTarget::Relative(-1), additive)
+    }
+
+    /// `select.range_down`: inclusive keyboard range one row toward the end.
+    pub fn select_range_down(&mut self, additive: bool) -> Result<()> {
+        self.apply_keyboard_range(KeyboardRangeTarget::Relative(1), additive)
+    }
+
+    /// `select.range_page_up`: inclusive keyboard range `rows` toward the start.
+    pub fn select_range_page_up(&mut self, rows: u32, additive: bool) -> Result<()> {
+        self.apply_keyboard_range(KeyboardRangeTarget::Relative(-i64::from(rows)), additive)
+    }
+
+    /// `select.range_page_down`: inclusive keyboard range `rows` toward the end.
+    pub fn select_range_page_down(&mut self, rows: u32, additive: bool) -> Result<()> {
+        self.apply_keyboard_range(KeyboardRangeTarget::Relative(i64::from(rows)), additive)
+    }
+
+    /// `select.range_first`: inclusive keyboard range to the first view row.
+    pub fn select_range_first(&mut self, additive: bool) -> Result<()> {
+        self.apply_keyboard_range(KeyboardRangeTarget::First, additive)
+    }
+
+    /// `select.range_last`: inclusive keyboard range to the last view row.
+    pub fn select_range_last(&mut self, additive: bool) -> Result<()> {
+        self.apply_keyboard_range(KeyboardRangeTarget::Last, additive)
+    }
+
+    fn apply_keyboard_range(&mut self, target: KeyboardRangeTarget, additive: bool) -> Result<()> {
+        if self.active_tab_in_find_mode() {
+            return Ok(());
+        }
+        let existing = self.active_tab().keyboard_range().cloned();
+        let (cursor, cursor_epoch) = self.active_tab().cursor_with_epoch();
+        let view = self
+            .active_tab()
+            .session()
+            .resolve_keyboard_range_view(cursor, cursor_epoch);
+        if view.view_ids.is_empty() {
+            return Ok(());
+        }
+        let total = view.view_ids.len() as u64;
+        let current = view.cursor.map(|index| index as u64);
+        let continuing = existing.filter(|session| {
+            session.additive == additive
+                && session.epoch == view.epoch
+                && view.view_ids.contains(&session.anchor)
+        });
+        let target_index = match target {
+            KeyboardRangeTarget::Relative(delta) => match current {
+                None => 0,
+                Some(current) => {
+                    if delta >= 0 {
+                        current.saturating_add(delta as u64).min(total - 1)
+                    } else {
+                        current.saturating_sub(delta.unsigned_abs())
+                    }
+                }
+            },
+            KeyboardRangeTarget::First => 0,
+            KeyboardRangeTarget::Last => total - 1,
+        };
+        let anchor_index = match &continuing {
+            Some(session) => view
+                .view_ids
+                .iter()
+                .position(|&id| id == session.anchor)
+                .unwrap_or(current.unwrap_or(0) as usize) as u64,
+            None => current.unwrap_or(0),
+        };
+        let start = anchor_index.min(target_index) as usize;
+        let end = anchor_index.max(target_index) as usize;
+        let range: std::collections::HashSet<_> = view.view_ids[start..=end]
+            .iter()
+            .enumerate()
+            .filter(|(offset, _)| view.markable[start + *offset])
+            .map(|(_, id)| *id)
+            .collect();
+        let target_id = view.view_ids[target_index as usize];
+        let visible: std::collections::HashSet<_> = view.view_ids.iter().copied().collect();
+
+        let side = self.active_side();
+        let tab = self.column_mut(side).active_mut();
+        tab.adopt_epoch_of(view.epoch);
+        let baseline = match continuing {
+            Some(session) => session.baseline,
+            None => {
+                let captured = if additive {
+                    tab.selection().clone()
+                } else {
+                    std::collections::HashSet::new()
+                };
+                tab.set_keyboard_range(super::tab::KeyboardRangeSession {
+                    anchor: view.view_ids[anchor_index as usize],
+                    epoch: view.epoch,
+                    additive,
+                    baseline: captured.clone(),
+                });
+                captured
+            }
+        };
+        if additive {
+            tab.selection_mut()
+                .retain(|id| baseline.contains(id) || range.contains(id));
+        } else {
+            tab.selection_mut()
+                .retain(|id| !visible.contains(id) || range.contains(id));
+        }
+        tab.selection_mut().extend(range);
+        tab.set_cursor(Some(target_id));
+
+        self.sync_quick_view();
+        self.mark_session_dirty();
+        Ok(())
+    }
+
     /// `select.pattern` (`Num +`): select every entry in the active view
     /// matching `pattern` — reuses the exact glob/substring matcher
     /// `nav.quick_filter` uses, so a filtered-out entry is never touched
@@ -200,6 +407,7 @@ impl Workspace {
         if self.active_tab_in_find_mode() {
             return Ok(());
         }
+        self.clear_keyboard_range_session();
         let tab = self.active_tab_mut();
         let (ids, epoch) = tab.session().resolve_matching_view_ids(pattern);
         tab.adopt_epoch_of(epoch);
@@ -222,6 +430,7 @@ impl Workspace {
         if self.active_tab_in_find_mode() {
             return Ok(());
         }
+        self.clear_keyboard_range_session();
         let tab = self.active_tab_mut();
         let (ids, epoch) = tab.session().resolve_matching_view_ids(pattern);
         tab.adopt_epoch_of(epoch);
@@ -243,6 +452,7 @@ impl Workspace {
         if self.active_tab_in_find_mode() {
             return Ok(());
         }
+        self.clear_keyboard_range_session();
         let tab = self.active_tab_mut();
         let (ids, epoch) = tab.session().resolve_view_ids();
         tab.adopt_epoch_of(epoch);
@@ -259,6 +469,7 @@ impl Workspace {
         if self.active_tab_in_find_mode() {
             return Ok(());
         }
+        self.clear_keyboard_range_session();
         let tab = self.active_tab_mut();
         let (ids, epoch) = tab.session().resolve_view_ids();
         tab.adopt_epoch_of(epoch);
@@ -286,6 +497,7 @@ impl Workspace {
         if self.active_tab_in_find_mode() {
             return Ok(());
         }
+        self.clear_keyboard_range_session();
         let tab_id = self.active_tab().id();
 
         let (id, target) = {

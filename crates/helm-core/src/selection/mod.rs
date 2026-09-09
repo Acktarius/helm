@@ -31,6 +31,17 @@ use helm_vfs::{ListOptions, VPath, VfsProvider};
 
 use crate::listing::EntryId;
 
+mod summary;
+
+pub use summary::{summarize_selection_entries, SelectionEntryInput};
+
+/// Whether this listing row is the synthetic parent (navigation-only, never
+/// marked). Prefer the explicit flag from `pane-parent-entry` once it is on
+/// the wire; until then, fall back to the conventional parent basename.
+pub fn is_synthetic_parent(name: &str, is_parent: Option<bool>) -> bool {
+    is_parent.unwrap_or(name == "..")
+}
+
 /// Toggle `id`'s membership in `selection` (`select.toggle`/
 /// `select.toggle_size`'s shared toggle half). Returns whether `id` is
 /// selected afterward.
@@ -143,6 +154,16 @@ mod tests {
 
     fn vp(s: &str) -> VPath {
         VPath::parse(s).expect("valid test path")
+    }
+
+    #[test]
+    fn synthetic_parent_helper_prefers_the_flag_over_the_basename() {
+        let parent_basename = "..";
+        let ordinary = "echo.txt";
+        assert!(is_synthetic_parent(parent_basename, None));
+        assert!(!is_synthetic_parent(ordinary, None));
+        assert!(is_synthetic_parent(ordinary, Some(true)));
+        assert!(!is_synthetic_parent(parent_basename, Some(false)));
     }
 
     // --- toggle/select/deselect/invert unit behavior -----------------

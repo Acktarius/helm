@@ -680,6 +680,10 @@ pub enum Query {
     /// breadcrumbs, provider identity, sort, and committed filter, but never
     /// listing rows or totals. Requires a live workspace.
     PaneChrome { tab: TabId },
+    /// Bounded per-tab selection aggregates: counts, known bytes, unknown-size
+    /// count, and a selection revision. Never a selected-entry list.
+    /// Requires a live workspace.
+    SelectionSummary { tab: TabId },
     /// The workspace's pane/tab structure: each pane's open tabs with their
     /// path, sort, filter, and counts. Bounded by tab count, never by
     /// directory size (ADR-0002) — see [`WorkspaceSnapshot`].
@@ -895,6 +899,10 @@ pub enum QueryResult {
     Workspace(WorkspaceSnapshot),
     /// Answers [`Query::PaneChrome`].
     PaneChrome(PaneChromeSnapshot),
+    /// Answers [`Query::SelectionSummary`].
+    SelectionSummary(SelectionSummary),
+    /// Answers `select.context_prepare`: captured menu-action scope.
+    ContextScope(ContextScope),
     /// Answers [`Query::Commands`].
     Commands(Vec<CommandInfo>),
     /// Answers [`Query::Hotlist`].
@@ -1748,6 +1756,37 @@ pub struct PaneChromeSnapshot {
     /// [`Self::listing_kind`] is [`ListingKind::FindResults`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub find_results: Option<FindResultsInfo>,
+}
+
+/// Bounded whole-selection aggregates for one opaque tab.
+///
+/// This is the footer/status contract: exact selected and hidden-selected
+/// counts, known bytes, and how many selected items still lack a size.
+/// It never carries names, ids, or listing rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SelectionSummary {
+    pub selected_count: u64,
+    pub hidden_selected_count: u64,
+    pub known_bytes: u64,
+    pub unknown_size_count: u64,
+    /// Coherent revision of the tab's selection set. Unchanged across
+    /// viewport queries that do not mutate marks.
+    pub revision: u64,
+}
+
+/// Captured context-menu action scope returned by `select.context_prepare`.
+///
+/// Bounded: a count, the prepared row's name, and an opaque token later
+/// given to `select.context_validate`. Never a selected-entry list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContextScope {
+    pub count: u64,
+    pub name: String,
+    pub token: u64,
+    /// Selection revision captured with the token.
+    pub revision: u64,
+    /// Synthetic parent rows expose only navigation/folder actions.
+    pub parent_only: bool,
 }
 
 /// Coarse classification of a browsable location root — wire mirror of
@@ -2787,6 +2826,9 @@ pub enum ApiErrorKind {
         /// Generation active when core checked the command.
         actual: u64,
     },
+    /// A context-menu scope token no longer matches the live listing or
+    /// selection, or prepare named a replaced source identity.
+    ContextScopeStale,
     /// A workspace-scoped query (`Query::ListWindow`/`Workspace`/`Hotlist`/
     /// `Locations`/`TabHistory`) was dispatched with no live workspace —
     /// `Query::Commands`/`ResolveChord` need none, but the rest do.
@@ -2975,6 +3017,8 @@ pub struct PublicApiSurface {
     pub query_result_window: QueryResult,
     pub query_result_workspace: QueryResult,
     pub query_result_pane_chrome: QueryResult,
+    pub query_result_selection_summary: QueryResult,
+    pub query_result_context_scope: QueryResult,
     pub query_result_commands: QueryResult,
     pub query_result_hotlist: QueryResult,
     pub query_result_locations: QueryResult,
@@ -3795,6 +3839,20 @@ mod tests {
                     pattern: "*.rs".into(),
                     total: 3,
                 }),
+            }),
+            query_result_selection_summary: QueryResult::SelectionSummary(SelectionSummary {
+                selected_count: 10_000,
+                hidden_selected_count: 4,
+                known_bytes: 1_234_567,
+                unknown_size_count: 2,
+                revision: 11,
+            }),
+            query_result_context_scope: QueryResult::ContextScope(ContextScope {
+                count: 2,
+                name: "charlie.log".into(),
+                token: 7,
+                revision: 11,
+                parent_only: false,
             }),
             query_result_commands: QueryResult::Commands(vec![CommandInfo {
                 id: "hotlist.go".into(),

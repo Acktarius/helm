@@ -170,6 +170,10 @@ pub enum CoreError {
         /// Generation active when core checked the command.
         actual: u64,
     },
+    /// A context-menu prepare/validate named a replaced listing, a changed
+    /// selection, or a token that is no longer current.
+    #[error("the context-menu target or selection is no longer current")]
+    ContextScopeStale,
     /// `crate::dispatch::handle_query` was given a workspace-scoped query
     /// (`Query::ListWindow`/`Query::Workspace`/`Query::Hotlist`/
     /// `Query::Locations`/`Query::TabHistory`) with no live `Workspace` —
@@ -760,6 +764,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             },
             None,
             Some("re-query the active listing and retry with its generation"),
+        ),
+        CoreError::ContextScopeStale => (
+            Kind::ContextScopeStale,
+            None,
+            Some("close the menu and choose the files again"),
         ),
         CoreError::UnknownHotlistEntry(name) => (
             Kind::UnknownHotlistEntry,

@@ -52,6 +52,7 @@ use super::args::{
     HotlistTargetArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
     LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
     LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
+    SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs,
     SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, TrashArgs,
     ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs,
     ViewSetModeArgs, ViewTargetArgs,
@@ -315,6 +316,54 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         CommandMeta::new::<SelectRangeToArgs>(
             CommandId::new("select.range_to"),
             "Select Range to Row",
+            Category::Selection,
+            None,
+        ),
+        CommandMeta::new::<SelectRangeMoveArgs>(
+            CommandId::new("select.range_up"),
+            "Select Range Up",
+            Category::Selection,
+            Some("Shift+Up"),
+        ),
+        CommandMeta::new::<SelectRangeMoveArgs>(
+            CommandId::new("select.range_down"),
+            "Select Range Down",
+            Category::Selection,
+            Some("Shift+Down"),
+        ),
+        CommandMeta::new::<SelectRangeMoveArgs>(
+            CommandId::new("select.range_first"),
+            "Select Range to First Entry",
+            Category::Selection,
+            Some("Shift+Home"),
+        ),
+        CommandMeta::new::<SelectRangeMoveArgs>(
+            CommandId::new("select.range_last"),
+            "Select Range to Last Entry",
+            Category::Selection,
+            Some("Shift+End"),
+        ),
+        CommandMeta::new::<SelectRangePageArgs>(
+            CommandId::new("select.range_page_up"),
+            "Select Range Page Up",
+            Category::Selection,
+            Some("Shift+PgUp"),
+        ),
+        CommandMeta::new::<SelectRangePageArgs>(
+            CommandId::new("select.range_page_down"),
+            "Select Range Page Down",
+            Category::Selection,
+            Some("Shift+PgDn"),
+        ),
+        CommandMeta::new::<SelectContextPrepareArgs>(
+            CommandId::new("select.context_prepare"),
+            "Prepare Context Selection",
+            Category::Selection,
+            None,
+        ),
+        CommandMeta::new::<SelectContextValidateArgs>(
+            CommandId::new("select.context_validate"),
+            "Validate Context Selection",
             Category::Selection,
             None,
         ),
@@ -793,6 +842,24 @@ mod tests {
     }
 
     #[test]
+    fn select_context_commands_are_discoverable_without_a_default_chord() {
+        let registry = build_registry();
+        for (id, title) in [
+            ("select.context_prepare", "Prepare Context Selection"),
+            ("select.context_validate", "Validate Context Selection"),
+        ] {
+            let meta = registry
+                .enumerate()
+                .into_iter()
+                .find(|meta| meta.id.as_str() == id)
+                .unwrap_or_else(|| panic!("{id} must be catalogued"));
+            assert_eq!(meta.title, title);
+            assert_eq!(meta.category, Category::Selection);
+            assert_eq!(meta.default_binding, None);
+        }
+    }
+
+    #[test]
     fn select_toggle_at_is_discoverable_with_index_args_and_no_default_chord() {
         let registry = build_registry();
         let meta = registry
@@ -838,6 +905,8 @@ mod tests {
             "select.pattern_deselect",
             "select.invert",
             "select.all",
+            "select.context_prepare",
+            "select.context_validate",
             "locations.list",
             "locations.open",
             "locations.connect",

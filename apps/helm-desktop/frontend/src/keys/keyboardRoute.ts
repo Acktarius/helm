@@ -230,6 +230,22 @@ const NATIVE_DEFAULT_NAV_KEYS = new Set([
 /** Must this key's browser default be cancelled before core resolves it? */
 export function claimsNativeDefault(event: KeyEventLike): boolean {
   if (event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey && ["c", "x", "v"].includes(event.key.toLowerCase())) return true;
+  const rangeNavKeys = new Set([
+    "ArrowUp",
+    "ArrowDown",
+    "PageUp",
+    "PageDown",
+    "Home",
+    "End",
+  ]);
+  if (
+    event.shiftKey &&
+    !event.altKey &&
+    event.metaKey !== true &&
+    rangeNavKeys.has(event.key)
+  ) {
+    return true;
+  }
   if (event.ctrlKey || event.altKey || event.metaKey === true || event.shiftKey) {
     return false;
   }

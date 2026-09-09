@@ -263,6 +263,17 @@ fn handle_command_core(
                     ))
                     .map(|files| Some(QueryResult::FileExport(files)));
             }
+            if id.as_str() == "select.context_prepare" {
+                registry.validate_args(&id, &args)?;
+                let parsed: crate::command::SelectContextPrepareArgs = serde_json::from_value(args)
+                    .map_err(|error| CoreError::InvalidArguments {
+                        id: id.clone(),
+                        message: error.to_string(),
+                    })?;
+                return workspace
+                    .prepare_context_target(parsed)
+                    .map(|scope| Some(QueryResult::ContextScope(scope)));
+            }
             registry.dispatch(workspace, &id, args)?;
             Ok(None)
         }
@@ -849,6 +860,12 @@ fn handle_query_core(
         Query::PaneChrome { tab } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::PaneChrome(workspace.pane_chrome(tab)?))
+        }
+        Query::SelectionSummary { tab } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::SelectionSummary(
+                workspace.selection_summary(tab)?,
+            ))
         }
         Query::Workspace => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;

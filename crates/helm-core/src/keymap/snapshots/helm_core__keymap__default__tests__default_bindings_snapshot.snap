@@ -46,6 +46,18 @@ select.all -> Ctrl+A
 select.invert -> Num *
 select.pattern -> Num +
 select.pattern_deselect -> Num -
+select.range_down -> Ctrl+Shift+Down {"additive":true}
+select.range_down -> Shift+Down
+select.range_first -> Ctrl+Shift+Home {"additive":true}
+select.range_first -> Shift+Home
+select.range_last -> Ctrl+Shift+End {"additive":true}
+select.range_last -> Shift+End
+select.range_page_down -> Ctrl+Shift+PgDn {"additive":true}
+select.range_page_down -> Shift+PgDn
+select.range_page_up -> Ctrl+Shift+PgUp {"additive":true}
+select.range_page_up -> Shift+PgUp
+select.range_up -> Ctrl+Shift+Up {"additive":true}
+select.range_up -> Shift+Up
 select.toggle -> Insert
 select.toggle_size -> Space
 shell.open_terminal -> F9

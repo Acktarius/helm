@@ -2,11 +2,11 @@ Implementation pending. Dependencies and decisions are in [design.md](design.md)
 
 ## 1. Core selection and API
 
-- [ ] 1.1 Add failing core regressions for 10,000-item totals across windows/filtering, hidden marks, unknown directory sizes and flagged parent exclusions; assert repeat-query work counts.
-- [ ] 1.2 Implement revision-keyed whole-selection summaries and the bounded API/query; update snapshots and CLI/desktop/TUI decoding together.
-- [ ] 1.3 Add failing range regressions for extension, reversal, Ctrl+Shift baseline preservation, offscreen pages, boundaries and sort/filter/rescan races.
-- [ ] 1.4 Implement core keyboard anchors, range commands and default bindings; retain existing pointer/Insert/Space/pattern behavior and user overrides.
-- [ ] 1.5 Add failing context-target regressions for marked/unmarked/hidden rows and changed menu scope; implement atomic scope preparation and validation.
+- [x] 1.1 Add failing core regressions for 10,000-item totals across windows/filtering, hidden marks, unknown directory sizes and flagged parent exclusions; assert repeat-query work counts.
+- [x] 1.2 Implement revision-keyed whole-selection summaries and the bounded API/query; update snapshots and CLI/desktop/TUI decoding together.
+- [x] 1.3 Add failing range regressions for extension, reversal, Ctrl+Shift baseline preservation, offscreen pages, boundaries and sort/filter/rescan races.
+- [x] 1.4 Implement core keyboard anchors, range commands and default bindings; retain existing pointer/Insert/Space/pattern behavior and user overrides.
+- [x] 1.5 Add failing context-target regressions for marked/unmarked/hidden rows and changed menu scope; implement atomic scope preparation and validation.
 
 ## 2. Desktop interaction
 

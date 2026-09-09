@@ -1,8 +1,8 @@
 /**
  * How many rows each pane's scroller currently shows — the page size
- * `cursor.page_up`/`cursor.page_down` need, which only the renderer knows
- * (core's `PageArgs`: a bare chord dispatch defaults `rows` to 1, i.e.
- * "PgUp moves one row").
+ * paging commands need, which only the renderer knows (core's `PageArgs`
+ * and `SelectRangePageArgs`: a bare chord dispatch defaults `rows` to 1,
+ * i.e. "PgUp moves one row").
  *
  * A tiny registry rather than a signal: the value is read at most once per
  * keypress, by the chord resolver, which lives outside any component. The
@@ -33,10 +33,15 @@ export function pageRows(side: PaneSide): number | undefined {
  * `keys/chord.test.ts`) against naming command namespaces, because a
  * frontend that names commands is deciding what a key means. This is the
  * opposite direction of knowledge — core resolved the command; the panel
- * only recognizes the two ids whose `PageArgs.rows` it must measure for.
+ * only recognizes the ids whose `rows` it must measure for.
  */
 export function isPageCommand(id: string): boolean {
-  return id === "cursor.page_up" || id === "cursor.page_down";
+  return (
+    id === "cursor.page_up" ||
+    id === "cursor.page_down" ||
+    id === "select.range_page_up" ||
+    id === "select.range_page_down"
+  );
 }
 
 /** The pane addressed by an outcome, falling back for commands without pane args. */
