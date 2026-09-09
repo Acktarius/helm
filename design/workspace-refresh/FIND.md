@@ -189,8 +189,8 @@ not restricting the new design to the old argument set.
 ### Criteria that earn their place
 
 The revised dialog has three main tabs: **Search**, **Advanced**, and **Saved
-searches**. Search keeps file name, containing text, scope/location and file type
-at hand, without expanding sections; at the standard desktop size they fit
+searches**. Search keeps file name, containing text, scope, maximum depth, location and file type
+at hand, with Maximum depth immediately after Search scope and before Search in, without expanding sections; at the standard desktop size they fit
 without scrolling. Results keep their own region beside this short form.
 
 Advanced uses the dialog's full width for name/content matching, exclusions,

@@ -40,7 +40,7 @@ Match the reference's rectangular panes, gently rounded compact controls, corner
 - **Find capability preview (proposed September 9):** [FIND.md](FIND.md) and
   [the competitor comparison](FIND-RESEARCH.md) extend the existing visual language.
   The [interactive preview](find-preview.html) uses main Search, Advanced and
-  Saved searches tabs. Search keeps five common fields beside independently
+  Saved searches tabs. Search keeps six common fields beside independently
   scrolling results on desktop; Advanced and Saved searches use full-width pages.
   The Advanced tab counts active options, while Search/Stop and current status
   remain in a shared footer. Switching tabs preserves drafts and result state;
