@@ -24,6 +24,8 @@ import { PHOSPHOR_VIEWBOX, phosphorPaths } from "./icons/phosphor";
 import { ContextMenu } from "./context-menu/ContextMenu";
 import {
   activateContextMenuCommand,
+  contextPrepareArgs,
+  formatContextMenuScope,
   openContextMenuAfterCursorPlacement,
   type ContextMenuIntent,
 } from "./context-menu/contextMenuOrchestration";
@@ -154,7 +156,7 @@ import {
   persistPaneSplitSetting,
 } from "./panel/paneSplitPersistence";
 import { activateTabCommand, closeTabCommand, newTabCommand } from "./panel/tabActions";
-import { pointerCommandPlan, type PointerModifiers } from "./panel/pointerRoute";
+import { pointerCheckboxPlan, pointerCommandPlan, type PointerModifiers } from "./panel/pointerRoute";
 import {
   executedPaneTab,
   pageRows,
@@ -359,6 +361,8 @@ function Pane(props: {
   onNewTab: (tab: number) => void;
   /** Row single click: route its index and native selection modifiers. */
   onRowClick: (side: PaneSide, index: number, modifiers: PointerModifiers) => void;
+  /** Row checkbox: toggle exactly that row through core. */
+  onRowToggle: (side: PaneSide, index: number) => void;
   /** Row double-click: cursor there, then enter. */
   onRowActivate: (side: PaneSide, index: number) => void;
   /** Row/listbox menu intent: shell owns cursor placement and popup state. */
@@ -507,6 +511,7 @@ function Pane(props: {
                 onRowClick={(index, modifiers) =>
                   props.onRowClick(props.pane.side, index, modifiers)
                 }
+                onRowToggle={(index) => props.onRowToggle(props.pane.side, index)}
                 onRowActivate={(index) => props.onRowActivate(props.pane.side, index)}
                 onContextMenu={props.onContextMenu}
                 onPointerDragDown={props.onPointerDragDown}
@@ -3301,6 +3306,32 @@ function App(props: AppProps) {
     }
   }
 
+  async function routeCheckboxFromMouse(side: PaneSide, index: number): Promise<boolean> {
+    setMessage(null);
+    const plan = pointerCheckboxPlan({
+      activePane: resolveActiveSide(),
+      targetPane: side,
+      index,
+      ctrl: false,
+      shift: false,
+    });
+    try {
+      for (const step of plan) {
+        await execute(step.id, step.args);
+        if (step.refresh === "workspace") {
+          handleExecutedCommand(step.id, undefined, { refresh: false });
+          await refetch();
+        } else {
+          handleExecutedCommand(step.id);
+        }
+      }
+      return true;
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+      return false;
+    }
+  }
+
   function contextMenuIdentityIsCurrent(
     identity: Pick<ContextMenuIntent, "side" | "tab">,
   ): boolean {
@@ -3313,11 +3344,30 @@ function App(props: AppProps) {
 
   async function openContextMenu(intent: ContextMenuIntent) {
     return openContextMenuAfterCursorPlacement(intent, {
-      placeCursor: (side, index) =>
-        routePointerFromMouse(side, index, { ctrl: false, shift: false }),
+      prepareScope: async (current) => {
+        if (current.side !== resolveActiveSide()) {
+          await execute("panel.switch");
+          handleExecutedCommand("panel.switch", undefined, { refresh: false });
+          await refetch();
+        }
+        const result = await execute("select.context_prepare", contextPrepareArgs(current));
+        if (result == null || !("ContextScope" in result)) return null;
+        handleExecutedCommand("select.context_prepare");
+        return result.ContextScope;
+      },
       isCurrent: contextMenuIdentityIsCurrent,
       publishOpen: setContextMenuIntent,
     });
+  }
+
+  async function validateContextMenuScope(current: ContextMenuIntent): Promise<boolean> {
+    if (current.scope == null) return false;
+    try {
+      await execute("select.context_validate", { token: current.scope.token });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   createEffect(() => {
@@ -3333,6 +3383,7 @@ function App(props: AppProps) {
     return activateContextMenuCommand(intent, id, {
       close: () => setContextMenuIntent(null),
       isCurrent: contextMenuIdentityIsCurrent,
+      validate: validateContextMenuScope,
       route: async (id) => {
         if (await captureClipboardAction(intent.source ?? null)(id)) return;
         await activateShellCommand(id);
@@ -3849,6 +3900,7 @@ function App(props: AppProps) {
                   onRowClick={(side, index, modifiers) =>
                     void routePointerFromMouse(side, index, modifiers)
                   }
+                  onRowToggle={(side, index) => void routeCheckboxFromMouse(side, index)}
                   onRowActivate={(side, index) => void activateRowFromMouse(side, index)}
                   onContextMenu={(intent) => void openContextMenu(intent)}
                   dragFeedback={dragFeedback()}
@@ -3884,6 +3936,7 @@ function App(props: AppProps) {
                   onRowClick={(side, index, modifiers) =>
                     void routePointerFromMouse(side, index, modifiers)
                   }
+                  onRowToggle={(side, index) => void routeCheckboxFromMouse(side, index)}
                   onRowActivate={(side, index) => void activateRowFromMouse(side, index)}
                   onContextMenu={(intent) => void openContextMenu(intent)}
                   dragFeedback={dragFeedback()}
@@ -4204,7 +4257,15 @@ function App(props: AppProps) {
           <ContextMenu
             anchor={intent().anchor}
             origin={intent().origin}
-            entries={projectContextMenu(fnBarCommands() ?? [])}
+            scope={intent().scope}
+            scopeCaption={
+              intent().scope == null ? undefined : formatContextMenuScope(intent().scope)
+            }
+            entries={
+              intent().scope?.parent_only === true
+                ? projectContextMenu(fnBarCommands() ?? [], { parentOnly: true })
+                : projectContextMenu(fnBarCommands() ?? [])
+            }
             onActivate={(id) => {
               // The former close-only wiring was
               // onActivate={() => setContextMenuIntent(null)}; keep close first,

@@ -15,11 +15,15 @@ import {
   type ContextMenuCommand,
   type ContextMenuEntry,
 } from "./contextMenuModel";
+import { formatContextMenuScope } from "./contextMenuOrchestration";
+import type { ContextScope } from "../generated/api";
 
 export interface ContextMenuProps {
   anchor: Point;
   entries: readonly ContextMenuEntry[];
   origin: HTMLElement;
+  scope?: Pick<ContextScope, "name" | "count">;
+  scopeCaption?: string;
   onActivate: (id: string) => void;
   onDismiss: () => void;
 }
@@ -134,6 +138,11 @@ export function ContextMenu(props: ContextMenuProps) {
           }
         }}
       >
+        {props.scope != null ? (
+          <div class="context-menu__scope" data-testid="context-menu-scope">
+            {props.scopeCaption ?? formatContextMenuScope(props.scope)}
+          </div>
+        ) : null}
         <For each={props.entries}>
           {(entry) => {
             if (entry.kind === "separator") {

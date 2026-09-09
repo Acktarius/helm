@@ -26,7 +26,7 @@ import {
 } from "../context-menu/contextMenuOrchestration";
 import type { CoreCommandGateway } from "../coreCommandGateway";
 import { recordRoundtrip, registerPanel } from "../instrument";
-import type { FileSource, ProviderKind, PaneSide, Row, WorkspaceSnapshot } from "../generated/api";
+import type { FileSource, ProviderKind, PaneSide, Row, SelectionSummary, WorkspaceSnapshot } from "../generated/api";
 import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
 import { createFilePanelForcedRefreshEffect } from "./filePanelForcedRefresh";
 import { createStatusController, filterMatchStatus } from "./quickFilter";
@@ -185,6 +185,8 @@ export interface FilePanelProps {
   refreshWorkspace: () => Promise<WorkspaceSnapshot>;
   /** Single click on a row: forward its position and native selection modifiers. */
   onRowClick: (index: number, modifiers: PointerModifiers) => void;
+  /** Checkbox click: toggle exactly that row through core. */
+  onRowToggle: (index: number) => void;
   /** Double-click on a row: cursor there, then `nav.enter`. */
   onRowActivate: (index: number) => void;
   /** Right-click or Shift+F10: report a shell-owned menu-open intent. */
@@ -380,10 +382,23 @@ export function FilePanel(props: FilePanelProps) {
   // Cursor previews change at input rate. Row data changes only when a
   // bounded core window lands, so keep those object identities separate.
   const positioned = createMemo(() => placeRows(rows(), held()?.offset ?? 0, null));
+  const [coreSelectionSummary, setCoreSelectionSummary] = createSignal<SelectionSummary | null>(null);
+  const selectionRevision = createMemo(() => props.revision ?? 0);
+  createEffect(on(() => [props.tab, selectionRevision(), props.chromeIdentity] as const, () => {
+    const requested = props.tab;
+    void query({ SelectionSummary: { tab: props.tab } })
+      .then((result) => {
+        if (props.tab !== requested) return;
+        if ("SelectionSummary" in result) setCoreSelectionSummary(result.SelectionSummary);
+      })
+      .catch(() => {
+        if (props.tab === requested) setCoreSelectionSummary(null);
+      });
+  }));
   const selectionSummary = createMemo(() =>
     paneSelectionSummary({
-      total: listingTotal(),
-      selectedRows: positioned().filter((entry) => entry.row.selected).map((entry) => entry.row),
+      listingTotal: listingTotal(),
+      summary: coreSelectionSummary(),
     }),
   );
   const renderedCursorOptionId = () => {
@@ -579,7 +594,7 @@ export function FilePanel(props: FilePanelProps) {
       origin: scroller,
       rowForIndex: () => activeId == null ? null : document.getElementById(activeId),
     });
-    if (intent != null) props.onContextMenu(intent);
+    if (intent != null) props.onContextMenu({ ...intent, invocation: "keyboard" });
   }
 
   let rightPointerMenuIndex: number | null = null;
@@ -590,6 +605,7 @@ export function FilePanel(props: FilePanelProps) {
       side: props.side,
       tab: props.tab,
       index,
+      invocation: "pointer",
       source: {pane:props.side,tab:props.tab,source_id:window_()?.source_id ?? 0,generation:window_()?.generation ?? 0,fallback_index:index},
       anchor: { x: event.clientX, y: event.clientY },
       origin: scroller,
@@ -857,17 +873,25 @@ export function FilePanel(props: FilePanelProps) {
                         onContextMenu={(event) => openNativeContextMenu(event, entry().index)}
                       >
                         <span class="row__name-cell">
-                          <span
+                          <input
+                            type="checkbox"
                             class="row__check"
                             classList={{ "row__check--on": entry().row.selected }}
-                            aria-hidden="true"
-                          >
-                            <Show when={entry().row.selected}>
-                              <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor">
-                                <path d={phosphorPaths.check} />
-                              </svg>
-                            </Show>
-                          </span>
+                            name={`pane-${props.side}-select-${entry().index}`}
+                            checked={entry().row.selected}
+                            tabindex={-1}
+                            aria-label={`Select ${entry().row.name}`}
+                            onClick={(event) => {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              props.onRowToggle(entry().index);
+                              scroller?.focus();
+                            }}
+                            onDblClick={(event) => {
+                              event.preventDefault();
+                              event.stopPropagation();
+                            }}
+                          />
                           <EntryIcon
                             row={entry().row}
                             path={bundledArt(iconPaths().get(fileTypeKey(entry().row)))}

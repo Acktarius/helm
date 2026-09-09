@@ -10,10 +10,10 @@ Implementation pending. Dependencies and decisions are in [design.md](design.md)
 
 ## 2. Desktop interaction
 
-- [ ] 2.1 Wire the footer to core totals and show hidden/unknown scope without downloading a full selection.
-- [ ] 2.2 Make row checkboxes named accessible toggles; verify inactive-pane activation, modifiers, event propagation and no double-click launch.
-- [ ] 2.3 Route pointer and keyboard context menus through the gateway using captured targets and visible name/count; coordinate copy-move-dialog preflight.
-- [ ] 2.4 Apply arrow cursor and actual WebKit text-selection suppression to normal rows while preserving editors/viewers.
+- [x] 2.1 Wire the footer to core totals and show hidden/unknown scope without downloading a full selection.
+- [x] 2.2 Make row checkboxes named accessible toggles; verify inactive-pane activation, modifiers, event propagation and no double-click launch.
+- [x] 2.3 Route pointer and keyboard context menus through the gateway using captured targets and visible name/count; coordinate copy-move-dialog preflight.
+- [x] 2.4 Apply arrow cursor and actual WebKit text-selection suppression to normal rows while preserving editors/viewers.
 
 ## 3. Product verification and delivery
 

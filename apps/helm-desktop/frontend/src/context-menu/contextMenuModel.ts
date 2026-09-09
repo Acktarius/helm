@@ -61,15 +61,20 @@ export function formatContextMenuShortcut(bindings: readonly string[]): string {
 }
 
 /** Join the fixed roster to live records, omitting missing commands and empty groups. */
-export function projectContextMenu(commands: readonly CommandInfo[]): ContextMenuEntry[] {
+export function projectContextMenu(
+  commands: readonly CommandInfo[],
+  options?: { parentOnly?: boolean },
+): ContextMenuEntry[] {
   const byId = new Map(commands.map((command) => [command.id, command]));
   const groups: ContextMenuCommand[][] = [[]];
+  const parentOnlyIds = new Set(["nav.enter"]);
 
   for (const rosterEntry of CONTEXT_MENU_ROSTER) {
     if (rosterEntry.kind === "separator") {
       groups.push([]);
       continue;
     }
+    if (options?.parentOnly && !parentOnlyIds.has(rosterEntry.id)) continue;
     const command = byId.get(rosterEntry.id);
     if (command == null) continue;
     groups[groups.length - 1]?.push({

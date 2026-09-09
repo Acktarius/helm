@@ -32,6 +32,7 @@ describe("workspace-pane-redesign expected composition", () => {
     expect(scroller).toBeGreaterThan(filter);
     expect(footer).toBeGreaterThan(scroller);
     expect(panel).toContain("paneSelectionSummary(");
+    expect(panel).toContain("query({ SelectionSummary: { tab: props.tab } })");
     expect(panel).toContain("paneFooterTestId(props.side)");
     expect(styles).toMatch(/\.panel__footer\s*\{[^}]*flex:\s*0 0/s);
   });

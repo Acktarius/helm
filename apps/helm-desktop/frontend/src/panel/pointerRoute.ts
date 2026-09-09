@@ -48,3 +48,17 @@ export function pointerCommandPlan(
 
   return steps;
 }
+
+/** Checkbox clicks toggle exactly that row; modifiers never become a range. */
+export function pointerCheckboxPlan(intent: PointerIntent): PointerCommandStep[] {
+  const steps: PointerCommandStep[] = [];
+  if (intent.targetPane !== intent.activePane) {
+    steps.push({ id: "panel.switch", refresh: "workspace" });
+  }
+  steps.push({
+    id: "select.toggle_at",
+    args: { index: intent.index },
+    refresh: "window",
+  });
+  return steps;
+}
