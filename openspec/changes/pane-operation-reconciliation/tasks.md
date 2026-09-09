@@ -1,0 +1,23 @@
+Implementation pending. Dependencies and decisions are in [design.md](design.md). Use existing native input infrastructure; if a required path needs new infrastructure, follow the repository’s product-loop approval rule before building it.
+
+## 1. Captured operation state
+
+- [ ] 1.1 Confirm pane-selection-contract is available and trace accepted request scope from copy-move-dialog plus the existing per-file job outcomes.
+- [ ] 1.2 Add failing core regressions for complete/partial/skipped/cancelled copies, marks while running, newer selection input and overlapping job reconciliation.
+- [ ] 1.3 Implement core-owned source/revision capture and guarded outcome reconciliation without exporting unbounded source sets.
+- [ ] 1.4 Add failing tests for explicit Restore previous selection, generic refresh invalidation, same-name replacement and old-epoch ID refusal; implement one bounded-lifetime snapshot per tab and the command.
+
+## 2. Cursor and clipboard continuity
+
+- [ ] 2.1 Add failing removal/rename regressions for middle/tail rows, empty roots, parent-only directories, changed sort/filter, background pane/tab navigation and both watch/completion orders.
+- [ ] 2.2 Implement nearest-survivor and confirmed-rename cursor reconciliation using fresh verified identities; keep generic epoch reset safety.
+- [ ] 2.3 Add clipboard regressions for staging marks, partial Cut results, accepted-offer re-paste and newer clipboard ownership; wire distinct pending-cut state.
+- [ ] 2.4 Expose restore and outcome feedback in the pane through the shared gateway; update any bounded API fields, schema snapshots and CLI/TUI consumers.
+
+## 3. Product verification and delivery
+
+- [ ] 3.1 Exercise Copy/Move/Delete/Rename and Restore through helm-cli, asserting disk outcomes and core current-row/selection state; prove partial and raced cases with FakeVfs.
+- [ ] 3.2 Repeat native Copy, Shift-Move, trash/Undo, rename/Undo, Cut/Paste and explicit selection restore with clicks/keys on the isolated desktop, including new input during a running job.
+- [ ] 3.3 Run narrow affected Rust/frontend tests and formatting/clippy; update user guidance for copy completion, retryable items, restore and cut state.
+- [ ] 3.4 Record real e2e outcomes and provider identity limitations in e2e.json and append audit fix evidence; do not label uncertain re-selection successful.
+- [ ] 3.5 Validate strictly, reconcile overlapping deltas, then archive only after completion and carry out the ADR judgment.

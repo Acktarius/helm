@@ -1,0 +1,19 @@
+{
+  "change": "pane-inline-rename",
+  "status": "notRun",
+  "notApplicable": null,
+  "reason": "Proposal only. The native audit records pre-fix behavior; implementation acceptance has not run.",
+  "evidenceBaseline": "../../../docs/reports/pane-audit-2026-09-09/REPORT.md",
+  "steps": [
+    {
+      "name": "Headless core product entry point",
+      "status": "planned",
+      "expect": "Assert command state and real filesystem/process outcomes for the scenarios in tasks.md."
+    },
+    {
+      "name": "Native desktop interaction on an isolated display",
+      "status": "planned",
+      "expect": "Use real clicks, keys and drag input; record exact build/platform, screenshots and outcomes. Synthetic DOM events alone are insufficient."
+    }
+  ]
+}

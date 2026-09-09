@@ -1,0 +1,27 @@
+## Why
+
+Blank-space clicks currently provide no folder actions, dropping onto a child directory actually targets the pane root, and resizing can hide the current row. These gaps make otherwise working pane navigation unpredictable.
+
+Based on the [native pane audit](../../../docs/reports/pane-audit-2026-09-09/REPORT.md) and [implementation plan](../../../docs/reports/pane-audit-2026-09-09/PLAN.md). This is planned work, not a claim that the fixes have shipped.
+
+## What Changes
+
+- Define blank left-click and folder context-menu behavior, including empty panes.
+- Resolve and highlight hovered child directories as drag destinations; use the pane directory over blank space or ordinary files.
+- Keep Copy/Shift-Move feedback and native external import/export semantics consistent with the actual destination.
+- Keep the current row visible after resize and calculate Page Up/Down from the updated viewport.
+
+## Capabilities
+
+### New Capabilities
+
+None.
+
+### Modified Capabilities
+
+- `file-panel`: Background clicks, child-folder drops, accurate drag feedback and viewport anchoring.
+- `file-interchange`: External drop destination resolution for hovered child folders.
+
+## Impact
+
+Desktop hit-testing, folder context menu, viewport/window requests and native drag adapter, plus core destination validation and CLI disk-outcome tests. Depends on `pane-selection-contract` for clearing marks and context scope. Integrate synthetic parent rows with `pane-parent-entry`; same-pane internal transfers and spring-loaded folder opening remain out of scope.
