@@ -17,7 +17,7 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 6 | [workspace-network-browser](../../openspec/changes/workspace-network-browser/proposal.md) | Compact Locations, typed Network/server tabs, bounded discovery/share browsing and session route migration — **planned; artifacts complete** | 5 completed and synced |
 | 7 | [workspace-network-connections](../../openspec/changes/workspace-network-connections/proposal.md) | Stable saved IDs, shared connection attempts, unified editor, trust/sign-in and saved management — **planned; artifacts complete** | 6 completed and synced |
 | 8 | [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | Retained unavailable remote tabs, prompt local restore, SFTP retry observation and truthful job recovery — **planned; artifacts complete** | 7 completed and synced |
-| 8a | [workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md) | Desktop Find workspace, reusable criteria, scoped/excluded/content search, bounded result refinement/preview and Close results — **planned; artifacts complete** | 8 completed and synced |
+| 8a | [workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md) | Tabbed Find workspace, everyday depth control, reusable criteria, scoped/excluded/content search, bounded result refinement/preview and Close results — **planned; artifacts complete** | 8 completed and synced |
 | 9 | [workspace-tui-redesign](../../openspec/changes/workspace-tui-redesign/proposal.md) | Modern terminal workspace, consistent task screens, Settings/Help and terminal visual/product acceptance — **planned; artifacts complete** | 8a completed and synced |
 
 Changes 0–4b are archived. Changes 5–9 (including 8a) have complete proposals, designs,
@@ -29,26 +29,40 @@ sequential because these changes share routes, API contracts, CSS and
 main-window wiring. Read the dependency by slug under active changes or its
 dated archive after it is completed.
 
-## Desktop Find extension — September 8, 2026
+## Desktop Find extension — updated September 9, 2026
 
-The user's four screenshots identify Find as the remaining desktop redesign
-gap and show no clear exit from fed results. Order 8a,
-[workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md),
-adds a spacious criteria/results layout and a direct **Close results** action
-that restores the underlying folder without navigation or search cancellation.
-[FIND.md](FIND.md) defines behavior; [find-preview.html](find-preview.html)
-demonstrates ten proposed views, including Show in pane → Close results.
+Order 8a, [workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md),
+owns the complete Find upgrade. Keep it after network recovery (8) and before
+TUI (9); these refinements extend the existing change rather than adding another
+phase. [FIND.md](FIND.md) defines behavior and [FIND-RESEARCH.md](FIND-RESEARCH.md)
+records the competitor comparison and deferred capabilities.
 
-The [tasks](../../openspec/changes/workspace-find-redesign/tasks.md) include
-core/API/CLI restoration, stopped/query observations, desktop layout and
-dismissal, regressions and native acceptance. This follows network recovery
-and precedes TUI, which consumes its shared command and observations while
-retaining Escape-to-cancel. Proposed desktop Close/X/Escape all hide while
-retaining the search; Stop and explicit Discard have separate effects.
+The [interactive preview](find-preview.html) now has **Search**, **Advanced** and
+**Saved searches** at the main dialog level. Search keeps file name, containing
+text, search scope, **Maximum depth immediately after Search scope**, search
+locations and file type on the left, beside results. Advanced and Saved use
+full-width pages. Switching tabs preserves drafts and results; Search/Stop and
+current status remain available in a shared footer. Depth retains Unlimited by
+default and 0 for root entries only; it is not counted as an Advanced option.
 
-Artifacts are complete and implementation tasks remain pending. Mockups use
-synthetic data and do not establish visual approval or a fixed runtime bug.
-Planning e2e is `notApplicable`. Earlier desktop tasks remain completed.
+The [implementation tasks](../../openspec/changes/workspace-find-redesign/tasks.md)
+include multi-root scope, early exclusions, richer name/content/date/type
+criteria, saved/recent searches, core-backed result refinement/sort/preview,
+and honest skipped/partial coverage. The existing Close results restoration,
+stop/hide/discard behavior and API/CLI proof remain in scope. TUI consumes shared
+contracts after sync while retaining Escape-to-cancel. Indexing, duplicate
+search, archive-member/document extraction and other specialized engines remain
+deferred as recorded in the research; the preview does not promise those features.
+
+The preview demonstrates F01–F15 with Daylight/Night, narrow layouts and enlarged
+UI [evidence](evidence/workspace-find-redesign/capability-preview/README.md).
+Browser checks cover tab/state retention, off-page validation, depth placement
+and behavior, criteria, saved searches and result actions. These are synthetic
+design checks, not native product acceptance. The user requested design and
+preview first; implementation tasks remain unchecked. Complete expanded criteria
+and result/preset work (task sections 6–7) before final verification/archival
+(section 5). Planning product e2e is `notApplicable`; do not archive 8a until the
+real implementation, headless/native checks and required acceptance are complete.
 
 ## TUI extension — September 8, 2026
 

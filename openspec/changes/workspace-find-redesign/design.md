@@ -23,7 +23,8 @@ multi-selectable fed overlays, new providers, new theme IDs or dependencies.
 
 1. **Separate everyday search from advanced tasks.** Dialog-level Search,
    Advanced and Saved searches tabs replace the crowded expanding sidebar.
-   Search keeps six common fields beside results; Advanced and Saved use the
+   Search keeps six common fields beside results, with Maximum depth directly
+   after Search scope and before Search in; Advanced and Saved use the
    full body width. Returning restores result state without a new query. Keep
    Search/Stop and current status in a shared footer; narrow Criteria/Results
    navigation appears only within Search. Invalid input opens its owning tab.

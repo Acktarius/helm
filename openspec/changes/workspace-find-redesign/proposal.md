@@ -5,7 +5,7 @@ The supplied desktop screenshots show an outdated Find dialog, results squeezed 
 ## What Changes
 
 - Add order 8a, `workspace-find-redesign`, after network recovery and before order 9 (TUI).
-- Use dialog-level Search, Advanced and Saved searches tabs. Keep everyday criteria beside results in Search; give specialist controls full-width pages and retain result state when switching. Search/Stop and status remain reachable on every page.
+- Use dialog-level Search, Advanced and Saved searches tabs. Keep everyday criteria beside results in Search, including Maximum depth directly after Search scope; give specialist controls full-width pages and retain result state when switching. Search/Stop and status remain reachable on every page.
 - Preserve every existing search filter, bounded result window and shared engine behavior; improve path presentation, field errors, running/stopped/empty/failure states and clear action labels.
 - Make Close/X/Escape consistently hide the desktop dialog while retaining the session; Stop retains partial results, and an explicit Discard search action cancels/drops the session. This deliberately changes desktop Escape behavior; the TUI keeps its existing cancellation contract.
 - Add a visible **Close results** control in fed-pane chrome and a shared `find.close_results` command addressed to a captured tab. Restore the real directory listing without navigation, tab closure or cancellation of the shared find session.
