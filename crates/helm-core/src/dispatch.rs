@@ -65,13 +65,20 @@
 
 use helm_api::{
     ApiError, Category as ApiCategory, ChordResolution as ApiChordResolution, Command, CommandInfo,
-    ConnectionInfo, ConnectionKind as ApiConnectionKind, DiscoveredKind as ApiDiscoveredKind,
+    ConnectionInfo, ConnectionKind as ApiConnectionKind, CurrentItem as ApiCurrentItem,
+    DiscoveredKind as ApiDiscoveredKind,
     DiscoveredLocationCandidate as ApiDiscoveredLocationCandidate, DiscoveredLocations,
-    DiscoveryError as ApiDiscoveryError, Event, HotlistEntry, JobConflict, JobError,
-    JobErrorWindow, JobInfo, JobProgress, JobSubmission, LocationInfo,
-    LocationKind as ApiLocationKind, PaneSide, PaneSnapshot, Query, QueryResult,
-    SmbMountAssistance, SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabHistory,
-    TabSnapshot, UndoInfo, UndoState, VPathRepr, WorkspaceSnapshot,
+    DiscoveryError as ApiDiscoveryError, ElapsedTime as ApiElapsedTime, Event,
+    FileOutcomeResult as ApiFileOutcomeResult, FileOutcomeRow as ApiFileOutcomeRow,
+    FileOutcomeWindow as ApiFileOutcomeWindow, FileOutcomes as ApiFileOutcomes, HotlistEntry,
+    JobConflict, JobError, JobErrorWindow, JobInfo, JobProgress, JobSubmission, LocationInfo,
+    LocationKind as ApiLocationKind, Observation as ApiObservation, PaneSide, PaneSnapshot,
+    Phase as ApiPhase, Query, QueryResult, QueueStateCounts as ApiQueueStateCounts,
+    QueueSummary as ApiQueueSummary, QueueView as ApiQueueView, QueueWindow as ApiQueueWindow,
+    RouteSummary as ApiRouteSummary, SmbMountAssistance, SortDirection as ApiSortDirection,
+    SortKey as ApiSortKey, SourceSummary as ApiSourceSummary, TabHistory, TabSnapshot,
+    Timing as ApiTiming, UndoInfo, UndoState, VPathRepr, WorkTotal as ApiWorkTotal,
+    WorkUnit as ApiWorkUnit, WorkspaceSnapshot, MAX_ROW_WINDOW_LEN,
 };
 use helm_vfs::{FileType, VPath};
 
@@ -321,6 +328,17 @@ fn handle_command_core(
             engine(workspace)?
                 .resolve_conflict(job, decision, apply_to_all)
                 .map_err(from_ops)?;
+            Ok(None)
+        }
+        // Task 3.1: `Engine::acknowledge_issues` never fails once the job is
+        // found — an unknown `job` is the only refusal, typed rather than
+        // the untyped `Ops` string `Query::JobErrors` uses for the same
+        // situation (kept there for compatibility; see `CoreError::Ops`'s
+        // doc comment).
+        Command::AcknowledgeIssues { job, version } => {
+            engine(workspace)?
+                .acknowledge_issues(job, version)
+                .ok_or(CoreError::UnknownJob(job))?;
             Ok(None)
         }
 
@@ -865,6 +883,56 @@ fn handle_query_core(
                 .failures(job, offset, len)
                 .ok_or_else(|| CoreError::Ops(format!("no such job: {job}")))?;
             Ok(QueryResult::JobErrors(to_api_job_error_window(&window)))
+        }
+        // Task 3.1: bound rejected before the engine is ever asked — a
+        // request over `MAX_ROW_WINDOW_LEN` answers
+        // `ApiErrorKind::WindowLenExceeded` regardless of whether `view`
+        // even has that many rows, matching `Query::FileOutcomeWindow`'s
+        // identical check just below (frontend-api spec: "reject oversize
+        // requests with typed errors ... without materializing the full
+        // job"). `len: 0` reaches the engine unchanged and answers counts
+        // and generation with no rows, straight from `Engine::queue_window`.
+        Query::QueueWindow { view, offset, len } => {
+            if len > MAX_ROW_WINDOW_LEN {
+                return Err(CoreError::WindowLenExceeded {
+                    requested: len,
+                    max: MAX_ROW_WINDOW_LEN,
+                });
+            }
+            let engine = engine(workspace.ok_or(CoreError::NoWorkspace)?)?;
+            let window = engine.queue_window(to_ops_queue_view(view), offset, len);
+            Ok(QueryResult::QueueWindow(to_api_queue_window(&window)))
+        }
+        Query::QueueSummary => {
+            let engine = engine(workspace.ok_or(CoreError::NoWorkspace)?)?;
+            Ok(QueryResult::QueueSummary(to_api_queue_summary(
+                &engine.queue_summary(),
+            )))
+        }
+        // Task 3.1: an unknown job is refused rather than answered as an
+        // absent value — see `helm_api::Observation`'s doc comment for why
+        // this differs from `Query::Job`'s `Option` answer.
+        Query::TransferDetail { job } => {
+            let engine = engine(workspace.ok_or(CoreError::NoWorkspace)?)?;
+            let observation = engine.observation(job).ok_or(CoreError::UnknownJob(job))?;
+            Ok(QueryResult::TransferDetail(to_api_observation(
+                &observation,
+            )))
+        }
+        Query::FileOutcomeWindow { job, offset, len } => {
+            if len > MAX_ROW_WINDOW_LEN {
+                return Err(CoreError::WindowLenExceeded {
+                    requested: len,
+                    max: MAX_ROW_WINDOW_LEN,
+                });
+            }
+            let engine = engine(workspace.ok_or(CoreError::NoWorkspace)?)?;
+            let window = engine
+                .file_outcomes(job, offset, len)
+                .ok_or(CoreError::UnknownJob(job))?;
+            Ok(QueryResult::FileOutcomeWindow(to_api_file_outcome_window(
+                &window,
+            )))
         }
         Query::Commands { query } => Ok(QueryResult::Commands(commands_snapshot(
             registry,
@@ -1939,6 +2007,206 @@ fn to_api_job_error(failure: &helm_ops::ItemFailure) -> JobError {
     JobError {
         path: VPathRepr::from(failure.path.as_str()),
         reason: failure.error.to_string(),
+    }
+}
+
+// --------------------------------------------------------- observation ---
+// Task 3.1 (`workspace-operations-redesign`): map `helm_ops`'s queue/
+// observation/file-outcome types onto their `helm-api` wire mirrors. Every
+// function here is a pure, faithful field-by-field projection — no new
+// facts invented, none dropped — mirroring `to_api_job_info`/
+// `to_api_job_error_window` just above.
+
+fn to_ops_queue_view(view: ApiQueueView) -> helm_ops::QueueView {
+    match view {
+        ApiQueueView::Active => helm_ops::QueueView::Active,
+        ApiQueueView::History => helm_ops::QueueView::History,
+    }
+}
+
+fn to_api_queue_window(window: &helm_ops::QueueWindow) -> ApiQueueWindow {
+    ApiQueueWindow {
+        jobs: window.jobs.iter().map(to_api_job_info).collect(),
+        total: window.total,
+        order_generation: window.order_generation,
+    }
+}
+
+fn to_api_queue_state_counts(counts: &helm_ops::QueueStateCounts) -> ApiQueueStateCounts {
+    ApiQueueStateCounts {
+        queued: counts.queued,
+        running: counts.running,
+        paused: counts.paused,
+        awaiting_decision: counts.awaiting_decision,
+        completed: counts.completed,
+        completed_with_errors: counts.completed_with_errors,
+        failed: counts.failed,
+        cancelled: counts.cancelled,
+    }
+}
+
+fn to_api_queue_summary(summary: &helm_ops::QueueSummary) -> ApiQueueSummary {
+    ApiQueueSummary {
+        counts: to_api_queue_state_counts(&summary.counts),
+        active_total: summary.active_total,
+        history_total: summary.history_total,
+        featured: summary.featured.clone(),
+        order_generation: summary.order_generation,
+    }
+}
+
+fn to_api_source_summary(summary: &helm_ops::SourceSummary) -> ApiSourceSummary {
+    ApiSourceSummary {
+        count: summary.count,
+        representative: VPathRepr::from(summary.representative.as_str()),
+    }
+}
+
+/// Map the engine's [`helm_ops::RouteSummary`] onto the wire's
+/// [`ApiRouteSummary`]. Paths become [`VPathRepr`] exactly like every other
+/// typed path this module maps — see [`ApiRouteSummary`]'s own doc comment
+/// for why this carries no credential regardless of provider.
+fn to_api_route_summary(route: &helm_ops::RouteSummary) -> ApiRouteSummary {
+    match route {
+        helm_ops::RouteSummary::Transfer {
+            sources,
+            destination,
+        } => ApiRouteSummary::Transfer {
+            sources: to_api_source_summary(sources),
+            destination: VPathRepr::from(destination.as_str()),
+        },
+        helm_ops::RouteSummary::Rename { from, to } => ApiRouteSummary::Rename {
+            from: VPathRepr::from(from.as_str()),
+            to: VPathRepr::from(to.as_str()),
+        },
+        helm_ops::RouteSummary::MultiRename {
+            pairs,
+            representative_to,
+        } => ApiRouteSummary::MultiRename {
+            pairs: to_api_source_summary(pairs),
+            representative_to: VPathRepr::from(representative_to.as_str()),
+        },
+        helm_ops::RouteSummary::Remove { targets } => ApiRouteSummary::Remove {
+            targets: to_api_source_summary(targets),
+        },
+        helm_ops::RouteSummary::Create { path } => ApiRouteSummary::Create {
+            path: VPathRepr::from(path.as_str()),
+        },
+        helm_ops::RouteSummary::Undo { source_job } => ApiRouteSummary::Undo {
+            source_job: *source_job,
+        },
+    }
+}
+
+fn to_api_phase(phase: helm_ops::Phase) -> ApiPhase {
+    match phase {
+        helm_ops::Phase::Preparing => ApiPhase::Preparing,
+        helm_ops::Phase::Transferring => ApiPhase::Transferring,
+        helm_ops::Phase::Finalizing => ApiPhase::Finalizing,
+        helm_ops::Phase::Settled => ApiPhase::Settled,
+    }
+}
+
+fn to_api_work_unit(unit: helm_ops::WorkUnit) -> ApiWorkUnit {
+    match unit {
+        helm_ops::WorkUnit::Bytes => ApiWorkUnit::Bytes,
+        helm_ops::WorkUnit::Items => ApiWorkUnit::Items,
+    }
+}
+
+fn to_api_work_total(total: helm_ops::WorkTotal) -> ApiWorkTotal {
+    match total {
+        helm_ops::WorkTotal::Known(n) => ApiWorkTotal::Known(n),
+        helm_ops::WorkTotal::Unknown => ApiWorkTotal::Unknown,
+    }
+}
+
+fn to_api_current_item(item: &helm_ops::CurrentItem) -> ApiCurrentItem {
+    ApiCurrentItem {
+        path: VPathRepr::from(item.path.as_str()),
+        total: to_api_work_total(item.total),
+        transferred: to_api_work_total(item.transferred),
+    }
+}
+
+fn to_api_file_outcomes(outcomes: helm_ops::FileOutcomes) -> ApiFileOutcomes {
+    ApiFileOutcomes {
+        succeeded: outcomes.succeeded,
+        skipped: outcomes.skipped,
+        failed: outcomes.failed,
+        pending: outcomes.pending,
+        split_known: outcomes.split_known,
+    }
+}
+
+/// `std::time::Duration` does not cross the wire (see [`ApiElapsedTime`]'s
+/// doc comment) — converted to whole milliseconds, saturating rather than
+/// panicking on the (astronomically unreachable, but this crate denies
+/// panics regardless) overflow of `u128` into `u64`.
+fn duration_as_ms(duration: std::time::Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn to_api_elapsed_time(elapsed: helm_ops::ElapsedTime) -> ApiElapsedTime {
+    match elapsed {
+        helm_ops::ElapsedTime::Unavailable => ApiElapsedTime::Unavailable,
+        helm_ops::ElapsedTime::Known(duration) => ApiElapsedTime::KnownMs(duration_as_ms(duration)),
+    }
+}
+
+fn to_api_timing(timing: helm_ops::Timing) -> ApiTiming {
+    ApiTiming {
+        elapsed: to_api_elapsed_time(timing.elapsed),
+        rate_bytes_per_sec: timing.rate_bytes_per_sec,
+        eta_ms: timing.eta.map(duration_as_ms),
+    }
+}
+
+/// Map the engine's [`helm_ops::Observation`] onto the wire's
+/// [`ApiObservation`] — the bounded answer to `Query::TransferDetail`.
+fn to_api_observation(observation: &helm_ops::Observation) -> ApiObservation {
+    ApiObservation {
+        route: to_api_route_summary(&observation.route),
+        phase: to_api_phase(observation.phase),
+        unit: to_api_work_unit(observation.unit),
+        total: to_api_work_total(observation.total),
+        current_item: observation.current_item.as_ref().map(to_api_current_item),
+        file_outcomes: to_api_file_outcomes(observation.file_outcomes),
+        timing: to_api_timing(observation.timing),
+        generation: observation.generation,
+    }
+}
+
+fn to_api_file_outcome_result(result: helm_ops::FileOutcomeResult) -> ApiFileOutcomeResult {
+    match result {
+        helm_ops::FileOutcomeResult::Succeeded => ApiFileOutcomeResult::Succeeded,
+        helm_ops::FileOutcomeResult::Skipped => ApiFileOutcomeResult::Skipped,
+        helm_ops::FileOutcomeResult::Failed => ApiFileOutcomeResult::Failed,
+    }
+}
+
+fn to_api_file_outcome_row(row: &helm_ops::FileOutcomeRow) -> ApiFileOutcomeRow {
+    match row {
+        helm_ops::FileOutcomeRow::Pending { path } => ApiFileOutcomeRow::Pending {
+            path: VPathRepr::from(path.as_str()),
+        },
+        helm_ops::FileOutcomeRow::Settled { path, result } => ApiFileOutcomeRow::Settled {
+            path: VPathRepr::from(path.as_str()),
+            result: to_api_file_outcome_result(*result),
+        },
+        helm_ops::FileOutcomeRow::Expired => ApiFileOutcomeRow::Expired,
+    }
+}
+
+/// Map the engine's [`helm_ops::FileOutcomeWindow`] onto the wire's
+/// [`ApiFileOutcomeWindow`] — the bounded answer to
+/// `Query::FileOutcomeWindow`.
+fn to_api_file_outcome_window(window: &helm_ops::FileOutcomeWindow) -> ApiFileOutcomeWindow {
+    ApiFileOutcomeWindow {
+        rows: window.rows.iter().map(to_api_file_outcome_row).collect(),
+        total: window.total,
+        retained_from: window.retained_from,
+        generation: window.generation,
     }
 }
 

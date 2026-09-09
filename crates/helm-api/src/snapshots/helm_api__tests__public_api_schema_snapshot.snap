@@ -22,6 +22,7 @@ expression: rendered
     "query_result_connections",
     "query_result_cursor_path",
     "query_result_discovered_locations",
+    "query_result_file_outcome_window",
     "query_result_find",
     "query_result_hotlist",
     "query_result_job",
@@ -32,10 +33,13 @@ expression: rendered
     "query_result_locations",
     "query_result_multi_rename_preview",
     "query_result_pane_chrome",
+    "query_result_queue_summary",
+    "query_result_queue_window",
     "query_result_session",
     "query_result_settings",
     "query_result_smb_mount_assistance",
     "query_result_tab_history",
+    "query_result_transfer_detail",
     "query_result_view",
     "query_result_window",
     "query_result_workspace",
@@ -89,6 +93,9 @@ expression: rendered
     "query_result_discovered_locations": {
       "$ref": "#/definitions/QueryResult"
     },
+    "query_result_file_outcome_window": {
+      "$ref": "#/definitions/QueryResult"
+    },
     "query_result_find": {
       "$ref": "#/definitions/QueryResult"
     },
@@ -119,6 +126,12 @@ expression: rendered
     "query_result_pane_chrome": {
       "$ref": "#/definitions/QueryResult"
     },
+    "query_result_queue_summary": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_queue_window": {
+      "$ref": "#/definitions/QueryResult"
+    },
     "query_result_session": {
       "$ref": "#/definitions/QueryResult"
     },
@@ -129,6 +142,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_tab_history": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_transfer_detail": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_view": {
@@ -450,6 +466,44 @@ expression: rendered
           "enum": [
             "Ops"
           ]
+        },
+        {
+          "description": "A job-addressed observation query/command (`Query::TransferDetail`/ `FileOutcomeWindow`, `Command::AcknowledgeIssues`) named a `JobId` no job currently holds.\n\nDistinct from `Query::JobErrors`'s existing untyped [`Self::Ops`] refusal for the same situation, which predates this variant and is kept byte-identical for compatibility (`JobErrorWindow` has no way to say \"no such job\", so it refuses; changing what it refuses *with* is still a wire-visible behavior change outside this task's scope). Every new job-addressed variant this task adds uses this typed refusal instead.\n\n**Read this before wiring a details dialog (task 3.2, carried finding A3):** `Query::JobErrors` is not the only pre-existing route that still answers a stale job id with untyped [`Self::Ops`] rather than this variant — the five execution-control commands (`Command::PauseJob`, `ResumeJob`, `ResumeRecovered`, `CancelJob`, `ResolveConflict`) do too, for the identical reason (each predates this task and changing what they refuse *with* would be its own wire-visible break). Their `reason` string is byte-identical to what this variant would carry — only `kind` differs. **A caller that calls both a new job-addressed route and `JobErrors`/an execution-control command for the same job — a details dialog is the obvious case — must handle both error shapes for the same underlying condition, not just this one.**",
+          "type": "string",
+          "enum": [
+            "UnknownJob"
+          ]
+        },
+        {
+          "description": "A bounded row window (`Query::QueueWindow`/`Query::FileOutcomeWindow`) asked for more rows than [`MAX_ROW_WINDOW_LEN`] allows. Refused outright rather than silently answered with fewer rows than asked — a caller must never mistake a truncated page for a complete one (frontend-api spec: \"reject oversize requests with typed errors\").",
+          "type": "object",
+          "required": [
+            "WindowLenExceeded"
+          ],
+          "properties": {
+            "WindowLenExceeded": {
+              "type": "object",
+              "required": [
+                "max",
+                "requested"
+              ],
+              "properties": {
+                "max": {
+                  "description": "The largest `len` this window accepts ([`MAX_ROW_WINDOW_LEN`]).",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "requested": {
+                  "description": "The `len` the caller actually asked for.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         },
         {
           "description": "No global undo slot is armed, or the prior slot was already spent.",
@@ -1262,6 +1316,35 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Record that this session has seen `job`'s terminal issues as of `version` — the failure count the caller actually displayed (`design.md` decision 4: \"Viewing Issues sends acknowledgement for the version actually displayed\").\n\nAcknowledging a version the job has not reached yet, or one it has long since passed, is never an error — it just does or does not clear the unreviewed flag. Never erases failures, history or a conflict (frontend-api spec: \"Acknowledgement SHALL name the observed issue version and SHALL NOT erase newer issues, failures or history\"). An unknown job is refused with [`ApiErrorKind::UnknownJob`].",
+          "type": "object",
+          "required": [
+            "AcknowledgeIssues"
+          ],
+          "properties": {
+            "AcknowledgeIssues": {
+              "type": "object",
+              "required": [
+                "job",
+                "version"
+              ],
+              "properties": {
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "version": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Update user settings. Every field is optional: a field present in the command is written, a field absent is left untouched — so a future setting is a new optional field here, not a new snapshot-guarded variant (frontend-api spec, \"typed settings query and update command\").\n\n`theme` is a plain `String`, deliberately NOT [`ThemeChoice`]: an invalid value must survive deserialization so core can refuse it with a typed [`ApiError`] ([`ApiErrorKind::SettingsUnknownTheme`]) while leaving the stored settings untouched — a serde-typed field would fail at the transport with no typed error at all. Accepted values are exactly [`ThemeChoice`]'s: `system | dark | light | night-helm`.\n\n`preset`, `default_mode`, `sort_key`, and `sort_direction` follow the same `String`-not-enum precedent as `theme`, each earning [`ApiErrorKind::SettingsInvalidChoice`] on an out-of-set value. `editor` (one executable path/name, not shell-parsed) and boolean fields have no invalid values to refuse once the command has crossed the typed transport.",
           "type": "object",
           "required": [
@@ -1667,6 +1750,26 @@ expression: rendered
         }
       ]
     },
+    "CurrentItem": {
+      "description": "Identity, size and transfer progress of the item a job is executing right now — wire mirror of `helm_ops::CurrentItem`.",
+      "type": "object",
+      "required": [
+        "path",
+        "total",
+        "transferred"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "total": {
+          "$ref": "#/definitions/WorkTotal"
+        },
+        "transferred": {
+          "$ref": "#/definitions/WorkTotal"
+        }
+      }
+    },
     "CursorToArgs": {
       "description": "Arguments for placing the cursor at a rendered active-view index.\n\n`generation` is optional so existing index-only callers keep working. A caller that rendered a [`WindowResult`] can echo its generation to make core refuse the command if that index may now name another row.",
       "type": "object",
@@ -1810,6 +1913,32 @@ expression: rendered
           "type": "string"
         }
       }
+    },
+    "ElapsedTime": {
+      "description": "Elapsed time since a job's execution first started in this process — wire mirror of `helm_ops::ElapsedTime`.\n\n`std::time::Duration` derives an awkward `{\"secs\": u64, \"nanos\": u32}` object through `schemars` (checked against this workspace's pinned `schemars 0.8.22`: `json_schema_impls::time::impl JsonSchema for Duration`) — two required fields instead of one plain number, ambiguous for a TypeScript consumer expecting a duration. This carries a plain millisecond count instead, with the unit named directly in the variant rather than left to be inferred from a bare integer field.",
+      "oneOf": [
+        {
+          "description": "Not yet known — e.g. a job recovered from the journal that has not resumed running in this process yet. Not a fabricated zero.",
+          "type": "string",
+          "enum": [
+            "Unavailable"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "KnownMs"
+          ],
+          "properties": {
+            "KnownMs": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "EnumerationPhase": {
       "description": "Lifecycle of a tab's provider enumeration — wire mirror of core's listing-deadline phase.\n\nQueryable via [`WindowResult::enumeration_phase`] so a remote frontend can show a spinner (Slow) or error (Failed) without in-process access to `ListingSession` (ADR-0004). Prefer this over [`WindowResult::complete`] alone: Failed also sets `complete = true`, so `complete` cannot distinguish a successful empty directory from a provider failure.",
@@ -2182,6 +2311,145 @@ expression: rendered
             "null"
           ],
           "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "FileOutcomeResult": {
+      "description": "How one settled file-shaped item's row came out — wire mirror of `helm_ops::FileOutcomeResult`.",
+      "type": "string",
+      "enum": [
+        "Succeeded",
+        "Skipped",
+        "Failed"
+      ]
+    },
+    "FileOutcomeRow": {
+      "description": "One row of a [`FileOutcomeWindow`] — wire mirror of `helm_ops::FileOutcomeRow`. `Expired` is a deliberate third state: a position whose detail is no longer retained is never relabeled as `Pending` or a fabricated `Settled` result (frontend-api spec: \"Missing history remains distinguishable\").",
+      "oneOf": [
+        {
+          "description": "Not yet reached.",
+          "type": "object",
+          "required": [
+            "Pending"
+          ],
+          "properties": {
+            "Pending": {
+              "type": "object",
+              "required": [
+                "path"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Settled, with its retained detail.",
+          "type": "object",
+          "required": [
+            "Settled"
+          ],
+          "properties": {
+            "Settled": {
+              "type": "object",
+              "required": [
+                "path",
+                "result"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "result": {
+                  "$ref": "#/definitions/FileOutcomeResult"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "A settled position whose row detail is no longer retained — evicted, or (for a job recovered from the journal) never captured in this process at all.",
+          "type": "string",
+          "enum": [
+            "Expired"
+          ]
+        }
+      ]
+    },
+    "FileOutcomeWindow": {
+      "description": "A bounded page over one job's file outcomes — wire mirror of `helm_ops::FileOutcomeWindow`. Answers [`Query::FileOutcomeWindow`]. `len` is capped at [`MAX_ROW_WINDOW_LEN`], same as [`QueueWindow`].",
+      "type": "object",
+      "required": [
+        "generation",
+        "retained_from",
+        "rows",
+        "total"
+      ],
+      "properties": {
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "retained_from": {
+          "description": "The first file-index position this call could answer with settled detail rather than [`FileOutcomeRow::Expired`].",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FileOutcomeRow"
+          }
+        },
+        "total": {
+          "description": "Every file-shaped item this job knows about, settled or pending.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "FileOutcomes": {
+      "description": "File outcomes, counted separately from plan-item counters — wire mirror of `helm_ops::FileOutcomes`.\n\n# Only safe to read alongside [`Observation::total`] and [`Observation::phase`] This type is never served on its own — [`Query::TransferDetail`] answers with the whole [`Observation`], never a bare `FileOutcomes`, so this coupling holds by construction (see `helm_ops::FileOutcomes`'s own doc comment for why reading it apart from `total`/`phase` is unsafe).",
+      "type": "object",
+      "required": [
+        "failed",
+        "pending",
+        "skipped",
+        "split_known",
+        "succeeded"
+      ],
+      "properties": {
+        "failed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "pending": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "skipped": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "split_known": {
+          "description": "Whether `succeeded`/`skipped`/`failed` are a real split, or an honest zero standing in for \"unknown\" — see `helm_ops::FileOutcomes::split_known`'s own doc comment. A bare `0` here would read as \"no files succeeded\", which is exactly the fabricated success/failure state this field exists to prevent.",
+          "type": "boolean"
+        },
+        "succeeded": {
+          "type": "integer",
+          "format": "uint64",
           "minimum": 0.0
         }
       }
@@ -3115,6 +3383,55 @@ expression: rendered
         }
       }
     },
+    "Observation": {
+      "description": "The engine-owned observation snapshot: route, phase and work-total facts about one job — wire mirror of `helm_ops::Observation`. Answers [`Query::TransferDetail`].\n\nAn unknown job is refused with [`ApiErrorKind::UnknownJob`] rather than answered here as `None`/absent: unlike [`Query::Job`] (whose [`QueryResult::Job`] is an `Option` because \"gone since I last looked\" is an ordinary, expected outcome of polling), a caller only ever asks this query about a job it already knows exists — from [`Query::QueueWindow`]/ [`Query::QueueSummary`]/[`Query::Jobs`] — so a job this cannot find means the caller's own state is stale, which is a refusal to re-anchor from, not a fact to render.",
+      "type": "object",
+      "required": [
+        "file_outcomes",
+        "generation",
+        "phase",
+        "route",
+        "timing",
+        "total",
+        "unit"
+      ],
+      "properties": {
+        "current_item": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CurrentItem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "file_outcomes": {
+          "$ref": "#/definitions/FileOutcomes"
+        },
+        "generation": {
+          "description": "The same authoritative counter [`JobInfo::generation`] reports for this job, sourced from `helm_ops::Observation::generation` — the identical field `JobSummary::generation` (which `JobInfo::generation` mirrors) is read from, at the same moment. A caller reading both a queue row and this snapshot for the same job compares the two generations to know whether they describe the same state, and discards a reply whose generation is older than one it already holds instead of mixing an out-of-order snapshot into a newer view (task 3.2, `workspace-operations-redesign`).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "phase": {
+          "$ref": "#/definitions/Phase"
+        },
+        "route": {
+          "$ref": "#/definitions/RouteSummary"
+        },
+        "timing": {
+          "$ref": "#/definitions/Timing"
+        },
+        "total": {
+          "$ref": "#/definitions/WorkTotal"
+        },
+        "unit": {
+          "$ref": "#/definitions/WorkUnit"
+        }
+      }
+    },
     "PaneCapacity": {
       "description": "Complete raw capacity for the mounted location serving a pane path.",
       "type": "object",
@@ -3275,6 +3592,16 @@ expression: rendered
           "$ref": "#/definitions/SortKey"
         }
       }
+    },
+    "Phase": {
+      "description": "Execution's sub-phases — wire mirror of `helm_ops::Phase`.",
+      "type": "string",
+      "enum": [
+        "Preparing",
+        "Transferring",
+        "Finalizing",
+        "Settled"
+      ]
     },
     "PropertiesRoute": {
       "description": "The decided Properties route for one chosen set — see [`Query::PropertiesRoute`], which computes it without opening anything.\n\nAll-or-nothing by construction: [`Self::paths`] is either every entry's exact OS path or empty. A caller can neither split one request across both dialogs nor drop an entry to make the system route apply, because it is never handed a partial list.",
@@ -3654,6 +3981,104 @@ expression: rendered
           ],
           "properties": {
             "JobErrors": {
+              "type": "object",
+              "required": [
+                "job",
+                "len",
+                "offset"
+              ],
+              "properties": {
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "len": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "One page of [`QueueView::Active`] or [`QueueView::History`] — see [`QueueWindow`]. `len` is required and capped at [`MAX_ROW_WINDOW_LEN`]; a request over the cap is refused with [`ApiErrorKind::WindowLenExceeded`] rather than silently clamped, and `len: 0` is a valid count-only read (frontend-api spec: \"Count-only reads stay empty\").",
+          "type": "object",
+          "required": [
+            "QueueWindow"
+          ],
+          "properties": {
+            "QueueWindow": {
+              "type": "object",
+              "required": [
+                "len",
+                "offset",
+                "view"
+              ],
+              "properties": {
+                "len": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "view": {
+                  "$ref": "#/definitions/QueueView"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "A fixed-size digest of the whole queue — see [`QueueSummary`]. Bounded by job-state cardinality (ADR-0002), never by queue length.",
+          "type": "string",
+          "enum": [
+            "QueueSummary"
+          ]
+        },
+        {
+          "description": "One job's engine-owned transfer detail — see [`Observation`]. An unknown job is refused with [`ApiErrorKind::UnknownJob`]; see [`Observation`]'s own doc comment for why this differs from `Query::Job`'s `Option` answer.",
+          "type": "object",
+          "required": [
+            "TransferDetail"
+          ],
+          "properties": {
+            "TransferDetail": {
+              "type": "object",
+              "required": [
+                "job"
+              ],
+              "properties": {
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "A bounded page over one job's file outcomes — see [`FileOutcomeWindow`]. `len` is required and capped at [`MAX_ROW_WINDOW_LEN`], exactly like `Query::QueueWindow`. An unknown job is refused with [`ApiErrorKind::UnknownJob`]; a settled position whose detail is no longer retained answers [`FileOutcomeRow::Expired`] instead — the two failure shapes never collapse into one (frontend-api spec: \"Missing history remains distinguishable\").",
+          "type": "object",
+          "required": [
+            "FileOutcomeWindow"
+          ],
+          "properties": {
+            "FileOutcomeWindow": {
               "type": "object",
               "required": [
                 "job",
@@ -4075,6 +4500,58 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Answers [`Query::QueueWindow`].",
+          "type": "object",
+          "required": [
+            "QueueWindow"
+          ],
+          "properties": {
+            "QueueWindow": {
+              "$ref": "#/definitions/QueueWindow"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::QueueSummary`].",
+          "type": "object",
+          "required": [
+            "QueueSummary"
+          ],
+          "properties": {
+            "QueueSummary": {
+              "$ref": "#/definitions/QueueSummary"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::TransferDetail`].",
+          "type": "object",
+          "required": [
+            "TransferDetail"
+          ],
+          "properties": {
+            "TransferDetail": {
+              "$ref": "#/definitions/Observation"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::FileOutcomeWindow`].",
+          "type": "object",
+          "required": [
+            "FileOutcomeWindow"
+          ],
+          "properties": {
+            "FileOutcomeWindow": {
+              "$ref": "#/definitions/FileOutcomeWindow"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Answers [`Query::Undo`].",
           "type": "object",
           "required": [
@@ -4225,6 +4702,150 @@ expression: rendered
         }
       ]
     },
+    "QueueStateCounts": {
+      "description": "One count per [`JobState`] variant, across every job the engine holds — wire mirror of `helm_ops::QueueStateCounts`.",
+      "type": "object",
+      "required": [
+        "awaiting_decision",
+        "cancelled",
+        "completed",
+        "completed_with_errors",
+        "failed",
+        "paused",
+        "queued",
+        "running"
+      ],
+      "properties": {
+        "awaiting_decision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "cancelled": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "completed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "completed_with_errors": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "failed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "paused": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "queued": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "running": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "QueueSummary": {
+      "description": "A fixed-size digest of the whole queue — wire mirror of `helm_ops::QueueSummary`. Answers [`Query::QueueSummary`].",
+      "type": "object",
+      "required": [
+        "active_total",
+        "counts",
+        "featured",
+        "history_total",
+        "order_generation"
+      ],
+      "properties": {
+        "active_total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "counts": {
+          "$ref": "#/definitions/QueueStateCounts"
+        },
+        "featured": {
+          "description": "At most two job ids that need a look. See `helm_ops::QueueSummary`'s doc comment for the exact priority.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          }
+        },
+        "history_total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "order_generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "QueueView": {
+      "description": "Which paged queue view a caller wants from [`Query::QueueWindow`] — wire mirror of `helm_ops::QueueView`.",
+      "oneOf": [
+        {
+          "description": "Every non-terminal job.",
+          "type": "string",
+          "enum": [
+            "Active"
+          ]
+        },
+        {
+          "description": "Every terminal job.",
+          "type": "string",
+          "enum": [
+            "History"
+          ]
+        }
+      ]
+    },
+    "QueueWindow": {
+      "description": "One page of a [`QueueView`] — wire mirror of `helm_ops::QueueWindow`. Answers [`Query::QueueWindow`].",
+      "type": "object",
+      "required": [
+        "jobs",
+        "order_generation",
+        "total"
+      ],
+      "properties": {
+        "jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/JobInfo"
+          }
+        },
+        "order_generation": {
+          "description": "Snapshot of the same ordering counter [`QueueSummary::order_generation`] reports; a caller comparing the two knows whether its page and its summary describe the same membership/order.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "total": {
+          "description": "This view's own total — never the other view's, never a blended figure.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "ResolvedViewerMode": {
       "description": "Resolved viewer mode on the wire — Auto is never present (detection has already picked Text / Hex / Image).",
       "type": "string",
@@ -4232,6 +4853,151 @@ expression: rendered
         "text",
         "hex",
         "image"
+      ]
+    },
+    "RouteSummary": {
+      "description": "What an accepted operation *is* — wire mirror of `helm_ops::RouteSummary`. Paths are [`VPathRepr`], exactly like every other wire path (`Command`'s `Navigate`/`SubmitJob` and this crate's other typed paths).\n\n`VPath::display()` cannot leak a credential here: a virtual path is a plain segment list with no scheme/host/credential fields of its own. SFTP mounts a caller-chosen root that embeds the *username* only (never the password — see `helm_core::locations::sftp_mount_root`), already sent unredacted through `Query::Locations`' `LocationInfo::root`/`id` today, so carrying it here too introduces nothing new; the password itself lives only in `SftpConnectOptions`, which `Debug`-redacts it and never touches a `VPath` at all. OS-mounted SMB shares (GVfs) resolve to a local share directory named from the share label, with credentials handled by the platform keyring off-path. Existing location-identity rules, not a new redaction scheme (`design.md` decision 2).",
+      "oneOf": [
+        {
+          "description": "`Copy`, `Move`, `Pack`.",
+          "type": "object",
+          "required": [
+            "Transfer"
+          ],
+          "properties": {
+            "Transfer": {
+              "type": "object",
+              "required": [
+                "destination",
+                "sources"
+              ],
+              "properties": {
+                "destination": {
+                  "type": "string"
+                },
+                "sources": {
+                  "$ref": "#/definitions/SourceSummary"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "`Rename`.",
+          "type": "object",
+          "required": [
+            "Rename"
+          ],
+          "properties": {
+            "Rename": {
+              "type": "object",
+              "required": [
+                "from",
+                "to"
+              ],
+              "properties": {
+                "from": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "`MultiRename`.",
+          "type": "object",
+          "required": [
+            "MultiRename"
+          ],
+          "properties": {
+            "MultiRename": {
+              "type": "object",
+              "required": [
+                "pairs",
+                "representative_to"
+              ],
+              "properties": {
+                "pairs": {
+                  "$ref": "#/definitions/SourceSummary"
+                },
+                "representative_to": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "`Delete`, `Trash`.",
+          "type": "object",
+          "required": [
+            "Remove"
+          ],
+          "properties": {
+            "Remove": {
+              "type": "object",
+              "required": [
+                "targets"
+              ],
+              "properties": {
+                "targets": {
+                  "$ref": "#/definitions/SourceSummary"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "`Mkdir`, `CreateFile`.",
+          "type": "object",
+          "required": [
+            "Create"
+          ],
+          "properties": {
+            "Create": {
+              "type": "object",
+              "required": [
+                "path"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "`Undo`.",
+          "type": "object",
+          "required": [
+            "Undo"
+          ],
+          "properties": {
+            "Undo": {
+              "type": "object",
+              "required": [
+                "source_job"
+              ],
+              "properties": {
+                "source_job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
       ]
     },
     "Row": {
@@ -4536,6 +5302,24 @@ expression: rendered
         }
       ]
     },
+    "SourceSummary": {
+      "description": "A bounded description of how many paths a request named, plus one representative — wire mirror of `helm_ops::SourceSummary`. Never the whole source list (frontend-api spec: \"Payloads SHALL not contain whole plans, recursive file trees or credentials\"). No `Default`, unlike `helm_ops::SourceSummary` — `representative` is a [`VPathRepr`] here, not a bare `String`, and there is no meaningful default path.",
+      "type": "object",
+      "required": [
+        "count",
+        "representative"
+      ],
+      "properties": {
+        "count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "representative": {
+          "type": "string"
+        }
+      }
+    },
     "TabHistory": {
       "description": "Bounded back/forward directory history for the active tab of the active pane — answers [`Query::TabHistory`].\n\nBoth stacks are oldest-first: `back.last()` / `forward.last()` are what `nav.history_back` / `nav.history_forward` would open next. Paths only — never directory listings (ADR-0002).",
       "type": "object",
@@ -4640,6 +5424,34 @@ expression: rendered
           ]
         }
       ]
+    },
+    "Timing": {
+      "description": "Elapsed/rate/ETA facts computed at read time — wire mirror of `helm_ops::Timing`. `eta_ms` is milliseconds for the same reason [`ElapsedTime`] avoids `Duration` on the wire.",
+      "type": "object",
+      "required": [
+        "elapsed"
+      ],
+      "properties": {
+        "elapsed": {
+          "$ref": "#/definitions/ElapsedTime"
+        },
+        "eta_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "rate_bytes_per_sec": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
     },
     "ToolsSettingsSnapshot": {
       "description": "The `[tools]` settings section, on the wire — part of [`SettingsSnapshot`].",
@@ -5487,6 +6299,39 @@ expression: rendered
           "minimum": 0.0
         }
       }
+    },
+    "WorkTotal": {
+      "description": "A total that can be honestly unknown — wire mirror of `helm_ops::WorkTotal`. `Unknown` is not zero (see that type's own doc comment); this is exactly why it is its own variant rather than an `Option<u64>` that could be misread as \"zero total known\".",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Unknown"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "Known"
+          ],
+          "properties": {
+            "Known": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "WorkUnit": {
+      "description": "Whether a job's progress counts bytes or items — wire mirror of `helm_ops::WorkUnit`.",
+      "type": "string",
+      "enum": [
+        "Bytes",
+        "Items"
+      ]
     },
     "WorkspaceSnapshot": {
       "description": "The workspace's whole pane/tab structure — answers [`Query::Workspace`].\n\nBounded by tab count, never by directory size (ADR-0002): however large either tab's directory is, this carries exactly two [`PaneSnapshot`]s, each with as many [`TabSnapshot`]s as that column has open tabs.",

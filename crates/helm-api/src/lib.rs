@@ -309,6 +309,18 @@ pub enum Command {
         #[serde(default)]
         apply_to_all: bool,
     },
+    /// Record that this session has seen `job`'s terminal issues as of
+    /// `version` — the failure count the caller actually displayed
+    /// (`design.md` decision 4: "Viewing Issues sends acknowledgement for
+    /// the version actually displayed").
+    ///
+    /// Acknowledging a version the job has not reached yet, or one it has
+    /// long since passed, is never an error — it just does or does not clear
+    /// the unreviewed flag. Never erases failures, history or a conflict
+    /// (frontend-api spec: "Acknowledgement SHALL name the observed issue
+    /// version and SHALL NOT erase newer issues, failures or history"). An
+    /// unknown job is refused with [`ApiErrorKind::UnknownJob`].
+    AcknowledgeIssues { job: JobId, version: u64 },
 
     // --------------------------------------------------------- settings ---
     /// Update user settings. Every field is optional: a field present in the
@@ -757,6 +769,34 @@ pub enum Query {
     /// hundred thousand entries must not be able to answer with a hundred
     /// thousand errors.
     JobErrors { job: JobId, offset: u64, len: u32 },
+    /// One page of [`QueueView::Active`] or [`QueueView::History`] — see
+    /// [`QueueWindow`]. `len` is required and capped at
+    /// [`MAX_ROW_WINDOW_LEN`]; a request over the cap is refused with
+    /// [`ApiErrorKind::WindowLenExceeded`] rather than silently clamped, and
+    /// `len: 0` is a valid count-only read (frontend-api spec: "Count-only
+    /// reads stay empty").
+    QueueWindow {
+        view: QueueView,
+        offset: u64,
+        len: u32,
+    },
+    /// A fixed-size digest of the whole queue — see [`QueueSummary`]. Bounded
+    /// by job-state cardinality (ADR-0002), never by queue length.
+    QueueSummary,
+    /// One job's engine-owned transfer detail — see [`Observation`]. An
+    /// unknown job is refused with [`ApiErrorKind::UnknownJob`]; see
+    /// [`Observation`]'s own doc comment for why this differs from
+    /// `Query::Job`'s `Option` answer.
+    TransferDetail { job: JobId },
+    /// A bounded page over one job's file outcomes — see
+    /// [`FileOutcomeWindow`]. `len` is required and capped at
+    /// [`MAX_ROW_WINDOW_LEN`], exactly like `Query::QueueWindow`. An unknown
+    /// job is refused with [`ApiErrorKind::UnknownJob`]; a settled position
+    /// whose detail is no longer retained answers
+    /// [`FileOutcomeRow::Expired`] instead — the two failure shapes never
+    /// collapse into one (frontend-api spec: "Missing history remains
+    /// distinguishable").
+    FileOutcomeWindow { job: JobId, offset: u64, len: u32 },
     /// The current user settings (`ui.theme`, `ui.first_run_seen`) — see
     /// [`SettingsSnapshot`]. Bounded by the settings schema size (ADR-0002),
     /// never by anything on disk.
@@ -876,6 +916,14 @@ pub enum QueryResult {
     Job(Option<JobInfo>),
     /// Answers [`Query::JobErrors`].
     JobErrors(JobErrorWindow),
+    /// Answers [`Query::QueueWindow`].
+    QueueWindow(QueueWindow),
+    /// Answers [`Query::QueueSummary`].
+    QueueSummary(QueueSummary),
+    /// Answers [`Query::TransferDetail`].
+    TransferDetail(Observation),
+    /// Answers [`Query::FileOutcomeWindow`].
+    FileOutcomeWindow(FileOutcomeWindow),
     /// Answers [`Query::Undo`].
     Undo(UndoInfo),
     /// Answers [`Command::SubmitJob`], naming the job that was queued.
@@ -2093,6 +2141,283 @@ pub struct JobErrorWindow {
     pub total: u64,
 }
 
+// ------------------------------------------------------- observation ---
+
+/// Largest number of rows a single [`Query::QueueWindow`] or
+/// [`Query::FileOutcomeWindow`] request may ask for. Mirrors
+/// `helm_ops::MAX_FILE_OUTCOME_WINDOW` (`helm-core`'s dispatch tests assert
+/// the two stay equal) — `helm-api` depends on nothing internal (P2), so this
+/// is a second constant rather than a re-export.
+///
+/// frontend-api spec: "Row windows SHALL require an explicit length capped
+/// at 128 [and] reject oversize requests with typed errors" — the API layer
+/// refuses a request over this bound before the engine is ever asked, rather
+/// than silently clamping it down to what the engine would have returned
+/// anyway ([`ApiErrorKind::WindowLenExceeded`]).
+pub const MAX_ROW_WINDOW_LEN: u32 = 128;
+
+/// Which paged queue view a caller wants from [`Query::QueueWindow`] — wire
+/// mirror of `helm_ops::QueueView`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum QueueView {
+    /// Every non-terminal job.
+    Active,
+    /// Every terminal job.
+    History,
+}
+
+/// One page of a [`QueueView`] — wire mirror of `helm_ops::QueueWindow`.
+/// Answers [`Query::QueueWindow`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct QueueWindow {
+    pub jobs: Vec<JobInfo>,
+    /// This view's own total — never the other view's, never a blended
+    /// figure.
+    pub total: u64,
+    /// Snapshot of the same ordering counter [`QueueSummary::order_generation`]
+    /// reports; a caller comparing the two knows whether its page and its
+    /// summary describe the same membership/order.
+    pub order_generation: u64,
+}
+
+/// One count per [`JobState`] variant, across every job the engine holds —
+/// wire mirror of `helm_ops::QueueStateCounts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct QueueStateCounts {
+    pub queued: u64,
+    pub running: u64,
+    pub paused: u64,
+    pub awaiting_decision: u64,
+    pub completed: u64,
+    pub completed_with_errors: u64,
+    pub failed: u64,
+    pub cancelled: u64,
+}
+
+/// A fixed-size digest of the whole queue — wire mirror of
+/// `helm_ops::QueueSummary`. Answers [`Query::QueueSummary`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct QueueSummary {
+    pub counts: QueueStateCounts,
+    pub active_total: u64,
+    pub history_total: u64,
+    /// At most two job ids that need a look. See `helm_ops::QueueSummary`'s
+    /// doc comment for the exact priority.
+    pub featured: Vec<JobId>,
+    pub order_generation: u64,
+}
+
+/// A bounded description of how many paths a request named, plus one
+/// representative — wire mirror of `helm_ops::SourceSummary`. Never the
+/// whole source list (frontend-api spec: "Payloads SHALL not contain whole
+/// plans, recursive file trees or credentials"). No `Default`, unlike
+/// `helm_ops::SourceSummary` — `representative` is a [`VPathRepr`] here, not
+/// a bare `String`, and there is no meaningful default path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SourceSummary {
+    pub count: u64,
+    pub representative: VPathRepr,
+}
+
+/// What an accepted operation *is* — wire mirror of `helm_ops::RouteSummary`.
+/// Paths are [`VPathRepr`], exactly like every other wire path (`Command`'s
+/// `Navigate`/`SubmitJob` and this crate's other typed paths).
+///
+/// `VPath::display()` cannot leak a credential here: a virtual path is a
+/// plain segment list with no scheme/host/credential fields of its own.
+/// SFTP mounts a caller-chosen root that embeds the *username* only (never
+/// the password — see `helm_core::locations::sftp_mount_root`), already sent
+/// unredacted through `Query::Locations`' `LocationInfo::root`/`id` today, so
+/// carrying it here too introduces nothing new; the password itself lives
+/// only in `SftpConnectOptions`, which `Debug`-redacts it and never touches a
+/// `VPath` at all. OS-mounted SMB shares (GVfs) resolve to a local share
+/// directory named from the share label, with credentials handled by the
+/// platform keyring off-path. Existing location-identity rules, not a new
+/// redaction scheme (`design.md` decision 2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum RouteSummary {
+    /// `Copy`, `Move`, `Pack`.
+    Transfer {
+        sources: SourceSummary,
+        destination: VPathRepr,
+    },
+    /// `Rename`.
+    Rename { from: VPathRepr, to: VPathRepr },
+    /// `MultiRename`.
+    MultiRename {
+        pairs: SourceSummary,
+        representative_to: VPathRepr,
+    },
+    /// `Delete`, `Trash`.
+    Remove { targets: SourceSummary },
+    /// `Mkdir`, `CreateFile`.
+    Create { path: VPathRepr },
+    /// `Undo`.
+    Undo { source_job: JobId },
+}
+
+/// Execution's sub-phases — wire mirror of `helm_ops::Phase`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum Phase {
+    Preparing,
+    Transferring,
+    Finalizing,
+    Settled,
+}
+
+/// Whether a job's progress counts bytes or items — wire mirror of
+/// `helm_ops::WorkUnit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum WorkUnit {
+    Bytes,
+    Items,
+}
+
+/// A total that can be honestly unknown — wire mirror of
+/// `helm_ops::WorkTotal`. `Unknown` is not zero (see that type's own doc
+/// comment); this is exactly why it is its own variant rather than an
+/// `Option<u64>` that could be misread as "zero total known".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum WorkTotal {
+    Known(u64),
+    Unknown,
+}
+
+/// Identity, size and transfer progress of the item a job is executing right
+/// now — wire mirror of `helm_ops::CurrentItem`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CurrentItem {
+    pub path: VPathRepr,
+    pub total: WorkTotal,
+    pub transferred: WorkTotal,
+}
+
+/// File outcomes, counted separately from plan-item counters — wire mirror
+/// of `helm_ops::FileOutcomes`.
+///
+/// # Only safe to read alongside [`Observation::total`] and [`Observation::phase`]
+/// This type is never served on its own — [`Query::TransferDetail`] answers
+/// with the whole [`Observation`], never a bare `FileOutcomes`, so this
+/// coupling holds by construction (see `helm_ops::FileOutcomes`'s own doc
+/// comment for why reading it apart from `total`/`phase` is unsafe).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct FileOutcomes {
+    pub succeeded: u64,
+    pub skipped: u64,
+    pub failed: u64,
+    pub pending: u64,
+    /// Whether `succeeded`/`skipped`/`failed` are a real split, or an
+    /// honest zero standing in for "unknown" — see
+    /// `helm_ops::FileOutcomes::split_known`'s own doc comment. A bare `0`
+    /// here would read as "no files succeeded", which is exactly the
+    /// fabricated success/failure state this field exists to prevent.
+    pub split_known: bool,
+}
+
+/// Elapsed time since a job's execution first started in this process — wire
+/// mirror of `helm_ops::ElapsedTime`.
+///
+/// `std::time::Duration` derives an awkward `{"secs": u64, "nanos": u32}`
+/// object through `schemars` (checked against this workspace's pinned
+/// `schemars 0.8.22`: `json_schema_impls::time::impl JsonSchema for
+/// Duration`) — two required fields instead of one plain number, ambiguous
+/// for a TypeScript consumer expecting a duration. This carries a plain
+/// millisecond count instead, with the unit named directly in the variant
+/// rather than left to be inferred from a bare integer field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ElapsedTime {
+    /// Not yet known — e.g. a job recovered from the journal that has not
+    /// resumed running in this process yet. Not a fabricated zero.
+    Unavailable,
+    KnownMs(u64),
+}
+
+/// Elapsed/rate/ETA facts computed at read time — wire mirror of
+/// `helm_ops::Timing`. `eta_ms` is milliseconds for the same reason
+/// [`ElapsedTime`] avoids `Duration` on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Timing {
+    pub elapsed: ElapsedTime,
+    pub rate_bytes_per_sec: Option<u64>,
+    pub eta_ms: Option<u64>,
+}
+
+/// The engine-owned observation snapshot: route, phase and work-total facts
+/// about one job — wire mirror of `helm_ops::Observation`. Answers
+/// [`Query::TransferDetail`].
+///
+/// An unknown job is refused with [`ApiErrorKind::UnknownJob`] rather than
+/// answered here as `None`/absent: unlike [`Query::Job`] (whose
+/// [`QueryResult::Job`] is an `Option` because "gone since I last looked" is
+/// an ordinary, expected outcome of polling), a caller only ever asks this
+/// query about a job it already knows exists — from [`Query::QueueWindow`]/
+/// [`Query::QueueSummary`]/[`Query::Jobs`] — so a job this cannot find means
+/// the caller's own state is stale, which is a refusal to re-anchor from,
+/// not a fact to render.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Observation {
+    pub route: RouteSummary,
+    pub phase: Phase,
+    pub unit: WorkUnit,
+    pub total: WorkTotal,
+    pub current_item: Option<CurrentItem>,
+    pub file_outcomes: FileOutcomes,
+    pub timing: Timing,
+    /// The same authoritative counter [`JobInfo::generation`] reports for
+    /// this job, sourced from `helm_ops::Observation::generation` — the
+    /// identical field `JobSummary::generation` (which `JobInfo::generation`
+    /// mirrors) is read from, at the same moment. A caller reading both a
+    /// queue row and this snapshot for the same job compares the two
+    /// generations to know whether they describe the same state, and
+    /// discards a reply whose generation is older than one it already holds
+    /// instead of mixing an out-of-order snapshot into a newer view (task
+    /// 3.2, `workspace-operations-redesign`).
+    pub generation: u64,
+}
+
+/// How one settled file-shaped item's row came out — wire mirror of
+/// `helm_ops::FileOutcomeResult`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum FileOutcomeResult {
+    Succeeded,
+    Skipped,
+    Failed,
+}
+
+/// One row of a [`FileOutcomeWindow`] — wire mirror of
+/// `helm_ops::FileOutcomeRow`. `Expired` is a deliberate third state: a
+/// position whose detail is no longer retained is never relabeled as
+/// `Pending` or a fabricated `Settled` result (frontend-api spec: "Missing
+/// history remains distinguishable").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum FileOutcomeRow {
+    /// Not yet reached.
+    Pending { path: VPathRepr },
+    /// Settled, with its retained detail.
+    Settled {
+        path: VPathRepr,
+        result: FileOutcomeResult,
+    },
+    /// A settled position whose row detail is no longer retained — evicted,
+    /// or (for a job recovered from the journal) never captured in this
+    /// process at all.
+    Expired,
+}
+
+/// A bounded page over one job's file outcomes — wire mirror of
+/// `helm_ops::FileOutcomeWindow`. Answers [`Query::FileOutcomeWindow`].
+/// `len` is capped at [`MAX_ROW_WINDOW_LEN`], same as [`QueueWindow`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileOutcomeWindow {
+    pub rows: Vec<FileOutcomeRow>,
+    /// Every file-shaped item this job knows about, settled or pending.
+    pub total: u64,
+    /// The first file-index position this call could answer with settled
+    /// detail rather than [`FileOutcomeRow::Expired`].
+    pub retained_from: u64,
+    pub generation: u64,
+}
+
 // -------------------------------------------------------------- settings ---
 
 /// Theme selection carried by [`UiSettingsSnapshot`].
@@ -2439,6 +2764,43 @@ pub enum ApiErrorKind {
     NothingChosen,
     /// The operation engine refused the request.
     Ops,
+    /// A job-addressed observation query/command (`Query::TransferDetail`/
+    /// `FileOutcomeWindow`, `Command::AcknowledgeIssues`) named a `JobId` no
+    /// job currently holds.
+    ///
+    /// Distinct from `Query::JobErrors`'s existing untyped [`Self::Ops`]
+    /// refusal for the same situation, which predates this variant and is
+    /// kept byte-identical for compatibility (`JobErrorWindow` has no way to
+    /// say "no such job", so it refuses; changing what it refuses *with* is
+    /// still a wire-visible behavior change outside this task's scope).
+    /// Every new job-addressed variant this task adds uses this typed
+    /// refusal instead.
+    ///
+    /// **Read this before wiring a details dialog (task 3.2, carried finding
+    /// A3):** `Query::JobErrors` is not the only pre-existing route that
+    /// still answers a stale job id with untyped [`Self::Ops`] rather than
+    /// this variant — the five execution-control commands
+    /// (`Command::PauseJob`, `ResumeJob`, `ResumeRecovered`, `CancelJob`,
+    /// `ResolveConflict`) do too, for the identical reason (each predates
+    /// this task and changing what they refuse *with* would be its own
+    /// wire-visible break). Their `reason` string is byte-identical to what
+    /// this variant would carry — only `kind` differs. **A caller that calls
+    /// both a new job-addressed route and `JobErrors`/an execution-control
+    /// command for the same job — a details dialog is the obvious case —
+    /// must handle both error shapes for the same underlying condition, not
+    /// just this one.**
+    UnknownJob,
+    /// A bounded row window (`Query::QueueWindow`/`Query::FileOutcomeWindow`)
+    /// asked for more rows than [`MAX_ROW_WINDOW_LEN`] allows. Refused
+    /// outright rather than silently answered with fewer rows than asked —
+    /// a caller must never mistake a truncated page for a complete one
+    /// (frontend-api spec: "reject oversize requests with typed errors").
+    WindowLenExceeded {
+        /// The `len` the caller actually asked for.
+        requested: u32,
+        /// The largest `len` this window accepts ([`MAX_ROW_WINDOW_LEN`]).
+        max: u32,
+    },
     /// No global undo slot is armed, or the prior slot was already spent.
     UndoEmpty,
     /// Another mutating job prevents global undo from running now.
@@ -2590,6 +2952,10 @@ pub struct PublicApiSurface {
     pub query_result_jobs: QueryResult,
     pub query_result_job: QueryResult,
     pub query_result_job_errors: QueryResult,
+    pub query_result_queue_window: QueryResult,
+    pub query_result_queue_summary: QueryResult,
+    pub query_result_transfer_detail: QueryResult,
+    pub query_result_file_outcome_window: QueryResult,
     pub query_result_job_queued: QueryResult,
     pub query_result_settings: QueryResult,
     pub query_result_session: QueryResult,
@@ -3496,6 +3862,87 @@ mod tests {
                     reason: "permission denied".into(),
                 }],
                 total: 1,
+            }),
+            query_result_queue_window: QueryResult::QueueWindow(QueueWindow {
+                jobs: vec![JobInfo {
+                    id: JobId::new(6),
+                    verb: "copy".into(),
+                    state: JobState::Running,
+                    progress: JobProgress {
+                        items_done: 1,
+                        items_total: 4,
+                        bytes_done: 1024,
+                        bytes_total: 4096,
+                    },
+                    generation: 3,
+                    failure_count: 0,
+                    skipped: 0,
+                    parked_on: None,
+                    awaiting_resume: false,
+                }],
+                total: 1,
+                order_generation: 2,
+            }),
+            query_result_queue_summary: QueryResult::QueueSummary(QueueSummary {
+                counts: QueueStateCounts {
+                    queued: 1,
+                    running: 1,
+                    paused: 0,
+                    awaiting_decision: 0,
+                    completed: 2,
+                    completed_with_errors: 1,
+                    failed: 0,
+                    cancelled: 0,
+                },
+                active_total: 2,
+                history_total: 3,
+                featured: vec![JobId::new(6)],
+                order_generation: 2,
+            }),
+            query_result_transfer_detail: QueryResult::TransferDetail(Observation {
+                route: RouteSummary::Transfer {
+                    sources: SourceSummary {
+                        count: 2,
+                        representative: VPathRepr::from("/src/a.txt"),
+                    },
+                    destination: VPathRepr::from("/dst"),
+                },
+                phase: Phase::Transferring,
+                unit: WorkUnit::Bytes,
+                total: WorkTotal::Known(4096),
+                current_item: Some(CurrentItem {
+                    path: VPathRepr::from("/src/a.txt"),
+                    total: WorkTotal::Known(2048),
+                    transferred: WorkTotal::Known(512),
+                }),
+                file_outcomes: FileOutcomes {
+                    succeeded: 1,
+                    skipped: 0,
+                    failed: 0,
+                    pending: 1,
+                    split_known: true,
+                },
+                timing: Timing {
+                    elapsed: ElapsedTime::KnownMs(1_500),
+                    rate_bytes_per_sec: Some(2_048),
+                    eta_ms: Some(750),
+                },
+                generation: 5,
+            }),
+            query_result_file_outcome_window: QueryResult::FileOutcomeWindow(FileOutcomeWindow {
+                rows: vec![
+                    FileOutcomeRow::Settled {
+                        path: VPathRepr::from("/src/a.txt"),
+                        result: FileOutcomeResult::Succeeded,
+                    },
+                    FileOutcomeRow::Expired,
+                    FileOutcomeRow::Pending {
+                        path: VPathRepr::from("/src/c.txt"),
+                    },
+                ],
+                total: 3,
+                retained_from: 1,
+                generation: 4,
             }),
             query_result_job_queued: QueryResult::JobQueued(JobId::new(5)),
             query_result_settings: QueryResult::Settings(SettingsSnapshot {

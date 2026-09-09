@@ -196,6 +196,31 @@ pub enum CoreError {
     /// The operation engine refused the request.
     #[error("operation engine: {0}")]
     Ops(String),
+    /// Task 3.1 (`workspace-operations-redesign`): a job-addressed
+    /// observation query/command (`Query::TransferDetail`/
+    /// `FileOutcomeWindow`, `Command::AcknowledgeIssues`) named a `JobId` no
+    /// job currently holds.
+    ///
+    /// Distinct from [`Self::Ops`], which `Query::JobErrors` still uses for
+    /// the identical situation — that arm predates this variant and is kept
+    /// byte-identical for compatibility (`helm_api::dispatch`'s "no such
+    /// job" arm). Every new job-addressed variant this task adds uses this
+    /// typed refusal instead, so a frontend can branch on `kind` rather than
+    /// parsing `reason` for "no such job".
+    #[error("no such job: {0}")]
+    UnknownJob(helm_api::JobId),
+    /// A bounded row window (`Query::QueueWindow`/`Query::FileOutcomeWindow`)
+    /// was asked for more than [`helm_api::MAX_ROW_WINDOW_LEN`] rows.
+    /// Refused at the API boundary before the engine is ever asked —
+    /// frontend-api spec: "reject oversize requests with typed errors"
+    /// (never silently clamp a caller down to fewer rows than it asked for).
+    #[error("row window length {requested} exceeds the maximum of {max}")]
+    WindowLenExceeded {
+        /// The `len` the caller actually asked for.
+        requested: u32,
+        /// The largest `len` this window accepts.
+        max: u32,
+    },
     /// No global undo slot is armed, or the prior slot was already spent.
     #[error("there is no ready operation to undo")]
     UndoEmpty,
@@ -777,6 +802,19 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some("select an entry, or move the cursor onto one"),
         ),
         CoreError::Ops(_) => (Kind::Ops, None, None),
+        CoreError::UnknownJob(job) => (
+            Kind::UnknownJob,
+            Some(job.to_string()),
+            Some("re-query Query::Jobs or Query::QueueWindow for the current job list"),
+        ),
+        CoreError::WindowLenExceeded { requested, max } => (
+            Kind::WindowLenExceeded {
+                requested: *requested,
+                max: *max,
+            },
+            None,
+            Some("request at most the maximum length, paging with offset"),
+        ),
         CoreError::UndoEmpty => (
             Kind::UndoEmpty,
             None,

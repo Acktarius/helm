@@ -17,10 +17,10 @@
 
 ## 3. Expose shared contracts and prove them headlessly
 
-- [ ] 3.1 Define additive queue/detail/file-window queries and acknowledgement types in helm-api/core dispatch; enforce bounds and typed unavailable/expired/not-found errors, preserving existing query/control shapes.
-- [ ] 3.2 Update serialization/schema snapshots, generated TypeScript bindings and exhaustive desktop/CLI/TUI consumers; test zero-length counts, oversize refusal, order-generation changes and stale acknowledgement.
-- [ ] 3.3 Extend the CLI workspace-session grammar and applicable one-shot queue inspection with the new query/acknowledgement paths; document volatile detail unavailable across processes without adding a daemon.
-- [ ] 3.4 Add actual CLI entry-point integration tests for a controlled long copy, independent overall/file counters, bounded outcomes and pause/resume/cancel; assert destination bytes, job outcomes and artifact cleanup.
+- [x] 3.1 Define additive queue/detail/file-window queries and acknowledgement types in helm-api/core dispatch; enforce bounds and typed unavailable/expired/not-found errors, preserving existing query/control shapes.
+- [x] 3.2 Update serialization/schema snapshots, generated TypeScript bindings and exhaustive desktop/CLI/TUI consumers; test zero-length counts, oversize refusal, order-generation changes and stale acknowledgement.
+- [x] 3.3 Extend the CLI workspace-session grammar and applicable one-shot queue inspection with the new query/acknowledgement paths; document volatile detail unavailable across processes without adding a daemon.
+- [x] 3.4 Add actual CLI entry-point integration tests for a controlled long copy, independent overall/file counters, bounded outcomes and pause/resume/cancel; assert destination bytes, job outcomes and artifact cleanup.
 
 ## 4. Replace the band and expanded queue
 

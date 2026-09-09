@@ -565,6 +565,27 @@ pub struct Observation {
     pub current_item: Option<CurrentItem>,
     pub file_outcomes: FileOutcomes,
     pub timing: Timing,
+    /// The same authoritative counter [`JobSummary::generation`] reports for
+    /// this job, read from the identical field at the identical moment
+    /// (task 3.2, `workspace-operations-redesign`) — never a second copy
+    /// that could drift out of step with it.
+    ///
+    /// **What it is for: ordering, not equality.** A details dialog compares
+    /// it against the generation it already holds and discards a reply that
+    /// is older, instead of stitching an out-of-order snapshot onto a newer
+    /// view. That is the guarantee this counter supports.
+    ///
+    /// **What it is not:** two reads sharing a generation do *not* describe
+    /// the same observable state. Several mutations deliberately do not bump
+    /// it — starting an item assigns [`Self::current_item`] without a
+    /// `touch`, `set_finalizing` clears its flag the same way, and
+    /// `Shared::note_order`'s own docs list `resume`, `resolve_conflict`, the
+    /// `start_*` Queued-to-Running claim and `resume_recovered` as state
+    /// changes that reclassify a job without bumping the per-job counter.
+    /// [`Self::timing`] is computed at read time from the clock and is
+    /// generation-independent by construction (design decision 5). Do not
+    /// build a re-render skip on generation equality.
+    pub generation: u64,
 }
 
 /// What the engine tells its caller. Identity and staleness, nothing more.
@@ -2735,6 +2756,11 @@ impl Engine {
                     == record.files_settled_total,
             },
             timing: timing_snapshot(&self.shared, record, phase, total),
+            // Same field, same lock hold as `summary()`'s `generation:
+            // self.generation` a few lines above — so this can never
+            // disagree with the `JobSummary` a caller reads for the same
+            // job at the same moment.
+            generation: record.generation,
         })
     }
 

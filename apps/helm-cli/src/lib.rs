@@ -86,10 +86,11 @@ use std::time::{Duration, Instant};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use helm_api::{
     ApiError, ApiErrorKind, ChordResolution, Command, ConflictDecision, ConflictPolicy,
-    ConnectionInfo, EnumerationPhase, Event, JobId, JobInfo, JobState, JobSubmission, PaneSide,
-    Query, QueryResult, SortDirection as ApiSortDirection, SortKey as ApiSortKey, TabId, UndoState,
-    VPathRepr, ViewHexWindow, ViewImageFormat, ViewImageInfo, ViewPayload, ViewResult,
-    ViewSearchDirection, ViewSearchPhase, ViewSearchState, ViewTextWindow, WindowResult,
+    ConnectionInfo, ElapsedTime, EnumerationPhase, Event, JobId, JobInfo, JobState, JobSubmission,
+    Observation, PaneSide, Query, QueryResult, SortDirection as ApiSortDirection,
+    SortKey as ApiSortKey, TabId, UndoState, VPathRepr, ViewHexWindow, ViewImageFormat,
+    ViewImageInfo, ViewPayload, ViewResult, ViewSearchDirection, ViewSearchPhase, ViewSearchState,
+    ViewTextWindow, WindowResult, WorkTotal,
 };
 #[cfg(feature = "dev-fixtures")]
 use helm_core::list_window;
@@ -1215,8 +1216,29 @@ pub enum QueueAction {
         #[command(flatten)]
         at: QueueLocation,
     },
-    /// One job in full: state, progress, the collision it is parked on if
-    /// any, and a bounded window of its recorded failures.
+    /// One job in full: state, progress, its current item and independent
+    /// file-outcome counts, the collision it is parked on if any, and a
+    /// bounded window of its recorded failures.
+    ///
+    /// `current_item` is narrower than it sounds: the engine clears it the
+    /// moment an item stops moving for *any* reason — settled, skipped,
+    /// failed, or **parked on a collision** — so it reads `(none)` at every
+    /// boundary this command can ever actually catch a job at, live session
+    /// or not. A parked job's blocked path is `conflict target=…`, printed
+    /// separately, not `current_item`. What `current_item` names is a file
+    /// mid-transfer, which no one-shot command (or scripted CLI test) can
+    /// hold still to observe without racing the worker thread.
+    ///
+    /// Timing (`elapsed_ms`/`rate_bytes_per_sec`/`eta_ms`) is a different
+    /// axis: it is a live, in-process fact this process reports only for a
+    /// job its own engine is actually running. A queue directory reopened
+    /// after an earlier invocation finished with it — including this same
+    /// job once it has settled — answers `elapsed_ms=unavailable`, never a
+    /// stale or fabricated value; `files_succeeded`/`skipped`/`failed`
+    /// likewise fall back to `files_split_known=false` once the per-file
+    /// split has not survived into this process. No daemon keeps a queue's
+    /// live session state across invocations, and this command does not
+    /// pretend one does.
     Show {
         /// The job's numeric id, as `queue list` prints it.
         job: u64,
@@ -6884,6 +6906,78 @@ impl QueueSession {
         }
     }
 
+    /// One job's engine-owned observation snapshot, through
+    /// `Query::TransferDetail` — [`Self::show`] folds this into its bounded
+    /// "detail" line, and it is `pub` in its own right so a caller (this
+    /// crate's own tests included) can assert on the typed
+    /// [`Observation`] rather than parse `show`'s text.
+    ///
+    /// # `current_item` is narrower than "the live job's item"
+    ///
+    /// `helm_ops::Engine` clears [`Observation::current_item`] the instant an
+    /// item stops moving, for every outcome alike — settled, skipped, failed,
+    /// **or parked on a collision** — so it reads `None` at every boundary
+    /// this entry point can deterministically catch a job at, even a job
+    /// this exact session is running. It is only ever `Some` while an item is
+    /// actively transferring, a window no one-shot command (and no CLI
+    /// integration test without a byte-level gate to hold it open) can
+    /// observe without racing the worker thread — see
+    /// `apps/helm-cli/tests/queue_ops.rs`'s module doc for why this crate's
+    /// tests never try. A parked job's blocked path is
+    /// [`JobInfo::parked_on`], a separate field this does not touch.
+    ///
+    /// # What this answers when this session's engine did not run the job
+    ///
+    /// `Query::TransferDetail` never fails just because a job is retained
+    /// rather than live (`helm_ops::Engine::observation`'s own doc comment):
+    /// route, phase and the durable file-count totals still come back for a
+    /// job this process only knows from the journal (recovered non-terminal,
+    /// or simply completed by an earlier invocation). What does **not**
+    /// come back is anything this process never had a worker sample —
+    /// [`Observation::timing`]'s elapsed is [`ElapsedTime::Unavailable`] with
+    /// no rate/ETA, and [`helm_api::FileOutcomes::split_known`] is `false`
+    /// (the durable journal keeps aggregate skip/fail *counts*, never which
+    /// settled position was which, so a per-file split cannot be honestly
+    /// reconstructed — see `helm_ops::JobRecord::recovered`'s doc comment).
+    /// This is the CLI-level proof of `design.md` decision 8's rule: a
+    /// second process reports volatile observation unavailable rather than
+    /// inventing cross-process live control, and no daemon closes the gap.
+    pub fn detail(&mut self, id: JobId) -> Result<Observation, CliError> {
+        match self.ask(Query::TransferDetail { job: id })? {
+            QueryResult::TransferDetail(observation) => Ok(observation),
+            other => unreachable!(
+                "Query::TransferDetail always answers with QueryResult::TransferDetail, got {other:?}"
+            ),
+        }
+    }
+
+    /// A bounded page over one job's file outcomes, through
+    /// `Query::FileOutcomeWindow` — capped at [`helm_api::MAX_ROW_WINDOW_LEN`]
+    /// by the shared API itself, before the engine is ever asked: a request
+    /// over the cap answers [`ApiErrorKind::WindowLenExceeded`], the same
+    /// typed refusal every other frontend on this API gets, never a
+    /// CLI-specific message. A recovered job answers its structurally-known
+    /// pending rows faithfully but reports a previously-settled position as
+    /// [`helm_api::FileOutcomeRow::Expired`] once this process has no record
+    /// of it — see [`Self::detail`]'s doc comment for the same boundary.
+    pub fn file_outcome_window(
+        &mut self,
+        id: JobId,
+        offset: u64,
+        len: u32,
+    ) -> Result<helm_api::FileOutcomeWindow, CliError> {
+        match self.ask(Query::FileOutcomeWindow {
+            job: id,
+            offset,
+            len,
+        })? {
+            QueryResult::FileOutcomeWindow(window) => Ok(window),
+            other => unreachable!(
+                "Query::FileOutcomeWindow always answers with QueryResult::FileOutcomeWindow, got {other:?}"
+            ),
+        }
+    }
+
     /// Copy `sources` into the directory `destination`, as one job.
     ///
     /// Answers with the job's id whether or not it waited, so a caller that
@@ -7005,11 +7099,32 @@ impl QueueSession {
         Ok(jobs.iter().map(job_line).collect())
     }
 
-    /// One job in full: its line, the collision it is parked on if any, and a
+    /// One job in full: its line, a bounded "detail" line from the engine's
+    /// observation snapshot, the collision it is parked on if any, and a
     /// bounded window of its recorded failures.
+    ///
+    /// # Live in this process, retained from another
+    ///
+    /// The "detail" line is [`Self::detail`] rendered as `key=value` text,
+    /// unchanged whether this call is reached from a live `QueueSession`
+    /// still running the job or from a fresh one-shot `queue show`
+    /// invocation over a queue directory an earlier process already
+    /// finished with — the two cases need no branch here because the
+    /// engine's own `Query::TransferDetail` answer already tells the truth
+    /// for each: `elapsed_ms=unavailable` (never real timing) for a job this
+    /// session's engine never actually ran, real elapsed for one it did.
+    /// `current_item=(none)` on the other hand is not a cross-process
+    /// signal at all — see [`Self::detail`]'s doc comment for why it reads
+    /// that way at *every* boundary this command can catch a job at,
+    /// live session included. `design.md` decision 8
+    /// (`workspace-operations-redesign`) is why the timing/split half
+    /// behaves this way: no daemon keeps a second process's queue directory
+    /// live, so a later process reporting anything else here would be
+    /// inventing cross-process control that does not exist.
     pub fn show(&mut self, id: JobId) -> Result<String, CliError> {
         let info = self.job(id)?;
         let mut out = job_line(&info);
+        out.push_str(&detail_line(&self.detail(id)?));
         if let Some(conflict) = &info.parked_on {
             out.push_str(&format!(
                 "conflict source={} target={} existing_is_dir={} existing_size={}\n",
@@ -7220,6 +7335,75 @@ fn job_line(info: &JobInfo) -> String {
         info.progress.bytes_total,
         info.failure_count,
         info.skipped,
+    )
+}
+
+/// [`WorkTotal`] as `queue show`'s text wants it: a real count, or the
+/// honest "unknown" a still-scanning deferred plan reports — never a bare
+/// `0` standing in for either.
+fn work_total_text(total: WorkTotal) -> String {
+    match total {
+        WorkTotal::Known(n) => n.to_string(),
+        WorkTotal::Unknown => "unknown".to_owned(),
+    }
+}
+
+/// [`ElapsedTime`] as `queue show`'s text wants it — "unavailable" is the
+/// same word [`detail_line`]'s other unrecorded-sample fields use, not a
+/// fabricated `0`.
+fn elapsed_ms_text(elapsed: ElapsedTime) -> String {
+    match elapsed {
+        ElapsedTime::KnownMs(ms) => ms.to_string(),
+        ElapsedTime::Unavailable => "unavailable".to_owned(),
+    }
+}
+
+/// One [`Observation`] as a single stable, greppable "detail" line — the
+/// `key=value` sibling `job_line` already is, folded into [`QueueSession::show`].
+///
+/// Only bounded scalars: the current item (one path, one pair of totals),
+/// file-outcome *counts* (never the rows themselves — a bounded row window is
+/// what `Query::FileOutcomeWindow` is for, and is already reachable through
+/// the generic `query-api` directive), and the timing snapshot. No whole
+/// plan, no recursive tree — `route`/`unit`/`generation` are left off because
+/// `job_line` already names the verb, and nothing here needs a job's full
+/// accepted request echoed back.
+///
+/// A field this process never actually observed — [`Observation::current_item`]
+/// absent, or [`Observation::timing`]'s elapsed/rate/ETA — prints
+/// `(none)`/`unavailable` rather than `0`: see [`QueueSession::detail`]'s doc
+/// comment for exactly when that is a live in-process fact versus a retained
+/// job's honest gap.
+fn detail_line(observation: &Observation) -> String {
+    let (current_item, current_item_total, current_item_transferred) =
+        match &observation.current_item {
+            Some(item) => (
+                item.path.as_str().to_owned(),
+                work_total_text(item.total),
+                work_total_text(item.transferred),
+            ),
+            None => ("(none)".to_owned(), "n/a".to_owned(), "n/a".to_owned()),
+        };
+    format!(
+        "detail phase={:?} current_item={current_item} current_item_total={current_item_total} \
+         current_item_transferred={current_item_transferred} files_succeeded={} \
+         files_skipped={} files_failed={} files_pending={} files_split_known={} elapsed_ms={} \
+         rate_bytes_per_sec={} eta_ms={}\n",
+        observation.phase,
+        observation.file_outcomes.succeeded,
+        observation.file_outcomes.skipped,
+        observation.file_outcomes.failed,
+        observation.file_outcomes.pending,
+        observation.file_outcomes.split_known,
+        elapsed_ms_text(observation.timing.elapsed),
+        observation
+            .timing
+            .rate_bytes_per_sec
+            .map_or_else(|| "unavailable".to_owned(), |n| n.to_string()),
+        observation
+            .timing
+            .eta_ms
+            .map_or_else(|| "unavailable".to_owned(), |n| n.to_string()),
     )
 }
 
