@@ -231,6 +231,70 @@ export async function createV2bAcceptanceFixture(): Promise<V2bAcceptanceFixture
   };
 }
 
+export async function createEmptyListingFixture(): Promise<SmokeFixture> {
+  const isolation = await mkdtemp(join(tmpdir(), "helm-pw-empty-"));
+  const root = join(isolation, "listing");
+  await mkdir(root);
+  const settingsFile = join(isolation, "settings.toml");
+  await writeFile(
+    settingsFile,
+    'version = 1\n[ui]\ntheme = "dark"\nfirst_run_seen = true\n',
+    "utf8",
+  );
+  return { root, entryNames: [], isolation, settingsFile };
+}
+
+/** Six discriminating files for checkbox, right-click target, and Shift-range. */
+export async function createSixFileListingFixture(): Promise<SmokeFixture> {
+  const isolation = await mkdtemp(join(tmpdir(), "helm-pw-six-"));
+  const root = join(isolation, "listing");
+  await mkdir(root);
+  const entryNames = [
+    "alpha.txt",
+    "bravo.txt",
+    "charlie.log",
+    "delta.txt",
+    "echo.txt",
+    "foxtrot.bin",
+  ];
+  for (const name of entryNames) {
+    await writeFile(join(root, name), `${name}-payload\n`, "utf8");
+  }
+  const settingsFile = join(isolation, "settings.toml");
+  await writeFile(
+    settingsFile,
+    'version = 1\n[ui]\ntheme = "dark"\nfirst_run_seen = true\n',
+    "utf8",
+  );
+  return { root, entryNames, isolation, settingsFile };
+}
+
+/** 10,000 files so Select All footer/scope cannot be a mounted-row subtotal. */
+export async function createTenThousandFileListingFixture(): Promise<SmokeFixture> {
+  const isolation = await mkdtemp(join(tmpdir(), "helm-pw-10k-"));
+  const root = join(isolation, "listing");
+  await mkdir(root);
+  const entryNames: string[] = [];
+  const writes: Promise<void>[] = [];
+  for (let index = 0; index < 10_000; index += 1) {
+    const name = `item-${String(index).padStart(5, "0")}.txt`;
+    entryNames.push(name);
+    writes.push(writeFile(join(root, name), `${name}\n`, "utf8"));
+    if (writes.length >= 500) {
+      await Promise.all(writes);
+      writes.length = 0;
+    }
+  }
+  await Promise.all(writes);
+  const settingsFile = join(isolation, "settings.toml");
+  await writeFile(
+    settingsFile,
+    'version = 1\n[ui]\ntheme = "dark"\nfirst_run_seen = true\n',
+    "utf8",
+  );
+  return { root, entryNames, isolation, settingsFile };
+}
+
 export function expectedMinRows(fixture: SmokeFixture): number {
   return fixture.entryNames.length;
 }

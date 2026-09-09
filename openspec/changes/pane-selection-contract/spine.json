@@ -9,7 +9,7 @@
       "writes": "revision-keyed per-tab aggregates: selected count, hidden-selected count, known bytes, unknown-size count",
       "reads": "the tab's EntryId selection set, listing metadata, filter membership, cached directory totals",
       "uiConsumer": "apps/helm-desktop/frontend/src/panel/FilePanel.tsx footer via paneFooter.ts; helm-cli stdout; helm-tui decoder",
-      "evidence": "pending — group 1 tasks 1.1–1.2 tdd-runs.jsonl"
+      "evidence": "group 3: apps/helm-cli/tests/selection_product_loop.rs select_all_summary_matches_the_files_on_disk; helm-tui QueryResult::SelectionSummary plus prepare_context_scope"
     },
     {
       "capability": "frontend-api — bounded selection summary and coherent selection/action intents",
@@ -18,7 +18,7 @@
       "writes": "no domain state for the summary query; range and context-target commands write cursor/marks under source identity/generation checks",
       "reads": "tab id, listing source identity, generation, selection revision",
       "uiConsumer": "helm-cli query/exec, desktop generated api.ts, helm-tui QueryResult match",
-      "evidence": "pending — group 1 task 1.2 helm-api schema snapshot plus CLI/desktop/TUI decode tests"
+      "evidence": "group 3: helm-tui prepare_context_scope decodes QueryResult::ContextScope; apps/helm-cli/tests/selection_commands_list.rs; npm run generate:api"
     },
     {
       "capability": "selection-model — keyboard range anchors and context-action targeting",
@@ -27,7 +27,7 @@
       "writes": "range anchor/baseline, captured action scope, cursor and marks",
       "reads": "visible order, viewport page size, filter-hidden marks, listing identity/generation",
       "uiConsumer": "desktop FilePanel pointer/keyboard context menu and keymap; helm-cli",
-      "evidence": "pending — group 1 tasks 1.3–1.5 tdd-runs.jsonl"
+      "evidence": "group 3: apps/helm-cli/tests/selection_product_loop.rs range_down plus marked/unmarked prepare+copy disk bytes"
     },
     {
       "capability": "keymap — default Shift navigation range bindings",
@@ -36,7 +36,7 @@
       "writes": "no persistent state; bindings resolve to core range commands",
       "reads": "default keymap plus user overrides; text-input context retains its own keys",
       "uiConsumer": "desktop and TUI chord routing; command inventory/docs",
-      "evidence": "pending — group 1 task 1.4 keymap tests"
+      "evidence": "group 3: docs/running-helm.md select.range_* rows; docs/tc-migration.md Shift range chords; apps/helm-cli/tests/selection_commands_list.rs"
     },
     {
       "capability": "file-panel — truthful footer, checkbox toggles, menu targets, non-editable rows",
@@ -45,7 +45,7 @@
       "writes": "core selection commands (toggle_at, context-scope, range); no local selection model",
       "reads": "the bounded selection-summary query and window rows",
       "uiConsumer": "the desktop pane footer, row checkbox, context menu, pointer",
-      "evidence": "pending — group 2 tasks 2.1–2.4 and group 3 native/cli product loop"
+      "evidence": "group 3: apps/helm-desktop/frontend/e2e/pane-selection-contract.spec.ts empty/six/10k native XTEST; docs/reports/pane-audit-2026-09-09/verification/"
     }
   ]
 }

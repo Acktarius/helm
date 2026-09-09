@@ -36,6 +36,7 @@ helm-cli keymap list
 | Ctrl+D | Directory hotlist | Hotlist |
 | Alt+Down | History | Pane history |
 | Insert | Select + advance | Select + advance |
+| Shift+Up / Down / Home / End / PgUp / PgDn | Range select | Inclusive range from the keyboard anchor (Ctrl+Shift adds) |
 | Space | Select (+ dir size) | Select (+ async dir size) |
 | Num + / − / \* | Pattern select | Same |
 | Ctrl+A | Select all | Select all |

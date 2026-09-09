@@ -45,8 +45,9 @@ history. **Ctrl+H** toggles hidden files.
 On desktop, a plain row click places the cursor without changing selection;
 clicking in the inactive pane activates that pane first. **Ctrl+click** toggles
 that row, **Shift+click** replaces the selection with the inclusive range from
-the cursor anchor, and **Ctrl+Shift+click** adds that range. A double-click
-places the cursor, then enters a directory or archive; on a regular file,
+the cursor anchor, and **Ctrl+Shift+click** adds that range. **Shift+Up / Down /
+Home / End / PageUp / PageDown** extend the same anchored range from the
+keyboard. A double-click places the cursor, then enters a directory or archive; on a regular file,
 `nav.enter` is currently a no-op, so double-click does not open it. Tab labels
 are native controls: click a background label to activate its opaque tab, or use
 its separately named close button to close it without activating it first.

@@ -4253,13 +4253,15 @@ function App(props: AppProps) {
         />
       </Show>
       <Show when={contextMenuIntent()}>
-        {(intent) => (
+        {(intent) => {
+          const scope = intent().scope;
+          return (
           <ContextMenu
             anchor={intent().anchor}
             origin={intent().origin}
-            scope={intent().scope}
+            scope={scope}
             scopeCaption={
-              intent().scope == null ? undefined : formatContextMenuScope(intent().scope)
+              scope == null ? undefined : formatContextMenuScope(scope)
             }
             entries={
               intent().scope?.parent_only === true
@@ -4274,7 +4276,8 @@ function App(props: AppProps) {
             }}
             onDismiss={() => setContextMenuIntent(null)}
           />
-        )}
+          );
+        }}
       </Show>
       <footer class="statusbar">
         <span>Helm</span>

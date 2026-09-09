@@ -590,6 +590,7 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `wait` | Wait for all open-tab listings to complete |
 | `query window <pane>` | Print legacy `name\tsize` rows plus one `window: <json>` summary with exact `total`, `offset`, `row_count`, and `complete` fields from the same fresh result |
 | `query pane-chrome <left|right>` | Print one `pane-chrome: <json>` object with side/path/provider/sort/filter and a typed breadcrumb array (no rows or total) |
+| `query selection-summary <pane>` | Print one `selection-summary: <json>` object of bounded whole-selection counts (`selected_count`, `hidden_selected_count`, `known_bytes`, `unknown_size_count`, `revision`) — never names or ids |
 | `query selection <pane>` | Print `selection: <name> <name> …` sorted, or `selection: (none)` |
 | `query cursor <pane>` | Print `cursor: <name>`, or `cursor: (none)` |
 | `query path <pane>` | Print `path: <vpath>` for the pane's active tab |
@@ -1654,6 +1655,11 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `select.pattern` / `_deselect` | `Num +` / `Num -` | `{"pattern":"*.txt"}` |
 | `select.invert` | `Num *` | |
 | `select.all` | `Ctrl+A` | |
+| `select.range_up` / `.range_down` | `Shift+Up` / `Shift+Down` | Inclusive keyboard range from the core-owned anchor; `Ctrl+Shift+Up` / `Ctrl+Shift+Down` add to the pre-gesture marks (`{"additive":true}`) |
+| `select.range_first` / `.range_last` | `Shift+Home` / `Shift+End` | Range to the first/last visible row; Ctrl+Shift variants are additive |
+| `select.range_page_up` / `.range_page_down` | `Shift+PgUp` / `Shift+PgDn` | Range by the frontend-injected viewport height; Ctrl+Shift variants are additive |
+| `select.range_to` | — (pointer) | `{"index":N,"additive":false}`; Shift-click replace / Ctrl+Shift-click add |
+| `select.context_prepare` | — (pointer/menu) | Capture the marked batch, or the pointed row alone when unmarked; prints `context-scope: <json>` from `helm-cli workspace exec`. Pair with `select.context_validate` |
 | `shell.open_terminal` | `F9` | Open a platform terminal with cwd = active pane path (local OS only); override with `HELM_TERMINAL` || `file.copy` / `file.move` | `F5` / `F6` | Submit the chosen paths to the other pane, as a job |
 | `file.pack` | `Alt+F5` | `{"name":"…"}`; pack chosen paths into a new archive in the other pane (`.zip` / `.tar` / `.tar.gz` / `.tgz`) |
 | `file.rename` | `Shift+F6` | `{"name":"…"}`; renames the cursor entry in place |

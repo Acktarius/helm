@@ -476,7 +476,7 @@ impl App {
     pub fn execute_command(&mut self, id: &str, args: serde_json::Value) -> Result<(), ApiError> {
         self.shell
             .with_workspace_mut(|ws, reg| -> Result<(), ApiError> {
-                handle_command(
+                let outcome = handle_command(
                     ws,
                     reg,
                     Command::Execute {
@@ -484,7 +484,31 @@ impl App {
                         args,
                     },
                 )?;
+                if let Some(QueryResult::ContextScope(_)) = outcome {
+                    // TUI has no context-menu overlay; core still captures
+                    // the action scope so Copy/Move target the prepared set.
+                }
                 Ok(())
+            })
+    }
+
+    /// Decode `select.context_prepare` into the bounded context-scope payload.
+    pub fn prepare_context_scope(&mut self) -> Result<helm_api::ContextScope, ApiError> {
+        self.shell
+            .with_workspace_mut(|ws, reg| -> Result<helm_api::ContextScope, ApiError> {
+                match handle_command(
+                    ws,
+                    reg,
+                    Command::Execute {
+                        id: "select.context_prepare".to_string(),
+                        args: serde_json::Value::Null,
+                    },
+                )? {
+                    Some(QueryResult::ContextScope(scope)) => Ok(scope),
+                    other => Err(api_internal(format!(
+                        "expected ContextScope from select.context_prepare, got {other:?}"
+                    ))),
+                }
             })
     }
 
@@ -4401,7 +4425,7 @@ impl App {
     fn dispatch_execute(&mut self, id: &str, args: serde_json::Value) -> Result<(), ApiError> {
         self.shell
             .with_workspace_mut(|ws, reg| -> Result<(), ApiError> {
-                handle_command(
+                let outcome = handle_command(
                     ws,
                     reg,
                     Command::Execute {
@@ -4409,6 +4433,10 @@ impl App {
                         args,
                     },
                 )?;
+                if let Some(QueryResult::ContextScope(_)) = outcome {
+                    // Same as `execute_command`: decode the variant so a
+                    // future TUI menu can consume it; ignore until then.
+                }
                 Ok(())
             })
     }
@@ -4744,6 +4772,18 @@ mod tests {
             app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
             FeedOutcome::Quit
         ));
+    }
+
+    #[test]
+    fn context_prepare_decodes_query_result_context_scope() {
+        let root = fixture();
+        let mut app = open_app(root.path());
+        move_active_cursor_to_name(&mut app, "alpha.txt");
+        let scope = app
+            .prepare_context_scope()
+            .expect("select.context_prepare must decode ContextScope");
+        assert_eq!(scope.name, "alpha.txt");
+        assert_eq!(scope.count, 1);
     }
 
     fn fixture() -> TempDir {

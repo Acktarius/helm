@@ -54,6 +54,7 @@ def move(point):
     x.XFlush(d)
 
 phase = args["phase"]
+button = int(args.get("button", 1))
 keep_down = False
 try:
     if phase == "begin":
@@ -86,15 +87,27 @@ try:
         modifiers()
         move(args["target"])
         time.sleep(.1)
-        xt.XTestFakeButtonEvent(d, 1, True, 0)
+        xt.XTestFakeButtonEvent(d, button, True, 0)
         x.XFlush(d)
         time.sleep(.05)
+    elif phase == "key":
+        x.XRaiseWindow(d, window)
+        x.XSetInputFocus(d, window, 1, 0)
+        modifiers()
+        time.sleep(.05)
+        for name in args.get("keys") or [args["key"]]:
+            key(name, True)
+            x.XFlush(d)
+            time.sleep(.05)
+            key(name, False)
+            x.XFlush(d)
+            time.sleep(.05)
     else:
         key("Escape", True)
         key("Escape", False)
 finally:
     if not keep_down:
-        xt.XTestFakeButtonEvent(d, 1, False, 0)
+        xt.XTestFakeButtonEvent(d, button if phase == "click" else 1, False, 0)
         x.XFlush(d)
         time.sleep(.25)
         key("Shift_L", False)

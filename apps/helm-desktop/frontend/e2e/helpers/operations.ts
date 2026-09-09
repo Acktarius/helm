@@ -266,13 +266,13 @@ async function clickQueueDisclosure(page: TauriPage, selector: string): Promise<
 export async function nativeClickSelector(
   page: TauriPage,
   selector: string,
-  modifiers: { ctrlKey?: boolean; shiftKey?: boolean } = {},
+  modifiers: { ctrlKey?: boolean; shiftKey?: boolean; button?: number } = {},
 ): Promise<void> {
   const encoded = JSON.stringify(selector);
   const geometry = JSON.parse(
     await page.evaluate(`JSON.stringify((() => {
       const el = document.querySelector(${encoded});
-      if (!(el instanceof HTMLElement)) throw new Error("missing control " + ${encoded});
+      if (el == null || typeof el.getBoundingClientRect !== "function") throw new Error("missing control " + ${encoded});
       const rect = el.getBoundingClientRect();
       return {
         target: [rect.left + rect.width / 2, rect.top + rect.height / 2],
