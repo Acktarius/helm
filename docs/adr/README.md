@@ -108,3 +108,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0102 | Chrome never reads larger than the listing it describes | Accepted | 2026-09-08 |
 | 0103 | Help groups registry metadata for reading, and never re-files it in core | Accepted | 2026-09-08 |
 | 0104 | A dialog handoff is owned by the shell, not by either dialog | Accepted | 2026-09-08 |
+| 0105 | Transfer observation is engine-owned, Active stays ahead of History | Accepted | 2026-09-09 |

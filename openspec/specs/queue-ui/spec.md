@@ -3,27 +3,10 @@
 ## Purpose
 TBD - created by syncing change phase-3b-queue-ui. Update Purpose after archive.
 ## Requirements
-### Requirement: The desktop exposes aggregate queue progress
-The desktop SHALL provide an always-available progress strip derived client-side from `Query::Jobs`. The aggregate MUST be computed from current job summaries rather than from event payloads, and the frontend SHALL NOT require a new aggregate-progress query.
-
-Active jobs SHALL contribute to the aggregate and terminal jobs SHALL NOT. When all active jobs have known byte totals, the strip SHALL aggregate bytes; otherwise it SHALL aggregate item progress and MUST represent the absence of a meaningful denominator as indeterminate rather than as zero or complete.
-
-#### Scenario: Active byte progress is summed
-- **WHEN** two active jobs report 25 of 100 bytes and 50 of 100 bytes
-- **THEN** the progress strip reports 75 of 200 bytes
-
-#### Scenario: Terminal jobs do not distort current progress
-- **WHEN** one completed job and one running job are returned by `Query::Jobs`
-- **THEN** the aggregate is computed from the running job only
-
-#### Scenario: Unknown totals remain honest
-- **WHEN** active job summaries do not provide a meaningful aggregate denominator
-- **THEN** the strip displays indeterminate progress and does not present the queue as zero percent or complete
-
 ### Requirement: The job panel keeps every job controllable and inspectable
-Activating the progress strip SHALL open an expandable job panel. The panel SHALL list each job's opaque id, operation kind, state, progress, and destination summary, and SHALL expose only controls valid for that state: pause, ordinary resume, recovered resume, and cancel.
+Activating Queue SHALL open an expandable, resizable non-modal drawer at the top of Active, separate from newest-finished-first History. Active SHALL include all unfinished states independently of retained history pages. Rows SHALL expose operation, state, truthful destination summary, progress and Details, with the opaque ID available for inspection. Only state-valid controls SHALL appear: pause, ordinary resume, recovered resume, conflict review and cancel. Controls SHALL occupy fixed Details / Pause-Resume-Review / Cancel slots.
 
-Jobs ending `CompletedWithErrors` MUST be visibly distinct from successful completion and SHALL provide access to the bounded `JobErrors` query. A parked or recovered job MUST remain reachable from the panel until the user acts on it or clears a terminal record.
+Jobs ending `CompletedWithErrors` MUST remain distinct from success and SHALL provide access to bounded `JobErrors`. Terminal failures/errors SHALL remain discoverable through an unreviewed-issue link without increasing the unfinished count. Parked/recovered jobs MUST remain reachable until acted on or terminal. Opening the drawer SHALL NOT focus or scroll to old history; finishing the final job SHALL NOT switch tabs automatically.
 
 #### Scenario: Running work can be paused
 - **WHEN** the panel shows a running job and the user activates Pause
@@ -31,11 +14,19 @@ Jobs ending `CompletedWithErrors` MUST be visibly distinct from successful compl
 
 #### Scenario: A recovered job uses the recovered transition
 - **WHEN** the panel shows an abandoned recovered job and the user activates Resume
-- **THEN** the frontend dispatches `ResumeRecovered` for that job rather than treating it as an ordinarily paused job
+- **THEN** the frontend dispatches `ResumeRecovered` rather than ordinary resume
 
 #### Scenario: Completion with errors is not reported as success
 - **WHEN** a job reaches `CompletedWithErrors`
-- **THEN** the panel identifies that outcome and offers the job's bounded recorded failures
+- **THEN** History identifies that outcome, bounded failures remain accessible, and an attention link remains until that issue version is reviewed
+
+#### Scenario: Current work is not buried by history
+- **WHEN** 100 completed jobs precede a running and a queued job
+- **THEN** opening Queue displays the unfinished jobs before any history without requiring a scroll through completed jobs
+
+#### Scenario: Missing Pause does not move Cancel
+- **WHEN** adjacent running and queued rows are displayed
+- **THEN** their Details and Cancel controls align in the same columns and the queued row has an empty middle action slot
 
 ### Requirement: The desktop uses a hybrid conflict card
 When a job submitted under `ConflictPolicy::Ask` reaches `AwaitingDecision`, the desktop SHALL automatically open one focused conflict card showing the colliding source and destination names. The card SHALL offer Skip, Overwrite, Rename, and Fail decisions and an apply-to-all choice.
@@ -98,19 +89,23 @@ On startup the desktop SHALL reconstruct jobs from the resolved journal and disp
 - **THEN** the job remains parked on the recorded conflict and can be resolved through the conflict card
 
 ### Requirement: Job events invalidate frontend job queries
-The desktop frontend SHALL treat `JobUpdated` as invalidation. On receipt it SHALL refresh `Query::Jobs` and the affected `Query::Job`; when failures for that job are visible, it SHALL also refresh `Query::JobErrors`. It MUST NOT derive progress, conflict content, or terminal outcome solely from the event, and it SHALL NOT invalidate file listings solely because a `JobUpdated` event arrived.
+The desktop frontend SHALL treat `JobUpdated` as invalidation. It SHALL refresh authoritative queue summary/visible windows and the affected job; when Details or Issues are open it SHALL also refresh the visible detail/file/error queries. It MUST NOT derive progress, conflict content or terminal outcome solely from events or invalidate file listings solely due to a job event. Requests SHALL be coalesced; hidden detail views SHALL not keep detail subscriptions alive, and stale responses for a closed/replaced dialog SHALL be discarded.
 
 #### Scenario: Progress refreshes after invalidation
-- **WHEN** `JobUpdated` identifies a job whose progress changed
-- **THEN** the frontend re-queries job state and renders progress from the query result
+- **WHEN** `JobUpdated` identifies a changed job
+- **THEN** visible job state is re-queried and rendered from the query result
 
 #### Scenario: A missed event is recoverable
-- **WHEN** the frontend misses one or more `JobUpdated` events and later re-queries the queue
-- **THEN** the strip and panel render current job state with no required state lost
+- **WHEN** the frontend misses job events and later re-queries
+- **THEN** strip, drawer and any visible details recover current authoritative state
 
 #### Scenario: Job invalidation does not refresh listings
-- **WHEN** `JobUpdated` arrives without a `ListingUpdated` event
+- **WHEN** `JobUpdated` arrives without `ListingUpdated`
 - **THEN** job queries are invalidated and list-window queries are not invalidated by that event
+
+#### Scenario: Closing Details releases its work
+- **WHEN** Details closes before a file-window request returns
+- **THEN** extra detail observation stops and that late response cannot reopen or overwrite another dialog
 
 ### Requirement: Desktop file operations use Ask
 Desktop-submitted copy, move, rename, make-directory, permanent-delete, and trash jobs that collide or need conflict policy SHALL use `ConflictPolicy::Ask` where the operation engine applies conflict policy. Trash items that cannot be accepted by the OS trash fail as item errors rather than conflict parks.
@@ -164,21 +159,73 @@ while unavailable MUST submit no command.
 - **THEN** the button explains that file work must finish and activation submits no undo command
 
 ### Requirement: Reference activity strip preserves truthful job controls
-The activity strip SHALL use the approved layout while retaining Query::Jobs aggregation and the existing expandable job panel. With one active job it SHALL show that job's operation/destination and only state-valid controls addressed to its opaque ID. Multiple active jobs SHALL show aggregate progress and open the panel for individual controls; the UI MUST NOT guess a target for an unlabeled global Pause or Cancel. Idle, indeterminate, errors, conflicts and recovered jobs SHALL remain visible and actionable. The global Undo contract SHALL remain intact.
+The activity strip SHALL present one detailed operation row for one unfinished job, two individually actionable rows for two unfinished jobs, and a named featured operation plus state counts and Queue access for three or more. Each percentage MUST belong to its labelled operation and the compact track SHALL be labelled Overall. No blended queue percentage or unaddressed global Pause/Cancel SHALL be shown. Idle, indeterminate, errors, conflicts and recovered jobs SHALL remain visible and actionable. The existing global Undo contract SHALL remain intact.
 
 #### Scenario: Single job can be paused
 - **WHEN** one running job is shown and Pause is activated
-- **THEN** the existing pause route targets that job and refreshed core state is displayed.
+- **THEN** the existing pause route targets that job and refreshed core state is displayed
 
-#### Scenario: Multiple jobs do not create ambiguous controls
-- **WHEN** two jobs are active
-- **THEN** the strip shows aggregate progress and individual actions are available in the job panel rather than targeting an arbitrary job.
+#### Scenario: Two jobs have separate controls
+- **WHEN** two jobs are unfinished
+- **THEN** each has its own summary, progress and state-valid addressed controls without opening the drawer
+
+#### Scenario: Larger queue names its featured operation
+- **WHEN** three or more jobs are unfinished
+- **THEN** the band shows state counts and one featured operation chosen by attention, running, paused/recovered, then queued priority, with that operation's own progress and addressed controls
 
 #### Scenario: Idle state retains global access
-- **WHEN** no active jobs remain
-- **THEN** the compact idle strip retains queue access and focusable availability-honest Undo.
+- **WHEN** no unfinished jobs remain
+- **THEN** the compact idle strip retains Queue/History access, an unreviewed-issue indicator when needed, and focusable availability-honest Undo
 
 #### Scenario: Recovery is not cosmetic success
 - **WHEN** a recovered or errored job exists
-- **THEN** its real state and valid recovery/error actions remain reachable, with no auto-resume or false completion.
+- **THEN** its real state and valid recovery/error actions remain reachable, with no auto-resume or false completion
+
+### Requirement: Queue ordering and interaction preserve operation identity
+Active SHALL order awaiting-decision, recovered-awaiting-resume, running, paused and queued groups, using stable submission order within groups. History SHALL use stable terminal order. Byte updates MUST NOT reorder rows. Regrouping SHALL preserve keyboard focus and scroll anchors by job ID, and a pointer gesture spanning a moved row MUST NOT activate a different job. A pending/refused command SHALL be reported beside the addressed operation.
+
+#### Scenario: Completing a neighbor cannot retarget cancellation
+- **WHEN** a row completes or changes group between pointer-down and pointer-up on another job's Cancel
+- **THEN** no command is sent to a replacement job and focus remains associated with the original job or a safe surviving control
+
+### Requirement: Every unfinished operation has truthful progress
+Each unfinished row SHALL have a labelled progress track: known byte or item progress, an empty Not started track for fresh queued work, or indeterminate when the total is unknown. Recovered work SHALL retain known progress. Paused/blocked work SHALL suppress live speed/ETA. Completion SHALL follow authoritative terminal state, not merely 100% transferred bytes. File outcome counts SHALL distinguish copied, skipped and failed from plan items processed.
+
+#### Scenario: Unknown is not zero
+- **WHEN** a preparing job has no known denominator
+- **THEN** it shows an indeterminate track and no fabricated zero or complete percentage
+
+#### Scenario: Bytes finish before finalization
+- **WHEN** transfer bytes reach the total but publication or cleanup is still running
+- **THEN** the operation displays its finalization phase and is not announced Completed
+
+### Requirement: Transfer details expose overall and current-file work
+Activating the operation title/current-file summary or Details SHALL open a job-addressed dialog immediately. The dialog SHALL show source/destination and location identity, overall progress and file outcomes, optional measured speed/approximate ETA/elapsed time, and separately labelled current-file progress. Files/Issues tabs SHALL use bounded windows with loaded/total/retained information and explicit unavailable or expired states. Paths SHALL remain readable/copyable without exposing credentials. Other operation types SHALL use their truthful phase and units.
+
+#### Scenario: File and overall percentages differ
+- **WHEN** a job is 64% complete overall and its current file is 55% transferred
+- **THEN** the dialog displays two separately labelled tracks and their respective byte counts
+
+#### Scenario: Dismissal keeps work running
+- **WHEN** Close or Escape dismisses a running job's Details
+- **THEN** no cancel/pause command is sent, the job continues, and focus returns to the invoking control or Queue if it vanished
+
+#### Scenario: Completion preserves inspection
+- **WHEN** the inspected job completes
+- **THEN** the dialog stays open and displays its final outcome without losing its identity
+
+#### Scenario: Expired file outcomes do not look pending
+- **WHEN** a requested outcome lies outside retained observation history
+- **THEN** the dialog reports expired detail, retains authoritative total counts and does not label the missing row Waiting or Copied
+
+### Requirement: Operation surfaces remain accessible in the supported workspace
+Queue SHALL expose expanded state and keyboard access without stealing focus on ordinary progress. Details SHALL use the existing modal/focus-return pattern and coordinate with the existing conflict card. Drawer resizing SHALL support pointer and keyboard input. At 1280×800 and 1024×768, enlarged text and long paths SHALL not overlap actions or cause document-level horizontal scrolling. State SHALL use text/icons as well as color; progress SHALL have accessible labels/values, announcements SHALL be limited to meaningful state changes, and reduced motion SHALL be respected across all supported themes.
+
+#### Scenario: Narrow two-operation view remains actionable
+- **WHEN** two jobs are shown at 1024×768 with long names
+- **THEN** tracks can wrap under labels while Details and valid controls remain reachable and correctly addressed
+
+#### Scenario: Conflict review has one active modal
+- **WHEN** Review is activated from the drawer or Details
+- **THEN** the existing addressed conflict flow opens without competing focus traps and dismissing it does not resolve the conflict
 

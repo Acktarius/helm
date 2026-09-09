@@ -41,3 +41,7 @@ own the new network behavior; this change's 31 tasks and execution scope remain
 unchanged.
 
 Queue reordering, new retry/run-now commands, global pause/cancel, retention preferences, speed graphs, changes to conflict/undo safety, unrelated shell/pane redesign and new test infrastructure. Detailed progress is required scope, not a deferrable cosmetic enhancement.
+
+## Decision record
+
+This change is recorded as ADR-0105 (`docs/adr/0105-engine-owned-transfer-observation.md`).
