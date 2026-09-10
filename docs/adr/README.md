@@ -111,3 +111,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0105 | Transfer observation is engine-owned, Active stays ahead of History | Accepted | 2026-09-09 |
 | 0106 | Core owns the whole-selection contract | Accepted | 2026-09-10 |
 | 0107 | Core reconciles operation intent against verified identities | Accepted | 2026-09-10 |
+| 0108 | Pane item activation is one shared `file.activate` command | Accepted | 2026-09-10 |

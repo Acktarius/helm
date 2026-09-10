@@ -77,6 +77,18 @@ The permanent-delete chord SHALL be spelled `Shift+Delete`. §7.1 writes it info
 - **WHEN** the shipped default keymap is loaded
 - **THEN** every chord in it parses, and no binding is silently dropped
 
+### Requirement: Enter activates the current pane item
+
+The default pane Enter binding SHALL dispatch `file.activate` for the current row. Explicit navigation-only bindings, including Ctrl+PageDown, SHALL retain `nav.enter` semantics. Text inputs, dialogs, viewers and rename editors that own Enter SHALL consume it without also activating a pane item. User keymap overrides SHALL remain authoritative.
+
+#### Scenario: Enter and double-click agree
+- **WHEN** the same ordinary file is current and Enter is pressed in pane context
+- **THEN** the same single-target activation used by double-click runs once
+
+#### Scenario: Editor owns Enter
+- **WHEN** Enter is pressed while a filename editor owns input
+- **THEN** only the edit action runs and no file activation occurs
+
 ### Requirement: Default bindings are snapshot-guarded
 The default keymap SHALL be covered by a committed snapshot of command ids and their default bindings. Changing or removing a default binding MUST fail CI until the snapshot is deliberately updated in the same change, making the Total Commander compatibility contract mechanically enforced rather than prose.
 

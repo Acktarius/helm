@@ -26,3 +26,7 @@ None.
 ## Impact
 
 Core command registry/dispatch, helm-platform launcher, desktop command gateway, CLI workspace execution and TUI Enter consumer. Existing schema guards cover command additions; no new listing enrichment or dependency planned. Can be built independently of selection reconciliation; integrate `pane-parent-entry` when present.
+
+## Decision record
+
+This change is recorded as ADR-0108 (`docs/adr/0108-pane-item-activation-is-file-activate.md`).
