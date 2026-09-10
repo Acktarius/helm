@@ -184,6 +184,13 @@ impl Workspace {
         // open-in-other-pane) funnels through this one function, so this is
         // the single place that needs to know about size jobs at all.
         self.size_jobs.remove(&tab_id);
+        // Same reasoning, same choke point, for the one previous-copy
+        // selection this tab remembers (`workspace::reconcile`): its
+        // `EntryId`s and captured rows belong to the enumeration this
+        // navigation just superseded, and `nav.refresh` funnels through here
+        // too — a generic refresh is exactly one of the two things
+        // `selection-model`'s restore requirement names as invalidating.
+        self.previous_selections.remove(&tab_id);
         // Navigation clears the tab cursor; refresh (or clear) the quick-view
         // overlay so a prior file preview cannot outlive the cwd change.
         self.sync_quick_view();
@@ -412,6 +419,10 @@ impl Workspace {
             .active()
             .session()
             .set_filter(pattern);
+        // A filter change is the user changing what they are looking at —
+        // see `Tab::context_revision`.
+        let side = self.active_side;
+        self.column_mut(side).active_mut().touch_context();
         Ok(())
     }
 
@@ -428,6 +439,10 @@ impl Workspace {
             .active()
             .session()
             .set_sort(key, direction);
+        // A re-sort moves every row the user was looking at — see
+        // `Tab::context_revision`.
+        let side = self.active_side;
+        self.column_mut(side).active_mut().touch_context();
     }
 
     /// `Command::CancelListing`: stop the active tab's in-flight

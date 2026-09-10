@@ -76,6 +76,7 @@ mod network_shares;
 mod open_system;
 mod pane;
 mod quick_view;
+mod reconcile;
 mod selection;
 mod selection_summary;
 mod session_persist;
@@ -94,6 +95,9 @@ pub use locations::{
     MAX_DISCOVERED_LOCATIONS, MAX_DISCOVERY_ERRORS,
 };
 pub use pane::PaneColumn;
+pub use reconcile::{
+    OperationReconciliation, ReconciliationOutcome, MAX_CAPTURED_OPERATIONS, MAX_CAPTURED_SOURCES,
+};
 pub use session_persist::{SessionTabRestoreFailure, WorkspaceRestoreReport};
 pub use tab::{Tab, TabId};
 
@@ -380,6 +384,23 @@ pub struct Workspace {
     multi_rename_preview: Option<Vec<crate::PreviewRow>>,
     /// Last apply job, used only to compare preview ownership with global undo.
     last_multi_rename_apply_job: Option<helm_api::JobId>,
+    /// Accepted operations whose marks are still waiting on a terminal
+    /// outcome, oldest first — see [`reconcile`]'s module docs for what is
+    /// kept, why it lives here rather than on the wire, and how it is
+    /// bounded.
+    operation_captures: Vec<reconcile::CapturedOperation>,
+    /// The one previous completed-copy selection each tab remembers, keyed
+    /// by [`helm_api::TabId`] — see [`reconcile::PreviousSelection`] for what
+    /// is kept and [`Workspace::restore_previous_selection`] for how it is
+    /// consumed. Bounded by the number of open tabs: at most one entry per
+    /// tab, replaced by the next successful copy, dropped by navigation
+    /// (`Workspace::navigate_tab`, same choke point that drops `size_jobs`)
+    /// and dropped when the tab itself closes (`Workspace::forget_tab_state`).
+    /// That last one is what makes the bound real rather than aspirational:
+    /// [`helm_api::TabId`]s are never reused, so an entry left behind by a
+    /// closed tab would be unreachable and retained for the workspace's
+    /// whole life.
+    previous_selections: HashMap<helm_api::TabId, reconcile::PreviousSelection>,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -611,6 +632,8 @@ impl Workspace {
             system_properties: file_properties::default_system_properties(),
             multi_rename_preview: None,
             last_multi_rename_apply_job: None,
+            operation_captures: Vec::new(),
+            previous_selections: HashMap::new(),
         })
     }
 

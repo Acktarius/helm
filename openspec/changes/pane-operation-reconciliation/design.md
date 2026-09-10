@@ -31,3 +31,49 @@ Implement after `pane-selection-contract`. Consume existing per-file outcomes fr
 ## Open Questions
 
 No product decision blocks the proposal. Native verification must name which providers support identity-preserving reconciliation; unverified providers remain explicitly limited in the resulting report.
+
+## Trace corrections (recorded during implement, unit 1.1)
+
+A read-only code trace (`.forge/sessions/20260910T065327Z-pane-operation-reconciliation-7a9501/tasks/1.1/trace.md`)
+found five places where the decisions above assumed something the existing code does not
+provide. The decisions stand; these are the corrected means of reaching them.
+
+1. **Identity evidence must be built, not consumed.** `crates/helm-core/src/provider_identity.rs`
+   computes a *display* identity (Local/SFTP/Network label, free space) and carries no
+   per-object continuity information. Decision 5's "resolve fresh verified identities" therefore
+   needs a new, small identity-evidence concept owned by core, with the local provider supplying
+   real evidence and every other provider returning none. Fail closed exactly as decision 5
+   already requires: no evidence means the source stays unmarked and its retryable outcome stays
+   visible. The open question about which providers qualify is answered by implementation, not
+   assumed away.
+
+2. **The captured intent carries the source→outcome mapping.** `FileOutcomeRow::Settled.path`
+   is the item's *destination* (`helm-ops/src/engine.rs:463-529`, every `push_file_outcome_row`
+   call site passes `item.target()`), never the source path and never an `EntryId`. Reconciliation
+   cannot ask an outcome row which marked source it belongs to once the names diverge
+   (rename-on-copy, collision rename). The captured operation intent must therefore record the
+   source→destination pairing itself at submission time.
+
+3. **`FileOutcomeResult` has no `Cancelled`, and rows expire.** Variants are `Succeeded`,
+   `Skipped`, `Failed`; a cancelled job's unreached items simply have no row, and retained rows
+   are evicted to `FileOutcomeRow::Expired` under the engine's caps. Reconciliation treats "no
+   row" and "expired row" as *not proven successful* — the mark stays. Only an explicit
+   `Succeeded` row clears a mark.
+
+4. **Pending-cut state moves into core.** The accepted-offer / single-consumption tracker
+   (`CutTracker`) lives in `helm-platform` + `apps/helm-desktop` and is invisible to `helm-core`,
+   `helm-cli` and `helm-tui`. `AGENTS.md` P2 ("if it can't be driven via `helm-cli`, it isn't
+   finished") decides this: core owns a bounded pending-cut set derived from the owned offer, and
+   the desktop remains the OS-clipboard ownership authority that reports into it. The
+   file-interchange requirement is not scoped down to desktop-only.
+
+5. **A context revision is new.** `Tab::selection_revision` bumps only on selection mutations;
+   `ListingSession::generation()` bumps on sort/filter/landed batches but not on plain cursor
+   movement. Decision 4's "the user has not since moved the cursor, changed sort/filter or
+   navigated" needs its own signal; it is not a counter that already exists.
+
+6. **This change defines the captured-request type.** `copy-move-dialog`'s specs never name a
+   captured accepted request, so there is no type to consume. The seam is real —
+   `import_files_request` / `to_job_request`, both immediately before `engine.submit(...)` — and
+   this change defines the shared capture there. `copy-move-dialog` consumes it rather than
+   inventing a second one.

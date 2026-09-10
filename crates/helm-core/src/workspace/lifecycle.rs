@@ -61,9 +61,34 @@ impl Workspace {
     /// [`super::pane::PaneColumn::close_tab`] for the full contract
     /// (including index-range checking and active-index adjustment).
     pub fn close_tab(&mut self, side: PaneSide, index: usize) -> Result<()> {
+        // Read the id BEFORE the close, and forget the tab's per-tab state
+        // only AFTER it succeeded — a refused close must leave everything
+        // exactly as it was.
+        let closing = self.column(side).tabs().get(index).map(|tab| tab.id());
         self.column_mut(side).close_tab(index)?;
+        if let Some(id) = closing {
+            self.forget_tab_state(id);
+        }
         self.mark_session_dirty();
         Ok(())
+    }
+
+    /// Drop whatever workspace-level state was keyed to a tab that no longer
+    /// exists.
+    ///
+    /// [`super::TabId`]s are never reused, so anything left keyed to a closed
+    /// tab is unreachable forever — it would just sit in its map for the
+    /// workspace's lifetime. Today that is the previous-copy selection
+    /// snapshot (`workspace::reconcile`), whose own doc comment promises "at
+    /// most one entry per tab"; this is what makes that true.
+    ///
+    /// Outstanding operation captures are deliberately NOT dropped here: they
+    /// are already bounded (`MAX_CAPTURED_OPERATIONS`), and one whose tab is
+    /// gone reports [`super::ReconciliationOutcome::TabGone`] on the next
+    /// reconciliation and is dropped there — which is a report a caller can
+    /// see, rather than a silent disappearance.
+    fn forget_tab_state(&mut self, id: super::TabId) {
+        self.previous_selections.remove(&id);
     }
 
     /// `tab.close` as the registry handler actually invokes it: the active
@@ -126,7 +151,20 @@ impl Workspace {
     /// single-tab column.
     pub fn close_other_tabs(&mut self) -> Result<()> {
         let side = self.active_side();
+        // Same bookkeeping as [`Self::close_tab`], which this deliberately
+        // does not route through (the column closes them as a batch).
+        let kept = self.column(side).active().id();
+        let closing: Vec<_> = self
+            .column(side)
+            .tabs()
+            .iter()
+            .map(|tab| tab.id())
+            .filter(|id| *id != kept)
+            .collect();
         self.column_mut(side).close_others();
+        for id in closing {
+            self.forget_tab_state(id);
+        }
         self.mark_session_dirty();
         Ok(())
     }

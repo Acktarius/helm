@@ -224,6 +224,8 @@ struct Columns {
     size_cached: Vec<bool>,
     mtimes: Vec<Option<i64>>,
     flags: Vec<EntryFlags>,
+    /// Per-slot insert stamp — see [`ListingTable::next_stamp`].
+    stamps: Vec<u64>,
     /// Occupied bitmap — see struct-level invariants.
     occupied: Vec<bool>,
 }
@@ -274,6 +276,24 @@ pub struct ListingTable {
     /// See [`Self::set_show_hidden`] for how a toggle composes with the
     /// active filter.
     show_hidden: bool,
+    /// Monotonic source for [`Columns::stamps`], bumped once per insert.
+    ///
+    /// An [`EntryId`] is a bare slot index, and this type's own contract is
+    /// that "a freed slot is only recycled by a later insert" — so an id that
+    /// still resolves is NOT proof that it names the same object it did
+    /// before. Nothing about the row settles that either: a replacement of
+    /// equal size written at the same second-granularity mtime (`cp -p`,
+    /// `touch -r`, an rsync `--times` restore) is byte-for-byte the same
+    /// [`Row`].
+    ///
+    /// The stamp is what tells them apart. A caller that recorded
+    /// `(EntryId, stamp)` and later reads a different stamp at that id knows
+    /// the slot was recycled, whatever the row says, and can fail closed
+    /// (`workspace::reconcile`'s previous-copy restore is the first such
+    /// caller). Within one table only: a `Rescan` builds a fresh table whose
+    /// stamps restart, which is exactly why every such caller also compares
+    /// the session's enumeration epoch first.
+    next_stamp: u64,
 }
 
 /// F77 diagnosis (group 1): [`ListingTable::diag_sizes`]'s return value —
@@ -315,6 +335,7 @@ impl ListingTable {
             filter_state: None,
             filtered: None,
             show_hidden: false,
+            next_stamp: 0,
         }
     }
 
@@ -554,6 +575,20 @@ impl ListingTable {
     }
 
     /// Borrow one live entry's data, or `None` if `id` is stale/out-of-range.
+    /// The insert stamp of the slot `id` names, or `None` when the slot is
+    /// free or out of range.
+    ///
+    /// Read alongside a row, never instead of one: the row is what a caller
+    /// shows, and this is what tells it whether the row is the same OBJECT it
+    /// saw before. See [`Self::next_stamp`] for why a row alone cannot.
+    pub(crate) fn slot_stamp(&self, id: EntryId) -> Option<u64> {
+        let idx = id.index();
+        if !*self.columns.occupied.get(idx)? {
+            return None;
+        }
+        self.columns.stamps.get(idx).copied()
+    }
+
     pub fn get(&self, id: EntryId) -> Option<RowRef<'_>> {
         let idx = id.index();
         if !*self.columns.occupied.get(idx)? {
@@ -1058,9 +1093,17 @@ impl ListingTable {
         let size = metadata.size;
         let mtime = metadata.mtime;
 
+        // One stamp per insert, for both the recycled and the fresh branch —
+        // this is the single place a slot ever starts naming a new object.
+        let stamp = self.next_stamp;
+        self.next_stamp = self.next_stamp.wrapping_add(1);
+
         let idx = if let Some(slot) = self.free_list.pop() {
             let i = slot as usize;
             self.overwrite_slot(i, name, display, casefolded, key, size, mtime, flags);
+            if let Some(v) = self.columns.stamps.get_mut(i) {
+                *v = stamp;
+            }
             i
         } else {
             self.columns.raw_names.push(name);
@@ -1071,6 +1114,7 @@ impl ListingTable {
             self.columns.size_cached.push(!flags.is_dir());
             self.columns.mtimes.push(mtime);
             self.columns.flags.push(flags);
+            self.columns.stamps.push(stamp);
             self.columns.occupied.push(true);
             self.columns.occupied.len().saturating_sub(1)
         };

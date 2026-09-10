@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Helm — Favorites & folders</title>
+<link rel="stylesheet" href="favorites-preview.css">
+<script src="favorites-preview.js" defer></script>
+</head>
+<body>
+<svg class="svg-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
+<symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z"/></symbol>
+<symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7V5h7l2 3h9v11H3Z"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+<symbol id="i-chevron" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+<symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6l4 2"/></symbol>
+<symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M12 7.5h5M12 16.5h5"/></symbol>
+<symbol id="i-tabs" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="15" rx="2"/><path d="M7 6V3h10v3M3 11h18"/></symbol>
+<symbol id="i-arrow" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
+<symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+<symbol id="i-file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5ZM14 3v6h5M8 13h8M8 17h6"/></symbol>
+</defs></svg>
+<main>
+<header class="study-header">
+<div><h1>A shorter way to your folders.</h1><p>Favorites, paths and places you were just working. One keyboard-first picker.</p></div>
+<a href="FAVORITES.md">Read the proposal</a>
+</header>
+<div class="study-controls">
+<label>Appearance <select id="theme"><option value="day">Daylight</option><option value="night">Night Helm</option></select></label>
+<label>Scenario <select id="scenario"><option value="everyday">Everyday favorites</option><option value="duplicates">Same name, different folders</option><option value="empty">No favorites yet</option><option value="remote">Disconnected remote folder</option><option value="missing">Missing folder</option><option value="many">1,000 favorites</option></select></label>
+<button id="reset">Reset demo</button><span class="demo-label">Interactive design study · Sample folders only</span>
+</div>
+<section class="app" id="app" aria-label="Helm workspace preview">
+<div class="titlebar"><strong>Helm</strong><span>Favorites & folders</span><span class="window-decoration" aria-hidden="true">—</span></div>
+<div class="toolbar">
+<div class="nav-chrome" aria-hidden="true"><svg><use href="#i-arrow"/></svg><svg class="flip"><use href="#i-arrow"/></svg><svg class="up"><use href="#i-arrow"/></svg></div>
+<span class="tool-divider"></span>
+<button id="locations"><svg><use href="#i-folder"/></svg>Locations<svg class="small"><use href="#i-chevron"/></svg></button>
+<button id="favorites-button" class="favorite-tool" aria-haspopup="dialog" aria-controls="picker"><svg><use href="#i-star"/></svg>Favorites<kbd>Ctrl+D</kbd><svg class="small"><use href="#i-chevron"/></svg></button>
+<span class="static-tool">New folder</span><span class="static-tool">Quick view</span><span class="static-tool">Find files</span>
+</div>
+<div class="panes" id="panes"></div>
+<div class="activity"><span id="activity-text">No active operations</span><span>Folder navigation preview</span></div>
+<div class="function-bar" aria-hidden="true"><span><b>F3</b> View</span><span><b>F4</b> Edit</span><span><b>F5</b> Copy</span><span><b>F6</b> Move</span><span><b>F7</b> New folder</span><span><b>F8</b> Delete</span><span><b>F9</b> Terminal</span></div>
+</section>
+<div class="study-footer"><p id="action-log" role="status" aria-live="polite">Try typing “helm”, then Enter. Or open the menu beside Open to choose the other pane.</p><span>No files, connections or settings are changed. Reload resets the demo.</span></div>
+</main>
+<dialog id="picker" aria-labelledby="picker-title">
+<header class="picker-heading"><h2 id="picker-title">Favorites & folders</h2><span class="target-label" id="target-label">Left pane</span><button class="icon-button close" id="close-picker" aria-label="Close favorites"><svg><use href="#i-close"/></svg></button></header>
+<div class="search-box"><svg><use href="#i-search"/></svg><input id="search" type="text" placeholder="Search folders or paste a path…" autocomplete="off" spellcheck="false" role="combobox" aria-label="Search favorites and folders" aria-autocomplete="list" aria-expanded="true" aria-controls="results"><button class="icon-button" id="clear-search" aria-label="Clear search" hidden><svg><use href="#i-close"/></svg></button></div>
+<div class="filters" role="group" aria-label="Folder sources"><button data-filter="all" aria-pressed="true">All</button><button data-filter="favorites" aria-pressed="false">Favorites</button><button data-filter="recent" aria-pressed="false">Recent</button><button data-filter="tabs" aria-pressed="false">Open tabs</button><span id="result-count"></span></div>
+<div id="results" role="listbox" aria-label="Folder destinations"></div>
+<div id="recovery" class="recovery" hidden><strong id="recovery-title"></strong><p id="recovery-copy"></p><div id="recovery-actions"></div></div>
+<div id="feedback" role="status" aria-live="polite" hidden></div>
+<div class="save-row"><button id="save-current" class="text-button"><svg><use href="#i-plus"/></svg><span>Add current folder</span></button><button id="manage" class="text-button">Manage favorites…</button></div>
+<footer class="picker-footer"><span id="keyboard-hint"><kbd>↑↓</kbd> navigate <kbd>Enter</kbd> open <kbd>Esc</kbd> close</span><div class="open-actions"><button id="open" class="primary">Open</button><button id="open-options" class="primary" aria-label="Choose where to open" aria-expanded="false"><svg><use href="#i-chevron"/></svg></button><div id="open-menu" hidden><button data-target="here">Open in this pane <kbd>Enter</kbd></button><button data-target="new">Open in new tab <kbd>Ctrl+Enter</kbd></button><button data-target="other">Open in other pane <kbd>Alt+Enter</kbd></button><button data-target="other-new">New tab in other pane</button><button data-target="copy">Copy path</button></div></div></footer>
+</dialog>
+<dialog id="manager" aria-labelledby="manager-title">
+<header class="picker-heading"><div><h2 id="manager-title">Manage favorites</h2><p class="muted">Your names. Your order. The folders stay where they are.</p></div><button id="close-manager" class="icon-button close" aria-label="Close manager"><svg><use href="#i-close"/></svg></button></header>
+<div class="manager-body"><div class="manager-list-wrap"><input id="manage-search" type="search" aria-label="Find a favorite to edit" placeholder="Find a favorite…"><div id="manage-list"></div><button id="add-favorite" class="text-button"><svg><use href="#i-plus"/></svg>Add a folder path</button></div>
+<form id="edit-form"><label>Name<input id="edit-name" required maxlength="100"></label><label>Folder path<input id="edit-path" required></label><div class="field-pair"><label>Group<input id="edit-group" placeholder="Ungrouped" maxlength="50"></label><label>Alias<input id="edit-alias" placeholder="e.g. helm" maxlength="30"></label></div><label>Quick key<select id="edit-key"><option value="">None</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option></select></label><p class="muted">Quick keys use Alt + number inside the picker.</p><p id="edit-error" class="error" role="alert"></p><div class="edit-actions"><button type="button" id="move-up">Move up</button><button type="button" id="move-down">Move down</button><button type="button" id="remove-favorite" class="danger">Remove favorite</button></div><div class="edit-submit"><button type="button" id="cancel-edit">Cancel edit</button><button class="primary" type="submit">Save changes</button></div></form></div>
+<footer class="manager-footer"><span id="manager-feedback" role="status">Demo changes last until you reload.</span><button id="undo-remove" hidden>Undo remove</button><button id="done-manager">Done</button></footer>
+</dialog>
+</body>
+</html>

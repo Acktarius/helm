@@ -1,0 +1,51 @@
+{
+  "change": "pane-operation-reconciliation",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "selection-model — Operation completion reconciles only its unchanged source selection",
+      "library": "crates/helm-core/src/workspace/reconcile.rs (CapturedOperation, plan_operation_capture, record_operation_capture, reconcile_completed_operations)",
+      "runtimeOwner": "capture: Workspace::submit_job_returning_id (file.copy / file.move / file.delete* keystroke path) and dispatch.rs arms for Command::ImportFiles + Command::SubmitJob; reconciliation: Workspace::query_list_window, the panel poll behind Query::ListWindow, after the existing epoch sync",
+      "writes": "Tab::selection (marks cleared only for sources with a proven Succeeded outcome row) and the bounded OperationReconciliation report",
+      "reads": "helm_ops Engine::file_outcomes windows (FileOutcomeRow::Settled destination path + result), Tab::selection_revision, Tab::context_revision, Tab::enumeration_epoch",
+      "uiConsumer": "Query::ListWindow row.selected — already rendered by apps/helm-cli, apps/helm-tui and apps/helm-desktop FilePanel; no new API field added in group 1",
+      "evidence": ".forge/sessions/20260910T065327Z-pane-operation-reconciliation-7a9501/tasks/1.2/tdd-runs.jsonl and tasks/1.3/tdd-runs.jsonl — cargo test -p helm-core --lib workspace::reconcile:: && --test operation_reconciliation (5 + 15 tests)"
+    },
+    {
+      "capability": "selection-model — Previous copy selection can be explicitly restored",
+      "library": "crates/helm-core/src/workspace/reconcile.rs (PreviousSelection, Workspace::restore_previous_selection) + Workspace::previous_selections",
+      "runtimeOwner": "command id select.restore_previous in crates/helm-core/src/command/catalog.rs, dispatched generically by Command::Execute; reachable today as `helm-cli exec select.restore_previous` (Directive::Exec)",
+      "writes": "Tab::selection (replaced with the verified surviving prior sources); snapshot slot invalidated by Workspace::navigate_tab, which nav.refresh also funnels through",
+      "reads": "the per-tab PreviousSelection snapshot written by apply_reconciliation when a successful copy cleared unchanged marks, re-verified against each EntryId's current row",
+      "uiConsumer": "helm-cli exec today; the named pane action and its availability flag are task 2.4's work (recorded as required follow-up in the 1.4 report)",
+      "evidence": ".forge/sessions/20260910T065327Z-pane-operation-reconciliation-7a9501/tasks/1.4/tdd-runs.jsonl — cargo test -p helm-core --test restore_previous_selection (7 tests)"
+    },
+    {
+      "capability": "workspace-session — Operation intent preserves useful cursor continuity",
+      "library": "pending — cursor reconciliation lands in task 2.2 (crates/helm-core/src/workspace/cursor.rs); group 1 captured cursor_index and the context revision it needs",
+      "runtimeOwner": "pending task 2.2",
+      "writes": "pending task 2.2 — Tab::cursor",
+      "reads": "CapturedOperation::cursor_index, Tab::context_revision (both landed in group 1)",
+      "uiConsumer": "pending task 2.4",
+      "evidence": "pending — group 2"
+    },
+    {
+      "capability": "file-interchange — Pending cut is visible without becoming selection state",
+      "library": "pending — task 2.3; design.md § Trace corrections decision 4 moves the pending-cut set into core (AGENTS.md P2), with apps/helm-desktop remaining the OS clipboard ownership authority",
+      "runtimeOwner": "pending task 2.3",
+      "writes": "pending task 2.3",
+      "reads": "pending task 2.3",
+      "uiConsumer": "pending task 2.4",
+      "evidence": "pending — group 2"
+    },
+    {
+      "capability": "file-panel — Pane completion feedback distinguishes marks from file outcomes",
+      "library": "pending — task 2.4 exposes the reconciliation report, the restore availability flag and a dedicated ApiErrorKind through helm-api",
+      "runtimeOwner": "pending task 2.4",
+      "writes": "pending task 2.4",
+      "reads": "OperationReconciliation (landed in group 1)",
+      "uiConsumer": "pending task 2.4 — apps/helm-cli, apps/helm-tui, apps/helm-desktop",
+      "evidence": "pending — group 2 and the group 3 product loop"
+    }
+  ]
+}

@@ -62,6 +62,18 @@ pub struct Tab {
     selection: HashSet<EntryId>,
     /// Bumped on every selection mutation so summary queries can key a cache.
     selection_revision: u64,
+    /// Bumped when the USER changes what this tab is looking at: moving the
+    /// cursor, re-sorting, filtering, or navigating.
+    ///
+    /// Deliberately not [`ListingSession::generation`], which also bumps on
+    /// every landed watch batch — background churn is not the user changing
+    /// their mind, and an operation reconciling its own move's removals would
+    /// otherwise always look superseded. Deliberately not
+    /// [`Self::selection_revision`] either, which only covers marks. This is
+    /// the "has the user's context moved on" signal
+    /// `pane-operation-reconciliation` compares against; nothing before it
+    /// had one.
+    context_revision: u64,
     summary_cache: Option<CachedSelectionSummary>,
     /// How many times this tab walked selected entries to build a summary.
     summary_scan_count: u64,
@@ -150,6 +162,7 @@ impl Tab {
             cursor_basename: None,
             selection: HashSet::new(),
             selection_revision: 0,
+            context_revision: 0,
             summary_cache: None,
             summary_scan_count: 0,
             history: History::new(),
@@ -356,6 +369,7 @@ impl Tab {
             Some(id) => {
                 self.cursor = Some(id);
                 self.cursor_basename = Some(name.to_owned());
+                self.touch_context();
                 true
             }
             None => false,
@@ -432,6 +446,7 @@ impl Tab {
     fn record_cursor(&mut self, id: Option<EntryId>) {
         self.cursor = id;
         self.cursor_basename = id.and_then(|id| self.session.entry(id)).map(|row| row.name);
+        self.touch_context();
     }
 
     /// The cursor's position in the CURRENT active view (post sort and
@@ -539,6 +554,59 @@ impl Tab {
         self.summary_cache = None;
     }
 
+    /// This tab's user-context revision — see [`Self::context_revision`]'s
+    /// field docs for what does and does not bump it.
+    pub(super) fn context_revision(&self) -> u64 {
+        self.context_revision
+    }
+
+    /// Record that the user moved this tab's cursor, sort, filter or
+    /// location. Called from every cursor write here, from
+    /// [`Self::apply_navigation`], and from `workspace::navigation`'s sort and
+    /// quick-filter setters (which mutate the session, not the tab).
+    pub(super) fn touch_context(&mut self) {
+        self.context_revision = self.context_revision.wrapping_add(1);
+    }
+
+    /// The enumeration this tab's ids are filed under.
+    pub(super) fn enumeration_epoch(&self) -> u64 {
+        self.enumeration_epoch
+    }
+
+    /// Marked entries paired with their basenames, or `None` when this tab's
+    /// ids belong to an enumeration a `Rescan` has superseded.
+    ///
+    /// The [`Self::rows_within_epoch`] read-side rule, kept aligned with the
+    /// ids: `rows_within_epoch` drops entries that no longer resolve, so a
+    /// caller that needs to know WHICH id each row belongs to cannot zip the
+    /// two together. Operation capture needs exactly that pairing.
+    pub(super) fn marked_names_within_epoch(&self) -> Option<Vec<(EntryId, String)>> {
+        let ids: Vec<EntryId> = self.selection.iter().copied().collect();
+        let rows = self
+            .session
+            .ids_and_rows_within_epoch(self.enumeration_epoch, &ids)?;
+        Some(
+            rows.into_iter()
+                .map(|(id, row, _stamp)| (id, row.name))
+                .collect(),
+        )
+    }
+
+    /// Remove `ids` from this tab's marks, answering how many were really
+    /// there. Bumps [`Self::selection_revision`] once, and only when
+    /// something actually changed.
+    pub(super) fn clear_marks(&mut self, ids: &[EntryId]) -> u64 {
+        let cleared = ids.iter().filter(|id| self.selection.contains(id)).count() as u64;
+        if cleared == 0 {
+            return 0;
+        }
+        self.touch_selection();
+        for id in ids {
+            self.selection.remove(id);
+        }
+        cleared
+    }
+
     /// Walk selected entries into a bounded summary, or return the
     /// revision-keyed cache when the selection and listing generation are
     /// unchanged.
@@ -617,6 +685,7 @@ impl Tab {
     ) {
         let previous_path = std::mem::replace(&mut self.path, new_path);
         self.history.record(previous_path, mode);
+        self.touch_context();
         self.enumeration_epoch = new_session.enumeration_epoch();
         self.session = new_session;
         self.cursor = None;

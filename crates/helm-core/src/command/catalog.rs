@@ -397,6 +397,19 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Selection,
             Some("Ctrl+A"),
         ),
+        // `pane-operation-reconciliation` task 1.4: replaces the active
+        // tab's marks with the surviving, verified sources of the one
+        // previous completed-copy selection it remembers
+        // (`Workspace::restore_previous_selection`). No default chord yet —
+        // reachable via the palette/`Command::Execute` until a keymap slot
+        // is chosen; see `hotlist.add` above for the same "metadata exists,
+        // no binding yet" shape.
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("select.restore_previous"),
+            "Restore Previous Selection",
+            Category::Selection,
+            None,
+        ),
         // ------------------------------------------------------ file ops ---
         //
         // `file.trash` is the recoverable delete (catalog hint: F8). Default
@@ -905,6 +918,7 @@ mod tests {
             "select.pattern_deselect",
             "select.invert",
             "select.all",
+            "select.restore_previous",
             "select.context_prepare",
             "select.context_validate",
             "locations.list",

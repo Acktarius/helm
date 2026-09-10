@@ -1172,6 +1172,40 @@ impl ListingSession {
         )
     }
 
+    /// [`Self::rows_within_epoch`], keeping each row paired with the id it
+    /// came from and that slot's insert stamp.
+    ///
+    /// Same lock hold, same epoch refusal, same "an id that no longer
+    /// resolves is dropped" rule — the only difference is that the caller can
+    /// still tell which id each surviving row belongs to, which
+    /// `rows_within_epoch`'s flattened `Vec<Row>` cannot answer. Operation
+    /// capture (`workspace::reconcile`) needs the pairing to key a mark
+    /// against the destination the job will write.
+    ///
+    /// The stamp comes from the same lock hold as the row, and for the same
+    /// reason the epoch does: an id that still resolves may name a DIFFERENT
+    /// object than it did before (a freed slot is recycled by the next
+    /// insert), and a row of equal size and mtime cannot tell a caller that.
+    /// See [`crate::ListingTable::slot_stamp`].
+    pub fn ids_and_rows_within_epoch(
+        &self,
+        expected_epoch: u64,
+        ids: &[EntryId],
+    ) -> Option<Vec<(EntryId, Row, u64)>> {
+        let table = lock_or_recover(&self.shared.table);
+        if self.shared.enumeration_epoch.load(Ordering::SeqCst) != expected_epoch {
+            return None;
+        }
+        Some(
+            ids.iter()
+                .filter_map(|id| {
+                    let row = row_from(table.get(*id)?);
+                    Some((*id, row, table.slot_stamp(*id)?))
+                })
+                .collect(),
+        )
+    }
+
     /// Resolve `names` to the ids currently naming them in the active view,
     /// **together with the enumeration epoch those ids belong to**, all under
     /// one acquisition of the table lock.

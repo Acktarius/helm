@@ -48,6 +48,8 @@
 //! the Config UI overlay's entry point, same UI entry-point no-op shape as
 //! `palette.open` / `nav.history_list` / `panel.drive_menu` below.
 //! `ui.help_open` follows the same contract for Keyboard Help.
+//! `pane-operation-reconciliation` task 1.4 adds `select.restore_previous`
+//! (`Workspace::restore_previous_selection` in `reconcile.rs`).
 //!
 //! # UI entry-point no-ops (wired, no workspace mutation)
 //! - `nav.history_list` — surfaces a history menu; core returns `Ok(())`
@@ -477,6 +479,10 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     })?;
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("select.all"), |ws, NoArgs| ws.select_all())?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("select.restore_previous"), |ws, NoArgs| {
+            ws.restore_previous_selection()
+        })?;
 
     registry.attach_handler::<LocationsListArgs, _>(
         CommandId::new("locations.list"),
@@ -925,10 +931,16 @@ impl Workspace {
         request: helm_ops::JobRequest,
         conflict: helm_ops::ConflictPolicy,
     ) -> Result<helm_api::JobId> {
-        let engine = self.engine().ok_or(CoreError::NoEngine)?;
-        engine
+        // Capture the marks this request was built from BEFORE submitting, so
+        // a refused submission leaves nothing behind and the capture reflects
+        // the view the user acted on — see `workspace::reconcile`.
+        let capture = self.plan_operation_capture(&request);
+        let engine = self.engine().ok_or(CoreError::NoEngine)?.clone();
+        let id = engine
             .submit(helm_ops::JobSpec::new(request, conflict))
-            .map_err(crate::dispatch::from_ops)
+            .map_err(crate::dispatch::from_ops)?;
+        self.record_operation_capture(id, capture);
+        Ok(id)
     }
 
     /// Start one recovered queued job — the registry path onto the same

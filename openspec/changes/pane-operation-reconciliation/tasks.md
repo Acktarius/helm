@@ -2,10 +2,10 @@ Implementation pending. Dependencies and decisions are in [design.md](design.md)
 
 ## 1. Captured operation state
 
-- [ ] 1.1 Confirm pane-selection-contract is available and trace accepted request scope from copy-move-dialog plus the existing per-file job outcomes.
-- [ ] 1.2 Add failing core regressions for complete/partial/skipped/cancelled copies, marks while running, newer selection input and overlapping job reconciliation.
-- [ ] 1.3 Implement core-owned source/revision capture and guarded outcome reconciliation without exporting unbounded source sets.
-- [ ] 1.4 Add failing tests for explicit Restore previous selection, generic refresh invalidation, same-name replacement and old-epoch ID refusal; implement one bounded-lifetime snapshot per tab and the command.
+- [x] 1.1 Confirm pane-selection-contract is available and trace accepted request scope from copy-move-dialog plus the existing per-file job outcomes.
+- [x] 1.2 Add failing core regressions for complete/partial/skipped/cancelled copies, marks while running, newer selection input and overlapping job reconciliation.
+- [x] 1.3 Implement core-owned source/revision capture and guarded outcome reconciliation without exporting unbounded source sets.
+- [x] 1.4 Add failing tests for explicit Restore previous selection, generic refresh invalidation, same-name replacement and old-epoch ID refusal; implement one bounded-lifetime snapshot per tab and the command.
 
 ## 2. Cursor and clipboard continuity
 

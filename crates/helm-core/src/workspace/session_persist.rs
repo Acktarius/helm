@@ -305,6 +305,8 @@ impl Workspace {
             system_properties: super::file_properties::default_system_properties(),
             multi_rename_preview: None,
             last_multi_rename_apply_job: None,
+            operation_captures: Vec::new(),
+            previous_selections: std::collections::HashMap::new(),
         };
         ws.apply_pending_session_rebinds();
         Ok(ws)

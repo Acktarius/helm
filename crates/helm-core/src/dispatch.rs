@@ -292,8 +292,16 @@ fn handle_command_core(
             error,
         } => {
             let request = workspace.import_files_request(destination, sources, intent)?;
+            // The capture seam (`workspace::reconcile`): the marks and view
+            // context this request was accepted with, recorded here where both
+            // the sources and their destinations are still known.
+            let capture = workspace.plan_operation_capture(&request);
             let spec = helm_ops::JobSpec::new(request, conflict).with_error_policy(error);
-            let id = engine(workspace)?.submit_deferred(spec).map_err(from_ops)?;
+            let id = engine(workspace)?
+                .clone()
+                .submit_deferred(spec)
+                .map_err(from_ops)?;
+            workspace.record_operation_capture(id, capture);
             Ok(Some(QueryResult::JobQueued(id)))
         }
         Command::SubmitJob {
@@ -306,8 +314,11 @@ fn handle_command_core(
             // `Default`, because `ARCHITECTURE.md` §5.4's "a job never
             // silently overwrites" is exactly what a default erodes (8.8).
             let request = to_job_request(submission)?;
+            // Same capture seam as `Command::ImportFiles` above.
+            let capture = workspace.plan_operation_capture(&request);
             let spec = helm_ops::JobSpec::new(request, conflict).with_error_policy(error);
-            let id = engine(workspace)?.submit(spec).map_err(from_ops)?;
+            let id = engine(workspace)?.clone().submit(spec).map_err(from_ops)?;
+            workspace.record_operation_capture(id, capture);
             Ok(Some(QueryResult::JobQueued(id)))
         }
         Command::PauseJob { job } => {

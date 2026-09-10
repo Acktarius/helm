@@ -144,6 +144,13 @@ impl Workspace {
         if let Some(found) = self.find_tab_mut(tab) {
             found.try_rebind_pending();
         }
+        // After the ordinary epoch reconciliation above, never before it:
+        // an operation that finished while the user was away clears the
+        // marks it proved copied, and this poll is the earliest moment a
+        // frontend (or `helm-cli`) asks for the rows that show it. See
+        // `workspace::reconcile`'s module docs for why this is pulled here
+        // rather than pushed from the engine's event sink.
+        self.reconcile_completed_operations();
         let find_cursor = self
             .find_tab(tab)
             .ok_or(CoreError::UnknownTab(tab.get()))?
