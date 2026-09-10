@@ -31,6 +31,24 @@ sequential because these changes share routes, API contracts, CSS and
 main-window wiring. Read the dependency by slug under active changes or its
 dated archive after it is completed.
 
+## Favorites extension — proposed September 10, 2026
+
+[FAVORITES.md](FAVORITES.md) proposes replacing the Ctrl+D Hotlist dialog with a
+searchable Favorites & folders picker, a labeled toolbar entrance and explicit
+pane access. [FAVORITES-RESEARCH.md](FAVORITES-RESEARCH.md) compares official
+documentation for Total Commander, Double Commander, Directory Opus, Explorer,
+Finder, Dolphin and GNOME Files, alongside the current Helm implementation.
+
+The design includes stable saved identities, collision-safe management, direct
+paths, session recents, open tabs, explicit pane/tab targets and durable remote
+folder references. Proposed placement is **8b, after desktop Find and network
+recovery, before TUI**. This is design-only: no OpenSpec implementation change
+has been created, and the delivery table and existing task status remain as
+recorded. When promoting the proposal, insert 8b and update TUI dependencies
+together. The proposal does not supersede approved visual references.
+
+Planning product e2e is `notApplicable`; no runtime behavior changed.
+
 ## Desktop Find extension — updated September 9, 2026
 
 Order 8a, [workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md),
