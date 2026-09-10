@@ -39,6 +39,12 @@ pane access. [FAVORITES-RESEARCH.md](FAVORITES-RESEARCH.md) compares official
 documentation for Total Commander, Double Commander, Directory Opus, Explorer,
 Finder, Dolphin and GNOME Files, alongside the current Helm implementation.
 
+The [interactive preview](favorites-preview.html) demonstrates search, pane/tab
+targets, save/edit/remove/undo, quick keys and simulated recovery in Daylight and
+Night. [Evidence](evidence/workspace-favorites-preview/README.md) records browser
+interaction checks, viewport captures and explicit simulation limits. These are
+design artifacts, not native product acceptance or approved visual references.
+
 The design includes stable saved identities, collision-safe management, direct
 paths, session recents, open tabs, explicit pane/tab targets and durable remote
 folder references. Proposed placement is **8b, after desktop Find and network

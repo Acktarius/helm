@@ -5,6 +5,11 @@ Status: **design proposal; not implemented or visually approved**. The user aske
 to include this work in workspace-refresh. [FAVORITES-RESEARCH.md](FAVORITES-RESEARCH.md)
 contains the official-source comparison and current-code evidence.
 
+Try the [interactive HTML preview](favorites-preview.html). It includes a sample
+dual-pane workspace, keyboard and mouse navigation, Daylight/Night, a favorites
+editor and six scenarios. [Preview evidence and limitations](evidence/workspace-favorites-preview/README.md)
+describe the synthetic checks; these captures are not approved production goldens.
+
 ## Recommendation
 
 Make Ctrl+D a searchable **Favorites & folders** picker: saved folders first,
@@ -112,7 +117,9 @@ Match favorite labels, optional aliases, groups and path segments, plus bounded
 recent-folder and open-tab records. Use case-insensitive text matching: exact
 aliases/names first, prefixes and word/path-segment matches next, then fuzzy
 matches (letters appearing in order). Every query word must match; an exact recent
-result may outrank a weak favorite match.
+result may outrank a weak favorite match. The preview proposes showing fuzzy
+fallbacks only when no direct text matches exist, keeping a query such as `src`
+focused on the folders with that name rather than loosely matching long paths.
 
 Tie-break deterministically by match quality, favorite status, saved order for
 favorites, then recency for other entries, then stable identity. Usage never
@@ -297,10 +304,11 @@ CLI, desktop, TUI, config examples and user guides. Trace connection/session-rou
 contracts as dependencies. Preserve command IDs where possible; document changed
 name-based semantics and API migration deliberately.
 
-Planning product e2e: `notApplicable` — only design documents change here. No
-implementation checkboxes are complete, no runtime benchmarks were run, and no
-new visual acceptance reference exists. Unrelated pane reconciliation changes
-in the working tree are outside this proposal.
+Planning product e2e: `notApplicable` — design documents and a standalone synthetic
+preview only. No production implementation checkboxes are complete and no runtime
+benchmarks were run. Preview screenshots document the proposal; they are not
+approved visual acceptance references. Unrelated pane reconciliation changes in
+the working tree are outside this proposal.
 
 ## Follow-ons
 
