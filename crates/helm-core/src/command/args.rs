@@ -508,6 +508,18 @@ mod tests {
     }
 
     #[test]
+    fn file_activate_args_accept_null_as_the_current_row() {
+        let omitted: FileActivateArgs =
+            serde_json::from_value(serde_json::Value::Null).expect("null means current row");
+        let from_empty: FileActivateArgs =
+            serde_json::from_value(serde_json::json!({})).expect("empty object");
+        assert_eq!(omitted, from_empty);
+        assert_eq!(omitted.index, None);
+        assert_eq!(omitted.generation, None);
+        assert_eq!(omitted.source_id, None);
+    }
+
+    #[test]
     fn pattern_args_round_trips_through_json() {
         let args = PatternArgs {
             pattern: "*.rs".into(),
@@ -1207,6 +1219,54 @@ impl<'de> Deserialize<'de> for FileOpenSystemArgs {
         Ok(match raw {
             None => Self::default(),
             Some(r) => Self { path: r.path },
+        })
+    }
+}
+
+/// `file.activate`: optional row index (omitted = current cursor), plus
+/// optional source identity/generation so a stale click cannot land.
+/// Same optional-field conventions as [`SelectContextPrepareArgs`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
+pub struct FileActivateArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<PaneSide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<u64>,
+}
+
+impl<'de> Deserialize<'de> for FileActivateArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            index: Option<u64>,
+            #[serde(default)]
+            generation: Option<u64>,
+            #[serde(default)]
+            source_id: Option<u64>,
+            #[serde(default)]
+            pane: Option<PaneSide>,
+            #[serde(default)]
+            tab: Option<u64>,
+        }
+        let raw = Option::<Raw>::deserialize(deserializer)?;
+        Ok(match raw {
+            None => Self::default(),
+            Some(r) => Self {
+                index: r.index,
+                generation: r.generation,
+                source_id: r.source_id,
+                pane: r.pane,
+                tab: r.tab,
+            },
         })
     }
 }

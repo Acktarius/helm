@@ -474,22 +474,24 @@ impl App {
 
     /// Dispatch a registered command by id (test helper and prompt confirm in 2.3).
     pub fn execute_command(&mut self, id: &str, args: serde_json::Value) -> Result<(), ApiError> {
-        self.shell
-            .with_workspace_mut(|ws, reg| -> Result<(), ApiError> {
-                let outcome = handle_command(
-                    ws,
-                    reg,
-                    Command::Execute {
-                        id: id.to_string(),
-                        args,
-                    },
-                )?;
+        let (result, pending) = self.shell.with_workspace_mut(|ws, reg| {
+            let result = handle_command(
+                ws,
+                reg,
+                Command::Execute {
+                    id: id.to_string(),
+                    args,
+                },
+            )
+            .map(|outcome| {
                 if let Some(QueryResult::ContextScope(_)) = outcome {
                     // TUI has no context-menu overlay; core still captures
                     // the action scope so Copy/Move target the prepared set.
                 }
-                Ok(())
-            })
+            });
+            (result, ws.take_pending_executable_launch())
+        });
+        helm_core::merge_pending_executable_launch(result, pending)
     }
 
     /// Decode `select.context_prepare` into the bounded context-scope payload.
@@ -4423,22 +4425,24 @@ impl App {
     }
 
     fn dispatch_execute(&mut self, id: &str, args: serde_json::Value) -> Result<(), ApiError> {
-        self.shell
-            .with_workspace_mut(|ws, reg| -> Result<(), ApiError> {
-                let outcome = handle_command(
-                    ws,
-                    reg,
-                    Command::Execute {
-                        id: id.to_string(),
-                        args,
-                    },
-                )?;
+        let (result, pending) = self.shell.with_workspace_mut(|ws, reg| {
+            let result = handle_command(
+                ws,
+                reg,
+                Command::Execute {
+                    id: id.to_string(),
+                    args,
+                },
+            )
+            .map(|outcome| {
                 if let Some(QueryResult::ContextScope(_)) = outcome {
                     // Same as `execute_command`: decode the variant so a
                     // future TUI menu can consume it; ignore until then.
                 }
-                Ok(())
-            })
+            });
+            (result, ws.take_pending_executable_launch())
+        });
+        helm_core::merge_pending_executable_launch(result, pending)
     }
 
     fn normal_status_text(&self, theme: &TuiTheme) -> Option<(String, Style)> {

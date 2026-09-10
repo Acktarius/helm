@@ -235,13 +235,21 @@ impl ShellState {
         &self,
         f: impl FnOnce(&mut Workspace, &Registry<Workspace>) -> T,
     ) -> T {
-        let mut inner = lock(&self.inner);
-        let Inner {
-            workspace,
-            registry,
-            ..
-        } = &mut *inner;
-        f(workspace, registry)
+        let (result, pending) = {
+            let mut inner = lock(&self.inner);
+            let Inner {
+                workspace,
+                registry,
+                ..
+            } = &mut *inner;
+            let result = f(workspace, registry);
+            let pending = workspace.take_pending_executable_launch();
+            (result, pending)
+        };
+        if let Some(pending) = pending {
+            let _ = pending.run();
+        }
+        result
     }
 
     pub fn with_workspace<T>(

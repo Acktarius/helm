@@ -710,6 +710,20 @@ expression: rendered
           ]
         },
         {
+          "description": "`file.activate` classified a path as an unsupported runnable form.",
+          "type": "string",
+          "enum": [
+            "ExecutableUnsupported"
+          ]
+        },
+        {
+          "description": "The platform executable launcher could not start the process.",
+          "type": "string",
+          "enum": [
+            "ExecutableLaunch"
+          ]
+        },
+        {
           "description": "`file.multi_rename.apply` refused because preview had Collision/Invalid.",
           "type": "string",
           "enum": [

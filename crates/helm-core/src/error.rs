@@ -406,6 +406,20 @@ pub enum CoreError {
         /// Human-readable reason from the platform opener.
         reason: String,
     },
+    /// `file.activate` classified a path as an unsupported runnable form.
+    #[error("cannot execute `{path}`: {reason}")]
+    ExecutableUnsupported {
+        /// Display form of the refused path.
+        path: String,
+        /// Human-readable reason from platform classification.
+        reason: String,
+    },
+    /// The platform executable launcher could not start the process.
+    #[error("cannot launch executable: {reason}")]
+    ExecutableLaunch {
+        /// Human-readable reason from the platform launcher.
+        reason: String,
+    },
     /// `file.multi_rename.apply` refused: preview contains Collision or Invalid.
     #[error("multi-rename apply refused: preview has collision or invalid rows")]
     MultiRenameCollision,
@@ -1012,6 +1026,16 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::SystemOpenLaunch,
             None,
             Some(system_open_launch_action(reason)),
+        ),
+        CoreError::ExecutableUnsupported { path, .. } => (
+            Kind::ExecutableUnsupported,
+            Some(path.clone()),
+            Some("use View or Copy, or open the file with its association"),
+        ),
+        CoreError::ExecutableLaunch { .. } => (
+            Kind::ExecutableLaunch,
+            None,
+            Some("check the file's execute permission and try again"),
         ),
         CoreError::MultiRenameCollision => (
             Kind::MultiRenameCollision,

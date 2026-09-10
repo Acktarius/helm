@@ -142,7 +142,11 @@ impl ConfigDiagnostics {
 /// answers nothing. The value is forwarded rather than discarded: a bridge
 /// typed `BridgeResult<()>` would say the shell can never learn a job id.
 pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Option<QueryResult>> {
-    state.with_workspace_mut(command, dispatch_in_workspace)
+    let (result, pending) = state.with_workspace_mut(command, |workspace, registry, command| {
+        let result = dispatch_in_workspace(workspace, registry, command);
+        (result, workspace.take_pending_executable_launch())
+    });
+    helm_core::merge_pending_executable_launch(result, pending)
 }
 
 /// All command entry points use this same forwarding seam while holding the

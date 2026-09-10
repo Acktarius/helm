@@ -103,8 +103,8 @@ use helm_vfs::{SftpConnectOptions, VPath, VfsError, VfsName};
 use crate::command::{
     phase2a_commands, ClipboardCaptureArgs, ClipboardOfferLostArgs, CommandId,
     ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs,
-    DeletePermanentArgs, FileEditArgs, FileOpenSystemArgs, FindJumpArgs, FindStartArgs,
-    HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
+    DeletePermanentArgs, FileActivateArgs, FileEditArgs, FileOpenSystemArgs, FindJumpArgs,
+    FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
     MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, Registry,
     SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs,
@@ -648,6 +648,10 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             };
             ws.open_system(path)
         },
+    )?;
+    registry.attach_handler::<FileActivateArgs, _>(
+        CommandId::new("file.activate"),
+        |ws, args: FileActivateArgs| ws.activate(args),
     )?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("shell.open_terminal"), |ws, NoArgs| {
         ws.open_terminal()

@@ -2997,6 +2997,10 @@ pub enum ApiErrorKind {
     SystemOpenPathUnsupported,
     /// The platform system-open process could not be started.
     SystemOpenLaunch,
+    /// `file.activate` classified a path as an unsupported runnable form.
+    ExecutableUnsupported,
+    /// The platform executable launcher could not start the process.
+    ExecutableLaunch,
     /// `file.multi_rename.apply` refused because preview had Collision/Invalid.
     MultiRenameCollision,
     /// `file.multi_rename.undo` with no armed undo slot (or empty slot).

@@ -555,17 +555,22 @@ impl ShellState {
         f: impl FnOnce(&mut Workspace, &Registry<Workspace>, Command) -> T,
     ) -> T {
         let recompose_after = command_mutates_keymap(&command);
-        let result = {
+        let (result, pending) = {
             let mut inner = lock(&self.inner);
             let Inner {
                 workspace,
                 registry,
                 ..
             } = &mut *inner;
-            f(workspace, registry, command)
+            let result = f(workspace, registry, command);
+            let pending = workspace.take_pending_executable_launch();
+            (result, pending)
         };
         if recompose_after {
             self.recompose_keymap();
+        }
+        if let Some(pending) = pending {
+            let _ = pending.run();
         }
         result
     }

@@ -302,6 +302,8 @@ impl Workspace {
             editor_launcher: super::edit::default_editor_launcher(),
             terminal_launcher: super::terminal::default_terminal_launcher(),
             system_opener: super::open_system::default_system_opener(),
+            executable_launcher: super::activate::default_executable_launcher(),
+            pending_executable_launch: None,
             system_properties: super::file_properties::default_system_properties(),
             multi_rename_preview: None,
             last_multi_rename_apply_job: None,

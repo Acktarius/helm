@@ -2,10 +2,10 @@ Implementation pending. Dependencies and decisions are in [design.md](design.md)
 
 ## 1. Shared activation contract
 
-- [ ] 1.1 Add failing core/platform regressions for ordinary files, direct executables, folders, archives, parent rows, Find reveal behavior and unrelated marked files.
-- [ ] 1.2 Implement file.activate target preparation using coherent source identity/generation validation; preserve explicit nav.enter and existing open_system/SMB behavior.
-- [ ] 1.3 Implement on-demand executable classification and platform launch plans with exact argv/native APIs, working-directory rules, typed errors and no workspace-lock blocking.
-- [ ] 1.4 Add path/permission/missing-handler/stale-source tests and fake-platform assertions for one launch only; document the supported runnable-type matrix per OS.
+- [x] 1.1 Add failing core/platform regressions for ordinary files, direct executables, folders, archives, parent rows, Find reveal behavior and unrelated marked files.
+- [x] 1.2 Implement file.activate target preparation using coherent source identity/generation validation; preserve explicit nav.enter and existing open_system/SMB behavior.
+- [x] 1.3 Implement on-demand executable classification and platform launch plans with exact argv/native APIs, working-directory rules, typed errors and no workspace-lock blocking.
+- [x] 1.4 Add path/permission/missing-handler/stale-source tests and fake-platform assertions for one launch only; document the supported runnable-type matrix per OS.
 
 ## 2. Input and consumers
 

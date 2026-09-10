@@ -57,6 +57,7 @@
 //! `locations.open` (frontend-rendered from the list, or later
 //! `Query::Locations`).
 
+mod activate;
 mod chrome;
 mod connections;
 mod cursor;
@@ -86,6 +87,7 @@ mod view;
 
 pub mod commands;
 
+pub use activate::{merge_pending_executable_launch, PendingExecutableLaunch};
 pub use connections::{AutoReconnectOptions, AutoReconnectReport};
 pub use events::{EventBus, EventSubscription, TaggedEvent, WorkspaceEvent};
 pub use history::History;
@@ -376,6 +378,14 @@ pub struct Workspace {
     /// inject [`helm_platform::opener::FakeOpener`] via
     /// [`Self::set_system_opener`].
     system_opener: Arc<dyn helm_platform::opener::SystemOpener>,
+    /// Injectable executable classify/launch port (`file.activate`).
+    /// Production uses [`helm_platform::launcher::OsExecutableLauncher`];
+    /// tests inject [`helm_platform::launcher::FakeLauncher`] via
+    /// [`Self::set_executable_launcher`].
+    executable_launcher: Arc<dyn helm_platform::launcher::ExecutableLauncher>,
+    /// Follow-up executable spawn stored by `file.activate`. Taken off this
+    /// workspace and run after any shared mutex is dropped.
+    pending_executable_launch: Option<activate::PendingExecutableLaunch>,
     /// Injectable system Properties-dialog route (`file.properties`).
     /// Production uses [`helm_platform::file_properties::OsSystemProperties`];
     /// tests inject [`helm_platform::file_properties::FakeSystemProperties`]
@@ -668,6 +678,8 @@ impl Workspace {
             editor_launcher: edit::default_editor_launcher(),
             terminal_launcher: terminal::default_terminal_launcher(),
             system_opener: open_system::default_system_opener(),
+            executable_launcher: activate::default_executable_launcher(),
+            pending_executable_launch: None,
             system_properties: file_properties::default_system_properties(),
             multi_rename_preview: None,
             last_multi_rename_apply_job: None,

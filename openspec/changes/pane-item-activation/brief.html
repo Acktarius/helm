@@ -1,0 +1,133 @@
+<!-- forge-brief-specs-hash:c96cffca6d86015a -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pane item activation — operator brief</title>
+<style>
+  body { max-width: 48rem; margin: 2rem auto; padding: 0 1rem;
+         font-family: system-ui, sans-serif; line-height: 1.55; color: #1a1a1a; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.15rem; margin-top: 1.8rem; }
+  li { margin: 0.25rem 0; }
+  pre.mermaid { background: #f6f7f9; padding: 0.75rem; border-radius: 6px; }
+  table { border-collapse: collapse; margin-top: 0.5rem; }
+  td, th { border: 1px solid #ddd; padding: 0.35rem 0.6rem; text-align: left; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+<h1>Pane item activation</h1>
+
+<h2>TL;DR</h2>
+<p>Double-click and Enter currently walk into folders and archives, and do
+nothing on an ordinary file. After this change they share one rule: folders
+and archives still open inside Helm; a normal file opens in its associated
+application; a runnable program launches. Failures show a reason instead of
+silently doing nothing.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li><b>One activation for the clicked or current item.</b> Mouse uses the
+      row you double-clicked; keyboard uses the highlighted row. Other ticked
+      files are not opened or launched.</li>
+  <li><b>Ordinary files open with the OS association.</b> A PDF, image, or
+      document is handed to the same default handler the rest of the desktop
+      uses.</li>
+  <li><b>Runnable files actually run.</b> A Linux executable (with execute
+      permission and a supported interpreter) launches with its folder as
+      the working directory. macOS app bundles and Windows runnables use
+      their native launch path. Helm does not glue a shell command together
+      from the filename.</li>
+  <li><b>Folders, archives, parent rows, and Find hits keep today's
+      navigation.</b> Entering a folder, browsing a supported archive, going
+      up via <code>..</code>, and revealing a Find result in its parent stay
+      as they are. The dedicated “enter directory only” command remains for
+      scripts and Ctrl+PageDown.</li>
+  <li><b>Visible failure, not a no-op.</b> Missing association, no execute
+      permission, a remote/archive path Helm cannot hand to the OS, or a
+      launch the OS refused, all produce a typed error you can act on.</li>
+  <li><b>Ticks and Helm focus survive an OS handoff.</b> Opening a file does
+      not clear unrelated marks. The launched app may take OS focus; Helm
+      keeps its logical pane focus.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Double-click and Enter both call one shared command. The mouse sends the
+pane, listing generation, and row it actually drew, so a refresh between
+click and launch cannot open a replacement file. Core then classifies that
+one target: parent, folder, archive, runnable, or ordinary file. Ordinary
+files reuse the existing OS-open helper. Runnables go through a new platform
+launch path that passes the exact path as an argument, off the workspace
+lock, without waiting for a window to appear. Success means the OS accepted
+the handoff, not that a window is on screen.</p>
+<pre class="mermaid">
+flowchart TD
+  Input[Enter on current row, or double-click on a drawn row] --> Validate{Listing still the same one?}
+  Validate -- no --> Refuse[Typed refusal; nothing launches]
+  Validate -- yes --> Kind{What is this item?}
+  Kind -- parent / folder / archive / Find hit --> Nav[Existing navigation]
+  Kind -- ordinary local file --> Open[OS default association, once]
+  Kind -- runnable --> Launch[Platform launch, exact path, containing folder as cwd]
+  Kind -- remote or unsupported --> Reason[Typed reason plus View or Copy]
+</pre>
+
+<h2>What changes for you</h2>
+<table>
+  <tr><th>Situation</th><th>Today</th><th>After</th></tr>
+  <tr><td>Double-click / Enter on a folder</td><td>Enter the folder</td><td>Unchanged</td></tr>
+  <tr><td>Double-click / Enter on a supported archive</td><td>Browse inside it</td><td>Unchanged</td></tr>
+  <tr><td>Double-click / Enter on a normal file</td><td>Nothing happens</td><td>Opens in the associated application</td></tr>
+  <tr><td>Double-click / Enter on a runnable</td><td>Nothing happens</td><td>Launches once, using platform rules</td></tr>
+  <tr><td>Other files are ticked</td><td>Ignored anyway</td><td>Still ignored; ticks remain</td></tr>
+  <tr><td>F3 View / F4 Edit</td><td>Own commands</td><td>Unchanged</td></tr>
+  <tr><td>Ctrl+PageDown</td><td>Enter directory only</td><td>Unchanged</td></tr>
+  <tr><td>Context menu “Open”</td><td>Sounds like enter-folder only</td><td>Wording matches activation</td></tr>
+</table>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>A path with spaces or shell characters must stay a filename, never
+      become a command string. Tests use exact argument lists and a harmless
+      marker program.</li>
+  <li>Linux execution, association opening, and native double-click/Enter
+      will be proven on this machine. Windows and macOS launch paths are
+      compiled and unit-tested; they are not claimed as native-run until
+      those OSes are actually driven.</li>
+  <li>Checkboxes, menus, and an active rename field must not also fire
+      activation. Inline rename itself is a later change; this one keeps
+      Enter ownership ready so a rename save cannot also launch the file.</li>
+  <li>Accepted OS handoff is not “the application window appeared.” Helm
+      reports spawn/association failures the OS exposes, and nothing more.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Opening every ticked file at once.</li>
+  <li>Changing F3 View, F4 Edit, or archive detection.</li>
+  <li>Automatically downloading a remote file so it can open locally.</li>
+  <li>The copy/move confirmation dialog (owned by a separate change).</li>
+  <li>Inline rename editing (the next pane-audit batch). This change only
+      makes sure Enter during a rename cannot also launch.</li>
+  <li>Blank-space clicks, child-folder drop targeting, and resize
+      visibility (later mouse-actions batch).</li>
+</ul>
+
+<h2>Work overview</h2>
+<ol>
+  <li><b>Shared activation contract</b> (4 tasks) — failing regressions, the
+      shared activate command with listing-identity checks, on-demand
+      runnable classification and launch, plus permission/stale-source tests
+      and a documented per-OS runnable matrix.</li>
+  <li><b>Input and consumers</b> (3 tasks) — bind Enter and native
+      double-click, keep checkbox/menu/editor from firing it, update
+      registry/keymap/CLI/TUI, and route failures plus menu wording through
+      the existing error surface.</li>
+  <li><b>Product verification and delivery</b> (6 tasks) — inspect existing
+      associated-app and marker fixtures before building new harnesses,
+      prove the command through helm-cli, repeat with real double-click and
+      Enter on both panes, keep the rename-Enter guard, run the narrow
+      tests/lints, and archive after the ADR judgment.</li>
+</ol>
+</body>
+</html>

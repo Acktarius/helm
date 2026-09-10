@@ -4561,7 +4561,9 @@ pub fn run_workspace_with_queue(
                 }
             }
             Directive::Command { command } => {
-                let result = handle_command(&mut ws, &ctx.registry, command)
+                let result = handle_command(&mut ws, &ctx.registry, command);
+                let pending = ws.take_pending_executable_launch();
+                let result = helm_core::merge_pending_executable_launch(result, pending)
                     .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
                 if let Some(result) = result {
                     print!("{}", json_record("result", &result)?);
@@ -7795,7 +7797,10 @@ pub fn execute_workspace_command(
     command: Command,
 ) -> Result<Option<QueryResult>, CliError> {
     let registry = build_registry()?;
-    handle_command(workspace, &registry, command).map_err(|e| CliError::Msg(describe_api_error(&e)))
+    let result = handle_command(workspace, &registry, command);
+    let pending = workspace.take_pending_executable_launch();
+    helm_core::merge_pending_executable_launch(result, pending)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))
 }
 /// Read cached shared state through the CLI workspace gateway.
 pub fn query_workspace(workspace: &mut Workspace, query: Query) -> Result<QueryResult, CliError> {

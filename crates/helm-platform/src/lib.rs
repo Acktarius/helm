@@ -8,6 +8,7 @@
 //! - [`editor`] — external editor launch port (`EditorLauncher`, `OsEditorLauncher`, …)
 //! - [`terminal`] — external terminal launch port (`TerminalLauncher`, `OsTerminalLauncher`, …)
 //! - [`opener`] — "open with OS default handler" port (`SystemOpener`, `OsSystemOpener`, …)
+//! - [`launcher`] — on-demand executable classify/launch (`ExecutableLauncher`, `OsExecutableLauncher`, …)
 //! - [`file_properties`] — OS properties-dialog handoff port (`SystemProperties`,
 //!   `OsSystemProperties`, `FakeSystemProperties`, `UnsupportedSystemProperties`)
 //! - [`file_type_icons`] — themed file-type icon port (`FileTypeIconSource`,
@@ -144,6 +145,7 @@ pub mod editor;
 pub mod file_properties;
 pub mod file_tools;
 pub mod file_type_icons;
+pub mod launcher;
 pub mod opener;
 pub mod paths;
 mod rename_no_replace;

@@ -1677,6 +1677,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.trash` | `F8` / `Delete` | Move chosen paths to the OS trash (recoverable); refuses an unconfirmed call with a typed error naming the target(s) while `[safety] confirm_trash` is on (the default, governed independently of `confirm_permanent_delete`) — see the settings row above and §2's "`trash` asks too" note. A target that cannot resolve an OS path (archive members, most remotes) always asks and, once confirmed, is permanently deleted via the provider instead (ADR-0029) |
 | `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so; refuses an unconfirmed call with a typed error naming the target(s) while `[safety] confirm_permanent_delete` is on (the default) — see the settings row above and ADR-0058 |
 | `file.open_system` | — (document card button) | `{"path":"…"?}` — hand a local file to the OS default handler, detached (cursor file if `path` omitted); refuses without spawning for a non-OS-mapped path (remote/archive) or a missing target |
+| `file.activate` | — (palette / `workspace exec`; Enter stays `nav.enter`) | Optional `{"index","generation","source_id","pane","tab"}` like `select.context_prepare`. Current row if omitted. Directories / synthetic parents / allowlisted archives navigate once; a platform-runnable launches; an ordinary local file reuses `file.open_system`. Unrelated marks are not opened. Stale click, missing path, missing handler, permission/spawn failure, unsupported runnable, or a non-OS-mapped remote/archive member: typed refusal, no spawn. See the runnable matrix below. |
 | `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | Stored immediately in `data_dir()/hotlist.toml`. Desktop: `Ctrl+D` opens the hotlist picker (add current / go by name); entries survive restart |
 | `palette.open` | `Ctrl+P` | UI entry-point no-op; desktop opens the command palette (`Query::Commands`, fuzzy filter, execute on confirm) |
 | `queue.panel_open` | — (terminal variant: `F2`) | UI entry-point no-op in core; `helm-tui` executes it and opens the full-screen bounded job panel |
@@ -1701,6 +1702,21 @@ entry-point no-ops so the desktop can open overlays (and `helm-cli` can prove
 dispatch without a window). Alt+F1/F2 opens the locations overlay; confirm
 navigates via **`locations.open`** (list via `Query::Locations` / `query locations`).
 Unknown or registered-but-unattached ids still **fail closed**.
+
+**`file.activate` runnable matrix** (classification happens on activation, never
+while listing). Exact paths only — no shell-string interpolation. Success means
+the OS accepted the spawn, not that a window appeared.
+
+| OS | What launches | Evidence on this change |
+| --- | --- | --- |
+| Linux | Regular file with execute permission and a supported shebang or native binary. cwd = containing directory. argv = that path only. | Native Linux unit tests (classify + FakeLauncher recorder; permission/spawn refusals). A real on-disk marker binary is a later e2e step. |
+| macOS | `.app` bundles via `open`; POSIX executables as on Linux. | Compile + unit-tested command construction. Not natively run here. |
+| Windows | `.exe`, `.com`, `.bat`, `.cmd`, `.msi` as the process image (CreateProcess / `Command::new(path)`), not `cmd /C start`. | Compile + unit-tested command construction. Not natively run here. |
+
+POSIX refuses Windows scripts (`.bat` / `.cmd` / `.ps1` / `.vbs` / `.wsf`), a
+macOS `.app` on a non-macOS host, an empty shebang, and Windows interpreters in a
+shebang. Remote VFS paths and archive members have no OS mapping and refuse
+without spawning. `file.open_system` still means association-open only.
 
 **The `file.*` commands are registered, bound and wired** (trash in Phase 3C; create in Phase 3D;
 pack in Phase 4), and they do not all read the same thing. `file.copy` and `file.move` act on

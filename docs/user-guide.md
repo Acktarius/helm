@@ -29,10 +29,26 @@ the desktop app.
 
 ## Navigation
 
-Helm is dual-pane. **Tab** switches the active pane. **Enter** enters the
-directory or archive under the cursor; on a regular file, `nav.enter` is
-currently a no-op. **Backspace** / **Ctrl+PgUp** go to the parent; **Ctrl+\\**
-jumps to the pane root. **Ctrl+PgDn** uses the same directory/archive behavior.
+Helm is dual-pane. **Tab** switches the active pane. **Enter** and **Ctrl+PgDn**
+still run `nav.enter`: they enter the directory or allowlisted archive under the
+cursor, and on a regular file they remain a no-op. Shared item activation is
+`file.activate` (palette / `helm-cli workspace exec`; not bound to Enter in this
+release). It targets only the current row, or a click that still matches the
+rendered listing: directories, synthetic `..` parents, and supported archives
+use the same navigation as today; a platform-runnable file launches; an ordinary
+local file opens with its association (`file.open_system` is unchanged). Remote
+paths, archive members, missing files, and unsupported runnables refuse with a
+typed error instead of guessing a shell command. **Backspace** / **Ctrl+PgUp**
+go to the parent; **Ctrl+\\** jumps to the pane root.
+
+**Runnable types.** Linux (natively tested here): a regular file with execute
+permission and a supported shebang or binary is launched with that exact path as
+argv0 and the containing directory as cwd. macOS application bundles (`.app`)
+and Windows runnables (`.exe`, `.com`, `.bat`, `.cmd`, `.msi`) use their native
+launch route; those adapters are compile- and unit-tested, not natively run on
+this Linux host. Helm does not execute Windows scripts on POSIX, does not invent
+a shell for an empty shebang, and does not concatenate a command string. Success
+means the OS accepted the handoff, not that a window appeared.
 
 **Ctrl+T** / **Ctrl+W** open and close tabs. **Ctrl+U** swaps panes.
 **Ctrl+Left** / **Ctrl+Right** open the directory under the cursor in the other

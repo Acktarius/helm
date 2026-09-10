@@ -48,14 +48,15 @@
 
 use super::args::{
     ClipboardCaptureArgs, ClipboardOfferLostArgs, ConnectionsConnectArgs, ConnectionsDeleteArgs,
-    ConnectionsSaveArgs, CursorToArgs, DeletePermanentArgs, FileEditArgs, FileOpenSystemArgs,
-    FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsBrowseSharesArgs,
-    LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
-    LocationsOpenArgs, LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs,
-    PaneArgs, PatternArgs, SelectContextPrepareArgs, SelectContextValidateArgs,
-    SelectRangeMoveArgs, SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
-    TabActivateArgs, TabCloseArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs,
-    ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTargetArgs,
+    ConnectionsSaveArgs, CursorToArgs, DeletePermanentArgs, FileActivateArgs, FileEditArgs,
+    FileOpenSystemArgs, FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs,
+    LocationsBrowseSharesArgs, LocationsConnectArgs, LocationsDisconnectArgs,
+    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
+    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, SelectContextPrepareArgs,
+    SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs, SelectRangeToArgs,
+    SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, TrashArgs, ViewGotoArgs,
+    ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs,
+    ViewTargetArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -546,6 +547,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             None,
         ),
+        CommandMeta::new::<FileActivateArgs>(
+            CommandId::new("file.activate"),
+            "Activate Item",
+            Category::File,
+            None,
+        ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("shell.open_terminal"),
             "Open Terminal Here",
@@ -958,6 +965,7 @@ mod tests {
             "find.jump",
             "find.feed_to_listbox",
             "file.edit",
+            "file.activate",
             "shell.open_terminal",
             "view.open",
             "view.close",
@@ -994,6 +1002,7 @@ mod tests {
             "file.delete_permanent",
             "file.trash",
             "file.undo",
+            "file.activate",
             "file.multi_rename.preview",
             "file.multi_rename.apply",
             "file.multi_rename.undo",
