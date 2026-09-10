@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import type { OverlayChordState } from "../overlays/suppress";
 import { routeKeyDown, type KeyboardRouteDeps } from "./keyboardRoute";
+
+// DEFERRED: Enter-during-inline-rename vs launch is owned by pane-inline-rename
+// task 3.3. This file only keeps overlay/editable Enter from feeding file.activate.
 import type { ChosenSetMark, ConfirmDeleteRequest } from "./confirmDelete";
 import type { FeedOutcome } from "./resolver";
 

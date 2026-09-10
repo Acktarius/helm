@@ -56,6 +56,7 @@ def move(point):
 phase = args["phase"]
 button = int(args.get("button", 1))
 keep_down = False
+skip_extra_up = False
 try:
     if phase == "begin":
         x.XRaiseWindow(d, window)
@@ -90,6 +91,23 @@ try:
         xt.XTestFakeButtonEvent(d, button, True, 0)
         x.XFlush(d)
         time.sleep(.05)
+    elif phase == "dblclick":
+        # Two complete button cycles inside GTK/GDK double-click time
+        # (typically 250–400ms). Playwright locator.dblclick is not a substitute.
+        x.XRaiseWindow(d, window)
+        x.XSetInputFocus(d, window, 1, 0)
+        modifiers()
+        move(args["target"])
+        time.sleep(.15)
+        for index in range(2):
+            xt.XTestFakeButtonEvent(d, button, True, 0)
+            x.XFlush(d)
+            time.sleep(.05)
+            xt.XTestFakeButtonEvent(d, button, False, 0)
+            x.XFlush(d)
+            if index == 0:
+                time.sleep(.1)
+        skip_extra_up = True
     elif phase == "key":
         x.XRaiseWindow(d, window)
         x.XSetInputFocus(d, window, 1, 0)
@@ -107,8 +125,9 @@ try:
         key("Escape", False)
 finally:
     if not keep_down:
-        xt.XTestFakeButtonEvent(d, button if phase == "click" else 1, False, 0)
-        x.XFlush(d)
+        if not skip_extra_up:
+            xt.XTestFakeButtonEvent(d, button if phase in ("click", "dblclick") else 1, False, 0)
+            x.XFlush(d)
         time.sleep(.25)
         key("Shift_L", False)
         key("Control_L", False)

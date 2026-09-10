@@ -30,3 +30,7 @@ Can proceed independently of completion reconciliation. Update command registry/
 ## Open Questions
 
 No interaction decision is left open. Determine native associated-app/marker fixture support from the existing harness before implementation; any new infrastructure remains subject to the repository's product-loop rule.
+
+## DEFERRED
+
+**Enter during inline rename vs launch** is owned by `pane-inline-rename` task 3.3. Inline rename is not shipped here. This change keeps overlay/input Enter ownership so a name prompt (and other overlays) consume Enter instead of launching; it does not prove that Enter on an in-row rename of a runnable filename saves without creating a launch marker.

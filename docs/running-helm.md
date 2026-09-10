@@ -1709,7 +1709,7 @@ the OS accepted the spawn, not that a window appeared.
 
 | OS | What launches | Evidence on this change |
 | --- | --- | --- |
-| Linux | Regular file with execute permission and a supported shebang or native binary. cwd = containing directory. argv = that path only. | Native Linux unit tests (classify + FakeLauncher recorder; permission/spawn refusals). A real on-disk marker binary is a later e2e step. |
+| Linux | Regular file with execute permission and a supported shebang or native binary. cwd = containing directory. argv = that path only. | Native Linux: `helm-cli` `file_activate_product` (PATH-hijacked `xdg-open` + on-disk marker script) and desktop Playwright XTEST double-click/Enter on `DISPLAY=:0` (`pane-item-activation.spec.ts`). Windows/macOS native input was not run here. |
 | macOS | `.app` bundles via `open`; POSIX executables as on Linux. | Compile + unit-tested command construction. Not natively run here. |
 | Windows | `.exe`, `.com`, `.bat`, `.cmd`, `.msi` as the process image (CreateProcess / `Command::new(path)`), not `cmd /C start`. | Compile + unit-tested command construction. Not natively run here. |
 

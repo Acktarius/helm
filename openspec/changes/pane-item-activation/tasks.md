@@ -15,9 +15,9 @@ Implementation pending. Dependencies and decisions are in [design.md](design.md)
 
 ## 3. Product verification and delivery
 
-- [ ] 3.1 Inspect existing associated-app and native process-marker fixture support before implementation; if new harness infrastructure is needed, scope it and obtain the project-required approval before building it.
-- [ ] 3.2 Prove shared activation through helm-cli and controlled associated-handler/harmless executable fixtures; assert target paths and exactly one marker rather than printed success.
-- [ ] 3.3 Use real native double-click and Enter in both panes, with other files marked; verify association opening, execution, directories/archives and failure feedback.
-- [ ] 3.4 When inline rename is available, prove Enter saves a runnable filename without creating its launch marker; retain input-ownership regression before that integration.
-- [ ] 3.5 Run narrow core/platform/API/CLI/frontend tests and formatting/clippy; record native OS coverage separately from unit/compile coverage in docs and e2e.json.
-- [ ] 3.6 Validate strictly and rebase shared deltas before archive; archive only after verified implementation and perform the ADR judgment.
+- [x] 3.1 Inspect existing associated-app and native process-marker fixture support before implementation; if new harness infrastructure is needed, scope it and obtain the project-required approval before building it.
+- [x] 3.2 Prove shared activation through helm-cli and controlled associated-handler/harmless executable fixtures; assert target paths and exactly one marker rather than printed success.
+- [x] 3.3 Use real native double-click and Enter in both panes, with other files marked; verify association opening, execution, directories/archives and failure feedback.
+- [x] 3.4 When inline rename is available, prove Enter saves a runnable filename without creating its launch marker; retain input-ownership regression before that integration.
+- [x] 3.5 Run narrow core/platform/API/CLI/frontend tests and formatting/clippy; record native OS coverage separately from unit/compile coverage in docs and e2e.json.
+- [x] 3.6 Validate strictly and rebase shared deltas before archive; archive only after verified implementation and perform the ADR judgment.

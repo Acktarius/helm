@@ -1,5 +1,5 @@
 //! `helm-cli commands list` reports the rebound Enter / Ctrl+PgDn split.
-#![allow(clippy::expect_used, clippy::unwrap_used)]
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use std::collections::BTreeSet;
 use std::process::Command;

@@ -9,7 +9,7 @@
       "writes": "Navigation for dirs/archives/parents/Find hits; one OS association open or one platform launch for a local file; typed refusal otherwise. Does not mutate unrelated marks.",
       "reads": "Current row or an explicitly supplied pane/tab/source_id/generation/view index; listing identity; VFS metadata and to_os_path; platform classification/launch plan",
       "uiConsumer": "Desktop FilePanel double-click and default Enter (group 2); CLI workspace exec; TUI Enter consumer; existing error surface for typed failures",
-      "evidence": "pending — group 1 tdd-runs for file.activate; group 2 binding; group 3 helm-cli and native product loop"
+      "evidence": "crates/helm-core/tests/file_activate.rs, file_activate_source.rs, file_activate_errors.rs; crates/helm-core/tests/pane_item_activation_enter.rs, pane_item_activation_catalog.rs; apps/helm-cli/tests/file_activate_product.rs; apps/helm-desktop/frontend/e2e/pane-item-activation.spec.ts"
     },
     {
       "capability": "system-open — Executable activation uses platform execution semantics",
@@ -18,7 +18,7 @@
       "writes": "Detached OS process spawn off the workspace lock, typed spawn/permission/unsupported errors. Success means OS accepted the handoff.",
       "reads": "Local OS path, execute permission / shebang / bundle / Windows runnable rules; containing directory as cwd for direct execution",
       "uiConsumer": "Same file.activate consumers; user docs runnable-type matrix per OS",
-      "evidence": "pending — group 1 fake-platform one-launch tests; group 3 marker executable product loop"
+      "evidence": "crates/helm-platform/tests/executable_launch.rs; crates/helm-core/tests/file_activate.rs (one launch); apps/helm-cli/tests/file_activate_product.rs (cwd marker); apps/helm-desktop/frontend/e2e/pane-item-activation.spec.ts"
     },
     {
       "capability": "file-panel / keymap — Double-click and Enter share activation; nav.enter stays navigation-only",
@@ -27,7 +27,7 @@
       "writes": "One activation command per gesture; cursor placed coherently with the validated target",
       "reads": "Rendered row source identity/generation/index; keymap overrides; overlay/input ownership",
       "uiConsumer": "Desktop FilePanel, TUI keymap, CLI exec of default bindings",
-      "evidence": "pending — group 2 keymap/snapshot/frontend tests; group 3 native double-click and Enter"
+      "evidence": "crates/helm-core/tests/pane_item_activation_enter.rs, pane_item_activation_catalog.rs, pane_item_activation_overrides.rs, pane_item_activation_title.rs; apps/helm-cli/tests/pane_item_activation_bindings.rs; apps/helm-tui/tests/pane_item_activation_enter.rs; apps/helm-desktop/frontend/src/keys/activationEnterOwnership.test.ts; apps/helm-desktop/frontend/e2e/pane-item-activation.spec.ts"
     }
   ]
 }
