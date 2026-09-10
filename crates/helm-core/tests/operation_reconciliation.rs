@@ -264,6 +264,14 @@ impl Wire {
         self.ws.reconcile_completed_operations()
     }
 
+    /// The source tab's retained report — the only reconciliation answer a
+    /// frontend can poll for after the fact (`helm-cli`'s `query
+    /// reconciliation` reads exactly this).
+    fn retained(&self) -> Option<OperationReconciliation> {
+        let tab = self.ws.column(PaneSide::Left).active().id();
+        self.ws.last_operation_reconciliation(tab)
+    }
+
     /// Whether every job the queue holds has settled — for the one submission
     /// path that answers `Ok(())` rather than a job id
     /// (`file.multi_rename.apply`).
@@ -435,6 +443,7 @@ struct StagedProvider {
     inner: Arc<FakeVfs>,
     gate: Option<Arc<Gate>>,
     fail_writes_to: Vec<String>,
+    omit_identity: bool,
 }
 
 impl StagedProvider {
@@ -443,6 +452,7 @@ impl StagedProvider {
             inner: Arc::clone(inner),
             gate: Some(Arc::clone(gate)),
             fail_writes_to: Vec::new(),
+            omit_identity: false,
         })
     }
 
@@ -451,21 +461,40 @@ impl StagedProvider {
             inner: Arc::clone(inner),
             gate: None,
             fail_writes_to: paths.iter().map(|path| (*path).to_owned()).collect(),
+            omit_identity: false,
         })
     }
 }
 
 impl VfsProvider for StagedProvider {
+    fn watch(&self, path: &VPath) -> Result<helm_vfs::WatchStream, VfsError> {
+        self.inner.watch(path)
+    }
+
     fn capabilities(&self) -> helm_vfs::Capabilities {
         self.inner.capabilities()
     }
 
     fn metadata(&self, path: &VPath) -> Result<helm_vfs::Metadata, VfsError> {
-        self.inner.metadata(path)
+        let mut metadata = self.inner.metadata(path)?;
+        if self.omit_identity {
+            metadata.object_identity = None;
+        }
+        Ok(metadata)
     }
 
     fn list(&self, path: &VPath, opts: ListOptions) -> Result<helm_vfs::ListingStream, VfsError> {
-        self.inner.list(path, opts)
+        let omit_identity = self.omit_identity;
+        Ok(helm_vfs::ListingStream::from_iter(
+            self.inner.list(path, opts)?.map(move |entry| {
+                entry.map(|mut entry| {
+                    if omit_identity {
+                        entry.metadata.object_identity = None;
+                    }
+                    entry
+                })
+            }),
+        ))
     }
 
     fn read(&self, path: &VPath) -> Result<helm_vfs::ReadHandle, VfsError> {
@@ -2436,4 +2465,287 @@ fn a_recycled_predecessor_slot_still_counts_as_removed_before_the_cursor() {
         "the cursor belongs on the first survivor after the removed block; a \
          recycled slot must not be mistaken for a predecessor that stayed"
     );
+}
+
+/// `Waiting` is a promise, not a verdict — "the operation is finished but its
+/// landing is not, so nothing may yet be presented as settled". The only
+/// thing a frontend can poll for that answer is the tab's retained report
+/// (`Workspace::last_operation_reconciliation`, which is exactly what
+/// `helm-cli`'s `query reconciliation` reads), so a pane that correctly
+/// refuses to present the job as done needs that report to be revised when
+/// the owed landing finally settles.
+///
+/// Everything but the cursor rule must stay as filed: the revision is a
+/// second sentence about the same completion, not a second report.
+#[test]
+fn a_settled_landing_revises_the_report_that_said_it_was_waiting() {
+    let all = ["a.txt", "b.txt", "c.txt"];
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(all.len());
+
+    let subject = wire.view_names()[0].clone();
+    let survivor = wire.view_names()[1].clone();
+    wire.cursor_to(&subject);
+    let job = wire.delete(&[&subject]);
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+
+    // Deliberately BEFORE the watch event, so the landing really is owed.
+    let filed = only(wire.reconcile());
+    assert_eq!(filed.cursor_outcome, CursorReconciliation::Waiting);
+    assert_eq!(
+        wire.retained(),
+        Some(filed),
+        "the completion files its report the moment it reconciles"
+    );
+
+    wire.watch_removed(&script, &subject);
+    wire.poll();
+
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(survivor.as_str()),
+        "the owed landing really did settle"
+    );
+    let revised = wire.retained().expect("the tab keeps exactly one report");
+    assert_eq!(
+        revised.cursor_outcome,
+        CursorReconciliation::NearestSurvivor,
+        "and the retained report names the rule that actually fired"
+    );
+    assert_eq!(
+        OperationReconciliation {
+            cursor_outcome: filed.cursor_outcome,
+            ..revised
+        },
+        filed,
+        "nothing else about the completion's report may change"
+    );
+}
+
+/// The revision belongs to the completion that filed the intent, and to no
+/// other. A copy that finishes while an older landing is still owed files its
+/// own report over the tab's single retained slot; when the older intent then
+/// settles it must leave that newer report alone.
+///
+/// Discriminating by construction: the two rules differ
+/// (`NearestSurvivor` for the delete's owed landing, `Unaffected` for the
+/// copy), so a revision that ignored which job it belonged to would relabel
+/// the copy as having landed the cursor.
+#[test]
+fn an_owed_landing_never_relabels_a_newer_completions_report() {
+    let all = ["a.txt", "b.txt", "c.txt"];
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(all.len());
+
+    let subject = wire.view_names()[0].clone();
+    let survivor = wire.view_names()[1].clone();
+    wire.cursor_to(&subject);
+    let delete = wire.delete(&[&subject]);
+    assert_eq!(wire.wait_terminal(delete), JobState::Completed);
+    let owed = only(wire.reconcile());
+    assert_eq!(owed.job, delete);
+    assert_eq!(owed.cursor_outcome, CursorReconciliation::Waiting);
+
+    // A second completion lands while the first one's landing is still owed.
+    // It copies a row the cursor is not on, so it owes the cursor nothing.
+    // Marked by pattern rather than with `select.toggle_at`, which would move
+    // the cursor and so abandon the owed landing this test is about.
+    wire.execute("select.pattern", serde_json::json!({ "pattern": survivor }));
+    assert_eq!(wire.marked_now(), vec![survivor.clone()]);
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(subject.as_str()),
+        "marking by pattern must leave the cursor where the delete left it"
+    );
+    let copy = wire.copy(&[&survivor], ConflictPolicy::Fail);
+    assert_eq!(wire.wait_terminal(copy), JobState::Completed);
+    let newer = only(wire.reconcile());
+    assert_eq!(newer.job, copy);
+    assert_eq!(newer.cursor_outcome, CursorReconciliation::Unaffected);
+    assert_eq!(
+        wire.retained(),
+        Some(newer),
+        "the newer completion owns the tab's retained slot"
+    );
+
+    // Now the older landing settles.
+    wire.watch_removed(&script, &subject);
+    wire.poll();
+
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(survivor.as_str()),
+        "the older landing really did settle, so there was a revision to make"
+    );
+    assert_eq!(
+        wire.retained(),
+        Some(newer),
+        "the copy's report is not the delete's to rewrite"
+    );
+}
+
+#[test]
+fn navigating_away_revises_a_waiting_cursor_report_as_superseded() {
+    let all = ["a.txt", "b.txt", "c.txt"];
+    let vfs = tree(&all);
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(all.len());
+    wire.cursor_to(all[0]);
+    let job = wire.delete(&[all[0]]);
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    let filed = only(wire.reconcile());
+    assert_eq!(filed.cursor_outcome, CursorReconciliation::Waiting);
+
+    wire.execute("nav.parent", serde_json::Value::Null);
+    wire.poll();
+    assert_eq!(
+        wire.retained(),
+        Some(OperationReconciliation {
+            cursor_outcome: CursorReconciliation::Superseded,
+            ..filed
+        }),
+        "navigation cancelled the owed landing, so its report cannot stay Waiting"
+    );
+}
+
+#[test]
+fn a_rename_never_follows_a_same_name_destination_replacement() {
+    let all = ["a.txt", "b.txt", "c.txt"];
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir(SOURCE_DIR)
+            .dir(DEST_DIR)
+            .file_with_content(&source(all[0]), b"same".to_vec())
+            .file_with_content(&source(all[1]), b"same".to_vec())
+            .file_with_content(&source(all[2]), b"same".to_vec())
+            .build(),
+    );
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(all.len());
+    wire.cursor_to(all[0]);
+    let destination = "zz.txt";
+    let job = wire.submit(
+        JobSubmission::Rename {
+            from: rp(&source(all[0])),
+            to: rp(&source(destination)),
+        },
+        ConflictPolicy::Fail,
+    );
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    // Replace the renamed object with an equal-size file before either watch
+    // event arrives. Names and displayed metadata cannot distinguish it.
+    vfs.delete(&vp(&source(destination)), helm_vfs::DeleteMode::Single)
+        .expect("remove renamed object");
+    vfs.rename(
+        &vp(&source(all[1])),
+        &vp(&source(destination)),
+        helm_vfs::RenameOptions::default(),
+    )
+    .expect("put a different object at destination");
+    wire.watch_created(&script, destination);
+    wire.watch_removed(&script, all[0]);
+    let report = only(wire.reconcile());
+    assert_eq!(report.cursor_outcome, CursorReconciliation::Superseded);
+    assert_ne!(wire.cursor_name().as_deref(), Some(destination));
+}
+
+#[test]
+fn a_rename_without_provider_identity_never_claims_to_follow_its_destination() {
+    let all = ["a.txt", "b.txt"];
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let provider = Arc::new(StagedProvider {
+        inner: Arc::clone(&vfs),
+        gate: None,
+        fail_writes_to: Vec::new(),
+        omit_identity: true,
+    });
+    let provider: Arc<dyn VfsProvider + Send + Sync> = provider;
+    let ws = Workspace::new(mounts(Arc::clone(&provider)), vp(SOURCE_DIR), vp(DEST_DIR))
+        .expect("workspace");
+    let mut wire = Wire {
+        ws,
+        registry: build_registry().expect("registry"),
+        keymap: default_keymap().expect("keymap"),
+    };
+    wire.ws.attach_engine(Arc::new(helm_ops::Engine::new(
+        provider,
+        wire.ws.job_event_sink(),
+    )));
+    wire.settle(all.len());
+    wire.cursor_to(all[0]);
+    let destination = "zz.txt";
+    let job = wire.submit(
+        JobSubmission::Rename {
+            from: rp(&source(all[0])),
+            to: rp(&source(destination)),
+        },
+        ConflictPolicy::Fail,
+    );
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    wire.watch_created(&script, destination);
+    wire.watch_removed(&script, all[0]);
+    assert_eq!(
+        only(wire.reconcile()).cursor_outcome,
+        CursorReconciliation::Superseded
+    );
+    assert_ne!(wire.cursor_name().as_deref(), Some(destination));
+}
+
+#[test]
+fn workspace_query_reconciles_copy_marks_and_restore_without_a_list_window_poll() {
+    let vfs = tree(&["a.txt", "b.txt"]);
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(2);
+    wire.mark("a.txt");
+    wire.mark("b.txt");
+    let job = wire.copy(&["a.txt", "b.txt"], ConflictPolicy::Fail);
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    assert_eq!(wire.marked_now(), ["a.txt", "b.txt"]);
+
+    let snapshot = match wire.ask(Query::Workspace).expect("workspace query") {
+        QueryResult::Workspace(snapshot) => snapshot,
+        other => panic!("expected workspace, got {other:?}"),
+    };
+    let active = snapshot
+        .left
+        .tabs
+        .iter()
+        .find(|tab| tab.tab == snapshot.left.active_tab)
+        .expect("active source tab");
+    assert!(
+        active.restore_previous_available,
+        "terminal Copy must expose Restore through Workspace alone"
+    );
+    assert!(
+        wire.marked_now().is_empty(),
+        "Workspace must reconcile source marks even without listing invalidation"
+    );
+    assert_eq!(names_in(&vfs, DEST_DIR), ["a.txt", "b.txt"]);
+}
+
+#[test]
+fn context_menu_preparation_does_not_replace_the_previous_copy_selection() {
+    let vfs = tree(&["bravo.txt", "delta.txt"]);
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(2);
+    wire.mark("bravo.txt");
+    wire.mark("delta.txt");
+    let job = wire.copy(&["bravo.txt", "delta.txt"], ConflictPolicy::Fail);
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    wire.ask(Query::Workspace)
+        .expect("workspace reconciliation");
+    assert!(wire.marked_now().is_empty());
+    wire.execute(
+        "select.context_prepare",
+        serde_json::json!({"index": wire.index_of("bravo.txt")}),
+    );
+    assert_eq!(wire.marked_now(), ["bravo.txt"]);
+    wire.execute("select.restore_previous", serde_json::Value::Null);
+    assert_eq!(wire.marked_after_poll(), ["bravo.txt", "delta.txt"]);
 }

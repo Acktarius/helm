@@ -529,22 +529,16 @@ impl Tab {
     /// (a batch landing between separately-locked calls attaching
     /// `selected` to the wrong row) this avoids by construction.
     pub fn query_window(&self, offset: u64, len: u32) -> WindowResult {
-        self.query_window_with_ids(offset, len, &HashSet::new()).0
+        self.query_window_with_ids(offset, len, None).0
     }
 
     /// [`Self::query_window`] plus the [`EntryId`] each returned row belongs
     /// to, from the same single lock hold.
     ///
-    /// Exists for one caller: [`super::Workspace::query_list_window`], which
-    /// resolves the owned Cut offer's rows
-    /// ([`super::Workspace::pending_cut_entries`]) — workspace state this tab
-    /// does not hold — and passes them in as `pending_cut`. They are layered
-    /// here, beside `selected`, rather than by that caller, because both
-    /// decorations must answer the SAME freshness question about the SAME
-    /// window: an [`EntryId`] is a bare slot index, and a set resolved by an
-    /// earlier read is exactly the stale-id hazard of ADR-0011 (group-02
-    /// review finding 3). The ids still go back to the caller, which is what
-    /// keeps this to one lock hold instead of one per row.
+    /// The workspace passes its Cut offer's captured epoch and slot stamps.
+    /// The session validates them while reading the window under the table
+    /// lock; resolving bare ids beforehand would let a replacement inherit
+    /// pending state between validation and decoration.
     ///
     /// `pending_cut` empty means "no offer for this tab" — every caller but
     /// the panel poll passes exactly that.
@@ -552,9 +546,10 @@ impl Tab {
         &self,
         offset: u64,
         len: u32,
-        pending_cut: &HashSet<EntryId>,
+        pending_cut: Option<(u64, &std::collections::HashMap<EntryId, u64>)>,
     ) -> (WindowResult, Vec<EntryId>) {
-        let (mut window, ids) = self.session.query_window_with_ids(offset, len);
+        let pending_cut = pending_cut.filter(|(epoch, _)| *epoch == self.enumeration_epoch);
+        let (mut window, ids) = self.session.query_window_with_ids(offset, len, pending_cut);
         // Same rule as [`Self::cursor_view_index`]: between a rescan and the
         // tab's next reconciliation, stale ids must not alias onto whatever
         // entries now occupy their slots — decorate nothing. Marks and the
@@ -563,7 +558,7 @@ impl Tab {
         let fresh = self.enumeration_epoch == self.session.enumeration_epoch();
         for (row, id) in window.rows.iter_mut().zip(ids.iter()) {
             row.selected = fresh && self.selection.contains(id);
-            row.pending_cut = fresh && pending_cut.contains(id);
+            row.pending_cut &= fresh;
         }
         window.cursor_index = self.cursor_view_index();
         (window, ids)
@@ -1195,9 +1190,16 @@ mod tests {
         // Both decorations start from the same id, so the assertions below
         // compare two things that really did agree a moment ago.
         tab.selection_mut().insert(staged_id);
-        let pending: HashSet<EntryId> = [staged_id].into_iter().collect();
+        let observed = tab.query_window(0, 10);
+        let pending = tab.session().capture_named_stamps(
+            tab.enumeration_epoch(),
+            observed.source_id,
+            observed.generation,
+            &[staged_name.as_str()],
+        );
 
-        let (before, _) = tab.query_window_with_ids(0, 10, &pending);
+        let (before, _) =
+            tab.query_window_with_ids(0, 10, Some((tab.enumeration_epoch(), &pending)));
         assert_eq!(before.rows.len(), 1);
         assert_eq!(before.rows[0].name, staged_name);
         assert!(
@@ -1216,7 +1218,8 @@ mod tests {
             Duration::from_secs(5)
         ));
 
-        let (window, _) = tab.query_window_with_ids(0, 10, &pending);
+        let (window, _) =
+            tab.query_window_with_ids(0, 10, Some((tab.enumeration_epoch(), &pending)));
         assert_eq!(window.rows.len(), 1);
         assert_ne!(
             window.rows[0].name, staged_name,

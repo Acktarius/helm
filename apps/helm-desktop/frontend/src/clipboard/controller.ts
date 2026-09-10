@@ -4,16 +4,18 @@ export interface NativeFiles { paths: string[]; cut: boolean }
 export type NativeWrite = {Files: NativeFiles} | {Text: string};
 export type NativeRead = {Offer: {lease: number; files: NativeFiles}} | {Consumed: {job: number}};
 export interface ClipboardNative {
-  write(payload: NativeWrite): Promise<void>;
+  write(payload: NativeWrite, offer?: number | null): Promise<void>;
   read(): Promise<NativeRead>;
   finish(lease: number, job: number | null): Promise<void>;
-  reconcile(): Promise<void>;
+  reconcile(): Promise<boolean>;
 }
 interface Dependencies {
   gateway: CoreCommandGateway;
   native: ClipboardNative;
   message: (text: string) => void;
   accepted: (job: number, cut: boolean) => void;
+  /** Read core state after publication or native failure cleanup settles. */
+  settled?: () => void;
 }
 /** Text exports: no native OS path is required, and none is offered. */
 const TEXT_EXPORTS = ["file.copy_path", "file.copy_names"];
@@ -75,12 +77,15 @@ export class ClipboardController {
             if (entry.os_path == null) throw new Error("These files have no native OS paths; copy them locally first.");
             return entry.os_path;
           });
-          await this.deps.native.write({Files:{paths,cut:id === "file.clipboard_cut"}});
+          await this.deps.native.write({Files:{paths,cut:id === "file.clipboard_cut"}}, result.FileExport.cut_offer);
         }
         this.deps.message(id === "file.clipboard_cut" ? "Files cut. Paste to queue the move; no source has been removed." : "Copied to clipboard.");
       }
     } catch(error) {
       this.deps.message(error instanceof Error ? error.message : String(error));
-    } finally { this.#busy=false; }
+    } finally {
+      this.#busy=false;
+      this.deps.settled?.();
+    }
   }
 }

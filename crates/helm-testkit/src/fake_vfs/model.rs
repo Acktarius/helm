@@ -138,6 +138,7 @@ impl Node {
 
     pub(crate) fn metadata(&self) -> Metadata {
         Metadata {
+            object_identity: Some(helm_vfs::ObjectIdentity([self.identity, 0, 0, 0])),
             file_type: if self.is_dir() {
                 FileType::Dir
             } else {

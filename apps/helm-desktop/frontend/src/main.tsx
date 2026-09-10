@@ -1,3 +1,4 @@
+import { createReconciledPaneRefresh, observeClipboardOwnership } from "./clipboard/ownership";
 import { ClipboardController, isClipboardCommand } from "./clipboard/controller";
 import { clipboardNative } from "./clipboard/native";
 import { renderedFileSource } from "./panel/fileSource";
@@ -739,7 +740,8 @@ function App(props: AppProps) {
   const clipboard = new ClipboardController({
     gateway: coreCommands, native: clipboardNative,
     message: setMessage,
-    accepted: (job) => { void queue.onJobUpdated(job); void clipboardNative.reconcile().catch(error => setMessage(String(error))); },
+    accepted: (job) => { void queue.onJobUpdated(job); },
+    settled: () => refreshReconciledPanes(),
   });
   function clipboardTarget(): FileDestination | null {
     if (workspace.error != null) return null;
@@ -813,7 +815,9 @@ function App(props: AppProps) {
     onError: (text) => setMessage(text),
     onDeleted: (id) => handleExecutedCommand(id),
   });
-  const queue = createQueueStore({ query, dispatch });
+  const queue = createQueueStore({
+    query, dispatch, onTerminalJob: () => refreshReconciledPanes(),
+  });
 
   const focusedConflictJob = () => {
     const id = queue.focusedConflictId();
@@ -823,6 +827,17 @@ function App(props: AppProps) {
 
   const setStale = (tab: number, next: (n: number) => number) =>
     setRevisions(tab, (current) => next(current ?? 0));
+  const refreshReconciledPanes = createReconciledPaneRefresh(
+    refreshWorkspaceForChrome,
+    tab => setStale(tab, n => n + 1),
+    error => setMessage(String(error)),
+  );
+  onMount(() => {
+    const stop = observeClipboardOwnership(
+      clipboardNative, refreshReconciledPanes, error => setMessage(String(error)),
+    );
+    onCleanup(stop);
+  });
 
   /**
    * Task 8.3's `HELM_UI_AUTORUN=intro` route: wait for the intro to mount
@@ -3801,7 +3816,8 @@ function App(props: AppProps) {
       requestListingWorkspaceRefresh();
     });
 
-    // JobUpdated invalidates job and global undo queries — never listings on its own.
+    // JobUpdated re-queries queue state; only an authoritative terminal result
+    // asks for reconciled pane state (Copy need not emit a source listing event).
     void onJobUpdated((job) => {
       recordEvent();
       void queue.onJobUpdated(job);
@@ -3811,7 +3827,6 @@ function App(props: AppProps) {
       void queue.refreshQueueSummary().catch(() => {
         // Engine may be absent in some test fixtures; band stays idle.
       });
-      void clipboardNative.reconcile().catch(error => setMessage(String(error)));
     });
 
     let disposedLocationsListener = false;
@@ -4267,13 +4282,15 @@ function App(props: AppProps) {
           onActivate={(id) => void activateShellCommand(id)}
         />
       </Show>
-      <Show when={contextMenuIntent()}>
+      {/* Each popup owns its captured intent through close-to-dispatch. A live
+          non-keyed Show accessor becomes invalid while closing the menu. */}
+      <Show when={contextMenuIntent()} keyed>
         {(intent) => {
-          const scope = intent().scope;
+          const scope = intent.scope;
           return (
           <ContextMenu
-            anchor={intent().anchor}
-            origin={intent().origin}
+            anchor={intent.anchor}
+            origin={intent.origin}
             scope={scope}
             scopeCaption={
               scope == null ? undefined : formatContextMenuScope(scope)
@@ -4284,9 +4301,9 @@ function App(props: AppProps) {
               // the restore would succeed. Everything else projects from the
               // one shared registry resource exactly as before — the ordinary
               // menu is still the plain projection, with nothing added.
-              intent().scope?.parent_only === true
+              intent.scope?.parent_only === true
                 ? projectContextMenu(fnBarCommands() ?? [], { parentOnly: true })
-                : restorePreviousAvailable(intent().side, intent().tab)
+                : restorePreviousAvailable(intent.side, intent.tab)
                   ? projectContextMenu(fnBarCommands() ?? [], { restorePreviousAvailable: true })
                   : projectContextMenu(fnBarCommands() ?? [])
             }

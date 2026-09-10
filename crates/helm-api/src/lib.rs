@@ -498,6 +498,11 @@ pub struct FileExportEntry {
 /// One generation-checked chosen set, bounded by the handoff limits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FileExport {
+    /// Token of the core Cut offer staged by this capture. Native clipboard
+    /// completion/loss reports must echo it so older work cannot clear a
+    /// newer offer. Ordinary exports and Copy omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_offer: Option<u64>,
     pub source_id: u64,
     pub pane: PaneSide,
     pub tab: TabId,

@@ -592,6 +592,9 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `query pane-chrome <left|right>` | Print one `pane-chrome: <json>` object with side/path/provider/sort/filter and a typed breadcrumb array (no rows or total) |
 | `query selection-summary <pane>` | Print one `selection-summary: <json>` object of bounded whole-selection counts (`selected_count`, `hidden_selected_count`, `known_bytes`, `unknown_size_count`, `revision`) — never names or ids |
 | `query selection <pane>` | Print `selection: <name> <name> …` sorted, or `selection: (none)` |
+| `query pending-cut <pane>` | Print the owned Cut offer's pending source names, or `pending-cut: (none)`; independent of marks |
+| `query restore-previous <pane>` | Print whether `exec select.restore_previous` can restore the previous completed-Copy selection |
+| `query reconciliation <pane>` | Print the last operation's bounded outcome, counts and cursor rule; poll `query window <pane>` first to reconcile newly completed work |
 | `query cursor <pane>` | Print `cursor: <name>`, or `cursor: (none)` |
 | `query path <pane>` | Print `path: <vpath>` for the pane's active tab |
 | `query locations` | Print one `location: <json>` `LocationInfo` DTO per Location |

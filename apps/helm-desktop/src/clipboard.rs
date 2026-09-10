@@ -1,6 +1,6 @@
 //! Native clipboard IPC. Slow owner reads stay outside workspace/gateway locks.
 use crate::{bridge, ShellState};
-use helm_api::{Command, JobId, JobState, Query, QueryResult};
+use helm_api::{JobId, JobState, Query, QueryResult};
 use helm_platform::clipboard::{CutTracker, Files, ReadDecision, Result, Write};
 use serde::Serialize;
 use std::{
@@ -30,18 +30,13 @@ impl Drop for ReconcilePermit<'_> {
     }
 }
 impl ClipboardState {
-    async fn reconcile(
-        &self,
-        can_clear: bool,
-        work: impl Future<Output = Result<()>>,
-    ) -> Result<()> {
-        if !can_clear
-            || self
-                .reconciling
-                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .is_err()
+    async fn reconcile(&self, work: impl Future<Output = Result<bool>>) -> Result<bool> {
+        if self
+            .reconciling
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
         {
-            return Ok(());
+            return Ok(false);
         }
         let _permit = ReconcilePermit(&self.reconciling);
         work.await
@@ -97,14 +92,11 @@ async fn on_native<T: Send + 'static>(
 /// registry refusal, must not turn a clipboard failure into a second one for
 /// the user. The pending state simply stays until the next staging replaces
 /// it, which is the same fail-safe direction the rest of this change takes.
-fn report_offer_lost(shell: &ShellState) {
-    let _ = bridge::dispatch(
-        shell,
-        Command::Execute {
-            id: "file.clipboard_offer_lost".into(),
-            args: serde_json::Value::Null,
-        },
-    );
+fn report_offer_lost(shell: &ShellState, offer: Option<u64>) -> bool {
+    let Some(offer) = offer else {
+        return false;
+    };
+    bridge::clipboard_offer_lost(shell, offer)
 }
 
 #[tauri::command]
@@ -113,23 +105,43 @@ pub async fn clipboard_write(
     state: State<'_, ClipboardState>,
     shell: State<'_, ShellState>,
     payload: Write,
+    offer: Option<u64>,
 ) -> Result<()> {
-    let lease = state.with(CutTracker::begin)?;
+    let lease = match state.with(CutTracker::begin) {
+        Ok(lease) => lease,
+        Err(error) => {
+            report_offer_lost(&shell, offer);
+            return Err(error);
+        }
+    };
+    let cut = matches!(&payload, Write::Files(files) if files.cut);
     let result = on_native(&app, move || native::write(payload)).await;
-    state.with(|s| s.finish(lease, None))?;
-    if result.is_err() {
-        // The offer never reached the clipboard at all, so nothing is waiting
-        // to be moved and nothing can be pasted.
-        report_offer_lost(&shell);
+    match result {
+        Ok(publication) => state.with(|tracker| {
+            tracker.observe(lease, publication.epoch, cut, Some(publication.token))?;
+            tracker.finish(lease, None)?;
+            tracker.bind_written_offer(offer);
+            Ok(())
+        }),
+        Err(error) => {
+            state.with(|s| s.finish(lease, None))?;
+            report_offer_lost(&shell, offer);
+            Err(error)
+        }
     }
-    result
 }
 #[tauri::command]
 pub async fn clipboard_read(
     app: AppHandle,
     state: State<'_, ClipboardState>,
+    shell: State<'_, ShellState>,
 ) -> Result<ReadResult> {
-    let lease = state.with(CutTracker::begin)?;
+    let (lease, scope) = state.with(|tracker| {
+        let scope = tracker
+            .reconciliation_snapshot()
+            .and_then(|(_, scope)| scope);
+        Ok((tracker.begin()?, scope))
+    })?;
     let (tx, mut rx) = tauri::async_runtime::channel(1);
     if let Err(error) = schedule_native(&app, move || {
         native::read(Box::new(move |result| {
@@ -150,6 +162,9 @@ pub async fn clipboard_read(
             Err(error)
         }
         Ok(offer) => {
+            if state.with(|tracker| Ok(tracker.offer_lost(offer.epoch, offer.owned.as_deref())))? {
+                report_offer_lost(&shell, scope);
+            }
             match state.with(|s| s.observe(lease, offer.epoch, offer.files.cut, offer.owned))? {
                 ReadDecision::Available => Ok(ReadResult::Offer {
                     lease,
@@ -178,18 +193,35 @@ pub async fn clipboard_reconcile(
     app: AppHandle,
     state: State<'_, ClipboardState>,
     shell: State<'_, ShellState>,
-) -> Result<()> {
+) -> Result<bool> {
     state
-        .reconcile(native::CAN_CLEAR, async {
+        .reconcile(async {
+            let Some((revision, scope)) =
+                state.with(|tracker| Ok(tracker.reconciliation_snapshot()))?
+            else {
+                return Ok(false);
+            };
             let (epoch, token) = on_native(&app, || Ok(native::identity())).await?;
-            if state.with(|s| Ok(s.offer_lost(epoch, token.as_deref())))? {
-                // Another application owns the clipboard now. Whatever Helm
-                // still shows as pending describes an offer that has been
-                // replaced — and the replacement is deliberately left alone
-                // (design decision 6's "never clear a newer clipboard owner").
-                report_offer_lost(&shell);
+            let lost = state.with(|tracker| {
+                Ok(tracker.is_current(revision)
+                    && tracker.offer_lost(epoch, token.as_deref())
+                    && tracker.retire(revision))
+            })?;
+            if lost {
+                return Ok(report_offer_lost(&shell, scope));
             }
-            let job = state.with(|s| Ok(s.clear_candidate(epoch, token.as_deref())))?;
+            // Observing ownership is safe on every platform. Clearing still
+            // requires an atomic native ownership check, unavailable on AppKit.
+            if !native::CAN_CLEAR {
+                return Ok(false);
+            }
+            let job = state.with(|tracker| {
+                Ok(if tracker.is_current(revision) {
+                    tracker.clear_candidate(epoch, token.as_deref())
+                } else {
+                    None
+                })
+            })?;
             if let Some(job) = job {
                 let result = bridge::ask(
                     &shell,
@@ -197,16 +229,21 @@ pub async fn clipboard_reconcile(
                         job: JobId::new(job),
                     },
                 )
-                .map_err(|e| e.reason)?;
+                .map_err(|error| error.reason)?;
                 if let QueryResult::Job(Some(info)) = result {
                     if clean_move(info.state, info.failure_count, info.skipped) {
                         if let Some(token) = token {
-                            on_native(&app, move || native::clear(epoch, &token)).await?;
+                            let cleared =
+                                on_native(&app, move || native::clear(epoch, &token)).await?;
+                            if cleared {
+                                state.with(|tracker| Ok(tracker.retire(revision)))?;
+                                return Ok(report_offer_lost(&shell, scope));
+                            }
                         }
                     }
                 }
             }
-            Ok(())
+            Ok(false)
         })
         .await
 }
@@ -224,20 +261,20 @@ mod tests {
             let first_work = work.clone();
             let first = tauri::async_runtime::spawn(async move {
                 first_state
-                    .reconcile(true, async {
+                    .reconcile(async {
                         first_work.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         started.send(()).await.unwrap();
                         held.recv().await.unwrap();
-                        Ok(())
+                        Ok(false)
                     })
                     .await
             });
             observed.recv().await.unwrap();
             for _ in 0..20 {
                 state
-                    .reconcile(true, async {
+                    .reconcile(async {
                         work.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        Ok(())
+                        Ok(false)
                     })
                     .await
                     .unwrap();
@@ -246,28 +283,28 @@ mod tests {
             release.send(()).await.unwrap();
             first.await.unwrap().unwrap();
             assert!(state
-                .reconcile(true, async { Err("probe failed".into()) })
+                .reconcile(async { Err("probe failed".into()) })
                 .await
                 .is_err());
             state
-                .reconcile(true, async {
+                .reconcile(async {
                     work.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    Ok(())
+                    Ok(false)
                 })
                 .await
                 .unwrap();
             assert_eq!(work.load(std::sync::atomic::Ordering::SeqCst), 2);
             state
-                .reconcile(false, async {
+                .reconcile(async {
                     work.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    Ok(())
+                    Ok(false)
                 })
                 .await
                 .unwrap();
             assert_eq!(
                 work.load(std::sync::atomic::Ordering::SeqCst),
-                2,
-                "retention-only platforms never call native reconciliation"
+                3,
+                "retention-only platforms still observe ownership"
             );
         });
     }
@@ -305,14 +342,26 @@ mod tests {
             .collect();
         let shell = crate::ShellState::open(&destination).unwrap();
         gtk::init().expect("GTK display");
-        super::native::write(super::Write::Files(
+        let publication = super::native::write(super::Write::Files(
             Files::new(paths.clone(), true).unwrap(),
         ))
         .unwrap();
+        let written_identity = (publication.epoch, Some(publication.token));
+        assert_eq!(super::native::identity(), written_identity);
+        let settle = std::time::Instant::now() + std::time::Duration::from_millis(100);
+        while std::time::Instant::now() < settle {
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         while glib::MainContext::default().pending() {
             glib::MainContext::default().iteration(false);
         }
         let (epoch, token) = super::native::identity();
+        assert_eq!(
+            (epoch, token.clone()),
+            written_identity,
+            "our deferred owner-change signal must not invalidate our successful write"
+        );
         let result = std::rc::Rc::new(std::cell::RefCell::new(None));
         let observed = result.clone();
         super::native::read(Box::new(move |files| *observed.borrow_mut() = Some(files)));
@@ -375,5 +424,19 @@ mod tests {
         }
         super::native::write(super::Write::Text("replacement text".into())).unwrap();
         assert!(!super::native::clear(epoch, token.as_deref().unwrap()).unwrap());
+        let before_foreign = super::native::identity();
+        gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).set_text("another writer");
+        while glib::MainContext::default().pending() {
+            glib::MainContext::default().iteration(false);
+        }
+        let foreign = super::native::identity();
+        assert!(
+            foreign.1.is_none(),
+            "a writer outside our data closure retires the token"
+        );
+        assert_ne!(
+            foreign.0, before_foreign.0,
+            "foreign ownership still advances the epoch"
+        );
     }
 }

@@ -3,7 +3,8 @@ pub const CAN_CLEAR: bool = true;
 
 use gtk::{gdk, prelude::*};
 use helm_platform::clipboard::{
-    decode_uris, encode_uris, NativeRead, ReadCallback, Result, Write, MAX_BYTES, PRIVATE_TARGET,
+    decode_uris, encode_uris, NativeRead, Publication, ReadCallback, Result, Write, MAX_BYTES,
+    PRIVATE_TARGET,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -22,14 +23,20 @@ impl Native {
         let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
         let epoch = Rc::new(Cell::new(1u64));
         let changed = epoch.clone();
+        let owned: Rc<RefCell<Option<String>>> = Rc::default();
+        let current = owned.clone();
         clipboard.connect_local("owner-change", false, move |_| {
-            changed.set(changed.get().wrapping_add(1));
+            // GTK may deliver our own owner-change after write returns. The
+            // data closure owns the token until GTK relinquishes the selection.
+            if current.borrow().is_none() {
+                changed.set(changed.get().wrapping_add(1));
+            }
             None
         });
         Self {
             clipboard,
             epoch,
-            owned: Rc::default(),
+            owned,
             serial: Cell::new(0),
         }
     }
@@ -37,19 +44,21 @@ impl Native {
 struct Ownership {
     token: String,
     current: Rc<RefCell<Option<String>>>,
+    epoch: Rc<Cell<u64>>,
 }
 impl Drop for Ownership {
     fn drop(&mut self) {
         let mut current = self.current.borrow_mut();
         if current.as_deref() == Some(&self.token) {
             *current = None;
+            self.epoch.set(self.epoch.get().wrapping_add(1));
         }
     }
 }
 pub fn identity() -> (u64, Option<String>) {
     NATIVE.with(|n| (n.epoch.get(), n.owned.borrow().clone()))
 }
-pub fn write(payload: Write) -> Result<()> {
+pub fn write(payload: Write) -> Result<Publication> {
     let payload = payload.validate()?;
     NATIVE.with(|n| {
         n.serial.set(n.serial.get().wrapping_add(1));
@@ -90,6 +99,7 @@ pub fn write(payload: Write) -> Result<()> {
         let ownership = Ownership {
             token: token.clone(),
             current: n.owned.clone(),
+            epoch: n.epoch.clone(),
         };
         if !n
             .clipboard
@@ -102,9 +112,12 @@ pub fn write(payload: Write) -> Result<()> {
         {
             return Err("The system refused clipboard ownership; try Copy again".into());
         }
-        *n.owned.borrow_mut() = Some(token);
+        *n.owned.borrow_mut() = Some(token.clone());
         n.epoch.set(n.epoch.get().wrapping_add(1));
-        Ok(())
+        Ok(Publication {
+            epoch: n.epoch.get(),
+            token,
+        })
     })
 }
 pub fn clear(epoch: u64, token: &str) -> Result<bool> {

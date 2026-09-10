@@ -2222,6 +2222,15 @@ expression: rendered
         "tab"
       ],
       "properties": {
+        "cut_offer": {
+          "description": "Token of the core Cut offer staged by this capture. Native clipboard completion/loss reports must echo it so older work cannot clear a newer offer. Ordinary exports and Copy omit it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "directory": {
           "type": "string"
         },

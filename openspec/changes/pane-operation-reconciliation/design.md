@@ -77,3 +77,60 @@ provide. The decisions stand; these are the corrected means of reaching them.
    `import_files_request` / `to_job_request`, both immediately before `engine.submit(...)` — and
    this change defines the shared capture there. `copy-move-dialog` consumes it rather than
    inventing a second one.
+
+## Identity implementation
+
+Listing workers carry optional bounded object identity in VFS metadata and core's
+internal listing table. The identity is not exported in frontend rows, and pane
+commands do not perform extra provider reads. Local Unix metadata uses device,
+inode and creation timestamp together; if that timestamp is unavailable, identity
+is unavailable. FakeVfs gives each node an identity that survives rename and
+changes on replacement. Other providers currently supply no evidence.
+
+Rename follows a destination only when its observed object identity matches the
+captured source. Listing slot stamps separately prevent recycled row IDs from
+being mistaken for surviving rows. Neither rule restores old IDs across a generic
+rescan: epoch changes still invalidate the operation's continuity and previous
+selection snapshot. Thus local identity support proves in-epoch rename continuity,
+not automatic restoration after every refresh.
+
+## Clipboard ownership across asynchronous work
+
+Cut exports carry an optional bounded core-offer token through the native write.
+Ownership loss and failed-write cleanup name that token, so results from an old
+request cannot clear a newer staged offer. Native ownership tracking is separate
+from the consumed-paste record: a successful new write replaces old tracking,
+while repeated Paste of one accepted Cut still refers to its existing job.
+Ownership observation runs even on platforms where atomic clipboard clearing is
+unavailable; lack of atomic clearing never authorizes a best-effort destructive
+clear.
+
+The optional `FileExport.cut_offer` field and optional cleanup-command argument
+are additive wire changes. Schema snapshots and all shipped consumers change
+together; existing callers can omit the field. There is no persistent clipboard
+history or stored-data migration.
+
+## Refreshing visible completion state
+
+Workspace queries reconcile terminal outcomes before publishing restore
+availability. Desktop's queue callback requests a refresh only after an
+authoritative terminal job response; active and parked jobs do not trigger it.
+Clipboard actions refresh after completion or cleanup. These callers and the
+ownership observer share one coalesced refresh: read Workspace first, then
+invalidate the two currently visible row windows. This reuses bounded row reads
+and never changes the active pane or tab.
+
+Each context-menu instance retains its captured intent through closing and
+command dispatch. Restore availability still comes from current Workspace state,
+and activation still checks the originating context. Closing the menu must not
+invalidate an accessor that interrupts the shared command route.
+
+## Source compatibility and release scope
+
+Adding `Metadata.object_identity` and `FileExport.cut_offer` requires Rust
+callers that construct those structs to supply the new fields. Every affected
+workspace provider, fixture and consumer changes together; unsupported providers
+use `None`. Optional serialized fields preserve older JSON input. This is a
+workspace change, not a crate publication, so package versions are not bumped
+here. A separately published Rust API release must treat the constructor change
+as source-breaking and version it accordingly.

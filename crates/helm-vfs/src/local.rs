@@ -1975,6 +1975,7 @@ impl VfsProvider for LocalProvider {
             .map(|segment| segment.as_os_str())
             .unwrap_or(empty_name);
         Ok(Metadata {
+            object_identity: local_object_identity(&meta),
             file_type,
             is_hidden: is_hidden(name, &meta),
             size: meta.len(),
@@ -2528,10 +2529,15 @@ impl VfsProvider for LocalProvider {
 /// - `Modify(Name(From))` -> `Deleted` (old name), `Modify(Name(To))` ->
 ///   `Created` (new name): the two halves of a rename notify reports
 ///   unambiguously.
-/// - Anything else notify cannot map confidently — `Modify(Name(Both |
-///   Other | Any))`, top-level `Any`/`Other`, or a backend
-///   error/overflow — becomes a single `Rescan` for the watched directory
-///   (`base`), never a guess.
+/// - `Modify(Name(Both))` carrying exactly two paths -> the same
+///   `Deleted`/`Created` pair, in that order: notify documents `Both`'s
+///   paths as `(from, to)`, so nothing is guessed. (inotify raises all three
+///   for one rename; the listing's debounce window folds per name, so the
+///   pair is applied once.)
+/// - Anything else notify cannot map confidently — `Modify(Name(Both))` with
+///   any other path count, `Modify(Name(Other | Any))`, top-level
+///   `Any`/`Other`, or a backend error/overflow — becomes a single `Rescan`
+///   for the watched directory (`base`), never a guess.
 fn handle_notify_event(
     sender: &WatchSender,
     base: &VPath,
@@ -2586,9 +2592,32 @@ fn handle_notify_event(
             &event.paths,
             WatchEventKind::Created,
         ),
-        // RenameMode::Both/Any/Other: notify itself can't (or didn't)
-        // disambiguate old-vs-new, so guessing which path is which would be
-        // wrong more often than not.
+        // The one rename shape that carries both halves at once. `notify`
+        // documents the order — "The paths should be provided in this exact
+        // order (from, to)" — so this is read, not guessed, and it splits
+        // into exactly the pair `From`/`To` produce separately. Escalating it
+        // to a `Rescan` instead would supersede every other event in its
+        // debounce batch (including that very pair) and move the enumeration
+        // epoch, which loses the cursor its renamed row.
+        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) if event.paths.len() == 2 => {
+            emit_for_paths(
+                sender,
+                base,
+                resolved_dir,
+                &event.paths[..1],
+                WatchEventKind::Deleted,
+            );
+            emit_for_paths(
+                sender,
+                base,
+                resolved_dir,
+                &event.paths[1..],
+                WatchEventKind::Created,
+            );
+        }
+        // A `Both` with any other path count, and `Any`/`Other`: notify
+        // itself can't (or didn't) disambiguate old-vs-new, so guessing which
+        // path is which would be wrong more often than not.
         EventKind::Modify(ModifyKind::Name(_))
         | EventKind::Modify(ModifyKind::Any)
         | EventKind::Modify(ModifyKind::Other)
@@ -2789,12 +2818,40 @@ fn dir_entry_from_fs(entry: &fs::DirEntry) -> Result<DirEntry> {
     Ok(DirEntry {
         name: VfsName::from(file_name),
         metadata: Metadata {
+            object_identity: local_object_identity(&meta),
             file_type,
             is_hidden: hidden,
             size: meta.len(),
             mtime: mtime_secs(&meta),
         },
     })
+}
+
+/// Rename-stable node identity from the worker's existing metadata sample.
+fn local_object_identity(meta: &fs::Metadata) -> Option<crate::ObjectIdentity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // Inodes can be reused after removal. Birth time distinguishes that
+        // new object and, unlike ctime, survives a rename. No extra stat or
+        // content read: this uses the worker's existing metadata observation.
+        let birth = meta
+            .created()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        Some(crate::ObjectIdentity([
+            meta.dev(),
+            meta.ino(),
+            birth.as_secs(),
+            u64::from(birth.subsec_nanos()),
+        ]))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
 }
 
 /// Modification time as Unix epoch seconds, or `None` when unavailable
@@ -2944,6 +3001,7 @@ mod tests {
             Ok(DirEntry {
                 name: VfsName::from(format!("entry-{i}")),
                 metadata: Metadata {
+                    object_identity: None,
                     file_type: FileType::File,
                     is_hidden: false,
                     size: 0,
@@ -4226,7 +4284,6 @@ mod notify_mapping_tests {
         let child = watched_dir().join("child.txt");
 
         let ambiguous = [
-            EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
             EventKind::Modify(ModifyKind::Name(RenameMode::Any)),
             EventKind::Modify(ModifyKind::Name(RenameMode::Other)),
             EventKind::Modify(ModifyKind::Any),
@@ -4247,6 +4304,67 @@ mod notify_mapping_tests {
             rescan_of(&base),
             "a backend error must escalate to Rescan"
         );
+    }
+
+    /// `RenameMode::Both` is the one rename shape that carries both halves at
+    /// once, and `notify` documents the order: "The paths should be provided
+    /// in this exact order (from, to)" (`notify-types` 2.1's `RenameMode`).
+    /// So it maps to exactly the `Deleted`/`Created` pair `From` and `To`
+    /// already produce separately — never to a `Rescan`, which supersedes
+    /// every other event in its debounce batch and takes the enumeration
+    /// epoch (and with it the cursor and the marks) down with it.
+    ///
+    /// The two paths are deliberately NOT in view order (`z` renamed to `a`),
+    /// so a mapping that read them the other way round would report the
+    /// creation of a file that just left.
+    #[test]
+    fn a_paired_rename_maps_to_the_delete_create_pair_its_own_halves_do() {
+        let base = vp("/base");
+        let dir = watched_dir();
+
+        assert_eq!(
+            mapped(
+                &base,
+                raw(
+                    EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+                    &[dir.join("z-old.txt"), dir.join("a-new.txt")],
+                ),
+            ),
+            vec![
+                WatchEvent {
+                    path: vp("/base/z-old.txt"),
+                    kind: WatchEventKind::Deleted,
+                },
+                WatchEvent {
+                    path: vp("/base/a-new.txt"),
+                    kind: WatchEventKind::Created,
+                },
+            ],
+            "the first path is the one that went away, the second the one that arrived"
+        );
+    }
+
+    /// …but only when there really are two paths to attribute. A `Both` with
+    /// any other path count is a backend saying something this mapping cannot
+    /// read, and guessing which half is which would be worse than re-listing.
+    #[test]
+    fn a_paired_rename_without_exactly_two_paths_still_escalates_to_rescan() {
+        let base = vp("/base");
+        let dir = watched_dir();
+        let both = EventKind::Modify(ModifyKind::Name(RenameMode::Both));
+
+        for paths in [
+            Vec::new(),
+            vec![dir.join("only.txt")],
+            vec![dir.join("a.txt"), dir.join("b.txt"), dir.join("c.txt")],
+        ] {
+            assert_eq!(
+                mapped(&base, raw(both, &paths)),
+                rescan_of(&base),
+                "a paired rename carrying {} paths cannot be split",
+                paths.len()
+            );
+        }
     }
 
     #[test]

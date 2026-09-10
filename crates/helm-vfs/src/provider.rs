@@ -465,9 +465,18 @@ pub enum FileType {
     },
 }
 
+/// Provider-scoped object identity, stable across rename and distinct for a
+/// replacement object. Never derive this from a path, size, or modification
+/// time alone. Providers without that guarantee report `None` instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ObjectIdentity(pub [u64; 4]);
+
 /// Metadata for a VFS node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Metadata {
+    /// Identity of the node itself (not a symlink target), sampled with this
+    /// metadata by the provider's listing/watch worker.
+    pub object_identity: Option<ObjectIdentity>,
     pub file_type: FileType,
     pub is_hidden: bool,
     pub size: u64,
@@ -1821,6 +1830,7 @@ mod listing_stream_tests {
         DirEntry {
             name: VfsName::from(name),
             metadata: Metadata {
+                object_identity: None,
                 file_type: FileType::File,
                 is_hidden: false,
                 size: 0,
@@ -2031,6 +2041,7 @@ mod metadata_tests {
 
     fn meta(file_type: FileType, is_hidden: bool) -> Metadata {
         Metadata {
+            object_identity: None,
             file_type,
             is_hidden,
             size: 0,

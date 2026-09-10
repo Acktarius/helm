@@ -3,49 +3,58 @@
   "notApplicable": null,
   "rows": [
     {
-      "capability": "selection-model — Operation completion reconciles only its unchanged source selection",
+      "capability": "selection-model \u2014 Operation completion reconciles only its unchanged source selection",
       "library": "crates/helm-core/src/workspace/reconcile.rs (CapturedOperation, plan_operation_capture, record_operation_capture, reconcile_completed_operations)",
-      "runtimeOwner": "capture: Workspace::submit_job_returning_id (file.copy / file.move / file.delete* keystroke path) and dispatch.rs arms for Command::ImportFiles + Command::SubmitJob; reconciliation: Workspace::query_list_window, the panel poll behind Query::ListWindow, after the existing epoch sync",
+      "runtimeOwner": "Capture: Workspace::submit_job_returning_id and dispatch ImportFiles/SubmitJob; reconciliation: Query::Workspace and Workspace::query_list_window invoke reconcile_completed_operations. Desktop terminal-job callback requests a reconciled Workspace snapshot before invalidating the two visible row windows.",
       "writes": "Tab::selection (marks cleared only for sources with a proven Succeeded outcome row) and the bounded OperationReconciliation report",
       "reads": "helm_ops Engine::file_outcomes windows (FileOutcomeRow::Settled destination path + result), Tab::selection_revision, Tab::context_revision, Tab::enumeration_epoch",
-      "uiConsumer": "Query::ListWindow row.selected — already rendered by apps/helm-cli, apps/helm-tui and apps/helm-desktop FilePanel; no new API field added in group 1",
-      "evidence": ".forge/sessions/20260910T065327Z-pane-operation-reconciliation-7a9501/tasks/1.2/tdd-runs.jsonl and tasks/1.3/tdd-runs.jsonl — cargo test -p helm-core --lib workspace::reconcile:: && --test operation_reconciliation (5 + 15 tests)"
+      "uiConsumer": "Query::ListWindow row.selected \u2014 already rendered by apps/helm-cli, apps/helm-tui and apps/helm-desktop FilePanel; no new API field added in group 1",
+      "evidence": ".forge/sessions/20260910T065327Z-pane-operation-reconciliation-7a9501/tasks/1.2/tdd-runs.jsonl and tasks/1.3/tdd-runs.jsonl \u2014 cargo test -p helm-core --lib workspace::reconcile:: && --test operation_reconciliation (5 + 15 tests)"
     },
     {
-      "capability": "selection-model — Previous copy selection can be explicitly restored",
+      "capability": "selection-model \u2014 Previous copy selection can be explicitly restored",
       "library": "crates/helm-core/src/workspace/reconcile.rs (PreviousSelection, Workspace::restore_previous_selection) + Workspace::previous_selections",
       "runtimeOwner": "command id select.restore_previous in crates/helm-core/src/command/catalog.rs, dispatched generically by Command::Execute; reachable today as `helm-cli exec select.restore_previous` (Directive::Exec)",
       "writes": "Tab::selection (replaced with the verified surviving prior sources); snapshot slot invalidated by Workspace::navigate_tab, which nav.refresh also funnels through",
       "reads": "the per-tab PreviousSelection snapshot written by apply_reconciliation when a successful copy cleared unchanged marks, re-verified against each EntryId's current row",
-      "uiConsumer": "helm-cli exec today; the named pane action and its availability flag are task 2.4's work (recorded as required follow-up in the 1.4 report)",
-      "evidence": ".forge/sessions/20260910T065327Z-pane-operation-reconciliation-7a9501/tasks/1.4/tdd-runs.jsonl — cargo test -p helm-core --test restore_previous_selection (7 tests)"
+      "uiConsumer": "Desktop contextMenuModel.ts gates select.restore_previous using TabSnapshot.restore_previous_available; main.tsx routes through the shared gateway. CLI exec select.restore_previous and query restore-previous; TUI shared command dispatch.",
+      "evidence": ".forge/sessions/20260910T065327Z-pane-operation-reconciliation-7a9501/tasks/1.4/tdd-runs.jsonl \u2014 cargo test -p helm-core --test restore_previous_selection (7 tests)"
     },
     {
-      "capability": "workspace-session — Operation intent preserves useful cursor continuity",
-      "library": "pending — cursor reconciliation lands in task 2.2 (crates/helm-core/src/workspace/cursor.rs); group 1 captured cursor_index and the context revision it needs",
-      "runtimeOwner": "pending task 2.2",
-      "writes": "pending task 2.2 — Tab::cursor",
-      "reads": "CapturedOperation::cursor_index, Tab::context_revision (both landed in group 1)",
-      "uiConsumer": "pending task 2.4",
-      "evidence": "pending — group 2"
+      "capability": "workspace-session \u2014 Operation intent preserves useful cursor continuity",
+      "library": "crates/helm-core/src/workspace/reconcile.rs: capture_cursor, apply_cursor_continuity, resolve_pending_cursor_continuity; crates/helm-vfs/src/local.rs: handle_notify_event preserves paired rename events",
+      "runtimeOwner": "Workspace::query_list_window and Query::Workspace invoke reconcile_completed_operations; command submission captures the source cursor through submit_job_returning_id, ImportFiles, SubmitJob, Trash and MultiRename dispatch.",
+      "writes": "Tab cursor set to surviving or confirmed renamed row, or cleared for an empty listing; bounded retained OperationReconciliation cursor_outcome",
+      "reads": "CapturedCursor row, slot stamp, ordered predecessors, originating epoch/context revision and proven job outcome",
+      "uiConsumer": "Bounded ListWindow cursor projection rendered by CLI, desktop FilePanel and TUI; CLI query reconciliation exposes settled rule",
+      "evidence": "crates/helm-core/tests/operation_reconciliation.rs and apps/helm-cli/tests/pane_operation_reconciliation.rs; task 2.2 and 3.1 executed ledgers"
     },
     {
-      "capability": "file-interchange — Pending cut is visible without becoming selection state",
-      "library": "pending — task 2.3; design.md § Trace corrections decision 4 moves the pending-cut set into core (AGENTS.md P2), with apps/helm-desktop remaining the OS clipboard ownership authority",
-      "runtimeOwner": "pending task 2.3",
-      "writes": "pending task 2.3",
-      "reads": "pending task 2.3",
-      "uiConsumer": "pending task 2.4",
-      "evidence": "pending — group 2"
+      "capability": "file-interchange \u2014 Pending cut is visible without becoming selection state",
+      "library": "crates/helm-core/src/workspace/interchange.rs: capture_clipboard_files, stage_pending_cut, record_cut_offer_paste; reconcile.rs: settle_pending_cut",
+      "runtimeOwner": "file.clipboard_copy/cut handlers stage the offer; ImportFiles records accepted Move; query_list_window validates staged slot stamps under the row lock. Desktop clipboard controller refreshes after actions; mounted ownership observer reports scoped loss through the native bridge and refreshes rows.",
+      "writes": "Workspace pending Cut offer and accepted job, Row.pending_cut; does not mutate selection while staging",
+      "reads": "Owned offer ID, captured sources and proven outcomes; desktop native clipboard ownership tracker",
+      "uiConsumer": "Desktop FilePanel separate pending-cut class and accessible description; TUI separate marker; CLI query pending-cut",
+      "evidence": "Core pending_cut and pending_cut_identity_tests, CLI partial Cut, platform ownership and native GTK tests, desktop controller/observer tests; task 2.3/2.4/3.7/3.8 executed ledgers; native seven-flow acceptance."
     },
     {
-      "capability": "file-panel — Pane completion feedback distinguishes marks from file outcomes",
-      "library": "pending — task 2.4 exposes the reconciliation report, the restore availability flag and a dedicated ApiErrorKind through helm-api",
-      "runtimeOwner": "pending task 2.4",
-      "writes": "pending task 2.4",
-      "reads": "OperationReconciliation (landed in group 1)",
-      "uiConsumer": "pending task 2.4 — apps/helm-cli, apps/helm-tui, apps/helm-desktop",
-      "evidence": "pending — group 2 and the group 3 product loop"
+      "capability": "file-panel \u2014 Pane completion feedback distinguishes marks from file outcomes",
+      "library": "crates/helm-core/src/dispatch.rs: tab_snapshot; reconcile.rs: can_restore_previous_selection and last_operation_reconciliation; helm-api Row/TabSnapshot/RestoreUnavailable",
+      "runtimeOwner": "Query::Workspace reconciles then publishes restore availability; Query::ListWindow supplies row state; desktop queue terminal callback and ClipboardController settled callback invoke coalesced createReconciledPaneRefresh; shared select.restore_previous handler performs explicit restore.",
+      "writes": "Bounded restore availability, row marks/cursor/pending-cut and typed RestoreUnavailable refusal",
+      "reads": "Verified previous copy snapshot and reconciled core state; existing queue provides failed/skipped job details",
+      "uiConsumer": "Desktop context menu/main.tsx/FilePanel.tsx, CLI restore-previous/reconciliation queries and shared TUI command route",
+      "evidence": "Core Workspace-only reconciliation and restore tests; desktop operationPaneRefresh and context-menu tests; CLI operation suite; native Copy/Restore flows."
+    },
+    {
+      "capability": "vfs-provider \u2014 Listing metadata can carry verified object identity",
+      "library": "helm-vfs Metadata optional object identity, LocalProvider metadata extraction, FakeVfs stable node identity, helm-core ListingTable internal metadata column",
+      "runtimeOwner": "Existing enumeration and watch workers populate listing metadata; captured rename cursor and apply_cursor_continuity compare source/destination evidence",
+      "writes": "Internal listing object identity; no identity exported through Row",
+      "reads": "Provider metadata collected off the pane command path",
+      "uiConsumer": "ListWindow cursor projection follows only a verified destination; unsupported evidence declines continuity",
+      "evidence": "Task 3.6 red/green regression and independent approval; helm-vfs/helm-testkit object_identity tests; core same-name replacement and unsupported-provider tests; positive CLI rename on supported local metadata."
     }
   ]
 }

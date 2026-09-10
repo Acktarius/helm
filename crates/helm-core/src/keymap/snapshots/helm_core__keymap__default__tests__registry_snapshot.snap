@@ -343,9 +343,32 @@ expression: rendered
     "id": "file.clipboard_offer_lost",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
-      "title": "NoArgs",
-      "type": "null"
+      "anyOf": [
+        {
+          "$ref": "#/definitions/ClipboardOfferLostArgs"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "definitions": {
+        "ClipboardOfferLostArgs": {
+          "additionalProperties": false,
+          "description": "Native asynchronous callbacks name the exact offer they observed. The command accepts `None` (JSON null) only for explicit current-offer loss.",
+          "properties": {
+            "offer": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "offer"
+          ],
+          "type": "object"
+        }
+      },
+      "title": "Nullable_ClipboardOfferLostArgs"
     },
     "bindings": []
   },

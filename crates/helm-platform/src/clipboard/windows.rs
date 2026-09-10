@@ -23,7 +23,7 @@ pub fn identity() -> (u64, Option<String>) {
             .and_then(|o| o.as_ref().filter(|o| o.0 == epoch).map(|o| o.1.clone())),
     )
 }
-pub fn write(payload: Write) -> Result<()> {
+pub fn write(payload: Write) -> Result<Publication> {
     let payload = payload.validate()?;
     let mut formats = match payload {
         Write::Files(files) => vec![
@@ -65,10 +65,11 @@ pub fn write(payload: Write) -> Result<()> {
             return Err(error.to_string());
         }
     }
+    let epoch = epoch();
     *OWNED
         .lock()
-        .map_err(|_| "Clipboard ownership is unavailable")? = Some((epoch(), token));
-    Ok(())
+        .map_err(|_| "Clipboard ownership is unavailable")? = Some((epoch, token.clone()));
+    Ok(Publication { epoch, token })
 }
 fn data(format: u32) -> Result<Vec<u8>> {
     let size = raw::size(format)

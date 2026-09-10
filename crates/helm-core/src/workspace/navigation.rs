@@ -194,7 +194,7 @@ impl Workspace {
         // Same again for a cursor landing this tab was still owed: its captured
         // ids and its former ordered position both belong to the enumeration
         // this navigation just superseded.
-        self.pending_cursor_continuity.remove(&tab_id);
+        self.cancel_pending_cursor_continuity(tab_id);
         // Navigation clears the tab cursor; refresh (or clear) the quick-view
         // overlay so a prior file preview cannot outlive the cwd change.
         self.sync_quick_view();

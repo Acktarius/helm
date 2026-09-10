@@ -226,6 +226,7 @@ struct Columns {
     flags: Vec<EntryFlags>,
     /// Per-slot insert stamp — see [`ListingTable::next_stamp`].
     stamps: Vec<u64>,
+    object_identities: Vec<Option<helm_vfs::ObjectIdentity>>,
     /// Occupied bitmap — see struct-level invariants.
     occupied: Vec<bool>,
 }
@@ -587,6 +588,15 @@ impl ListingTable {
             return None;
         }
         self.columns.stamps.get(idx).copied()
+    }
+
+    pub(crate) fn object_identity(&self, id: EntryId) -> Option<helm_vfs::ObjectIdentity> {
+        self.get(id)?;
+        self.columns
+            .object_identities
+            .get(id.index())
+            .copied()
+            .flatten()
     }
 
     pub fn get(&self, id: EntryId) -> Option<RowRef<'_>> {
@@ -1107,6 +1117,9 @@ impl ListingTable {
             if let Some(v) = self.columns.stamps.get_mut(i) {
                 *v = stamp;
             }
+            if let Some(v) = self.columns.object_identities.get_mut(i) {
+                *v = metadata.object_identity;
+            }
             i
         } else {
             self.columns.raw_names.push(name);
@@ -1118,6 +1131,9 @@ impl ListingTable {
             self.columns.mtimes.push(mtime);
             self.columns.flags.push(flags);
             self.columns.stamps.push(stamp);
+            self.columns
+                .object_identities
+                .push(metadata.object_identity);
             self.columns.occupied.push(true);
             self.columns.occupied.len().saturating_sub(1)
         };
@@ -1203,6 +1219,7 @@ impl ListingTable {
             * (std::mem::size_of::<NameKey>()
                 + std::mem::size_of::<u64>()
                 + std::mem::size_of::<Option<i64>>()
+                + std::mem::size_of::<Option<helm_vfs::ObjectIdentity>>()
                 + std::mem::size_of::<EntryFlags>()
                 + std::mem::size_of::<bool>());
         let display_bytes: usize = self
@@ -1888,6 +1905,7 @@ fn entry_from_row(row: Row) -> DirEntry {
     DirEntry {
         name: VfsName::from(row.name),
         metadata: Metadata {
+            object_identity: None,
             file_type: if row.is_symlink {
                 FileType::Symlink { target: None }
             } else if row.is_dir {
@@ -2289,6 +2307,7 @@ mod tests {
         DirEntry {
             name: VfsName::from(name),
             metadata: Metadata {
+                object_identity: None,
                 file_type: if is_dir {
                     FileType::Dir
                 } else {
@@ -2305,6 +2324,7 @@ mod tests {
         DirEntry {
             name: VfsName::from(name),
             metadata: Metadata {
+                object_identity: None,
                 file_type: FileType::File,
                 is_hidden: false,
                 size,
@@ -2769,6 +2789,7 @@ mod tests {
                 DirEntry {
                     name: VfsName::from("docs"),
                     metadata: Metadata {
+                        object_identity: None,
                         file_type: FileType::Dir,
                         is_hidden: false,
                         size: 0,
@@ -2778,6 +2799,7 @@ mod tests {
                 DirEntry {
                     name: VfsName::from(".secret"),
                     metadata: Metadata {
+                        object_identity: None,
                         file_type: FileType::File,
                         is_hidden: true,
                         size: 3,
@@ -2787,6 +2809,7 @@ mod tests {
                 DirEntry {
                     name: VfsName::from("link"),
                     metadata: Metadata {
+                        object_identity: None,
                         file_type: FileType::Symlink {
                             target: Some(TargetKind::File),
                         },

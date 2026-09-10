@@ -170,20 +170,17 @@ impl Workspace {
                 found.exit_find_view();
             }
         }
-        // The directory branch, and only it: a tab showing its own listing.
-        // The owned Cut offer's rows are ids of THIS listing, so they are
-        // handed to `Tab::query_window_with_ids`, which layers them beside
-        // the marks — same window, same lock hold, same freshness check.
-        // Decorating them out here instead would let a `Rescan` landing
-        // between these two reads paint pending-cut onto whatever now
-        // occupies those slots while the marks correctly blanked (ADR-0011,
-        // group-02 review finding 3). The find-results branch above returns
-        // before this — its rows are hits from anywhere under the search
-        // root, which this offer's ids do not name.
-        let pending: std::collections::HashSet<crate::listing::EntryId> =
-            self.pending_cut_entries(tab).into_iter().collect();
+        // Directory rows only: find-result ids belong to another source.
+        // Pass the offer's captured evidence, not a prefiltered id set: the
+        // session must check slot stamps while it reads the window, or a
+        // watch replacement between two reads could inherit pending state.
+        let pending = self
+            .pending_cut
+            .as_ref()
+            .filter(|pending| pending.tab == tab)
+            .map(|pending| (pending.epoch, &pending.entries));
         let found = self.find_tab(tab).ok_or(CoreError::UnknownTab(tab.get()))?;
-        let (window, _ids) = found.query_window_with_ids(offset, len, &pending);
+        let (window, _ids) = found.query_window_with_ids(offset, len, pending);
         Ok(window)
     }
 

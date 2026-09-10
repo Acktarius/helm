@@ -3,14 +3,14 @@ import { ClipboardController } from "./controller";
 import { CoreCommandGateway } from "../coreCommandGateway";
 const source = {source_id: 21, pane: "left" as const, tab: 2, generation: 8, fallback_index: null};
 const destination = {pane:"right" as const, tab:3, path:"/destination"};
-const exported = { ...source, directory:"/source", entries:[{name:"a.txt",path:"/source/a.txt",os_path:"/source/a.txt"}] };
+const exported = { ...source, cut_offer: 73, directory:"/source", entries:[{name:"a.txt",path:"/source/a.txt",os_path:"/source/a.txt"}] };
 function deferred<T>() { let resolve!:(value:T)=>void; const promise=new Promise<T>(r=>{resolve=r}); return {promise,resolve}; }
 function harness() {
  // Captures now go through `Command::Execute`, which answers with the chosen
  // set core resolved; imports still answer with the queued job.
  const send=vi.fn(async (command:unknown)=>("Execute" in (command as object)?{FileExport:exported}:{JobQueued:4}));
  const gateway=new CoreCommandGateway(send);
- const native={write:vi.fn(async()=>{}), read:vi.fn(async()=>({Offer:{lease:1,files:{paths:["/source/a.txt"],cut:true}}})),finish:vi.fn(async()=>{}),reconcile:vi.fn(async()=>{})};
+ const native={write:vi.fn(async()=>{}), read:vi.fn(async()=>({Offer:{lease:1,files:{paths:["/source/a.txt"],cut:true}}})),finish:vi.fn(async()=>{}),reconcile:vi.fn(async()=>false)};
  const message=vi.fn();
  const controller=new ClipboardController({gateway,native,message,accepted:vi.fn()});
  return {controller,gateway,send,native,message};
@@ -23,7 +23,7 @@ describe("native clipboard orchestration",()=>{
   // offer in core, which is what makes the source rows pending-cut
   // (`file-interchange`). A capture that only read left that state inert.
   expect(h.send).toHaveBeenCalledWith({Execute:{id:"file.clipboard_cut",args:{fallback_index:source.fallback_index}}});
-  expect(h.native.write).toHaveBeenCalledWith({Files:{paths:["/source/a.txt"],cut:true}});
+  expect(h.native.write).toHaveBeenCalledWith({Files:{paths:["/source/a.txt"],cut:true}}, exported.cut_offer);
   // That one command and nothing else crossed the boundary: the capture is
   // not a read plus a command, and it submits no job of its own.
   expect(h.send).toHaveBeenCalledTimes(1);

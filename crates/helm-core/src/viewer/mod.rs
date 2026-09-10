@@ -702,6 +702,7 @@ mod tests {
                 Ok(ListingStream::from_entries(vec![DirEntry {
                     name: helm_vfs::VfsName::from("big.png"),
                     metadata: Metadata {
+                        object_identity: None,
                         file_type: FileType::File,
                         is_hidden: false,
                         size: self.reported_size,
@@ -716,6 +717,7 @@ mod tests {
         fn metadata(&self, path: &VPath) -> helm_vfs::Result<Metadata> {
             if path.display() == "/big.png" {
                 Ok(Metadata {
+                    object_identity: None,
                     file_type: FileType::File,
                     is_hidden: false,
                     size: self.reported_size,

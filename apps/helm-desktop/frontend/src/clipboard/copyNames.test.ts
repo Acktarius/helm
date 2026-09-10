@@ -35,7 +35,7 @@ function harness() {
     write: vi.fn(async () => {}),
     read: vi.fn(async () => ({ Offer: { lease: 1, files: { paths: [], cut: false } } })),
     finish: vi.fn(async () => {}),
-    reconcile: vi.fn(async () => {}),
+    reconcile: vi.fn(async () => false),
   };
   const message = vi.fn();
   const controller = new ClipboardController({

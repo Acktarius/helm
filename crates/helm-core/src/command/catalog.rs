@@ -47,15 +47,15 @@
 //! inside that popup rather than via its own top-level chord.
 
 use super::args::{
-    ClipboardCaptureArgs, ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs,
-    CursorToArgs, DeletePermanentArgs, FileEditArgs, FileOpenSystemArgs, FindJumpArgs,
-    FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
-    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
-    LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
-    SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs,
-    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, TrashArgs,
-    ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs,
-    ViewSetModeArgs, ViewTargetArgs,
+    ClipboardCaptureArgs, ClipboardOfferLostArgs, ConnectionsConnectArgs, ConnectionsDeleteArgs,
+    ConnectionsSaveArgs, CursorToArgs, DeletePermanentArgs, FileEditArgs, FileOpenSystemArgs,
+    FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsBrowseSharesArgs,
+    LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
+    LocationsOpenArgs, LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs,
+    PaneArgs, PatternArgs, SelectContextPrepareArgs, SelectContextValidateArgs,
+    SelectRangeMoveArgs, SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
+    TabActivateArgs, TabCloseArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs,
+    ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTargetArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -461,7 +461,7 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         // `Category::Panel`; `queue.resume_recovered` is `Category::File`),
         // and the id stays in the `file.clipboard_*` family because that is
         // the offer it is about.
-        CommandMeta::new::<NoArgs>(
+        CommandMeta::new::<Option<ClipboardOfferLostArgs>>(
             CommandId::new("file.clipboard_offer_lost"),
             "Clipboard Cut Offer Lost",
             Category::Panel,

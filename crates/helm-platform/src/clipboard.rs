@@ -139,7 +139,7 @@ pub enum ReadDecision {
     Available,
     Consumed(u64),
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Observed {
     epoch: u64,
     cut: bool,
@@ -155,6 +155,9 @@ pub struct CutTracker {
     next: u64,
     pending: Option<(u64, Option<Observed>)>,
     consumed: Option<Consumed>,
+    staged: Option<Observed>,
+    scope: Option<u64>,
+    revision: u64,
 }
 impl CutTracker {
     pub fn begin(&mut self) -> Result<u64> {
@@ -176,7 +179,7 @@ impl CutTracker {
             return Err("Clipboard request expired".into());
         }
         if let Some(consumed) = &self.consumed {
-            if cut && consumed.offer.epoch == epoch {
+            if cut && consumed.offer.epoch == epoch && consumed.offer.owned == owned {
                 let job = consumed.job;
                 self.pending = None;
                 return Ok(ReadDecision::Consumed(job));
@@ -190,6 +193,12 @@ impl CutTracker {
             return Err("Clipboard request expired".into());
         }
         if let Some((_, Some(offer))) = self.pending.take() {
+            if self.staged.as_ref() != Some(&offer) {
+                self.consumed = None;
+                self.scope = None;
+            }
+            self.staged = offer.cut.then_some(offer.clone());
+            self.revision = self.revision.wrapping_add(1);
             if let Some(job) = job.filter(|_| offer.cut) {
                 self.consumed = Some(Consumed { offer, job });
             }
@@ -205,24 +214,40 @@ impl CutTracker {
             .map(|c| c.job)
     }
 
-    /// Whether the Cut offer Helm consumed is no longer the clipboard's
-    /// owner — another application has replaced it.
-    ///
-    /// The exact complement of [`Self::clear_candidate`] over the same two
-    /// facts: there IS a consumed offer, and the clipboard's current identity
-    /// is not the one it was written under. `false` when Helm holds no
-    /// consumed offer at all, which says nothing about the clipboard either
-    /// way, so a caller cannot mistake "nothing to say" for "it was taken".
-    ///
-    /// Why it exists: the two cases are indistinguishable from
-    /// `clear_candidate`'s `None`, and only one of them means the product
-    /// state describing that offer (core's pending-cut rows) is now wrong —
-    /// `file-interchange`'s "outstanding sources SHALL remain identifiable
-    /// until the offer is replaced or cleared".
+    /// Whether the staged Cut offer has been replaced, even before Paste.
+    /// No tracked offer means there is no pending ownership to invalidate.
     pub fn offer_lost(&self, epoch: u64, token: Option<&str>) -> bool {
-        self.consumed.as_ref().is_some_and(|c| {
-            c.offer.epoch != epoch || token.is_none() || c.offer.owned.as_deref() != token
-        })
+        self.staged
+            .as_ref()
+            .is_some_and(|offer| offer.epoch != epoch || offer.owned.as_deref() != token)
+    }
+
+    /// Bind the caller's offer token after a successful native write. Reads
+    /// never invent a token; observing another owner retires the old binding.
+    pub fn bind_written_offer(&mut self, scope: Option<u64>) {
+        self.scope = scope.filter(|_| self.staged.is_some());
+    }
+
+    /// No polling is needed without a staged Cut. An active native action
+    /// owns the observation until it finishes, so polling waits for it.
+    pub fn reconciliation_snapshot(&self) -> Option<(u64, Option<u64>)> {
+        (self.pending.is_none() && self.staged.is_some()).then_some((self.revision, self.scope))
+    }
+
+    pub fn is_current(&self, revision: u64) -> bool {
+        self.reconciliation_snapshot()
+            .is_some_and(|snapshot| snapshot.0 == revision)
+    }
+
+    pub fn retire(&mut self, revision: u64) -> bool {
+        if !self.is_current(revision) {
+            return false;
+        }
+        self.staged = None;
+        self.consumed = None;
+        self.scope = None;
+        self.revision = self.revision.wrapping_add(1);
+        true
     }
 }
 
@@ -242,6 +267,26 @@ impl Write {
         }
     }
 }
+/// Evidence of the publication made by this writer, never a later owner's identity.
+#[derive(Debug)]
+pub struct Publication {
+    pub epoch: u64,
+    pub token: String,
+}
+impl Publication {
+    /// AppKit cannot lock the pasteboard. Verify our marker across one stable
+    /// change count; failure leaves any replacement clipboard contents alone.
+    pub fn verified(expected: &str, before: u64, marker: Option<&str>, after: u64) -> Result<Self> {
+        if before != after || marker != Some(expected) {
+            return Err("Clipboard ownership changed during publication; Cut or Copy again".into());
+        }
+        Ok(Self {
+            epoch: before,
+            token: expected.to_owned(),
+        })
+    }
+}
+
 #[derive(Debug)]
 pub struct NativeRead {
     pub files: Files,
@@ -338,6 +383,73 @@ pub fn decode_drop_effect(data: &[u8]) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publication_evidence_rejects_takeover_before_owner_observation() {
+        assert!(Publication::verified("ours", 20, Some("foreign"), 20).is_err());
+        assert!(Publication::verified("ours", 20, Some("ours"), 21).is_err());
+        assert!(Publication::verified("ours", 20, None, 20).is_err());
+        let published = Publication::verified("ours", 20, Some("ours"), 20).unwrap();
+        let mut tracker = CutTracker::default();
+        let lease = tracker.begin().unwrap();
+        tracker
+            .observe(lease, published.epoch, true, Some(published.token))
+            .unwrap();
+        tracker.finish(lease, None).unwrap();
+        tracker.bind_written_offer(Some(7));
+        let (revision, scope) = tracker.reconciliation_snapshot().unwrap();
+        assert_eq!(scope, Some(7));
+        assert!(tracker.offer_lost(21, None));
+        assert!(tracker.retire(revision));
+        assert!(tracker.reconciliation_snapshot().is_none());
+    }
+
+    #[test]
+    fn an_unconsumed_owned_cut_detects_replacement() {
+        let mut tracker = CutTracker::default();
+        let lease = tracker.begin().unwrap();
+        tracker
+            .observe(lease, 10, true, Some("first".into()))
+            .unwrap();
+        tracker.finish(lease, None).unwrap();
+        assert!(!tracker.offer_lost(10, Some("first")));
+        assert!(
+            tracker.offer_lost(11, None),
+            "a staged Cut is owned before Paste"
+        );
+    }
+
+    #[test]
+    fn a_new_owned_cut_retires_the_older_consumed_offer() {
+        let mut tracker = CutTracker::default();
+        let first = tracker.begin().unwrap();
+        tracker
+            .observe(first, 10, true, Some("first".into()))
+            .unwrap();
+        tracker.finish(first, Some(42)).unwrap();
+        let second = tracker.begin().unwrap();
+        tracker
+            .observe(second, 20, true, Some("second".into()))
+            .unwrap();
+        tracker.finish(second, None).unwrap();
+        assert!(
+            !tracker.offer_lost(20, Some("second")),
+            "old completion cannot invalidate newer Cut"
+        );
+        assert_eq!(tracker.clear_candidate(10, Some("first")), None);
+        assert!(tracker.offer_lost(21, None));
+    }
+
+    #[test]
+    fn an_epoch_only_owner_can_be_observed_without_allowing_a_clear() {
+        let mut tracker = CutTracker::default();
+        let lease = tracker.begin().unwrap();
+        tracker.observe(lease, 10, true, None).unwrap();
+        tracker.finish(lease, None).unwrap();
+        assert!(!tracker.offer_lost(10, None));
+        assert!(tracker.offer_lost(11, None));
+        assert_eq!(tracker.clear_candidate(10, None), None);
+    }
 
     /// `clear_candidate` answering `None` means one of two very different
     /// things, and only one of them says the product state describing that

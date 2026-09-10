@@ -192,6 +192,22 @@ selected. Paste queues the transfer into the directory active when Paste was
 invoked. Text fields retain their usual text shortcuts. Native handoffs require
 OS-accessible paths; copy archive members or unsupported remote files locally first.
 
+Marks stay while a transfer runs. When Copy finishes, Helm clears the marks of
+successfully copied sources if you have not changed the selection or source
+view. Failed, skipped and unfinished sources stay marked when their listing
+identities remain valid. Review the queue before retrying a partial job.
+
+After Copy clears marks, **Restore Previous Selection** in the pane's context
+menu or command palette selects the surviving copied sources again. It changes
+no files and creates no job. Navigation or a full refresh makes that saved
+selection unavailable; Helm does not guess that a replacement with the same
+name is the original file.
+
+Move and Delete keep the current row on a nearby surviving item; Rename follows
+the renamed item in the sorted list when the provider supplies verified file identity. Cursor movement, selection changes or
+navigation during a job take precedence over its completion. A full rescan
+can invalidate this continuity, and an empty folder has no current file.
+
 Cut does not remove anything until a pasted move runs. Once accepted, that Cut
 belongs to its queue job: repeating Paste does not start a second move. For a
 failed, cancelled or partial move, review the queue and explicitly Cut any
@@ -203,6 +219,11 @@ the consumed offer even after success to avoid clearing a replacement between
 separate ownership and clear calls. The Linux clipboard is verified against a
 real GTK peer; the Windows and macOS adapters compile and are covered by tests,
 but have no runtime verification yet.
+
+Cut staging keeps your marks and adds a separate pending-cut indication to the
+source rows. Successfully moved sources lose it; outstanding sources retain it
+until the offer is replaced or cleared. This indication is separate from both
+selection and the queue's success or failure report.
 
 **Properties**, **Open With**, **Copy Path** and **Copy Names** are in the
 right-click menu and the command palette (**Ctrl+P**); none has a default chord.

@@ -117,6 +117,7 @@ impl SftpProvider {
             }
         };
         Metadata {
+            object_identity: None,
             file_type,
             is_hidden: name.starts_with('.'),
             size: attrs.len(),

@@ -1,19 +1,27 @@
 {
   "change": "pane-operation-reconciliation",
-  "status": "notRun",
+  "status": "passed",
   "notApplicable": null,
-  "reason": "Proposal only. The native audit records pre-fix behavior; implementation acceptance has not run.",
+  "reason": "Final rebuilt desktop: seven real XTest flows pass; CLI verifies nine filesystem/pane outcomes; deterministic core operation, pending-cut and restore suites pass. Original failures are preserved in the audit evidence.",
   "evidenceBaseline": "../../../docs/reports/pane-audit-2026-09-09/REPORT.md",
   "steps": [
     {
-      "name": "Headless core product entry point",
-      "status": "planned",
-      "expect": "Assert command state and real filesystem/process outcomes for the scenarios in tasks.md."
+      "name": "Native desktop operations on isolated Xephyr display",
+      "cmd": "cd apps/helm-desktop/frontend && DISPLAY=:94 WEBKIT_DISABLE_DMABUF_RENDERER=1 HELM_DESKTOP_BIN=../../../target/release/helm-desktop npm run test:e2e -- e2e/pane-operation-reconciliation-native.spec.ts",
+      "expect": "7 passed",
+      "timeoutMs": 1500000
     },
     {
-      "name": "Native desktop interaction on an isolated display",
-      "status": "planned",
-      "expect": "Use real clicks, keys and drag input; record exact build/platform, screenshots and outcomes. Synthetic DOM events alone are insufficient."
+      "name": "CLI operation outcomes and source pane state",
+      "cmd": "cargo test -p helm-cli --test pane_operation_reconciliation",
+      "expect": "test result: ok",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "Deterministic failure, identity and completion-order regressions",
+      "cmd": "cargo test -p helm-core --test operation_reconciliation --test pending_cut --test restore_previous_selection",
+      "expect": "test result: ok",
+      "timeoutMs": 900000
     }
   ]
 }

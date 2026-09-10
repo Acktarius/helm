@@ -934,6 +934,7 @@ mod tests {
                 Ok(ListingStream::from_entries(vec![DirEntry {
                     name: VfsName::from("payload.bin"),
                     metadata: Metadata {
+                        object_identity: None,
                         file_type: FileType::File,
                         is_hidden: false,
                         size: self.payload.len() as u64,
@@ -1028,6 +1029,7 @@ mod tests {
                     DirEntry {
                         name: VfsName::from("first"),
                         metadata: Metadata {
+                            object_identity: None,
                             file_type: FileType::Dir,
                             is_hidden: false,
                             size: 0,
@@ -1037,6 +1039,7 @@ mod tests {
                     DirEntry {
                         name: VfsName::from("second"),
                         metadata: Metadata {
+                            object_identity: None,
                             file_type: FileType::Dir,
                             is_hidden: false,
                             size: 0,
@@ -1052,6 +1055,7 @@ mod tests {
                 vec![DirEntry {
                     name: VfsName::from("hit.txt"),
                     metadata: Metadata {
+                        object_identity: None,
                         file_type: FileType::File,
                         is_hidden: false,
                         size: 1,
@@ -1084,6 +1088,7 @@ mod tests {
                     DirEntry {
                         name: VfsName::from("socket.sock"),
                         metadata: Metadata {
+                            object_identity: None,
                             file_type: FileType::File,
                             is_hidden: false,
                             size: 0,
@@ -1093,6 +1098,7 @@ mod tests {
                     DirEntry {
                         name: VfsName::from("hit.txt"),
                         metadata: Metadata {
+                            object_identity: None,
                             file_type: FileType::File,
                             is_hidden: false,
                             size: 12,
@@ -1229,6 +1235,7 @@ mod tests {
                     DirEntry {
                         name: VfsName::from("real"),
                         metadata: Metadata {
+                            object_identity: None,
                             file_type: FileType::Dir,
                             is_hidden: false,
                             size: 0,
@@ -1238,6 +1245,7 @@ mod tests {
                     DirEntry {
                         name: VfsName::from("link"),
                         metadata: Metadata {
+                            object_identity: None,
                             file_type: FileType::Symlink {
                                 target: Some(TargetKind::Dir),
                             },
@@ -1251,6 +1259,7 @@ mod tests {
                 vec![DirEntry {
                     name: VfsName::from("secret.txt"),
                     metadata: Metadata {
+                        object_identity: None,
                         file_type: FileType::File,
                         is_hidden: false,
                         size: 1,
@@ -1262,6 +1271,7 @@ mod tests {
                 vec![DirEntry {
                     name: VfsName::from("secret.txt"),
                     metadata: Metadata {
+                        object_identity: None,
                         file_type: FileType::File,
                         is_hidden: false,
                         size: 1,
@@ -1332,6 +1342,7 @@ mod tests {
                 Ok(ListingStream::from_entries(vec![DirEntry {
                     name: VfsName::from("payload.bin"),
                     metadata: Metadata {
+                        object_identity: None,
                         file_type: FileType::File,
                         is_hidden: false,
                         size: self.payload.len() as u64,
@@ -1437,6 +1448,7 @@ mod tests {
                     DirEntry {
                         name: VfsName::from("filler"),
                         metadata: Metadata {
+                            object_identity: None,
                             file_type: FileType::Dir,
                             is_hidden: false,
                             size: 0,
@@ -1446,6 +1458,7 @@ mod tests {
                     DirEntry {
                         name: VfsName::from("hitdir"),
                         metadata: Metadata {
+                            object_identity: None,
                             file_type: FileType::Dir,
                             is_hidden: false,
                             size: 0,
@@ -1462,6 +1475,7 @@ mod tests {
                 vec![DirEntry {
                     name: VfsName::from("noise.txt"),
                     metadata: Metadata {
+                        object_identity: None,
                         file_type: FileType::File,
                         is_hidden: false,
                         size: 1,
@@ -1472,6 +1486,7 @@ mod tests {
                 vec![DirEntry {
                     name: VfsName::from("target.txt"),
                     metadata: Metadata {
+                        object_identity: None,
                         file_type: FileType::File,
                         is_hidden: false,
                         size: 1,
@@ -1514,6 +1529,7 @@ mod tests {
             Ok(ListingStream::from_entries(vec![DirEntry {
                 name: VfsName::from("child"),
                 metadata: Metadata {
+                    object_identity: None,
                     file_type: FileType::Dir,
                     is_hidden: false,
                     size: 0,
@@ -1638,6 +1654,7 @@ mod tests {
                         .map(|e| DirEntry {
                             name: VfsName::from(e.name),
                             metadata: Metadata {
+                                object_identity: None,
                                 file_type: if e.is_dir {
                                     FileType::Dir
                                 } else {

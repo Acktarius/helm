@@ -1,4 +1,4 @@
-<!-- forge-brief-specs-hash:328f9345d4c8086e -->
+<!-- forge-brief-specs-hash:9a24e3e280dd64e8 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -124,10 +124,15 @@ flowchart TD
   <li><b>Cursor and clipboard continuity</b> (4 tasks) — nearest-survivor
       cursor after removal, follow a renamed file, pending-cut state, and
       surface it all through the pane, API snapshots, CLI and TUI.</li>
-  <li><b>Product verification and delivery</b> (5 tasks) — drive the real
+  <li><b>Product verification and delivery</b> (9 tasks) — drive the real
       flows through helm-cli against a real disk, repeat them with real clicks
       and keys on an isolated desktop, run the affected test and lint passes,
-      record the evidence, and archive.</li>
+      record the evidence, and archive. Close the identity and clipboard gaps
+      found during verification: replacement files must not inherit the
+      renamed cursor or cut indication, and a newer clipboard offer must
+      supersede the old one. The context-menu Restore action must retain the full saved set. Copy completion must refresh the source marks
+      and restore action without requiring another click, and Cut staging
+      must immediately show its separate pending indication.</li>
 </ol>
 </body>
 </html>

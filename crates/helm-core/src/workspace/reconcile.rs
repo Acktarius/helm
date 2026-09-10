@@ -92,18 +92,15 @@
 //! [`Workspace::reconcile_completed_operations`] is pulled, not pushed. The
 //! engine reports a finished job as a bare invalidation
 //! (`TaggedEvent::Job`) on a sink that holds no `&mut Workspace`, so this
-//! hangs off the panel poll (`Workspace::query_list_window`) the same lazy way
-//! `Tab::sync_enumeration_epoch` and `Tab::try_rebind_pending` do — the
-//! earliest moment after a `JobUpdated` at which a frontend, `helm-cli`
-//! included, asks for rows.
+//! runs when a frontend requests `Query::Workspace` or a panel window
+//! (`Workspace::query_list_window`). The desktop requests a fresh workspace
+//! after an authoritative terminal job update, then invalidates the visible
+//! windows so marks and Restore availability share reconciled core state.
+//! This does not depend on a source directory watch event: Copy changes no
+//! source files and therefore need not invalidate its listing.
 //!
-//! That makes the panel poll the ONLY trigger, which is an ordering
-//! assumption worth stating: any other reader of selection state — the
-//! selection summary, a status bar, `Query::Workspace` — sees the
-//! pre-reconciliation marks until the next `Query::ListWindow` on that
-//! workspace. Frontends poll the window continuously, so in practice the gap
-//! is one frame; a caller that reads marks *without* ever polling a window
-//! calls [`Workspace::reconcile_completed_operations`] itself.
+//! A caller reading selection state directly, without either query, calls
+//! [`Workspace::reconcile_completed_operations`] itself.
 //!
 //! # Bounds
 //! The captured source membership lives here, beside the job, and never
@@ -196,6 +193,7 @@ pub(crate) struct PendingCapture {
 /// source→destination pairing cannot be looked up in the captured *marks*.
 #[derive(Clone)]
 struct CapturedCursor {
+    object_identity: Option<helm_vfs::ObjectIdentity>,
     entry: EntryId,
     /// The identity evidence, re-checked at reconciliation — see
     /// [`crate::session::CursorCapture`] for why a row alone is not enough.
@@ -220,6 +218,9 @@ struct CapturedCursor {
 /// reached the listing yet. At most one per tab — a newer operation's intent
 /// replaces an older one's, the same way its marks do.
 pub(super) struct PendingCursorContinuity {
+    /// The completion that filed this intent, so the report it filed — and
+    /// only that one — is the report the settled rule is written back to.
+    job: JobId,
     epoch: u64,
     context_revision: u64,
     cursor: CapturedCursor,
@@ -538,6 +539,7 @@ fn capture_cursor(
         .then(|| destination.segments().last().map(VfsName::display))
         .flatten();
     Some(CapturedCursor {
+        object_identity: observed.object_identity,
         entry,
         row: observed.row,
         stamp: observed.stamp,
@@ -673,7 +675,7 @@ impl Workspace {
         if pending.tab != tab.id() || pending.epoch != tab.enumeration_epoch() {
             return none;
         }
-        let ids: Vec<EntryId> = pending.entries.iter().copied().collect();
+        let ids: Vec<EntryId> = pending.entries.keys().copied().collect();
         // One lock hold, refused outright when the ids belong to an
         // enumeration a `Rescan` has superseded — exactly as the marks are
         // read above.
@@ -682,6 +684,7 @@ impl Workspace {
         };
         let by_path: HashMap<String, EntryId> = rows
             .into_iter()
+            .filter(|(entry, _, stamp)| pending.entries.get(entry) == Some(stamp))
             .map(|(entry, row, _stamp)| {
                 let mut path = tab.path().clone();
                 path.push(VfsName::from(row.name.as_str()));
@@ -739,8 +742,9 @@ impl Workspace {
     /// Reconcile every captured operation whose job has reached a terminal
     /// state, and report what each one did.
     ///
-    /// Called by the panel poll (`Workspace::query_list_window`) so the rows
-    /// it answers with are already reconciled; safe to call directly, and
+    /// Called by `Query::Workspace` and the panel poll
+    /// (`Workspace::query_list_window`) so snapshots and rows are already
+    /// reconciled; safe to call directly, and
     /// idempotent — a capture reconciles exactly once and is then dropped.
     /// A capture whose job the engine no longer knows is dropped too: nothing
     /// can prove its sources succeeded, so its marks stay for good.
@@ -793,9 +797,9 @@ impl Workspace {
     /// and a non-zero [`OperationReconciliation::retained`] is precisely the
     /// signal that says the job is *not* to be presented as simply done.
     ///
-    /// Read-only: reconciliation itself runs from the panel poll
-    /// ([`Self::reconcile_completed_operations`]), so a caller that never
-    /// polls a window sees `None` until it does.
+    /// Read-only: reconciliation runs from `Query::Workspace`, a panel-window
+    /// query, or an explicit [`Self::reconcile_completed_operations`] call. This
+    /// accessor returns the most recently retained report without triggering work.
     pub fn last_operation_reconciliation(&self, tab: TabId) -> Option<OperationReconciliation> {
         self.last_reconciliations.get(&tab).copied()
     }
@@ -988,6 +992,7 @@ impl Workspace {
             self.pending_cursor_continuity.insert(
                 capture.tab,
                 PendingCursorContinuity {
+                    job: capture.job,
                     epoch: capture.epoch,
                     context_revision: capture.context_revision,
                     cursor: cursor.clone(),
@@ -1005,6 +1010,12 @@ impl Workspace {
     /// hangs off. An intent that never settles costs one bounded lock hold per
     /// poll and is dropped the moment the user's own context moves, which any
     /// interaction with that tab does.
+    ///
+    /// Whatever an intent settles as is written back over the `Waiting` its
+    /// completion filed ([`Self::revise_retained_cursor_outcome`]) — a
+    /// `Waiting` report says "finished, but the landing is not settled, so
+    /// present nothing as done", and the tab's retained report is the only
+    /// place a frontend can ever learn that it now is.
     fn resolve_pending_cursor_continuity(&mut self) {
         if self.pending_cursor_continuity.is_empty() {
             return;
@@ -1012,24 +1023,56 @@ impl Workspace {
         let pending = std::mem::take(&mut self.pending_cursor_continuity);
         let mut waiting = HashMap::new();
         for (tab_id, intent) in pending {
+            let job = intent.job;
             let Some((epoch, context_revision)) = self
                 .find_tab(tab_id)
                 .map(|tab| (tab.enumeration_epoch(), tab.context_revision()))
             else {
+                // The tab closed; `Workspace::close_tab` dropped its retained
+                // report with it, so there is nothing left to revise either.
                 continue;
             };
             // Newer user input still wins, however long the watch event took.
             if epoch != intent.epoch || context_revision != intent.context_revision {
+                self.revise_retained_cursor_outcome(tab_id, job, CursorReconciliation::Superseded);
                 continue;
             }
-            if self
-                .apply_cursor_continuity(tab_id, intent.epoch, &intent.cursor)
-                .waiting()
-            {
+            let outcome = self.apply_cursor_continuity(tab_id, intent.epoch, &intent.cursor);
+            if outcome.waiting() {
                 waiting.insert(tab_id, intent);
+            } else {
+                self.revise_retained_cursor_outcome(tab_id, job, outcome);
             }
         }
         self.pending_cursor_continuity = waiting;
+    }
+
+    pub(super) fn cancel_pending_cursor_continuity(&mut self, tab: TabId) {
+        if let Some(intent) = self.pending_cursor_continuity.remove(&tab) {
+            self.revise_retained_cursor_outcome(tab, intent.job, CursorReconciliation::Superseded);
+        }
+    }
+
+    /// Write a settled cursor rule back over the `Waiting` the completion
+    /// filed, in the tab's retained report.
+    ///
+    /// Only ever the report `job` itself filed: the tab keeps exactly one
+    /// (see [`Self::last_operation_reconciliation`]), so a completion that
+    /// finished while this landing was still owed already owns that slot and
+    /// has filed its own cursor rule. Editing in place, never inserting, is
+    /// also what keeps the retention bound exactly what it was — including
+    /// for a tab whose report was dropped when it closed.
+    fn revise_retained_cursor_outcome(
+        &mut self,
+        tab: TabId,
+        job: JobId,
+        outcome: CursorReconciliation,
+    ) {
+        if let Some(report) = self.last_reconciliations.get_mut(&tab) {
+            if report.job == job {
+                report.cursor_outcome = outcome;
+            }
+        }
     }
 
     /// One attempt at the cursor rules — see the module docs' "Cursor
@@ -1085,6 +1128,16 @@ impl Workspace {
             }
             return match ids.into_iter().next().flatten() {
                 Some(id) => {
+                    let destination_identity =
+                        tab.session().object_identity_within_epoch(epoch, id);
+                    if cursor.object_identity.is_none()
+                        || destination_identity != cursor.object_identity
+                    {
+                        // A matching basename is not evidence of a rename:
+                        // another object may already have replaced the result.
+                        tab.set_reconciled_cursor(None);
+                        return CursorReconciliation::Superseded;
+                    }
                     tab.set_reconciled_cursor(Some(id));
                     CursorReconciliation::FollowedRename
                 }

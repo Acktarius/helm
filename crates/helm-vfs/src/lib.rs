@@ -35,8 +35,8 @@ pub use name::VfsName;
 pub use provider::{
     unsupported, Capabilities, DeleteMode, DirEntry, FastCopyMechanism, FastCopyOptions,
     FastCopyProgress, FastCopyReport, FileType, GuardedBackupRestoreOutcome, GuardedDeleteOutcome,
-    GuardedRelocationOutcome, ListOptions, ListingStream, Metadata, MutationProof, ProviderKind,
-    ReadHandle, ReadSource, RenameOptions, RenamePublication, StagingTag, TargetKind,
+    GuardedRelocationOutcome, ListOptions, ListingStream, Metadata, MutationProof, ObjectIdentity,
+    ProviderKind, ReadHandle, ReadSource, RenameOptions, RenamePublication, StagingTag, TargetKind,
     TryRecvResult, UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchGuard, WatchSender,
     WatchStream, WriteHandle, WriteOptions, WritePublication, WriteSink, WATCH_CHANNEL_CAPACITY,
 };
@@ -279,6 +279,7 @@ mod provider_tests {
         let stream = ListingStream::from_entries(vec![DirEntry {
             name: "a".into(),
             metadata: Metadata {
+                object_identity: None,
                 file_type: FileType::File,
                 is_hidden: false,
                 size: 1,

@@ -157,6 +157,7 @@ impl VfsProvider for ZipArchiveProvider {
     fn metadata(&self, path: &VPath) -> Result<Metadata> {
         if path.segments().is_empty() {
             return Ok(Metadata {
+                object_identity: None,
                 file_type: FileType::Dir,
                 is_hidden: false,
                 size: 0,
@@ -641,12 +642,14 @@ fn list_entries<R: Read + std::io::Seek>(
             name: VfsName::from(name.as_str()),
             metadata: match kind {
                 ChildKind::Dir => Metadata {
+                    object_identity: None,
                     file_type: FileType::Dir,
                     is_hidden: name.starts_with('.'),
                     size: 0,
                     mtime: None,
                 },
                 ChildKind::File { size } => Metadata {
+                    object_identity: None,
                     file_type: FileType::File,
                     is_hidden: name.starts_with('.'),
                     size,
@@ -681,6 +684,7 @@ fn lookup_metadata<R: Read + std::io::Seek>(
 ) -> Result<Metadata> {
     if dir_exists(archive, key) {
         return Ok(Metadata {
+            object_identity: None,
             file_type: FileType::Dir,
             is_hidden: path
                 .segments()
@@ -694,6 +698,7 @@ fn lookup_metadata<R: Read + std::io::Seek>(
         Ok(file) => {
             if file.is_dir() {
                 return Ok(Metadata {
+                    object_identity: None,
                     file_type: FileType::Dir,
                     is_hidden: path
                         .segments()
@@ -704,6 +709,7 @@ fn lookup_metadata<R: Read + std::io::Seek>(
                 });
             }
             Ok(Metadata {
+                object_identity: None,
                 file_type: FileType::File,
                 is_hidden: path
                     .segments()

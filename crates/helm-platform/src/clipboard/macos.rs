@@ -2,6 +2,8 @@
 pub const CAN_CLEAR: bool = false;
 
 use super::*;
+use std::sync::Mutex;
+static OWNED: Mutex<Option<(u64, String)>> = Mutex::new(None);
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
 use objc2_foundation::{NSArray, NSString, NSURL};
@@ -9,9 +11,14 @@ fn board() -> objc2::rc::Retained<NSPasteboard> {
     NSPasteboard::generalPasteboard()
 }
 pub fn identity() -> (u64, Option<String>) {
-    // AppKit has no atomic ownership-conditioned clear. Treat even our own
-    // offer as non-clearable; the consumed epoch still prevents repeat moves.
-    (board().changeCount() as u64, None)
+    let epoch = board().changeCount() as u64;
+    let token = OWNED.lock().ok().and_then(|owned| {
+        owned
+            .as_ref()
+            .filter(|(written, _)| *written == epoch)
+            .map(|(_, token)| token.clone())
+    });
+    (epoch, token)
 }
 fn exact_string(text: &NSString) -> Result<String> {
     if text.length() > MAX_BYTES {
@@ -23,7 +30,7 @@ fn exact_string(text: &NSString) -> Result<String> {
     }
     Ok(value)
 }
-pub fn write(payload: Write) -> Result<()> {
+pub fn write(payload: Write) -> Result<Publication> {
     let payload = payload.validate()?;
     let token = format!("helm:{}:{}", std::process::id(), rand::random::<u64>());
     let pasteboard = board();
@@ -77,7 +84,18 @@ pub fn write(payload: Write) -> Result<()> {
     if !pasteboard.writeObjects(&NSArray::from_slice(&objects)) {
         return Err("The system refused clipboard publication".into());
     }
-    Ok(())
+    let before = pasteboard.changeCount() as u64;
+    let observed = pasteboard
+        .stringForType(&NSString::from_str(PRIVATE_TARGET))
+        .map(|value| exact_string(&value))
+        .transpose()?;
+    let after = pasteboard.changeCount() as u64;
+    let publication = Publication::verified(&marker, before, observed.as_deref(), after)?;
+    *OWNED
+        .lock()
+        .map_err(|_| "Clipboard ownership is unavailable")? =
+        Some((publication.epoch, publication.token.clone()));
+    Ok(publication)
 }
 pub fn read(callback: ReadCallback) {
     callback((|| {

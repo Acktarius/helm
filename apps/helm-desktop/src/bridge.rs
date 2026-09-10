@@ -142,8 +142,30 @@ impl ConfigDiagnostics {
 /// answers nothing. The value is forwarded rather than discarded: a bridge
 /// typed `BridgeResult<()>` would say the shell can never learn a job id.
 pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Option<QueryResult>> {
+    state.with_workspace_mut(command, dispatch_in_workspace)
+}
+
+/// All command entry points use this same forwarding seam while holding the
+/// caller's workspace lock; callers may inspect state around the dispatch.
+fn dispatch_in_workspace(
+    workspace: &mut helm_core::Workspace,
+    registry: &helm_core::Registry<helm_core::Workspace>,
+    command: Command,
+) -> BridgeResult<Option<QueryResult>> {
+    helm_core::handle_command(workspace, registry, command)
+}
+
+/// Forward the scoped loss command and report whether core changed its offer.
+/// The command handler owns the token check; both snapshots share its lock.
+pub(crate) fn clipboard_offer_lost(state: &ShellState, offer: u64) -> bool {
+    let command = Command::Execute {
+        id: "file.clipboard_offer_lost".into(),
+        args: serde_json::json!({"offer": offer}),
+    };
     state.with_workspace_mut(command, |workspace, registry, command| {
-        helm_core::handle_command(workspace, registry, command)
+        let before = workspace.clipboard_offer();
+        dispatch_in_workspace(workspace, registry, command).is_ok()
+            && workspace.clipboard_offer() != before
     })
 }
 

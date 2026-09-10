@@ -661,6 +661,7 @@ pub(crate) struct KeyboardRangeView {
 /// One atomic observation of the cursor for operation capture
 /// (`workspace::reconcile`), taken under a single table lock.
 pub(crate) struct CursorCapture {
+    pub(crate) object_identity: Option<helm_vfs::ObjectIdentity>,
     /// The row the cursor named, and the insert stamp of the slot it named it
     /// through. Both are re-read at reconciliation and both must still match:
     /// the row is the cheap gate, the **stamp is what decides**, because a
@@ -895,13 +896,26 @@ impl ListingSession {
     /// class of bug structurally impossible: nothing else can touch the
     /// table between "read the row" and "read its id" when there is no gap
     /// between them for another lock acquisition to land in.
+    ///
+    /// Validate Cut slot stamps while the rows and ids are read, so a watch
+    /// patch cannot replace a staged row between validation and decoration.
     pub(crate) fn query_window_with_ids(
         &self,
         offset: u64,
         len: u32,
+        pending: Option<(u64, &HashMap<EntryId, u64>)>,
     ) -> (WindowResult, Vec<EntryId>) {
         let table = lock_or_recover(&self.shared.table);
         let (mut result, ids) = table.query_window_with_ids(offset, len);
+        if let Some((epoch, stamps)) = pending {
+            if self.shared.enumeration_epoch.load(Ordering::SeqCst) == epoch {
+                for (row, id) in result.rows.iter_mut().zip(&ids) {
+                    row.pending_cut = stamps
+                        .get(id)
+                        .is_some_and(|stamp| table.slot_stamp(*id) == Some(*stamp));
+                }
+            }
+        }
         result.source_id = self.shared.source_id;
         result.generation = self.generation();
         result.complete = self.is_complete();
@@ -1283,11 +1297,55 @@ impl ListingSession {
             }
         }
         Some(CursorCapture {
+            object_identity: table.object_identity(cursor),
             row: row_from(table.get(cursor)?),
             stamp: table.slot_stamp(cursor)?,
             index: index?,
             ordered_before,
         })
+    }
+
+    pub(crate) fn object_identity_within_epoch(
+        &self,
+        expected_epoch: u64,
+        id: EntryId,
+    ) -> Option<helm_vfs::ObjectIdentity> {
+        let table = lock_or_recover(&self.shared.table);
+        if self.shared.enumeration_epoch.load(Ordering::SeqCst) != expected_epoch {
+            return None;
+        }
+        table.object_identity(id)
+    }
+
+    /// Capture a clipboard export's named slots in one table observation.
+    /// Any intervening listing change makes its generation stale; never
+    /// acquire replacement identity on behalf of an earlier export.
+    pub(crate) fn capture_named_stamps(
+        &self,
+        epoch: u64,
+        source_id: u64,
+        generation: u64,
+        names: &[&str],
+    ) -> HashMap<EntryId, u64> {
+        let table = lock_or_recover(&self.shared.table);
+        if self.shared.enumeration_epoch.load(Ordering::SeqCst) != epoch
+            || self.shared.source_id != source_id
+            || self.generation() != generation
+        {
+            return HashMap::new();
+        }
+        let mut wanted: HashSet<&str> = names.iter().copied().collect();
+        table
+            .view_ids()
+            .into_iter()
+            .filter_map(|id| {
+                let row = table.get(id)?;
+                if !wanted.remove(row.name()) {
+                    return None;
+                }
+                Some((id, table.slot_stamp(id)?))
+            })
+            .collect()
     }
 
     /// Resolve `names` to the ids currently naming them in the active view,
@@ -2420,6 +2478,7 @@ mod tests {
         DirEntry {
             name: VfsName::from(name),
             metadata: Metadata {
+                object_identity: None,
                 file_type: FileType::File,
                 is_hidden: false,
                 size: 0,
@@ -2748,7 +2807,7 @@ mod tests {
         );
 
         // --- The fix: one acquisition, always self-consistent ---
-        let (window, ids) = session.query_window_with_ids(0, 3);
+        let (window, ids) = session.query_window_with_ids(0, 3, None);
         let paired_names: Vec<String> = ids
             .iter()
             .map(|&id| session.entry(id).expect("live entry").name)
@@ -3404,6 +3463,7 @@ mod tests {
         tx.send(GatedItem::Entry(DirEntry {
             name: VfsName::from(".secret"),
             metadata: Metadata {
+                object_identity: None,
                 file_type: FileType::File,
                 is_hidden: true,
                 size: 0,

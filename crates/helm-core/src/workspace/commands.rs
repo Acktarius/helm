@@ -101,16 +101,16 @@
 use helm_vfs::{SftpConnectOptions, VPath, VfsError, VfsName};
 
 use crate::command::{
-    phase2a_commands, ClipboardCaptureArgs, CommandId, ConnectionsConnectArgs,
-    ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, DeletePermanentArgs, FileEditArgs,
-    FileOpenSystemArgs, FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs,
-    LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
-    LocationsOpenArgs, LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs,
-    PaneArgs, PatternArgs, Registry, SelectContextPrepareArgs, SelectContextValidateArgs,
-    SelectRangeMoveArgs, SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
-    TabActivateArgs, TabCloseArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg,
-    ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget,
-    ViewTargetArgs,
+    phase2a_commands, ClipboardCaptureArgs, ClipboardOfferLostArgs, CommandId,
+    ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs,
+    DeletePermanentArgs, FileEditArgs, FileOpenSystemArgs, FindJumpArgs, FindStartArgs,
+    HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
+    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
+    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, Registry,
+    SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs,
+    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, TrashArgs,
+    ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs,
+    ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 use crate::connections::{ConnectionKind, SavedConnection};
 use crate::error::{ConfirmationSubject, CoreError, Result};
@@ -177,10 +177,10 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             },
         )?;
     }
-    registry.attach_handler::<NoArgs, _>(
+    registry.attach_handler::<Option<ClipboardOfferLostArgs>, _>(
         CommandId::new("file.clipboard_offer_lost"),
-        |ws, NoArgs| {
-            ws.forget_clipboard_offer();
+        |ws, args| {
+            ws.forget_clipboard_offer_if(args.map(|args| args.offer));
             Ok(())
         },
     )?;

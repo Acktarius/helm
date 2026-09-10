@@ -23,6 +23,7 @@ import type {
   QueueWindow,
   UndoInfo,
 } from "../generated/api";
+import { isActiveJob } from "./aggregate";
 import { createConflictFocus, remainingParkedCount, resolveConflictCommand } from "./conflict";
 import { commandForAction, type JobAction } from "./controls";
 import { mergeQueueWindowPage, type QueueWindowState } from "./drawerPaging";
@@ -125,6 +126,8 @@ export interface QueueStore {
 export function createQueueStore(deps: {
   query: QueueQueryFn;
   dispatch?: QueueDispatchFn;
+  /** Terminal query results can change pane selection without a listing event. */
+  onTerminalJob?: () => void;
 }): QueueStore {
   const [jobs, setJobs] = createSignal<JobInfo[]>([]);
   const [undo, setUndo] = createSignal<UndoInfo>();
@@ -335,7 +338,9 @@ export function createQueueStore(deps: {
   }
 
   async function onJobUpdated(jobId: number): Promise<void> {
-    const tasks: Promise<unknown>[] = [refreshJobs(), refreshJob(jobId), refreshUndo()];
+    const jobs = refreshJobs();
+    const addressedJob = refreshJob(jobId);
+    const tasks: Promise<unknown>[] = [jobs, addressedJob, refreshUndo()];
     if (visibleErrors.has(jobId)) {
       tasks.push(refreshJobErrors(jobId));
     }
@@ -372,6 +377,10 @@ export function createQueueStore(deps: {
       }
     }
     await Promise.all(tasks);
+    // Another overlapping refresh may have overwritten the shared cache with
+    // an older Running response. Keep this request's own terminal observation.
+    const updated = await addressedJob;
+    if (updated != null && !isActiveJob(updated.state)) deps.onTerminalJob?.();
     // Authoritative state has landed for this job: a plain pending mark is
     // now stale and clears. A refusal's error text is a fact worth keeping
     // on screen — it persists until the user tries the control again

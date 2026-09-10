@@ -217,6 +217,7 @@ impl VfsProvider for TarArchiveProvider {
     fn metadata(&self, path: &VPath) -> Result<Metadata> {
         if path.segments().is_empty() {
             return Ok(Metadata {
+                object_identity: None,
                 file_type: FileType::Dir,
                 is_hidden: false,
                 size: 0,
@@ -703,12 +704,14 @@ fn list_entries(members: &[TarMember], path: &VPath) -> Result<Vec<DirEntry>> {
             name: VfsName::from(name.as_str()),
             metadata: match kind {
                 ChildKind::Dir => Metadata {
+                    object_identity: None,
                     file_type: FileType::Dir,
                     is_hidden: name.starts_with('.'),
                     size: 0,
                     mtime: None,
                 },
                 ChildKind::File { size } => Metadata {
+                    object_identity: None,
                     file_type: FileType::File,
                     is_hidden: name.starts_with('.'),
                     size,
@@ -736,6 +739,7 @@ fn child_from_rest(rest: &str, entry_is_dir: bool, size: u64) -> Option<(&str, C
 fn lookup_metadata(members: &[TarMember], path: &VPath, key: &str) -> Result<Metadata> {
     if dir_exists(members, key) {
         return Ok(Metadata {
+            object_identity: None,
             file_type: FileType::Dir,
             is_hidden: path
                 .segments()
@@ -747,6 +751,7 @@ fn lookup_metadata(members: &[TarMember], path: &VPath, key: &str) -> Result<Met
     }
     if let Some(member) = members.iter().find(|m| m.key == key && !m.is_dir) {
         return Ok(Metadata {
+            object_identity: None,
             file_type: FileType::File,
             is_hidden: path
                 .segments()

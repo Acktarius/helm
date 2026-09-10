@@ -23,6 +23,7 @@ None.
 - `workspace-session`: Source intent and cursor reconciliation tied to operation outcomes.
 - `file-panel`: Completion feedback and restore affordance.
 - `file-interchange`: Pending-cut presentation and ownership-safe reconciliation.
+- `vfs-provider`: Optional object identity in internal listing metadata for verified rename continuity.
 
 ## Impact
 

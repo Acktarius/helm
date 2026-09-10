@@ -20,7 +20,7 @@
 //! consumption of an accepted offer. What lives here is the part `helm-cli`
 //! and `helm-tui` must also be able to drive (`AGENTS.md` P2): the offer's
 //! rows, its source set, and the job that consumed it.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::Workspace;
 use crate::listing::EntryId;
@@ -30,6 +30,223 @@ use helm_api::{
     VPathRepr, MAX_FILE_HANDOFF_BYTES, MAX_FILE_HANDOFF_ENTRIES,
 };
 use helm_vfs::{VPath, VfsName, VfsProvider};
+
+#[cfg(test)]
+mod pending_cut_identity_tests {
+    use super::*;
+    use helm_testkit::FakeVfs;
+    use helm_vfs::{DeleteMode, MountTable, RenameOptions, WatchEvent, WatchEventKind};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    fn vp(path: &str) -> VPath {
+        VPath::parse(path).expect("fixture path")
+    }
+
+    fn until(mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready() {
+            assert!(Instant::now() < deadline, "watch update did not arrive");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn replaced_cut(replacement: &str) -> (Workspace, TabId, FileExport) {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/src")
+                .dir("/dst")
+                .file("/src/a", 7)
+                .file("/src/keep", 7)
+                .file("/donor", 7)
+                .build(),
+        );
+        let script = vfs.watch_script(&vp("/src"));
+        let mut mounts = MountTable::new();
+        mounts.mount(vp("/"), vfs.clone());
+        let mut ws = Workspace::new(mounts, vp("/src"), vp("/dst")).expect("workspace");
+        let tab = ws.column(PaneSide::Left).active().id();
+        until(|| ws.find_tab(tab).expect("tab").query_window(0, 10).total == 2);
+        let before = ws.find_tab(tab).expect("tab").query_window(0, 10);
+        let (old_ids, epoch) = ws
+            .find_tab(tab)
+            .expect("tab")
+            .session()
+            .resolve_basenames(&["a"]);
+        let export = FileExport {
+            cut_offer: None,
+            source_id: before.source_id,
+            pane: PaneSide::Left,
+            tab,
+            generation: before.generation,
+            directory: "/src".into(),
+            entries: ["a", "keep"]
+                .into_iter()
+                .map(|name| FileExportEntry {
+                    name: name.into(),
+                    path: format!("/src/{name}").into(),
+                    os_path: None,
+                })
+                .collect(),
+        };
+        ws.stage_pending_cut(&export);
+        assert!(ws
+            .query_list_window(tab, 0, 10)
+            .expect("window")
+            .rows
+            .iter()
+            .all(|row| row.pending_cut));
+        vfs.delete(&vp("/src/a"), DeleteMode::Single)
+            .expect("remove source");
+        script.emit(WatchEvent {
+            path: vp("/src/a"),
+            kind: WatchEventKind::Deleted,
+        });
+        until(|| ws.find_tab(tab).expect("tab").query_window(0, 10).total == 1);
+        let destination = format!("/src/{replacement}");
+        vfs.rename(&vp("/donor"), &vp(&destination), RenameOptions::default())
+            .expect("replacement");
+        script.emit(WatchEvent {
+            path: vp(&destination),
+            kind: WatchEventKind::Created,
+        });
+        until(|| ws.find_tab(tab).expect("tab").query_window(0, 10).total == 2);
+        let (new_ids, new_epoch) = ws
+            .find_tab(tab)
+            .expect("tab")
+            .session()
+            .resolve_basenames(&[replacement]);
+        assert_eq!(old_ids, new_ids, "fixture must recycle the staged slot");
+        assert_eq!(
+            epoch, new_epoch,
+            "fixture must stay in the same enumeration"
+        );
+        if replacement == "a" {
+            let after = ws.find_tab(tab).expect("tab").query_window(0, 10);
+            assert_eq!(
+                before.rows, after.rows,
+                "identical row metadata cannot prove identity"
+            );
+        }
+        (ws, tab, export)
+    }
+
+    #[test]
+    fn pending_cut_staging_rejects_an_export_from_before_a_replacement() {
+        let (mut ws, tab, export) = replaced_cut("a");
+        ws.stage_pending_cut(&export);
+        assert!(
+            ws.query_list_window(tab, 0, 10)
+                .expect("window")
+                .rows
+                .iter()
+                .all(|row| !row.pending_cut),
+            "an old export cannot acquire fresh identity for replacement rows"
+        );
+    }
+
+    #[test]
+    fn takeover_during_native_publication_clears_only_its_pending_cut() {
+        let (mut ws, tab, _) = replaced_cut("a");
+        let offer = ws.clipboard_offer().expect("staged Cut");
+        let result = helm_platform::clipboard::Publication::verified(
+            "published-by-helm",
+            10,
+            Some("foreign-owner"),
+            10,
+        );
+        assert!(
+            result.is_err(),
+            "a failed publication must never bind the foreign owner"
+        );
+        let registry = crate::build_registry().expect("registry");
+        crate::handle_command(
+            &mut ws,
+            &registry,
+            helm_api::Command::Execute {
+                id: "file.clipboard_offer_lost".into(),
+                args: serde_json::json!({"offer": offer}),
+            },
+        )
+        .expect("scoped failed-publication report");
+        assert_eq!(ws.clipboard_offer(), None);
+        assert!(ws
+            .query_list_window(tab, 0, 10)
+            .expect("window")
+            .rows
+            .iter()
+            .all(|row| !row.pending_cut));
+    }
+
+    #[test]
+    fn scoped_clipboard_loss_cannot_clear_a_newer_cut_offer() {
+        let (mut ws, tab, mut export) = replaced_cut("a");
+        let older = ws.clipboard_offer().expect("first offer");
+        let window = ws.query_list_window(tab, 0, 10).expect("window");
+        export.generation = window.generation;
+        ws.stage_pending_cut(&export);
+        let newer = ws.clipboard_offer().expect("newer offer");
+        assert_ne!(older, newer);
+        let registry = crate::build_registry().expect("registry");
+        let lost = |offer| helm_api::Command::Execute {
+            id: "file.clipboard_offer_lost".into(),
+            args: serde_json::json!({"offer": offer}),
+        };
+        crate::handle_command(&mut ws, &registry, lost(older)).expect("old report dispatches");
+        assert_eq!(ws.clipboard_offer(), Some(newer));
+        assert!(ws
+            .query_list_window(tab, 0, 10)
+            .expect("window")
+            .rows
+            .iter()
+            .all(|row| row.pending_cut));
+        crate::handle_command(&mut ws, &registry, lost(newer)).expect("current report dispatches");
+        assert_eq!(ws.clipboard_offer(), None);
+    }
+
+    #[test]
+    fn pending_cut_rendering_rejects_recycled_slots_even_with_identical_rows() {
+        for replacement in ["a", "b"] {
+            let (mut ws, tab, _) = replaced_cut(replacement);
+            let window = ws.query_list_window(tab, 0, 10).expect("window");
+            assert!(
+                !window
+                    .rows
+                    .iter()
+                    .find(|row| row.name == replacement)
+                    .expect("replacement")
+                    .pending_cut
+            );
+            assert!(
+                window
+                    .rows
+                    .iter()
+                    .find(|row| row.name == "keep")
+                    .expect("survivor")
+                    .pending_cut
+            );
+        }
+    }
+
+    #[test]
+    fn pending_cut_operation_capture_rejects_recycled_slots_even_with_identical_rows() {
+        for replacement in ["a", "b"] {
+            let (ws, _tab, _) = replaced_cut(replacement);
+            let request = |name: &str| helm_ops::JobRequest::Move {
+                sources: vec![vp(&format!("/src/{name}"))],
+                destination: vp("/dst"),
+            };
+            assert!(
+                ws.plan_operation_capture(&request("keep")).is_some(),
+                "valid pending source remains capturable"
+            );
+            assert!(
+                ws.plan_operation_capture(&request(replacement)).is_none(),
+                "replacement must not be attributed to the old Cut"
+            );
+        }
+    }
+}
 
 /// Which native clipboard offer a captured export is about to become.
 ///
@@ -94,10 +311,12 @@ pub(super) struct PendingCut {
     /// occupies their slots (ADR-0011), so a rescan hides the pending state
     /// rather than painting the wrong rows.
     pub(super) epoch: u64,
-    /// The rows still waiting to be moved. A source the consuming job
+    /// The rows still waiting to be moved, paired with their insert stamps.
+    /// Slot reuse in the same enumeration must not transfer Cut ownership.
+    /// A source the consuming job
     /// *proved* it moved is removed here (`workspace::reconcile`'s
     /// `settle_pending_cut`); anything not proven stays pending.
-    pub(super) entries: HashSet<EntryId>,
+    pub(super) entries: HashMap<EntryId, u64>,
 }
 
 fn refused(reason: impl Into<String>) -> CoreError {
@@ -202,13 +421,16 @@ impl Workspace {
         offer: ClipboardOffer,
         fallback_index: Option<u64>,
     ) -> Result<FileExport> {
-        let export = self.capture_chosen_export(require_native, fallback_index)?;
+        let mut export = self.capture_chosen_export(require_native, fallback_index)?;
         // Only once the export succeeded: a refused capture (nothing chosen, a
         // superseded generation, a provider with no native path) writes no
         // clipboard offer at all, so it must not disturb the one already
         // there.
         match offer {
-            ClipboardOffer::Cut => self.stage_pending_cut(&export),
+            ClipboardOffer::Cut => {
+                self.stage_pending_cut(&export);
+                export.cut_offer = self.clipboard_offer();
+            }
             ClipboardOffer::Replaced => self.pending_cut = None,
             ClipboardOffer::Unchanged => {}
         }
@@ -275,12 +497,9 @@ impl Workspace {
             })
             .map(|entry| entry.name.as_str())
             .collect();
-        let (ids, found_epoch) = tab.session().resolve_basenames(&names);
-        let entries: HashSet<EntryId> = if found_epoch == epoch {
-            ids.into_iter().flatten().collect()
-        } else {
-            HashSet::new()
-        };
+        let entries =
+            tab.session()
+                .capture_named_stamps(epoch, export.source_id, export.generation, &names);
         self.next_cut_offer = self.next_cut_offer.wrapping_add(1);
         self.pending_cut = Some(PendingCut {
             offer: self.next_cut_offer,
@@ -294,18 +513,10 @@ impl Workspace {
 
     /// The rows of `tab` the owned Cut offer still holds pending.
     ///
-    /// Empty unless the offer was staged from `tab` and its ids still belong
-    /// to the enumeration the tab is showing — the same freshness rule
-    /// [`super::Tab::query_window`] decorates marks with, and for the same
-    /// reason: a rescan reassigns every id, so painting a stale one would mark
-    /// whatever entry now occupies that slot.
-    ///
-    /// Ids rather than rows or paths, because the caller that needs this is
-    /// the one already holding a window and its ids
-    /// (`ListingSession::query_window_with_ids`, which is what
-    /// [`super::Tab::query_window`] decorates `selected` from). Those ids
-    /// name rows of the tab's own listing, so a tab showing find results
-    /// must not decorate its hit rows from them.
+    /// Returns only entries whose epoch and slot stamp still match the offer.
+    /// This is a snapshot for queries, not evidence to decorate a later
+    /// window. Rendering passes the captured stamps into the session so they
+    /// are checked under the same lock that reads the window's rows.
     pub fn pending_cut_entries(&self, tab: TabId) -> Vec<EntryId> {
         let Some(pending) = self.pending_cut.as_ref() else {
             return Vec::new();
@@ -321,7 +532,14 @@ impl Workspace {
         {
             return Vec::new();
         }
-        pending.entries.iter().copied().collect()
+        let ids: Vec<EntryId> = pending.entries.keys().copied().collect();
+        found
+            .session()
+            .ids_and_rows_within_epoch(pending.epoch, &ids)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(id, _, stamp)| (pending.entries.get(&id) == Some(&stamp)).then_some(id))
+            .collect()
     }
 
     /// `file.clipboard_offer_lost`: Helm no longer owns the Cut offer these
@@ -341,7 +559,18 @@ impl Workspace {
     /// consumption left to refuse. Touches no mark and no file — a lost
     /// offer is not a selection change and moves nothing.
     pub fn forget_clipboard_offer(&mut self) {
-        self.pending_cut = None;
+        self.forget_clipboard_offer_if(None);
+    }
+
+    pub fn clipboard_offer(&self) -> Option<u64> {
+        self.pending_cut.as_ref().map(|pending| pending.offer)
+    }
+
+    pub fn forget_clipboard_offer_if(&mut self, expected: Option<u64>) -> bool {
+        if expected.is_some() && expected != self.clipboard_offer() {
+            return false;
+        }
+        self.pending_cut.take().is_some()
     }
 
     /// Whether `request` is a paste of the whole owned Cut offer — the one
@@ -477,6 +706,7 @@ impl Workspace {
             });
         }
         Ok(FileExport {
+            cut_offer: None,
             source_id,
             pane,
             tab: tab_id,

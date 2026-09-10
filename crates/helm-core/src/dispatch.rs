@@ -898,6 +898,7 @@ fn handle_query_core(
         }
         Query::Workspace => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            workspace.reconcile_completed_operations();
             Ok(QueryResult::Workspace(workspace_snapshot(workspace)))
         }
         Query::Jobs => {

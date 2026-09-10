@@ -1340,6 +1340,14 @@ pub struct ClipboardCaptureArgs {
     pub fallback_index: Option<u64>,
 }
 
+/// Native asynchronous callbacks name the exact offer they observed. The
+/// command accepts `None` (JSON null) only for explicit current-offer loss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClipboardOfferLostArgs {
+    pub offer: u64,
+}
+
 impl<'de> Deserialize<'de> for ClipboardCaptureArgs {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,

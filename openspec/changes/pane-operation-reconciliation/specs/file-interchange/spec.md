@@ -15,3 +15,15 @@ Native Copy/Cut staging SHALL retain file marks. While Helm can identify its own
 #### Scenario: New owner survives
 - **WHEN** another application replaces the clipboard before the move finishes
 - **THEN** completion leaves that replacement untouched
+
+#### Scenario: Unpasted cut loses ownership
+- **WHEN** another application replaces an owned Cut offer before Paste
+- **THEN** ownership observation removes the old pending-cut indication without requiring a job to run
+
+#### Scenario: Older observation cannot clear a newer cut
+- **WHEN** an asynchronous write failure or ownership check finishes after a newer Cut has been staged
+- **THEN** the old result cannot clear the newer core offer or its pending-cut indication
+
+#### Scenario: Recycled row is not pending cut
+- **WHEN** a staged source disappears and an unrelated entry reuses its listing slot within the same enumeration
+- **THEN** the unrelated entry neither renders pending-cut nor becomes a source of the old offer's operation capture
