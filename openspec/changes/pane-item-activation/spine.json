@@ -4,8 +4,8 @@
   "rows": [
     {
       "capability": "system-open — Shared file.activate dispatches one validated target (navigate, associate-open, or launch)",
-      "library": "crates/helm-core/src/workspace (planned activate handler) + crates/helm-core/src/command/catalog.rs",
-      "runtimeOwner": "command id file.activate, dispatched by Command::Execute; reachable as helm-cli exec file.activate and desktop/TUI command route once group 2 binds it",
+      "library": "crates/helm-core/src/workspace/activate.rs + crates/helm-core/src/command/catalog.rs",
+      "runtimeOwner": "command id file.activate, dispatched by Command::Execute; helm-cli workspace exec file.activate; desktop Enter/double-click; TUI keymap Enter",
       "writes": "Navigation for dirs/archives/parents/Find hits; one OS association open or one platform launch for a local file; typed refusal otherwise. Does not mutate unrelated marks.",
       "reads": "Current row or an explicitly supplied pane/tab/source_id/generation/view index; listing identity; VFS metadata and to_os_path; platform classification/launch plan",
       "uiConsumer": "Desktop FilePanel double-click and default Enter (group 2); CLI workspace exec; TUI Enter consumer; existing error surface for typed failures",
@@ -13,7 +13,7 @@
     },
     {
       "capability": "system-open — Executable activation uses platform execution semantics",
-      "library": "crates/helm-platform (planned launch port, exact argv / native APIs) called from helm-core activate path",
+      "library": "crates/helm-platform/src/launcher.rs called from helm-core activate path",
       "runtimeOwner": "file.activate production path; Os launcher used by helm-cli, helm-desktop, helm-tui constructors; Fake recorder in tests",
       "writes": "Detached OS process spawn off the workspace lock, typed spawn/permission/unsupported errors. Success means OS accepted the handoff.",
       "reads": "Local OS path, execute permission / shebang / bundle / Windows runnable rules; containing directory as cwd for direct execution",

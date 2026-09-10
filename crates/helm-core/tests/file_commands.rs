@@ -370,11 +370,13 @@ impl Panel {
 /// tomorrow is dispatched by the loops below without anyone remembering to come
 /// back here.
 ///
-/// Three ids are excluded because the *probe* cannot drive them, not because
+/// Four ids are excluded because the *probe* cannot drive them, not because
 /// they are exempt from being implemented: `file.edit` launches an external
 /// editor (and would need one to exist), `file.open_system` launches the OS
 /// default handler (same shape — a detached external process the harness has
-/// no opener or local path for), and `file.multi_rename.apply` needs rule args
+/// no opener or local path for), `file.activate` is the same OS-handoff plus
+/// navigation (FakeVfs has no `to_os_path`; coverage is `file_activate*` and
+/// helm-cli product loops), and `file.multi_rename.apply` needs rule args
 /// that the generic `NoArgs`/`NameArgs` probe cannot supply (with `preview` /
 /// `undo` sharing its prefix). Anything else that is registered is driven.
 ///
@@ -393,6 +395,7 @@ fn probeable_file_command_ids() -> Vec<String> {
                 && meta.id.as_str().starts_with("file.")
                 && meta.id.as_str() != "file.edit"
                 && meta.id.as_str() != "file.open_system"
+                && meta.id.as_str() != "file.activate"
                 && !meta.id.as_str().starts_with("file.multi_rename.")
         })
         .map(|meta| meta.id.as_str().to_owned())
