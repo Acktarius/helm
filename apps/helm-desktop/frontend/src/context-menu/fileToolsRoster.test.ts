@@ -9,7 +9,7 @@ function command(id: string, title: string, bindings: string[] = []): CommandInf
 
 /** Live registry rows, with the titles/bindings core actually reports. */
 const LIVE_REGISTRY: CommandInfo[] = [
-  command("nav.enter", "Open", ["Enter"]),
+  command("file.activate", "Open, Enter or Launch", ["Enter"]),
   command("view.open", "View", ["F3"]),
   command("file.edit", "Edit", ["F4"]),
   command("file.open_with", "Open With", []),

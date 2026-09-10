@@ -33,7 +33,7 @@ export interface ContextMenuAvailability {
 
 /** Desktop-owned order; command labels and bindings still come from the live registry. */
 export const CONTEXT_MENU_ROSTER: readonly ContextMenuRosterEntry[] = [
-  { kind: "command", id: "nav.enter" },
+  { kind: "command", id: "file.activate" },
   { kind: "command", id: "view.open" },
   { kind: "command", id: "file.edit" },
   { kind: "command", id: "file.open_with" },
@@ -123,7 +123,7 @@ export function projectContextMenu(
 ): ContextMenuEntry[] {
   const byId = new Map(commands.map((command) => [command.id, command]));
   const groups: ContextMenuCommand[][] = [[]];
-  const parentOnlyIds = new Set(["nav.enter"]);
+  const parentOnlyIds = new Set(["file.activate"]);
 
   for (const rosterEntry of CONTEXT_MENU_ROSTER) {
     if (rosterEntry.kind === "separator") {

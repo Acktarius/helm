@@ -19,7 +19,7 @@ const LIVE_REGISTRY: CommandInfo[] = [
   command("file.clipboard_cut", "Cut Files to Clipboard", ["Ctrl+X"]),
   command("file.clipboard_paste", "Paste Files", ["Ctrl+V"]),
   command("file.trash", "Move to Trash", ["F8", "Delete"]),
-  command("nav.enter", "Open", ["Enter"]),
+  command("file.activate", "Open, Enter or Launch", ["Enter"]),
   command("file.copy_path", "Copy Path", []),
   command("file.edit", "Edit", ["F4"]),
   command("view.open", "View", ["F3"]),
@@ -44,8 +44,8 @@ describe("context-menu registry projector", () => {
     );
     expect(projected[0]).toMatchObject({
       kind: "command",
-      id: "nav.enter",
-      title: "Open",
+      id: "file.activate",
+      title: "Open, Enter or Launch",
       shortcut: "Enter",
     });
     expect(projected.find((entry) => entry.kind === "command" && entry.id === "file.trash"))
@@ -54,16 +54,16 @@ describe("context-menu registry projector", () => {
 
   it("omits missing commands and keeps unbound commands with an empty shortcut", () => {
     const projected = projectContextMenu([
-      command("nav.enter", "Open", ["Enter"]),
+      command("file.activate", "Open, Enter or Launch", ["Enter"]),
       command("file.copy_path", "Copy Path"),
     ]);
     expect(projected).toEqual([
       {
         kind: "command",
-        id: "nav.enter",
-        title: "Open",
+        id: "file.activate",
+        title: "Open, Enter or Launch",
         shortcut: "Enter",
-        testId: "context-menu-nav-enter",
+        testId: "context-menu-file-activate",
       },
       { kind: "separator", testId: "context-menu-separator-1" },
       {

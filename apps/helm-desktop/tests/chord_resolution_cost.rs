@@ -58,7 +58,7 @@ fn every_navigation_chord_resolves_to_a_command() {
     for (chord, expected) in [
         ("Up", "cursor.up"),
         ("Down", "cursor.down"),
-        ("Enter", "nav.enter"),
+        ("Enter", "file.activate"),
         ("Backspace", "nav.parent"),
         ("Tab", "panel.switch"),
         ("Ctrl+PgUp", "nav.parent"),

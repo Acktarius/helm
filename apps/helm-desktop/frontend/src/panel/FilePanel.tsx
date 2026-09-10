@@ -157,6 +157,15 @@ function EmptyDirectoryIcon() {
   );
 }
 
+/** Clicked-row identity for shared `file.activate` (same optional fields as FileActivateArgs). */
+export interface RowActivateTarget {
+  index: number;
+  source_id: number;
+  generation: number;
+  pane: PaneSide;
+  tab: number;
+}
+
 export interface FilePanelProps {
   /** Which tab's rows to show — opaque, per ADR-0010. */
   tab: number;
@@ -187,8 +196,8 @@ export interface FilePanelProps {
   onRowClick: (index: number, modifiers: PointerModifiers) => void;
   /** Checkbox click: toggle exactly that row through core. */
   onRowToggle: (index: number) => void;
-  /** Double-click on a row: cursor there, then `nav.enter`. */
-  onRowActivate: (index: number) => void;
+  /** Double-click on a row: shared `file.activate` with that row's identity. */
+  onRowActivate: (target: RowActivateTarget) => void;
   /** Right-click or Shift+F10: report a shell-owned menu-open intent. */
   onContextMenu: (intent: ContextMenuIntent) => void;
   onPointerDragDown: (source: FileSource, kind: ProviderKind, x: number, y: number) => void;
@@ -881,7 +890,17 @@ export function FilePanel(props: FilePanelProps) {
                             shift: event.shiftKey,
                           });
                         }}
-                        onDblClick={() => props.onRowActivate(entry().index)}
+                        onDblClick={() => {
+                          const rendered = window_();
+                          if (rendered == null) return;
+                          props.onRowActivate({
+                            index: entry().index,
+                            source_id: rendered.source_id ?? 0,
+                            generation: rendered.generation,
+                            pane: props.side,
+                            tab: props.tab,
+                          });
+                        }}
                         onContextMenu={(event) => openNativeContextMenu(event, entry().index)}
                       >
                         <span class="row__name-cell">

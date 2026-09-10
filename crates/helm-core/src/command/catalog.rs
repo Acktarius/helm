@@ -38,9 +38,9 @@
 //!   `Alt+F1`/`Alt+F2`. `default_binding` stays a single representative
 //!   chord for each (`Alt+F1`, `Ctrl+Right`) — group 4's keymap binds both
 //!   chords, with the pane argument that disambiguates them.
-//! - `Ctrl+PgUp`/`Ctrl+PgDn` (alternates for `nav.parent`/`nav.enter`) need
-//!   no catalog change — `default_binding` is a single display string, and
-//!   the keymap layer binds the extra chords straight to the existing ids.
+//! - `Ctrl+PgUp` is the alternate for `nav.parent` (`Backspace`). `Ctrl+PgDn`
+//!   is the representative chord for navigation-only `nav.enter`; pane Enter
+//!   is `file.activate`.
 //!
 //! `hotlist.add` has no default binding: TC's `Ctrl+D` opens the hotlist
 //! popup as a whole (`hotlist.go` below); adding an entry happens from
@@ -104,7 +104,7 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             CommandId::new("nav.enter"),
             "Enter Directory or Archive",
             Category::Navigation,
-            Some("Enter"),
+            Some("Ctrl+PgDn"),
         ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("nav.parent"),
@@ -549,9 +549,9 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         ),
         CommandMeta::new::<FileActivateArgs>(
             CommandId::new("file.activate"),
-            "Activate Item",
+            "Open, Enter or Launch",
             Category::File,
-            None,
+            Some("Enter"),
         ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("shell.open_terminal"),

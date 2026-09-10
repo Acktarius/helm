@@ -141,7 +141,7 @@ import {
   type NetworkingAutorunObservation,
 } from "./networking-autorun";
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
-import { FilePanel } from "./panel/FilePanel";
+import { FilePanel, type RowActivateTarget } from "./panel/FilePanel";
 import { runPaneCapacityHydration } from "./panel/paneCapacity";
 import { emptyDragState, type DropRequest } from "./panel/dragDrop";
 import {
@@ -364,8 +364,8 @@ function Pane(props: {
   onRowClick: (side: PaneSide, index: number, modifiers: PointerModifiers) => void;
   /** Row checkbox: toggle exactly that row through core. */
   onRowToggle: (side: PaneSide, index: number) => void;
-  /** Row double-click: cursor there, then enter. */
-  onRowActivate: (side: PaneSide, index: number) => void;
+  /** Row double-click: shared `file.activate` with the clicked row's identity. */
+  onRowActivate: (target: RowActivateTarget) => void;
   /** Row/listbox menu intent: shell owns cursor placement and popup state. */
   onContextMenu: (intent: ContextMenuIntent) => void;
   dragFeedback: DragFeedback | null;
@@ -513,7 +513,7 @@ function Pane(props: {
                   props.onRowClick(props.pane.side, index, modifiers)
                 }
                 onRowToggle={(index) => props.onRowToggle(props.pane.side, index)}
-                onRowActivate={(index) => props.onRowActivate(props.pane.side, index)}
+                onRowActivate={props.onRowActivate}
                 onContextMenu={props.onContextMenu}
                 onPointerDragDown={props.onPointerDragDown}
               />
@@ -3497,14 +3497,20 @@ function App(props: AppProps) {
     await reportContextMenuResult(observed);
   }
 
-  /** Double-click: plain cursor placement, then `nav.enter` (a no-op on files). */
-  async function activateRowFromMouse(side: PaneSide, index: number) {
-    if (!(await routePointerFromMouse(side, index, { ctrl: false, shift: false }))) {
+  /** Double-click: pane switch + cursor via the pointer plan, then `file.activate`. */
+  async function activateRowFromMouse(target: RowActivateTarget) {
+    if (!(await routePointerFromMouse(target.pane, target.index, { ctrl: false, shift: false }))) {
       return;
     }
     try {
-      await execute("nav.enter");
-      handleExecutedCommand("nav.enter");
+      await execute("file.activate", {
+        index: target.index,
+        source_id: target.source_id,
+        generation: target.generation,
+        pane: target.pane,
+        tab: target.tab,
+      });
+      handleExecutedCommand("file.activate");
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
     }
@@ -3931,7 +3937,7 @@ function App(props: AppProps) {
                     void routePointerFromMouse(side, index, modifiers)
                   }
                   onRowToggle={(side, index) => void routeCheckboxFromMouse(side, index)}
-                  onRowActivate={(side, index) => void activateRowFromMouse(side, index)}
+                  onRowActivate={(target) => void activateRowFromMouse(target)}
                   onContextMenu={(intent) => void openContextMenu(intent)}
                   dragFeedback={dragFeedback()}
                   onPointerDragDown={pointerDragDown}
@@ -3967,7 +3973,7 @@ function App(props: AppProps) {
                     void routePointerFromMouse(side, index, modifiers)
                   }
                   onRowToggle={(side, index) => void routeCheckboxFromMouse(side, index)}
-                  onRowActivate={(side, index) => void activateRowFromMouse(side, index)}
+                  onRowActivate={(target) => void activateRowFromMouse(target)}
                   onContextMenu={(intent) => void openContextMenu(intent)}
                   dragFeedback={dragFeedback()}
                   onPointerDragDown={pointerDragDown}

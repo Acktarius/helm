@@ -10,7 +10,8 @@
 #
 # Everything else below is TC's own binding, including the three §7.1
 # chords that are *alternates* for a command already bound elsewhere:
-#   - Ctrl+PgUp / Ctrl+PgDn  alongside Backspace / Enter
+#   - Ctrl+PgUp alongside Backspace (`nav.parent`)
+#   - Ctrl+PgDn (`nav.enter`, navigation-only) while Enter is `file.activate`
 #   - Ctrl+Left / Ctrl+Right targeting the same command as Alt+F1/Alt+F2's
 #     pane-argument shape (nav.open_in_other_pane)
 #
@@ -59,7 +60,7 @@ command = "panel.toggle_hidden"
 # --- Navigation ----------------------------------------------------------
 [[binding]]
 chord = "Enter"
-command = "nav.enter"
+command = "file.activate"
 
 [[binding]]
 chord = "Ctrl+PgDn"

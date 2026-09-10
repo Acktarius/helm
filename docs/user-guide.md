@@ -29,17 +29,17 @@ the desktop app.
 
 ## Navigation
 
-Helm is dual-pane. **Tab** switches the active pane. **Enter** and **Ctrl+PgDn**
-still run `nav.enter`: they enter the directory or allowlisted archive under the
-cursor, and on a regular file they remain a no-op. Shared item activation is
-`file.activate` (palette / `helm-cli workspace exec`; not bound to Enter in this
-release). It targets only the current row, or a click that still matches the
-rendered listing: directories, synthetic `..` parents, and supported archives
-use the same navigation as today; a platform-runnable file launches; an ordinary
-local file opens with its association (`file.open_system` is unchanged). Remote
-paths, archive members, missing files, and unsupported runnables refuse with a
-typed error instead of guessing a shell command. **Backspace** / **Ctrl+PgUp**
-go to the parent; **Ctrl+\\** jumps to the pane root.
+Helm is dual-pane. **Tab** switches the active pane. **Enter** runs
+`file.activate` on the current row: directories, synthetic `..` parents, and
+allowlisted archives navigate once; a platform-runnable file launches; an
+ordinary local file opens with its association (`file.open_system` is
+unchanged). **Ctrl+PgDn** stays navigation-only `nav.enter` (directory or
+allowlisted archive under the cursor; a regular file is a no-op). Shared
+activation targets only the current row, or a click that still matches the
+rendered listing. Remote paths, archive members, missing files, and
+unsupported runnables refuse with a typed error instead of guessing a shell
+command. **Backspace** / **Ctrl+PgUp** go to the parent; **Ctrl+\\** jumps to
+the pane root.
 
 **Runnable types.** Linux (natively tested here): a regular file with execute
 permission and a supported shebang or binary is launched with that exact path as
@@ -63,8 +63,8 @@ clicking in the inactive pane activates that pane first. **Ctrl+click** toggles
 that row, **Shift+click** replaces the selection with the inclusive range from
 the cursor anchor, and **Ctrl+Shift+click** adds that range. **Shift+Up / Down /
 Home / End / PageUp / PageDown** extend the same anchored range from the
-keyboard. A double-click places the cursor, then enters a directory or archive; on a regular file,
-`nav.enter` is currently a no-op, so double-click does not open it. Tab labels
+keyboard. A double-click runs the same `file.activate` as Enter, with the clicked row's
+identity so core can refuse a stale listing. Tab labels
 are native controls: click a background label to activate its opaque tab, or use
 its separately named close button to close it without activating it first.
 

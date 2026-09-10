@@ -364,7 +364,9 @@ expression: rendered
       "title": "FileActivateArgs",
       "type": "object"
     },
-    "bindings": []
+    "bindings": [
+      "Enter"
+    ]
   },
   {
     "id": "file.clipboard_copy",
@@ -1382,8 +1384,7 @@ expression: rendered
       "type": "null"
     },
     "bindings": [
-      "Ctrl+PgDn",
-      "Enter"
+      "Ctrl+PgDn"
     ]
   },
   {

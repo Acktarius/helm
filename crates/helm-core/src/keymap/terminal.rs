@@ -155,7 +155,7 @@ mod tests {
 
             for (chord, id) in [
                 ("Tab", "panel.switch"),
-                ("Enter", "nav.enter"),
+                ("Enter", "file.activate"),
                 ("Backspace", "nav.parent"),
                 ("F3", "view.open"),
                 ("F4", "file.edit"),

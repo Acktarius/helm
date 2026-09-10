@@ -846,6 +846,8 @@ impl App {
                     format_undo_error(&err)
                 } else if id.starts_with("view.") {
                     format_typed_api_error(&err)
+                } else if id == "file.activate" {
+                    format_actionable_api_error(&err)
                 } else {
                     format_api_error(&err)
                 },
@@ -4521,6 +4523,14 @@ fn format_api_error(err: &ApiError) -> String {
 
 fn format_typed_api_error(err: &ApiError) -> String {
     format!("{:?}: {}", err.kind, err.reason)
+}
+
+/// Same shape as desktop `CoreError`: reason, plus action when core supplied one.
+fn format_actionable_api_error(err: &ApiError) -> String {
+    match err.action.as_deref() {
+        Some(action) if !action.is_empty() => format!("{} — {}", err.reason, action),
+        _ => err.reason.clone(),
+    }
 }
 
 fn format_undo_error(err: &ApiError) -> String {

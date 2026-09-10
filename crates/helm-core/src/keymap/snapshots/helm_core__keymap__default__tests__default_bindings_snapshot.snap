@@ -8,6 +8,7 @@ cursor.last -> End
 cursor.page_down -> PgDn
 cursor.page_up -> PgUp
 cursor.up -> Up
+file.activate -> Enter
 file.clipboard_copy -> Ctrl+C
 file.clipboard_cut -> Ctrl+X
 file.clipboard_paste -> Ctrl+V
@@ -26,7 +27,6 @@ file.undo -> Ctrl+Z
 find.start -> Alt+F7
 hotlist.go -> Ctrl+D
 nav.enter -> Ctrl+PgDn
-nav.enter -> Enter
 nav.history_back -> Alt+Left
 nav.history_forward -> Alt+Right
 nav.history_list -> Alt+Down

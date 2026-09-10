@@ -14,14 +14,16 @@ describe("parent-only context menu projection", () => {
         command("file.copy_names", "Copy Names"),
         command("file.move", "Move"),
         command("select.toggle_size", "Calculate Size"),
-        command("nav.enter", "Open"),
+        command("nav.enter", "Enter Directory or Archive"),
+        command("file.activate", "Open, Enter or Launch"),
         command("view.open", "View"),
         command("file.clipboard_copy", "Clipboard Copy"),
       ],
       { parentOnly: true },
     );
     const ids = projected.filter((entry) => entry.kind === "command").map((entry) => entry.id);
-    expect(ids).toEqual(["nav.enter"]);
+    expect(ids).toEqual(["file.activate"]);
+    expect(ids).not.toContain("nav.enter");
     expect(ids).not.toContain("file.copy");
     expect(ids).not.toContain("file.copy_names");
     expect(ids).not.toContain("select.toggle_size");

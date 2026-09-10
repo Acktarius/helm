@@ -9,9 +9,9 @@ Implementation pending. Dependencies and decisions are in [design.md](design.md)
 
 ## 2. Input and consumers
 
-- [ ] 2.1 Bind default pane Enter and native row double-click to shared activation; consume checkbox/menu/editor events so they cannot trigger activation.
-- [ ] 2.2 Update registry, keymap/schema snapshots, CLI execution and TUI consumer behavior while retaining user overrides, F3/F4 and navigation-only bindings.
-- [ ] 2.3 Route actionable failures to the existing UI error surface and replace ordinary-file menu wording that currently suggests only directory/archive entry.
+- [x] 2.1 Bind default pane Enter and native row double-click to shared activation; consume checkbox/menu/editor events so they cannot trigger activation.
+- [x] 2.2 Update registry, keymap/schema snapshots, CLI execution and TUI consumer behavior while retaining user overrides, F3/F4 and navigation-only bindings.
+- [x] 2.3 Route actionable failures to the existing UI error surface and replace ordinary-file menu wording that currently suggests only directory/archive entry.
 
 ## 3. Product verification and delivery
 

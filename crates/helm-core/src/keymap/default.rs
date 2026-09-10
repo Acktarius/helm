@@ -65,7 +65,7 @@ mod tests {
     fn tc_navigation_bindings_resolve() {
         let keymap = default_keymap().expect("load");
         assert_eq!(command_id(&resolve_one(&keymap, "Tab")), "panel.switch");
-        assert_eq!(command_id(&resolve_one(&keymap, "Enter")), "nav.enter");
+        assert_eq!(command_id(&resolve_one(&keymap, "Enter")), "file.activate");
         assert_eq!(command_id(&resolve_one(&keymap, "Backspace")), "nav.parent");
         assert_eq!(command_id(&resolve_one(&keymap, "Ctrl+PgUp")), "nav.parent");
         assert_eq!(command_id(&resolve_one(&keymap, "Ctrl+PgDn")), "nav.enter");
