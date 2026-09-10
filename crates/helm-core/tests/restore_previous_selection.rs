@@ -278,6 +278,26 @@ impl Wire {
             other => panic!("Query::Undo must answer, got {other:?}"),
         }
     }
+
+    /// The source tab's own summary, off `Query::Workspace` — the wire shape
+    /// that carries whether a Restore previous selection action should be
+    /// offered at all.
+    fn tab_snapshot(&mut self) -> helm_api::TabSnapshot {
+        let tab = self.ws.column(PaneSide::Left).active().id();
+        match self.ask(Query::Workspace) {
+            Ok(QueryResult::Workspace(snapshot)) => snapshot
+                .left
+                .tabs
+                .into_iter()
+                .find(|found| found.tab == tab)
+                .unwrap_or_else(|| panic!("the source tab must be in the left pane's strip")),
+            other => panic!("Query::Workspace must answer, got {other:?}"),
+        }
+    }
+
+    fn restore_available(&mut self) -> bool {
+        self.tab_snapshot().restore_previous_available
+    }
 }
 
 // ------------------------------------------------------------------------ //
@@ -350,10 +370,11 @@ fn restore_with_no_snapshot_refuses_with_a_reason() {
         !err.reason.is_empty(),
         "a refusal must carry a real reason, got {err:?}"
     );
-    // Until a dedicated kind exists (task 2.4), this classifies as a generic
-    // refusal. It must NOT borrow `ContextScopeStale`, whose recovery is
-    // "re-prepare the context-menu scope" — a frontend that branches on that
-    // kind would take an action that has nothing to do with restoring marks.
+    // It must NOT borrow `ContextScopeStale`, whose recovery is "re-prepare
+    // the context-menu scope" — a frontend that branches on that kind would
+    // take an action that has nothing to do with restoring marks. The kind
+    // this refusal really carries is asserted below, in
+    // `an_unavailable_restore_carries_its_own_error_kind`.
     assert_ne!(
         err.kind,
         helm_api::ApiErrorKind::ContextScopeStale,
@@ -707,5 +728,77 @@ fn a_same_name_replacement_with_identical_metadata_is_not_restored() {
         wire.marked_now(),
         vec!["b.txt".to_owned()],
         "an object that merely looks identical is not the object that was copied"
+    );
+}
+
+// ------------------------------------------------------- the pane's signal ---
+//
+// The pane requirement is "expose a named Restore previous selection action
+// WHEN AVAILABLE" (`file-panel`). Availability is a bounded flag on the tab's
+// selection summary; the snapshot behind it never crosses the wire.
+
+/// The flag is true exactly when a restore would succeed, and false again the
+/// moment a generic refresh invalidates the snapshot. Both halves are proved
+/// by actually running the restore, so the flag cannot drift from the command.
+#[test]
+fn restore_availability_is_true_only_while_a_restore_would_succeed() {
+    let all = ["a.txt", "b.txt"];
+    let vfs = tree(&all);
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(all.len());
+
+    assert!(
+        !wire.restore_available(),
+        "no copy has completed, so there is nothing to restore"
+    );
+    assert!(
+        wire.restore().is_err(),
+        "the flag and the command must agree while unavailable"
+    );
+
+    wire.mark("a.txt");
+    wire.copy_and_reconcile(&["a.txt"]);
+
+    assert!(
+        wire.restore_available(),
+        "a completed copy that cleared its marks leaves a restorable selection"
+    );
+    wire.restore().expect("an available restore must succeed");
+    assert_eq!(
+        wire.marked_now(),
+        vec!["a.txt".to_owned()],
+        "the restore the flag promised must actually re-select the copied source"
+    );
+
+    // A generic refresh re-enumerates the tab and drops the snapshot.
+    wire.execute("nav.refresh", serde_json::Value::Null);
+    wire.settle(all.len());
+
+    assert!(
+        !wire.restore_available(),
+        "a refresh invalidates the snapshot, so the action must stop being offered"
+    );
+    assert!(
+        wire.restore().is_err(),
+        "the flag and the command must agree while unavailable"
+    );
+}
+
+/// A restore refusal is its own `ApiErrorKind`, not the generic
+/// invalid-arguments fallback it borrowed while none existed. A frontend
+/// branches on `kind`; it must not have to parse `reason`.
+#[test]
+fn an_unavailable_restore_carries_its_own_error_kind() {
+    let vfs = tree(&["a.txt"]);
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(1);
+
+    let err = wire.restore().expect_err("no snapshot exists yet");
+
+    assert_eq!(err.kind, helm_api::ApiErrorKind::RestoreUnavailable);
+    assert_ne!(
+        err.kind,
+        helm_api::ApiErrorKind::InvalidArguments,
+        "the interim generic fit must be gone, not merely joined"
     );
 }

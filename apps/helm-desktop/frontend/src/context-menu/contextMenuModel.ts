@@ -21,6 +21,16 @@ export type ContextMenuEntry = ContextMenuCommand | ContextMenuSeparator;
 
 export const CONTEXT_MENU_TEST_ID = "context-menu";
 
+/**
+ * Per-pane availability the projector gates entries on, read from the core
+ * snapshot of the tab the menu was opened over. Bounded flags only — never the
+ * state behind them.
+ */
+export interface ContextMenuAvailability {
+  /** `TabSnapshot.restore_previous_available` for that tab. */
+  restorePreviousAvailable?: boolean;
+}
+
 /** Desktop-owned order; command labels and bindings still come from the live registry. */
 export const CONTEXT_MENU_ROSTER: readonly ContextMenuRosterEntry[] = [
   { kind: "command", id: "nav.enter" },
@@ -40,9 +50,55 @@ export const CONTEXT_MENU_ROSTER: readonly ContextMenuRosterEntry[] = [
   { kind: "command", id: "file.copy_path" },
   { kind: "command", id: "file.copy_names" },
   { kind: "command", id: "select.toggle_size" },
+  { kind: "command", id: "select.restore_previous" },
   { kind: "separator" },
   { kind: "command", id: "file.properties" },
 ];
+
+/**
+ * Roster ids the pane offers only while core says the action would succeed.
+ *
+ * `select.restore_previous` refuses with `RestoreUnavailable` unless the tab
+ * still holds a restorable selection, and `TabSnapshot.restore_previous_available`
+ * is core's own answer to exactly that question — so the menu asks core rather
+ * than guessing. `specs/file-panel`: "expose a named Restore previous selection
+ * action **when available**".
+ *
+ * Availability, not registration: an id missing from the live registry is
+ * already dropped below, and that is a different reason.
+ */
+const AVAILABILITY_GATED: Readonly<Record<string, keyof ContextMenuAvailability>> = {
+  "select.restore_previous": "restorePreviousAvailable",
+};
+
+/**
+ * The bounded shape [`restorePreviousAvailableFor`] reads out of a workspace
+ * snapshot — `WorkspaceSnapshot` satisfies it. Spelled out rather than
+ * imported whole so it is obvious that the menu reads two flags and nothing
+ * else from the panes.
+ */
+export interface ContextMenuAvailabilitySnapshot {
+  left: { tabs: readonly { tab: number; restore_previous_available?: boolean }[] };
+  right: { tabs: readonly { tab: number; restore_previous_available?: boolean }[] };
+}
+
+/**
+ * `TabSnapshot.restore_previous_available` for the tab the menu was opened
+ * over — **that** tab, not whichever one is active now, because a menu can
+ * still be open over a tab the user has since left.
+ *
+ * False when there is no snapshot or no such tab: the pane must never offer an
+ * action core would refuse.
+ */
+export function restorePreviousAvailableFor(
+  snapshot: ContextMenuAvailabilitySnapshot | null | undefined,
+  side: "left" | "right",
+  tab: number,
+): boolean {
+  if (snapshot == null) return false;
+  const column = side === "left" ? snapshot.left : snapshot.right;
+  return column.tabs.find((candidate) => candidate.tab === tab)?.restore_previous_available === true;
+}
 
 function slugId(id: string): string {
   return id.replace(/[._]/g, "-");
@@ -63,7 +119,7 @@ export function formatContextMenuShortcut(bindings: readonly string[]): string {
 /** Join the fixed roster to live records, omitting missing commands and empty groups. */
 export function projectContextMenu(
   commands: readonly CommandInfo[],
-  options?: { parentOnly?: boolean },
+  options?: { parentOnly?: boolean } & ContextMenuAvailability,
 ): ContextMenuEntry[] {
   const byId = new Map(commands.map((command) => [command.id, command]));
   const groups: ContextMenuCommand[][] = [[]];
@@ -75,6 +131,8 @@ export function projectContextMenu(
       continue;
     }
     if (options?.parentOnly && !parentOnlyIds.has(rosterEntry.id)) continue;
+    const gate = AVAILABILITY_GATED[rosterEntry.id];
+    if (gate != null && options?.[gate] !== true) continue;
     const command = byId.get(rosterEntry.id);
     if (command == null) continue;
     groups[groups.length - 1]?.push({

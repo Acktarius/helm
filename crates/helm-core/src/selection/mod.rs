@@ -143,6 +143,7 @@ mod tests {
                 is_hidden: false,
                 mtime: None,
                 selected: false,
+                pending_cut: false,
             })
             .collect();
         let table = ListingTable::from_rows(rows);

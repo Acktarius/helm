@@ -82,6 +82,9 @@ impl Workspace {
     /// snapshot (`workspace::reconcile`), whose own doc comment promises "at
     /// most one entry per tab"; this is what makes that true.
     ///
+    /// The pending cursor landing (`workspace::reconcile`) goes with it for
+    /// exactly the same reason.
+    ///
     /// Outstanding operation captures are deliberately NOT dropped here: they
     /// are already bounded (`MAX_CAPTURED_OPERATIONS`), and one whose tab is
     /// gone reports [`super::ReconciliationOutcome::TabGone`] on the next
@@ -89,6 +92,8 @@ impl Workspace {
     /// see, rather than a silent disappearance.
     fn forget_tab_state(&mut self, id: super::TabId) {
         self.previous_selections.remove(&id);
+        self.pending_cursor_continuity.remove(&id);
+        self.last_reconciliations.remove(&id);
     }
 
     /// `tab.close` as the registry handler actually invokes it: the active

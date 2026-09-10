@@ -204,6 +204,26 @@ impl CutTracker {
             })
             .map(|c| c.job)
     }
+
+    /// Whether the Cut offer Helm consumed is no longer the clipboard's
+    /// owner — another application has replaced it.
+    ///
+    /// The exact complement of [`Self::clear_candidate`] over the same two
+    /// facts: there IS a consumed offer, and the clipboard's current identity
+    /// is not the one it was written under. `false` when Helm holds no
+    /// consumed offer at all, which says nothing about the clipboard either
+    /// way, so a caller cannot mistake "nothing to say" for "it was taken".
+    ///
+    /// Why it exists: the two cases are indistinguishable from
+    /// `clear_candidate`'s `None`, and only one of them means the product
+    /// state describing that offer (core's pending-cut rows) is now wrong —
+    /// `file-interchange`'s "outstanding sources SHALL remain identifiable
+    /// until the offer is replaced or cleared".
+    pub fn offer_lost(&self, epoch: u64, token: Option<&str>) -> bool {
+        self.consumed.as_ref().is_some_and(|c| {
+            c.offer.epoch != epoch || token.is_none() || c.offer.owned.as_deref() != token
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -312,5 +332,57 @@ pub fn decode_drop_effect(data: &[u8]) -> Result<bool> {
         Some([1, 0, 0, 0]) => Ok(false),
         Some([2, 0, 0, 0]) => Ok(true),
         _ => Err("Clipboard has an unsupported drop effect".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `clear_candidate` answering `None` means one of two very different
+    /// things, and only one of them says the product state describing that
+    /// offer is now wrong. `offer_lost` is the half that distinguishes them.
+    #[test]
+    fn a_lost_offer_is_told_apart_from_holding_no_offer_at_all() {
+        // Everything below is derived from these three: the identity the
+        // offer was written under, and the one that replaced it.
+        let epoch = 10u64;
+        let owner = "mine";
+        let replacement = "someone-elses";
+        assert_ne!(
+            owner, replacement,
+            "the fixture must have a real replacement"
+        );
+
+        let mut tracker = CutTracker::default();
+        assert!(
+            !tracker.offer_lost(epoch, Some(owner)),
+            "holding no consumed offer says nothing about the clipboard"
+        );
+
+        let lease = tracker.begin().expect("a first request must begin");
+        tracker
+            .observe(lease, epoch, true, Some(owner.to_owned()))
+            .expect("the offer must be observable");
+        let job = 42u64;
+        tracker
+            .finish(lease, Some(job))
+            .expect("the paste consumes it");
+
+        assert!(!tracker.offer_lost(epoch, Some(owner)));
+        assert_eq!(tracker.clear_candidate(epoch, Some(owner)), Some(job));
+
+        // Another application replaced the offer: same clipboard, different
+        // owner token.
+        assert!(tracker.offer_lost(epoch, Some(replacement)));
+        assert_eq!(tracker.clear_candidate(epoch, Some(replacement)), None);
+
+        // A newer clipboard epoch is the same story.
+        assert!(tracker.offer_lost(epoch + 1, Some(owner)));
+
+        // And a platform that cannot report an owner at all cannot claim the
+        // offer is still ours.
+        assert!(tracker.offer_lost(epoch, None));
+        assert_eq!(tracker.clear_candidate(epoch, None), None);
     }
 }

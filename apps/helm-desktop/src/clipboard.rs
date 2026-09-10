@@ -1,6 +1,6 @@
 //! Native clipboard IPC. Slow owner reads stay outside workspace/gateway locks.
 use crate::{bridge, ShellState};
-use helm_api::{JobId, JobState, Query, QueryResult};
+use helm_api::{Command, JobId, JobState, Query, QueryResult};
 use helm_platform::clipboard::{CutTracker, Files, ReadDecision, Result, Write};
 use serde::Serialize;
 use std::{
@@ -86,15 +86,42 @@ async fn on_native<T: Send + 'static>(
     rx.recv().await.ok_or("Clipboard request was interrupted")?
 }
 
+/// Tell core the Cut offer its pending-cut rows describe is not (or is no
+/// longer) on the OS clipboard.
+///
+/// This shell is the only component that can know either fact: core never
+/// touches a native clipboard, and `file-interchange` says outstanding
+/// sources stay identifiable only "until the offer is replaced or cleared".
+///
+/// Best-effort by design — a workspace that has already shut down, or a
+/// registry refusal, must not turn a clipboard failure into a second one for
+/// the user. The pending state simply stays until the next staging replaces
+/// it, which is the same fail-safe direction the rest of this change takes.
+fn report_offer_lost(shell: &ShellState) {
+    let _ = bridge::dispatch(
+        shell,
+        Command::Execute {
+            id: "file.clipboard_offer_lost".into(),
+            args: serde_json::Value::Null,
+        },
+    );
+}
+
 #[tauri::command]
 pub async fn clipboard_write(
     app: AppHandle,
     state: State<'_, ClipboardState>,
+    shell: State<'_, ShellState>,
     payload: Write,
 ) -> Result<()> {
     let lease = state.with(CutTracker::begin)?;
     let result = on_native(&app, move || native::write(payload)).await;
     state.with(|s| s.finish(lease, None))?;
+    if result.is_err() {
+        // The offer never reached the clipboard at all, so nothing is waiting
+        // to be moved and nothing can be pasted.
+        report_offer_lost(&shell);
+    }
     result
 }
 #[tauri::command]
@@ -155,6 +182,13 @@ pub async fn clipboard_reconcile(
     state
         .reconcile(native::CAN_CLEAR, async {
             let (epoch, token) = on_native(&app, || Ok(native::identity())).await?;
+            if state.with(|s| Ok(s.offer_lost(epoch, token.as_deref())))? {
+                // Another application owns the clipboard now. Whatever Helm
+                // still shows as pending describes an offer that has been
+                // replaced — and the replacement is deliberately left alone
+                // (design decision 6's "never clear a newer clipboard owner").
+                report_offer_lost(&shell);
+            }
             let job = state.with(|s| Ok(s.clear_candidate(epoch, token.as_deref())))?;
             if let Some(job) = job {
                 let result = bridge::ask(

@@ -94,11 +94,11 @@ pub use viewer::{
 };
 pub use workspace::{
     commands::build_registry, normalize_discovered_result, AutoReconnectOptions,
-    AutoReconnectReport, ContinuousDiscoveryOptions, DiscoverServicesResult, EventBus,
-    EventSubscription, History, Hotlist, HotlistEntry, OperationReconciliation, PaneColumn,
-    ReconciliationOutcome, SessionTabRestoreFailure, Tab, TabId, TaggedEvent, Workspace,
-    WorkspaceEvent, WorkspaceRestoreReport, MAX_CAPTURED_OPERATIONS, MAX_CAPTURED_SOURCES,
-    MAX_DISCOVERED_LOCATIONS, MAX_DISCOVERY_ERRORS,
+    AutoReconnectReport, ContinuousDiscoveryOptions, CursorReconciliation, DiscoverServicesResult,
+    EventBus, EventSubscription, History, Hotlist, HotlistEntry, OperationReconciliation,
+    PaneColumn, ReconciliationOutcome, SessionTabRestoreFailure, Tab, TabId, TaggedEvent,
+    Workspace, WorkspaceEvent, WorkspaceRestoreReport, MAX_CAPTURED_OPERATIONS,
+    MAX_CAPTURED_SOURCES, MAX_DISCOVERED_LOCATIONS, MAX_DISCOVERY_ERRORS,
 };
 
 #[cfg(test)]
@@ -224,6 +224,7 @@ mod listing_tests {
                     is_hidden: false,
                     mtime: None,
                     selected: false,
+                    pending_cut: false,
                 }),
                 0..40,
             )

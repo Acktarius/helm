@@ -145,6 +145,9 @@ impl FindHit {
             is_hidden: self.is_hidden,
             mtime: self.mtime,
             selected: false,
+            // A find hit is not a row of any tab's own listing, so no owned
+            // Cut offer can name it — see `Row::pending_cut`.
+            pending_cut: false,
         }
     }
 }

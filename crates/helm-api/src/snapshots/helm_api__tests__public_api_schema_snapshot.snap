@@ -584,6 +584,13 @@ expression: rendered
           ]
         },
         {
+          "description": "`select.restore_previous` found nothing it could safely restore: this tab has no previous completed-copy selection, navigation or a rescan invalidated the one it had, or none of its captured sources can still be verified against the current listing.\n\nDistinct from [`Self::InvalidArguments`], which this borrowed while no dedicated kind existed: the command takes no arguments, so nothing about the caller's request was wrong. Also deliberately **not** [`Self::ContextScopeStale`], whose recovery is to re-prepare a context-menu scope. The recovery here is to re-check [`TabSnapshot::restore_previous_available`] — which a frontend should read *instead* of provoking this — or to re-select by hand.",
+          "type": "string",
+          "enum": [
+            "RestoreUnavailable"
+          ]
+        },
+        {
           "description": "A find command ran with no active find session on the workspace.",
           "type": "string",
           "enum": [
@@ -5162,6 +5169,11 @@ expression: rendered
         "name": {
           "type": "string"
         },
+        "pending_cut": {
+          "description": "Whether this entry is one of the rows Helm's owned Cut offer is still waiting to move (`file-interchange`'s \"Pending cut is visible without becoming selection state\").\n\n**Not a second selection flag.** A row may be marked, pending-cut, both, or neither, and the two are decorated from different state: the mark from the tab's selection set, this from the one Cut offer the workspace owns (`helm_core::Workspace::pending_cut_entries`). Staging a Cut never touches marks, and clearing a mark never ends a pending cut. A frontend must therefore give it its own appearance and its own accessible description rather than reusing the selected one.\n\nEmitted `false` by everything below the workspace — the listing engine (`helm_core::listing::ListingTable`), the session (`helm_core::session`) and the find engine all have no notion of an offer. `helm_core::Workspace::query_list_window` is the one place that decorates it, and only on a tab showing its **own directory**: a find-results window carries hits from other directories, whose rows this offer's ids do not name.\n\nEnds when the job that consumed the offer proves it moved the source, when a new clipboard write replaces the offer, or when the frontend that owns the OS clipboard reports the offer lost (`file.clipboard_offer_lost`). A source that was not proven moved stays pending — see `helm_core::workspace::reconcile`.",
+          "default": false,
+          "type": "boolean"
+        },
         "selected": {
           "description": "Whether this entry is in the owning tab's selection set.\n\nThe listing engine (`helm_core::listing::ListingTable`) always emits `false` here — it has no notion of selection (see the `listing-engine` spec). The workspace/session layer decorates a tab's window with its real selection state before it crosses this boundary (`helm_core::workspace::Tab::query_window`).",
           "type": "boolean"
@@ -5538,6 +5550,11 @@ expression: rendered
         },
         "path": {
           "type": "string"
+        },
+        "restore_previous_available": {
+          "description": "Whether this tab has a previous completed-copy selection that could still be restored right now — the signal `file-panel` requires for \"expose a named Restore previous selection action **when available**\".\n\nA bounded flag and nothing more. The snapshot behind it (which rows, and the identity evidence they were verified against) stays in core and never crosses this boundary. True means the very same verification `select.restore_previous` would perform has just succeeded, so the action will not refuse; false means it would answer [`ApiErrorKind::RestoreUnavailable`].\n\nGoes false again the moment navigation, a refresh or a rescan invalidates the snapshot, or none of its sources can still be verified against the current listing. **Not an Undo slot:** restoring replaces marks and touches no file, so a frontend must not present it as undoing the copy.\n\nWritten by `helm_core::dispatch`'s tab snapshot from `helm_core::Workspace::can_restore_previous_selection`.",
+          "default": false,
+          "type": "boolean"
         },
         "sort_direction": {
           "$ref": "#/definitions/SortDirection"

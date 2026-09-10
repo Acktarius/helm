@@ -90,13 +90,15 @@ pub use connections::{AutoReconnectOptions, AutoReconnectReport};
 pub use events::{EventBus, EventSubscription, TaggedEvent, WorkspaceEvent};
 pub use history::History;
 pub use hotlist::{Hotlist, HotlistEntry};
+pub(crate) use interchange::{clipboard_offer_for, ClipboardOffer};
 pub use locations::{
     normalize_discovered_result, ContinuousDiscoveryOptions, DiscoverServicesResult,
     MAX_DISCOVERED_LOCATIONS, MAX_DISCOVERY_ERRORS,
 };
 pub use pane::PaneColumn;
 pub use reconcile::{
-    OperationReconciliation, ReconciliationOutcome, MAX_CAPTURED_OPERATIONS, MAX_CAPTURED_SOURCES,
+    CursorReconciliation, OperationReconciliation, ReconciliationOutcome, MAX_CAPTURED_OPERATIONS,
+    MAX_CAPTURED_SOURCES,
 };
 pub use session_persist::{SessionTabRestoreFailure, WorkspaceRestoreReport};
 pub use tab::{Tab, TabId};
@@ -401,6 +403,43 @@ pub struct Workspace {
     /// closed tab would be unreachable and retained for the workspace's
     /// whole life.
     previous_selections: HashMap<helm_api::TabId, reconcile::PreviousSelection>,
+    /// The cursor landing each tab may still owe a finished operation whose
+    /// removal has not reached the listing yet — see
+    /// [`reconcile::PendingCursorContinuity`] and the module docs' "Cursor
+    /// continuity". Bounded exactly like `previous_selections`: at most one
+    /// entry per tab, replaced by the next operation, dropped by navigation
+    /// and dropped when the tab itself closes.
+    pending_cursor_continuity: HashMap<helm_api::TabId, reconcile::PendingCursorContinuity>,
+    /// The one native Cut offer Helm owns, and the rows it still holds
+    /// pending — see [`interchange::PendingCut`] for what is kept and why it
+    /// is one per workspace rather than one per tab. `None` until a
+    /// `file.clipboard_cut` stages one; replaced outright by the next staged
+    /// offer, and bounded by the export limits that built it. A closed tab
+    /// needs no cleanup hook of its own (unlike `previous_selections`): this
+    /// is one value, not one per tab, its rows are hidden the moment the tab
+    /// they name is gone, and [`helm_api::TabId`]s are never reused.
+    pending_cut: Option<interchange::PendingCut>,
+    /// Identity counter behind [`Self::pending_cut`], so a job captured
+    /// against an older offer can never settle or consume a newer one.
+    next_cut_offer: u64,
+    /// The last completed operation's bounded reconciliation report for each
+    /// tab — see [`reconcile::OperationReconciliation`] and
+    /// [`Workspace::last_operation_reconciliation`], which is what a frontend
+    /// reads it through.
+    ///
+    /// Retained because the report is *pulled*: reconciliation runs inside
+    /// the panel poll and the poll answers with rows, not reports, so a
+    /// caller that did not happen to be the one polling would never see it.
+    /// Counts and a job id only; the captured sources stay in
+    /// [`Self::operation_captures`] (repo rule P1).
+    ///
+    /// Bounded exactly like `previous_selections`: at most one entry per open
+    /// tab, replaced by that tab's next completed operation, and dropped when
+    /// the tab closes (`Workspace::forget_tab_state`) — [`helm_api::TabId`]s
+    /// are never reused, so an entry left behind would be unreachable
+    /// forever. **Not** dropped by navigation: it describes a finished job,
+    /// not the current view, and its counts stay true after the user moves.
+    last_reconciliations: HashMap<helm_api::TabId, reconcile::OperationReconciliation>,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -634,6 +673,10 @@ impl Workspace {
             last_multi_rename_apply_job: None,
             operation_captures: Vec::new(),
             previous_selections: HashMap::new(),
+            pending_cursor_continuity: HashMap::new(),
+            pending_cut: None,
+            next_cut_offer: 0,
+            last_reconciliations: Default::default(),
         })
     }
 

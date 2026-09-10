@@ -1484,6 +1484,33 @@ pub struct Row {
     /// tab's window with its real selection state before it crosses this
     /// boundary (`helm_core::workspace::Tab::query_window`).
     pub selected: bool,
+    /// Whether this entry is one of the rows Helm's owned Cut offer is still
+    /// waiting to move (`file-interchange`'s "Pending cut is visible without
+    /// becoming selection state").
+    ///
+    /// **Not a second selection flag.** A row may be marked, pending-cut,
+    /// both, or neither, and the two are decorated from different state: the
+    /// mark from the tab's selection set, this from the one Cut offer the
+    /// workspace owns (`helm_core::Workspace::pending_cut_entries`). Staging
+    /// a Cut never touches marks, and clearing a mark never ends a pending
+    /// cut. A frontend must therefore give it its own appearance and its own
+    /// accessible description rather than reusing the selected one.
+    ///
+    /// Emitted `false` by everything below the workspace — the listing engine
+    /// (`helm_core::listing::ListingTable`), the session
+    /// (`helm_core::session`) and the find engine all have no notion of an
+    /// offer. `helm_core::Workspace::query_list_window` is the one place that
+    /// decorates it, and only on a tab showing its **own directory**: a
+    /// find-results window carries hits from other directories, whose rows
+    /// this offer's ids do not name.
+    ///
+    /// Ends when the job that consumed the offer proves it moved the source,
+    /// when a new clipboard write replaces the offer, or when the frontend
+    /// that owns the OS clipboard reports the offer lost
+    /// (`file.clipboard_offer_lost`). A source that was not proven moved
+    /// stays pending — see `helm_core::workspace::reconcile`.
+    #[serde(default)]
+    pub pending_cut: bool,
 }
 
 /// Lifecycle of a tab's provider enumeration — wire mirror of core's
@@ -1615,6 +1642,27 @@ pub struct TabSnapshot {
     /// Whether the pane shows its directory listing or fed find results.
     #[serde(default)]
     pub listing_kind: ListingKind,
+    /// Whether this tab has a previous completed-copy selection that could
+    /// still be restored right now — the signal `file-panel` requires for
+    /// "expose a named Restore previous selection action **when available**".
+    ///
+    /// A bounded flag and nothing more. The snapshot behind it (which rows,
+    /// and the identity evidence they were verified against) stays in core
+    /// and never crosses this boundary. True means the very same verification
+    /// `select.restore_previous` would perform has just succeeded, so the
+    /// action will not refuse; false means it would answer
+    /// [`ApiErrorKind::RestoreUnavailable`].
+    ///
+    /// Goes false again the moment navigation, a refresh or a rescan
+    /// invalidates the snapshot, or none of its sources can still be
+    /// verified against the current listing. **Not an Undo slot:** restoring
+    /// replaces marks and touches no file, so a frontend must not present it
+    /// as undoing the copy.
+    ///
+    /// Written by `helm_core::dispatch`'s tab snapshot from
+    /// `helm_core::Workspace::can_restore_previous_selection`.
+    #[serde(default)]
+    pub restore_previous_available: bool,
 }
 
 /// One pane column's tab strip — answers part of [`Query::Workspace`].
@@ -2894,6 +2942,19 @@ pub enum ApiErrorKind {
     ConnectionsKind,
     /// Reading or writing the connections file failed.
     ConnectionsIo,
+    /// `select.restore_previous` found nothing it could safely restore: this
+    /// tab has no previous completed-copy selection, navigation or a rescan
+    /// invalidated the one it had, or none of its captured sources can still
+    /// be verified against the current listing.
+    ///
+    /// Distinct from [`Self::InvalidArguments`], which this borrowed while no
+    /// dedicated kind existed: the command takes no arguments, so nothing
+    /// about the caller's request was wrong. Also deliberately **not**
+    /// [`Self::ContextScopeStale`], whose recovery is to re-prepare a
+    /// context-menu scope. The recovery here is to re-check
+    /// [`TabSnapshot::restore_previous_available`] — which a frontend should
+    /// read *instead* of provoking this — or to re-select by hand.
+    RestoreUnavailable,
     /// A find command ran with no active find session on the workspace.
     NoFindSession,
     /// `find.jump` named a hit index outside the current results.
@@ -3155,6 +3216,7 @@ mod tests {
                 is_hidden: false,
                 mtime: Some(1_700_000_000),
                 selected: false,
+                pending_cut: false,
             }],
             total: 1,
             generation: 7,
@@ -3287,6 +3349,7 @@ mod tests {
             is_hidden: true,
             mtime: None,
             selected: true,
+            pending_cut: true,
         };
         let json = serde_json::to_string(&row).expect("Row should serialize");
         let round_tripped: Row = serde_json::from_str(&json).expect("Row should deserialize");
@@ -3609,6 +3672,7 @@ mod tests {
                     filter: None,
                     total: 3,
                     listing_kind: ListingKind::Directory,
+                    restore_previous_available: true,
                 }],
                 active_tab: TabId::new(1),
             },
@@ -3622,6 +3686,7 @@ mod tests {
                     filter: Some("*.rs".into()),
                     total: 1,
                     listing_kind: ListingKind::FindResults,
+                    restore_previous_available: false,
                 }],
                 active_tab: TabId::new(2),
             },
@@ -3780,6 +3845,7 @@ mod tests {
                     is_hidden: false,
                     mtime: Some(1_700_000_000),
                     selected: true,
+                    pending_cut: true,
                 }],
                 total: 1,
                 generation: 5,
@@ -3801,6 +3867,7 @@ mod tests {
                         filter: Some("*.rs".into()),
                         total: 3,
                         listing_kind: ListingKind::Directory,
+                        restore_previous_available: true,
                     }],
                     active_tab: TabId::new(1),
                 },
@@ -3814,6 +3881,7 @@ mod tests {
                         filter: None,
                         total: 0,
                         listing_kind: ListingKind::FindResults,
+                        restore_previous_available: false,
                     }],
                     active_tab: TabId::new(2),
                 },
@@ -4161,6 +4229,7 @@ mod tests {
                         is_hidden: false,
                         mtime: None,
                         selected: false,
+                        pending_cut: false,
                     }],
                     total: 1,
                     generation: 2,
@@ -4252,6 +4321,7 @@ mod tests {
                 is_hidden: true,
                 mtime: None,
                 selected: false,
+                pending_cut: false,
             },
             path: VPathRepr::from("/docs"),
             provider_kind: ProviderKind::Virtual,

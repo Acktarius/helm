@@ -34,10 +34,11 @@ use helm_api::{
     PaneSide, Query, QueryResult, VPathRepr, WindowResult,
 };
 use helm_core::{
-    build_registry, default_keymap, handle_command, handle_query, Keymap, OperationReconciliation,
-    ReconciliationOutcome, Registry, Workspace,
+    build_registry, default_keymap, handle_command, handle_query, is_synthetic_parent,
+    CursorReconciliation, EntryId, Keymap, OperationReconciliation, ReconciliationOutcome,
+    Registry, Workspace,
 };
-use helm_testkit::FakeVfs;
+use helm_testkit::{FakeVfs, WatchScript};
 use helm_vfs::{ListOptions, MountTable, VPath, VfsError, VfsProvider};
 
 // ------------------------------------------------------------- fixtures ---
@@ -262,6 +263,99 @@ impl Wire {
     fn reconcile(&mut self) -> Vec<OperationReconciliation> {
         self.ws.reconcile_completed_operations()
     }
+
+    /// Whether every job the queue holds has settled — for the one submission
+    /// path that answers `Ok(())` rather than a job id
+    /// (`file.multi_rename.apply`).
+    fn all_jobs_terminal(&mut self) -> bool {
+        match self.ask(Query::Jobs) {
+            Ok(QueryResult::Jobs(jobs)) => {
+                !jobs.is_empty() && jobs.iter().all(|job| job.state.is_terminal())
+            }
+            other => panic!("Query::Jobs must answer a list, got {other:?}"),
+        }
+    }
+
+    // ------------------------------------------------ cursor continuity ---
+
+    /// Names in the source pane's current view order, without polling.
+    fn view_names(&self) -> Vec<String> {
+        self.peek().rows.into_iter().map(|row| row.name).collect()
+    }
+
+    /// The source pane's cursor id, exactly as the tab holds it — including
+    /// an id that no longer names a row, which is what "the cursor was left
+    /// alone" has to be asserted on once its entry is gone.
+    fn cursor_id(&self) -> Option<EntryId> {
+        self.ws.column(PaneSide::Left).active().cursor()
+    }
+
+    /// The name of the row the source pane's cursor is on, or `None` when
+    /// there is no cursor or its id no longer names a row.
+    fn cursor_name(&self) -> Option<String> {
+        let tab = self.ws.column(PaneSide::Left).active();
+        tab.session().entry(tab.cursor()?).map(|row| row.name)
+    }
+
+    /// Put the cursor on `name`, exactly as a click on that rendered row does.
+    fn cursor_to(&mut self, name: &str) {
+        let index = self.index_of(name);
+        self.execute("cursor.to", serde_json::json!({ "index": index }));
+    }
+
+    fn cursor_down(&mut self) {
+        self.execute("cursor.down", serde_json::Value::Null);
+    }
+
+    /// Move `names` out of the source pane into the destination pane.
+    fn move_out(&mut self, names: &[&str]) -> JobId {
+        self.submit(
+            JobSubmission::Move {
+                sources: names.iter().map(|name| rp(&source(name))).collect(),
+                destination: rp(DEST_DIR),
+            },
+            ConflictPolicy::Fail,
+        )
+    }
+
+    fn delete(&mut self, names: &[&str]) -> JobId {
+        self.submit(
+            JobSubmission::Delete {
+                targets: names.iter().map(|name| rp(&source(name))).collect(),
+                recursive: false,
+            },
+            ConflictPolicy::Fail,
+        )
+    }
+
+    /// Deliver the watch event a real filesystem watcher raises when `name`
+    /// leaves the source directory, and wait for the listing to drop the row.
+    ///
+    /// `FakeVfs` raises no events of its own, so a removal the provider
+    /// really performed stays invisible to the tab until this runs — which is
+    /// exactly what makes the two orderings (watch first, completion first)
+    /// separately drivable.
+    fn watch_removed(&self, script: &WatchScript, name: &str) {
+        script.emit(helm_vfs::WatchEvent {
+            path: vp(&source(name)),
+            kind: helm_vfs::WatchEventKind::Deleted,
+        });
+        until(&format!("{name} to leave the listing"), || {
+            !self.peek().rows.iter().any(|row| row.name == name)
+        });
+    }
+
+    /// The `Created` half of the same story, for a name the operation put
+    /// there (a rename's destination).
+    fn watch_created(&self, script: &WatchScript, name: &str) {
+        script.emit(helm_vfs::WatchEvent {
+            path: vp(&source(name)),
+            kind: helm_vfs::WatchEventKind::Created,
+        });
+        until(&format!("{name} to appear in the listing"), || {
+            self.peek().rows.iter().any(|row| row.name == name)
+        });
+    }
 }
 
 /// The one report a test expects, or a failure naming what came instead.
@@ -327,8 +421,12 @@ impl Gate {
     }
 }
 
-/// Delegates to a `FakeVfs`, going through the gate once per write and
+/// Delegates to a `FakeVfs`, going through the gate once per mutation and
 /// failing the writes a test named.
+///
+/// "Mutation" is write, rename and delete, not just write: a Move between two
+/// paths of the same provider is one `rename` call and never writes a byte, so
+/// gating writes alone would never hold a Move or a Delete still.
 ///
 /// Deliberately not `FakeVfs`'s own fault injection: `FakeVfs::check` holds
 /// its fault mutex across a hang gate, so any other VFS call while a gate is
@@ -395,6 +493,9 @@ impl VfsProvider for StagedProvider {
     }
 
     fn delete(&self, path: &VPath, mode: helm_vfs::DeleteMode) -> Result<(), VfsError> {
+        if let Some(gate) = self.gate.as_ref() {
+            gate.arrive();
+        }
         self.inner.delete(path, mode)
     }
 
@@ -404,6 +505,9 @@ impl VfsProvider for StagedProvider {
         to: &VPath,
         opts: helm_vfs::RenameOptions,
     ) -> Result<(), VfsError> {
+        if let Some(gate) = self.gate.as_ref() {
+            gate.arrive();
+        }
         self.inner.rename(from, to, opts)
     }
 
@@ -1266,5 +1370,1070 @@ fn a_job_that_skipped_something_is_not_a_clean_success() {
         wire.marked_after_poll(),
         vec!["dupe.txt".to_owned()],
         "the skipped source keeps its mark; the one that really copied clears"
+    );
+}
+
+// ------------------------------------------------------------------------ //
+//                            cursor continuity                             //
+//                                                                          //
+//  `workspace-session`'s "Operation intent preserves useful cursor         //
+//  continuity". Every expected row below is read out of the fixture's own   //
+//  view order before the operation runs — no position is typed in.          //
+// ------------------------------------------------------------------------ //
+
+/// The audit finding in the shape a user meets it: the current row sits in
+/// the middle of the listing and the operation removes it.
+///
+/// Two assertions, and the second is the actual bug: an absent cursor plus a
+/// relative movement lands on the FIRST row of the view (`workspace::cursor`'s
+/// documented rule), so a cursor that merely reads as absent sends the next
+/// Down back to the top of the folder.
+#[test]
+fn a_removed_current_row_lands_the_cursor_on_the_survivor_at_its_former_position() {
+    let all = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"];
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(all.len());
+
+    let order = wire.view_names();
+    let removed = order[2].clone();
+    let survivor = order[3].clone();
+    let next_down = order[4].clone();
+
+    wire.mark(&removed);
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(removed.as_str()),
+        "select.toggle_at must leave the cursor on the row it toggled"
+    );
+    let former = wire.index_of(&removed);
+
+    let job = wire.delete(&[&removed]);
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    wire.watch_removed(&script, &removed);
+
+    let window = wire.poll();
+    assert_eq!(
+        window.cursor_index,
+        Some(former),
+        "the survivor now at the removed row's former position becomes current"
+    );
+    assert_eq!(wire.cursor_name().as_deref(), Some(survivor.as_str()));
+
+    wire.cursor_down();
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(next_down.as_str()),
+        "the next Down must step on from the reconciled row, not restart at the first"
+    );
+}
+
+/// The ordinary multi-select shape: the user marks a block, the cursor ends
+/// on the last row of it, and the whole block leaves.
+///
+/// The discriminating part is that rows BEFORE the cursor went too, so the
+/// survivor at the cursor's raw former index is no longer the nearest one —
+/// `f.txt` sits there, two rows past where the block was. "Its former ordered
+/// position" is the position among survivors, which is `e.txt`.
+#[test]
+fn moving_a_block_out_from_under_the_cursor_lands_on_the_first_survivor_after_it() {
+    let all = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"];
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(all.len());
+
+    let order = wire.view_names();
+    let block: Vec<String> = order[1..4].to_vec();
+    let nearest = order[4].clone();
+    let further = order[5].clone();
+    assert_ne!(
+        nearest, further,
+        "the fixture must be able to tell the nearest survivor from a farther one"
+    );
+
+    for name in &block {
+        wire.mark(name);
+    }
+    let last_marked = block.last().expect("the block is not empty").clone();
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(last_marked.as_str()),
+        "the cursor must end on the last row the user marked"
+    );
+
+    let carried: Vec<&str> = block.iter().map(String::as_str).collect();
+    let job = wire.move_out(&carried);
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    for name in &block {
+        wire.watch_removed(&script, name);
+    }
+
+    let window = wire.poll();
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(nearest.as_str()),
+        "the cursor must land on the first survivor after the block, not on \
+         whatever ended up at its raw former index"
+    );
+    assert_eq!(
+        window.cursor_index,
+        Some(wire.index_of(&nearest)),
+        "and the reported cursor index must be that survivor's own position"
+    );
+}
+
+/// The spec's scenario, verbatim: the last two of six rows are moved out
+/// while the current row is in that tail. There is no survivor at the former
+/// position any more, so the preceding survivor — the last surviving row —
+/// becomes current.
+#[test]
+fn moving_out_the_tail_the_cursor_sat_in_leaves_the_last_surviving_row_current() {
+    let all = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"];
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(all.len());
+
+    let order = wire.view_names();
+    let tail: Vec<String> = order[all.len() - 2..].to_vec();
+    let last_survivor = order[all.len() - 3].clone();
+
+    for name in &tail {
+        wire.mark(name);
+    }
+    let carried: Vec<&str> = tail.iter().map(String::as_str).collect();
+    let job = wire.move_out(&carried);
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    for name in &tail {
+        wire.watch_removed(&script, name);
+    }
+
+    let window = wire.poll();
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(last_survivor.as_str()),
+        "the tail is gone, so the preceding survivor becomes current"
+    );
+    assert_eq!(window.cursor_index, Some(window.total - 1));
+
+    wire.cursor_down();
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(last_survivor.as_str()),
+        "Down at the last row stops there — it must not restart at the first"
+    );
+}
+
+/// A truly empty listing gets no invented cursor, and the pane keeps keyboard
+/// focus: the next Down is a no-op on an empty view, not a jump into another
+/// pane.
+#[test]
+fn emptying_a_root_without_a_parent_row_leaves_no_cursor_and_keeps_the_pane_focused() {
+    let all = ["only.txt"];
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(all.len());
+    assert!(
+        !wire
+            .view_names()
+            .iter()
+            .any(|name| is_synthetic_parent(name, None)),
+        "this fixture is the no-parent-row case"
+    );
+
+    let only = wire.view_names()[0].clone();
+    wire.mark(&only);
+    let side_before = wire.ws.active_side();
+    let tab_before = wire.ws.column(side_before).active().id();
+
+    let job = wire.delete(&[&only]);
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    wire.watch_removed(&script, &only);
+
+    let window = wire.poll();
+    assert_eq!(window.total, 0, "the fixture must really be empty now");
+    assert_eq!(window.cursor_index, None, "nothing to be current on");
+    assert_eq!(
+        wire.cursor_id(),
+        None,
+        "and no dangling id left behind either"
+    );
+    assert_eq!(
+        wire.ws.active_side(),
+        side_before,
+        "reconciliation must not move keyboard focus to the other pane"
+    );
+    assert_eq!(wire.ws.column(side_before).active().id(), tab_before);
+
+    wire.cursor_down();
+    assert_eq!(
+        wire.cursor_id(),
+        None,
+        "an empty view has nothing to land on"
+    );
+}
+
+/// A listing that still has its synthetic parent row is NOT empty: `..` is a
+/// valid last resort for the cursor once every real row has gone.
+#[test]
+fn a_synthetic_parent_row_is_a_valid_last_resort_for_the_cursor() {
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir(SOURCE_DIR)
+            .dir(DEST_DIR)
+            .dir_named(SOURCE_DIR, "..")
+            .file_with_content(&source("only.txt"), payload(0))
+            .build(),
+    );
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(2);
+
+    let order = wire.view_names();
+    let parent = order
+        .iter()
+        .find(|name| is_synthetic_parent(name, None))
+        .cloned()
+        .expect("the fixture must list a synthetic parent row");
+    let only = order
+        .iter()
+        .find(|name| !is_synthetic_parent(name, None))
+        .cloned()
+        .expect("the fixture must list one real row");
+
+    wire.mark(&only);
+    let job = wire.delete(&[&only]);
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    wire.watch_removed(&script, &only);
+
+    let window = wire.poll();
+    assert_eq!(window.total, 1, "only the parent row is left");
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(parent.as_str()),
+        "the parent row is a valid cursor when it is the only row left"
+    );
+    assert_eq!(window.cursor_index, Some(0));
+}
+
+/// Rename follows the destination the job confirmed into its new sort
+/// position — and it does so for a cursor-only operation, with nothing marked
+/// at all, which is how a rename is actually driven.
+#[test]
+fn a_confirmed_rename_carries_the_cursor_into_its_new_sort_position() {
+    let all = ["a.txt", "b.txt", "c.txt"];
+    let renamed_to = "zz.txt";
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(all.len());
+
+    let order = wire.view_names();
+    let subject = order[0].clone();
+    wire.cursor_to(&subject);
+    let former = wire.index_of(&subject);
+    assert!(
+        wire.marked_now().is_empty(),
+        "a rename marks nothing — the capture has to come from the cursor"
+    );
+
+    let job = wire.submit(
+        JobSubmission::Rename {
+            from: rp(&source(&subject)),
+            to: rp(&source(renamed_to)),
+        },
+        ConflictPolicy::Fail,
+    );
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    // A real watcher reports the two halves of a rename separately. The
+    // destination first, deliberately: delivering the removal first would free
+    // the cursor's slot for the new name to be recycled into, and the cursor
+    // would then appear to "follow" the rename purely because the id was
+    // reused — proving nothing about following a confirmed destination.
+    wire.watch_created(&script, renamed_to);
+    wire.watch_removed(&script, &subject);
+
+    let landed = wire.index_of(renamed_to);
+    assert_ne!(
+        landed, former,
+        "the rename must actually move the row in sort order, or this proves nothing"
+    );
+    let window = wire.poll();
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(renamed_to),
+        "the renamed item stays current, at its new place"
+    );
+    assert_eq!(window.cursor_index, Some(landed));
+
+    let before_it = wire.view_names()[landed as usize - 1].clone();
+    wire.execute("cursor.up", serde_json::Value::Null);
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(before_it.as_str()),
+        "movement continues from the renamed row's new position"
+    );
+}
+
+/// Order one of the race the audit flagged: the job's completion is
+/// reconciled BEFORE the watch event removing the row arrives. Nothing may be
+/// moved while the row is still listed — and the intent must survive to land
+/// once the removal does arrive.
+#[test]
+fn a_completion_that_arrives_before_the_watch_event_still_lands_the_cursor() {
+    let all = ["a.txt", "b.txt", "c.txt", "d.txt"];
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(all.len());
+
+    let order = wire.view_names();
+    let removed = order[1].clone();
+    let survivor = order[2].clone();
+
+    wire.mark(&removed);
+    let job = wire.delete(&[&removed]);
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+
+    // The panel poll reconciles here, while the row is still in the listing.
+    let window = wire.poll();
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(removed.as_str()),
+        "a row that is still listed keeps the cursor — nothing to reconcile yet"
+    );
+    assert_eq!(window.cursor_index, Some(wire.index_of(&removed)));
+
+    wire.watch_removed(&script, &removed);
+    let window = wire.poll();
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(survivor.as_str()),
+        "once the removal lands, the cursor follows to the nearest survivor"
+    );
+    assert_eq!(window.cursor_index, Some(wire.index_of(&survivor)));
+}
+
+/// The other order: the watch event removes the row while the job is still
+/// running, so by the time completion reconciles the row is already gone.
+#[test]
+fn a_watch_removal_that_lands_before_the_completion_still_lands_the_cursor() {
+    let all = ["a.txt", "b.txt", "c.txt", "d.txt"];
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let gate = Gate::new(0);
+    let mut wire = Wire::open(&vfs, StagedProvider::gated(&vfs, &gate));
+    wire.settle(all.len());
+
+    let order = wire.view_names();
+    let removed = order[1].clone();
+    let survivor = order[2].clone();
+
+    wire.mark(&removed);
+    let job = wire.move_out(&[&removed]);
+    until("the job to start running", || gate.arrivals() >= 1);
+
+    // Held at its first write, so this really is the watcher winning the race.
+    wire.watch_removed(&script, &removed);
+    gate.open();
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+
+    let window = wire.poll();
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(survivor.as_str()),
+        "the removal having landed first must not cost the cursor its place"
+    );
+    assert_eq!(window.cursor_index, Some(wire.index_of(&survivor)));
+}
+
+/// Newer user input wins: the user moved the cursor while the job ran, so
+/// completion leaves it exactly where they put it.
+#[test]
+fn a_cursor_the_user_moved_while_the_job_ran_is_not_moved_by_its_completion() {
+    let all = ["a.txt", "b.txt", "c.txt", "d.txt"];
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let gate = Gate::new(0);
+    let mut wire = Wire::open(&vfs, StagedProvider::gated(&vfs, &gate));
+    wire.settle(all.len());
+
+    let order = wire.view_names();
+    let removed = order[1].clone();
+    let chosen = order[3].clone();
+
+    wire.mark(&removed);
+    let job = wire.move_out(&[&removed]);
+    until("the job to start running", || gate.arrivals() >= 1);
+
+    wire.cursor_to(&chosen);
+    gate.open();
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+
+    assert_eq!(
+        only(wire.reconcile()).outcome,
+        ReconciliationOutcome::SupersededByContext,
+        "a cursor the user moved is the user's context moving on"
+    );
+    wire.watch_removed(&script, &removed);
+    wire.poll();
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(chosen.as_str()),
+        "completion must not pull the cursor back off the row the user chose"
+    );
+}
+
+/// The same rule reached through a re-sort. The cursor's own row is removed,
+/// so "left alone" has to be asserted on the id the tab still holds: an
+/// implementation that reconciled anyway would have replaced it.
+#[test]
+fn re_sorting_while_the_job_runs_leaves_the_cursor_where_the_user_left_it() {
+    let all = ["a.txt", "b.txt", "c.txt", "d.txt"];
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let gate = Gate::new(0);
+    let mut wire = Wire::open(&vfs, StagedProvider::gated(&vfs, &gate));
+    wire.settle(all.len());
+
+    let removed = wire.view_names()[1].clone();
+    wire.mark(&removed);
+    let untouched = wire.cursor_id();
+    assert!(untouched.is_some(), "the fixture must start with a cursor");
+
+    let job = wire.move_out(&[&removed]);
+    until("the job to start running", || gate.arrivals() >= 1);
+    wire.execute(
+        "view.sort",
+        serde_json::json!({ "key": "Size", "direction": "Desc" }),
+    );
+
+    gate.open();
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    assert_eq!(
+        only(wire.reconcile()).outcome,
+        ReconciliationOutcome::SupersededByContext
+    );
+    wire.watch_removed(&script, &removed);
+    let window = wire.poll();
+
+    assert_eq!(
+        wire.cursor_id(),
+        untouched,
+        "reconciliation must not touch the cursor of a view the user re-sorted"
+    );
+    assert_eq!(window.cursor_index, None);
+}
+
+/// And through a filter change.
+#[test]
+fn filtering_while_the_job_runs_leaves_the_cursor_where_the_user_left_it() {
+    let all = ["a.txt", "b.txt", "c.txt", "d.txt"];
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let gate = Gate::new(0);
+    let mut wire = Wire::open(&vfs, StagedProvider::gated(&vfs, &gate));
+    wire.settle(all.len());
+
+    let removed = wire.view_names()[1].clone();
+    wire.mark(&removed);
+    let untouched = wire.cursor_id();
+
+    let job = wire.move_out(&[&removed]);
+    until("the job to start running", || gate.arrivals() >= 1);
+    // A pattern every fixture row matches: the rows stay visible, and the only
+    // thing that changed is the user's view of them.
+    wire.execute("nav.quick_filter", serde_json::json!({ "pattern": ".txt" }));
+
+    gate.open();
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    assert_eq!(
+        only(wire.reconcile()).outcome,
+        ReconciliationOutcome::SupersededByContext
+    );
+    wire.watch_removed(&script, &removed);
+    let window = wire.poll();
+
+    assert_eq!(
+        wire.cursor_id(),
+        untouched,
+        "reconciliation must not touch the cursor of a view the user filtered"
+    );
+    assert_eq!(window.cursor_index, None);
+}
+
+/// The user navigated the tab away while the job ran. Completion must not
+/// pull them back to the directory the operation started in.
+#[test]
+fn a_tab_that_navigated_away_while_the_job_ran_is_not_pulled_back() {
+    let all = ["a.txt", "b.txt", "c.txt"];
+    let vfs = tree(&all);
+    let gate = Gate::new(0);
+    let mut wire = Wire::open(&vfs, StagedProvider::gated(&vfs, &gate));
+    wire.settle(all.len());
+
+    let removed = wire.view_names()[1].clone();
+    wire.mark(&removed);
+    let job = wire.move_out(&[&removed]);
+    until("the job to start running", || gate.arrivals() >= 1);
+
+    let elsewhere = vp("/");
+    wire.ws
+        .navigate(PaneSide::Left, elsewhere.clone())
+        .expect("the user must be able to navigate away");
+
+    gate.open();
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    // Navigation moves both revisions the capture recorded — it opens a fresh
+    // session (dropping the marks) and it is the user's context moving on — so
+    // which guard reports first is not the point. Not applying is.
+    let report = only(wire.reconcile());
+    assert_ne!(
+        report.outcome,
+        ReconciliationOutcome::Applied,
+        "a capture whose tab the user navigated away must not apply"
+    );
+
+    until("the tab to settle where the user navigated", || {
+        wire.ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .is_complete()
+    });
+    wire.poll();
+    assert_eq!(
+        wire.ws.column(PaneSide::Left).active().path(),
+        &elsewhere,
+        "completion must leave the tab where the user navigated it"
+    );
+    assert!(
+        !wire.view_names().is_empty(),
+        "the fixture's new directory has rows for a stray cursor to land on"
+    );
+    assert_eq!(
+        wire.cursor_id(),
+        None,
+        "navigation cleared this tab's cursor; a job finishing behind the user \
+         must not put one back, least of all in a directory it never touched"
+    );
+}
+
+/// Reconciling a background tab must not activate its pane or its tab. The
+/// background tab's own cursor still follows the removal — that is the point
+/// of doing it at all — but focus stays exactly where the user put it.
+#[test]
+fn reconciling_a_background_tab_moves_no_pane_or_tab_focus() {
+    let all = ["a.txt", "b.txt", "c.txt", "d.txt"];
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(all.len());
+
+    let order = wire.view_names();
+    let removed = order[1].clone();
+    let survivor = order[2].clone();
+    wire.mark(&removed);
+    let background = wire.ws.column(PaneSide::Left).active().id();
+
+    let job = wire.delete(&[&removed]);
+
+    // The user switches to the other pane's tab while the job runs.
+    let chosen = wire.ws.column(PaneSide::Right).active().id();
+    wire.ws
+        .activate_tab_by_id(chosen)
+        .expect("the user must be able to switch panes");
+
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    wire.watch_removed(&script, &removed);
+
+    let window = match wire.ask(Query::ListWindow {
+        tab: background,
+        offset: 0,
+        len: 256,
+    }) {
+        Ok(QueryResult::Window(window)) => window,
+        other => panic!("Query::ListWindow must answer a window, got {other:?}"),
+    };
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(survivor.as_str()),
+        "a background tab's cursor is reconciled like any other"
+    );
+    assert_eq!(window.cursor_index, Some(wire.index_of(&survivor)));
+    assert_eq!(
+        wire.ws.active_side(),
+        PaneSide::Right,
+        "reconciling a background tab must not activate its pane"
+    );
+    assert_eq!(
+        wire.ws.column(PaneSide::Right).active().id(),
+        chosen,
+        "nor its tab"
+    );
+}
+
+/// Epoch safety is unchanged: a `Rescan` between submission and completion
+/// kills every captured id, and reconciliation must never reapply one. The
+/// rescan's own basename rebind — Total Commander's reread keeping the cursor
+/// on the file it was on — still behaves exactly as it does today.
+#[test]
+fn a_rescan_between_submission_and_completion_never_reapplies_an_old_epoch_cursor() {
+    let all = ["a.txt", "b.txt", "c.txt"];
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let gate = Gate::new(0);
+    let mut wire = Wire::open(&vfs, StagedProvider::gated(&vfs, &gate));
+    wire.settle(all.len());
+
+    let removed = wire.view_names()[1].clone();
+    wire.mark(&removed);
+    let job = wire.move_out(&[&removed]);
+    until("the job to start running", || gate.arrivals() >= 1);
+
+    let epoch_before = wire
+        .ws
+        .column(PaneSide::Left)
+        .active()
+        .session()
+        .enumeration_epoch();
+    script.emit(helm_vfs::WatchEvent {
+        path: vp(SOURCE_DIR),
+        kind: helm_vfs::WatchEventKind::Rescan,
+    });
+    until("the rescan to land", || {
+        wire.ws
+            .column(PaneSide::Left)
+            .active()
+            .session()
+            .enumeration_epoch()
+            > epoch_before
+    });
+
+    // The shipped rescan behaviour, untouched: the cursor rebinds onto its
+    // own basename under the fresh enumeration.
+    wire.poll();
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(removed.as_str()),
+        "the existing basename rebind must still keep the cursor on its file"
+    );
+
+    gate.open();
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    assert_eq!(
+        only(wire.reconcile()).outcome,
+        ReconciliationOutcome::SupersededByEpoch,
+        "captured ids from a superseded enumeration must never be reused"
+    );
+
+    wire.watch_removed(&script, &removed);
+    let window = wire.poll();
+    assert_eq!(
+        wire.cursor_name(),
+        None,
+        "a rescan-superseded capture must not place a cursor of its own"
+    );
+    assert_eq!(window.cursor_index, None);
+}
+
+/// Fresh verified identity, not a resolvable id: an `EntryId` whose slot was
+/// freed by the removal and recycled by the next insert still resolves — to a
+/// completely different object. Treating "it still resolves" as "the row is
+/// still there" would silently leave the cursor on that stranger.
+#[test]
+fn a_recycled_entry_id_is_not_mistaken_for_the_row_the_cursor_was_on() {
+    let all = ["a.txt", "b.txt", "c.txt", "z.txt"];
+    let stranger = "zzz.txt";
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(all.len());
+
+    let order = wire.view_names();
+    let removed = order[0].clone();
+    let survivor = order[1].clone();
+    let renamed = order[3].clone();
+
+    wire.mark(&removed);
+    let job = wire.delete(&[&removed]);
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    // No poll yet: the removal lands first, freeing the cursor's slot.
+    wire.watch_removed(&script, &removed);
+
+    // An unrelated rename, reported as a `Created` while that freed slot is
+    // the only one in the table's free list — so the new object recycles the
+    // exact `EntryId` the cursor still holds.
+    let rename = wire.submit(
+        JobSubmission::Rename {
+            from: rp(&source(&renamed)),
+            to: rp(&source(stranger)),
+        },
+        ConflictPolicy::Fail,
+    );
+    assert_eq!(wire.wait_terminal(rename), JobState::Completed);
+    wire.watch_created(&script, stranger);
+    wire.watch_removed(&script, &renamed);
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(stranger),
+        "the fixture only proves anything while the cursor's id really has \
+         been recycled onto a different object"
+    );
+
+    let window = wire.poll();
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(survivor.as_str()),
+        "a recycled id is not the row the cursor was on — the survivor at the \
+         former position is"
+    );
+    assert_eq!(window.cursor_index, Some(wire.index_of(&survivor)));
+}
+
+// ------------------------------------------- trash and multi-rename marks ---
+//
+// Both are ordinary removals of the marked source: a trash IS the everyday
+// delete in this product, and a multi-rename replaces each marked row with
+// its new name. Neither recorded a capture until now, so their marks never
+// reconciled.
+
+/// A trash job is the ordinary delete: the marks it proved it removed are
+/// cleared, and a marked row it never touched keeps its mark.
+#[test]
+fn a_completed_trash_clears_only_the_marks_it_removed() {
+    let all = ["a.txt", "b.txt", "c.txt"];
+    let trashed = ["a.txt", "b.txt"];
+    let vfs = tree(&all);
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(all.len());
+    // Every row marked, so clearing the right subset is a real choice rather
+    // than "clear everything".
+    for name in all {
+        wire.mark(name);
+    }
+    let untouched: Vec<String> = all
+        .iter()
+        .filter(|name| !trashed.contains(name))
+        .map(|name| (*name).to_owned())
+        .collect();
+    assert!(
+        !untouched.is_empty(),
+        "the fixture must keep a marked row the job never names"
+    );
+
+    let job = wire.submit(
+        JobSubmission::Trash {
+            targets: trashed.iter().map(|name| rp(&source(name))).collect(),
+        },
+        ConflictPolicy::Fail,
+    );
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+
+    assert_eq!(
+        names_in(&vfs, SOURCE_DIR),
+        untouched,
+        "the trash must really have removed those files"
+    );
+    assert_eq!(
+        wire.marked_after_poll(),
+        untouched,
+        "exactly the trashed sources lose their marks"
+    );
+}
+
+/// A multi-rename replaces each renamed row with a new name, so its marks
+/// reconcile exactly like a rename's. The rows the rules left `Unchanged` are
+/// never part of the job and keep their marks.
+#[test]
+fn a_completed_multi_rename_clears_only_the_marks_it_renamed() {
+    let all = ["alpha.txt", "beta.txt", "gamma.txt"];
+    // A literal substring only one basename contains, so the other two rows
+    // preview as Unchanged and never enter the job.
+    let search = "al";
+    let replace = "AL";
+    let vfs = tree(&all);
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(all.len());
+    for name in all {
+        wire.mark(name);
+    }
+    let renamed: Vec<String> = all
+        .iter()
+        .filter(|name| name.contains(search))
+        .map(|name| (*name).to_owned())
+        .collect();
+    let unchanged: Vec<String> = all
+        .iter()
+        .filter(|name| !name.contains(search))
+        .map(|name| (*name).to_owned())
+        .collect();
+    assert_eq!(
+        renamed.len(),
+        1,
+        "the fixture must rename some rows and leave others alone"
+    );
+    assert!(!unchanged.is_empty());
+
+    wire.execute(
+        "file.multi_rename.apply",
+        serde_json::json!({ "search": search, "replace": replace }),
+    );
+    until("the multi-rename job to finish", || {
+        wire.all_jobs_terminal()
+    });
+
+    let after = names_in(&vfs, SOURCE_DIR);
+    for name in &renamed {
+        assert!(
+            !after.contains(name),
+            "{name} must have been renamed away, got {after:?}"
+        );
+        assert!(
+            after.contains(&name.replace(search, replace)),
+            "the renamed file must exist under its new name, got {after:?}"
+        );
+    }
+    assert_eq!(
+        wire.marked_after_poll(),
+        unchanged,
+        "only the rows the job actually renamed lose their marks"
+    );
+}
+
+// ----------------------------------------------------- the cursor outcome ---
+//
+// The report already counts marks. This is the other half the pane needs: a
+// bounded statement of which cursor rule fired — never a path, an id, or the
+// captured set (repo rule P1).
+
+/// Two operations over one fixture, each reporting its own cursor rule: one
+/// that never named the cursor's row at all, and one that took it away.
+#[test]
+fn the_report_says_which_cursor_rule_applied() {
+    let all = ["a.txt", "b.txt", "c.txt", "d.txt"];
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(all.len());
+
+    let order = wire.view_names();
+    let first = order[0].clone();
+    let bystander = order[3].clone();
+
+    // The cursor is on a row this job never names, so there is nothing to
+    // reconcile about it.
+    wire.mark(&first);
+    wire.cursor_to(&bystander);
+    let job = wire.delete(&[&first]);
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    wire.watch_removed(&script, &first);
+
+    let report = only(wire.reconcile());
+    assert_eq!(report.cursor_outcome, CursorReconciliation::Unaffected);
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(bystander.as_str()),
+        "and the cursor really did stay where the user left it"
+    );
+
+    // Now the cursor's own row goes, with the listing already caught up.
+    let remaining = wire.view_names();
+    let subject = remaining[0].clone();
+    let survivor = remaining[1].clone();
+    wire.mark(&subject);
+    wire.cursor_to(&subject);
+    let former = wire.index_of(&subject);
+    let job = wire.delete(&[&subject]);
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    wire.watch_removed(&script, &subject);
+
+    let report = only(wire.reconcile());
+    assert_eq!(report.cursor_outcome, CursorReconciliation::NearestSurvivor);
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(survivor.as_str()),
+        "the survivor at the removed row's former position took it"
+    );
+    assert_eq!(wire.index_of(&survivor), former);
+}
+
+/// A confirmed rename is its own rule, and the report says so rather than
+/// calling it a survivor landing.
+#[test]
+fn a_followed_rename_is_reported_as_its_own_cursor_rule() {
+    let all = ["a.txt", "b.txt", "c.txt"];
+    let renamed_to = "zz.txt";
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(all.len());
+
+    let subject = wire.view_names()[0].clone();
+    wire.cursor_to(&subject);
+    let job = wire.submit(
+        JobSubmission::Rename {
+            from: rp(&source(&subject)),
+            to: rp(&source(renamed_to)),
+        },
+        ConflictPolicy::Fail,
+    );
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    wire.watch_created(&script, renamed_to);
+    wire.watch_removed(&script, &subject);
+
+    let report = only(wire.reconcile());
+    assert_eq!(report.cursor_outcome, CursorReconciliation::FollowedRename);
+    assert_eq!(wire.cursor_name().as_deref(), Some(renamed_to));
+}
+
+/// The race the audit flagged: the job finished before its own removal
+/// reached the listing. The landing is owed, not settled, and the report says
+/// that instead of claiming a cursor rule fired.
+#[test]
+fn a_landing_the_listing_has_not_caught_up_with_is_reported_as_waiting() {
+    let all = ["a.txt", "b.txt", "c.txt"];
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(all.len());
+
+    let subject = wire.view_names()[0].clone();
+    let survivor = wire.view_names()[1].clone();
+    wire.mark(&subject);
+    wire.cursor_to(&subject);
+    let job = wire.delete(&[&subject]);
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+
+    // Deliberately BEFORE the watch event: the row is still listed.
+    let report = only(wire.reconcile());
+    assert_eq!(report.cursor_outcome, CursorReconciliation::Waiting);
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(subject.as_str()),
+        "a cursor must never leave a row the user can still see"
+    );
+
+    // And the owed landing still settles on a later poll.
+    wire.watch_removed(&script, &subject);
+    wire.poll();
+    assert_eq!(wire.cursor_name().as_deref(), Some(survivor.as_str()));
+}
+
+/// A copy removes nothing, so it owes the cursor nothing.
+///
+/// Both halves matter. The report is the visible one: `Waiting` means "the
+/// operation is finished but its landing is not, so nothing may yet be
+/// presented as settled", which is simply false about a clean copy. The second
+/// is what a never-settling landing costs — it is retried on every poll, and
+/// when the row does eventually go for some other reason it moves the cursor
+/// out from under the operation that really removed it, which then reports a
+/// refusal instead of the rule that fired.
+#[test]
+fn a_completed_copy_owes_the_cursor_nothing_and_leaves_the_next_operation_alone() {
+    let all = ["a.txt", "b.txt", "c.txt"];
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(all.len());
+
+    let order = wire.view_names();
+    let subject = order[0].clone();
+    let survivor = order[1].clone();
+
+    // `select.toggle_at` leaves the cursor on the row it marked, so this is
+    // the ordinary "mark the current file and copy it".
+    wire.mark(&subject);
+    assert_eq!(wire.cursor_name().as_deref(), Some(subject.as_str()));
+
+    let copy = wire.copy(&[&subject], ConflictPolicy::Fail);
+    assert_eq!(wire.wait_terminal(copy), JobState::Completed);
+    let report = only(wire.reconcile());
+    assert_eq!(report.job, copy);
+    assert_eq!(
+        report.cursor_outcome,
+        CursorReconciliation::Unaffected,
+        "a copy leaves its source exactly where it is — there is no landing to owe"
+    );
+    assert_eq!(
+        names_in(&vfs, DEST_DIR),
+        vec![subject.clone()],
+        "the fixture must really have copied the file it reported on"
+    );
+
+    // Nothing touches the cursor, the sort or the filter in between, so
+    // anything the copy left owed is still live here. The same row is now
+    // removed for real, by an operation driven from the cursor.
+    let delete = wire.delete(&[&subject]);
+    assert_eq!(wire.wait_terminal(delete), JobState::Completed);
+    wire.watch_removed(&script, &subject);
+
+    let report = only(wire.reconcile());
+    assert_eq!(report.job, delete);
+    assert_eq!(
+        report.cursor_outcome,
+        CursorReconciliation::NearestSurvivor,
+        "the operation that really removed the row is the one that lands the \
+         cursor — and it must be able to say so"
+    );
+    assert_eq!(wire.cursor_name().as_deref(), Some(survivor.as_str()));
+}
+
+/// "How far did the cursor's former position slide up" counts rows that
+/// really left — not ids that still resolve.
+///
+/// A predecessor's freed slot is recycled by the very next insert, exactly as
+/// the cursor's own row's is, so an id that resolves may name a completely
+/// different object. Counting it as a survivor leaves the former position too
+/// low and lands the cursor past the survivor it belonged on.
+#[test]
+fn a_recycled_predecessor_slot_still_counts_as_removed_before_the_cursor() {
+    let all = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"];
+    let stranger = "zz.txt";
+    let vfs = tree(&all);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(all.len());
+
+    let order = wire.view_names();
+    let predecessor = order[1].clone();
+    let subject = order[2].clone();
+    let survivor = order[3].clone();
+    let renamed = order[4].clone();
+
+    // Marked in view order, so the cursor ends on the lower of the two.
+    wire.mark(&predecessor);
+    wire.mark(&subject);
+    assert_eq!(wire.cursor_name().as_deref(), Some(subject.as_str()));
+
+    let job = wire.delete(&[&predecessor, &subject]);
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+
+    // The predecessor leaves first, on its own, so its slot is the only one in
+    // the table's free list — and an unrelated rename reported as a `Created`
+    // then recycles that exact `EntryId` onto a different object.
+    wire.watch_removed(&script, &predecessor);
+    let rename = wire.submit(
+        JobSubmission::Rename {
+            from: rp(&source(&renamed)),
+            to: rp(&source(stranger)),
+        },
+        ConflictPolicy::Fail,
+    );
+    assert_eq!(wire.wait_terminal(rename), JobState::Completed);
+    wire.watch_created(&script, stranger);
+    wire.watch_removed(&script, &renamed);
+    wire.watch_removed(&script, &subject);
+
+    let report = only(wire.reconcile());
+    assert_eq!(report.cursor_outcome, CursorReconciliation::NearestSurvivor);
+    assert_eq!(
+        wire.cursor_name().as_deref(),
+        Some(survivor.as_str()),
+        "the cursor belongs on the first survivor after the removed block; a \
+         recycled slot must not be mistaken for a predecessor that stayed"
     );
 }

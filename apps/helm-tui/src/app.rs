@@ -4686,11 +4686,25 @@ fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
 }
 
 fn format_row(row: &Row, is_cursor: bool, theme: &TuiTheme) -> Line<'static> {
-    let mark = if row.selected {
-        Span::styled("* ", theme.selection)
-    } else {
-        Span::styled("  ", theme.primary)
-    };
+    // Two independent columns, because the two states are independent: a row
+    // may be marked, pending-cut, both, or neither (`Row::pending_cut`).
+    // Column one is the selection mark, column two says the owned Cut offer
+    // is still waiting to move this row — never the same glyph, and never the
+    // same style, as a mark.
+    let mark = Span::styled(
+        format!(
+            "{}{}",
+            if row.selected { '*' } else { ' ' },
+            if row.pending_cut { '~' } else { ' ' },
+        ),
+        if row.selected {
+            theme.selection
+        } else if row.pending_cut {
+            theme.warning
+        } else {
+            theme.primary
+        },
+    );
     let name_style = row_style(row, is_cursor, theme);
     let name = Span::styled(row.name.clone(), name_style);
     let size = Span::styled(format_size(row), theme.muted);
@@ -4772,6 +4786,51 @@ mod tests {
             app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
             FeedOutcome::Quit
         ));
+    }
+
+    /// Pending-cut is not selection: the panel's row marker must tell the two
+    /// apart, and must tell "both" from either one alone
+    /// (`file-interchange`: "a pending-cut state distinct from selection").
+    #[test]
+    fn a_pending_cut_row_is_marked_differently_from_a_selected_one() {
+        fn row(selected: bool, pending_cut: bool) -> Row {
+            Row {
+                name: "alpha.txt".into(),
+                size: 1,
+                is_dir: false,
+                is_symlink: false,
+                is_hidden: false,
+                mtime: None,
+                selected,
+                pending_cut,
+            }
+        }
+        fn marker(row: &Row) -> String {
+            let theme = TuiTheme::from_choice(helm_api::ThemeChoice::Dark);
+            format_row(row, false, &theme).spans[0].content.to_string()
+        }
+
+        let plain = marker(&row(false, false));
+        let selected = marker(&row(true, false));
+        let pending = marker(&row(false, true));
+        let both = marker(&row(true, true));
+
+        assert_ne!(
+            pending, plain,
+            "a pending-cut row must not read as an ordinary one"
+        );
+        assert_ne!(
+            pending, selected,
+            "pending-cut must not reuse the selection marker"
+        );
+        assert_ne!(
+            both, selected,
+            "a row that is both must not read as merely selected"
+        );
+        assert_ne!(
+            both, pending,
+            "a row that is both must not read as merely pending"
+        );
     }
 
     #[test]
@@ -8881,6 +8940,7 @@ auto_reconnect = true
                         is_hidden: false,
                         mtime: None,
                         selected: false,
+                        pending_cut: false,
                     })
                     .collect(),
                 total,
@@ -11617,6 +11677,7 @@ auto_reconnect = true
                 is_hidden: false,
                 mtime: None,
                 selected: false,
+                pending_cut: false,
             })
             .collect();
         let window = WindowResult {

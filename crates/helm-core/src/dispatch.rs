@@ -256,11 +256,21 @@ fn handle_command_core(
                 "file.clipboard_copy" | "file.clipboard_cut" | "file.copy_path" | "file.copy_names"
             ) {
                 registry.validate_args(&id, &args)?;
+                let offer = crate::workspace::clipboard_offer_for(id.as_str());
+                // The optional row address a context menu opened over a
+                // non-cursor row carries — validated above against the very
+                // schema this deserializes into.
+                let parsed: crate::command::ClipboardCaptureArgs = serde_json::from_value(args)
+                    .map_err(|error| CoreError::InvalidArguments {
+                        id: id.clone(),
+                        message: error.to_string(),
+                    })?;
                 return workspace
-                    .capture_clipboard_files(matches!(
-                        id.as_str(),
-                        "file.clipboard_copy" | "file.clipboard_cut"
-                    ))
+                    .capture_clipboard_files(
+                        matches!(id.as_str(), "file.clipboard_copy" | "file.clipboard_cut"),
+                        offer,
+                        parsed.fallback_index,
+                    )
                     .map(|files| Some(QueryResult::FileExport(files)));
             }
             if id.as_str() == "select.context_prepare" {
@@ -296,12 +306,20 @@ fn handle_command_core(
             // context this request was accepted with, recorded here where both
             // the sources and their destinations are still known.
             let capture = workspace.plan_operation_capture(&request);
+            // The paste seam (`workspace::interchange`): whether this request
+            // is the accepted paste of the owned Cut offer, decided while the
+            // request is still ours and recorded below with the id the engine
+            // answered — the same two-step, for the same reason.
+            let pastes_cut_offer = workspace.request_pastes_cut_offer(&request);
             let spec = helm_ops::JobSpec::new(request, conflict).with_error_policy(error);
             let id = engine(workspace)?
                 .clone()
                 .submit_deferred(spec)
                 .map_err(from_ops)?;
             workspace.record_operation_capture(id, capture);
+            if pastes_cut_offer {
+                workspace.record_cut_offer_paste(id);
+            }
             Ok(Some(QueryResult::JobQueued(id)))
         }
         Command::SubmitJob {
@@ -1540,7 +1558,7 @@ fn to_api_chord_resolution(resolution: Resolution) -> ApiChordResolution {
 /// onto the wire enums), and the active-view entry count (cheap: `total` is
 /// computed by [`crate::session::ListingSession::query_window`] with `len =
 /// 0`, which short-circuits before materializing any rows).
-fn tab_snapshot(tab: &Tab, find_total: Option<u64>) -> TabSnapshot {
+fn tab_snapshot(workspace: &Workspace, tab: &Tab, find_total: Option<u64>) -> TabSnapshot {
     let (sort_key, sort_direction) = tab.session().sort();
     // A fed tab's snapshot describes the find overlay: `total` is the find
     // hit count (keeping the invariant that it matches what `ListWindow`
@@ -1562,17 +1580,26 @@ fn tab_snapshot(tab: &Tab, find_total: Option<u64>) -> TabSnapshot {
         } else {
             helm_api::ListingKind::Directory
         },
+        // Bounded and read-only: one verification of this tab's single
+        // previous-copy snapshot, under one listing lock, answering the same
+        // question `select.restore_previous` would. Nothing about the
+        // snapshot itself crosses the wire (repo rule P1).
+        restore_previous_available: workspace.can_restore_previous_selection(tab.id()),
     }
 }
 
 /// Build one column's [`PaneSnapshot`].
-fn pane_snapshot(column: &PaneColumn, find_total: Option<u64>) -> PaneSnapshot {
+fn pane_snapshot(
+    workspace: &Workspace,
+    column: &PaneColumn,
+    find_total: Option<u64>,
+) -> PaneSnapshot {
     PaneSnapshot {
         side: column.side(),
         tabs: column
             .tabs()
             .iter()
-            .map(|tab| tab_snapshot(tab, find_total))
+            .map(|tab| tab_snapshot(workspace, tab, find_total))
             .collect(),
         active_tab: column.active().id(),
     }
@@ -1589,8 +1616,8 @@ fn workspace_snapshot(workspace: &Workspace) -> WorkspaceSnapshot {
     WorkspaceSnapshot {
         active_side: workspace.active_side(),
         quick_view_enabled: workspace.quick_view_enabled(),
-        left: pane_snapshot(workspace.column(PaneSide::Left), find_total),
-        right: pane_snapshot(workspace.column(PaneSide::Right), find_total),
+        left: pane_snapshot(workspace, workspace.column(PaneSide::Left), find_total),
+        right: pane_snapshot(workspace, workspace.column(PaneSide::Right), find_total),
     }
 }
 

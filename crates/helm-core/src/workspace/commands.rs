@@ -101,15 +101,16 @@
 use helm_vfs::{SftpConnectOptions, VPath, VfsError, VfsName};
 
 use crate::command::{
-    phase2a_commands, CommandId, ConnectionsConnectArgs, ConnectionsDeleteArgs,
-    ConnectionsSaveArgs, CursorToArgs, DeletePermanentArgs, FileEditArgs, FileOpenSystemArgs,
-    FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs,
-    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
-    LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
-    Registry, SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs,
-    SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs,
-    TabCloseArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs,
-    ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
+    phase2a_commands, ClipboardCaptureArgs, CommandId, ConnectionsConnectArgs,
+    ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, DeletePermanentArgs, FileEditArgs,
+    FileOpenSystemArgs, FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs,
+    LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
+    LocationsOpenArgs, LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs,
+    PaneArgs, PatternArgs, Registry, SelectContextPrepareArgs, SelectContextValidateArgs,
+    SelectRangeMoveArgs, SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
+    TabActivateArgs, TabCloseArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg,
+    ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget,
+    ViewTargetArgs,
 };
 use crate::connections::{ConnectionKind, SavedConnection};
 use crate::error::{ConfirmationSubject, CoreError, Result};
@@ -164,11 +165,25 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         "file.copy_path",
         "file.copy_names",
     ] {
-        registry.attach_handler::<NoArgs, _>(CommandId::new(id), move |ws, NoArgs| {
-            ws.capture_clipboard_files(matches!(id, "file.clipboard_copy" | "file.clipboard_cut"))?;
-            Ok(())
-        })?;
+        registry.attach_handler::<ClipboardCaptureArgs, _>(
+            CommandId::new(id),
+            move |ws, args: ClipboardCaptureArgs| {
+                ws.capture_clipboard_files(
+                    matches!(id, "file.clipboard_copy" | "file.clipboard_cut"),
+                    crate::workspace::clipboard_offer_for(id),
+                    args.fallback_index,
+                )?;
+                Ok(())
+            },
+        )?;
     }
+    registry.attach_handler::<NoArgs, _>(
+        CommandId::new("file.clipboard_offer_lost"),
+        |ws, NoArgs| {
+            ws.forget_clipboard_offer();
+            Ok(())
+        },
+    )?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("file.clipboard_paste"), |_ws, NoArgs| {
         Err(CoreError::InvalidArguments {
             id: "file.clipboard_paste".into(),
@@ -747,7 +762,10 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     // Properties dialog over a VFS-only entry is legitimate.
     for id in ["file.properties", "file.open_with"] {
         registry.attach_handler::<NoArgs, _>(CommandId::new(id), |ws, NoArgs| {
-            ws.capture_clipboard_files(false)?;
+            // `Unchanged`: these two open a dialog over the chosen set and
+            // write no clipboard offer at all, so the owned Cut offer (if
+            // any) is none of their business.
+            ws.capture_clipboard_files(false, crate::workspace::ClipboardOffer::Unchanged, None)?;
             Ok(())
         })?;
     }

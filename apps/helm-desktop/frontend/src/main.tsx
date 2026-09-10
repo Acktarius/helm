@@ -29,7 +29,7 @@ import {
   openContextMenuAfterCursorPlacement,
   type ContextMenuIntent,
 } from "./context-menu/contextMenuOrchestration";
-import { projectContextMenu } from "./context-menu/contextMenuModel";
+import { projectContextMenu, restorePreviousAvailableFor } from "./context-menu/contextMenuModel";
 import {
   CONTEXT_MENU_AUTORUN_FILE_A,
   CONTEXT_MENU_AUTORUN_FILE_B,
@@ -737,7 +737,7 @@ function App(props: AppProps) {
   // slow network share would be a real cost, not a theoretical one.
   const [revisions, setRevisions] = createStore<Record<number, number>>({});
   const clipboard = new ClipboardController({
-    gateway: coreCommands, query, native: clipboardNative,
+    gateway: coreCommands, native: clipboardNative,
     message: setMessage,
     accepted: (job) => { void queue.onJobUpdated(job); void clipboardNative.reconcile().catch(error => setMessage(String(error))); },
   });
@@ -748,6 +748,21 @@ function App(props: AppProps) {
     const pane = snapshot.active_side === "left" ? snapshot.left : snapshot.right;
     const tab = pane.tabs.find(tab => tab.tab === pane.active_tab);
     return tab == null ? null : {pane: snapshot.active_side, tab: tab.tab, path: tab.path};
+  }
+  /**
+   * Core's own answer to "would `select.restore_previous` succeed on this
+   * tab?" — `TabSnapshot.restore_previous_available`, read from the same
+   * workspace snapshot the panes render from, for the tab the menu was opened
+   * over rather than whichever tab is active now.
+   *
+   * A bounded flag and nothing else crosses: which rows would come back, and
+   * the evidence they were verified against, stay in core. False whenever the
+   * snapshot is unavailable, so the menu never offers an action that would
+   * refuse with `RestoreUnavailable`.
+   */
+  function restorePreviousAvailable(side: PaneSide, tab: number): boolean {
+    if (workspace.error != null) return false;
+    return restorePreviousAvailableFor(workspace(), side, tab);
   }
   function captureClipboardAction(source: FileSource | null = renderedFileSource(resolveActiveSide())) {
     const destination = clipboardTarget();
@@ -4264,9 +4279,16 @@ function App(props: AppProps) {
               scope == null ? undefined : formatContextMenuScope(scope)
             }
             entries={
+              // Three ways, because the roster's one availability-gated entry
+              // (Restore Previous Selection) is offered only while core says
+              // the restore would succeed. Everything else projects from the
+              // one shared registry resource exactly as before — the ordinary
+              // menu is still the plain projection, with nothing added.
               intent().scope?.parent_only === true
                 ? projectContextMenu(fnBarCommands() ?? [], { parentOnly: true })
-                : projectContextMenu(fnBarCommands() ?? [])
+                : restorePreviousAvailable(intent().side, intent().tab)
+                  ? projectContextMenu(fnBarCommands() ?? [], { restorePreviousAvailable: true })
+                  : projectContextMenu(fnBarCommands() ?? [])
             }
             onActivate={(id) => {
               // The former close-only wiring was

@@ -170,8 +170,21 @@ impl Workspace {
                 found.exit_find_view();
             }
         }
+        // The directory branch, and only it: a tab showing its own listing.
+        // The owned Cut offer's rows are ids of THIS listing, so they are
+        // handed to `Tab::query_window_with_ids`, which layers them beside
+        // the marks — same window, same lock hold, same freshness check.
+        // Decorating them out here instead would let a `Rescan` landing
+        // between these two reads paint pending-cut onto whatever now
+        // occupies those slots while the marks correctly blanked (ADR-0011,
+        // group-02 review finding 3). The find-results branch above returns
+        // before this — its rows are hits from anywhere under the search
+        // root, which this offer's ids do not name.
+        let pending: std::collections::HashSet<crate::listing::EntryId> =
+            self.pending_cut_entries(tab).into_iter().collect();
         let found = self.find_tab(tab).ok_or(CoreError::UnknownTab(tab.get()))?;
-        Ok(found.query_window(offset, len))
+        let (window, _ids) = found.query_window_with_ids(offset, len, &pending);
+        Ok(window)
     }
 
     /// Results-cursor index used when `find.jump` omits `index`.

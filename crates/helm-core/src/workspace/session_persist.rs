@@ -307,6 +307,10 @@ impl Workspace {
             last_multi_rename_apply_job: None,
             operation_captures: Vec::new(),
             previous_selections: std::collections::HashMap::new(),
+            pending_cursor_continuity: std::collections::HashMap::new(),
+            pending_cut: None,
+            next_cut_offer: 0,
+            last_reconciliations: Default::default(),
         };
         ws.apply_pending_session_rebinds();
         Ok(ws)

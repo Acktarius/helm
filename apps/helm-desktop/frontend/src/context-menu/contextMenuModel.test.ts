@@ -7,6 +7,7 @@ import {
   contextMenuSeparatorTestId,
   formatContextMenuShortcut,
   projectContextMenu,
+  restorePreviousAvailableFor,
 } from "./contextMenuModel";
 
 function command(id: string, title: string, bindings: string[] = []): CommandInfo {
@@ -29,11 +30,15 @@ const LIVE_REGISTRY: CommandInfo[] = [
   command("file.open_with", "Open With", []),
   command("file.copy_names", "Copy Names to Clipboard", []),
   command("file.properties", "Properties", []),
+  command("select.restore_previous", "Restore Previous Selection", []),
 ];
 
 describe("context-menu registry projector", () => {
   it("uses the desktop roster order while keeping live titles and bindings", () => {
-    const projected = projectContextMenu(LIVE_REGISTRY);
+    // Every roster entry offerable at once, so the projection can be compared
+    // against the WHOLE roster: `select.restore_previous` is the one entry
+    // core gates on availability, so its gate is opened here on purpose.
+    const projected = projectContextMenu(LIVE_REGISTRY, { restorePreviousAvailable: true });
     expect(projected.map((entry) => (entry.kind === "command" ? entry.id : "separator"))).toEqual(
       CONTEXT_MENU_ROSTER.map((entry) => (entry.kind === "command" ? entry.id : "separator")),
     );
@@ -69,6 +74,61 @@ describe("context-menu registry projector", () => {
         testId: "context-menu-file-copy-path",
       },
     ]);
+  });
+
+  it("offers Restore previous selection only while core says one is available", () => {
+    const ids = (options?: Parameters<typeof projectContextMenu>[1]) =>
+      projectContextMenu(LIVE_REGISTRY, options).flatMap((entry) =>
+        entry.kind === "command" ? [entry.id] : [],
+      );
+    const gated = "select.restore_previous";
+    // Registered and in the roster, but core says a restore would refuse: the
+    // pane must not offer an action that answers `RestoreUnavailable`
+    // (specs/file-panel — "expose … when available").
+    expect(ids()).not.toContain(gated);
+    expect(ids({ restorePreviousAvailable: false })).not.toContain(gated);
+    // Available: offered, with the live registry's own title — never a label
+    // the desktop invented, so it cannot start reading as a file Undo here.
+    const live = LIVE_REGISTRY.find((entry) => entry.id === gated);
+    expect(live, `fixture must carry ${gated}`).toBeDefined();
+    const available = projectContextMenu(LIVE_REGISTRY, { restorePreviousAvailable: true });
+    expect(available).toContainEqual(
+      expect.objectContaining({ kind: "command", id: gated, title: live!.title }),
+    );
+    // Gating is availability, not registration: a core that does not register
+    // the command offers nothing even while a restore would succeed.
+    const unregistered = LIVE_REGISTRY.filter((entry) => entry.id !== gated);
+    expect(
+      projectContextMenu(unregistered, { restorePreviousAvailable: true }).flatMap((entry) =>
+        entry.kind === "command" ? [entry.id] : [],
+      ),
+    ).not.toContain(gated);
+  });
+
+  it("reads restore availability from the tab the menu was opened over", () => {
+    // Discriminating fixture: on the left pane the two tabs disagree, and the
+    // right pane's same-numbered tab disagrees with the left's — so reading
+    // the wrong tab, or the wrong pane, gives a different answer rather than
+    // the same one.
+    const snapshot = {
+      left: {
+        tabs: [
+          { tab: 1, restore_previous_available: true },
+          { tab: 2, restore_previous_available: false },
+        ],
+      },
+      right: { tabs: [{ tab: 1, restore_previous_available: false }] },
+    };
+
+    expect(restorePreviousAvailableFor(snapshot, "left", 1)).toBe(true);
+    expect(restorePreviousAvailableFor(snapshot, "left", 2)).toBe(false);
+    expect(restorePreviousAvailableFor(snapshot, "right", 1)).toBe(false);
+    // No snapshot, an unknown tab, or a core that omitted the flag: never
+    // offer an action core would refuse.
+    expect(restorePreviousAvailableFor(null, "left", 1)).toBe(false);
+    expect(restorePreviousAvailableFor(snapshot, "left", 99)).toBe(false);
+    const omitted = { left: { tabs: [{ tab: 1 }] }, right: { tabs: [] } };
+    expect(restorePreviousAvailableFor(omitted, "left", 1)).toBe(false);
   });
 
   it("formats every live binding and never invents an unbound label", () => {

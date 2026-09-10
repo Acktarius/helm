@@ -9,10 +9,10 @@ Implementation pending. Dependencies and decisions are in [design.md](design.md)
 
 ## 2. Cursor and clipboard continuity
 
-- [ ] 2.1 Add failing removal/rename regressions for middle/tail rows, empty roots, parent-only directories, changed sort/filter, background pane/tab navigation and both watch/completion orders.
-- [ ] 2.2 Implement nearest-survivor and confirmed-rename cursor reconciliation using fresh verified identities; keep generic epoch reset safety.
-- [ ] 2.3 Add clipboard regressions for staging marks, partial Cut results, accepted-offer re-paste and newer clipboard ownership; wire distinct pending-cut state.
-- [ ] 2.4 Expose restore and outcome feedback in the pane through the shared gateway; update any bounded API fields, schema snapshots and CLI/TUI consumers.
+- [x] 2.1 Add failing removal/rename regressions for middle/tail rows, empty roots, parent-only directories, changed sort/filter, background pane/tab navigation and both watch/completion orders.
+- [x] 2.2 Implement nearest-survivor and confirmed-rename cursor reconciliation using fresh verified identities; keep generic epoch reset safety.
+- [x] 2.3 Add clipboard regressions for staging marks, partial Cut results, accepted-offer re-paste and newer clipboard ownership; wire distinct pending-cut state.
+- [x] 2.4 Expose restore and outcome feedback in the pane through the shared gateway; update any bounded API fields, schema snapshots and CLI/TUI consumers.
 
 ## 3. Product verification and delivery
 

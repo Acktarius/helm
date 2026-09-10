@@ -2697,6 +2697,33 @@ fn active_tab_id(
     }
 }
 
+/// Whether the pane's active tab would offer Restore previous selection —
+/// `TabSnapshot::restore_previous_available`, read through the same
+/// `Query::Workspace` [`active_tab_id`] uses.
+fn restore_previous_available(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    pane: PaneSide,
+) -> Result<bool, CliError> {
+    let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Workspace)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let snapshot = match result {
+        QueryResult::Workspace(snapshot) => snapshot,
+        other => unreachable!(
+            "Query::Workspace always answers with QueryResult::Workspace, got {other:?}"
+        ),
+    };
+    let column = match pane {
+        PaneSide::Left => snapshot.left,
+        PaneSide::Right => snapshot.right,
+    };
+    Ok(column
+        .tabs
+        .iter()
+        .find(|found| found.tab == column.active_tab)
+        .is_some_and(|found| found.restore_previous_available))
+}
+
 /// [`open_workspace_pair`] plus a bounded wait for both initial tabs to
 /// finish enumerating plus the left pane's resolved [`TabId`] — what every
 /// one-shot `ls`/`sort`/`filter` entry point needs before it can print a
@@ -3584,6 +3611,18 @@ enum Directive {
     /// `query selection-summary <pane>`: print bounded whole-selection
     /// aggregates for the pane's active tab, never the selected names.
     QuerySelectionSummary { pane: PaneSide },
+    /// `query pending-cut <pane>`: print `pending-cut: <name> <name> …`
+    /// (sorted) or `pending-cut: (none)` — the rows the owned Cut offer is
+    /// still waiting to move, read from `Row::pending_cut`.
+    QueryPendingCut { pane: PaneSide },
+    /// `query restore-previous <pane>`: print `restore-previous: available`
+    /// or `restore-previous: unavailable` from the pane's active
+    /// `TabSnapshot`, which is the signal a pane offers the action from.
+    QueryRestorePrevious { pane: PaneSide },
+    /// `query reconciliation <pane>`: print the bounded outcome of the last
+    /// completed operation on the pane's active tab as JSON, or
+    /// `reconciliation: (none)`. Counts and a job id — never a source set.
+    QueryReconciliation { pane: PaneSide },
     /// `query cursor <pane>`: print `cursor: <name>` or `cursor: (none)`.
     QueryCursor { pane: PaneSide },
     /// `query path <pane>`: print `path: <vpath>` for the pane's active tab.
@@ -3770,7 +3809,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     Ok(Directive::QuerySession)
                 }
                 "export" | "properties-route" | "destination" | "window" | "pane-chrome" | "selection-summary" | "selection" | "cursor" | "path"
-                | "listing-status" => {
+                | "listing-status" | "pending-cut" | "restore-previous" | "reconciliation" => {
                     let pane = parse_pane(it.next().unwrap_or("").trim())?;
                     Ok(match sub {
                         "export" => Directive::QueryExport { pane },
@@ -3780,6 +3819,9 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                         "pane-chrome" => Directive::QueryPaneChrome { pane },
                         "selection-summary" => Directive::QuerySelectionSummary { pane },
                         "selection" => Directive::QuerySelection { pane },
+                        "pending-cut" => Directive::QueryPendingCut { pane },
+                        "restore-previous" => Directive::QueryRestorePrevious { pane },
+                        "reconciliation" => Directive::QueryReconciliation { pane },
                         "cursor" => Directive::QueryCursor { pane },
                         "path" => Directive::QueryPath { pane },
                         "listing-status" => Directive::QueryListingStatus { pane },
@@ -3787,7 +3829,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `pane-chrome`, `selection-summary`, `selection`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `discovered-locations`, `connections`, `hotlist`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
+                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `pane-chrome`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `discovered-locations`, `connections`, `hotlist`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
@@ -4699,6 +4741,56 @@ pub fn run_workspace_with_queue(
                     println!("selection: (none)");
                 } else {
                     println!("selection: {}", names.join(" "));
+                }
+            }
+            Directive::QueryPendingCut { pane } => {
+                let window = window_for_pane(&mut ws, &ctx, pane)?;
+                let mut names: Vec<&str> = window
+                    .rows
+                    .iter()
+                    .filter(|row| row.pending_cut)
+                    .map(|row| row.name.as_str())
+                    .collect();
+                names.sort_unstable();
+                if names.is_empty() {
+                    println!("pending-cut: (none)");
+                } else {
+                    println!("pending-cut: {}", names.join(" "));
+                }
+            }
+            Directive::QueryRestorePrevious { pane } => {
+                let available = restore_previous_available(&mut ws, &ctx, pane)?;
+                println!(
+                    "restore-previous: {}",
+                    if available {
+                        "available"
+                    } else {
+                        "unavailable"
+                    }
+                );
+            }
+            Directive::QueryReconciliation { pane } => {
+                let tab = active_tab_id(&mut ws, &ctx, pane)?;
+                match ws.last_operation_reconciliation(tab) {
+                    // Counts, the job the retryable items stay discoverable
+                    // on, and the cursor rule that fired — never a path or a
+                    // captured source set (repo rule P1).
+                    Some(report) => print!(
+                        "{}",
+                        json_record(
+                            "reconciliation",
+                            &serde_json::json!({
+                                "job": report.job.get(),
+                                "outcome": format!("{:?}", report.outcome),
+                                "succeeded": report.succeeded,
+                                "retained": report.retained,
+                                "cleared": report.cleared,
+                                "captured_cursor_index": report.captured_cursor_index,
+                                "cursor_outcome": format!("{:?}", report.cursor_outcome),
+                            }),
+                        )?
+                    ),
+                    None => println!("reconciliation: (none)"),
                 }
             }
             Directive::QueryCursor { pane } => {

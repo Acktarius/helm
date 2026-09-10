@@ -295,9 +295,21 @@ expression: rendered
     "id": "file.clipboard_copy",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
-      "title": "NoArgs",
-      "type": "null"
+      "description": "Optional row address for the four clipboard capture commands (`file.clipboard_copy`, `file.clipboard_cut`, `file.copy_path`, `file.copy_names`).\n\nThe same address [`helm_api::Query::ExportFiles`] already carries, under the same name, and resolved by the same code (`Workspace::export_files`): a frontend that opened a context menu over a row that is **not** the cursor's names that row here, and the capture — and the Cut offer it stages — is about that row. Deliberately an index into the pane's rendered view rather than a set of paths: `AGENTS.md` P1 keeps the chosen set in core, and a frontend that could post its own source list would be the one deciding what a Cut is about.\n\nAdditive and optional. Omitted, `null` or `{}` all mean \"no address\", which is exactly what these commands did before it existed: the pane's chosen set, or the cursor's row when nothing is marked. A chosen set still wins — the address is the *fallback*, as its name says.\n\n`null` matters as much as it does for [`TrashArgs`]: the shipped `Ctrl+C`/`Ctrl+X` chords carry no args, so a bare chord dispatches `null`, and a type that refused it would break those bindings at keypress (and `Registry::validate_args` would refuse to let them be rebound). `deny_unknown_fields` for the same reason as [`DeletePermanentArgs`]'s: `helm-core/tests/file_commands.rs`'s generic bad-arguments probe requires `{\"name\": 42}` refused as `InvalidArguments` for every probed `file.*` command.",
+      "properties": {
+        "fallback_index": {
+          "default": null,
+          "description": "Rendered view index of the row to capture when nothing is marked. Omitted -> the cursor's row, as before.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "title": "ClipboardCaptureArgs",
+      "type": "object"
     },
     "bindings": [
       "Ctrl+C"
@@ -307,13 +319,35 @@ expression: rendered
     "id": "file.clipboard_cut",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
-      "title": "NoArgs",
-      "type": "null"
+      "description": "Optional row address for the four clipboard capture commands (`file.clipboard_copy`, `file.clipboard_cut`, `file.copy_path`, `file.copy_names`).\n\nThe same address [`helm_api::Query::ExportFiles`] already carries, under the same name, and resolved by the same code (`Workspace::export_files`): a frontend that opened a context menu over a row that is **not** the cursor's names that row here, and the capture — and the Cut offer it stages — is about that row. Deliberately an index into the pane's rendered view rather than a set of paths: `AGENTS.md` P1 keeps the chosen set in core, and a frontend that could post its own source list would be the one deciding what a Cut is about.\n\nAdditive and optional. Omitted, `null` or `{}` all mean \"no address\", which is exactly what these commands did before it existed: the pane's chosen set, or the cursor's row when nothing is marked. A chosen set still wins — the address is the *fallback*, as its name says.\n\n`null` matters as much as it does for [`TrashArgs`]: the shipped `Ctrl+C`/`Ctrl+X` chords carry no args, so a bare chord dispatches `null`, and a type that refused it would break those bindings at keypress (and `Registry::validate_args` would refuse to let them be rebound). `deny_unknown_fields` for the same reason as [`DeletePermanentArgs`]'s: `helm-core/tests/file_commands.rs`'s generic bad-arguments probe requires `{\"name\": 42}` refused as `InvalidArguments` for every probed `file.*` command.",
+      "properties": {
+        "fallback_index": {
+          "default": null,
+          "description": "Rendered view index of the row to capture when nothing is marked. Omitted -> the cursor's row, as before.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "title": "ClipboardCaptureArgs",
+      "type": "object"
     },
     "bindings": [
       "Ctrl+X"
     ]
+  },
+  {
+    "id": "file.clipboard_offer_lost",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": []
   },
   {
     "id": "file.clipboard_paste",
@@ -343,9 +377,21 @@ expression: rendered
     "id": "file.copy_names",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
-      "title": "NoArgs",
-      "type": "null"
+      "description": "Optional row address for the four clipboard capture commands (`file.clipboard_copy`, `file.clipboard_cut`, `file.copy_path`, `file.copy_names`).\n\nThe same address [`helm_api::Query::ExportFiles`] already carries, under the same name, and resolved by the same code (`Workspace::export_files`): a frontend that opened a context menu over a row that is **not** the cursor's names that row here, and the capture — and the Cut offer it stages — is about that row. Deliberately an index into the pane's rendered view rather than a set of paths: `AGENTS.md` P1 keeps the chosen set in core, and a frontend that could post its own source list would be the one deciding what a Cut is about.\n\nAdditive and optional. Omitted, `null` or `{}` all mean \"no address\", which is exactly what these commands did before it existed: the pane's chosen set, or the cursor's row when nothing is marked. A chosen set still wins — the address is the *fallback*, as its name says.\n\n`null` matters as much as it does for [`TrashArgs`]: the shipped `Ctrl+C`/`Ctrl+X` chords carry no args, so a bare chord dispatches `null`, and a type that refused it would break those bindings at keypress (and `Registry::validate_args` would refuse to let them be rebound). `deny_unknown_fields` for the same reason as [`DeletePermanentArgs`]'s: `helm-core/tests/file_commands.rs`'s generic bad-arguments probe requires `{\"name\": 42}` refused as `InvalidArguments` for every probed `file.*` command.",
+      "properties": {
+        "fallback_index": {
+          "default": null,
+          "description": "Rendered view index of the row to capture when nothing is marked. Omitted -> the cursor's row, as before.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "title": "ClipboardCaptureArgs",
+      "type": "object"
     },
     "bindings": []
   },
@@ -353,9 +399,21 @@ expression: rendered
     "id": "file.copy_path",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
-      "title": "NoArgs",
-      "type": "null"
+      "description": "Optional row address for the four clipboard capture commands (`file.clipboard_copy`, `file.clipboard_cut`, `file.copy_path`, `file.copy_names`).\n\nThe same address [`helm_api::Query::ExportFiles`] already carries, under the same name, and resolved by the same code (`Workspace::export_files`): a frontend that opened a context menu over a row that is **not** the cursor's names that row here, and the capture — and the Cut offer it stages — is about that row. Deliberately an index into the pane's rendered view rather than a set of paths: `AGENTS.md` P1 keeps the chosen set in core, and a frontend that could post its own source list would be the one deciding what a Cut is about.\n\nAdditive and optional. Omitted, `null` or `{}` all mean \"no address\", which is exactly what these commands did before it existed: the pane's chosen set, or the cursor's row when nothing is marked. A chosen set still wins — the address is the *fallback*, as its name says.\n\n`null` matters as much as it does for [`TrashArgs`]: the shipped `Ctrl+C`/`Ctrl+X` chords carry no args, so a bare chord dispatches `null`, and a type that refused it would break those bindings at keypress (and `Registry::validate_args` would refuse to let them be rebound). `deny_unknown_fields` for the same reason as [`DeletePermanentArgs`]'s: `helm-core/tests/file_commands.rs`'s generic bad-arguments probe requires `{\"name\": 42}` refused as `InvalidArguments` for every probed `file.*` command.",
+      "properties": {
+        "fallback_index": {
+          "default": null,
+          "description": "Rendered view index of the row to capture when nothing is marked. Omitted -> the cursor's row, as before.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "title": "ClipboardCaptureArgs",
+      "type": "object"
     },
     "bindings": []
   },

@@ -1078,6 +1078,9 @@ impl ListingTable {
             // requirement. `helm_core::workspace::Tab::query_window`
             // decorates a real tab's selection on top of this.
             selected: false,
+            // Nor of the clipboard: `Workspace::query_list_window` is the
+            // one place that decorates a pending Cut (`Row::pending_cut`).
+            pending_cut: false,
         })
     }
 
@@ -2353,6 +2356,7 @@ mod tests {
             is_hidden: false,
             mtime: None,
             selected: false,
+            pending_cut: false,
         }]);
         let id = table.id_at(0).expect("one row");
 
@@ -2396,6 +2400,7 @@ mod tests {
                 is_hidden: false,
                 mtime: None,
                 selected: false,
+                pending_cut: false,
             },
             Row {
                 name: "bbb".into(),
@@ -2405,6 +2410,7 @@ mod tests {
                 is_hidden: false,
                 mtime: None,
                 selected: false,
+                pending_cut: false,
             },
         ]);
         table.set_sort(SortKey::Size, SortDirection::Desc);
@@ -2682,6 +2688,7 @@ mod tests {
                 is_hidden: false,
                 mtime: None,
                 selected: false,
+                pending_cut: false,
             },
             Row {
                 name: "afile".into(),
@@ -2691,6 +2698,7 @@ mod tests {
                 is_hidden: false,
                 mtime: Some(123),
                 selected: false,
+                pending_cut: false,
             },
         ];
         let table = ListingTable::from_rows(rows);
@@ -2714,6 +2722,7 @@ mod tests {
             is_hidden: true,
             mtime: None,
             selected: false,
+            pending_cut: false,
         }];
         let mut flagged_table = ListingTable::from_rows(flagged);
         let flagged_row_ref = flagged_table
@@ -3563,6 +3572,7 @@ mod tests {
                     is_hidden: false,
                     mtime,
                     selected: false,
+                    pending_cut: false,
                 })
         }
 
@@ -3779,9 +3789,11 @@ mod tests {
             ) {
                 let table = ListingTable::from_rows(vec![
                     Row { name: a.clone(), size: 0, is_dir: false, is_symlink: false,
-                          is_hidden: false, mtime: None, selected: false, },
+                          is_hidden: false, mtime: None, selected: false,
+                          pending_cut: false, },
                     Row { name: b.clone(), size: 0, is_dir: false, is_symlink: false,
-                          is_hidden: false, mtime: None, selected: false, },
+                          is_hidden: false, mtime: None, selected: false,
+                          pending_cut: false, },
                 ]);
                 let columns = &table.columns;
                 let expected = natural_cmp(&a.to_lowercase(), &b.to_lowercase());
@@ -3820,6 +3832,7 @@ mod tests {
                         is_hidden: false,
                         mtime: Some((i % 4) as i64),
                         selected: false,
+                        pending_cut: false,
                     })
                     .collect();
 
@@ -4073,6 +4086,7 @@ mod tests {
                     is_hidden,
                     mtime,
                     selected: false,
+                    pending_cut: false,
                 })
         }
 
@@ -4283,6 +4297,7 @@ mod tests {
                         is_hidden: false,
                         mtime: None,
                         selected: false,
+                        pending_cut: false,
                     }
                 })
                 .collect()
@@ -4361,6 +4376,7 @@ mod tests {
                         is_hidden: false,
                         mtime: None,
                         selected: false,
+                        pending_cut: false,
                     }));
                 }
                 assert_eq!(
@@ -4423,6 +4439,7 @@ mod tests {
                     is_hidden: false,
                     mtime,
                     selected: false,
+                    pending_cut: false,
                 })
         }
 
@@ -4724,6 +4741,7 @@ mod tests {
                 is_hidden: false,
                 mtime: None,
                 selected: false,
+                pending_cut: false,
             },
             Row {
                 name: "reportx".into(),
@@ -4733,6 +4751,7 @@ mod tests {
                 is_hidden: false,
                 mtime: None,
                 selected: false,
+                pending_cut: false,
             },
             Row {
                 name: "unrelated".into(),
@@ -4742,6 +4761,7 @@ mod tests {
                 is_hidden: false,
                 mtime: None,
                 selected: false,
+                pending_cut: false,
             },
         ];
         let mut narrowed = ListingTable::from_rows(rows.clone());
@@ -4784,6 +4804,7 @@ mod tests {
                 is_hidden: false,
                 mtime: None,
                 selected: false,
+                pending_cut: false,
             })
             .collect();
 
@@ -4919,6 +4940,7 @@ mod tests {
                 is_hidden: false,
                 mtime: None,
                 selected: false,
+                pending_cut: false,
             })
         }
 

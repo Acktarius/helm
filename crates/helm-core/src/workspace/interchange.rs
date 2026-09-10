@@ -1,11 +1,104 @@
 //! Explicit file handoffs. Only lexical path conversion runs under the workspace lock.
+//!
+//! # The owned Cut offer
+//! A Cut is staged, not performed: `file.clipboard_cut` exports the chosen
+//! set and writes it to the native clipboard, and nothing moves until that
+//! offer is pasted. [`PendingCut`] is the product state that follows from
+//! owning such an offer — which rows are waiting to be moved, and whether the
+//! offer has already been consumed by a job (`file-interchange`'s "Pending cut
+//! is visible without becoming selection state", design decision 6 and trace
+//! correction 4).
+//!
+//! It is deliberately **not** a selection flag. A row can be marked,
+//! pending-cut, both or neither; staging preserves marks either way
+//! ([`Workspace::capture_clipboard_files`] never touches the selection set).
+//!
+//! **The OS clipboard machinery stays where it is.** `helm-platform`'s
+//! `CutTracker` remains the epoch/ownership authority and the enforcer of
+//! single consumption against the native clipboard; nothing here reads or
+//! clears a native clipboard, and nothing here can hand a caller a second
+//! consumption of an accepted offer. What lives here is the part `helm-cli`
+//! and `helm-tui` must also be able to drive (`AGENTS.md` P2): the offer's
+//! rows, its source set, and the job that consumed it.
+use std::collections::HashSet;
+
 use super::Workspace;
+use crate::listing::EntryId;
 use crate::{CoreError, Result};
 use helm_api::{
-    FileDestination, FileExport, FileExportEntry, FileTransferIntent, PaneSide, TabId, VPathRepr,
-    MAX_FILE_HANDOFF_BYTES, MAX_FILE_HANDOFF_ENTRIES,
+    FileDestination, FileExport, FileExportEntry, FileTransferIntent, JobId, PaneSide, TabId,
+    VPathRepr, MAX_FILE_HANDOFF_BYTES, MAX_FILE_HANDOFF_ENTRIES,
 };
-use helm_vfs::{VPath, VfsProvider};
+use helm_vfs::{VPath, VfsName, VfsProvider};
+
+/// Which native clipboard offer a captured export is about to become.
+///
+/// Every clipboard command resolves its chosen set through the same export
+/// ([`Workspace::capture_clipboard_files`]), so this is what tells one that
+/// stages a Cut from one that replaces the offer with something else — and
+/// from the two that are not clipboard writes at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClipboardOffer {
+    /// `file.clipboard_cut`: the exported rows become pending-cut.
+    Cut,
+    /// `file.clipboard_copy`, `file.copy_path`, `file.copy_names` — a native
+    /// clipboard write that replaces whatever offer was there, so no row
+    /// stays pending.
+    Replaced,
+    /// Not a clipboard write: `file.properties` / `file.open_with` resolve the
+    /// same chosen set only to refuse an empty or superseded pane.
+    Unchanged,
+}
+
+/// Which offer one of the four clipboard command ids stages.
+///
+/// Called only for those ids (`crate::dispatch`'s `Command::Execute` arm and
+/// `workspace::commands`' handler for the same list); any other id is not a
+/// clipboard write and must not reach this.
+pub(crate) fn clipboard_offer_for(id: &str) -> ClipboardOffer {
+    match id {
+        "file.clipboard_cut" => ClipboardOffer::Cut,
+        _ => ClipboardOffer::Replaced,
+    }
+}
+
+/// The one Cut offer Helm owns, and the rows it still holds pending.
+///
+/// **One per workspace, not one per tab.** The native clipboard holds exactly
+/// one offer at a time, so two tabs cannot each own a live Cut; a per-tab set
+/// could represent a state the clipboard it mirrors can never be in. The tab
+/// the offer was staged from is recorded instead.
+///
+/// Bounded by the export that built it: [`Workspace::capture_clipboard_files`]
+/// refuses a chosen set larger than [`MAX_FILE_HANDOFF_ENTRIES`] before it
+/// ever returns one, and a new staging replaces this whole value rather than
+/// adding to it.
+pub(super) struct PendingCut {
+    /// This offer's identity, distinct from every other offer this workspace
+    /// has staged. A job captured against an older offer must never settle —
+    /// or consume — a newer one (design decision 6's "never clear a newer
+    /// clipboard owner", in the shape core owns).
+    pub(super) offer: u64,
+    /// The offer's source paths, spelled as [`VPath::display`] spells them.
+    /// This is the offer's identity as a *paste* sees it, which is why it
+    /// survives a rescan that kills every [`EntryId`] below.
+    pub(super) sources: HashSet<String>,
+    /// The job an accepted paste of this offer submitted, if any. Set once:
+    /// a second paste of the same offer is refused and names this job rather
+    /// than submitting another destructive move.
+    pub(super) consumed: Option<JobId>,
+    /// The tab whose rows [`Self::entries`] name.
+    pub(super) tab: TabId,
+    /// The enumeration those ids belong to. Re-checked on every read: ids
+    /// from a superseded enumeration must never alias onto whatever now
+    /// occupies their slots (ADR-0011), so a rescan hides the pending state
+    /// rather than painting the wrong rows.
+    pub(super) epoch: u64,
+    /// The rows still waiting to be moved. A source the consuming job
+    /// *proved* it moved is removed here (`workspace::reconcile`'s
+    /// `settle_pending_cut`); anything not proven stays pending.
+    pub(super) entries: HashSet<EntryId>,
+}
 
 fn refused(reason: impl Into<String>) -> CoreError {
     CoreError::InvalidArguments {
@@ -67,7 +160,7 @@ fn exact_path(path: &VPath) -> Result<VPathRepr> {
 impl Workspace {
     /// Registry/headless capture uses the same atomic export as addressed UI requests.
     ///
-    /// Deliberately `&self`, and deliberately NOT routed through
+    /// Deliberately NOT routed through
     /// [`Workspace::query_list_window`]. That entry point is the *panel poll*:
     /// it runs `Tab::sync_enumeration_epoch`, which reconciles a watch
     /// `Rescan` by rebinding the cursor from its saved basename. Calling it
@@ -87,7 +180,48 @@ impl Workspace {
     /// stays where it belongs: the panel poll, and the next cursor command
     /// (`Workspace::active_tab_mut`), which is what makes the refusal
     /// transient rather than a dead pane.
-    pub(crate) fn capture_clipboard_files(&self, require_native: bool) -> Result<FileExport> {
+    ///
+    /// `offer` says which native clipboard offer the caller is about to write
+    /// from this export, and is the only reason this takes `&mut self`: a Cut
+    /// stages [`PendingCut`], and every other clipboard write replaces it.
+    /// [`Self::capture_chosen_export`], which is `&self`, still resolves the
+    /// export from the tab exactly as it stands and reconciles nothing.
+    ///
+    /// `fallback_index` is the optional row address
+    /// ([`crate::command::ClipboardCaptureArgs`]) — the same one
+    /// [`helm_api::Query::ExportFiles`] carries, resolved by the same
+    /// [`Self::export_files`]. A context menu opened over a row that is not
+    /// the cursor's names that row, and the offer this stages is about it.
+    /// `None` is what every caller passed before it existed: the chosen set,
+    /// or the cursor's row when nothing is marked. A chosen set still wins —
+    /// it is a *fallback*, and `export_files` only consults it when no row is
+    /// marked.
+    pub(crate) fn capture_clipboard_files(
+        &mut self,
+        require_native: bool,
+        offer: ClipboardOffer,
+        fallback_index: Option<u64>,
+    ) -> Result<FileExport> {
+        let export = self.capture_chosen_export(require_native, fallback_index)?;
+        // Only once the export succeeded: a refused capture (nothing chosen, a
+        // superseded generation, a provider with no native path) writes no
+        // clipboard offer at all, so it must not disturb the one already
+        // there.
+        match offer {
+            ClipboardOffer::Cut => self.stage_pending_cut(&export),
+            ClipboardOffer::Replaced => self.pending_cut = None,
+            ClipboardOffer::Unchanged => {}
+        }
+        Ok(export)
+    }
+
+    /// The chosen-set export itself — see [`Self::capture_clipboard_files`],
+    /// whose doc comment explains why this reads the tab as it stands.
+    fn capture_chosen_export(
+        &self,
+        require_native: bool,
+        fallback_index: Option<u64>,
+    ) -> Result<FileExport> {
         let pane = self.active_side();
         let tab = self.column(pane).active();
         let tab_id = tab.id();
@@ -103,9 +237,158 @@ impl Workspace {
             pane,
             tab_id,
             window.generation,
-            None,
+            fallback_index,
             require_native,
         )
+    }
+
+    /// Make `export` the owned Cut offer, replacing whatever offer was there.
+    ///
+    /// The rows are resolved from the export's own names, under one listing
+    /// lock, and only for entries that really are in this tab's directory —
+    /// a find-results export carries paths from other directories, whose
+    /// [`EntryId`]s this tab does not have. When they cannot be resolved
+    /// within the tab's current enumeration the offer is still recorded (a
+    /// paste of it must still be single-use) with no pending rows at all,
+    /// which is the same fail-closed direction the rest of this change takes.
+    fn stage_pending_cut(&mut self, export: &FileExport) {
+        let tab = self.column(export.pane).active();
+        let tab_id = tab.id();
+        let epoch = tab.enumeration_epoch();
+        let sources: HashSet<String> = export
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_str().to_owned())
+            .collect();
+        // Rows only for entries that really are in this tab's own directory.
+        // A find-results export carries hits from anywhere under the search
+        // root, and resolving one of those by basename could pin a DIFFERENT
+        // file of the same name in this listing — a basename is never proof
+        // of identity anywhere in this change.
+        let names: Vec<&str> = export
+            .entries
+            .iter()
+            .filter(|entry| {
+                let mut path = tab.path().clone();
+                path.push(VfsName::from(entry.name.as_str()));
+                path.display() == entry.path.as_str()
+            })
+            .map(|entry| entry.name.as_str())
+            .collect();
+        let (ids, found_epoch) = tab.session().resolve_basenames(&names);
+        let entries: HashSet<EntryId> = if found_epoch == epoch {
+            ids.into_iter().flatten().collect()
+        } else {
+            HashSet::new()
+        };
+        self.next_cut_offer = self.next_cut_offer.wrapping_add(1);
+        self.pending_cut = Some(PendingCut {
+            offer: self.next_cut_offer,
+            sources,
+            consumed: None,
+            tab: tab_id,
+            epoch,
+            entries,
+        });
+    }
+
+    /// The rows of `tab` the owned Cut offer still holds pending.
+    ///
+    /// Empty unless the offer was staged from `tab` and its ids still belong
+    /// to the enumeration the tab is showing — the same freshness rule
+    /// [`super::Tab::query_window`] decorates marks with, and for the same
+    /// reason: a rescan reassigns every id, so painting a stale one would mark
+    /// whatever entry now occupies that slot.
+    ///
+    /// Ids rather than rows or paths, because the caller that needs this is
+    /// the one already holding a window and its ids
+    /// (`ListingSession::query_window_with_ids`, which is what
+    /// [`super::Tab::query_window`] decorates `selected` from). Those ids
+    /// name rows of the tab's own listing, so a tab showing find results
+    /// must not decorate its hit rows from them.
+    pub fn pending_cut_entries(&self, tab: TabId) -> Vec<EntryId> {
+        let Some(pending) = self.pending_cut.as_ref() else {
+            return Vec::new();
+        };
+        if pending.tab != tab {
+            return Vec::new();
+        }
+        let Some(found) = self.find_tab(tab) else {
+            return Vec::new();
+        };
+        if found.enumeration_epoch() != pending.epoch
+            || found.session().enumeration_epoch() != pending.epoch
+        {
+            return Vec::new();
+        }
+        pending.entries.iter().copied().collect()
+    }
+
+    /// `file.clipboard_offer_lost`: Helm no longer owns the Cut offer these
+    /// rows describe, so nothing is pending any more.
+    ///
+    /// Called by the frontend that owns the OS clipboard, and only by it:
+    /// the desktop knows two things core cannot see — that a clipboard
+    /// *write* failed, so the offer never reached the clipboard at all, and
+    /// that a later ownership check found a foreign owner, so the offer has
+    /// been replaced by another application's. Both leave core describing an
+    /// offer that is not on the clipboard, and `file-interchange` says
+    /// outstanding sources stay identifiable only "until the offer is
+    /// replaced or cleared".
+    ///
+    /// Drops the offer outright rather than only its rows: an offer that
+    /// does not own the clipboard cannot be pasted, so there is no second
+    /// consumption left to refuse. Touches no mark and no file — a lost
+    /// offer is not a selection change and moves nothing.
+    pub fn forget_clipboard_offer(&mut self) {
+        self.pending_cut = None;
+    }
+
+    /// Whether `request` is a paste of the whole owned Cut offer — the one
+    /// shape that consumes it.
+    ///
+    /// Decided before submission, where the request is still ours, and
+    /// recorded after it with the id the engine answered
+    /// ([`Self::record_cut_offer_paste`]) — the same two-step
+    /// `plan_operation_capture` / `record_operation_capture` use, and for the
+    /// same reason.
+    ///
+    /// A Move that is *not* this offer (a drag-and-drop, another
+    /// application's clipboard, an explicit `ImportFiles` from a script)
+    /// leaves the offer alone: it is a different transfer, and its own
+    /// completion still settles any pending row it proves it moved.
+    pub(crate) fn request_pastes_cut_offer(&self, request: &helm_ops::JobRequest) -> bool {
+        let helm_ops::JobRequest::Move { sources, .. } = request else {
+            return false;
+        };
+        self.pending_cut.as_ref().is_some_and(|pending| {
+            pending.consumed.is_none()
+                && sources
+                    .iter()
+                    .all(|source| pending.sources.contains(&source.display()))
+        })
+    }
+
+    /// Record that `job` is the accepted paste of the owned Cut offer.
+    pub(crate) fn record_cut_offer_paste(&mut self, job: JobId) {
+        if let Some(pending) = self.pending_cut.as_mut() {
+            pending.consumed.get_or_insert(job);
+        }
+    }
+
+    /// The job that already consumed the owned Cut offer, when `paths` is
+    /// that offer being pasted a second time.
+    ///
+    /// Matched on the offer's *whole* source set, not on any single path: a
+    /// transfer that merely happens to carry one of these files (a drop, a
+    /// scripted import) is a different operation and is not refused.
+    fn cut_offer_already_pasted(&self, paths: &[VPath]) -> Option<JobId> {
+        let pending = self.pending_cut.as_ref()?;
+        let job = pending.consumed?;
+        paths
+            .iter()
+            .all(|path| pending.sources.contains(&path.display()))
+            .then_some(job)
     }
 
     pub(crate) fn export_files(
@@ -245,6 +528,21 @@ impl Workspace {
         }
         paths.sort_by(|a, b| a.segments().cmp(b.segments()));
         paths.dedup();
+        // An accepted Cut is consumed once. Re-pasting it refers to the job
+        // that already has it — including when that job failed, skipped or
+        // was cancelled partway, because a second destructive move over the
+        // same sources is exactly what must not happen (`file-interchange`'s
+        // "Partial move is not resubmitted"). The desktop's `CutTracker`
+        // refuses this before core is ever reached; this is the same refusal
+        // for every frontend that has no native clipboard to track.
+        if intent == FileTransferIntent::Move {
+            if let Some(job) = self.cut_offer_already_pasted(&paths) {
+                return Err(refused(format!(
+                    "This Cut was already pasted as job {job}; \
+                     it will not be moved a second time"
+                )));
+            }
+        }
         let dest_dir = tab.path().clone();
         Ok(match intent {
             FileTransferIntent::Copy => helm_ops::JobRequest::Copy {

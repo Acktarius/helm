@@ -25,7 +25,11 @@ const entries = [
 const exported = { ...source, directory: "/source", entries };
 
 function harness() {
-  const send = vi.fn(async (_command: unknown) => ({ JobQueued: 4 }));
+  // Captures now go through `Command::Execute`, which answers with the chosen
+  // set core resolved; imports still answer with the queued job.
+  const send = vi.fn(async (command: unknown) =>
+    "Execute" in (command as object) ? { FileExport: exported } : { JobQueued: 4 },
+  );
   const gateway = new CoreCommandGateway(send);
   const native = {
     write: vi.fn(async () => {}),
@@ -33,16 +37,14 @@ function harness() {
     finish: vi.fn(async () => {}),
     reconcile: vi.fn(async () => {}),
   };
-  const query = vi.fn(async (_q: unknown) => ({ FileExport: exported }));
   const message = vi.fn();
   const controller = new ClipboardController({
     gateway,
-    query,
     native,
     message,
     accepted: vi.fn(),
   });
-  return { controller, native, query, message };
+  return { controller, native, message, send };
 }
 
 describe("Copy Names desktop clipboard route", () => {
@@ -55,9 +57,16 @@ describe("Copy Names desktop clipboard route", () => {
 
     await h.controller.run("file.copy_names", source, destination);
 
-    expect(h.query).toHaveBeenCalledWith({
-      ExportFiles: { ...source, require_native: false },
+    // Through the command, like every other clipboard capture: a text export
+    // is a clipboard write too, and core has to learn that it replaced
+    // whatever offer was there — otherwise stale pending-cut rows stay lit.
+    // `require_native` is core's own decision from the id; it is not sent.
+    expect(h.send).toHaveBeenCalledWith({
+      Execute: { id: "file.copy_names", args: { fallback_index: source.fallback_index } },
     });
+    // That one command and nothing else: a text export is not a read plus a
+    // command, and it queues nothing.
+    expect(h.send).toHaveBeenCalledTimes(1);
     expect(h.native.write).toHaveBeenCalledWith({
       Text: entries.map((entry) => entry.name).join("\n"),
     });
@@ -72,6 +81,9 @@ describe("Copy Names desktop clipboard route", () => {
 
     await h.controller.run("file.copy_path", source, destination);
 
+    expect(h.send).toHaveBeenCalledWith({
+      Execute: { id: "file.copy_path", args: { fallback_index: source.fallback_index } },
+    });
     const expectedPaths = entries.map((entry) => entry.os_path ?? entry.path).join("\n");
     const expectedNames = entries.map((entry) => entry.name).join("\n");
     expect(expectedPaths).not.toBe(expectedNames);

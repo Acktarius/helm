@@ -54,10 +54,14 @@ function harness() {
     reconcile: vi.fn(async () => {}),
   };
   const clipboard = new ClipboardController({
-    // `capture` only orders the read against commands; running it inline is
-    // enough for a keyboard-route test.
-    gateway: { capture: <T,>(read: () => Promise<T>) => read() } as never,
-    query: async () => ({ FileExport: { ...source, directory: "/p", entries } }),
+    // Both methods only order work against other commands; running them
+    // inline is enough for a keyboard-route test. `execute` is what the
+    // clipboard capture goes through — it is the command that stages the
+    // offer in core — and it answers with the chosen set core resolved.
+    gateway: {
+      capture: <T,>(read: () => Promise<T>) => read(),
+      execute: async () => ({ FileExport: { ...source, directory: "/p", entries } }),
+    } as never,
     native,
     message: vi.fn(),
     accepted: vi.fn(),
@@ -128,7 +132,12 @@ describe("file clipboard and file-tool shortcuts yield to text-editing controls"
     expect(h.native.write).toHaveBeenCalledWith({
       Text: entries.map((entry) => entry.name).join("\n"),
     });
-    // Clipboard commands are captured by the shell, never executed in core.
+    // Clipboard commands reach core through the clipboard controller's own
+    // gateway call, never through the shell's generic `execute()` route —
+    // which is this module-level mock, and is a different function from the
+    // `gateway.execute` the controller uses. The controller owns the native
+    // action's lifetime, so a clipboard id must not also be dispatched by the
+    // ordinary command route.
     expect(executeMock).not.toHaveBeenCalled();
   });
 

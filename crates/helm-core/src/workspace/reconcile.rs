@@ -49,9 +49,44 @@
 //! is on what may be *captured*, not on what any single evidence path can
 //! prove.
 //!
-//! Reconciliation never *adds* a mark and never moves the cursor, so a rescan
-//! that cleared the tab's marks the ordinary way ([`super::Tab::adopt_epoch_of`])
-//! stays cleared: a same-name replacement is never silently re-selected.
+//! Reconciliation never *adds* a mark, so a rescan that cleared the tab's
+//! marks the ordinary way ([`super::Tab::adopt_epoch_of`]) stays cleared: a
+//! same-name replacement is never silently re-selected.
+//!
+//! # Cursor continuity
+//! The one thing it does move is the cursor, and only when the operation
+//! removed the row the cursor was on (`workspace-session`'s "Operation intent
+//! preserves useful cursor continuity"). Without it, a Move or Delete leaves
+//! `Tab::cursor` holding an id that no longer resolves — a watch-driven
+//! removal does not bump the enumeration epoch, so nothing clears it — and
+//! `workspace::cursor`'s documented rule for an absent cursor plus a relative
+//! movement is "land on the first row of the view". Delete the current file,
+//! press Down, and you are back at the top of the folder.
+//!
+//! The rules, in the order they are applied ([`Workspace::apply_cursor_continuity`]):
+//!
+//! 1. **A row still there keeps the cursor.** "Still there" means the captured
+//!    row AND the captured slot stamp still match — a resolvable id is not
+//!    proof, since a freed slot is recycled by the next insert.
+//! 2. **A confirmed rename is followed** into its new sort position, by the
+//!    destination the capture recorded and the job proved — never by a name
+//!    this module matched for itself.
+//! 3. **Otherwise the nearest survivor takes it**: the row now at the cursor's
+//!    former ordered position, or the preceding survivor when the cursor was
+//!    in the removed tail. "Former ordered position" counts the captured rows
+//!    that were ordered *before* the cursor and have since left, so removing a
+//!    marked block lands on the first survivor after it rather than on
+//!    whatever slid into the raw former index.
+//! 4. **A truly empty listing gets no cursor at all** — not an invented one,
+//!    and not the dangling id either. The synthetic parent row is not empty:
+//!    it is a legitimate last resort, reached by rule 3's own clamp.
+//!
+//! Every one of them is subject to the same guards the marks are, plus one
+//! more: a job may finish *before* the watch event carrying its own removal
+//! arrives (the audit flagged that race explicitly). Landing a cursor
+//! elsewhere while the row is still listed would move the cursor off a row the
+//! user can still see, so that case files a [`PendingCursorContinuity`] and
+//! settles on a later panel poll — or never, if the user moves first.
 //!
 //! # Where it runs
 //! [`Workspace::reconcile_completed_operations`] is pulled, not pushed. The
@@ -142,6 +177,98 @@ pub(crate) struct PendingCapture {
     /// Delete/Rename).
     is_copy: bool,
     sources: Vec<CapturedSource>,
+    cursor: Option<CapturedCursor>,
+    /// The owned Cut offer this request carries rows of, if any, and those
+    /// rows paired with their destinations — see [`CapturedOperation`] for
+    /// why they are kept apart from [`Self::sources`].
+    cut_offer: Option<u64>,
+    cut_sources: Vec<CapturedSource>,
+}
+
+/// The row the cursor was on when the operation was accepted, for the one
+/// case where the operation is about to take it away — see the module docs'
+/// "Cursor continuity".
+///
+/// Recorded only when the request actually names the cursor's own path.
+/// Anything else leaves that row where it is, and a row that stays needs no
+/// reconciliation. Deliberately independent of [`CapturedSource`]: a rename is
+/// driven from the cursor with nothing marked at all, so the cursor's
+/// source→destination pairing cannot be looked up in the captured *marks*.
+#[derive(Clone)]
+struct CapturedCursor {
+    entry: EntryId,
+    /// The identity evidence, re-checked at reconciliation — see
+    /// [`crate::session::CursorCapture`] for why a row alone is not enough.
+    row: Row,
+    stamp: u64,
+    index: u64,
+    /// The captured sources ordered before the cursor, each with its slot
+    /// stamp — see [`crate::session::CursorCapture::ordered_before`], whose
+    /// docs also record what this deliberately does not see.
+    ordered_before: Vec<(EntryId, u64)>,
+    /// Where the operation was going to put this row, spelled the way an
+    /// outcome row spells it, so [`Proof`] can be asked about it.
+    destination: String,
+    /// The destination's basename when the operation renames the row **in
+    /// place** — the one shape whose cursor can follow the operation instead
+    /// of losing its row. `None` for a removal, including a delete (whose
+    /// "destination" is the path it removes).
+    renamed_to: Option<String>,
+}
+
+/// The cursor landing a tab still owes an operation whose removal has not
+/// reached the listing yet. At most one per tab — a newer operation's intent
+/// replaces an older one's, the same way its marks do.
+pub(super) struct PendingCursorContinuity {
+    epoch: u64,
+    context_revision: u64,
+    cursor: CapturedCursor,
+}
+
+/// Which cursor rule a completed operation's reconciliation applied — the
+/// bounded half of [`OperationReconciliation`] that is about the current row
+/// rather than the marks.
+///
+/// A small enum on purpose (repo rule P1): it says which rule fired, never
+/// which row, which id, or what the captured set held. A pane uses it to
+/// decide whether the current item moved and therefore needs revealing —
+/// and, for [`Self::Waiting`], to know that the operation is finished but its
+/// landing is not, so nothing may yet be presented as settled.
+///
+/// This is also the return type of one attempt at the rules
+/// ([`Workspace::apply_cursor_continuity`]); [`Self::Waiting`] is the one
+/// variant that asks to be retried on a later panel poll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorReconciliation {
+    /// Nothing to reconcile: the operation never named the row the cursor was
+    /// on, there was no cursor, or the job did not prove it took that row
+    /// away. The cursor is exactly where the user left it.
+    Unaffected,
+    /// The cursor followed a confirmed rename into the destination the
+    /// capture recorded — never a name this module matched for itself.
+    FollowedRename,
+    /// The removed row's nearest survivor took the cursor: the row now at its
+    /// former ordered position, or the preceding survivor when the cursor was
+    /// in a removed tail (which includes the synthetic parent row).
+    NearestSurvivor,
+    /// The listing has nothing left to land on, so the tab holds no cursor at
+    /// all — not an invented one, and not the dangling id either.
+    EmptyListing,
+    /// The job is finished but the watch event carrying its removal (or its
+    /// rename's destination) has not reached the listing yet. The landing is
+    /// filed and retried on a later panel poll — or dropped, if the user
+    /// moves first.
+    Waiting,
+    /// A guard refused the landing: a rescan, newer user input, a cursor
+    /// something else has since placed, or a closed tab.
+    Superseded,
+}
+
+impl CursorReconciliation {
+    /// Whether this attempt still owes the tab a landing.
+    fn waiting(self) -> bool {
+        self == Self::Waiting
+    }
 }
 
 /// A [`PendingCapture`] with the id the engine answered with.
@@ -154,6 +281,23 @@ pub(super) struct CapturedOperation {
     cursor_index: Option<u64>,
     is_copy: bool,
     sources: Vec<CapturedSource>,
+    cursor: Option<CapturedCursor>,
+    /// The [`super::interchange::PendingCut`] offer whose rows this request
+    /// carries, and those rows paired with their destinations.
+    ///
+    /// Deliberately a second list rather than more [`Self::sources`]: those
+    /// are the operation's MARKS, and the report counts them
+    /// ([`OperationReconciliation::succeeded`]/`retained`/`cleared`). A
+    /// pending-cut row need not be marked at all — a Cut with nothing marked
+    /// stages the cursor's own row — so folding the two together would report
+    /// clearing marks that were never set.
+    ///
+    /// `cut_offer` is what stops an older job from settling a NEWER offer:
+    /// the clipboard may have been replaced while this one ran, and design
+    /// decision 6's "never clear a newer clipboard owner" is exactly that
+    /// case in the shape core owns.
+    cut_offer: Option<u64>,
+    cut_sources: Vec<CapturedSource>,
 }
 
 /// What one captured operation's terminal reconciliation did — and, when it
@@ -194,6 +338,9 @@ pub struct OperationReconciliation {
     /// The cursor's view position when the operation was accepted — the
     /// "cursor/order position" half of the captured intent.
     pub captured_cursor_index: Option<u64>,
+    /// Which cursor rule this reconciliation applied — see
+    /// [`CursorReconciliation`]. Bounded: a rule name, never a row.
+    pub cursor_outcome: CursorReconciliation,
 }
 
 /// What a terminal job proves about the sources captured for it.
@@ -216,9 +363,15 @@ enum Proof {
 
 impl Proof {
     fn covers(&self, source: &CapturedSource) -> bool {
+        self.proves(&source.destination)
+    }
+
+    /// The same question for a destination that is not a captured *mark* —
+    /// the cursor's own row, which a rename carries without marking anything.
+    fn proves(&self, destination: &str) -> bool {
         match self {
             Self::WholeJob => true,
-            Self::Rows(found) => found.contains(&source.destination),
+            Self::Rows(found) => found.contains(destination),
         }
     }
 }
@@ -289,14 +442,15 @@ fn proven_entries(sources: &[CapturedSource], proof: &Proof) -> Vec<EntryId> {
 /// under the destination directory by its own basename, a rename lands at the
 /// path it names, and a delete "lands" at the path it removes.
 ///
+/// A trash "lands" at the path it removes, exactly as a delete does — it is
+/// the ordinary recoverable delete in this product, and the engine emits the
+/// same destination-shaped outcome row for it. A multi-rename is a list of
+/// renames and pairs like one.
+///
 /// Everything else pairs nothing, and therefore captures nothing — the marks
 /// simply stay where the user put them, which is the same safe direction every
 /// other "not proven" case takes. That covers requests with no per-source
-/// destination at all (`Mkdir`, `CreateFile`, `Pack`, engine-owned undo) and,
-/// deliberately, `Trash` and `MultiRename`: their pairing is a one-liner but
-/// neither is reachable from a headless fixture here yet (trash needs the
-/// platform port; `MultiRename` has no `JobSubmission` variant), so they are
-/// left for the unit that can test them rather than shipped unproven.
+/// destination at all (`Mkdir`, `CreateFile`, `Pack`, engine-owned undo).
 fn source_destination_pairs(request: &helm_ops::JobRequest) -> Vec<(VPath, VPath)> {
     fn into_directory(destination: &VPath, source: &VPath) -> Option<(VPath, VPath)> {
         let name = source.segments().last()?;
@@ -317,11 +471,19 @@ fn source_destination_pairs(request: &helm_ops::JobRequest) -> Vec<(VPath, VPath
             .iter()
             .filter_map(|source| into_directory(destination, source))
             .collect(),
-        helm_ops::JobRequest::Delete { targets, .. } => targets
-            .iter()
-            .map(|target| (target.clone(), target.clone()))
-            .collect(),
+        helm_ops::JobRequest::Delete { targets, .. } | helm_ops::JobRequest::Trash { targets } => {
+            targets
+                .iter()
+                .map(|target| (target.clone(), target.clone()))
+                .collect()
+        }
         helm_ops::JobRequest::Rename { from, to } => vec![(from.clone(), to.clone())],
+        // A multi-rename already IS the pairing, so it is taken verbatim.
+        // Planning may park a source under a sibling temp when its
+        // destination is still occupied, but the item that finally lands is
+        // the one targeting `to` — which is what the outcome row names and
+        // therefore what proof is asked about.
+        helm_ops::JobRequest::MultiRename { pairs } => pairs.clone(),
         _ => Vec::new(),
     }
 }
@@ -333,15 +495,88 @@ fn parent_of(path: &VPath) -> Option<VPath> {
     Some(VPath::from_segments(parent.to_vec()))
 }
 
+/// What `tab`'s cursor must record for a request pairing `pairs`, or `None`
+/// when there is nothing to reconcile later.
+///
+/// `None` covers the ordinary majority: no cursor, a cursor that is not in the
+/// active view (filtered out, or already gone — neither leaves a former
+/// ordered position), and — most often — a request that does not name the
+/// cursor's own row at all, in which case that row simply stays where it is.
+///
+/// `captured` is the operation's captured mark set, and is what the recorded
+/// [`CapturedCursor::ordered_before`] is drawn from.
+///
+/// **A copy is never captured here**, for the same reason
+/// [`Workspace::capture_pending_cut`] refuses one: [`Proof`] proves the
+/// operation's DESTINATION was written, and for a copy that leaves the source
+/// row exactly where it is. Move, Delete and Rename all remove the source they
+/// name; Copy is the one shape here that does not, so it has no landing to owe
+/// and nothing to reconcile. Capturing it anyway would prove the destination,
+/// find the source still listed, and file an owed landing that can never
+/// settle — reporting [`CursorReconciliation::Waiting`] for the commonest
+/// operation there is. That also covers "copy as", whose destination lands in
+/// this same directory under a different name: the source stays, so the
+/// rename-follow below must never see it.
+fn capture_cursor(
+    tab: &Tab,
+    pairs: &[(VPath, VPath)],
+    captured: &HashSet<EntryId>,
+    is_copy: bool,
+) -> Option<CapturedCursor> {
+    if is_copy {
+        return None;
+    }
+    let (entry, observed) = tab.cursor_capture(captured)?;
+    let mut path = tab.path().clone();
+    path.push(VfsName::from(observed.row.name.as_str()));
+    let (source, destination) = pairs.iter().find(|(source, _)| *source == path)?;
+    // A destination that lands in this very directory under a DIFFERENT name
+    // is a rename in place. A delete "lands" at the path it removes, so the
+    // two paths being equal is exactly what tells a removal from a rename
+    // without this having to know the request's shape.
+    let renamed_to = (destination != source && parent_of(destination).as_ref() == Some(tab.path()))
+        .then(|| destination.segments().last().map(VfsName::display))
+        .flatten();
+    Some(CapturedCursor {
+        entry,
+        row: observed.row,
+        stamp: observed.stamp,
+        index: observed.index,
+        ordered_before: observed.ordered_before,
+        destination: destination.display(),
+        renamed_to,
+    })
+}
+
+/// The view index a removed current row's cursor lands on, or `None` when the
+/// listing has nothing left to land on.
+///
+/// `removed_before` is how far the former position itself slid up: every
+/// captured row that was ordered before the cursor and has since left the
+/// listing moved it one place toward the start. Landing past the end means the
+/// cursor was in a removed tail, which takes the preceding survivor — the last
+/// surviving row.
+fn survivor_index(former_index: u64, removed_before: u64, total: u64) -> Option<u64> {
+    if total == 0 {
+        return None;
+    }
+    Some(former_index.saturating_sub(removed_before).min(total - 1))
+}
+
 impl Workspace {
     /// Capture the marks and the view context behind a request that is about
     /// to be submitted, or `None` when there is nothing to reconcile later.
     ///
-    /// `None` covers every ordinary "this is not a marked operation" case: a
-    /// request shape with no per-source destination, sources that are not in
-    /// any open tab, a tab whose ids belong to a superseded enumeration, and
-    /// a cursor-only operation with no marks at all. Capturing nothing is
-    /// always safe — the marks simply stay where the user put them.
+    /// `None` covers every ordinary "this operation has nothing to reconcile"
+    /// case: a request shape with no per-source destination, sources that are
+    /// not in any open tab, a tab whose ids belong to a superseded
+    /// enumeration, and a request that names neither a mark nor the row the
+    /// cursor is on. Capturing nothing is always safe — the marks simply stay
+    /// where the user put them, and so does the cursor.
+    ///
+    /// A cursor-only operation *is* captured: a rename is driven from the
+    /// cursor with nothing marked at all, and the cursor contract still owes
+    /// it a landing (see the module docs' "Cursor continuity").
     pub(crate) fn plan_operation_capture(
         &self,
         request: &helm_ops::JobRequest,
@@ -369,6 +604,92 @@ impl Workspace {
         // mark would report clearing it twice. First pairing wins, which for
         // every shape captured here means the same destination anyway.
         let mut seen: HashSet<EntryId> = HashSet::new();
+        for (source, destination) in &pairs {
+            if sources.len() >= MAX_CAPTURED_SOURCES {
+                break;
+            }
+            if let Some(entry) = by_path.get(&source.display()) {
+                if !seen.insert(*entry) {
+                    continue;
+                }
+                sources.push(CapturedSource {
+                    entry: *entry,
+                    destination: destination.display(),
+                });
+            }
+        }
+        let cursor = capture_cursor(tab, &pairs, &seen, is_copy);
+        // A Cut staged with nothing marked pins the cursor's own row, so a
+        // paste of it can carry pending rows with no marks and no captured
+        // cursor at all. That is still worth capturing: its completion is
+        // what ends the pending state.
+        let (cut_offer, cut_sources) = self.capture_pending_cut(tab, &pairs, is_copy);
+        if sources.is_empty() && cursor.is_none() && cut_sources.is_empty() {
+            return None;
+        }
+        Some(PendingCapture {
+            tab: tab.id(),
+            epoch: tab.enumeration_epoch(),
+            selection_revision: tab.selection_revision(),
+            context_revision: tab.context_revision(),
+            cursor_index: tab.cursor_view_index(),
+            is_copy,
+            sources,
+            cursor,
+            cut_offer,
+            cut_sources,
+        })
+    }
+
+    /// The owned Cut offer's rows that `pairs` moves, paired with where they
+    /// were going — the pending-cut half of [`Self::plan_operation_capture`].
+    ///
+    /// `None`/empty whenever the offer cannot be spoken for: no offer, an
+    /// offer staged from another tab, an offer whose ids belong to a
+    /// superseded enumeration, or a request that carries none of its rows.
+    /// Capturing nothing simply leaves those rows pending, which is the same
+    /// safe direction every other "not proven" case takes.
+    ///
+    /// **A copy is never captured here.** Only a *moved* source loses its
+    /// pending state (`file-interchange`: "Completed moved sources SHALL lose
+    /// that state"), and [`Proof`] proves that the operation's DESTINATION
+    /// was written — which for a copy leaves the source exactly where it is,
+    /// still on the clipboard, still waiting to be moved. Move, Delete and
+    /// Rename all remove the source they name; Copy is the one shape here
+    /// that does not.
+    fn capture_pending_cut(
+        &self,
+        tab: &Tab,
+        pairs: &[(VPath, VPath)],
+        is_copy: bool,
+    ) -> (Option<u64>, Vec<CapturedSource>) {
+        let none = (None, Vec::new());
+        if is_copy {
+            return none;
+        }
+        let Some(pending) = self.pending_cut.as_ref() else {
+            return none;
+        };
+        if pending.tab != tab.id() || pending.epoch != tab.enumeration_epoch() {
+            return none;
+        }
+        let ids: Vec<EntryId> = pending.entries.iter().copied().collect();
+        // One lock hold, refused outright when the ids belong to an
+        // enumeration a `Rescan` has superseded — exactly as the marks are
+        // read above.
+        let Some(rows) = tab.session().ids_and_rows_within_epoch(pending.epoch, &ids) else {
+            return none;
+        };
+        let by_path: HashMap<String, EntryId> = rows
+            .into_iter()
+            .map(|(entry, row, _stamp)| {
+                let mut path = tab.path().clone();
+                path.push(VfsName::from(row.name.as_str()));
+                (path.display(), entry)
+            })
+            .collect();
+        let mut sources = Vec::new();
+        let mut seen: HashSet<EntryId> = HashSet::new();
         for (source, destination) in pairs {
             if sources.len() >= MAX_CAPTURED_SOURCES {
                 break;
@@ -384,17 +705,9 @@ impl Workspace {
             }
         }
         if sources.is_empty() {
-            return None;
+            return none;
         }
-        Some(PendingCapture {
-            tab: tab.id(),
-            epoch: tab.enumeration_epoch(),
-            selection_revision: tab.selection_revision(),
-            context_revision: tab.context_revision(),
-            cursor_index: tab.cursor_view_index(),
-            is_copy,
-            sources,
-        })
+        (Some(pending.offer), sources)
     }
 
     /// File a planned capture under the id the engine answered with.
@@ -417,6 +730,9 @@ impl Workspace {
             cursor_index: pending.cursor_index,
             is_copy: pending.is_copy,
             sources: pending.sources,
+            cursor: pending.cursor,
+            cut_offer: pending.cut_offer,
+            cut_sources: pending.cut_sources,
         });
     }
 
@@ -428,7 +744,11 @@ impl Workspace {
     /// idempotent — a capture reconciles exactly once and is then dropped.
     /// A capture whose job the engine no longer knows is dropped too: nothing
     /// can prove its sources succeeded, so its marks stay for good.
+    ///
+    /// Cursor landings that were still waiting on a watch event settle here
+    /// too, before anything else — see this module's "Cursor continuity".
     pub fn reconcile_completed_operations(&mut self) -> Vec<OperationReconciliation> {
+        self.resolve_pending_cursor_continuity();
         if self.operation_captures.is_empty() {
             return Vec::new();
         }
@@ -447,13 +767,37 @@ impl Workspace {
                     } else {
                         Proof::Rows(proven_destinations(&engine, &capture))
                     };
-                    reports.push(self.apply_reconciliation(capture, &proof));
+                    let report = self.apply_reconciliation(capture, &proof);
+                    // Retained for the tab so a frontend that was not the one
+                    // polling can still read it — see
+                    // `Workspace::last_operation_reconciliation`.
+                    self.last_reconciliations.insert(report.tab, report);
+                    reports.push(report);
                 }
                 None => {}
             }
         }
         self.operation_captures = still_running;
         reports
+    }
+
+    /// The last completed operation's bounded outcome for `tab`, or `None`
+    /// when none has completed since the tab opened.
+    ///
+    /// This is the pane's "what did that job do to my marks and cursor"
+    /// answer, and it is deliberately all a frontend gets: counts, the cursor
+    /// rule that fired, and the job id. **The retryable and identity-uncertain
+    /// items stay on the existing job surface** — `Query::Job`,
+    /// `Query::FileOutcomeWindow`, `Query::JobErrors` — reached through
+    /// [`OperationReconciliation::job`]. Nothing here duplicates job status,
+    /// and a non-zero [`OperationReconciliation::retained`] is precisely the
+    /// signal that says the job is *not* to be presented as simply done.
+    ///
+    /// Read-only: reconciliation itself runs from the panel poll
+    /// ([`Self::reconcile_completed_operations`]), so a caller that never
+    /// polls a window sees `None` until it does.
+    pub fn last_operation_reconciliation(&self, tab: TabId) -> Option<OperationReconciliation> {
+        self.last_reconciliations.get(&tab).copied()
     }
 
     /// The tab currently showing `path`: the active one if it is, otherwise
@@ -503,7 +847,23 @@ impl Workspace {
             retained: capture.sources.len() as u64 - succeeded,
             cleared: 0,
             captured_cursor_index: capture.cursor_index,
+            // The value every early return below keeps: an operation that
+            // never captured the cursor had nothing to reconcile about it,
+            // and one that did but was refused by a guard was superseded.
+            // The two `begin_cursor_continuity` calls overwrite it with the
+            // rule that actually fired.
+            cursor_outcome: if capture.cursor.is_none() {
+                CursorReconciliation::Unaffected
+            } else {
+                CursorReconciliation::Superseded
+            },
         };
+        // Before the guards below, because pending-cut is NOT selection
+        // state: the guards protect the user's own marks and view context
+        // from being overwritten by a job that finished after they moved on,
+        // and a source the job proved it moved is simply gone from the disk
+        // whatever the marks have done meanwhile.
+        self.settle_pending_cut(&capture, proof);
         let Some(tab) = self.find_tab_mut(capture.tab) else {
             report.outcome = ReconciliationOutcome::TabGone;
             return report;
@@ -520,7 +880,17 @@ impl Workspace {
             return report;
         }
         if tab.selection_revision() != capture.selection_revision {
+            // The cursor contract is about the user's VIEW context, not their
+            // marks: design decision 4 guards it on "moved the cursor, changed
+            // sort/filter, navigated or switched the originating tab's
+            // context", none of which is a mark. So a job whose marks went
+            // stale still owes the cursor its landing — provided the view
+            // context really did stay put.
+            let context_held = tab.context_revision() == capture.context_revision;
             report.outcome = ReconciliationOutcome::SupersededBySelection;
+            if context_held {
+                report.cursor_outcome = self.begin_cursor_continuity(&capture, proof);
+            }
             return report;
         }
         if tab.context_revision() != capture.context_revision {
@@ -551,7 +921,214 @@ impl Workspace {
                 },
             );
         }
+        report.cursor_outcome = self.begin_cursor_continuity(&capture, proof);
         report
+    }
+
+    /// End the pending-cut state of every row this terminal job *proved* it
+    /// moved (`file-interchange`'s "Completed moved sources SHALL lose that
+    /// state; outstanding sources SHALL remain identifiable").
+    ///
+    /// The same [`Proof`] a mark is cleared on, deliberately not a second
+    /// notion of "did this actually go away": a failed, skipped, cancelled or
+    /// unproven source stays pending, and stays visible as something still
+    /// waiting to be moved.
+    ///
+    /// The offer identity is what makes this safe against a clipboard that
+    /// moved on. If the user staged a new Cut while this job ran, the offer
+    /// this capture recorded is no longer the one Helm owns, and a completion
+    /// must not reach into a newer owner's state — design decision 6's
+    /// "never clear a newer clipboard owner", which the desktop enforces
+    /// against the OS clipboard itself (`CutTracker::clear_candidate`) and
+    /// this enforces over the product state.
+    ///
+    /// The offer itself is kept even once nothing is pending: it is what
+    /// makes a second paste of an accepted Cut refer to the job that already
+    /// consumed it rather than submit another move.
+    fn settle_pending_cut(&mut self, capture: &CapturedOperation, proof: &Proof) {
+        let Some(pending) = self.pending_cut.as_mut() else {
+            return;
+        };
+        if capture.cut_offer != Some(pending.offer)
+            || pending.tab != capture.tab
+            || pending.epoch != capture.epoch
+        {
+            return;
+        }
+        for source in &capture.cut_sources {
+            if proof.covers(source) {
+                pending.entries.remove(&source.entry);
+            }
+        }
+    }
+
+    /// Give this capture's cursor its landing, or file the intent when the
+    /// listing has not caught up with the operation yet.
+    ///
+    /// Nothing happens unless the job *proved* it took the cursor's row away —
+    /// the same [`Proof`] a mark is cleared on, deliberately not a second
+    /// notion of "did this actually go away". A failed, skipped, cancelled or
+    /// unproven source leaves the cursor exactly where the user left it, which
+    /// is the same safe direction every other "not proven" case takes.
+    fn begin_cursor_continuity(
+        &mut self,
+        capture: &CapturedOperation,
+        proof: &Proof,
+    ) -> CursorReconciliation {
+        let Some(cursor) = capture.cursor.as_ref() else {
+            return CursorReconciliation::Unaffected;
+        };
+        if !proof.proves(&cursor.destination) {
+            return CursorReconciliation::Unaffected;
+        }
+        let outcome = self.apply_cursor_continuity(capture.tab, capture.epoch, cursor);
+        if outcome.waiting() {
+            // At most one per tab, newest wins — the same bound, and the same
+            // reason, as the previous-copy selection snapshot beside it.
+            self.pending_cursor_continuity.insert(
+                capture.tab,
+                PendingCursorContinuity {
+                    epoch: capture.epoch,
+                    context_revision: capture.context_revision,
+                    cursor: cursor.clone(),
+                },
+            );
+        }
+        outcome
+    }
+
+    /// Re-try the cursor landings whose removal (or whose rename's
+    /// destination) had not reached the listing when their job finished.
+    ///
+    /// Runs from [`Self::reconcile_completed_operations`], which the panel
+    /// poll calls — the same pulled, lazy path everything else in this module
+    /// hangs off. An intent that never settles costs one bounded lock hold per
+    /// poll and is dropped the moment the user's own context moves, which any
+    /// interaction with that tab does.
+    fn resolve_pending_cursor_continuity(&mut self) {
+        if self.pending_cursor_continuity.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending_cursor_continuity);
+        let mut waiting = HashMap::new();
+        for (tab_id, intent) in pending {
+            let Some((epoch, context_revision)) = self
+                .find_tab(tab_id)
+                .map(|tab| (tab.enumeration_epoch(), tab.context_revision()))
+            else {
+                continue;
+            };
+            // Newer user input still wins, however long the watch event took.
+            if epoch != intent.epoch || context_revision != intent.context_revision {
+                continue;
+            }
+            if self
+                .apply_cursor_continuity(tab_id, intent.epoch, &intent.cursor)
+                .waiting()
+            {
+                waiting.insert(tab_id, intent);
+            }
+        }
+        self.pending_cursor_continuity = waiting;
+    }
+
+    /// One attempt at the cursor rules — see the module docs' "Cursor
+    /// continuity" for the rules themselves and the order they apply in.
+    ///
+    /// Never activates a pane or a tab, and never reads or writes the *active*
+    /// tab as such: everything goes through the originating [`TabId`], so
+    /// reconciling a background tab moves that tab's cursor and nothing else.
+    fn apply_cursor_continuity(
+        &mut self,
+        tab_id: TabId,
+        epoch: u64,
+        cursor: &CapturedCursor,
+    ) -> CursorReconciliation {
+        let Some(tab) = self.find_tab_mut(tab_id) else {
+            return CursorReconciliation::Superseded;
+        };
+        // Both epochs, exactly as `apply_reconciliation` compares them: an id
+        // from a superseded enumeration is dead, and the ordinary epoch reset
+        // (`Tab::sync_enumeration_epoch`, including its basename rebind) is
+        // left to do its own job untouched.
+        if tab.enumeration_epoch() != epoch || tab.session().enumeration_epoch() != epoch {
+            return CursorReconciliation::Superseded;
+        }
+        // Something else has placed the cursor since — a queued navigation
+        // landing, a rescan's rebind, another operation's continuity. That is
+        // not this operation's cursor any more.
+        if tab.cursor() != Some(cursor.entry) {
+            return CursorReconciliation::Superseded;
+        }
+        let Some(found) = tab
+            .session()
+            .ids_and_rows_within_epoch(epoch, &[cursor.entry])
+        else {
+            return CursorReconciliation::Superseded;
+        };
+        // Fresh verified identity, not a resolvable id: a freed slot is
+        // recycled by the very next insert, so an id that still resolves may
+        // name a completely different object (design decision 5).
+        let still_listed = found
+            .into_iter()
+            .any(|(_, row, stamp)| row == cursor.row && stamp == cursor.stamp);
+        if still_listed {
+            // The job is finished, but the watch event carrying its removal
+            // has not landed. Moving now would move the cursor off a row the
+            // user can still see.
+            return CursorReconciliation::Waiting;
+        }
+        if let Some(name) = cursor.renamed_to.as_deref() {
+            let (ids, found_epoch) = tab.session().resolve_basenames(&[name]);
+            if found_epoch != epoch {
+                return CursorReconciliation::Superseded;
+            }
+            return match ids.into_iter().next().flatten() {
+                Some(id) => {
+                    tab.set_reconciled_cursor(Some(id));
+                    CursorReconciliation::FollowedRename
+                }
+                // The destination's own watch event has not landed yet.
+                None => CursorReconciliation::Waiting,
+            };
+        }
+        let stamps: HashMap<EntryId, u64> = cursor.ordered_before.iter().copied().collect();
+        let ids: Vec<EntryId> = cursor.ordered_before.iter().map(|(id, _)| *id).collect();
+        let Some(present) = tab.session().ids_and_rows_within_epoch(epoch, &ids) else {
+            return CursorReconciliation::Superseded;
+        };
+        // Same rule as the cursor's own row three lines up, and for the same
+        // reason: a predecessor whose slot was freed and recycled still
+        // resolves, but it is not the row that was ordered before the cursor.
+        // Counting it as a survivor would leave the former position too low
+        // and land past the survivor the cursor belongs on.
+        let stayed = present
+            .iter()
+            .filter(|(id, _, stamp)| stamps.get(id) == Some(stamp))
+            .count() as u64;
+        let removed_before = cursor.ordered_before.len() as u64 - stayed;
+        let former = cursor.index.saturating_sub(removed_before);
+        let (id, total, found_epoch) = tab.session().resolve_id_at_with_total(former);
+        if found_epoch != epoch {
+            return CursorReconciliation::Superseded;
+        }
+        let Some(landing) = survivor_index(cursor.index, removed_before, total) else {
+            // A truly empty listing gets no invented cursor — and no dangling
+            // id left behind either.
+            tab.set_reconciled_cursor(None);
+            return CursorReconciliation::EmptyListing;
+        };
+        if landing == former && id.is_some() {
+            tab.set_reconciled_cursor(id);
+            return CursorReconciliation::NearestSurvivor;
+        }
+        // The cursor was in a removed tail: the preceding survivor takes it.
+        let (last, found_epoch) = tab.session().resolve_id_at(landing);
+        if found_epoch == epoch && last.is_some() {
+            tab.set_reconciled_cursor(last);
+            return CursorReconciliation::NearestSurvivor;
+        }
+        CursorReconciliation::Superseded
     }
 
     /// `select.restore_previous`: replace the active tab's marks with the
@@ -571,6 +1148,42 @@ impl Workspace {
         // (`Workspace::active_tab_mut`), so a landed-but-unadopted rescan is
         // visible before the epoch comparison below rather than after it.
         let tab_id = self.active_tab_mut().id();
+        let verified = self.verified_previous_selection(tab_id)?;
+        let tab = self
+            .find_tab_mut(tab_id)
+            .ok_or(CoreError::UnknownTab(tab_id.get()))?;
+        *tab.selection_mut() = verified;
+        Ok(())
+    }
+
+    /// Whether `select.restore_previous` on `tab` would succeed right now —
+    /// the bounded signal [`helm_api::SelectionSummary::restore_previous_available`]
+    /// carries, and the only thing about the snapshot that ever crosses the
+    /// frontend API.
+    ///
+    /// Runs the very same verification the command runs and throws the
+    /// result away, so the flag and the command cannot disagree about a tab.
+    /// Read-only: a pane asking whether to offer the action must not change
+    /// what the action would then do.
+    pub fn can_restore_previous_selection(&self, tab: TabId) -> bool {
+        self.verified_previous_selection(tab).is_ok()
+    }
+
+    /// The sources of `tab`'s previous completed-copy selection that can
+    /// still be verified against the listing as it stands, or the refusal
+    /// that says why none can.
+    ///
+    /// The one place the snapshot is ever judged, shared by
+    /// [`Self::restore_previous_selection`] (which applies what it returns)
+    /// and [`Self::can_restore_previous_selection`] (which only asks whether
+    /// it returns anything).
+    ///
+    /// Deliberately `&self`: it adopts no epoch and clears no mark, so the
+    /// availability query is free of side effects. A rescan that has landed
+    /// but which the tab has not adopted yet is still refused — the epoch
+    /// comparison below passes in that window, but the read under the
+    /// listing lock does not.
+    fn verified_previous_selection(&self, tab_id: TabId) -> Result<HashSet<EntryId>> {
         let Some(snapshot) = self.previous_selections.get(&tab_id) else {
             return Err(CoreError::RestoreUnavailable(
                 "no previous selection is available for this tab".to_owned(),
@@ -580,7 +1193,9 @@ impl Workspace {
         let captured = snapshot.entries.clone();
         let ids: Vec<EntryId> = captured.iter().map(|(id, _, _)| *id).collect();
 
-        let tab = self.active_tab_mut();
+        let tab = self
+            .find_tab(tab_id)
+            .ok_or(CoreError::UnknownTab(tab_id.get()))?;
         if tab.enumeration_epoch() != epoch {
             return Err(CoreError::RestoreUnavailable(
                 "the source listing has changed since the copy completed".to_owned(),
@@ -624,8 +1239,7 @@ impl Workspace {
                 "none of the previously copied sources can be verified".to_owned(),
             ));
         }
-        *tab.selection_mut() = verified;
-        Ok(())
+        Ok(verified)
     }
 }
 
@@ -662,6 +1276,14 @@ fn proven_destinations(engine: &helm_ops::Engine, capture: &CapturedOperation) -
         .sources
         .iter()
         .map(|source| source.destination.clone())
+        // The cursor's own row need not be marked at all (a rename is driven
+        // from the cursor), so its destination is asked about in its own right.
+        .chain(
+            capture
+                .cursor
+                .iter()
+                .map(|cursor| cursor.destination.clone()),
+        )
         .collect();
     let mut found = HashSet::new();
     let mut offset = 0u64;
@@ -833,6 +1455,35 @@ mod tests {
         );
 
         assert_eq!(found, wanted(&[mine]));
+    }
+
+    /// The cursor rule's boundaries, stated once on the pure function the
+    /// landing goes through. The fixture is a six-row view whose rows are
+    /// named by index, so every expectation below is a position in it.
+    #[test]
+    fn the_survivor_a_removed_cursor_lands_on_is_its_former_position_among_survivors() {
+        let total = 6u64;
+
+        // Nothing before the cursor went: the survivor that slid into its own
+        // index takes it.
+        assert_eq!(survivor_index(2, 0, total - 1), Some(2));
+
+        // A marked block covering the cursor and two rows above it: the raw
+        // former index would now point two rows PAST the nearest survivor.
+        let removed_before = 2;
+        assert_eq!(
+            survivor_index(3, removed_before, total - 3),
+            Some(3 - removed_before),
+            "the former position slides up by every removed row that was before it"
+        );
+
+        // The cursor was in the removed tail — there is no survivor at or
+        // after its former position, so the last surviving row takes it.
+        let survivors = 4;
+        assert_eq!(survivor_index(5, 1, survivors), Some(survivors - 1));
+
+        // And a listing with nothing left invents nothing.
+        assert_eq!(survivor_index(3, 3, 0), None);
     }
 
     /// The load-bearing case. Outcome rows carry the destination, so a

@@ -254,6 +254,9 @@ fn row_from(row_ref: crate::listing::RowRef<'_>) -> Row {
         // `ListingTable::row_for`'s matching note. Callers that need a
         // selection-decorated row go through `workspace::Tab::query_window`.
         selected: false,
+        // Nor of the owned Cut offer, which is the workspace's, not the
+        // session's — `Workspace::query_list_window` decorates it.
+        pending_cut: false,
     }
 }
 
@@ -653,6 +656,43 @@ pub(crate) struct KeyboardRangeView {
     pub(crate) markable: Vec<bool>,
     pub(crate) epoch: u64,
     pub(crate) cursor: Option<usize>,
+}
+
+/// One atomic observation of the cursor for operation capture
+/// (`workspace::reconcile`), taken under a single table lock.
+pub(crate) struct CursorCapture {
+    /// The row the cursor named, and the insert stamp of the slot it named it
+    /// through. Both are re-read at reconciliation and both must still match:
+    /// the row is the cheap gate, the **stamp is what decides**, because a
+    /// freed slot is recycled by the very next insert and the row that lands
+    /// in it can compare exactly equal (see [`crate::ListingTable::slot_stamp`]).
+    pub(crate) row: Row,
+    pub(crate) stamp: u64,
+    /// The cursor's position in the active view at submission — the "former
+    /// ordered position" the cursor contract lands on when its row goes away.
+    pub(crate) index: u64,
+    /// The captured sources the view ordered BEFORE the cursor, each with the
+    /// insert stamp of the slot it occupied. However many of these have since
+    /// left the listing is how far the former position itself slid up, which
+    /// is what makes the landing the *nearest* survivor rather than whatever
+    /// ended up at the raw former index.
+    ///
+    /// The stamp is here for the same reason it is on the cursor's own row: a
+    /// freed slot is recycled by the very next insert, so an id that still
+    /// resolves may name a different object, and counting it as a survivor
+    /// would leave the former position too low.
+    ///
+    /// **Known limitation, deliberate.** Only the operation's own captured
+    /// sources are recorded, so a row that was ordered before the cursor and
+    /// left the listing without ever being marked — a foreign application's
+    /// paste, an external tool, another Helm pane — counts zero. The landing
+    /// then clamps to the last survivor instead of the first survivor after
+    /// the removed block: still a survivor, never a stale id, but not the
+    /// former ordered position. Recording the whole prefix instead would be
+    /// unbounded (a cursor can sit 100k rows down), and recording a bounded
+    /// window of it would *regress* the ordinary case of marks scattered far
+    /// above the cursor, which the captured set gets exactly right today.
+    pub(crate) ordered_before: Vec<(EntryId, u64)>,
 }
 
 /// One atomic row observation for context-menu prepare.
@@ -1204,6 +1244,50 @@ impl ListingSession {
                 })
                 .collect(),
         )
+    }
+
+    /// Everything cursor continuity has to record about the cursor at
+    /// operation submission, from ONE acquisition of the table lock — see
+    /// [`CursorCapture`] for what each part is for.
+    ///
+    /// `None` when the enumeration has moved on (the same refusal
+    /// [`Self::ids_and_rows_within_epoch`] makes, and for the same reason) or
+    /// when `cursor` is not in the active view at all — filtered out, or
+    /// already gone. Neither leaves a "former ordered position" to reconcile
+    /// against later, so there is nothing honest to capture.
+    ///
+    /// One pass over the active view, stopping at the cursor: the ids ordered
+    /// after it are irrelevant, because only removals *before* the cursor can
+    /// shift where its former position lands among the survivors.
+    pub(crate) fn cursor_capture_within_epoch(
+        &self,
+        expected_epoch: u64,
+        cursor: EntryId,
+        marked: &HashSet<EntryId>,
+    ) -> Option<CursorCapture> {
+        let table = lock_or_recover(&self.shared.table);
+        if self.shared.enumeration_epoch.load(Ordering::SeqCst) != expected_epoch {
+            return None;
+        }
+        let mut ordered_before = Vec::new();
+        let mut index = None;
+        for (at, id) in table.view_ids().into_iter().enumerate() {
+            if id == cursor {
+                index = Some(at as u64);
+                break;
+            }
+            if marked.contains(&id) {
+                if let Some(stamp) = table.slot_stamp(id) {
+                    ordered_before.push((id, stamp));
+                }
+            }
+        }
+        Some(CursorCapture {
+            row: row_from(table.get(cursor)?),
+            stamp: table.slot_stamp(cursor)?,
+            index: index?,
+            ordered_before,
+        })
     }
 
     /// Resolve `names` to the ids currently naming them in the active view,

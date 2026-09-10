@@ -1306,6 +1306,60 @@ impl<'de> Deserialize<'de> for DeletePermanentArgs {
     }
 }
 
+/// Optional row address for the four clipboard capture commands
+/// (`file.clipboard_copy`, `file.clipboard_cut`, `file.copy_path`,
+/// `file.copy_names`).
+///
+/// The same address [`helm_api::Query::ExportFiles`] already carries, under
+/// the same name, and resolved by the same code
+/// (`Workspace::export_files`): a frontend that opened a context menu over a
+/// row that is **not** the cursor's names that row here, and the capture —
+/// and the Cut offer it stages — is about that row. Deliberately an index
+/// into the pane's rendered view rather than a set of paths: `AGENTS.md` P1
+/// keeps the chosen set in core, and a frontend that could post its own
+/// source list would be the one deciding what a Cut is about.
+///
+/// Additive and optional. Omitted, `null` or `{}` all mean "no address",
+/// which is exactly what these commands did before it existed: the pane's
+/// chosen set, or the cursor's row when nothing is marked. A chosen set
+/// still wins — the address is the *fallback*, as its name says.
+///
+/// `null` matters as much as it does for [`TrashArgs`]: the shipped
+/// `Ctrl+C`/`Ctrl+X` chords carry no args, so a bare chord dispatches
+/// `null`, and a type that refused it would break those bindings at
+/// keypress (and `Registry::validate_args` would refuse to let them be
+/// rebound). `deny_unknown_fields` for the same reason as
+/// [`DeletePermanentArgs`]'s: `helm-core/tests/file_commands.rs`'s generic
+/// bad-arguments probe requires `{"name": 42}` refused as
+/// `InvalidArguments` for every probed `file.*` command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
+pub struct ClipboardCaptureArgs {
+    /// Rendered view index of the row to capture when nothing is marked.
+    /// Omitted -> the cursor's row, as before.
+    #[serde(default)]
+    pub fallback_index: Option<u64>,
+}
+
+impl<'de> Deserialize<'de> for ClipboardCaptureArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            #[serde(default)]
+            fallback_index: Option<u64>,
+        }
+        let raw = Option::<Raw>::deserialize(deserializer)?;
+        Ok(match raw {
+            None => Self::default(),
+            Some(r) => Self {
+                fallback_index: r.fallback_index,
+            },
+        })
+    }
+}
+
 /// Switch viewer mode on an open session (`view.set_mode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ViewSetModeArgs {

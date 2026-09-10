@@ -207,18 +207,22 @@ pub enum CoreError {
     /// none of its captured sources can still be verified against the
     /// current listing.
     ///
-    /// No dedicated [`helm_api::ApiErrorKind`] exists for this yet, so
-    /// `classify` falls back to the GENERIC refusal kind
-    /// [`helm_api::ApiErrorKind::InvalidArguments`] — the same fallback the
-    /// [`Self::InvalidNameRegex`] arm below makes for the same reason.
+    /// Classifies as its own [`helm_api::ApiErrorKind::RestoreUnavailable`]
+    /// (task 2.4). It no longer borrows the GENERIC refusal kind
+    /// [`helm_api::ApiErrorKind::InvalidArguments`] — the command takes no
+    /// arguments, so nothing about the caller's request was wrong.
     ///
     /// Deliberately not [`helm_api::ApiErrorKind::ContextScopeStale`], which
     /// was the first attempt: that kind means "a context-menu scope token no
     /// longer matches", and its recovery is to re-prepare that scope — an
     /// action with nothing to do with restoring marks. Borrowing a *specific*
     /// kind that means something else is worse than a generic one, because a
-    /// frontend branching on it does the wrong thing silently. The `reason`
-    /// and hint carry the real meaning until `helm-api` gains its own kind.
+    /// frontend branching on it does the wrong thing silently.
+    ///
+    /// A frontend should not normally reach this at all: it reads
+    /// [`helm_api::SelectionSummary::restore_previous_available`] and offers
+    /// the action only when that is true. This is the refusal for the race
+    /// between the two, and for callers that never ask.
     #[error("no previous selection can be restored: {0}")]
     RestoreUnavailable(String),
     /// Task 3.1 (`workspace-operations-redesign`): a job-addressed
@@ -832,15 +836,12 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some("select an entry, or move the cursor onto one"),
         ),
         CoreError::Ops(_) => (Kind::Ops, None, None),
-        // No dedicated `ApiErrorKind` exists yet for a restore refusal (see
-        // this variant's own doc comment), so it classifies as the GENERIC
-        // refusal kind — the same fallback the `InvalidNameRegex` arm below
-        // makes. Never `ContextScopeStale`: that kind tells a frontend to
-        // re-prepare a context-menu scope, which is not the recovery for
-        // "there is no previous selection to restore". Task 2.4 owns the
-        // dedicated kind.
+        // Its own kind, not the generic refusal it borrowed while none
+        // existed (task 2.4). Never `ContextScopeStale`: that kind tells a
+        // frontend to re-prepare a context-menu scope, which is not the
+        // recovery for "there is no previous selection to restore".
         CoreError::RestoreUnavailable(_) => (
-            Kind::InvalidArguments,
+            Kind::RestoreUnavailable,
             None,
             Some("re-check availability before restoring, or re-select manually"),
         ),

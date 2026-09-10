@@ -47,9 +47,9 @@
 //! inside that popup rather than via its own top-level chord.
 
 use super::args::{
-    ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs,
-    DeletePermanentArgs, FileEditArgs, FileOpenSystemArgs, FindJumpArgs, FindStartArgs,
-    HotlistTargetArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
+    ClipboardCaptureArgs, ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs,
+    CursorToArgs, DeletePermanentArgs, FileEditArgs, FileOpenSystemArgs, FindJumpArgs,
+    FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
     LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
     LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
     SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs,
@@ -427,13 +427,13 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             Some("F6"),
         ),
-        CommandMeta::new::<NoArgs>(
+        CommandMeta::new::<ClipboardCaptureArgs>(
             CommandId::new("file.clipboard_copy"),
             "Copy Files to Clipboard",
             Category::File,
             Some("Ctrl+C"),
         ),
-        CommandMeta::new::<NoArgs>(
+        CommandMeta::new::<ClipboardCaptureArgs>(
             CommandId::new("file.clipboard_cut"),
             "Cut Files to Clipboard",
             Category::File,
@@ -445,13 +445,35 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             Some("Ctrl+V"),
         ),
+        // `pane-operation-reconciliation` task 2.4: the frontend that owns
+        // the OS clipboard reports that Helm's Cut offer never reached it (a
+        // failed clipboard write) or no longer owns it (a foreign owner found
+        // at reconciliation), which ends the pending-cut state
+        // (`Workspace::forget_clipboard_offer`). Not a user-facing action —
+        // no default chord, and nothing to bind one to.
+        //
+        // `Category::Panel`, not `Category::File`, and deliberately: that
+        // category is "file operations that go through the operation queue",
+        // and this one queues nothing, exports nothing and touches no file.
+        // What it changes is pane row state — the pending-cut decoration
+        // `Row::pending_cut` carries. The catalog already separates id family
+        // from category where the two disagree (`shell.open_terminal` is
+        // `Category::Panel`; `queue.resume_recovered` is `Category::File`),
+        // and the id stays in the `file.clipboard_*` family because that is
+        // the offer it is about.
         CommandMeta::new::<NoArgs>(
+            CommandId::new("file.clipboard_offer_lost"),
+            "Clipboard Cut Offer Lost",
+            Category::Panel,
+            None,
+        ),
+        CommandMeta::new::<ClipboardCaptureArgs>(
             CommandId::new("file.copy_path"),
             "Copy Path to Clipboard",
             Category::File,
             None,
         ),
-        CommandMeta::new::<NoArgs>(
+        CommandMeta::new::<ClipboardCaptureArgs>(
             CommandId::new("file.copy_names"),
             "Copy Names to Clipboard",
             Category::File,
@@ -1619,8 +1641,18 @@ mod tests {
     /// Copy Path remains enumerable and unbound by default. The API returns
     /// a coherent chosen-set export, and desktop writes native clipboard text.
     /// The vanilla-tc preset retains its Ctrl+P binding.
+    ///
+    /// `pane-operation-reconciliation` task 2.4: the four capture commands
+    /// now register [`ClipboardCaptureArgs`] — the optional row address a
+    /// context menu opened over a non-cursor row carries, the same
+    /// `fallback_index` `Query::ExportFiles` has. Still dispatchable and
+    /// bindable with no arguments at all, which is what a bare chord sends,
+    /// so the change is additive on the wire — proven end to end by
+    /// `helm-core/tests/pending_cut.rs`'s
+    /// `the_clipboard_row_address_is_optional_and_never_beats_a_chosen_set`,
+    /// which dispatches these ids with `null`, `{}` and an address.
     #[test]
-    fn file_copy_path_is_enumerable_with_no_args_and_no_default_binding() {
+    fn file_copy_path_is_enumerable_with_an_optional_row_address_and_no_default_binding() {
         let registry = build_registry();
         let meta = registry
             .enumerate()
@@ -1630,9 +1662,16 @@ mod tests {
         assert_eq!(meta.title, "Copy Path to Clipboard");
         assert_eq!(meta.category, Category::File);
         assert_eq!(meta.default_binding, None);
+        let capture_schema = schemars::gen::SchemaGenerator::default()
+            .into_root_schema_for::<ClipboardCaptureArgs>();
+        assert_eq!(meta.args_schema, capture_schema);
         let no_args_schema =
             schemars::gen::SchemaGenerator::default().into_root_schema_for::<NoArgs>();
-        assert_eq!(meta.args_schema, no_args_schema);
+        assert_ne!(
+            meta.args_schema, no_args_schema,
+            "the row address must really be on the registered schema, not just \
+             accepted by the handler"
+        );
 
         let ranked = registry.fuzzy_match("Copy Path");
         assert!(

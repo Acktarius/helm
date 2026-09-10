@@ -1853,6 +1853,35 @@ img.row__icon {
 .row--symlink .row__icon { color: var(--entry-symlink); }
 .row--hidden { opacity: 0.6; }
 
+/* Pending cut is a THIRD channel, deliberately none of the other two:
+   selection is a fill, the cursor is an outline, and a row waiting to be
+   moved is dimmed with a dashed leading edge plus its own badge. A row can
+   be marked, pending-cut, both or neither, so none of these may collide
+   (`file-interchange`: "a pending-cut state distinct from selection"). The
+   dim is intentionally the same language a cut item uses in every file
+   manager: still here, already spoken for. */
+.row--pending-cut .row__name,
+.row--pending-cut .row__extension,
+.row--pending-cut .row__icon {
+  opacity: 0.55;
+}
+
+.row--pending-cut {
+  box-shadow: inset 3px 0 0 var(--accent-edge, var(--accent));
+}
+
+.row__cut {
+  flex: none;
+  margin-inline-start: 0.5em;
+  padding: 0 0.4em;
+  border: 1px dashed var(--accent);
+  border-radius: 3px;
+  color: var(--accent);
+  font-size: 0.85em;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
 /* Selection is a fill, the cursor is an outline. Deliberately different
    channels: a TC user moves the cursor through a multi-row selection, and a
    UI that renders both as a fill makes the selection unreadable. The

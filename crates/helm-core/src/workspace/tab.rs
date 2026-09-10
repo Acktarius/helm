@@ -444,9 +444,46 @@ impl Tab {
     /// of [`Self::cursor`] goes through here (or through
     /// [`Self::set_cursor_to_basename`], which already knows the name).
     fn record_cursor(&mut self, id: Option<EntryId>) {
+        self.write_cursor(id);
+        self.touch_context();
+    }
+
+    /// The cursor a terminal operation reconciled onto this tab
+    /// (`workspace::reconcile`'s cursor continuity), written **without**
+    /// bumping [`Self::context_revision`].
+    ///
+    /// The context revision answers exactly one question: "has the USER moved
+    /// on since this operation was submitted". Reconciliation is not the user,
+    /// and a bump here would make every other capture still waiting on this
+    /// tab — a second job finishing a moment later, or this tab's own pending
+    /// continuity — report itself superseded by a cursor move that was really
+    /// its own sibling's.
+    pub(super) fn set_reconciled_cursor(&mut self, id: Option<EntryId>) {
+        self.write_cursor(id);
+    }
+
+    /// The id/basename pair itself, shared by both writers above.
+    fn write_cursor(&mut self, id: Option<EntryId>) {
         self.cursor = id;
         self.cursor_basename = id.and_then(|id| self.session.entry(id)).map(|row| row.name);
-        self.touch_context();
+    }
+
+    /// What an operation submitted from this tab must record about its
+    /// cursor, or `None` when there is no cursor in the active view to
+    /// reconcile against later — see
+    /// [`ListingSession::cursor_capture_within_epoch`].
+    ///
+    /// `captured` is the operation's own captured source set, and is what
+    /// [`crate::session::CursorCapture::ordered_before`] is drawn from.
+    pub(super) fn cursor_capture(
+        &self,
+        captured: &HashSet<EntryId>,
+    ) -> Option<(EntryId, crate::session::CursorCapture)> {
+        let cursor = self.cursor?;
+        let capture =
+            self.session
+                .cursor_capture_within_epoch(self.enumeration_epoch, cursor, captured)?;
+        Some((cursor, capture))
     }
 
     /// The cursor's position in the CURRENT active view (post sort and
@@ -492,16 +529,44 @@ impl Tab {
     /// (a batch landing between separately-locked calls attaching
     /// `selected` to the wrong row) this avoids by construction.
     pub fn query_window(&self, offset: u64, len: u32) -> WindowResult {
+        self.query_window_with_ids(offset, len, &HashSet::new()).0
+    }
+
+    /// [`Self::query_window`] plus the [`EntryId`] each returned row belongs
+    /// to, from the same single lock hold.
+    ///
+    /// Exists for one caller: [`super::Workspace::query_list_window`], which
+    /// resolves the owned Cut offer's rows
+    /// ([`super::Workspace::pending_cut_entries`]) — workspace state this tab
+    /// does not hold — and passes them in as `pending_cut`. They are layered
+    /// here, beside `selected`, rather than by that caller, because both
+    /// decorations must answer the SAME freshness question about the SAME
+    /// window: an [`EntryId`] is a bare slot index, and a set resolved by an
+    /// earlier read is exactly the stale-id hazard of ADR-0011 (group-02
+    /// review finding 3). The ids still go back to the caller, which is what
+    /// keeps this to one lock hold instead of one per row.
+    ///
+    /// `pending_cut` empty means "no offer for this tab" — every caller but
+    /// the panel poll passes exactly that.
+    pub(super) fn query_window_with_ids(
+        &self,
+        offset: u64,
+        len: u32,
+        pending_cut: &HashSet<EntryId>,
+    ) -> (WindowResult, Vec<EntryId>) {
         let (mut window, ids) = self.session.query_window_with_ids(offset, len);
         // Same rule as [`Self::cursor_view_index`]: between a rescan and the
-        // tab's next reconciliation, stale selection ids must not alias onto
-        // whatever entries now occupy their slots — decorate nothing.
+        // tab's next reconciliation, stale ids must not alias onto whatever
+        // entries now occupy their slots — decorate nothing. Marks and the
+        // Cut offer's rows are both id sets carried across that boundary, so
+        // one check gates both: they go blank together or neither does.
         let fresh = self.enumeration_epoch == self.session.enumeration_epoch();
         for (row, id) in window.rows.iter_mut().zip(ids.iter()) {
             row.selected = fresh && self.selection.contains(id);
+            row.pending_cut = fresh && pending_cut.contains(id);
         }
         window.cursor_index = self.cursor_view_index();
-        window
+        (window, ids)
     }
 
     /// Mutable access to the selection set, for group 6's selection
@@ -1095,6 +1160,78 @@ mod tests {
         // Reconciling without the entry present falls back to absent.
         assert!(tab.sync_enumeration_epoch());
         assert_eq!(tab.cursor(), None, "a vanished basename leaves no cursor");
+    }
+
+    /// The same superseded-id rule, for the owned Cut offer's rows.
+    ///
+    /// `pending_cut` is decorated from ids
+    /// (`Workspace::pending_cut_entries`) resolved by a *separate* read, so a
+    /// `Rescan` can land between that read and this one. An `EntryId` is a
+    /// bare slot index, so a set carried across it names whatever now
+    /// occupies those slots — here `zzz.txt`, which was never cut. The
+    /// decoration is therefore layered inside this call, under the SAME
+    /// freshness check `selected` uses: both go blank together or neither
+    /// does. (ADR-0011; group-02 review finding 3.)
+    #[test]
+    fn a_stale_pending_cut_set_does_not_alias_between_rescan_and_reconcile() {
+        let path = vp("/a");
+        let initial = FakeVfs::builder().dir("/a").file("/a/f_old.txt", 1).build();
+        let current = FakeVfs::builder().dir("/a").file("/a/zzz.txt", 1).build();
+        let (provider, script) = two_phase(initial, current, &path);
+        let clock = LocalTestClock::new();
+
+        let session =
+            ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                .expect("open_with_watch must succeed");
+        assert!(wait_for(|| session.is_complete(), Duration::from_secs(5)));
+
+        let mut tab = Tab::new(TabId::new(1), path.clone(), session);
+        let staged_id = tab.session().id_at(0).expect("f_old.txt at index 0");
+        let staged_name = tab
+            .session()
+            .entry(staged_id)
+            .map(|row| row.name)
+            .expect("the staged row must exist before the rescan");
+        // Both decorations start from the same id, so the assertions below
+        // compare two things that really did agree a moment ago.
+        tab.selection_mut().insert(staged_id);
+        let pending: HashSet<EntryId> = [staged_id].into_iter().collect();
+
+        let (before, _) = tab.query_window_with_ids(0, 10, &pending);
+        assert_eq!(before.rows.len(), 1);
+        assert_eq!(before.rows[0].name, staged_name);
+        assert!(
+            before.rows[0].pending_cut && before.rows[0].selected,
+            "the fixture must start with the row both marked and pending"
+        );
+
+        script.emit(helm_vfs::WatchEvent {
+            path: path.clone(),
+            kind: helm_vfs::WatchEventKind::Rescan,
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        clock.advance(Duration::from_millis(100));
+        assert!(wait_for(
+            || tab.session().enumeration_epoch() > 0,
+            Duration::from_secs(5)
+        ));
+
+        let (window, _) = tab.query_window_with_ids(0, 10, &pending);
+        assert_eq!(window.rows.len(), 1);
+        assert_ne!(
+            window.rows[0].name, staged_name,
+            "slot 0 must now name a DIFFERENT file, or this proves nothing"
+        );
+        assert!(
+            window.rows.iter().all(|row| !row.pending_cut),
+            "an unreconciled Cut offer must not paint pending-cut onto whatever \
+             now occupies its slots"
+        );
+        assert!(
+            window.rows.iter().all(|row| !row.selected),
+            "and the marks it was staged beside must blank on the same rows, \
+             out of the same freshness check"
+        );
     }
 
     /// Restore must land the cursor on the SAME FILE at its NEW position,

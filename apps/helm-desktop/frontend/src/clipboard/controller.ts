@@ -1,4 +1,4 @@
-import type { FileDestination, FileSource, Query, QueryResult } from "../generated/api";
+import type { FileDestination, FileSource } from "../generated/api";
 import type { CoreCommandGateway } from "../coreCommandGateway";
 export interface NativeFiles { paths: string[]; cut: boolean }
 export type NativeWrite = {Files: NativeFiles} | {Text: string};
@@ -11,7 +11,6 @@ export interface ClipboardNative {
 }
 interface Dependencies {
   gateway: CoreCommandGateway;
-  query: (query: Query) => Promise<QueryResult>;
   native: ClipboardNative;
   message: (text: string) => void;
   accepted: (job: number, cut: boolean) => void;
@@ -52,8 +51,18 @@ export class ClipboardController {
       } else {
         if (source === null || source.source_id === 0) throw new Error("The rendered file source is unavailable; wait for the pane and try again.");
         const native = !TEXT_EXPORTS.includes(id);
-        const result = await this.deps.gateway.capture(() => this.deps.query({ExportFiles: {...source, require_native: native}}));
-        if (!("FileExport" in result)) throw new Error("The source capture was unavailable.");
+        // The COMMAND, not `Query::ExportFiles`. Both resolve the same chosen
+        // set, but only the command stages the offer in core: a Cut makes its
+        // rows pending (`file-interchange`'s "Pending cut is visible without
+        // becoming selection state") and every other clipboard write replaces
+        // whatever offer was there, which is what drops stale pending rows.
+        // A capture that only *read* left both states inert in this shell.
+        // `fallback_index` is the same optional row address the query carries,
+        // so a context-menu Cut on a row that is not the cursor's addresses
+        // that row. `require_native` is not sent: core derives it from the id,
+        // the same split `TEXT_EXPORTS` makes here.
+        const result = await this.deps.gateway.execute(id, {fallback_index: source.fallback_index});
+        if (result === null || !("FileExport" in result)) throw new Error("The source capture was unavailable.");
         if (!native) {
           // Copy Names exports the exact captured `name`; Copy Path the
           // OS-accessible location. Neither is derived from the other.

@@ -836,6 +836,17 @@ export function FilePanel(props: FilePanelProps) {
                         aria-label={entry().row.name}
                         title={entry().row.name}
                         aria-selected={entry().row.selected}
+                        /* Pending-cut is NOT selection, so it must not touch
+                           `aria-selected` or the row's own label. It gets its
+                           own description instead, pointing at the badge
+                           rendered inside the row — `file-interchange`
+                           requires the state to carry an accessible
+                           description, and `aria-label` on the option
+                           overrides child text, so a bare span would be
+                           silent. */
+                        aria-describedby={entry().row.pending_cut
+                          ? `${virtualOptionMetadata(props.side, entry(), listingTotal()).id}-cut`
+                          : undefined}
                         aria-posinset={virtualOptionMetadata(props.side, entry(), listingTotal()).posInSet}
                         aria-setsize={virtualOptionMetadata(props.side, entry(), listingTotal()).setSize}
                         /* One diffed effect owns every dynamic class. A reactive
@@ -847,6 +858,7 @@ export function FilePanel(props: FilePanelProps) {
                         classList={{
                           [roleClass(entry().row)]: true,
                           "row--selected": entry().row.selected,
+                          "row--pending-cut": entry().row.pending_cut,
                           "row--cursor": displayedCursorIndex() === entry().index,
                           "row--hidden": entry().row.is_hidden,
                         }}
@@ -898,6 +910,19 @@ export function FilePanel(props: FilePanelProps) {
                             src={themedArt(iconPaths().get(fileTypeKey(entry().row)))}
                           />
                           <span class="row__name">{entry().row.name}</span>
+                          {/* Its own appearance and its own words — never the
+                              selected style and never the selected aria text.
+                              "Waiting" on purpose: a staged Cut has removed
+                              nothing, and a pasted one is not finished until
+                              core proves each source moved. */}
+                          <Show when={entry().row.pending_cut}>
+                            <span
+                              class="row__cut"
+                              id={`${virtualOptionMetadata(props.side, entry(), listingTotal()).id}-cut`}
+                            >
+                              Pending cut — waiting to be moved
+                            </span>
+                          </Show>
                         </span>
                         <span class="row__extension">{fileNameParts(entry().row).extension}</span>
                         <span class="row__size">{formatSize(entry().row)}</span>

@@ -6,21 +6,37 @@ const destination = {pane:"right" as const, tab:3, path:"/destination"};
 const exported = { ...source, directory:"/source", entries:[{name:"a.txt",path:"/source/a.txt",os_path:"/source/a.txt"}] };
 function deferred<T>() { let resolve!:(value:T)=>void; const promise=new Promise<T>(r=>{resolve=r}); return {promise,resolve}; }
 function harness() {
- const send=vi.fn(async (_command:unknown)=>({JobQueued:4}));
+ // Captures now go through `Command::Execute`, which answers with the chosen
+ // set core resolved; imports still answer with the queued job.
+ const send=vi.fn(async (command:unknown)=>("Execute" in (command as object)?{FileExport:exported}:{JobQueued:4}));
  const gateway=new CoreCommandGateway(send);
  const native={write:vi.fn(async()=>{}), read:vi.fn(async()=>({Offer:{lease:1,files:{paths:["/source/a.txt"],cut:true}}})),finish:vi.fn(async()=>{}),reconcile:vi.fn(async()=>{})};
- const query=vi.fn(async (_q:unknown)=>({FileExport:exported}));
  const message=vi.fn();
- const controller=new ClipboardController({gateway,query,native,message,accepted:vi.fn()});
- return {controller,gateway,send,native,query,message};
+ const controller=new ClipboardController({gateway,native,message,accepted:vi.fn()});
+ return {controller,gateway,send,native,message};
 }
 describe("native clipboard orchestration",()=>{
- it("captures the rendered source before an asynchronous write and never rebuilds from new pane rows",async()=>{
+ it("captures the rendered source through the command that stages the offer, before an asynchronous write",async()=>{
   const h=harness();
   await h.controller.run("file.clipboard_cut",source,destination);
-  expect(h.query).toHaveBeenCalledWith({ExportFiles:{...source,require_native:true}});
+  // The COMMAND, not `Query::ExportFiles`: only the command stages the Cut
+  // offer in core, which is what makes the source rows pending-cut
+  // (`file-interchange`). A capture that only read left that state inert.
+  expect(h.send).toHaveBeenCalledWith({Execute:{id:"file.clipboard_cut",args:{fallback_index:source.fallback_index}}});
   expect(h.native.write).toHaveBeenCalledWith({Files:{paths:["/source/a.txt"],cut:true}});
-  expect(h.send).not.toHaveBeenCalled();
+  // That one command and nothing else crossed the boundary: the capture is
+  // not a read plus a command, and it submits no job of its own.
+  expect(h.send).toHaveBeenCalledTimes(1);
+ });
+ it("addresses the row the capture names, not whichever row the cursor is on",async()=>{
+  const h=harness();
+  // A context menu opened over a row that is not the cursor's renders a source
+  // carrying that row's index. Deliberately different from `source`'s, so a
+  // controller that dropped the address — or hardcoded one — fails here.
+  const addressed={...source,fallback_index:7};
+  expect(addressed.fallback_index).not.toBe(source.fallback_index);
+  await h.controller.run("file.clipboard_cut",addressed,destination);
+  expect(h.send).toHaveBeenCalledWith({Execute:{id:"file.clipboard_cut",args:{fallback_index:addressed.fallback_index}}});
  });
  it("holds only clipboard busy while owner read is pending; concurrent Paste creates one queued job",async()=>{
   const h=harness(); const waiting=deferred<any>(); h.native.read.mockReturnValueOnce(waiting.promise);
@@ -48,9 +64,12 @@ describe("native clipboard orchestration",()=>{
  });
  it("writes exact chosen paths as native text and refuses missing rendered identity",async()=>{
   const h=harness(); await h.controller.run("file.copy_path",source,destination);
+  expect(h.send).toHaveBeenCalledWith({Execute:{id:"file.copy_path",args:{fallback_index:source.fallback_index}}});
   expect(h.native.write).toHaveBeenCalledWith({Text:"/source/a.txt"});
   await h.controller.run("file.clipboard_copy",null,destination);
-  expect(h.query).toHaveBeenCalledTimes(1);
+  // The refused run captured nothing at all: still the one command the
+  // Copy Path above sent, and no second one for the missing identity.
+  expect(h.send).toHaveBeenCalledTimes(1);
   expect(h.message).toHaveBeenLastCalledWith(expect.stringContaining("rendered"));
  });
 });
