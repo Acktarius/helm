@@ -1,4 +1,4 @@
-<!-- forge-brief-specs-hash:9f69123736df70da -->
+<!-- forge-brief-specs-hash:36874cec8c086c92 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -42,8 +42,9 @@ plainly which files are still waiting to be cut.</p>
       is removed, the highlight lands on whatever now sits in that spot, or on
       the row just above it. In a folder emptied down to nothing, the pane
       keeps keyboard focus but shows no highlight, rather than inventing one.</li>
-  <li><b>Rename keeps the file under the cursor.</b> Rename something to a name
-      that sorts elsewhere and the highlight follows it to its new position.</li>
+  <li><b>Verified rename keeps the file under the cursor.</b> When the provider
+      supplies usable object identity, the highlight follows the renamed file
+      to its new sorted position.</li>
   <li><b>Cut looks like cut.</b> Files staged with Cut get their own visible
       "pending" look — separate from being ticked — with a description screen
       readers can announce. Files that finish moving lose it; the rest stay
@@ -63,11 +64,12 @@ still match, it clears the ticks for the files that genuinely succeeded and
 moves the cursor. If you have changed anything in the meantime, it leaves your
 state alone and just reports the outcome.</p>
 <p>Identity is the hard part. Row IDs are only valid within one scan of a
-folder; a refresh throws them away. So after a refresh, reconciliation
-re-resolves the files it recorded against fresh evidence from the storage
-provider. A matching filename on its own is <i>not</i> accepted as proof — a
-file that was deleted and replaced by a different file of the same name stays
-unmarked, and its retryable outcome stays visible in the job list.</p>
+folder; a generic refresh invalidates captured continuity and the saved Restore
+selection. Within the same scan, completion verifies submission-time row and slot
+identity before changing marks or saving Restore sources. Rename additionally
+requires matching provider object identity. A matching filename alone proves
+nothing: a replacement never enters Restore, and retryable outcomes remain
+visible in the job list.</p>
 <pre class="mermaid">
 flowchart TD
   Submit[You submit Copy / Move / Delete / Rename] --> Capture[Rust records sources, cursor, revisions]
@@ -85,7 +87,7 @@ flowchart TD
   <tr><td>Copy finishes</td><td>Sources stay ticked</td><td>Succeeded sources untick; failures stay ticked</td></tr>
   <tr><td>Wanted the ticks back</td><td>Re-tick by hand</td><td>Restore previous selection</td></tr>
   <tr><td>Move/delete the highlighted row</td><td>No highlight; Down restarts at the top</td><td>Highlight moves to the nearest surviving row</td></tr>
-  <tr><td>Rename the highlighted row</td><td>Highlight lost after re-sort</td><td>Highlight follows the renamed file</td></tr>
+  <tr><td>Rename the highlighted row</td><td>Highlight lost after re-sort</td><td>Highlight follows the renamed file when provider identity verifies it</td></tr>
   <tr><td>Cut, then look at the pane</td><td>Looks the same as ticked</td><td>Distinct pending-cut appearance</td></tr>
 </table>
 
@@ -93,10 +95,10 @@ flowchart TD
 <ul>
   <li>Folder-watch events and job completion can arrive in either order. Both
       orders are tested; the wrong order must not clear the wrong marks.</li>
-  <li>Not every storage backend can prove a file is the same object after a
-      refresh. Where it cannot, Helm deliberately does nothing rather than
-      guessing — the native verification has to name which providers were
-      confirmed, and the report says plainly which were not.</li>
+  <li>Not every storage backend supplies usable rename identity. Local Unix
+      support is verified; other providers decline unverified continuity.
+      Generic refresh always invalidates old identities. The report separates
+      Linux runtime evidence from Windows/macOS compile-only checks.</li>
   <li>Two jobs finishing close together must not undo each other. They compare
       recorded revisions before touching anything.</li>
   <li>"Pending cut" could be mistaken for "selected". It gets its own look and
@@ -124,7 +126,7 @@ flowchart TD
   <li><b>Cursor and clipboard continuity</b> (4 tasks) — nearest-survivor
       cursor after removal, follow a renamed file, pending-cut state, and
       surface it all through the pane, API snapshots, CLI and TUI.</li>
-  <li><b>Product verification and delivery</b> (9 tasks) — drive the real
+  <li><b>Product verification and delivery</b> (11 tasks) — drive the real
       flows through helm-cli against a real disk, repeat them with real clicks
       and keys on an isolated desktop, run the affected test and lint passes,
       record the evidence, and archive. Close the identity and clipboard gaps
@@ -134,5 +136,5 @@ flowchart TD
       and restore action without requiring another click, and Cut staging
       must immediately show its separate pending indication.</li>
 </ol>
-<section><h2>Final-review corrections</h2><p>Task 3.10 preserves submission-time source identity through Copy restore capture, rejecting replacement before reconciliation. Task 3.11 proves partial Cut outcomes independently of current marks and cursor, including held watch delivery. Both require failing regressions, independent review and renewed verification before archive.</p></section></body>
+<section><h2>Final-review corrections</h2><p>Task 3.10 preserves submission-time source identity through Copy restore capture, rejecting replacement before reconciliation. Task 3.11 proves partial Cut outcomes independently of current marks and cursor, including held watch delivery. Both have failing-then-passing regressions, independent approval and renewed workspace/native verification.</p></section></body>
 </html>

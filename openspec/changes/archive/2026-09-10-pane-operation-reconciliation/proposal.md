@@ -2,7 +2,7 @@
 
 Copy leaves marks ready for an accidental repeat, while moving or deleting the current item can leave no cursor and make Down jump to the first row. Background completion needs an explicit rule that preserves newer user choices and failed items.
 
-Based on the [native pane audit](../../../docs/reports/pane-audit-2026-09-09/REPORT.md) and [implementation plan](../../../docs/reports/pane-audit-2026-09-09/PLAN.md). Final review reopened two identity/outcome cases; see [verification](verification.md) for evidence and platform limits.
+Based on the [native pane audit](../../../../docs/reports/pane-audit-2026-09-09/REPORT.md) and [implementation plan](../../../../docs/reports/pane-audit-2026-09-09/PLAN.md). Implementation and renewed verification, including both final-review corrections, are complete; see [verification](verification.md) for evidence and platform limits.
 
 ## What Changes
 
@@ -31,4 +31,4 @@ Core workspace/operation integration, bounded observations, CLI product loop, de
 
 ## Decision record
 
-This change is recorded as [ADR-0107](../../../docs/adr/0107-core-reconciles-operation-intent.md): core reconciles operation intent against verified identities.
+This change is recorded as [ADR-0107](../../../../docs/adr/0107-core-reconciles-operation-intent.md): core reconciles operation intent against verified identities.

@@ -77,8 +77,9 @@ older snapshot. R2 includes independently captured Cut destinations in partial
 outcome proof, even after marks and cursor move away and while watch events wait.
 Three exact assertion-red/green regressions prove these cases; independent task
 reviews approve both fixes. Evidence and the initial rejected final review are
-preserved in the audit report directory. The final full-session re-review follows
-this renewed workspace and native verification.
+preserved in the audit report directory. The final independent full-session re-review returned READY after this renewed
+workspace and native verification; its report is preserved as FINAL-REVIEW.md
+in the audit evidence directory.
 
 ## Review and workflow
 
