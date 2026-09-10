@@ -27,3 +27,7 @@ None.
 ## Impact
 
 Core selection, command dispatch, API snapshots, CLI queries/commands, desktop rows/footer/context menu and affected TUI bindings. No new dependency is planned. Coordinate synthetic-row exclusions with `pane-parent-entry`; transfer confirmation remains in `copy-move-dialog`.
+
+## Decision record
+
+This change is recorded as ADR-0106 (`docs/adr/0106-core-owns-whole-selection-contract.md`).
