@@ -134,3 +134,17 @@ use `None`. Optional serialized fields preserve older JSON input. This is a
 workspace change, not a crate publication, so package versions are not bumped
 here. A separately published Rust API release must treat the constructor change
 as source-breaking and version it accordingly.
+
+## Final-review source capture and Cut proof
+
+Capture each marked source's row and slot stamp under the same listing lock as
+its submitted name. Completion must compare that original capture before clearing
+a mark or admitting a source to Restore. Capturing a fresh stamp only at completion
+would accidentally authorize a same-epoch replacement that arrived in between.
+Valid siblings remain eligible when another captured source was replaced.
+
+Per-row outcome proof includes captured Cut sources independently of marked
+sources and the cursor. A user may clear marks and move the cursor after staging
+Cut; successful moves still lose pending-cut state before delayed watch removal,
+while skipped sources retain it. Existing bounds, offer ownership and single-job
+consumption remain unchanged.

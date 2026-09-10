@@ -204,8 +204,9 @@ selection unavailable; Helm does not guess that a replacement with the same
 name is the original file.
 
 Move and Delete keep the current row on a nearby surviving item; Rename follows
-the renamed item in the sorted list when the provider supplies verified file identity. Cursor movement, selection changes or
-navigation during a job take precedence over its completion. A full rescan
+the renamed item in the sorted list when the provider supplies verified file
+identity. Cursor movement, selection changes or navigation during a job take
+precedence over its completion. A full rescan
 can invalidate this continuity, and an empty folder has no current file.
 
 Cut does not remove anything until a pasted move runs. Once accepted, that Cut

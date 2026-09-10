@@ -1,6 +1,6 @@
 # Operation reconciliation verification
 
-Final settled-tree verification passed on 2026-09-10. Known unrelated failures and platform limits are recorded explicitly below.
+Final verification passed after both final-review corrections on 2026-09-10. All 19 tasks are complete; known unrelated issues and platform limits are explicit below.
 
 ## Scope and production paths
 
@@ -42,7 +42,7 @@ Completed on the settled production tree:
 
 | Check | Result |
 | --- | --- |
-| `cargo test --workspace --exclude helm-cli --no-fail-fast -- --test-threads=1` | Exit 0; 2,966 passed, 13 ignored across 141 result blocks |
+| `cargo test --workspace --exclude helm-cli --no-fail-fast -- --test-threads=1` | Exit 0; 2,969 passed, 13 ignored across 141 result blocks |
 | `cargo test -p helm-cli --lib` | Exit 0; 169 passed |
 | Frontend `npx vitest run --maxWorkers=2` followed by contrast, row-motion and icon-clamp scripts | Exit 0; 2,470 tests in 280 files; all 98 gated contrast checks, row-motion and icon-clamp checks pass |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
@@ -51,8 +51,8 @@ Completed on the settled production tree:
 `cargo build -p helm-desktop --features e2e-testing --release` exited 0.
 `forge e2e run --session 20260910T065327Z-pane-operation-reconciliation-7a9501`
 then exited 0: all seven real native flows, nine CLI domain-outcome tests, and
-all three deterministic core suites passed. The native binary SHA256 is
-`1f78f77693dd39c6e7c793655cf32cd91ec9aab620345d2fcbb6f8e1dea14929`.
+all three deterministic core suites passed (49 operation, 12 pending-Cut, 12 Restore tests). The native binary SHA256 is
+`3e3216983fe270458e55f9afed564d83afa5209542e97c30c033299a59380973`.
 
 Durable logs, per-flow JSON, screenshots and the byte-identical official Forge
 result are in `docs/reports/pane-audit-2026-09-09/verification/operation-reconciliation/`.
@@ -66,6 +66,19 @@ filesystem and queue hashes. Restore proves that marks change while files and
 queue do not. New input during a parked job wins over later completion. Native
 startup initially failed because Xephyr had stopped; the existing display setup
 was restarted and all unchanged steps rerun successfully.
+
+## Final-review corrections
+
+The first final review refused completion despite green native examples. R1 now
+captures source row/stamp identity under the submission listing lock and validates
+it under the same lock as completion mark mutation. A replacement before first
+reconciliation cannot enter Restore; an empty latest Copy snapshot retires an
+older snapshot. R2 includes independently captured Cut destinations in partial
+outcome proof, even after marks and cursor move away and while watch events wait.
+Three exact assertion-red/green regressions prove these cases; independent task
+reviews approve both fixes. Evidence and the initial rejected final review are
+preserved in the audit report directory. The final full-session re-review follows
+this renewed workspace and native verification.
 
 ## Review and workflow
 

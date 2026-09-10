@@ -633,38 +633,27 @@ impl Tab {
         self.enumeration_epoch
     }
 
-    /// Marked entries paired with their basenames, or `None` when this tab's
-    /// ids belong to an enumeration a `Rescan` has superseded.
-    ///
-    /// The [`Self::rows_within_epoch`] read-side rule, kept aligned with the
-    /// ids: `rows_within_epoch` drops entries that no longer resolve, so a
-    /// caller that needs to know WHICH id each row belongs to cannot zip the
-    /// two together. Operation capture needs exactly that pairing.
-    pub(super) fn marked_names_within_epoch(&self) -> Option<Vec<(EntryId, String)>> {
+    /// Marked source identities read together under the listing lock.
+    pub(super) fn marked_rows_within_epoch(&self) -> Option<Vec<(EntryId, Row, u64)>> {
         let ids: Vec<EntryId> = self.selection.iter().copied().collect();
-        let rows = self
-            .session
-            .ids_and_rows_within_epoch(self.enumeration_epoch, &ids)?;
-        Some(
-            rows.into_iter()
-                .map(|(id, row, _stamp)| (id, row.name))
-                .collect(),
-        )
+        self.session
+            .ids_and_rows_within_epoch(self.enumeration_epoch, &ids)
     }
 
-    /// Remove `ids` from this tab's marks, answering how many were really
-    /// there. Bumps [`Self::selection_revision`] once, and only when
-    /// something actually changed.
-    pub(super) fn clear_marks(&mut self, ids: &[EntryId]) -> u64 {
-        let cleared = ids.iter().filter(|id| self.selection.contains(id)).count() as u64;
-        if cleared == 0 {
-            return 0;
+    /// Clear only proven original marks, never a slot's replacement. Missing
+    /// originals may lose their orphan marks but cannot enter a restore snapshot.
+    pub(super) fn clear_matching_marks(
+        &mut self,
+        epoch: u64,
+        sources: &[(EntryId, Row, u64)],
+    ) -> Option<crate::session::ClearedSourceMarks> {
+        let result =
+            self.session
+                .clear_matching_marks_within_epoch(epoch, sources, &mut self.selection)?;
+        if result.0 > 0 {
+            self.touch_selection();
         }
-        self.touch_selection();
-        for id in ids {
-            self.selection.remove(id);
-        }
-        cleared
+        Some(result)
     }
 
     /// Walk selected entries into a bounded summary, or return the

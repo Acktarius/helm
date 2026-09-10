@@ -802,3 +802,128 @@ fn an_unavailable_restore_carries_its_own_error_kind() {
         "the interim generic fit must be gone, not merely joined"
     );
 }
+
+/// R1 / task 3.10: identity belongs to submission, not the first completion poll.
+#[test]
+fn a_same_metadata_replacement_before_first_reconcile_is_not_cleared_or_restored() {
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir(SOURCE_DIR)
+            .dir(DEST_DIR)
+            .file_with_content(&source("a.txt"), vec![1; 8])
+            .file_with_content(&source("b.txt"), vec![3; 9])
+            .file_with_content("/donor", vec![2; 8])
+            .build(),
+    );
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(2);
+    wire.mark("a.txt");
+    wire.mark("b.txt");
+    let tab = wire.ws.column(PaneSide::Left).active();
+    let (old_ids, epoch) = tab.session().resolve_basenames(&["a.txt"]);
+    let original = tab
+        .session()
+        .ids_and_rows_within_epoch(epoch, &[old_ids[0].unwrap()])
+        .unwrap();
+    let job = wire.copy(&["a.txt", "b.txt"], ConflictPolicy::Fail);
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    assert_eq!(
+        vfs.read(&vp("/right/a.txt"))
+            .unwrap()
+            .read_to_end()
+            .unwrap(),
+        vec![1; 8]
+    );
+    // Provider work and watch delivery below never query Workspace/ListWindow,
+    // so the accepted Copy has not reconciled or captured a restore snapshot.
+    vfs.delete(&vp(&source("a.txt")), helm_vfs::DeleteMode::Single)
+        .unwrap();
+    script.emit(helm_vfs::WatchEvent {
+        path: vp(&source("a.txt")),
+        kind: helm_vfs::WatchEventKind::Deleted,
+    });
+    until("old source removal", || {
+        !wire.peek().rows.iter().any(|row| row.name == "a.txt")
+    });
+    vfs.rename(
+        &vp("/donor"),
+        &vp(&source("a.txt")),
+        helm_vfs::RenameOptions::default(),
+    )
+    .unwrap();
+    script.emit(helm_vfs::WatchEvent {
+        path: vp(&source("a.txt")),
+        kind: helm_vfs::WatchEventKind::Created,
+    });
+    until("same-name replacement", || {
+        wire.peek().rows.iter().any(|row| row.name == "a.txt")
+    });
+    let tab = wire.ws.column(PaneSide::Left).active();
+    let (new_ids, new_epoch) = tab.session().resolve_basenames(&["a.txt"]);
+    let replacement = tab
+        .session()
+        .ids_and_rows_within_epoch(new_epoch, &[new_ids[0].unwrap()])
+        .unwrap();
+    assert_eq!(new_epoch, epoch, "no epoch escape hatch");
+    assert_eq!(new_ids, old_ids, "the exact captured slot must be recycled");
+    assert_eq!(
+        replacement[0].1, original[0].1,
+        "name and metadata are identical"
+    );
+    assert_ne!(
+        replacement[0].2, original[0].2,
+        "only the slot stamp distinguishes the objects"
+    );
+    let reports = wire.reconcile();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(
+        reports[0].cleared, 1,
+        "completion must not mutate a replacement's mark"
+    );
+    assert_eq!(wire.marked_now(), vec!["a.txt"]);
+    wire.restore().expect("the unchanged b.txt can be restored");
+    assert_eq!(
+        wire.marked_now(),
+        vec!["b.txt"],
+        "the replacement cannot enter the snapshot at completion"
+    );
+}
+
+/// A newer completed Copy replaces older Restore state even with no surviving source.
+#[test]
+fn a_copy_without_verified_survivors_replaces_the_older_restore_snapshot() {
+    let vfs = tree(&["a.txt", "b.txt"]);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(2);
+    wire.mark("b.txt");
+    wire.copy_and_reconcile(&["b.txt"]);
+    assert!(wire.restore_available());
+    wire.mark("a.txt");
+    let job = wire.copy(&["a.txt"], ConflictPolicy::Fail);
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    assert_eq!(
+        vfs.read(&vp("/right/a.txt"))
+            .unwrap()
+            .read_to_end()
+            .unwrap(),
+        payload(0)
+    );
+    vfs.delete(&vp(&source("a.txt")), helm_vfs::DeleteMode::Single)
+        .unwrap();
+    script.emit(helm_vfs::WatchEvent {
+        path: vp(&source("a.txt")),
+        kind: helm_vfs::WatchEventKind::Deleted,
+    });
+    until("the copied source to disappear", || {
+        !wire.peek().rows.iter().any(|row| row.name == "a.txt")
+    });
+    wire.reconcile();
+    assert!(
+        !wire.restore_available(),
+        "the latest Copy cannot expose an older Copy's snapshot"
+    );
+    assert!(wire.restore().is_err());
+    assert!(wire.marked_now().is_empty());
+}

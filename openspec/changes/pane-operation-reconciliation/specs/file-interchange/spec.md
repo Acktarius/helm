@@ -27,3 +27,7 @@ Native Copy/Cut staging SHALL retain file marks. While Helm can identify its own
 #### Scenario: Recycled row is not pending cut
 - **WHEN** a staged source disappears and an unrelated entry reuses its listing slot within the same enumeration
 - **THEN** the unrelated entry neither renders pending-cut nor becomes a source of the old offer's operation capture
+
+#### Scenario: Partial Cut settles independently of marks and cursor
+- **WHEN** a staged Cut is pasted after its marks are cleared and the cursor moves elsewhere, and the move partially succeeds before source watch events arrive
+- **THEN** the proven successful sources lose pending-cut state while skipped sources retain it, independently of the current selection and cursor

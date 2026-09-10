@@ -31,3 +31,11 @@ Core SHALL retain at most one previous completed-copy selection per tab and expo
 #### Scenario: Restore cannot select replacements
 - **WHEN** navigation, generic rescan or source replacement invalidates the saved set
 - **THEN** restore is unavailable or refuses rather than applying old EntryIds
+
+#### Scenario: Source replacement before completion reconciliation
+- **WHEN** Copy completes and a captured source is replaced within the same epoch before completion reconciliation, even with identical displayed metadata
+- **THEN** Restore admits only surviving sources whose submission-time row identity still matches, never the replacement
+
+#### Scenario: Latest Copy has no surviving restore sources
+- **WHEN** a later Copy's proven sources no longer have valid original identities at completion reconciliation
+- **THEN** its empty restore snapshot replaces any older Copy snapshot, so Restore cannot resurrect an unrelated earlier set

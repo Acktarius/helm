@@ -2,7 +2,7 @@
   "change": "pane-operation-reconciliation",
   "status": "passed",
   "notApplicable": null,
-  "reason": "Final rebuilt desktop: seven real XTest flows pass; CLI verifies nine filesystem/pane outcomes; deterministic core operation, pending-cut and restore suites pass. Original failures are preserved in the audit evidence.",
+  "reason": "After final-review corrections, rebuilt desktop passes all seven native XTest flows; nine CLI domain tests and all deterministic core operation/pending-cut/restore suites pass. Three additional identity/Cut regressions have exact red-green evidence and independent approvals.",
   "evidenceBaseline": "../../../docs/reports/pane-audit-2026-09-09/REPORT.md",
   "steps": [
     {

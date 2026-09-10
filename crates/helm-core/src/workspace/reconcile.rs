@@ -153,6 +153,8 @@ const MAX_RECONCILED_ROWS: u64 = 8192;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CapturedSource {
     entry: EntryId,
+    row: Row,
+    stamp: u64,
     destination: String,
 }
 
@@ -589,13 +591,13 @@ impl Workspace {
         let tab = self.tab_showing(&parent)?;
         // One lock hold, refused outright when the ids belong to an
         // enumeration a `Rescan` has superseded (ADR-0011).
-        let marked = tab.marked_names_within_epoch()?;
-        let by_path: HashMap<String, EntryId> = marked
+        let marked = tab.marked_rows_within_epoch()?;
+        let by_path: HashMap<String, (EntryId, Row, u64)> = marked
             .into_iter()
-            .map(|(entry, name)| {
+            .map(|(entry, row, stamp)| {
                 let mut path = tab.path().clone();
-                path.push(VfsName::from(name.as_str()));
-                (path.display(), entry)
+                path.push(VfsName::from(row.name.as_str()));
+                (path.display(), (entry, row, stamp))
             })
             .collect();
 
@@ -610,12 +612,14 @@ impl Workspace {
             if sources.len() >= MAX_CAPTURED_SOURCES {
                 break;
             }
-            if let Some(entry) = by_path.get(&source.display()) {
+            if let Some((entry, row, stamp)) = by_path.get(&source.display()) {
                 if !seen.insert(*entry) {
                     continue;
                 }
                 sources.push(CapturedSource {
                     entry: *entry,
+                    row: row.clone(),
+                    stamp: *stamp,
                     destination: destination.display(),
                 });
             }
@@ -682,13 +686,13 @@ impl Workspace {
         let Some(rows) = tab.session().ids_and_rows_within_epoch(pending.epoch, &ids) else {
             return none;
         };
-        let by_path: HashMap<String, EntryId> = rows
+        let by_path: HashMap<String, (EntryId, Row, u64)> = rows
             .into_iter()
             .filter(|(entry, _, stamp)| pending.entries.get(entry) == Some(stamp))
-            .map(|(entry, row, _stamp)| {
+            .map(|(entry, row, stamp)| {
                 let mut path = tab.path().clone();
                 path.push(VfsName::from(row.name.as_str()));
-                (path.display(), entry)
+                (path.display(), (entry, row, stamp))
             })
             .collect();
         let mut sources = Vec::new();
@@ -697,12 +701,14 @@ impl Workspace {
             if sources.len() >= MAX_CAPTURED_SOURCES {
                 break;
             }
-            if let Some(entry) = by_path.get(&source.display()) {
+            if let Some((entry, row, stamp)) = by_path.get(&source.display()) {
                 if !seen.insert(*entry) {
                     continue;
                 }
                 sources.push(CapturedSource {
                     entry: *entry,
+                    row: row.clone(),
+                    stamp: *stamp,
                     destination: destination.display(),
                 });
             }
@@ -901,29 +907,26 @@ impl Workspace {
             report.outcome = ReconciliationOutcome::SupersededByContext;
             return report;
         }
-        let cleared_ids = proven_entries(&capture.sources, proof);
-        // Snapshot the rows this copy cleared BEFORE clearing them, while
-        // they are still known-fresh within this epoch (the guards above
-        // just confirmed it) — `Workspace::restore_previous_selection`
-        // re-verifies them later, against whatever the listing looks like at
-        // restore time, not against this moment.
-        let snapshot = if capture.is_copy && !cleared_ids.is_empty() {
-            tab.session()
-                .ids_and_rows_within_epoch(capture.epoch, &cleared_ids)
-        } else {
-            None
-        };
-        report.cleared = tab.clear_marks(&cleared_ids);
-        if let Some(entries) = snapshot {
-            // At most one per tab (design decision 3): this overwrites
-            // whatever the tab held before.
-            self.previous_selections.insert(
-                capture.tab,
-                PreviousSelection {
-                    epoch: capture.epoch,
-                    entries,
-                },
-            );
+        let proven_sources: Vec<_> = capture
+            .sources
+            .iter()
+            .filter(|source| proof.covers(source))
+            .map(|source| (source.entry, source.row.clone(), source.stamp))
+            .collect();
+        // Validate the submission's identities and mutate marks under the
+        // same listing lock. A replacement cannot become a completed-copy
+        // source merely by occupying the original slot at completion.
+        if let Some((cleared, entries)) = tab.clear_matching_marks(capture.epoch, &proven_sources) {
+            report.cleared = cleared;
+            if capture.is_copy && !proven_sources.is_empty() {
+                self.previous_selections.insert(
+                    capture.tab,
+                    PreviousSelection {
+                        epoch: capture.epoch,
+                        entries,
+                    },
+                );
+            }
         }
         report.cursor_outcome = self.begin_cursor_continuity(&capture, proof);
         report
@@ -1307,8 +1310,8 @@ pub(super) struct PreviousSelection {
     /// has since moved to a different epoch is refused outright, never
     /// resolved by name.
     epoch: u64,
-    /// Each captured source's id, paired with the row it named when the copy
-    /// completed and that slot's insert stamp.
+    /// Each captured source's id, paired with its row and insert stamp at
+    /// submission, verified again when the completed copy cleared its mark.
     ///
     /// Both halves are re-read at restore time and both must match. The row
     /// is the cheap gate; the **stamp is what decides**, because a row proves
@@ -1328,6 +1331,8 @@ fn proven_destinations(engine: &helm_ops::Engine, capture: &CapturedOperation) -
     let wanted: HashSet<String> = capture
         .sources
         .iter()
+        // A staged Cut remains independent of current marks and cursor.
+        .chain(capture.cut_sources.iter())
         .map(|source| source.destination.clone())
         // The cursor's own row need not be marked at all (a rename is driven
         // from the cursor), so its destination is asked about in its own right.
@@ -1362,6 +1367,109 @@ mod tests {
     use super::*;
     use helm_ops::{FileOutcomeResult, FileOutcomeRow, WorkTotal};
     use helm_testkit::FakeVfs;
+
+    /// R2 / task 3.11: partial Cut outcomes do not depend on current marks or cursor.
+    #[test]
+    fn unmarked_cut_sources_reconcile_partial_move_without_watch_delivery() {
+        use helm_api::{Command, ConflictPolicy, ErrorPolicy, JobSubmission, QueryResult};
+        use helm_vfs::VfsProvider;
+        use std::{
+            sync::Arc,
+            time::{Duration, Instant},
+        };
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/src")
+                .dir("/dst")
+                .file_with_content("/src/a", b"moved-a".to_vec())
+                .file_with_content("/src/b", b"skipped-b".to_vec())
+                .file_with_content("/src/c", b"cursor-c".to_vec())
+                .file_with_content("/dst/b", b"existing-b".to_vec())
+                .build(),
+        );
+        // Fake mutations deliver no watch changes until this script emits them.
+        let _held_watch = vfs.watch_script(&vpath("/src"));
+        let mut mounts = helm_vfs::MountTable::new();
+        mounts.mount(vpath("/"), vfs.clone());
+        let mut ws = Workspace::new(mounts, vpath("/src"), vpath("/dst")).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while ws.column(PaneSide::Left).active().query_window(0, 10).total != 3 {
+            assert!(Instant::now() < until);
+            std::thread::yield_now();
+        }
+        let tab = ws.column_mut(PaneSide::Left).active_mut();
+        let (ids, _) = tab.session().resolve_basenames(&["a", "b", "c"]);
+        tab.selection_mut()
+            .extend([ids[0].unwrap(), ids[1].unwrap()]);
+        let tab_id = tab.id();
+        ws.capture_clipboard_files(
+            false,
+            crate::workspace::interchange::ClipboardOffer::Cut,
+            None,
+        )
+        .unwrap();
+        assert_eq!(ws.pending_cut_entries(tab_id).len(), 2);
+        let tab = ws.column_mut(PaneSide::Left).active_mut();
+        tab.selection_mut().clear();
+        tab.set_cursor(ids[2]);
+        ws.attach_engine(Arc::new(helm_ops::Engine::new(
+            vfs.clone(),
+            ws.job_event_sink(),
+        )));
+        let registry = crate::build_registry().unwrap();
+        let result = crate::handle_command(
+            &mut ws,
+            &registry,
+            Command::SubmitJob {
+                submission: JobSubmission::Move {
+                    sources: vec!["/src/a".into(), "/src/b".into()],
+                    destination: "/dst".into(),
+                },
+                conflict: ConflictPolicy::Skip,
+                error: ErrorPolicy::Continue,
+            },
+        )
+        .unwrap();
+        let Some(QueryResult::JobQueued(job)) = result else {
+            panic!("move must queue");
+        };
+        let capture = ws.operation_captures.last().unwrap();
+        assert!(capture.sources.is_empty());
+        assert!(capture.cursor.is_none());
+        assert_eq!(capture.cut_sources.len(), 2);
+        let until = Instant::now() + Duration::from_secs(10);
+        while !ws.engine().unwrap().job(job).unwrap().state.is_terminal() {
+            assert!(Instant::now() < until);
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            ws.engine().unwrap().job(job).unwrap().state,
+            JobState::CompletedWithErrors
+        );
+        assert!(vfs.metadata(&vpath("/src/a")).is_err());
+        assert_eq!(
+            vfs.read(&vpath("/dst/a")).unwrap().read_to_end().unwrap(),
+            b"moved-a"
+        );
+        assert_eq!(
+            vfs.read(&vpath("/src/b")).unwrap().read_to_end().unwrap(),
+            b"skipped-b"
+        );
+        assert_eq!(
+            vfs.read(&vpath("/dst/b")).unwrap().read_to_end().unwrap(),
+            b"existing-b"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left).active().query_window(0, 10).total,
+            3,
+            "watch delivery must remain held"
+        );
+        let reports = ws.reconcile_completed_operations();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(ws.pending_cut_entries(tab_id), vec![ids[1].unwrap()], "moved a loses pending state; skipped b retains it even without marks or cursor capture");
+        assert!(ws.column(PaneSide::Left).active().selection().is_empty());
+        assert_eq!(ws.column(PaneSide::Left).active().cursor(), ids[2]);
+    }
 
     /// Real ids from a real table — [`EntryId`] is deliberately not
     /// constructible from anywhere but the listing that minted it.
@@ -1404,6 +1512,17 @@ mod tests {
     fn captured(entry: EntryId, destination: &str) -> CapturedSource {
         CapturedSource {
             entry,
+            row: Row {
+                name: "proof-only".into(),
+                size: 0,
+                is_dir: false,
+                is_symlink: false,
+                is_hidden: false,
+                mtime: None,
+                selected: false,
+                pending_cut: false,
+            },
+            stamp: 1,
             destination: destination.to_owned(),
         }
     }

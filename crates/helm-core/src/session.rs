@@ -239,6 +239,9 @@ pub(crate) fn take_window_snapshot_lock_held() -> bool {
     WINDOW_SNAPSHOT_LOCK_HELD.with(|slot| slot.take().unwrap_or(false))
 }
 
+/// Number of removed marks and their surviving submission identities.
+pub(crate) type ClearedSourceMarks = (u64, Vec<(EntryId, Row, u64)>);
+
 /// Build the wire [`Row`] for one live [`crate::listing::RowRef`], shared by
 /// [`ListingSession::entry`] and [`ListingSession::rows_within_epoch`] so the
 /// single-id and batch paths cannot answer differently about the same entry.
@@ -1258,6 +1261,37 @@ impl ListingSession {
                 })
                 .collect(),
         )
+    }
+
+    /// Validate accepted source identities while clearing marks under the
+    /// listing lock, so a concurrent watch insert cannot recycle a checked id.
+    pub(crate) fn clear_matching_marks_within_epoch(
+        &self,
+        expected_epoch: u64,
+        sources: &[(EntryId, Row, u64)],
+        selection: &mut HashSet<EntryId>,
+    ) -> Option<ClearedSourceMarks> {
+        let table = lock_or_recover(&self.shared.table);
+        if self.shared.enumeration_epoch.load(Ordering::SeqCst) != expected_epoch {
+            return None;
+        }
+        let mut cleared = 0;
+        let mut surviving = Vec::new();
+        for (id, row, stamp) in sources {
+            let present = table.get(*id);
+            if let Some(current) = present {
+                if table.slot_stamp(*id) != Some(*stamp) || row_from(current) != *row {
+                    continue;
+                }
+                if selection.remove(id) {
+                    cleared += 1;
+                    surviving.push((*id, row.clone(), *stamp));
+                }
+            } else if selection.remove(id) {
+                cleared += 1;
+            }
+        }
+        Some((cleared, surviving))
     }
 
     /// Everything cursor continuity has to record about the cursor at

@@ -164,7 +164,6 @@ address the exact recorded tag and MUST NOT delete by prefix or wildcard.
 - **WHEN** a user entry resembles an undo-backup prefix but has no exact journal-owned tag
 - **THEN** cleanup and recovery leave it untouched
 
-
 ### Requirement: Native handoff path projection is lexical
 Providers MAY project a virtual path to an exact native path for file handoffs. This projection SHALL perform only path translation and MUST NOT probe the filesystem, ownership markers, existence, permissions or file contents. Its default SHALL be Unsupported. Mounted providers SHALL delegate to the serving provider's lexical projection. A projected path SHALL NOT imply permission or existence; operation workers SHALL retain normal provider validation before accessing it.
 
@@ -175,3 +174,19 @@ Providers MAY project a virtual path to an exact native path for file handoffs. 
 #### Scenario: Unsupported provider cannot silently probe
 - **WHEN** a provider implements ordinary native path resolution but not lexical projection
 - **THEN** a handoff reports projection unsupported rather than falling back to a method that may access storage
+
+### Requirement: Listing metadata can carry verified object identity
+
+Provider metadata MAY include bounded opaque object identity evidence. When supplied, the evidence SHALL survive an in-place rename and distinguish a replacement object from the original. Providers unable to establish this continuity SHALL supply no evidence. Listing workers SHALL carry the evidence into core's internal listing state without adding synchronous provider reads to pane commands or exposing object identity in frontend row payloads. Rename cursor reconciliation SHALL require matching source and destination evidence; absent or mismatched evidence SHALL NOT be treated as a verified rename destination.
+
+#### Scenario: Rename preserves identity
+- **WHEN** a provider with identity support renames a file within its directory
+- **THEN** the destination metadata carries the same identity as the captured source and the confirmed rename can retain its cursor
+
+#### Scenario: Replacement is a different object
+- **WHEN** another object replaces the rename destination before reconciliation observes its metadata
+- **THEN** its identity differs and reconciliation does not follow it as the renamed source
+
+#### Scenario: Unsupported identity stays explicit
+- **WHEN** a provider or filesystem cannot supply usable identity evidence
+- **THEN** metadata carries no evidence and reconciliation declines to claim verified rename continuity
