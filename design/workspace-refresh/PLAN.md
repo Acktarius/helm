@@ -18,11 +18,12 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 7 | [workspace-network-connections](../../openspec/changes/workspace-network-connections/proposal.md) | Stable saved IDs, shared connection attempts, unified editor, trust/sign-in and saved management — **planned; artifacts complete** | 6 completed and synced |
 | 8 | [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | Retained unavailable remote tabs, prompt local restore, SFTP retry observation and truthful job recovery — **planned; artifacts complete** | 7 completed and synced |
 | 8a | [workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md) | Tabbed Find workspace, everyday depth control, reusable criteria, scoped/excluded/content search, bounded result refinement/preview and Close results — **planned; artifacts complete** | 8 completed and synced |
-| 9 | [workspace-tui-redesign](../../openspec/changes/workspace-tui-redesign/proposal.md) | Modern terminal workspace, consistent task screens, Settings/Help and terminal visual/product acceptance — **planned; artifacts complete** | 8a completed and synced |
+| 8b | [workspace-favorites-navigation](../../openspec/changes/workspace-favorites-navigation/proposal.md) | Searchable Favorites & folders, visible GUI access, durable saved targets and explicit pane/tab navigation — **planned; artifacts complete** | 8a completed and synced (including network recovery) |
+| 9 | [workspace-tui-redesign](../../openspec/changes/workspace-tui-redesign/proposal.md) | Modern terminal workspace, favorites picker, consistent task screens, Settings/Help and terminal visual/product acceptance — **planned; artifacts complete** | 8b completed and synced |
 
 Changes 0–4b are archived. Change 5 is **implemented, finishing docs/evidence**
 (tasks 7.3 archive and 10.1 comparison rewrite still open; not archived).
-Changes 6–9 (including 8a) have complete proposals, designs,
+Changes 6–9 (including 8a and 8b) have complete proposals, designs,
 capability deltas and implementation tasks; implementation follows the table
 order. The Settings/help pair follows shell directly and does not require the
 operations/network chain; existing 5–8 dependencies remain unchanged. OpenSpec
@@ -31,7 +32,7 @@ sequential because these changes share routes, API contracts, CSS and
 main-window wiring. Read the dependency by slug under active changes or its
 dated archive after it is completed.
 
-## Favorites extension — proposed September 10, 2026
+## Favorites extension — planned September 10, 2026
 
 [FAVORITES.md](FAVORITES.md) proposes replacing the Ctrl+D Hotlist dialog with a
 searchable Favorites & folders picker, a labeled toolbar entrance and explicit
@@ -47,11 +48,14 @@ design artifacts, not native product acceptance or approved visual references.
 
 The design includes stable saved identities, collision-safe management, direct
 paths, session recents, open tabs, explicit pane/tab targets and durable remote
-folder references. Proposed placement is **8b, after desktop Find and network
-recovery, before TUI**. This is design-only: no OpenSpec implementation change
-has been created, and the delivery table and existing task status remain as
-recorded. When promoting the proposal, insert 8b and update TUI dependencies
-together. The proposal does not supersede approved visual references.
+folder references. [workspace-favorites-navigation](../../openspec/changes/workspace-favorites-navigation/proposal.md)
+is **order 8b, after desktop Find and network recovery, before TUI**. One change
+owns the store migration, shared query/navigation service and desktop experience,
+with [design](../../openspec/changes/workspace-favorites-navigation/design.md), six
+capability deltas and [implementation tasks](../../openspec/changes/workspace-favorites-navigation/tasks.md).
+All tasks remain unchecked. TUI now depends on 8b and owns the terminal picker
+presentation; 8b updates shared consumers without waiting for TUI. Preview images
+remain proposed and do not supersede approved visual references.
 
 Planning product e2e is `notApplicable`; no runtime behavior changed.
 
@@ -59,7 +63,7 @@ Planning product e2e is `notApplicable`; no runtime behavior changed.
 
 Order 8a, [workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md),
 owns the complete Find upgrade. Keep it after network recovery (8) and before
-TUI (9); these refinements extend the existing change rather than adding another
+Favorites (8b), then TUI (9); these refinements extend the existing change rather than adding another
 phase. [FIND.md](FIND.md) defines behavior and [FIND-RESEARCH.md](FIND-RESEARCH.md)
 records the competitor comparison and deferred capabilities.
 
@@ -95,7 +99,7 @@ real implementation, headless/native checks and required acceptance are complete
 The user requested a modern terminal frontend with the same level of quality
 as the desktop, placed at the end of this redesign. Order 9,
 [workspace-tui-redesign](../../openspec/changes/workspace-tui-redesign/proposal.md),
-follows completed and synced desktop Find (8a), after network recovery. [TUI.md](TUI.md) defines the
+follows completed and synced Favorites (8b), transitively desktop Find (8a) and network recovery. [TUI.md](TUI.md) defines the
 terminal design; [tui-preview.html](tui-preview.html) provides eight switchable
 screen studies, four color treatments and wide/compact workspace variants.
 
@@ -104,7 +108,7 @@ cover terminal layout/themes, panes, dialogs, operations, find/view,
 network/connections, Settings/Help, then real-terminal and visual acceptance.
 The proposal inherits desktop colors and interaction quality, translating
 them into terminal cells and portable keyboard controls. It consumes the
-final contracts from orders 5–8; it does not reopen completed desktop work.
+final contracts from orders 5–8b, including folder navigation; it does not reopen completed desktop work.
 
 Artifacts are complete and all implementation tasks remain unchecked. The
 preview contains synthetic design data and is proposed, not approved runtime

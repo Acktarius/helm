@@ -1,7 +1,7 @@
 # Favorites: fast folder navigation
 
 Proposed September 10, 2026 after the user reviewed the current Ctrl+D dialog.
-Status: **design proposal; not implemented or visually approved**. The user asked
+Status: **planned; OpenSpec artifacts complete; not implemented or visually approved**. The user asked
 to include this work in workspace-refresh. [FAVORITES-RESEARCH.md](FAVORITES-RESEARCH.md)
 contains the official-source comparison and current-code evidence.
 
@@ -286,10 +286,13 @@ remain reachable when toolbar labels collapse.
 
 ## Delivery within workspace-refresh
 
-Propose **8b — Favorites and folder navigation** after desktop Find (8a) and network
-recovery (8), before final TUI refresh (9). Orders 7–8 provide durable connection
-and recovery contracts. This is a proposed insertion, not a change to existing
-OpenSpec task status or a claim that an implementation change already exists.
+**8b — [workspace-favorites-navigation](../../openspec/changes/workspace-favorites-navigation/proposal.md)**
+follows desktop Find (8a) and network recovery (8), before final TUI refresh (9).
+Orders 7–8 provide durable connection/recovery contracts. Its
+[technical design](../../openspec/changes/workspace-favorites-navigation/design.md),
+six capability deltas and [tasks](../../openspec/changes/workspace-favorites-navigation/tasks.md)
+are complete planning artifacts; every implementation task remains unchecked.
+The existing TUI change now depends on 8b and owns terminal picker presentation.
 
 | Slice | Complete outcome | Required proof |
 | --- | --- | --- |
@@ -298,7 +301,7 @@ OpenSpec task status or a claim that an implementation change already exists.
 | 3 — Remote favorites | Saved-connection references, deep-path reconnect and repair through existing connection flows. | Headless fixtures and existing desktop connection harness; assert the folder reached after reconnect. |
 | 4 — Finish/parity | Accessibility, themes/layouts, docs, API snapshots and compatible TUI consumption; TUI picker presentation belongs in order 9. | Native desktop/visual acceptance, shared-core/TUI checks and explicit platform coverage. |
 
-Before implementation, capture this in OpenSpec and update consumers together:
+The OpenSpec change requires updating consumers together:
 `hotlist-store`, `workspace-session`, frontend API, commands/keymap/discoverability,
 CLI, desktop, TUI, config examples and user guides. Trace connection/session-route
 contracts as dependencies. Preserve command IDs where possible; document changed

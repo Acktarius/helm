@@ -1,0 +1,95 @@
+## ADDED Requirements
+
+### Requirement: Folder search covers the complete bounded collection
+Core SHALL search favorites, bounded session recents and open-tab metadata with All/Favorites/Recent/Open tabs filters, stable result IDs and bounded pages. Default page size SHALL be 50, maximum 200, and query text at most 1,024 UTF-8 bytes. Matching SHALL cover the full accepted collection before paging. All with empty text SHALL preserve saved order followed by up to five deduplicated recents; open tabs SHALL appear through their filter or nonempty All search. Queries SHALL return total/more and revision/query identity without listing directories, probing metadata or starting network requests.
+
+#### Scenario: Match beyond the first page
+- **WHEN** a query matches only favorite 999 in a collection of 1,000 favorites
+- **THEN** the bounded first result page includes that favorite and no provider calls occur
+
+#### Scenario: Saved order does not learn from visits
+- **WHEN** recent usage changes and All is queried with empty text
+- **THEN** favorites retain their saved order and recents remain a separate bounded section
+
+#### Scenario: Window is bounded and complete about coverage
+- **WHEN** more than 200 matches exist and a caller requests an excessive page size
+- **THEN** the query returns a typed invalid-limit error without allocating an excessive window; a valid maximum-size request returns a bounded window and reports remaining matches
+
+### Requirement: Ranking and source identity are predictable
+Search SHALL match every query word against label, alias, group or path text without changing the underlying path. Exact alias/name, prefix/segment and substring matches SHALL precede fuzzy subsequence fallback; fallback SHALL be used only when no direct matches exist. Ties SHALL use favorite status, saved order or recent visit sequence, then stable ID. Combined folder results SHALL deduplicate by typed logical target and expose source/existing-tab information. Open tabs results SHALL retain distinct tab IDs and explicit switch-tab semantics. Filesystem canonicalization and globally lowercasing target identities SHALL NOT be used for deduplication.
+
+#### Scenario: Duplicate labels show their distinct parents
+- **WHEN** favorites share label `src` with parents `client-a` and `client-b` and the query is `client-b src`
+- **THEN** the matching destination retains the `client-b` target and stable ID without changing either favorite
+
+#### Scenario: Existing tab is an explicit action
+- **WHEN** a favorite's target already appears in another tab
+- **THEN** its ordinary action still opens in the requested target, while an Open tabs result switches to its named existing tab
+
+#### Scenario: Case-sensitive targets remain distinct
+- **WHEN** two logical paths differ only by case on a case-sensitive provider
+- **THEN** display-text matching can find both but deduplication does not merge their identities
+
+### Requirement: Recent folders are separate session state
+Core SHALL record at most 200 unique successful folder visits in session memory, ordered by recent visit sequence. Each successful navigation generation SHALL count once, including empty folders; failure, cancellation, highlights, enumeration batches and passive tab switches SHALL NOT count. `navigation.record_recent_folders` SHALL be a typed setting defaulting true, documented in a checked example. Disabling SHALL clear and stop recording recents. Clear recent SHALL preserve favorite records and per-tab Back/Forward history. Recent records SHALL NOT be written into the persistent session or favorite store.
+
+#### Scenario: Streaming navigation records one visit
+- **WHEN** a successful listing arrives in many batches
+- **THEN** the destination appears once in recents, and cancelled or failed navigation does not add a visit
+
+#### Scenario: Disable and restart do not retain activity
+- **WHEN** collection is disabled or the workspace session ends
+- **THEN** session recents are empty, saved favorites remain and no recent record is restored from disk
+
+### Requirement: Explicit paths and completion use captured folder context
+Core SHALL distinguish explicit platform paths and supported remote addresses from ordinary search text. Relative paths SHALL resolve against the captured invoking folder route; missing folder context, invalid paths, unsupported schemes and password-bearing addresses SHALL return typed validation errors without navigation. Local folder completion SHALL run asynchronously for only the explicitly typed parent, with bounded windows, bounded concurrent requests, cancellation/query generations and explicit incomplete coverage. Completion SHALL NOT hold the workspace critical lock or materialize a complete directory in the frontend. Remote typing SHALL use cached known targets only and SHALL NOT start connection attempts. Input SHALL never be executed as shell commands.
+
+#### Scenario: Relative path uses the captured pane
+- **WHEN** `../design` is entered from a captured `/Projects/helm/docs` folder while another pane becomes active
+- **THEN** the explicit target remains `/Projects/helm/design`, or stale capture is reported; it is not resolved against the new active pane or process directory
+
+#### Scenario: Old completion cannot overwrite new input
+- **WHEN** completion for an earlier query finishes after the user changes the parent path
+- **THEN** the old response is ignored and only current-query results can be activated
+
+#### Scenario: Huge parent does not freeze file work
+- **WHEN** local completion traverses a large parent while a file operation is active
+- **THEN** completion returns bounded windows with coverage state, can be cancelled, and does not block workspace operations behind provider I/O
+
+### Requirement: Folder activation preserves explicit pane and tab intent
+Shared activation SHALL support captured current tab, new tab in invoking pane, captured other tab, new tab in other pane, and exact existing-tab switching. It SHALL carry pane/tab IDs and relevant route generations through asynchronous work. Other-pane modes SHALL retain invoking-pane focus and selection; ordinary modes SHALL focus their destination. Opening an already-current folder SHALL preserve cursor, selection and history. Local validation failure SHALL retain prior tabs/state and SHALL NOT create a failed empty tab. Remote activation SHALL retain existing prompt/loading/failure semantics without synchronous network preflight.
+
+#### Scenario: Other-pane navigation protects the source
+- **WHEN** the source has selected files and a favorite is opened in the other pane
+- **THEN** the other addressed tab changes folder while the source path, selection and focus remain intact
+
+#### Scenario: New-tab failure leaves no extra tab
+- **WHEN** a nonexistent local folder is requested in a new tab
+- **THEN** activation fails with the cause and all prior tabs and selections are unchanged
+
+#### Scenario: Same-folder activation does no work
+- **WHEN** the requested folder equals the addressed tab's current logical folder
+- **THEN** no listing replacement or duplicate history entry occurs and cursor/selection remain unchanged
+
+#### Scenario: Target changed during remote connection
+- **WHEN** a pending activation's tab is closed, moved or navigated elsewhere before connection completes
+- **THEN** late completion cannot navigate another tab or overwrite the user's newer route and returns a stale/cancelled intent result
+
+#### Scenario: Repeated activation creates one destination
+- **WHEN** Enter or click repeats while a new-tab connection attempt is pending
+- **THEN** one intent owns the attempt and at most one destination tab is created
+
+### Requirement: Remote favorites retain durable deep-folder identity
+A remote favorite SHALL reference a stable saved-connection ID and provider-relative folder, with no credentials or transient mount-ID dependency. Activation SHALL reuse shared connection/trust/sign-in/cancel/recovery workflows and resolve the folder only for explicit user intent. Renaming a connection SHALL preserve favorites; forgetting it SHALL leave repairable references. Disconnection SHALL NOT be labeled a missing folder without actual access failure. Saving an unsaved remote SHALL first use shared Save connection, then persist the favorite; partial persistence outcomes SHALL be reported separately and retries SHALL not duplicate the connection.
+
+#### Scenario: Reconnect changes the mount point
+- **WHEN** a saved remote reconnects under a different runtime mount identity
+- **THEN** activating its favorite reaches the same connection-relative subfolder and exact fixture contents
+
+#### Scenario: Removed connection is repairable
+- **WHEN** a favorite's saved connection has been forgotten
+- **THEN** it remains in the collection with Choose connection/Edit/Remove recovery and no guessed substitute connection
+
+#### Scenario: Connection saved but favorite write fails
+- **WHEN** shared Save connection succeeds but favorite persistence fails
+- **THEN** the result identifies the saved connection and unsaved favorite, retains the draft and allows retry against the same connection ID

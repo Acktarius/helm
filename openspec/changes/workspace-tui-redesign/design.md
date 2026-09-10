@@ -1,7 +1,7 @@
 ## Context
 
 This is order 9 of [workspace-refresh](../../../design/workspace-refresh/PLAN.md),
-after `workspace-find-redesign` (8a) completes and syncs. The user asked for a
+after `workspace-favorites-navigation` (8b) completes and syncs, transitively after Find (8a). The user asked for a
 terminal redesign comparable in quality to the desktop. The existing terminal
 has shared core behavior, bounded windows, four themes and real PTY loops, but
 its file rows, status prompts and task screens need a coherent composition.
@@ -63,7 +63,7 @@ terminal rows. No new dependency or default theme is proposed.
 - Settings/network expansion could hide missing core behavior → inventory the
   final predecessor contracts first; add explicit shared deltas rather than
   inventing TUI-only persistence, endpoint identity or progress estimates.
-- Upstream work is active → implement only after order 8a syncs; reconcile this
+- Upstream work is active → implement only after order 8b syncs; reconcile this
   proposal's modifications with upstream changes to the same `helm-tui` spec.
 - Terminal users control palettes/fonts → test controlled RGB contrast and
   state markers separately; disclose actual platforms and terminal captures.
@@ -72,8 +72,9 @@ terminal rows. No new dependency or default theme is proposed.
 
 Ship as one terminal frontend change after predecessors. Preserve theme IDs,
 store schemas and command bindings; any required new binding is reviewed data.
-No stored-data migration is anticipated. Rollback restores the previous TUI
-binary using the same shared settings and stores. Review, commit and archive
+No stored-data migration is anticipated. Rollback restores a TUI binary compatible with the completed 8b favorite/API
+schemas, using the same shared settings and stores; a pre-8b binary requires the
+explicit hotlist backup/rollback procedure from that change. Review, commit and archive
 only after tasks pass, then perform the required ADR judgment.
 
 ## Open Questions
@@ -83,3 +84,9 @@ design supplies concrete defaults; it does not mark itself approved. At task
 1, record exact final operations/network API coverage and each reused harness
 path. Any genuine infrastructure gap requires a scoped cost decision under
 AGENTS.md; no new harness infrastructure is part of this planning change.
+
+## Favorites handoff from order 8b
+
+Consume `workspace-favorites-navigation` after it completes and syncs. Core owns stable favorite/group identity, v2 persistence, aliases/quick slots, matching/ranking, session recents, completion and captured destination intents. Terminal presentation SHALL not rebuild those rules or persist a separate collection. The terminal picker opens from the live hotlist binding with search focused, exposes source filters and named pane/tab actions, preserves source selection for other-pane opening, and shows complete targets through a scrollable detail view.
+
+Add a separate favorites editor using shared mutation/revision/Undo commands with explicit Save/Cancel and dirty-draft protection. Preserve query, selected IDs and drafts across resize; use terminal-safe bindings and visible action hints rather than assuming Ctrl+Enter/Alt+Enter are distinguishable in every terminal. Cover empty, duplicate-label, no-match, limit/store conflict, disconnected/forgotten connection and stale-tab recovery. Extend the real PTY loop and cell snapshots to demonstrate exact target listing and persisted records; record Favorites views as an extension to T01–T08 before visual acceptance.

@@ -132,3 +132,25 @@ The redesign SHALL include deterministic cell/style checks and real-binary PTY a
 #### Scenario: Visual matrix catches lost selection
 - **WHEN** cell/style tests render selected and cursor-selected rows on both active sides in RGB, System, ANSI and colorless interpretations
 - **THEN** each state remains distinguishable and layout is verified at 120×36, 80×24, 60×20, 24×6 and unusably small dimensions
+
+### Requirement: Terminal favorites use the completed shared navigation contract
+The TUI SHALL expose a search-first Favorites & folders picker through the live hotlist binding and command discovery after workspace-favorites-navigation completes. It SHALL consume core's bounded favorite/folder/completion observations and explicit captured pane/tab intents, with All/Favorites/Recent/Open tabs, exact target inspection, stable selected IDs and visible current/new/other/existing-tab actions. Other-pane actions SHALL preserve source focus/selection. The terminal SHALL use shared record identity, ranking, session recents and quick-key assignments and SHALL NOT maintain its own favorite store or ranking implementation. Terminal-safe action bindings SHALL remain discoverable when a terminal cannot distinguish proposed desktop modifiers.
+
+#### Scenario: Terminal opens the other pane without losing source selection
+- **WHEN** the user finds a favorite in the terminal picker and selects Open in other pane
+- **THEN** the exact captured destination listing changes while the source folder, focus and selected entries are preserved
+
+#### Scenario: Resize keeps an identifiable selection
+- **WHEN** the terminal resizes while searching duplicate-label favorites
+- **THEN** query and selected stable ID persist, the distinguishing full target remains inspectable and bounded query sizes follow the new viewport
+
+### Requirement: Terminal favorite management and recovery remain core-owned
+The TUI SHALL provide separate save/edit/group/reorder/remove/Undo presentation through shared revision-aware commands, with explicit Save/Cancel and dirty-draft protection. Empty/no-match, limit, missing store, load/save/revision failure, unresolved connection and missing folder states SHALL retain data/drafts and cause-appropriate recovery. Shared sign-in/trust/reconnect SHALL retain the deep-folder and pane intent; disconnected SHALL not imply missing. Existing real-binary PTY acceptance SHALL assert saved IDs/targets after restart, duplicate-label safety, source-state preservation and remote destination contents; browser mockups SHALL not count as terminal evidence.
+
+#### Scenario: Terminal save conflicts with another window
+- **WHEN** another process changes a favorite while its terminal editor draft is open
+- **THEN** saving the stale draft reports a revision conflict without losing the draft or overwriting the newer store
+
+#### Scenario: Terminal restart uses the same favorite identity
+- **WHEN** a favorite is added through the terminal and the binary restarts against the isolated store
+- **THEN** the same saved ID/target is returned and activating it reaches the fixture's exact folder contents

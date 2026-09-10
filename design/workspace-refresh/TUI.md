@@ -1,7 +1,7 @@
 # TUI workspace redesign
 
 Proposed September 8, 2026 at the user's request. Delivery order **9**, after
-`workspace-find-redesign` (8a), after network recovery; [PLAN.md](PLAN.md) owns sequencing. The
+`workspace-favorites-navigation` (8b), transitively after Find (8a) and network recovery; [PLAN.md](PLAN.md) owns sequencing. The
 [OpenSpec change](../../openspec/changes/workspace-tui-redesign/proposal.md)
 and [tasks](../../openspec/changes/workspace-tui-redesign/tasks.md) track implementation.
 Mode: **Operate** — keyboard-first file work in a local terminal or over SSH.
@@ -204,3 +204,19 @@ synced typed model, hit identities and commands in order 9; do not recreate sear
 logic in the terminal. Extend T04 criteria and command access as needed after sync,
 retaining TUI Escape-to-cancel. The current terminal preview does not demonstrate
 these new controls and must not count as their acceptance evidence.
+
+## Favorites handoff — September 10, 2026
+
+Order 9 now follows [workspace-favorites-navigation](../../openspec/changes/workspace-favorites-navigation/proposal.md)
+(8b), transitively after Find (8a). [FAVORITES.md](FAVORITES.md) supplies the shared
+folder-navigation behavior; the terminal consumes its final core/API contracts.
+Add a search-first Ctrl+D picker with source filters, explicit pane/tab actions,
+full-target inspection, stable quick keys and preserved source selection for
+other-pane navigation. Add separate revision-aware favorites management with
+Save/Cancel, group/reorder/remove/Undo and shared remote/store recovery.
+
+The existing TUI change's tasks 6.6–6.8 and added `helm-tui` requirements own this
+presentation and real-terminal acceptance. Use terminal-safe bindings and bounded
+queries; do not build another store or ranking algorithm. Extend preview/state
+coverage and terminal captures before claiming these views delivered; existing
+T01–T08 studies do not yet depict the new favorites screens.

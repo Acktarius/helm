@@ -1,6 +1,6 @@
 ## 1. Reconcile the completed desktop chain
 
-- [ ] 1.1 Confirm workspace-find-redesign (8a) is completed and synced, transitively network recovery and orders 5–7; reconcile final helm-tui queue/network deltas before implementing this change.
+- [ ] 1.1 Confirm workspace-favorites-navigation (8b) is completed and synced, transitively Find (8a), network recovery and orders 5–7; reconcile final helm-tui queue/network/favorites deltas before implementing this change.
 - [ ] 1.2 Map T01–T08 to final core/API settings, keymap, viewer, job and route contracts; record missing fields explicitly and add shared deltas/CLI tests if required.
 - [ ] 1.3 Capture the current TUI and inventory TestBackend and archived V2-c PTY controls; record actual harness paths, baseline failures and any infrastructure gap before adding infrastructure.
 
@@ -39,6 +39,10 @@
 - [ ] 6.3 Rebuild Locations, typed Network/server routes and saved list/detail against completed shared contracts; cover partial discovery, share errors and saved/discovered/mounted identity.
 - [ ] 6.4 Adapt connection editor, sign-in/trust, OS handoff and recovery to terminal dialogs; preserve secrets, changed-key refusal, stale actions, busy disconnect and local responsiveness.
 - [ ] 6.5 Extend the existing connection PTY/SFTP fixture through redesigned screens and recovery; assert stored records, exact remote content and trust refusal, recording platform limits.
+
+- [ ] 6.6 Build the terminal Favorites & folders picker from 8b's bounded queries and captured intents: search-first Ctrl+D, source filters, local completion, full-path inspection, explicit pane/tab actions, fixed favorite quick keys and resize/focus retention; test terminal-safe binding alternatives and zero provider calls for warm search.
+- [ ] 6.7 Add separate favorites management with shared save/edit/group/reorder/remove/Undo and revision conflicts, explicit Save/Cancel and dirty-draft protection; cover duplicate labels, empty/no-match/limits, store failures and shared remote repair without a terminal-owned store.
+- [ ] 6.8 Extend existing PTY acceptance and cell/style snapshots for favorites add/restart/query/open, same-name targets, new/other-pane selection preservation, manager conflicts and remote reconnect; update TUI.md/preview state coverage and capture actual terminal evidence before final visual acceptance.
 
 ## 7. Add Settings and Keyboard Help presentation
 
