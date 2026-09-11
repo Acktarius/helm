@@ -1,0 +1,33 @@
+{
+  "change": "pane-inline-rename",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "inline-rename — A single rename submits one validated, captured edit intent",
+      "library": "crates/helm-core/src/command/args.rs (RenameArgs) + crates/helm-core/src/workspace/commands.rs (rename_captured / rename_captured_job, validate_rename_basename) + crates/helm-core/src/dispatch.rs",
+      "runtimeOwner": "command id file.rename dispatched by Command::Execute and answered with QueryResult::JobQueued; helm-cli workspace exec file.rename; desktop inline editor submit; Shift+F6 chord; context-menu Rename",
+      "writes": "One helm_ops::JobRequest::Rename through the existing operation engine under ConflictPolicy::Ask, with UndoOrigin::Rename registered for global Undo. No frontend filesystem mutation.",
+      "reads": "Captured row identity (index/generation/source_id/pane/tab) resolved through Session::resolve_context_row against the originating tab; the caller-supplied new basename; the existing cursor path when every identity field is omitted",
+      "uiConsumer": "Desktop inline editor submit path in apps/helm-desktop/frontend/src/main.tsx (submitRenameDraft); helm-cli and TUI keep the cursor-only contract",
+      "evidence": "crates/helm-core/tests/rename_captured_target.rs; apps/helm-cli/tests/pane_rename_captured_product.rs; apps/helm-desktop/frontend/src/panel/paneRenameOutcome.test.ts; apps/helm-desktop/frontend/src/panel/paneRenameWindowAddressing.test.ts"
+    },
+    {
+      "capability": "inline-rename — One suspended draft per workspace with validated identity, errors and recovery",
+      "library": "apps/helm-desktop/frontend/src/panel/inlineRename.ts + apps/helm-desktop/frontend/src/panel/paneRenameDraft.ts + apps/helm-desktop/frontend/src/panel/window.ts (rowAtListingIndex / addressListingRow)",
+      "runtimeOwner": "apps/helm-desktop/frontend/src/main.tsx renameDraft signal, openInlineRename / resumeInlineRename / discardInlineRename, the rename-banner controls, and the pane's row resolver/revealer",
+      "writes": "Shell draft state only (one draft, never persisted); a successful rename follows the destination through pane-operation-reconciliation's existing cursor-continuity capture and clears the draft on a terminal outcome",
+      "reads": "The rendered window's listing generation/source_id, the resolved row at the captured listing index, queue job state (including AwaitingDecision), and core typed refusals (InvalidPath, ContextScopeStale, CursorGenerationMismatch)",
+      "uiConsumer": "apps/helm-desktop/frontend/src/panel/FilePanel.tsx inline input rendering and key forwarding; ConflictCard owns late-conflict resolution",
+      "evidence": "apps/helm-desktop/frontend/src/panel/paneRenameDraft.test.ts, paneRenameReconcile.test.ts, paneRenameOutcome.test.ts, paneRenameWindowAddressing.test.ts, paneRenameShell.source.test.ts, paneRenameWindowAddressing.test.ts; apps/helm-desktop/frontend/e2e/pane-inline-rename.spec.ts"
+    },
+    {
+      "capability": "desktop-shell — Rename routes through the one command gateway to the inline editor",
+      "library": "apps/helm-desktop/frontend/src/keys/namePrompt.ts (requiresInlineRename) + keys/resolver.ts + shellCommandRoute.ts + keys/keyboardRoute.ts",
+      "runtimeOwner": "The shared shell command route: palette, function-key bar, Shift+F6 chord and context-menu Rename all reach onNeedsRename; file.mkdir and file.create keep NamePromptDialog",
+      "writes": "One openInlineRename call per invocation; no bridge command or cursor state held by the menu component",
+      "reads": "The context menu's validated scope and the invoked row's captured identity via the panel-registered row resolver",
+      "uiConsumer": "apps/helm-desktop/frontend/src/context-menu/contextMenuOrchestration.ts; apps/helm-desktop/frontend/src/main.tsx activateOpenContextMenu",
+      "evidence": "apps/helm-desktop/frontend/src/context-menu/contextMenuRenameRoute.test.ts; apps/helm-desktop/frontend/src/keys/namePrompt.test.ts; apps/helm-desktop/frontend/src/shellCommandRoute.test.ts; apps/helm-desktop/frontend/e2e/command-context-menu.spec.ts; apps/helm-desktop/frontend/e2e/pane-inline-rename.spec.ts"
+    }
+  ]
+}

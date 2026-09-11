@@ -24,3 +24,13 @@ Based on the [native pane audit](../../../docs/reports/pane-audit-2026-09-09/REP
 ## Impact
 
 Desktop filename cell/input and command interception, core rename intent validation, existing queued rename and global Undo, CLI regression coverage and affected shared API snapshots. Depends on `pane-operation-reconciliation` for post-rename focus; integrate `pane-item-activation` to prove Enter cannot launch while editing. No F2 rebinding or batch-rename redesign.
+
+## Decision record
+
+This change is recorded as ADR-0109 (`docs/adr/0109-single-rename-is-one-captured-inline-edit-intent.md`). This change replaces `file.rename`'s public arg contract (dedicated
+`RenameArgs` with optional captured identity), makes `Command::Execute
+"file.rename"` answer `QueryResult::JobQueued`, puts an opaque per-object
+`Row::entry_token` on the wire, and commits the desktop shell to owning one
+draft against a core-validated captured intent. That is a boundary decision of
+the same shape as ADR-0108 for `file.activate`, so it is recorded rather than
+stamped non-architectural.

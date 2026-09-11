@@ -1,0 +1,27 @@
+{
+  "change": "pane-inline-rename",
+  "status": "passed",
+  "notApplicable": null,
+  "reason": "Authored cmds were run on Linux this session: helm-cli pane_rename_captured_product (9 passed) plus the desktop Playwright pane-inline-rename and pane-inline-rename-enter specs (13 passed) against the instrumented release binary on DISPLAY=:0. Windows/macOS native input, screen readers and touch were not run.",
+  "evidenceBaseline": "../../../docs/reports/pane-audit-2026-09-09/REPORT.md",
+  "steps": [
+    {
+      "name": "Headless core product entry point",
+      "cmd": "cargo test -p helm-cli --test pane_rename_captured_product",
+      "expect": "9 passed",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "Headless regression: existing rename suites",
+      "cmd": "cargo test -p helm-cli --test write_ops && cargo test -p helm-cli --test undo",
+      "expect": "test result: ok",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "Native desktop interaction on an isolated display",
+      "cmd": "cd apps/helm-desktop/frontend && DISPLAY=:0 PLAYWRIGHT_BROWSERS_PATH=/home/irena/.cache/ms-playwright HELM_DESKTOP_BIN=../../../target/release/helm-desktop npx playwright test -c e2e/playwright.config.ts pane-inline-rename.spec.ts pane-inline-rename-enter.spec.ts --reporter=line",
+      "expect": "13 passed",
+      "timeoutMs": 900000
+    }
+  ]
+}

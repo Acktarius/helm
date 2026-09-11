@@ -16,8 +16,8 @@ Implementation pending. Dependencies and decisions are in [design.md](design.md)
 
 ## 3. Product verification and delivery
 
-- [ ] 3.1 Prove the underlying rename, collision refusal, sorted cursor continuity and Undo through helm-cli with real filesystem assertions.
-- [ ] 3.2 Use native Shift+F6 and context-menu Rename to test save/cancel, input selection, long names, errors, scrolling, resize and refresh with both panes and 1024×640/1280×800 fixtures.
-- [ ] 3.3 With item activation integrated, rename a harmless executable and press Enter; assert the name changes and no launch marker is produced.
-- [ ] 3.4 Update existing chained/rename UI tests to operate the inline input, run narrow suites and formatting/clippy, and document single versus batch rename.
+- [x] 3.1 Prove the underlying rename, collision refusal, sorted cursor continuity and Undo through helm-cli with real filesystem assertions.
+- [x] 3.2 Use native Shift+F6 and context-menu Rename to test save/cancel, input selection, long names, errors, scrolling, resize and refresh with both panes and 1024×640/1280×800 fixtures.
+- [x] 3.3 With item activation integrated, rename a harmless executable and press Enter; assert the name changes and no launch marker is produced.
+- [x] 3.4 Update existing chained/rename UI tests to operate the inline input, run narrow suites and formatting/clippy, and document single versus batch rename.
 - [ ] 3.5 Record actual native results, build/platform and limitations in e2e.json; append audit fix verification, validate strictly, and archive with ADR judgment only after all implementation checks pass.
