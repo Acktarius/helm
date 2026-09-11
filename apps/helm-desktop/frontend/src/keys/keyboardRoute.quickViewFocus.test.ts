@@ -83,6 +83,7 @@ function harness(feed: (event: unknown) => Promise<FeedOutcome>): Harness {
     setPending: () => {},
     onExecuted: (id) => h.executed.push({ id }),
     onNeedsName: () => {},
+    onNeedsRename: () => {},
     onNeedsHotlist: () => {},
     onFailed: () => {},
     onUnbound: () => {},

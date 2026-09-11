@@ -5,7 +5,7 @@ import {
   type ChosenSetMark,
   type ConfirmDeleteRequest,
 } from "./keys/confirmDelete";
-import { requiresNamePrompt } from "./keys/namePrompt";
+import { requiresInlineRename, requiresNamePrompt } from "./keys/namePrompt";
 import { requiresHotlistPicker } from "./overlays/hotlist";
 import { opensFindPanelWithoutExecute } from "./overlays/routing";
 
@@ -20,6 +20,13 @@ export interface ShellCommandRouteDependencies {
   confirmDelete: ShellConfirmDeleteGate;
   onExecuted: (id: string) => void;
   onNeedsName: (id: string) => void;
+  /**
+   * `file.rename` — open the row's inline editor through the same single
+   * command-id entry point. Separate from {@link onNeedsName} because the
+   * editor is anchored to a captured row and submits `RenameArgs`, not the
+   * generic `NameArgs` dialog.
+   */
+  onNeedsRename: (id: string) => void;
   onNeedsHotlist: () => void;
   onFailed: (message: string) => void;
 }
@@ -27,6 +34,7 @@ export interface ShellCommandRouteDependencies {
 export type ShellCommandRouteOutcome =
   | { kind: "executed" }
   | { kind: "needsName" }
+  | { kind: "needsRename" }
   | { kind: "needsHotlist" }
   | { kind: "needsConfirmation" }
   | { kind: "failed" };
@@ -46,6 +54,12 @@ export async function routeShellCommand(
   if (requiresHotlistPicker(id)) {
     dependencies.onNeedsHotlist();
     return { kind: "needsHotlist" };
+  }
+  // Rename first: it is an edit on one captured row, never a dialog. The
+  // context menu, the palette and the fn-bar all reach this same branch.
+  if (requiresInlineRename(id)) {
+    dependencies.onNeedsRename(id);
+    return { kind: "needsRename" };
   }
   if (requiresNamePrompt(id)) {
     dependencies.onNeedsName(id);

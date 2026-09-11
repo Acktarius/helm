@@ -84,6 +84,8 @@ export interface KeyboardRouteDeps {
   setPending: (sequence: readonly string[]) => void;
   onExecuted: (id: string, pane?: ExecutedPane, rows?: number) => void;
   onNeedsName: (id: string) => void;
+  /** `file.rename` — open the row's inline editor (captured identity). */
+  onNeedsRename: (id: string) => void;
   onNeedsHotlist: () => void;
   onFailed: (message: string, pane?: ExecutedPane) => void;
   onUnbound: () => void;
@@ -179,6 +181,9 @@ export async function routeKeyDown(
       break;
     case "needsName":
       deps.onNeedsName(outcome.id);
+      break;
+    case "needsRename":
+      deps.onNeedsRename(outcome.id);
       break;
     case "needsHotlist":
       deps.onNeedsHotlist();

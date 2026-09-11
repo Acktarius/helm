@@ -57,7 +57,7 @@ import { ConfirmDeletePrompt } from "./keys/ConfirmDeletePrompt";
 import { ConfirmDeleteGate, type ConfirmDeleteRequest } from "./keys/confirmDelete";
 import { routeKeyDown } from "./keys/keyboardRoute";
 import { NamePrompt } from "./keys/NamePromptDialog";
-import { confirmedNameArgs } from "./keys/namePrompt";
+import { confirmedNameArgs, requiresInlineRename } from "./keys/namePrompt";
 import { isCursorOrSelectionOnly } from "./refreshClass";
 import { createSingleFlightTrailingRequest } from "./listingRefreshGate";
 import { ChordResolver, type ExecutedPane } from "./keys/resolver";
@@ -142,6 +142,24 @@ import {
 } from "./networking-autorun";
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { FilePanel, type RowActivateTarget } from "./panel/FilePanel";
+import { inlineRenameTestId, type RenameTarget } from "./panel/inlineRename";
+import {
+  applyPaneRenameKey,
+  attachPaneRenameJob,
+  beginPaneRename,
+  discardPaneRenameDraft,
+  paneRenameEditorFor,
+  paneRenameStatus,
+  reconcilePaneRename,
+  resumePaneRenameDraft,
+  settlePaneRenameJob,
+  setPaneRenameText,
+  settlePaneRename,
+  suspendPaneRenameDraft,
+  type PaneRenameDraft,
+  type PaneRenameJobState,
+  type PaneRenameSuspendReason,
+} from "./panel/paneRenameDraft";
 import { runPaneCapacityHydration } from "./panel/paneCapacity";
 import { emptyDragState, type DropRequest } from "./panel/dragDrop";
 import {
@@ -366,8 +384,33 @@ function Pane(props: {
   onRowToggle: (side: PaneSide, index: number) => void;
   /** Row double-click: shared `file.activate` with the clicked row's identity. */
   onRowActivate: (target: RowActivateTarget) => void;
-  /** Row/listbox menu intent: shell owns cursor placement and popup state. */
+  /** Row right-click / Shift+F10: shell owns cursor placement and popup state. */
   onContextMenu: (intent: ContextMenuIntent) => void;
+  /**
+   * The shell's one inline rename draft, projected for this pane. The shell
+   * passes it to both panes; `isRenameRow` inside the panel decides which row
+   * (if any) renders the editor, so a pane that does not own the draft renders
+   * nothing.
+   */
+  renaming: { target: RenameTarget; text: string; error: string | null } | null;
+  onRenameText: (text: string) => void;
+  onRenameKey: (event: KeyboardEvent) => void;
+  /** The live editor left the DOM — a scroll recycled the captured row away. */
+  onRenameEditorUnmounted: () => void;
+  /** The row the pane's current window holds at the captured draft index. */
+  onRenameRowResolved: (row: RenameTarget | null) => void;
+  /** Register this pane/tab's row resolver; returns its cleanup. */
+  registerRenameRowResolver: (
+    pane: PaneSide,
+    tab: number,
+    resolve: (index: number) => RenameTarget | null,
+  ) => () => void;
+  /**
+   * The pane's cursor row, reported whenever it changes. The shell needs A
+   * captured row identity to open the inline editor from a chord; the panel is
+   * the only place that holds the rendered window the identity comes from.
+   */
+  onCursorRow: (target: RenameTarget) => void;
   dragFeedback: DragFeedback | null;
   onPointerDragDown: (source: FileSource, kind: ProviderKind, x: number, y: number) => void;
   onDragOver: (request: DropRequest) => DragFeedback | null;
@@ -516,6 +559,13 @@ function Pane(props: {
                 onRowActivate={props.onRowActivate}
                 onContextMenu={props.onContextMenu}
                 onPointerDragDown={props.onPointerDragDown}
+                renaming={props.renaming}
+                onRenameText={props.onRenameText}
+                onRenameKey={props.onRenameKey}
+                onRenameEditorUnmounted={props.onRenameEditorUnmounted}
+                onRenameRowResolved={props.onRenameRowResolved}
+                registerRenameRowResolver={props.registerRenameRowResolver}
+                onCursorRow={props.onCursorRow}
               />
             }
           >
@@ -638,8 +688,43 @@ function App(props: AppProps) {
   // The diagnostics *read* failing is its own fact, distinct from any store
   // having failed to load — see the catch in `onMount`.
   const [diagnosticsError, setDiagnosticsError] = createSignal<string | null>(null);
-  // Pending mkdir/rename command id while the name modal is open; null = closed.
+  // Pending mkdir/create command id while the name modal is open; null = closed.
+  // `file.rename` never lands here — its name comes from the row's inline
+  // editor (`paneRenameDraft.ts`), reached through `onNeedsRename` below.
   const [namePromptId, setNamePromptId] = createSignal<string | null>(null);
+  /**
+   * The workspace's ONE inline rename draft. Held here, not in a row: rows are
+   * keyed positionally by `<Index>`, so a draft that lived on one would move to
+   * whatever object the listing recycled into that slot.
+   */
+  const [renameDraft, setRenameDraft] = createSignal<PaneRenameDraft | null>(null);
+  /**
+   * The row a context-menu Rename was invoked on, resolved through the pane
+   * that renders it. Set just before routing the command, consumed once.
+   */
+  let renameTargetToOpen: RenameTarget | null = null;
+  /**
+   * Per-pane row resolvers. The shell holds captured row identities, but only
+   * a panel can build one from the window it renders, so the panel registers
+   * the resolver and the shell asks for the row it needs.
+   */
+  const renameRowResolvers = new Map<string, (index: number) => RenameTarget | null>();
+  /**
+   * The row the pane's window currently holds at the draft's captured index,
+   * as last reported. Reconciliation compares this against the draft's
+   * captured identity; `undefined` means no window has reported yet.
+   */
+  const [renameRow, setRenameRow] = createSignal<RenameTarget | null | undefined>(undefined);
+  /**
+   * The active pane's cursor row, as last reported by the panel that renders
+   * it. The chord path needs a captured identity before it can open the
+   * editor; this is that identity, and it is replaced on every cursor move.
+   * A signal because the draft's validity is derived from it: the panel only
+   * renders the editor while the captured row still resolves.
+   */
+  const [cursorRenameTarget, setCursorRenameTarget] = createSignal<RenameTarget | null>(null);
+  /** The captured target whose Resume is mid-flight (double-Resume guard). */
+  let resumeInFlight = false;
   // First-run intro visibility. Closed by `IntroOverlay`'s own dismissal
   // path (`onDismissed`), never written here directly.
   const [introOpen, setIntroOpen] = createSignal(props.initialShowIntro);
@@ -2015,6 +2100,345 @@ function App(props: AppProps) {
   }
 
 
+  /**
+   * Whether `pane`/`tab` still exists in the workspace snapshot. A closed tab
+   * is why a draft is suspended rather than silently dropped: the text has to
+   * stay available to copy or discard.
+   */
+  function workspaceKnowsTab(pane: PaneSide, tab: number): boolean {
+    if (workspace.error != null) return false;
+    const snapshot = workspace();
+    if (snapshot == null) return false;
+    const column = pane === "left" ? snapshot.left : snapshot.right;
+    return column.tabs.some((candidate) => candidate.tab === tab);
+  }
+
+  /** Suspend the one draft, never discarding it. Inert for a submitting draft. */
+  function suspendRename(reason: PaneRenameSuspendReason) {
+    const draft = renameDraft();
+    if (draft == null) return;
+    const next = suspendPaneRenameDraft(draft, reason);
+    if (next !== draft) setRenameDraft(next);
+  }
+
+  /**
+   * Open the inline rename editor on `target` — the one gateway every entry
+   * point uses (`file.rename` from the chord, the palette, the fn-bar and the
+   * context menu all route here through `requiresInlineRename`).
+   *
+   * At most one draft per workspace: an existing one is never replaced, and
+   * the banner asks the user to Resume or Discard instead.
+   */
+  function openInlineRename(target: RenameTarget | null) {
+    if (target == null) return;
+    const opened = beginPaneRename(renameDraft(), target);
+    if (opened.decision !== null) return;
+    setMessage(null);
+    setRenameDraft(opened.draft);
+    queueMicrotask(() => {
+      document
+        .querySelector<HTMLInputElement>(
+          `[data-testid="${inlineRenameTestId(target.pane).input}"]`,
+        )
+        ?.focus();
+    });
+  }
+
+  /**
+   * `file.rename` reached the shell chrome. Open on the row the menu was
+   * invoked on when there is one; otherwise on the cursor row as the panel
+   * last reported it.
+   */
+  function openInlineRenameFromChrome() {
+    const requested = renameTargetToOpen;
+    renameTargetToOpen = null;
+    openInlineRename(requested ?? cursorRenameTarget());
+  }
+
+  /** Register (or clear) one pane/tab's row resolver; returns its cleanup. */
+  function registerRenameRowResolver(
+    pane: PaneSide,
+    tab: number,
+    resolve: (index: number) => RenameTarget | null,
+  ): () => void {
+    const key = `${pane}:${tab}`;
+    renameRowResolvers.set(key, resolve);
+    return () => {
+      if (renameRowResolvers.get(key) === resolve) renameRowResolvers.delete(key);
+    };
+  }
+
+  /**
+   * The captured identity of the row the context menu was invoked on, or
+   * `null` when that pane/tab has no rendered resolver. Resuming through the
+   * panel's own window is what makes "Rename" work on a row the cursor is not
+   * on — the cursor never moved for a right-click.
+   */
+  function resolveRenameTarget(pane: PaneSide, tab: number, index: number): RenameTarget | null {
+    return renameRowResolvers.get(`${pane}:${tab}`)?.(index) ?? null;
+  }
+
+  /** The editor's input changed; only the live draft accepts text. */
+  function renameTextChanged(text: string) {
+    const draft = renameDraft();
+    if (draft == null) return;
+    setRenameDraft(setPaneRenameText(draft, text));
+  }
+
+  /**
+   * One keydown from the editor. `inlineRename.ts` decides what the key means;
+   * Enter submits at most once and Escape cancels this live draft (a
+   * *suspended* draft has no editor, so Escape cannot silently discard it).
+   */
+  function renameKeyDown(event: KeyboardEvent) {
+    const draft = renameDraft();
+    if (draft == null || draft.state !== "live") return;
+    const outcome = applyPaneRenameKey(draft, {
+      key: event.key,
+      ctrl: event.ctrlKey,
+      shift: event.shiftKey,
+      meta: event.metaKey,
+      isComposing: event.isComposing,
+    });
+    setRenameDraft(outcome.draft);
+    if (outcome.command === null) {
+      // A key the editor does not own (F5, Ctrl+R, …) belongs to the shell.
+      if (event.key === "Tab" || event.key === "Escape" || event.key === "Enter") {
+        event.preventDefault();
+      }
+      return;
+    }
+    event.preventDefault();
+    if (outcome.command.kind === "cancel") {
+      setRenameDraft(discardPaneRenameDraft().draft);
+      return;
+    }
+    void submitRenameDraft(outcome.draft, outcome.command.name);
+  }
+
+  /**
+   * Submit the one permitted rename through the shared gateway. The arguments
+   * are core's `RenameArgs`: the new name plus the captured row identity, so
+   * core refuses if that row no longer names the same object.
+   */
+  async function submitRenameDraft(draft: PaneRenameDraft, name: string) {
+    const target = draft.target;
+    try {
+      const result = await coreCommands.execute("file.rename", {
+        name,
+        index: target.index,
+        generation: target.generation,
+        source_id: target.source_id,
+        pane: target.pane,
+        tab: target.tab,
+      });
+      const job =
+        result != null && "JobQueued" in result ? (result.JobQueued as number) : null;
+      setRenameDraft((current) =>
+        current == null ? current : attachPaneRenameJob(current, job),
+      );
+      handleExecutedCommand("file.rename");
+    } catch (err) {
+      // A preflight refusal never reached the queue: the draft stays exactly
+      // where it was, with the entered text and an inline error instead of a
+      // statusbar message after the editor has already closed.
+      setRenameDraft((current) =>
+        current == null ? current : settlePaneRename(current, err),
+      );
+    }
+  }
+
+  /** Resume the parked draft — one attempt at a time. */
+  async function resumeInlineRename() {
+    const draft = renameDraft();
+    if (draft == null || draft.state !== "suspended" || resumeInFlight) return;
+    resumeInFlight = true;
+    try {
+      if (!workspaceKnowsTab(draft.target.pane, draft.target.tab)) {
+        setRenameDraft(
+          suspendPaneRenameDraft(draft, "tab-closed"),
+        );
+        return;
+      }
+      setRenameDraft(resumePaneRenameDraft(draft));
+      queueMicrotask(() => {
+        document
+          .querySelector<HTMLInputElement>(
+            `[data-testid="${inlineRenameTestId(draft.target.pane).input}"]`,
+          )
+          ?.focus();
+      });
+    } finally {
+      resumeInFlight = false;
+    }
+  }
+
+  /**
+   * Follow the submitted rename job to its real outcome.
+   *
+   * A late collision is not a submit-time error: core queues the job and it
+   * parks as `AwaitingDecision`, resolved through the existing `ConflictCard`
+   * (this adds no second conflict surface). Only the queue's authoritative
+   * terminal state clears the draft on success or recovers it with its text on
+   * failure — the shell never reports success because a submission returned.
+   */
+  createEffect(() => {
+    const draft = renameDraft();
+    if (draft == null || draft.state !== "submitting" || draft.job == null) return;
+    const job = queue.job(draft.job)();
+    if (job == null) return;
+    const outcome = settlePaneRenameJob(draft, job.state as PaneRenameJobState);
+    // A parked job leaves the draft exactly as it is — the existing conflict
+    // card owns resolution — so the message is the only new fact.
+    if (outcome.parked && outcome.message != null) setMessage(outcome.message);
+    if (outcome.draft != null && outcome.draft !== draft) setRenameDraft(outcome.draft);
+  });
+
+  /** The explicit discard decision: the only way a parked draft goes away. */
+  function discardInlineRename() {
+    setRenameDraft(discardPaneRenameDraft().draft);
+  }
+
+  /**
+   * The editor left the DOM while the shell still believed its draft was live:
+   * a scroll recycled the captured row out of the rendered window. Suspend —
+   * the text and the captured identity stay available for Resume or Discard.
+   */
+  function renameScrolled() {
+    const draft = renameDraft();
+    if (draft != null && draft.state === "live") {
+      suspendRename("scrolled");
+    }
+  }
+
+  /**
+   * The panel reported its cursor row. Kept only for the active pane and tab,
+   * so a background pane's stale cursor can never open an editor in the pane
+   * the user is actually looking at.
+   */
+  function noteCursorRow(target: RenameTarget) {
+    if (workspace.error != null) return;
+    const snapshot = workspace();
+    if (snapshot == null) return;
+    if (target.pane !== snapshot.active_side) return;
+    const column = target.pane === "left" ? snapshot.left : snapshot.right;
+    if (column.active_tab !== target.tab) return;
+    setCursorRenameTarget(target);
+  }
+
+  /**
+   * The pane the draft lives in reported the row its current window holds at
+   * the captured index. Only that pane and tab may move the draft.
+   */
+  function noteRenameRow(row: RenameTarget | null) {
+    const draft = renameDraft();
+    if (draft == null) return;
+    if (row != null && (row.pane !== draft.target.pane || row.tab !== draft.target.tab)) {
+      return;
+    }
+    // Same object as last time: writing it again would only re-run the
+    // reconciliation effect for no new evidence.
+    const previous = renameRow();
+    if (
+      previous !== undefined &&
+      previous?.index === row?.index &&
+      previous?.generation === row?.generation &&
+      previous?.source_id === row?.source_id &&
+      previous?.name === row?.name &&
+      previous?.is_dir === row?.is_dir
+    ) {
+      return;
+    }
+    setRenameRow(row);
+  }
+
+  /**
+   * Reconcile the one draft against the listing.
+   *
+   * The captured identity is the evidence. A row at the same index means
+   * nothing on its own — a recycled `<Index>` row can wear the same basename —
+   * so reattachment additionally asks core, through the same
+   * `select.context_prepare` resolution the menu uses, whether that row still
+   * resolves in the *current* generation. Only when core confirms and the
+   * identity agrees does the draft adopt the fresh generation; anything else
+   * suspends it with its text and its original target intact.
+   */
+  createEffect(() => {
+    const draft = renameDraft();
+    // Read the reported row so this effect re-runs when the listing does.
+    const row = renameRow();
+    if (draft == null || draft.state !== "live") return;
+    if (!workspaceKnowsTab(draft.target.pane, draft.target.tab)) {
+      suspendRename("tab-closed");
+      return;
+    }
+    // Pane and tab navigation park the draft too: the editor belongs to the
+    // row it was opened on, not to whichever column or tab is in front now.
+    if (workspace.error == null) {
+      const snapshot = workspace();
+      if (snapshot != null) {
+        const column = draft.target.pane === "left" ? snapshot.left : snapshot.right;
+        if (snapshot.active_side !== draft.target.pane) {
+          suspendRename("pane-navigation");
+          return;
+        }
+        if (column.active_tab !== draft.target.tab) {
+          suspendRename("tab-navigation");
+          return;
+        }
+      }
+    }
+    if (row === undefined) return;
+    if (row == null) {
+      const outcome = reconcilePaneRename(draft, null, false);
+      setRenameDraft(outcome.draft);
+      return;
+    }
+    // Synchronous decision first, so an unchanged row never costs a round
+    // trip; core is asked only when the identity could plausibly have moved.
+    if (row.generation === draft.target.generation) {
+      if (
+        row.source_id !== draft.target.source_id ||
+        row.name !== draft.target.name ||
+        row.is_dir !== draft.target.is_dir
+      ) {
+        setRenameDraft(reconcilePaneRename(draft, row, false).draft);
+      }
+      return;
+    }
+    void confirmRenameContinuity(draft, row);
+  });
+
+  /**
+   * Core's authoritative answer to "is the row at the captured index still the
+   * object the draft was opened on?" — the same generation-checked resolution
+   * `select.context_prepare` performs for the context menu, asked here without
+   * selecting anything. A refusal or a different name means the draft parks.
+   */
+  async function confirmRenameContinuity(draft: PaneRenameDraft, row: RenameTarget) {
+    let confirmed = false;
+    try {
+      const result = await execute("select.context_prepare", {
+        index: row.index,
+        generation: row.generation,
+        source_id: row.source_id,
+        pane: row.pane,
+        tab: row.tab,
+      });
+      confirmed =
+        result != null &&
+        "ContextScope" in result &&
+        result.ContextScope.name === draft.target.name;
+    } catch {
+      confirmed = false;
+    }
+    const current = renameDraft();
+    // Nothing to reconcile if the draft moved on while core was answering.
+    if (current == null || current !== draft || current.state !== "live") return;
+    const outcome = reconcilePaneRename(current, row, confirmed);
+    setRenameDraft(outcome.draft);
+  }
+
   async function submitNamedCommand(commandId: string, rawName: string) {
     const args = confirmedNameArgs(rawName);
     if (args == null) {
@@ -3211,6 +3635,7 @@ function App(props: AppProps) {
     confirmDelete: confirmDeleteGate,
     onExecuted: handleExecutedCommand,
     onNeedsName: setNamePromptId,
+    onNeedsRename: () => openInlineRenameFromChrome(),
     onNeedsHotlist: () => openShellOverlayFor("hotlist.go"),
     onFailed: setMessage,
   });
@@ -3311,6 +3736,10 @@ function App(props: AppProps) {
     modifiers: PointerModifiers,
   ): Promise<boolean> {
     setMessage(null);
+    // Clicking a row is leaving the edited row: the draft parks with its text
+    // instead of following the pointer. The editor's own clicks never reach
+    // here (`FilePanel` stops their propagation).
+    suspendRename("left-the-row");
     const plan = pointerCommandPlan({
       activePane: resolveActiveSide(),
       targetPane: side,
@@ -3410,6 +3839,12 @@ function App(props: AppProps) {
   async function activateOpenContextMenu(id: string): Promise<boolean> {
     const intent = contextMenuIntent();
     if (intent == null) return false;
+    // Resolve the invoked row BEFORE routing: once the shell is routed, the
+    // `file.rename` handler must open the editor on that row, not on the
+    // cursor row — a right-click never moved the cursor.
+    if (requiresInlineRename(id)) {
+      renameTargetToOpen = resolveRenameTarget(intent.side, intent.tab, intent.index);
+    }
     return activateContextMenuCommand(intent, id, {
       close: () => setContextMenuIntent(null),
       isCurrent: contextMenuIdentityIsCurrent,
@@ -3560,6 +3995,12 @@ function App(props: AppProps) {
       onNeedsName: (id) => {
         setMessage(null);
         setNamePromptId(id);
+      },
+      // Shift+F6 opens the row's inline editor on the cursor row the panel
+      // last reported — a captured identity, not an index looked up later.
+      onNeedsRename: () => {
+        setMessage(null);
+        openInlineRenameFromChrome();
       },
       onNeedsHotlist: () => {
         setMessage(null);
@@ -3939,6 +4380,13 @@ function App(props: AppProps) {
                   onRowToggle={(side, index) => void routeCheckboxFromMouse(side, index)}
                   onRowActivate={(target) => void activateRowFromMouse(target)}
                   onContextMenu={(intent) => void openContextMenu(intent)}
+                  renaming={paneRenameEditorFor(renameDraft())}
+                  onRenameText={renameTextChanged}
+                  onRenameKey={renameKeyDown}
+                  onRenameEditorUnmounted={() => renameScrolled()}
+                  onRenameRowResolved={noteRenameRow}
+                  registerRenameRowResolver={registerRenameRowResolver}
+                  onCursorRow={noteCursorRow}
                   dragFeedback={dragFeedback()}
                   onPointerDragDown={pointerDragDown}
                   onDragOver={dragOver}
@@ -3975,6 +4423,13 @@ function App(props: AppProps) {
                   onRowToggle={(side, index) => void routeCheckboxFromMouse(side, index)}
                   onRowActivate={(target) => void activateRowFromMouse(target)}
                   onContextMenu={(intent) => void openContextMenu(intent)}
+                  renaming={paneRenameEditorFor(renameDraft())}
+                  onRenameText={renameTextChanged}
+                  onRenameKey={renameKeyDown}
+                  onRenameEditorUnmounted={() => renameScrolled()}
+                  onRenameRowResolved={noteRenameRow}
+                  registerRenameRowResolver={registerRenameRowResolver}
+                  onCursorRow={noteCursorRow}
                   dragFeedback={dragFeedback()}
                   onPointerDragDown={pointerDragDown}
                   onDragOver={dragOver}
@@ -4013,6 +4468,35 @@ function App(props: AppProps) {
           void queue.resolveConflict(id, decision, applyToAll);
         }}
       />
+      {/* One suspended inline rename. Visible, keyboard-reachable controls —
+          "Resume rename" and "Discard" — because a parked draft must never be
+          either committed or silently dropped. The banner sits above the name
+          dialog z-order-wise in the DOM, but the two can never both be up: a
+          suspended draft does not block `file.mkdir`/`file.create`. */}
+      <Show when={paneRenameStatus(renameDraft())}>
+        {(status) => (
+          <div class="rename-banner" role="status" data-testid="inline-rename-suspended">
+            <p class="rename-banner__text">{status().text}</p>
+            <div class="rename-banner__actions">
+              <button
+                type="button"
+                class="rename-banner__btn rename-banner__btn--primary"
+                onClick={() => void resumeInlineRename()}
+              >
+                Resume rename
+              </button>
+              <button
+                type="button"
+                class="rename-banner__btn"
+                data-testid="inline-rename-discard"
+                onClick={() => discardInlineRename()}
+              >
+                Discard
+              </button>
+            </div>
+          </div>
+        )}
+      </Show>
       <Show when={namePromptId()}>
         {(id) => (
           <NamePrompt

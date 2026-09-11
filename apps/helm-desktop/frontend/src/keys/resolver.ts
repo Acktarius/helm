@@ -25,7 +25,7 @@ import {
   confirmationRequiredReason,
   confirmationRequiredTarget,
 } from "./confirmDelete";
-import { requiresNamePrompt } from "./namePrompt";
+import { requiresInlineRename, requiresNamePrompt } from "./namePrompt";
 
 /** Pane side carried on executed outcomes when chord args include `pane`. */
 export type ExecutedPane = "left" | "right";
@@ -80,8 +80,14 @@ export type FeedOutcome =
   | { kind: "ignored" }
   | { kind: "pending"; sequence: readonly string[] }
   | { kind: "executed"; id: string; pane?: ExecutedPane; rows?: number }
-  /** mkdir / rename — collect a name in the UI before Execute. */
+  /** mkdir / create — collect a name in the UI dialog before Execute. */
   | { kind: "needsName"; id: string }
+  /**
+   * `file.rename` — open the row's inline editor. It carries the captured row
+   * identity and submits `RenameArgs` through the same gateway; it is not the
+   * generic `NameArgs` dialog.
+   */
+  | { kind: "needsRename"; id: string }
   /** hotlist.go without a name — open the hotlist picker, not NamePrompt. */
   | { kind: "needsHotlist" }
   /**
@@ -310,10 +316,16 @@ export class ChordResolver {
       delivery?.release();
       return { kind: "needsHotlist" };
     }
-    // Chord bindings for mkdir/rename omit the name; the shell prompts first.
+    // Chord bindings for mkdir/create omit the name; the shell prompts first.
     if (requiresNamePrompt(id)) {
       delivery?.release();
       return { kind: "needsName", id };
+    }
+    // Shift+F6's rename chord omits the name too, but its name comes from the
+    // row's inline editor — a captured-identity edit, not a dialog.
+    if (requiresInlineRename(id)) {
+      delivery?.release();
+      return { kind: "needsRename", id };
     }
     // Alt+F7 opens the find panel; only the panel's form dispatches
     // find.start (see overlays/routing.ts, opensFindPanelWithoutExecute).

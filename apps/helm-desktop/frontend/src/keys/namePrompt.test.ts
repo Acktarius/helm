@@ -3,14 +3,27 @@ import { describe, expect, it } from "vitest";
 import {
   confirmedNameArgs,
   namePromptTitle,
+  requiresInlineRename,
   requiresNamePrompt,
 } from "./namePrompt";
 
 describe("name prompt gate", () => {
-  it("requires a name before dispatching mkdir, rename, and create", () => {
+  it("requires a dialog name before dispatching mkdir and create", () => {
     expect(requiresNamePrompt("file.mkdir")).toBe(true);
-    expect(requiresNamePrompt("file.rename")).toBe(true);
     expect(requiresNamePrompt("file.create")).toBe(true);
+  });
+
+  it("routes file.rename to the inline editor instead of the name dialog", () => {
+    // `pane-inline-rename`: rename's name comes from the row's inline editor
+    // (RenameArgs + captured identity), so the generic dialog must not claim it.
+    expect(requiresNamePrompt("file.rename")).toBe(false);
+    expect(requiresInlineRename("file.rename")).toBe(true);
+  });
+
+  it("does not route the non-editing name-requiring commands to the inline editor", () => {
+    expect(requiresInlineRename("file.mkdir")).toBe(false);
+    expect(requiresInlineRename("file.create")).toBe(false);
+    expect(requiresInlineRename("file.copy")).toBe(false);
   });
 
   it("does not require a name for copy, move, or permanent delete", () => {
@@ -25,10 +38,9 @@ describe("name prompt gate", () => {
     expect(requiresNamePrompt("hotlist.go")).toBe(false);
   });
 
-  it("titles mkdir / create / rename distinctly", () => {
+  it("titles mkdir / create distinctly", () => {
     expect(namePromptTitle("file.mkdir")).toBe("New folder");
     expect(namePromptTitle("file.create")).toBe("New file");
-    expect(namePromptTitle("file.rename")).toBe("Rename");
   });
 
   it("builds Execute args from a confirmed non-empty name", () => {

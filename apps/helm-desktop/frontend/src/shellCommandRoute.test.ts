@@ -12,6 +12,7 @@ function dependencies() {
     },
     onExecuted: vi.fn(),
     onNeedsName: vi.fn(),
+    onNeedsRename: vi.fn(),
     onNeedsHotlist: vi.fn(),
     onFailed: vi.fn(),
   };
@@ -29,8 +30,8 @@ describe("shared shell command route", () => {
     expect(deps.onExecuted).toHaveBeenCalledWith("view.open");
   });
 
-  it.each(["file.mkdir", "file.rename", "file.create"])(
-    "opens the existing name prompt without dispatching %s",
+  it.each(["file.mkdir", "file.create"])(
+    "opens the existing name dialog without dispatching %s",
     async (id) => {
       const deps = dependencies();
       await expect(routeShellCommand(id, deps)).resolves.toEqual({ kind: "needsName" });
@@ -38,6 +39,17 @@ describe("shared shell command route", () => {
       expect(deps.onNeedsName).toHaveBeenCalledWith(id);
     },
   );
+
+  it("opens the inline rename editor for file.rename instead of the name dialog", async () => {
+    const deps = dependencies();
+    await expect(routeShellCommand("file.rename", deps)).resolves.toEqual({
+      kind: "needsRename",
+    });
+    expect(deps.execute).not.toHaveBeenCalled();
+    expect(deps.onNeedsRename).toHaveBeenCalledWith("file.rename");
+    // The generic dialog must not also open: one command, one editor.
+    expect(deps.onNeedsName).not.toHaveBeenCalled();
+  });
 
   it("keeps hotlist.go picker-only", async () => {
     const deps = dependencies();
@@ -101,6 +113,7 @@ describe("find.start from shell chrome opens the panel without executing", () =>
       },
       onExecuted: (id) => executed.push(id),
       onNeedsName: () => {},
+      onNeedsRename: () => {},
       onNeedsHotlist: () => {},
       onFailed: () => {},
     });

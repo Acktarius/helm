@@ -7598,3 +7598,51 @@ img.row__icon {
     flex-wrap: wrap;
   }
 }
+
+/* Suspended inline rename (change `pane-inline-rename`).
+ *
+ * One parked draft per workspace: the row's editor is gone (the draft is
+ * suspended, not committed), so the only way back to it — or out of it — is
+ * this strip. Both controls are real buttons, so they are keyboard reachable
+ * at every window size and text scale; nothing here collapses them into an
+ * icon-only affordance. It sits in the app's own flow above the statusbar, so
+ * it reflows rather than covering a pane. */
+.rename-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding: var(--space-1) var(--space-3);
+  border-top: 1px solid var(--accent);
+  background: var(--surface-raised, var(--surface-base));
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.rename-banner__text {
+  margin: 0;
+  min-width: 0;
+}
+
+.rename-banner__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.rename-banner__btn {
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-subtle, var(--accent));
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.rename-banner__btn--primary {
+  border-color: var(--accent);
+  color: var(--accent);
+}

@@ -39,7 +39,12 @@ import { paneSelectionSummary } from "./paneFooter";
 import { providerChipClass, providerGlyph, providerPresentation } from "./paneLocations";
 import { paneSortHeaders, type VisibleSortKey } from "./sortHeaders";
 import { fileNameParts } from "./fileNameParts";
-import { inlineRenameTestId, isRenameRow, type RenameTarget } from "./inlineRename";
+import {
+  initialSelection,
+  inlineRenameTestId,
+  isRenameRow,
+  type RenameTarget,
+} from "./inlineRename";
 import { bundledArt, createFileTypeIcons, fileTypeKey, themedArt, usableThemedSrc, type FileTypeArt } from "./fileTypeIcons";
 import { createTabBoundPanelProjection } from "./tabBoundPanelProjection";
 import type { PointerModifiers } from "./pointerRoute";
@@ -203,12 +208,47 @@ export interface FilePanelProps {
   onContextMenu: (intent: ContextMenuIntent) => void;
   onPointerDragDown: (source: FileSource, kind: ProviderKind, x: number, y: number) => void;
   /**
-   * The row an inline rename editor is open on, or `null`. The shell owns the
-   * draft and the key handling (`inlineRename.ts`); the panel only decides
-   * *which* row renders the input, and does that through {@link isRenameRow}
-   * so a recycled `<Index>` row can never adopt an editor it does not own.
+   * The row an inline rename editor is open on plus the shell-owned draft
+   * text, or `null`. The shell owns the draft and the key handling
+   * (`inlineRename.ts` + `paneRenameDraft.ts`); the panel only decides *which*
+   * row renders the input, and does that through {@link isRenameRow} so a
+   * recycled `<Index>` row can never adopt an editor it does not own. The
+   * input's value is the shell's draft text, never the rendered row name:
+   * otherwise the editor would display something the draft does not hold.
    */
-  renaming?: { target: RenameTarget; error: string | null } | null;
+  renaming?: { target: RenameTarget; text: string; error: string | null } | null;
+  /** The editor's input changed — the shell applies it to the one draft. */
+  onRenameText?: (text: string) => void;
+  /** A keydown from the editor's input — the shell owns what the key means. */
+  onRenameKey?: (event: KeyboardEvent) => void;
+  /**
+   * The editor left the DOM while the shell still held a live draft — a scroll
+   * recycled the captured row away. The shell suspends; it never discards.
+   */
+  onRenameEditorUnmounted?: () => void;
+  /**
+   * Register a resolver for this pane/tab's rows, returning a cleanup that
+   * unregisters it. The shell asks it for the captured identity of a row it
+   * was told about by index (the context menu's row).
+   */
+  registerRenameRowResolver?: (
+    pane: PaneSide,
+    tab: number,
+    resolve: (index: number) => RenameTarget | null,
+  ) => () => void;
+  /**
+   * The row the current window holds at the captured draft index, or `null`
+   * when that index no longer resolves. Reported on every rendered window so a
+   * listing refresh (watch event, sort, filter, rescan) can reattach the draft
+   * only through the identity evidence, never through the rendered position.
+   */
+  onRenameRowResolved?: (row: RenameTarget | null) => void;
+  /**
+   * The cursor row's captured identity, reported whenever the rendered window
+   * or the cursor changes. The shell needs it to open the inline editor from a
+   * chord; this panel is the only place the rendered window lives.
+   */
+  onCursorRow: (target: RenameTarget) => void;
 }
 
 export function FilePanel(props: FilePanelProps) {
@@ -389,10 +429,102 @@ export function FilePanel(props: FilePanelProps) {
     name: row.name,
     is_dir: row.is_dir,
   });
+  /**
+   * Whether this row renders the editor.
+   *
+   * The comparison is on the captured identity's *stable* fields: the rendered
+   * position, the listing source, and the pane/tab. The listing generation is
+   * deliberately taken from the captured target rather than the window, because
+   * reconciliation re-binds the draft to a confirmed row under a newer
+   * generation — comparing the window's generation would unmount the editor the
+   * moment core confirmed continuity, which is exactly the opposite of
+   * reattaching.
+   */
   const renamingThisRow = (index: number, row: Row) => {
     const captured = props.renaming?.target;
-    return captured != null && isRenameRow(captured, renameTarget(index, row));
+    if (captured == null) return false;
+    return isRenameRow(captured, {
+      ...renameTarget(index, row),
+      generation: captured.generation,
+    });
   };
+  /**
+   * Report an *unmounted* editor while the shell still believes its draft is
+   * live: that is scrolling having recycled the captured row out of the
+   * rendered window. Reported instead of intercepting the scroller's own
+   * handler, which the chrome-wiring audit pins to `fetchWindow` alone.
+   */
+  createEffect(() => {
+    if (props.renaming == null) return;
+    const selector = `[data-testid="${inlineRenameTestId(props.side).input}"]`;
+    const observer = new MutationObserver(() => {
+      if (document.querySelector(selector) == null) props.onRenameEditorUnmounted?.();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    onCleanup(() => observer.disconnect());
+  });
+
+  /**
+   * Publish this panel's row resolver for its pane and tab.
+   *
+   * The shell needs a captured row identity for a row it did not click — the
+   * one a context menu was invoked on — and only this panel holds the rendered
+   * window that identity is made of. Registering a resolver keeps the shell
+   * from re-deriving an identity out of a listing it does not render.
+   */
+  createEffect(() => {
+    const publisher = props.registerRenameRowResolver;
+    if (publisher == null) return;
+    const resolve = (index: number): RenameTarget | null => {
+      const rendered = window_();
+      if (rendered == null) return null;
+      const row = rendered.rows.at(index);
+      return row == null ? null : renameTarget(index, row);
+    };
+    onCleanup(publisher(props.side, props.tab, resolve));
+  });
+
+  /**
+   * Report the row the listing currently holds at the captured draft index.
+   *
+   * The rendered window is the panel's own state, so this fires on whatever
+   * moved it — a watch-driven re-read, a sort, a filter, a rescan. The shell
+   * decides what it means; this only says what is there now.
+   */
+  createEffect(() => {
+    if (props.renaming == null) return;
+    const rendered = window_();
+    const captured = props.renaming.target;
+    if (rendered == null || rendered.generation === 0) {
+      props.onRenameRowResolved?.(null);
+      return;
+    }
+    const row = rendered.rows.at(captured.index);
+    props.onRenameRowResolved?.(row == null ? null : renameTarget(captured.index, row));
+  });
+
+  /**
+   * Report the cursor row's captured identity to the shell.
+   *
+   * The shell needs it to open the inline editor from a chord or the context
+   * menu, and only this panel holds the rendered window that identity comes
+   * from — the cursor index plus the listing generation/source pair. Reported
+   * only when the row is actually in the rendered window, so the shell never
+   * captures an identity this pane cannot address.
+   */
+  let lastReportedCursorRow = "";
+  createEffect(() => {
+    const rendered = window_();
+    const index = rendered?.cursor_index;
+    if (rendered == null || index == null) return;
+    const row = rendered.rows.at(index);
+    if (row == null) return;
+    const target = renameTarget(index, row);
+    const signature = `${target.index}\u0000${target.generation}\u0000${target.source_id}\u0000${target.pane}\u0000${target.tab}\u0000${target.name}`;
+    if (signature === lastReportedCursorRow) return;
+    lastReportedCursorRow = signature;
+    props.onCursorRow(target);
+  });
   const [iconPaths, setIconPaths] = createSignal<ReadonlyMap<string, FileTypeArt>>(new Map());
   const fileIcons = createFileTypeIcons({ publish: setIconPaths });
   createEffect(() => fileIcons.setWindow(
@@ -968,7 +1100,7 @@ export function FilePanel(props: FilePanelProps) {
                               class="row__rename row__rename-input"
                               data-testid={inlineRenameTestId(props.side).input}
                               type="text"
-                              value={entry().row.name}
+                              value={props.renaming?.text ?? entry().row.name}
                               aria-label={`Rename ${entry().row.name}`}
                               aria-describedby={
                                 props.renaming?.error != null
@@ -978,6 +1110,22 @@ export function FilePanel(props: FilePanelProps) {
                               aria-invalid={props.renaming?.error != null ? "true" : undefined}
                               autocomplete="off"
                               spellcheck={false}
+                              /* The shell owns what a key means for the draft
+                                 (`editingKey`); the panel only forwards it. */
+                              onKeyDown={(event) => props.onRenameKey?.(event)}
+                              onInput={(event) => props.onRenameText?.(event.currentTarget.value)}
+                              /* Opens with the stem selected — the shell's
+                                 `initialSelection` decides the range. */
+                              onFocus={(event) => {
+                                const range = initialSelection(entry().row);
+                                event.currentTarget.setSelectionRange(range.start, range.end);
+                              }}
+                              /* A click inside the editor is not a click that
+                                 leaves the row; the row's own handler would
+                                 otherwise suspend the draft the user is
+                                 typing into. */
+                              onClick={(event) => event.stopPropagation()}
+                              onDblClick={(event) => event.preventDefault()}
                             />
                           </Show>
                           {/* Its own appearance and its own words — never the

@@ -1,0 +1,441 @@
+/**
+ * The inline rename editor's lifecycle — what happens to an unfinished draft
+ * when the user leaves the row, when the listing refreshes under it, and when
+ * the submitted job comes back.
+ *
+ * `inlineRename.ts` owns *what the editor means* for one keypress. This module
+ * owns the draft's existence: at most one per workspace, suspended rather than
+ * committed or dropped, never retargeted onto whatever the listing put in the
+ * captured row's place.
+ *
+ * # Why the state lives out here
+ *
+ * Rows render through Solid's `<Index>`, so a recycled row is a real hazard:
+ * the same DOM node and the same position can hold a different object a moment
+ * later. The draft therefore carries the captured {@link RenameTarget} — the
+ * identity core's `RenameArgs` accepts — and the shell holds it, not the row.
+ * A row renders the editor only when that captured identity still resolves to
+ * it (`isRenameRow`); everything else is a suspend.
+ *
+ * # Suspend is not discard
+ *
+ * Every "the user went somewhere else" transition — click-away, a scroll that
+ * recycles the edited row, a pane or tab switch, the originating tab closing —
+ * produces `suspended` and keeps the `text` and the `target`. Only an explicit
+ * {@link discardPaneRenameDraft} (the Discard button, or Escape in the live
+ * editor) clears it. That is what makes "at most one draft per workspace"
+ * meaningful: the second rename asks which one wins instead of quietly
+ * choosing.
+ *
+ * Pure by construction: no DOM, no core calls, no clock. Everything the shell
+ * needs to decide is a value in and a value out, so the whole lifecycle is
+ * testable under vitest's `node` environment.
+ */
+import type { ApiError, ApiErrorKind } from "../generated/api";
+import {
+  createInlineRenameDraft,
+  editingKey,
+  expectedRenameError,
+  type InlineRenameDraft,
+  type InlineRenameKey,
+  type InlineRenameKeyOutcome,
+  type RenameTarget,
+} from "./inlineRename";
+
+/**
+ * Why a draft is not on screen right now. Kept as a closed set so the shell
+ * cannot invent a reason and the copy for each one lives in one place.
+ */
+export type PaneRenameSuspendReason =
+  | "left-the-row"
+  | "scrolled"
+  | "pane-navigation"
+  | "tab-navigation"
+  | "tab-closed"
+  | "missing"
+  | "recycled"
+  | "cancelled"
+  | "failed"
+  | "partition";
+
+export type PaneRenameState = "live" | "submitting" | "suspended" | "cancelled";
+
+/**
+ * The workspace's one rename draft: the captured identity, the editable text,
+ * and where the draft currently stands.
+ *
+ * `submittedText` is the name the one permitted submission carried. It is what
+ * makes a second Enter inert, and it is the name a successful job renamed to —
+ * the destination the shell follows afterwards.
+ */
+export interface PaneRenameDraft {
+  target: RenameTarget;
+  text: string;
+  state: PaneRenameState;
+  reason: PaneRenameSuspendReason | null;
+  error: string | null;
+  submittedText: string | null;
+  /** The queue job the submission produced, once core has answered with one. */
+  job: number | null;
+}
+
+/**
+ * What opening a rename decided: either a fresh live draft, or "the workspace
+ * already has one — resolve it first".
+ */
+export interface PaneRenameOpen {
+  draft: PaneRenameDraft | null;
+  decision: "resolve-existing" | null;
+  /** The draft that blocked the open, so the shell can offer Resume/Discard. */
+  existing: PaneRenameDraft | null;
+}
+
+/** A discarded workspace has no draft — the one way the slot empties. */
+export interface PaneRenameClear {
+  draft: null;
+  command: null;
+}
+
+/**
+ * Open the editor on `target`, unless the workspace already has a draft.
+ *
+ * At most one draft per workspace: an existing draft is returned untouched and
+ * the caller must resolve it (Resume or Discard) before this can open another.
+ * Deliberately *not* "replace the old one" — the old draft's text may be the
+ * only copy of what the user typed.
+ */
+export function beginPaneRename(
+  existing: PaneRenameDraft | null,
+  target: RenameTarget,
+): PaneRenameOpen {
+  if (existing !== null && existing.state !== "cancelled") {
+    return { draft: existing, decision: "resolve-existing", existing };
+  }
+  const opened = createInlineRenameDraft(target);
+  return {
+    draft: {
+      target,
+      text: opened.text,
+      state: "live",
+      reason: null,
+      error: null,
+      submittedText: null,
+      job: null,
+    },
+    decision: null,
+    existing: null,
+  };
+}
+
+/** The workspace's one live editor, or `null` when no row should render one. */
+export function paneRenameEditorFor(
+  draft: PaneRenameDraft | null,
+): { target: RenameTarget; text: string; error: string | null } | null {
+  if (draft === null || draft.state !== "live") {
+    return null;
+  }
+  return { target: draft.target, text: draft.text, error: draft.error };
+}
+
+/**
+ * Park the draft without committing or discarding it.
+ *
+ * A `submitting` draft is left alone: the job is already in core's queue, and
+ * suspending it would let the shell forget which job to follow. Everything
+ * else — including an already-suspended draft — parks with `reason`.
+ */
+export function suspendPaneRenameDraft(
+  draft: PaneRenameDraft,
+  reason: PaneRenameSuspendReason,
+): PaneRenameDraft {
+  if (draft.state === "suspended" || draft.state === "submitting" || draft.state === "cancelled") {
+    return draft;
+  }
+  return { ...draft, state: "suspended", reason, error: null };
+}
+
+/**
+ * Return a suspended draft to the editor. The caller is responsible for having
+ * validated that `draft.target` still resolves; this only moves the state, so
+ * a draft can never be retargeted here — the captured identity is unchanged.
+ */
+export function resumePaneRenameDraft(draft: PaneRenameDraft): PaneRenameDraft {
+  if (draft.state !== "suspended") {
+    return draft;
+  }
+  return { ...draft, state: "live", reason: null, error: null };
+}
+
+/** The explicit discard decision: the only transition that empties the slot. */
+export function discardPaneRenameDraft(): PaneRenameClear {
+  return { draft: null, command: null };
+}
+
+/**
+ * What a listing refresh did to the draft.
+ *
+ * `keep` means the captured row's object is still the one under the captured
+ * index — possibly under a newer listing generation — and the draft stays
+ * editable. `suspend` means the object went away or something else took its
+ * place: the draft parks with its text and its *original* identity.
+ */
+export interface PaneRenameReconcile {
+  draft: PaneRenameDraft;
+  action: "keep" | "suspend";
+  reason: PaneRenameSuspendReason | null;
+}
+
+/**
+ * Decide whether a refresh moved the draft.
+ *
+ * `row` is the identity the listing now holds at the draft's captured index,
+ * or `null` when that index no longer resolves. `coreConfirms` is the caller's
+ * *already-awaited* authoritative answer that the row at that index is still
+ * the object the draft was opened on; it is a value here, not a predicate,
+ * because the check itself is a core round trip and this module stays pure.
+ *
+ * # Why a matching basename is not enough
+ *
+ * `crates/helm-core/src/workspace/reconcile.rs` documents the trap this mirrors
+ * for rename reconciliation: *"A matching basename is not evidence of a
+ * rename"*. The same holds in this direction. A refresh can put a different
+ * object at the captured index, and a recycled `<Index>` row can present the
+ * same basename, pane and tab while being a different file entirely. Only the
+ * captured listing identity plus core's confirmation reattaches a draft;
+ * anything else suspends it, and the draft keeps the object it was opened on
+ * rather than adopting the impostor.
+ */
+export function reconcilePaneRename(
+  draft: PaneRenameDraft,
+  row: RenameTarget | null,
+  coreConfirms: boolean,
+): PaneRenameReconcile {
+  // A parked draft stays parked: a refresh must not resurrect it, and it must
+  // not be retargeted either.
+  if (draft.state !== "live") {
+    return { draft, action: "keep", reason: null };
+  }
+  if (row == null) {
+    return {
+      draft: suspendPaneRenameDraft(draft, "missing"),
+      action: "suspend",
+      reason: "missing",
+    };
+  }
+  if (!coreConfirms) {
+    return {
+      draft: suspendPaneRenameDraft(draft, "recycled"),
+      action: "suspend",
+      reason: "recycled",
+    };
+  }
+  return {
+    // The confirmed row's fresh generation is what a later submit must carry:
+    // the captured one has been superseded by the batch that just landed.
+    draft: { ...draft, target: { ...draft.target, generation: row.generation } },
+    action: "keep",
+    reason: null,
+  };
+}
+
+/**
+ * The submitted job's state as the queue reports it. A string union rather
+ * than helm-api's `JobState` so this module stays free of the wire crate; the
+ * shell passes the state it read.
+ */
+export type PaneRenameJobState =
+  | "Queued"
+  | "Running"
+  | "Paused"
+  | "AwaitingDecision"
+  | "Completed"
+  | "CompletedWithErrors"
+  | "Failed"
+  | "Cancelled";
+
+/** What the queue's answer did to the draft. */
+export interface PaneRenameJobOutcome {
+  draft: PaneRenameDraft | null;
+  /** The job parked on a conflict and the existing conflict card owns it. */
+  parked: boolean;
+  /** Copy for the existing conflict surface. `null` when nothing is parked. */
+  message: string | null;
+  error: string | null;
+}
+
+/**
+ * Apply the queue's authoritative state for the submitted job.
+ *
+ * Success is only ever a real terminal outcome — never "the submission
+ * returned Ok". A late collision is *not* a submit-time error: core submits the
+ * job and it parks as `AwaitingDecision`, so this reports `parked` and leaves
+ * the draft attached while the existing `ConflictCard` resolves it. A refusal
+ * or a failed job returns the draft to the editor with the entered text, the
+ * same target, and an inline message.
+ */
+export function settlePaneRenameJob(
+  draft: PaneRenameDraft,
+  state: PaneRenameJobState,
+): PaneRenameJobOutcome {
+  if (draft.state !== "submitting") {
+    return { draft, parked: false, message: null, error: draft.error };
+  }
+  switch (state) {
+    case "Completed":
+    case "CompletedWithErrors":
+      return {
+        draft: { ...draft, state: "cancelled", error: null },
+        parked: false,
+        message: null,
+        error: null,
+      };
+    case "AwaitingDecision":
+      return {
+        draft,
+        parked: true,
+        message:
+          "The rename needs a conflict decision. Resolve it in the queue; the entered name is kept.",
+        error: null,
+      };
+    case "Failed":
+    case "Cancelled": {
+      const error = `The rename did not complete. ${draft.text} is kept here — retry or discard.`;
+      return {
+        draft: { ...draft, state: "live", error },
+        parked: false,
+        message: null,
+        error,
+      };
+    }
+    default:
+      // Queued / Running / Paused: still in flight, nothing decided yet.
+      return { draft, parked: false, message: null, error: null };
+  }
+}
+
+/** Apply a text-input event to the one live draft. */
+export function setPaneRenameText(draft: PaneRenameDraft, text: string): PaneRenameDraft {
+  if (draft.state !== "live") {
+    return draft;
+  }
+  return { ...draft, text };
+}
+
+/**
+ * Apply one keypress to the draft through `inlineRename.ts`'s decision layer,
+ * translating the editor's draft onto this lifecycle's state.
+ *
+ * A non-live draft is inert: no second submit, no late cancel. Enter on a live
+ * draft produces exactly one `submit`; Escape produces exactly one `cancel`.
+ */
+export function applyPaneRenameKey(
+  draft: PaneRenameDraft,
+  pressed: InlineRenameKey,
+): { draft: PaneRenameDraft; command: InlineRenameKeyOutcome["command"] } {
+  if (draft.state !== "live") {
+    return { draft, command: null };
+  }
+  const outcome = editingKey(toEditorDraft(draft), pressed);
+  if (outcome.command === null) {
+    // No decision: the panel's own text events are what edit the draft, so
+    // the decision layer must not overwrite them with its prefilled copy.
+    return { draft, command: null };
+  }
+  if (outcome.command.kind === "cancel") {
+    return { draft: { ...draft, state: "cancelled" }, command: outcome.command };
+  }
+  // The submission carries `draft.text` — what the user actually typed — and
+  // not the decision layer's prefill. This is the name `RenameArgs` receives
+  // and the name a successful job renamed to.
+  return {
+    draft: { ...draft, state: "submitting", submittedText: draft.text },
+    command: { kind: "submit", name: draft.text },
+  };
+}
+
+/** Record the queue job a submission produced, so its outcome can be followed. */
+export function attachPaneRenameJob(draft: PaneRenameDraft, job: number | null): PaneRenameDraft {
+  if (draft.state !== "submitting") {
+    return draft;
+  }
+  return { ...draft, job };
+}
+
+/**
+ * The submitted job's outcome arrived.
+ *
+ * A failure is recoverable: the draft returns to `live` with the entered text
+ * and the target unchanged, plus an inline message. Success ends the draft —
+ * the renamed item is named by `submittedText`, which the shell follows to its
+ * new sorted position.
+ */
+export function settlePaneRename(draft: PaneRenameDraft, outcome: unknown): PaneRenameDraft {
+  if (outcome === null) {
+    return { ...draft, state: "cancelled", error: null };
+  }
+  return { ...draft, state: "live", error: paneRenameErrorFor(draft, outcome) };
+}
+
+/**
+ * Derive the inline message for a refusal. Reuses `inlineRename.ts`'s copy
+ * table so a stale scope reads the same whether it came from the editor's own
+ * guard or from core's refusal of the submitted job.
+ */
+function paneRenameErrorFor(draft: PaneRenameDraft, outcome: unknown): string | null {
+  if (outcome === null) {
+    return null;
+  }
+  if (typeof outcome === "object" && "api" in outcome) {
+    return messageForKind((outcome as { api: ApiError }).api.kind);
+  }
+  if (typeof outcome === "object" && "kind" in outcome) {
+    return messageForKind((outcome as { kind: ApiErrorKind }).kind);
+  }
+  return `The rename could not be confirmed. ${draft.text} is kept here — retry or cancel.`;
+}
+
+function messageForKind(kind: ApiErrorKind): string {
+  return (
+    expectedRenameError(kind) ??
+    "The rename could not be confirmed. The text is kept here — retry or cancel."
+  );
+}
+
+/** The copy for a suspended draft's banner, or `null` when nothing is parked. */
+export function paneRenameStatus(
+  draft: PaneRenameDraft | null,
+): { text: string; canResume: boolean; canDiscard: boolean } | null {
+  if (draft === null || draft.state !== "suspended") {
+    return null;
+  }
+  const where = draft.target.pane === "left" ? "left" : "right";
+  const reason = draft.reason ?? "left-the-row";
+  const explanation: Record<PaneRenameSuspendReason, string> = {
+    "left-the-row": "paused when the selection moved away from it",
+    scrolled: "paused because the rows moved; the item may have changed",
+    "pane-navigation": "paused when the panes changed",
+    "tab-navigation": "paused when the tabs changed",
+    "tab-closed": "paused because its tab was closed",
+    missing: "no longer in the listing",
+    recycled: "changed underneath it; the item may no longer be there",
+    cancelled: "cancelled",
+    failed: "paused after the rename was refused",
+    partition: "paused when the window was resized",
+  };
+  return {
+    text: `Rename of ${draft.text} in the ${where} pane ${explanation[reason]} — Resume rename or Discard.`,
+    canResume: true,
+    canDiscard: true,
+  };
+}
+
+/** Translate this lifecycle's draft into `inlineRename.ts`'s editor shape. */
+function toEditorDraft(draft: PaneRenameDraft): InlineRenameDraft {
+  return {
+    identity: draft.target,
+    text: draft.text,
+    selection: { start: 0, end: draft.text.length, anchor: 0 },
+    state: "editing",
+    submittedText: draft.submittedText,
+  };
+}

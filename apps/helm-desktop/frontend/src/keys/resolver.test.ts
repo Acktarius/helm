@@ -241,13 +241,15 @@ describe("name-requiring file commands", () => {
     expect(resolver.sequence).toEqual([]);
   });
 
-  it("returns needsName for file.rename without executing", async () => {
+  it("returns needsRename for file.rename without executing", async () => {
     resolves({ Command: { id: "file.rename", args: {} } });
     const resolver = new ChordResolver();
 
     const outcome = await resolver.feed(press("F6", { shiftKey: true }));
 
-    expect(outcome).toEqual({ kind: "needsName", id: "file.rename" });
+    // Shift+F6 opens the row's inline editor (`pane-inline-rename`), not the
+    // generic NameArgs dialog: the draft carries the captured row identity.
+    expect(outcome).toEqual({ kind: "needsRename", id: "file.rename" });
     expect(executeMock).not.toHaveBeenCalled();
   });
 

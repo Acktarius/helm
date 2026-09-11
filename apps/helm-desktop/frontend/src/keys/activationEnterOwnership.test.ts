@@ -66,6 +66,7 @@ function harness() {
       executed.push(id);
     },
     onNeedsName: () => undefined,
+    onNeedsRename: () => {},
     onNeedsHotlist: () => undefined,
     onFailed: () => undefined,
     onUnbound: () => undefined,

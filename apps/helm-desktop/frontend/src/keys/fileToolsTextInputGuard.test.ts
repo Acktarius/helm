@@ -90,6 +90,7 @@ function harness() {
       executed.push(id);
     },
     onNeedsName: () => {},
+    onNeedsRename: () => {},
     onNeedsHotlist: () => {},
     onFailed: () => {},
     onUnbound: () => {},

@@ -26,6 +26,7 @@ function dependencies() {
     },
     onExecuted: vi.fn(),
     onNeedsName: vi.fn(),
+    onNeedsRename: () => {},
     onNeedsHotlist: vi.fn(),
     onFailed: vi.fn(),
   };

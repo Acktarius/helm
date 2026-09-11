@@ -47,6 +47,7 @@ interface Harness {
   pending: (readonly string[])[];
   executed: { id: string; pane?: "left" | "right"; rows?: number }[];
   named: string[];
+  renamed: string[];
   hotlists: number;
   failures: string[];
   failurePanes: Array<"left" | "right" | undefined>;
@@ -84,6 +85,7 @@ function harness(
     pending: [],
     executed: [],
     named: [],
+    renamed: [],
     hotlists: 0,
     failures: [],
     failurePanes: [],
@@ -107,6 +109,7 @@ function harness(
         ...(rows === undefined ? {} : { rows }),
       }),
     onNeedsName: (id) => h.named.push(id),
+    onNeedsRename: (id) => h.renamed.push(id),
     onNeedsHotlist: () => {
       h.hotlists += 1;
     },
@@ -354,10 +357,16 @@ describe("the remaining outcomes", () => {
     expect(done.pending).toEqual([[]]);
   });
 
-  it("routes needsName, needsHotlist and failures to their handlers", async () => {
+  it("routes needsName, needsRename, needsHotlist and failures to their handlers", async () => {
     const named = harness(() => Promise.resolve({ kind: "needsName", id: "file.mkdir" }));
     await routeKeyDown(event(named), named.deps);
     expect(named.named).toEqual(["file.mkdir"]);
+
+    // Shift+F6: the inline editor's own outcome, never the generic dialog.
+    const renamed = harness(() => Promise.resolve({ kind: "needsRename", id: "file.rename" }));
+    await routeKeyDown(event(renamed), renamed.deps);
+    expect(renamed.renamed).toEqual(["file.rename"]);
+    expect(renamed.named).toEqual([]);
 
     const hotlist = harness(() => Promise.resolve({ kind: "needsHotlist" }));
     await routeKeyDown(event(hotlist), hotlist.deps);

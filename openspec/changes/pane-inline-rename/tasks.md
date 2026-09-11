@@ -9,10 +9,10 @@ Implementation pending. Dependencies and decisions are in [design.md](design.md)
 
 ## 2. Draft and outcome handling
 
-- [ ] 2.1 Implement a single suspended draft with visible Resume/Discard for click-away, row recycling and pane/tab navigation; cover starting another rename and closing the originating tab.
-- [ ] 2.2 Bind draft attachment to validated edit identity across refresh; show disappearance/replacement errors and preserve draft text for copy/discard without retargeting.
-- [ ] 2.3 Integrate pending job state, preflight errors, late Ask conflicts and failed-job draft recovery; prevent duplicate pending submissions and implicit overwrite.
-- [ ] 2.4 Follow successful rename using operation reconciliation and preserve global Undo; update shell gateway routing/inventory and any shared API snapshots/consumers.
+- [x] 2.1 Implement a single suspended draft with visible Resume/Discard for click-away, row recycling and pane/tab navigation; cover starting another rename and closing the originating tab.
+- [x] 2.2 Bind draft attachment to validated edit identity across refresh; show disappearance/replacement errors and preserve draft text for copy/discard without retargeting.
+- [x] 2.3 Integrate pending job state, preflight errors, late Ask conflicts and failed-job draft recovery; prevent duplicate pending submissions and implicit overwrite.
+- [x] 2.4 Follow successful rename using operation reconciliation and preserve global Undo; update shell gateway routing/inventory and any shared API snapshots/consumers.
 
 ## 3. Product verification and delivery
 

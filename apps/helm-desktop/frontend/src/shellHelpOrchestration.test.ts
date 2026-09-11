@@ -52,6 +52,7 @@ describe("Keyboard Help entry-point orchestration", () => {
       },
       onExecuted: postExecute,
       onNeedsName: vi.fn(),
+      onNeedsRename: () => {},
       onNeedsHotlist: vi.fn(),
       onFailed: vi.fn(),
     });
@@ -88,6 +89,7 @@ describe("Keyboard Help entry-point orchestration", () => {
         setPending: vi.fn(),
         onExecuted: postExecute,
         onNeedsName: vi.fn(),
+        onNeedsRename: () => {},
         onNeedsHotlist: vi.fn(),
         onFailed: vi.fn(),
         onUnbound: vi.fn(),
