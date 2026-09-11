@@ -707,9 +707,11 @@ fn a_same_name_replacement_with_identical_metadata_is_not_restored() {
         epoch_before,
         "the fixture must reach the replacement without a rescan"
     );
-    // The trap, stated as a fact of the fixture rather than assumed: the row
-    // the user would see for the replacement is byte-for-byte the row that
-    // was captured, so row equality cannot possibly tell them apart.
+    // The trap, stated as a fact of the fixture rather than assumed: apart from
+    // the object-identity token — which is exactly the signal that now tells
+    // them apart — the row the user would see for the replacement is
+    // byte-for-byte the row that was captured, so row equality on the visible
+    // fields cannot possibly distinguish them.
     let replacement_row = wire
         .peek()
         .rows
@@ -717,9 +719,14 @@ fn a_same_name_replacement_with_identical_metadata_is_not_restored() {
         .find(|row| row.name == "a.txt")
         .cloned()
         .expect("the replacement must be listed");
+    fn without_object_identity(mut row: helm_api::Row) -> helm_api::Row {
+        row.entry_token = None;
+        row
+    }
     assert_eq!(
-        replacement_row, captured_row,
-        "this test is only meaningful while the replacement's row is identical"
+        without_object_identity(replacement_row),
+        without_object_identity(captured_row),
+        "this test is only meaningful while the replacement's visible row is identical"
     );
 
     wire.restore()
