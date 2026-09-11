@@ -1849,7 +1849,12 @@ img.row__icon {
   max-width: 100%;
   border: 0;
   background: var(--surface-base);
-  color: inherit;
+  /* Not `inherit`: a selected row paints `--selection-text`, which is as light
+     as `--surface-base` in the light themes, so the draft vanished against the
+     input's own field. The field owns its background, so it owns its text
+     colour too. */
+  color: var(--text-primary);
+  caret-color: var(--text-primary);
   font: inherit;
   line-height: var(--line-tight);
   text-overflow: ellipsis;

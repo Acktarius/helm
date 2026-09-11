@@ -142,7 +142,7 @@ import {
 } from "./networking-autorun";
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { FilePanel, type RowActivateTarget } from "./panel/FilePanel";
-import { inlineRenameTestId, type RenameTarget } from "./panel/inlineRename";
+import { inlineRenameTestId, isRenameRow, type RenameTarget } from "./panel/inlineRename";
 import {
   applyPaneRenameKey,
   beginPaneRename,
@@ -2142,7 +2142,19 @@ function App(props: AppProps) {
   function openInlineRename(target: RenameTarget | null) {
     if (target == null) return;
     const opened = beginPaneRename(renameDraft(), target);
-    if (opened.decision !== null) return;
+    if (opened.decision !== null) {
+      // Never refuse silently: that read as "rename stopped working". The same
+      // row simply comes back; any other row is told what is in the way.
+      const existing = opened.existing;
+      if (existing?.state === "suspended" && isRenameRow(existing.target, target)) {
+        void resumeInlineRename();
+      } else if (existing?.state === "submitting") {
+        setMessage(`The rename to ${existing.text} is still being saved.`);
+      } else if (existing != null) {
+        setMessage(`Finish the rename of ${existing.text} first: Resume rename or Discard it.`);
+      }
+      return;
+    }
     setMessage(null);
     forgetRenameRow();
     setRenameDraft(opened.draft);

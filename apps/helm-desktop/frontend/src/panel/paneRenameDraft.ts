@@ -104,12 +104,16 @@ export interface PaneRenameClear {
  * the caller must resolve it (Resume or Discard) before this can open another.
  * Deliberately *not* "replace the old one" — the old draft's text may be the
  * only copy of what the user typed.
+ *
+ * The one exception is a parked draft nobody typed into: its text is still the
+ * row's own name, so there is nothing to protect, and refusing over it left the
+ * user stranded behind a banner for an edit they never made.
  */
 export function beginPaneRename(
   existing: PaneRenameDraft | null,
   target: RenameTarget,
 ): PaneRenameOpen {
-  if (existing !== null && existing.state !== "cancelled") {
+  if (existing !== null && existing.state !== "cancelled" && !isUntouchedParkedDraft(existing)) {
     return { draft: existing, decision: "resolve-existing", existing };
   }
   const opened = createInlineRenameDraft(target);
@@ -126,6 +130,11 @@ export function beginPaneRename(
     decision: null,
     existing: null,
   };
+}
+
+/** A parked draft whose text is still the row's own name: nothing was typed. */
+function isUntouchedParkedDraft(draft: PaneRenameDraft): boolean {
+  return draft.state === "suspended" && draft.text === draft.target.name;
 }
 
 /** The workspace's one live editor, or `null` when no row should render one. */

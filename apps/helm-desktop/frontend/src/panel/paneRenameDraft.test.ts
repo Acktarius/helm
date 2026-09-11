@@ -75,6 +75,23 @@ describe("one draft per workspace", () => {
       expect(second.draft?.text).toBe("kept.txt");
     },
   );
+
+  it("replaces a parked draft nobody typed into", () => {
+    // Its text is still the row's own name: there is nothing to lose, and
+    // refusing here made every later rename in the session look broken.
+    const parked = suspendPaneRenameDraft(liveDraft(), "left-the-row");
+
+    const second = beginPaneRename(parked, target({ index: 2, name: "brand-new.txt" }));
+    expect(second.decision).toBeNull();
+    expect(second.draft?.state).toBe("live");
+    expect(second.draft?.text).toBe("brand-new.txt");
+    expect(second.draft?.target.index).toBe(2);
+  });
+
+  it("still protects a live draft nobody typed into", () => {
+    const second = beginPaneRename(liveDraft(), target({ index: 2, name: "brand-new.txt" }));
+    expect(second.decision).toBe("resolve-existing");
+  });
 });
 
 describe("suspend and resume", () => {
