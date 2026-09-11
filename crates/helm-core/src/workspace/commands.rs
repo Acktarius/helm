@@ -50,6 +50,8 @@
 //! `ui.help_open` follows the same contract for Keyboard Help.
 //! `pane-operation-reconciliation` task 1.4 adds `select.restore_previous`
 //! (`Workspace::restore_previous_selection` in `reconcile.rs`).
+//! `pane-mouse-actions` task 1.2 adds `select.clear`
+//! (`Workspace::clear_selection` in `selection.rs`), the pane background click.
 //!
 //! # UI entry-point no-ops (wired, no workspace mutation)
 //! - `nav.history_list` — surfaces a history menu; core returns `Ok(())`
@@ -108,8 +110,8 @@ use crate::command::{
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
     MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, Registry, RenameArgs,
     SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs,
-    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, TrashArgs,
-    ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs,
+    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, TransferArgs,
+    TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs,
     ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 use crate::connections::{ConnectionKind, SavedConnection};
@@ -145,20 +147,28 @@ pub fn build_registry() -> Result<Registry<Workspace>> {
 /// card (queue-ui / design exception). A non-interactive caller uses
 /// `Command::SubmitJob`, which states its own policy.
 fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
-    registry.attach_handler::<NoArgs, _>(CommandId::new("file.copy"), |ws, NoArgs| {
-        let request = helm_ops::JobRequest::Copy {
-            sources: ws.chosen_paths()?,
-            destination: ws.other_pane_path(),
-        };
-        ws.submit_job(request)
-    })?;
-    registry.attach_handler::<NoArgs, _>(CommandId::new("file.move"), |ws, NoArgs| {
-        let request = helm_ops::JobRequest::Move {
-            sources: ws.chosen_paths()?,
-            destination: ws.other_pane_path(),
-        };
-        ws.submit_job(request)
-    })?;
+    registry.attach_handler::<Option<TransferArgs>, _>(
+        CommandId::new("file.copy"),
+        |ws, args| {
+            let destination = ws.transfer_destination("file.copy", args)?;
+            let request = helm_ops::JobRequest::Copy {
+                sources: ws.chosen_paths()?,
+                destination,
+            };
+            ws.submit_job(request)
+        },
+    )?;
+    registry.attach_handler::<Option<TransferArgs>, _>(
+        CommandId::new("file.move"),
+        |ws, args| {
+            let destination = ws.transfer_destination("file.move", args)?;
+            let request = helm_ops::JobRequest::Move {
+                sources: ws.chosen_paths()?,
+                destination,
+            };
+            ws.submit_job(request)
+        },
+    )?;
     for id in [
         "file.clipboard_copy",
         "file.clipboard_cut",
@@ -489,6 +499,9 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     })?;
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("select.all"), |ws, NoArgs| ws.select_all())?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("select.clear"), |ws, NoArgs| {
+        ws.clear_selection()
+    })?;
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("select.restore_previous"), |ws, NoArgs| {
             ws.restore_previous_selection()

@@ -225,6 +225,9 @@ impl Workspace {
                 return Err(CoreError::ContextScopeStale);
             }
         }
+        if args.folder {
+            return self.prepare_folder_context(args);
+        }
         let (cursor, cursor_epoch) = self.active_tab().cursor_with_epoch();
         let row = self.active_tab().session().resolve_context_row(
             args.index,
@@ -260,6 +263,53 @@ impl Workspace {
             token,
             revision,
             parent_only: parent,
+            folder: None,
+        })
+    }
+
+    /// `select.context_prepare {"folder":true}`: capture the active tab's
+    /// current folder for a background menu. Cursor and marks are untouched —
+    /// folder actions target the captured folder, never the marked rows.
+    ///
+    /// Only `source_id` is compared: a replaced listing (navigation, refresh)
+    /// is another folder capture, while a landed batch or sort that bumps the
+    /// generation is still the same folder.
+    fn prepare_folder_context(
+        &mut self,
+        args: crate::command::SelectContextPrepareArgs,
+    ) -> Result<helm_api::ContextScope> {
+        if args.index.is_some() {
+            return Err(CoreError::InvalidArguments {
+                id: "select.context_prepare".into(),
+                message: "a folder context has no row index".into(),
+            });
+        }
+        let side = self.active_side();
+        let tab = self.column_mut(side).active_mut();
+        let source_id = tab.session().source_id();
+        if args.source_id.is_some_and(|expected| expected != source_id) {
+            return Err(CoreError::ContextScopeStale);
+        }
+        let path = tab.path().clone();
+        let name = path.segments().last().map_or_else(
+            || path.to_string(),
+            |name| name.as_os_str().to_string_lossy().into_owned(),
+        );
+        let folder = helm_api::FolderTarget {
+            pane: side,
+            tab: tab.id(),
+            source_id,
+            path: path.to_string().into(),
+        };
+        let revision = tab.selection_revision();
+        let token = tab.capture_folder_context_scope(source_id, path);
+        Ok(helm_api::ContextScope {
+            count: 1,
+            name,
+            token,
+            revision,
+            parent_only: false,
+            folder: Some(folder),
         })
     }
 
@@ -305,6 +355,14 @@ impl Workspace {
             return Err(CoreError::ContextScopeStale);
         }
         let session = tab.session();
+        if let Some(folder) = &captured.folder {
+            // Still the same folder while the tab shows it from the same
+            // listing. Marks, batches, sorts and rescans do not change it.
+            if session.source_id() != captured.source_id || tab.path() != folder {
+                return Err(CoreError::ContextScopeStale);
+            }
+            return Ok(());
+        }
         if session.generation() != captured.generation
             || session.source_id() != captured.source_id
             || session.enumeration_epoch() != captured.epoch
@@ -508,6 +566,24 @@ impl Workspace {
         let (ids, epoch) = tab.session().resolve_view_ids();
         tab.adopt_epoch_of(epoch);
         sel::select(tab.selection_mut(), ids);
+        self.mark_session_dirty();
+        Ok(())
+    }
+
+    /// `select.clear`: remove every mark from the active tab — including marks
+    /// an active filter hides — and keep the cursor where it is. A pane
+    /// background click issues this. Touches no id, so it needs no epoch
+    /// adoption, and it leaves the previous completed-copy snapshot alone
+    /// (`select.restore_previous` stays exactly as available as before).
+    pub fn clear_selection(&mut self) -> Result<()> {
+        if self.active_tab_in_find_mode() {
+            return Ok(());
+        }
+        self.clear_keyboard_range_session();
+        let tab = self.active_tab_mut();
+        if !tab.selection().is_empty() {
+            tab.selection_mut().clear();
+        }
         self.mark_session_dirty();
         Ok(())
     }

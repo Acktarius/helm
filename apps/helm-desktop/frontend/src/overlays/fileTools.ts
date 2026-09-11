@@ -24,6 +24,7 @@ import type {
   FileInformation,
   FileSource,
   FileToolPurpose,
+  FolderTarget,
   FileToolState,
   Query,
   QueryResult,
@@ -65,6 +66,11 @@ export interface FileToolDeps {
   query: (request: Query) => Promise<QueryResult>;
   /** The pane's rendered identity, read once per request. */
   source: () => FileSource | null;
+  /**
+   * A background menu's captured folder, read once per Properties request.
+   * When present it is the one target, and `source` is not read at all.
+   */
+  folder?: () => FolderTarget | null;
   /** Backoff between polls of a still-pending window. */
   wait?: () => Promise<void>;
   /**
@@ -202,9 +208,16 @@ export function createFileToolController(deps: FileToolDeps): FileToolController
 
   async function open(purpose: FileToolPurpose): Promise<void> {
     const gen = ++generation;
-    const source = deps.source();
+    const folder = purpose === "Properties" ? (deps.folder?.() ?? null) : null;
+    const source = folder == null ? deps.source() : null;
+    const command: Command | null =
+      folder != null
+        ? { PrepareFolderProperties: { folder } }
+        : source === null || source.source_id === 0
+          ? null
+          : { PrepareFileTool: { purpose, source } };
     publish({ ...emptySnapshot(purpose), loading: true });
-    if (source === null || source.source_id === 0) {
+    if (command === null) {
       publish({
         ...state,
         loading: false,
@@ -214,7 +227,7 @@ export function createFileToolController(deps: FileToolDeps): FileToolController
     }
     let started: { request_id: number; total: number };
     try {
-      const result = await deps.dispatch({ PrepareFileTool: { purpose, source } });
+      const result = await deps.dispatch(command);
       if (gen !== generation) return;
       if (result === null || !("FileToolStarted" in result)) {
         throw new Error("The file tool request did not start.");

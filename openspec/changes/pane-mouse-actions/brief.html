@@ -1,0 +1,145 @@
+<!-- forge-brief-specs-hash:8b0a54d5ff6aa3ce -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pane mouse actions — operator brief</title>
+<style>
+  body { max-width: 48rem; margin: 2rem auto; padding: 0 1rem;
+         font-family: system-ui, sans-serif; line-height: 1.55; color: #1a1a1a; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.15rem; margin-top: 1.8rem; }
+  li { margin: 0.25rem 0; }
+  pre.mermaid { background: #f6f7f9; padding: 0.75rem; border-radius: 6px; }
+  table { border-collapse: collapse; margin-top: 0.5rem; }
+  td, th { border: 1px solid #ddd; padding: 0.35rem 0.6rem; text-align: left; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+<h1>Pane mouse actions</h1>
+
+<h2>TL;DR</h2>
+<p>Three mouse gaps from the pane audit get fixed. Clicking the empty area of a
+pane does nothing today, so it gets a click rule and a folder menu. Dropping a
+file onto a folder row lands it in the pane's folder instead of that folder, so
+drops now go where the highlight says. Shrinking the window can hide the row
+you were on, so resizing now keeps that row in view.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li><b>Blank-space left-click</b> makes that pane active and clears the ticked
+      files. The current row stays where it was. An empty pane can still be
+      focused with the keyboard.</li>
+  <li><b>Blank-space right-click</b> opens a folder menu: Paste, New folder,
+      New file, Refresh, Sort and Properties. These act on the folder you
+      clicked in, never on ticked files, and ticks stay as they were. Anything
+      that can't run is shown greyed out with a reason.</li>
+  <li><b>Drop onto a folder row and the files land inside that folder.</b>
+      Dropping <code>new.txt</code> on <code>child</code> gives
+      <code>destination/child/new.txt</code>. Over blank space or an ordinary
+      file, the drop uses the pane's folder, as today.</li>
+  <li><b>The same rule covers files dragged in from other apps</b>, like your
+      file manager.</li>
+  <li><b>The highlight tells the truth.</b> While dragging, the exact target
+      folder is highlighted with a Copy or Move label that matches what the drop
+      will do. The highlight always clears afterwards, including on cancel or
+      error.</li>
+  <li><b>Safe refusals.</b> If the highlighted folder is replaced, or the pane
+      moves elsewhere before you let go, the drop is refused. Files never
+      silently fall back into the pane's folder.</li>
+  <li><b>Resizing keeps your place.</b> If the current row was visible before
+      a resize, it is still visible after, and Page Up/Down use the new height.
+      If you had scrolled away from it on purpose, resizing does not snap
+      back.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Every drop goes through one destination resolver. It looks at what is under
+the pointer and records the target folder along with which listing it came
+from. Core checks that record again before queuing the copy or move, so a
+refreshed or replaced folder is refused instead of guessed at. The existing
+copy/move engine still does the actual work, with its conflict handling and
+Undo. Background clicks record the folder the same way, then run existing
+commands. The one new command is "clear marks", which doesn't exist yet.</p>
+<pre class="mermaid">
+flowchart TD
+  Drag[Drag files: from the other pane or another app] --> Hover{What is under the pointer?}
+  Hover -- real child folder --> Child[Highlight that folder, label Copy or Move]
+  Hover -- blank space or ordinary file --> Pane[Highlight the pane folder]
+  Hover -- ".." row or same pane --> Refuse[Show refusal, no drop]
+  Child --> Drop[Drop: record folder + listing identity]
+  Pane --> Drop
+  Drop --> Check{Core: target still the same folder?}
+  Check -- yes --> Queue[Queue copy/move/import to that folder]
+  Check -- no, replaced or navigated --> NoWork[Refuse, nothing queued]
+  Queue --> Clear[Clear highlight]
+  NoWork --> Clear
+  Refuse --> Clear
+</pre>
+
+<h2>What changes for you</h2>
+<table>
+  <tr><th>Situation</th><th>Today</th><th>After</th></tr>
+  <tr><td>Left-click blank space</td><td>Nothing</td><td>Pane active, ticks cleared, current row kept</td></tr>
+  <tr><td>Right-click blank space</td><td>Nothing</td><td>Folder menu (Paste, New, Refresh, Sort, Properties)</td></tr>
+  <tr><td>Drop on a folder row</td><td>Lands in the pane's folder</td><td>Lands inside that folder</td></tr>
+  <tr><td>Drop on a file row or blank space</td><td>Pane's folder</td><td>Pane's folder (unchanged)</td></tr>
+  <tr><td>Drop from another app onto a folder row</td><td>Pane's folder</td><td>Inside that folder</td></tr>
+  <tr><td>Shift while dropping</td><td>Move</td><td>Move (unchanged; Ctrl still wins and copies)</td></tr>
+  <tr><td>Shrink the window</td><td>Current row can disappear</td><td>Current row stays visible</td></tr>
+  <tr><td>Scrolled away, then resize</td><td>—</td><td>Your scroll position is kept</td></tr>
+  <tr><td>Scripts (helm-cli)</td><td>Copy/move always target the other pane's folder</td><td>Can also name a captured destination folder</td></tr>
+</table>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li><b>Command contract changes.</b> Copy and move gain an optional
+      destination, and a new "clear marks" command is added. That touches the
+      API snapshot, the CLI, and the terminal UI's use of the same commands, so
+      those tasks get their own review.</li>
+  <li><b>The <code>..</code> row doesn't exist yet.</b> The parent-entry change
+      that adds it hasn't landed. For now core refuses <code>..</code> as a
+      drop target, and that change connects its row flag when it lands.</li>
+  <li><b>No resize listener today.</b> The pane never reacts to a window
+      resize, so a new listener is needed. It must not stop manual wheel
+      scrolling from staying put, and it must not steal focus from the other
+      pane.</li>
+  <li><b>New test tooling (you approved it).</b> Nothing in the repo can drag a
+      file into Helm from another app, so a small e2e-only GTK drag-source
+      helper will be built. This proof is Linux/X11 only; Windows and macOS
+      drops are not run natively.</li>
+  <li><b>Recycled rows.</b> The list reuses row elements as you scroll. The
+      drop must use the row that is shown right now, never an old one, which
+      is why core re-checks the target.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Opening a folder by hovering over it while dragging.</li>
+  <li>Drops within the same pane.</li>
+  <li>Adding the <code>..</code> parent row itself (owned by pane-parent-entry).</li>
+  <li>Changing the copy/move confirmation dialog (owned by copy-move-dialog).</li>
+  <li>Changing ordinary wheel scrolling, arrow keys or hover behavior, which
+      already work.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ol>
+  <li><b>Background and destination contracts</b> (4 tasks). Check the spec
+      edits against the batches that landed, then add the background click and
+      folder menu. Next come core tests for folder, file, blank, <code>..</code>
+      and replaced drop targets, and finally captured child-folder drops for
+      internal and external drags.</li>
+  <li><b>Feedback and viewport</b> (4 tasks). Add the truthful target highlight
+      and make sure it always clears. Then add resize tests and the resize
+      handling, and make sure menus, drops and scrolling never commit an
+      unfinished inline rename.</li>
+  <li><b>Product verification and delivery</b> (6 tasks). Prove nested drops
+      with helm-cli and real disk checks, then run native clicks, menus and
+      drops (including the new drag-source helper). Repeat resize and paging at
+      1280×800 and 1024×640, then run lints and docs. Last, validate, archive,
+      and decide whether an ADR is needed.</li>
+</ol>
+</body>
+</html>

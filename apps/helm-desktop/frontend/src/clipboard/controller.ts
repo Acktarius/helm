@@ -26,6 +26,8 @@ export function isClipboardCommand(id: string): boolean {
 export class ClipboardController {
   #busy = false;
   constructor(private readonly deps: Dependencies) {}
+  /** Whether another clipboard action is still finishing (Paste would refuse). */
+  get busy(): boolean { return this.#busy; }
   async run(id: string, source: FileSource | null, destination: FileDestination | null): Promise<void> {
     if (this.#busy) { this.deps.message("A clipboard action is already pending."); return; }
     this.#busy = true;

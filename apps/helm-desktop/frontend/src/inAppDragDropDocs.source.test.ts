@@ -22,7 +22,9 @@ describe("in-app drag-and-drop documentation", () => {
       expect(guide).toContain("existing selection wins over the dragged row");
       expect(guide).toContain("When the selection is empty, the dragged row is used");
       expect(guide).toContain("F5/F6 remain the keyboard-equivalent paths");
-      expect(guide).toContain("dropping on a child row does not target that child directory");
+      expect(guide).toContain(
+        "A drop on a real child directory row targets that child; background or an ordinary file row targets the pane's current directory",
+      );
       expect(guide).toMatch(/same-pane drops do no work/i);
       // The feature ships: native export out of Helm, cancellation safety, and
       // external drops queueing a copy. A stale claim of "not supported" here

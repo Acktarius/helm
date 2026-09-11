@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { NativeDragController, type NativeDragEvent } from "./panel/nativeDrag";
 import { PointerDrag } from "./panel/pointerDrag";
+import type { DropFolder, DropTargetResolver } from "./panel/dropDestination";
 /**
  * The app: two panes, their tab strips, the keyboard, and invalidation.
  *
@@ -30,7 +31,21 @@ import {
   openContextMenuAfterCursorPlacement,
   type ContextMenuIntent,
 } from "./context-menu/contextMenuOrchestration";
-import { projectContextMenu, restorePreviousAvailableFor } from "./context-menu/contextMenuModel";
+import {
+  projectContextMenu,
+  restorePreviousAvailableFor,
+  type ContextMenuCommand,
+} from "./context-menu/contextMenuModel";
+import {
+  activateFolderContextMenuCommand,
+  FOLDER_MENU_STALE_MESSAGE,
+  folderContextPrepareArgs,
+  formatFolderContextMenuScope,
+  projectFolderContextMenu,
+  type FolderContextMenuIntent,
+  type FolderMenuAction,
+} from "./context-menu/folderContextMenu";
+import type { FolderTarget } from "./generated/api";
 import {
   CONTEXT_MENU_AUTORUN_FILE_A,
   CONTEXT_MENU_AUTORUN_FILE_B,
@@ -177,7 +192,12 @@ import {
   persistPaneSplitSetting,
 } from "./panel/paneSplitPersistence";
 import { activateTabCommand, closeTabCommand, newTabCommand } from "./panel/tabActions";
-import { pointerCheckboxPlan, pointerCommandPlan, type PointerModifiers } from "./panel/pointerRoute";
+import {
+  pointerBackgroundPlan,
+  pointerCheckboxPlan,
+  pointerCommandPlan,
+  type PointerModifiers,
+} from "./panel/pointerRoute";
 import {
   executedPaneTab,
   pageRows,
@@ -388,6 +408,10 @@ function Pane(props: {
   onRowActivate: (target: RowActivateTarget) => void;
   /** Row right-click / Shift+F10: shell owns cursor placement and popup state. */
   onContextMenu: (intent: ContextMenuIntent) => void;
+  /** Plain click on blank pane space: activate that pane and clear its marks. */
+  onBackgroundClick: (side: PaneSide) => void;
+  /** Right-click on blank pane space: open the captured folder menu. */
+  onBackgroundContextMenu: (intent: FolderContextMenuIntent) => void;
   /**
    * The shell's one inline rename draft, projected for this pane. The shell
    * passes it to both panes; `isRenameRow` inside the panel decides which row
@@ -408,6 +432,8 @@ function Pane(props: {
     resolve: (index: number) => RenameTarget | null,
     reveal: (index: number) => void,
   ) => () => void;
+  /** Register this pane/tab's drop target resolver; returns its cleanup. */
+  registerDropTargetResolver: (pane: PaneSide, tab: number, resolve: DropTargetResolver) => () => void;
   /**
    * The pane's cursor row, reported whenever it changes. The shell needs A
    * captured row identity to open the inline editor from a chord; the panel is
@@ -561,6 +587,8 @@ function Pane(props: {
                 onRowToggle={(index) => props.onRowToggle(props.pane.side, index)}
                 onRowActivate={props.onRowActivate}
                 onContextMenu={props.onContextMenu}
+                onBackgroundClick={() => props.onBackgroundClick(props.pane.side)}
+                onBackgroundContextMenu={props.onBackgroundContextMenu}
                 onPointerDragDown={props.onPointerDragDown}
                 renaming={props.renaming}
                 onRenameText={props.onRenameText}
@@ -568,6 +596,7 @@ function Pane(props: {
                 onRenameEditorUnmounted={props.onRenameEditorUnmounted}
                 onRenameRowResolved={props.onRenameRowResolved}
                 registerRenameRowResolver={props.registerRenameRowResolver}
+                registerDropTargetResolver={props.registerDropTargetResolver}
                 onCursorRow={props.onCursorRow}
               />
             }
@@ -625,6 +654,13 @@ function App(props: AppProps) {
     loadPaletteCommands(""),
   );
   const [contextMenuIntent, setContextMenuIntent] = createSignal<ContextMenuIntent | null>(null);
+  // The pane background's folder menu (pane-mouse-actions). Never open at the
+  // same time as the row menu; each open closes the other.
+  const [folderMenuIntent, setFolderMenuIntent] = createSignal<FolderContextMenuIntent | null>(null);
+  // A New folder / New file prompt opened from a folder menu: submit validates
+  // this captured scope first, so a moved pane refuses instead of creating
+  // somewhere else. Null for prompts opened any other way.
+  let folderNamePrompt: { id: string; token: number } | null = null;
   const refreshFnBarHidden = async () => {
     try {
       setFnBarHidden(fnBarHiddenFromSettings(await loadSettingsSnapshot()));
@@ -675,7 +711,20 @@ function App(props: AppProps) {
     if ((side !== "left" && side !== "right") || snapshot == null || workspace.error != null) return null;
     const pane = snapshot[side];
     const tab = pane.tabs.find(tab => tab.tab === pane.active_tab);
-    return tab == null ? null : {pane: side, tab: tab.tab, path: tab.path};
+    if (tab == null) return null;
+    const folder: DropFolder = {pane: side, tab: tab.tab, path: tab.path};
+    // The pane resolves the row under the pointer against its rendered window:
+    // a child directory, the pane folder, or no target at all.
+    const resolve = dropTargetResolvers.get(`${side}:${tab.tab}`);
+    return resolve == null ? folder : resolve(folder, event.x, event.y);
+  }
+  const dropTargetResolvers = new Map<string, DropTargetResolver>();
+  function registerDropTargetResolver(pane: PaneSide, tab: number, resolve: DropTargetResolver): () => void {
+    const key = `${pane}:${tab}`;
+    dropTargetResolvers.set(key, resolve);
+    return () => {
+      if (dropTargetResolvers.get(key) === resolve) dropTargetResolvers.delete(key);
+    };
   }
   // Shell queue attach status — surface prepare/attach failures in the statusbar.
   const [queueError, setQueueError] = createSignal<string | null>(null);
@@ -794,6 +843,9 @@ function App(props: AppProps) {
   // Properties route fell back (system-file-properties). `null` for Open With
   // and for a system route that was taken.
   const [fileToolReason, setFileToolReason] = createSignal<string | null>(null);
+  // The folder a background menu's Properties fell back for; null means the
+  // dialog captures the pane's chosen set as before.
+  const [fileToolFolder, setFileToolFolder] = createSignal<FolderTarget | null>(null);
   // `file.properties` goes through the core route decision, never straight to
   // a dialog: the OS dialog when every chosen entry has an OS path and the
   // route is reachable, Helm's own with the stated reason otherwise.
@@ -801,10 +853,12 @@ function App(props: AppProps) {
     query,
     handOff: showSystemProperties,
     source: () => renderedFileSource(resolveActiveSide()),
-    openFallback: (reason) => {
+    openFallback: (reason, folder) => {
+      setFileToolFolder(folder ?? null);
       setFileToolReason(reason);
       setFileToolPurpose("Properties");
     },
+    refused: setMessage,
   });
   // Ctrl+Q quick-view (first-class-file-preview): enablement is CORE
   // workspace state, read from the snapshot — no local flag to drift or be
@@ -2607,6 +2661,12 @@ function App(props: AppProps) {
       return;
     }
     setNamePromptId(null);
+    // A prompt opened from a folder menu creates in that captured folder only.
+    const folderPrompt = folderNamePrompt;
+    folderNamePrompt = null;
+    if (folderPrompt?.id === commandId && !(await validateFolderToken(folderPrompt.token))) {
+      return;
+    }
     try {
       await execute(commandId, args);
       handleExecutedCommand(commandId);
@@ -3644,6 +3704,7 @@ function App(props: AppProps) {
   function closeFileToolOverlay() {
     setFileToolPurpose(null);
     setFileToolReason(null);
+    setFileToolFolder(null);
     focusPaneRows(resolveActiveSide());
   }
 
@@ -3953,6 +4014,32 @@ function App(props: AppProps) {
     }
   }
 
+  /**
+   * A plain click on pane background: activate that pane, then clear its marks
+   * through core. Core keeps the cursor. A pending inline rename is suspended
+   * with its text, never committed.
+   */
+  async function routeBackgroundClickFromMouse(side: PaneSide): Promise<boolean> {
+    setMessage(null);
+    suspendRename("left-the-row");
+    const plan = pointerBackgroundPlan({ activePane: resolveActiveSide(), targetPane: side });
+    try {
+      for (const step of plan) {
+        await execute(step.id, step.args);
+        if (step.refresh === "workspace") {
+          handleExecutedCommand(step.id, undefined, { refresh: false });
+          await refetch();
+        } else {
+          handleExecutedCommand(step.id);
+        }
+      }
+      return true;
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+      return false;
+    }
+  }
+
   function contextMenuIdentityIsCurrent(
     identity: Pick<ContextMenuIntent, "side" | "tab">,
   ): boolean {
@@ -3964,6 +4051,7 @@ function App(props: AppProps) {
   }
 
   async function openContextMenu(intent: ContextMenuIntent) {
+    setFolderMenuIntent(null);
     return openContextMenuAfterCursorPlacement(intent, {
       prepareScope: async (current) => {
         if (current.side !== resolveActiveSide()) {
@@ -3997,6 +4085,88 @@ function App(props: AppProps) {
       setContextMenuIntent(null);
     }
   });
+
+  createEffect(() => {
+    const intent = folderMenuIntent();
+    if (intent != null && !contextMenuIdentityIsCurrent(intent)) {
+      setFolderMenuIntent(null);
+    }
+  });
+
+  /**
+   * Background right-click: activate the pane, capture its current folder
+   * through core (marks untouched), then publish the folder menu. A refusal
+   * (for example a listing replaced under the click) is shown, not opened.
+   */
+  async function openFolderContextMenu(intent: FolderContextMenuIntent): Promise<boolean> {
+    setMessage(null);
+    setContextMenuIntent(null);
+    setFolderMenuIntent(null);
+    try {
+      if (intent.side !== resolveActiveSide()) {
+        await execute("panel.switch");
+        handleExecutedCommand("panel.switch", undefined, { refresh: false });
+        await refetch();
+      }
+      const result = await execute("select.context_prepare", folderContextPrepareArgs(intent));
+      if (result == null || !("ContextScope" in result) || result.ContextScope.folder == null) {
+        return false;
+      }
+      if (!contextMenuIdentityIsCurrent(intent)) return false;
+      setFolderMenuIntent({ ...intent, scope: result.ContextScope });
+      return true;
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+      return false;
+    }
+  }
+
+  /** `select.context_validate` for a folder scope; a stale one says so. */
+  async function validateFolderToken(token: number): Promise<boolean> {
+    try {
+      await execute("select.context_validate", { token });
+      return true;
+    } catch {
+      setMessage(FOLDER_MENU_STALE_MESSAGE);
+      return false;
+    }
+  }
+
+  /** Perform one validated folder action against its captured folder. */
+  async function performFolderMenuAction(action: FolderMenuAction): Promise<void> {
+    if (action.kind === "paste") {
+      // The destination is the captured folder; core refuses it if it moved.
+      await clipboard.run("file.clipboard_paste", null, action.destination);
+    } else if (action.kind === "name") {
+      folderNamePrompt = { id: action.id, token: action.token };
+      setNamePromptId(action.id);
+    } else if (action.kind === "properties") {
+      await propertiesRouter.routeFolder(action.folder);
+    } else {
+      try {
+        await execute(action.id, action.args);
+        handleExecutedCommand(action.id);
+      } catch (err) {
+        setMessage(err instanceof Error ? err.message : String(err));
+      }
+    }
+  }
+
+  function activateOpenFolderContextMenu(
+    intent: FolderContextMenuIntent,
+    entry: ContextMenuCommand,
+  ): Promise<boolean> {
+    return activateFolderContextMenuCommand(intent, entry, {
+      close: () => {
+        setFolderMenuIntent(null);
+        intent.origin.focus();
+      },
+      isCurrent: contextMenuIdentityIsCurrent,
+      validate: (current) =>
+        current.scope == null ? Promise.resolve(false) : validateFolderToken(current.scope.token),
+      perform: performFolderMenuAction,
+    });
+  }
 
   async function activateOpenContextMenu(id: string): Promise<boolean> {
     const intent = contextMenuIntent();
@@ -4544,12 +4714,15 @@ function App(props: AppProps) {
                   onRowToggle={(side, index) => void routeCheckboxFromMouse(side, index)}
                   onRowActivate={(target) => void activateRowFromMouse(target)}
                   onContextMenu={(intent) => void openContextMenu(intent)}
+                  onBackgroundClick={(side) => void routeBackgroundClickFromMouse(side)}
+                  onBackgroundContextMenu={(intent) => void openFolderContextMenu(intent)}
                   renaming={paneRenameEditorFor(renameDraft())}
                   onRenameText={renameTextChanged}
                   onRenameKey={renameKeyDown}
                   onRenameEditorUnmounted={() => renameScrolled()}
                   onRenameRowResolved={noteRenameRow}
                   registerRenameRowResolver={registerRenameRowResolver}
+                  registerDropTargetResolver={registerDropTargetResolver}
                   onCursorRow={noteCursorRow}
                   dragFeedback={dragFeedback()}
                   onPointerDragDown={pointerDragDown}
@@ -4587,12 +4760,15 @@ function App(props: AppProps) {
                   onRowToggle={(side, index) => void routeCheckboxFromMouse(side, index)}
                   onRowActivate={(target) => void activateRowFromMouse(target)}
                   onContextMenu={(intent) => void openContextMenu(intent)}
+                  onBackgroundClick={(side) => void routeBackgroundClickFromMouse(side)}
+                  onBackgroundContextMenu={(intent) => void openFolderContextMenu(intent)}
                   renaming={paneRenameEditorFor(renameDraft())}
                   onRenameText={renameTextChanged}
                   onRenameKey={renameKeyDown}
                   onRenameEditorUnmounted={() => renameScrolled()}
                   onRenameRowResolved={noteRenameRow}
                   registerRenameRowResolver={registerRenameRowResolver}
+                  registerDropTargetResolver={registerDropTargetResolver}
                   onCursorRow={noteCursorRow}
                   dragFeedback={dragFeedback()}
                   onPointerDragDown={pointerDragDown}
@@ -4668,7 +4844,10 @@ function App(props: AppProps) {
             onConfirm={(name) => {
               void submitNamedCommand(id(), name);
             }}
-            onCancel={() => setNamePromptId(null)}
+            onCancel={() => {
+              folderNamePrompt = null;
+              setNamePromptId(null);
+            }}
           />
         )}
       </Show>
@@ -4808,6 +4987,7 @@ function App(props: AppProps) {
             purpose={purpose()}
             reason={fileToolReason()}
             source={() => renderedFileSource(resolveActiveSide())}
+            folder={() => fileToolFolder()}
             onClose={() => closeFileToolOverlay()}
           />
         )}
@@ -4971,6 +5151,23 @@ function App(props: AppProps) {
           />
           );
         }}
+      </Show>
+      <Show when={folderMenuIntent()} keyed>
+        {(intent) => (
+          <ContextMenu
+            anchor={intent.anchor}
+            origin={intent.origin}
+            scope={intent.scope}
+            scopeCaption={
+              intent.scope == null ? undefined : formatFolderContextMenuScope(intent.scope)
+            }
+            entries={projectFolderContextMenu(fnBarCommands() ?? [], {
+              clipboardBusy: clipboard.busy,
+            })}
+            onActivate={(_id, entry) => void activateOpenFolderContextMenu(intent, entry)}
+            onDismiss={() => setFolderMenuIntent(null)}
+          />
+        )}
       </Show>
       <footer class="statusbar">
         <span>Helm</span>

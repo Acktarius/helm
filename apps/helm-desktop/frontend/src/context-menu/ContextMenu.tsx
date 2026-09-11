@@ -24,7 +24,7 @@ export interface ContextMenuProps {
   origin: HTMLElement;
   scope?: Pick<ContextScope, "name" | "count">;
   scopeCaption?: string;
-  onActivate: (id: string) => void;
+  onActivate: (id: string, command: ContextMenuCommand) => void;
   onDismiss: () => void;
 }
 
@@ -49,7 +49,8 @@ export function ContextMenu(props: ContextMenuProps) {
   }
 
   function activate(command: ContextMenuCommand) {
-    props.onActivate(command.id);
+    if (command.disabledReason != null) return;
+    props.onActivate(command.id, command);
     props.onDismiss();
   }
 
@@ -164,11 +165,16 @@ export function ContextMenu(props: ContextMenuProps) {
                 class="context-menu__item"
                 role="menuitem"
                 data-testid={entry.testId}
+                aria-disabled={entry.disabledReason != null ? "true" : undefined}
+                title={entry.disabledReason}
                 tabindex={keyboard().focusedIndex === commandIndex() ? 0 : -1}
                 onPointerMove={() => setKeyboard({ focusedIndex: commandIndex() })}
                 onClick={() => activate(entry)}
               >
                 <span class="context-menu__label">{entry.title}</span>
+                {entry.disabledReason != null ? (
+                  <span class="context-menu__reason">{entry.disabledReason}</span>
+                ) : null}
                 <span class="context-menu__shortcut">{entry.shortcut}</span>
               </button>
             );

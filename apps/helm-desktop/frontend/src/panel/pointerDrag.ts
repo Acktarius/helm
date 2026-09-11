@@ -56,5 +56,5 @@ function sameTarget(a: FileDestination | null, b: FileDestination | null): boole
   return a != null && b != null && a.pane === b.pane && a.tab === b.tab && a.path === b.path;
 }
 function request(target: FileDestination, shiftKey: boolean, ctrlKey: boolean): DropRequest {
-  return {pane: target.pane, tab: target.tab, types: [HELM_DRAG_MIME], shiftKey, ctrlKey};
+  return {pane: target.pane, tab: target.tab, types: [HELM_DRAG_MIME], shiftKey, ctrlKey, destination: target};
 }

@@ -214,6 +214,10 @@ pub enum Command {
         source: FileSource,
         purpose: FileToolPurpose,
     },
+    /// Start Helm's Properties dialog for a captured folder itself — the
+    /// background menu's fallback, never the folder's marked files. A folder
+    /// the pane no longer shows refuses with `ContextScopeStale`.
+    PrepareFolderProperties { folder: FolderTarget },
     /// Invalidate a file-tool session. Never waits for native work to return.
     CloseFileTool { request_id: u64 },
     /// Launch an explicit application against the captured Open With files.
@@ -470,13 +474,41 @@ pub enum Command {
 pub const MAX_FILE_HANDOFF_ENTRIES: usize = 16_384;
 pub const MAX_FILE_HANDOFF_BYTES: usize = 8 * 1024 * 1024;
 
-/// Directory captured before a clipboard read or external drag completes.
+/// Directory captured before a clipboard read or a drag completes.
+///
+/// `pane`/`tab`/`path` name the pane folder the capture saw. A drop also
+/// sends the listing it was captured from (`source_id`) and, when the pointer
+/// was over a row, that row's identity (`row`). Core resolves it once for
+/// `ImportFiles` and for `file.copy`/`file.move {"destination": …}`: a real
+/// child directory row is the destination; no row, or an ordinary file row,
+/// means the pane folder; the synthetic parent row refuses; and a changed
+/// tab, folder, listing or row refuses with `ContextScopeStale` (or
+/// `CursorGenerationMismatch`) instead of falling back to the pane folder.
+/// Both fields are optional, so a clipboard paste keeps sending three.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FileDestination {
     pub pane: PaneSide,
     pub tab: TabId,
     pub path: VPathRepr,
+    /// The pane listing the capture was made from; refused once replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<u64>,
+    /// The row under the pointer. Requires `source_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<DestinationRow>,
+}
+
+/// A destination row's identity inside [`FileDestination::source_id`]'s
+/// listing: its view index and listing generation, plus the opaque
+/// [`Row::entry_token`] when the window carried one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DestinationRow {
+    pub index: u64,
+    pub generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_token: Option<String>,
 }
 
 /// Cut only records intent; a move starts when an import is submitted.
@@ -520,6 +552,21 @@ pub struct FileSource {
     pub tab: TabId,
     pub generation: u64,
     pub fallback_index: Option<u64>,
+}
+
+/// A pane's current folder, captured by a background context menu.
+///
+/// Folder actions act on this, never on marked rows. Core refuses it once
+/// the pane shows another tab, another folder, or a replaced listing
+/// (`source_id`). The listing generation is deliberately absent: it moves on
+/// every landed batch, sort or rescan, none of which change the folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FolderTarget {
+    pub pane: PaneSide,
+    pub tab: TabId,
+    pub source_id: u64,
+    pub path: VPathRepr,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -671,6 +718,17 @@ pub enum Query {
         ///
         /// `helm-cli` sets it: a scripted headless session holds no UI lock,
         /// and "which route would this machine take" is exactly its question.
+        #[serde(default)]
+        probe_support: bool,
+    },
+    /// [`Self::PropertiesRoute`] for a captured folder itself: the background
+    /// menu's Properties. The answer's paths name that folder, never its
+    /// marked files; a folder the pane no longer shows refuses with
+    /// `ContextScopeStale` instead of answering for whatever it shows now.
+    FolderPropertiesRoute {
+        folder: FolderTarget,
+        /// Same meaning, and the same desktop default, as
+        /// [`Self::PropertiesRoute`]'s field.
         #[serde(default)]
         probe_support: bool,
     },
@@ -1923,6 +1981,10 @@ pub struct ContextScope {
     pub revision: u64,
     /// Synthetic parent rows expose only navigation/folder actions.
     pub parent_only: bool,
+    /// Present for a background (`folder: true`) scope: the captured folder
+    /// every folder action targets. Absent for row scopes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<FolderTarget>,
 }
 
 /// Coarse classification of a browsable location root — wire mirror of
@@ -4017,6 +4079,12 @@ mod tests {
                 token: 7,
                 revision: 11,
                 parent_only: false,
+                folder: Some(FolderTarget {
+                    pane: PaneSide::Left,
+                    tab: TabId::new(3),
+                    source_id: 9,
+                    path: "/docs".into(),
+                }),
             }),
             query_result_commands: QueryResult::Commands(vec![CommandInfo {
                 id: "hotlist.go".into(),

@@ -744,6 +744,8 @@ pub(crate) struct CursorCapture {
 pub(crate) struct ContextRow {
     pub(crate) id: EntryId,
     pub(crate) name: String,
+    /// Whether the resolved row is a directory, read under the same lock.
+    pub(crate) is_dir: bool,
     pub(crate) epoch: u64,
     pub(crate) generation: u64,
     pub(crate) source_id: u64,
@@ -1704,9 +1706,9 @@ impl ListingSession {
             }
         };
         let id = view_ids[resolved];
-        let name = table
+        let (name, is_dir) = table
             .get(id)
-            .map(|row| row.name().to_owned())
+            .map(|row| (row.name().to_owned(), row.is_dir()))
             .ok_or(CoreError::NothingChosen)?;
         // A captured object token, when the caller supplied one, is checked
         // here — under the same lock hold that resolved the row — so a slot
@@ -1722,6 +1724,7 @@ impl ListingSession {
         Ok(ContextRow {
             id,
             name,
+            is_dir,
             epoch,
             generation: actual_generation,
             source_id: self.shared.source_id,

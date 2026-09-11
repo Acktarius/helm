@@ -4583,6 +4583,8 @@ pub fn run_workspace_with_queue(
                     pane,
                     tab: tab_id,
                     path: tab.path().to_string().into(),
+                    source_id: None,
+                    row: None,
                 };
                 print!("{}", json_record("destination", &destination)?);
             }

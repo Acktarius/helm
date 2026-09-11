@@ -1,0 +1,189 @@
+/**
+ * Folder (pane background) context menu.
+ *
+ * A right-click on pane background captures the pane's **current folder**
+ * through core (`select.context_prepare {"folder":true}`), which answers a
+ * typed `ContextScope.folder`. Every action here targets that captured folder —
+ * never the pane's marked files — and every action validates the scope first
+ * (`select.context_validate`), so a pane that navigated, changed tab or
+ * replaced its listing refuses instead of acting on whatever it shows now.
+ */
+import type {
+  CommandInfo,
+  ContextScope,
+  FileDestination,
+  FileSource,
+  FolderTarget,
+  PaneSide,
+  SortKey,
+} from "../generated/api";
+import type { Point } from "./contextMenuGeometry";
+import {
+  contextMenuItemTestId,
+  contextMenuSeparatorTestId,
+  formatContextMenuShortcut,
+  type ContextMenuCommand,
+  type ContextMenuEntry,
+} from "./contextMenuModel";
+
+/** A background right-click: the pane's current folder, never a row. */
+export interface FolderContextMenuIntent {
+  kind: "folder";
+  side: PaneSide;
+  tab: number;
+  /** The rendered listing identity the click saw (`fallback_index` is null). */
+  source: FileSource;
+  anchor: Point;
+  origin: HTMLElement;
+  /** Core's captured scope; `scope.folder` is the typed target. */
+  scope?: ContextScope;
+}
+
+/** Shown when an action is chosen after the pane moved away from the folder. */
+export const FOLDER_MENU_STALE_MESSAGE =
+  "The folder changed after this menu opened. Open the menu again.";
+
+const CLIPBOARD_PENDING_REASON = "A clipboard action is already pending.";
+
+/** Per-open availability the projection gates entries on. */
+export interface FolderMenuAvailability {
+  /** The shell's clipboard controller is still finishing another action. */
+  clipboardBusy?: boolean;
+}
+
+type FolderRosterEntry =
+  | { kind: "command"; id: string; sort?: { key: SortKey; label: string } }
+  | { kind: "separator" };
+
+const SORT_COLUMNS: readonly { key: SortKey; label: string }[] = [
+  { key: "Name", label: "Name" },
+  { key: "Ext", label: "Extension" },
+  { key: "Mtime", label: "Modified" },
+  { key: "Size", label: "Size" },
+];
+
+/** Desktop-owned order; titles and bindings come from the live registry. */
+export const FOLDER_CONTEXT_MENU_ROSTER: readonly FolderRosterEntry[] = [
+  { kind: "command", id: "file.clipboard_paste" },
+  { kind: "separator" },
+  { kind: "command", id: "file.mkdir" },
+  { kind: "command", id: "file.create" },
+  { kind: "separator" },
+  { kind: "command", id: "nav.refresh" },
+  ...SORT_COLUMNS.map((sort): FolderRosterEntry => ({ kind: "command", id: "view.sort", sort })),
+  { kind: "separator" },
+  { kind: "command", id: "file.properties" },
+];
+
+/** Core arguments for capturing the folder: identity only, never a row index. */
+export function folderContextPrepareArgs(intent: FolderContextMenuIntent): Record<string, unknown> {
+  return {
+    folder: true,
+    pane: intent.side,
+    tab: intent.tab,
+    source_id: intent.source.source_id,
+  };
+}
+
+export function formatFolderContextMenuScope(scope: Pick<ContextScope, "name">): string {
+  return `Folder · ${scope.name}`;
+}
+
+/** Join the folder roster to live registry records, omitting missing commands. */
+export function projectFolderContextMenu(
+  commands: readonly CommandInfo[],
+  availability: FolderMenuAvailability = {},
+): ContextMenuEntry[] {
+  const byId = new Map(commands.map((command) => [command.id, command]));
+  const groups: ContextMenuCommand[][] = [[]];
+  for (const rosterEntry of FOLDER_CONTEXT_MENU_ROSTER) {
+    if (rosterEntry.kind === "separator") {
+      groups.push([]);
+      continue;
+    }
+    const command = byId.get(rosterEntry.id);
+    if (command == null) continue;
+    const sort = rosterEntry.sort;
+    const entry: ContextMenuCommand = {
+      kind: "command",
+      id: command.id,
+      title: sort == null ? command.title : `${command.title} ${sort.label}`,
+      // The registry lists all Sort chords on one id without saying which
+      // column each binds, so a column item shows none rather than a guess.
+      shortcut: sort == null ? formatContextMenuShortcut(command.bindings) : "",
+      testId: contextMenuItemTestId(
+        sort == null ? `folder.${command.id}` : `folder.${command.id}.${sort.key.toLowerCase()}`,
+      ),
+    };
+    if (sort != null) entry.args = { key: sort.key };
+    if (command.id === "file.clipboard_paste" && availability.clipboardBusy === true) {
+      entry.disabledReason = CLIPBOARD_PENDING_REASON;
+    }
+    groups[groups.length - 1]?.push(entry);
+  }
+  return groups
+    .filter((group) => group.length > 0)
+    .flatMap((group, index) =>
+      index === 0
+        ? group
+        : [{ kind: "separator", testId: contextMenuSeparatorTestId(index) }, ...group],
+    );
+}
+
+/** What the shell does for one folder entry, addressed to the captured folder. */
+export type FolderMenuAction =
+  | { kind: "paste"; destination: FileDestination }
+  | { kind: "name"; id: string; token: number }
+  | { kind: "execute"; id: string; args?: Record<string, unknown> }
+  | { kind: "properties"; folder: FolderTarget };
+
+/** Map an entry to its folder action; `null` without a typed folder scope. */
+export function folderMenuAction(
+  entry: ContextMenuCommand,
+  scope: ContextScope | undefined,
+): FolderMenuAction | null {
+  const folder = scope?.folder;
+  if (scope == null || folder == null) return null;
+  switch (entry.id) {
+    case "file.clipboard_paste":
+      return { kind: "paste", destination: { pane: folder.pane, tab: folder.tab, path: folder.path } };
+    case "file.mkdir":
+    case "file.create":
+      return { kind: "name", id: entry.id, token: scope.token };
+    case "nav.refresh":
+      return { kind: "execute", id: "nav.refresh" };
+    case "view.sort":
+      return entry.args == null ? null : { kind: "execute", id: "view.sort", args: entry.args };
+    case "file.properties":
+      return { kind: "properties", folder };
+    default:
+      return null;
+  }
+}
+
+interface FolderMenuActivationDependencies {
+  close: () => void;
+  isCurrent: (identity: Pick<FolderContextMenuIntent, "side" | "tab">) => boolean;
+  /** `select.context_validate` for the captured token; false when stale. */
+  validate: (intent: FolderContextMenuIntent) => Promise<boolean>;
+  perform: (action: FolderMenuAction) => Promise<void>;
+}
+
+/** Validate the captured folder, close, then perform — never for a disabled entry. */
+export async function activateFolderContextMenuCommand(
+  intent: FolderContextMenuIntent,
+  entry: ContextMenuCommand,
+  dependencies: FolderMenuActivationDependencies,
+): Promise<boolean> {
+  if (entry.disabledReason != null) return false;
+  const action = folderMenuAction(entry, intent.scope);
+  if (action == null) {
+    dependencies.close();
+    return false;
+  }
+  const valid = await dependencies.validate(intent);
+  dependencies.close();
+  if (!valid || !dependencies.isCurrent(intent)) return false;
+  await dependencies.perform(action);
+  return true;
+}

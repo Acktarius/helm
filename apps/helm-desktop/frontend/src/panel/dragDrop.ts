@@ -1,4 +1,4 @@
-import type { PaneSide } from "../generated/api";
+import type { FileDestination, PaneSide } from "../generated/api";
 
 export const HELM_DRAG_MIME = "application/x-helm-internal";
 
@@ -19,6 +19,8 @@ export interface DropRequest {
   types: readonly string[];
   ctrlKey: boolean;
   shiftKey: boolean;
+  /** The drop-time target under the pointer (child row or pane folder). */
+  destination?: FileDestination;
 }
 
 export interface DragOperation {
@@ -29,6 +31,8 @@ export interface DragOperation {
   destinationPane: PaneSide;
   destinationTab: number;
   effect: "copy" | "move";
+  /** Omitted: core falls back to the other pane's folder (F5/F6 meaning). */
+  destination?: FileDestination;
 }
 
 export type DragTerminal = "drop" | "end" | "cancel" | "refuse" | "failure";
@@ -52,6 +56,8 @@ export function decideDrop(state: DragDropState, request: DropRequest): DragOper
     || !Number.isSafeInteger(source.index)
     || source.index < 0
     || !validIdentity(source.generation)
+    || (request.destination != null
+      && (request.destination.pane !== request.pane || request.destination.tab !== request.tab))
   ) {
     return null;
   }
@@ -64,6 +70,7 @@ export function decideDrop(state: DragDropState, request: DropRequest): DragOper
     destinationPane: request.pane,
     destinationTab: request.tab,
     effect: request.ctrlKey || !request.shiftKey ? "copy" : "move",
+    ...(request.destination == null ? {} : { destination: request.destination }),
   };
 }
 

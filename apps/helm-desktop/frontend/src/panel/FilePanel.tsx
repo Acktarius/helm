@@ -48,6 +48,8 @@ import {
 import { bundledArt, createFileTypeIcons, fileTypeKey, themedArt, usableThemedSrc, type FileTypeArt } from "./fileTypeIcons";
 import { createTabBoundPanelProjection } from "./tabBoundPanelProjection";
 import type { PointerModifiers } from "./pointerRoute";
+import { createPaneBackgroundPointer } from "./backgroundPointer";
+import type { FolderContextMenuIntent } from "../context-menu/folderContextMenu";
 import { registerPageRows } from "./viewports";
 import {
   absolutePreview,
@@ -58,6 +60,7 @@ import {
   type CursorPreview,
 } from "./cursorPreview";
 import { rowOptionId, virtualOptionMetadata } from "./virtualListAccessibility";
+import { dropDestination, hoveredRowAt, type DropTargetResolver } from "./dropDestination";
 import { decideCursorReveal, type CursorRevealIdentity } from "./cursorReveal";
 import {
   addressListingRow,
@@ -208,6 +211,10 @@ export interface FilePanelProps {
   onRowActivate: (target: RowActivateTarget) => void;
   /** Right-click or Shift+F10: report a shell-owned menu-open intent. */
   onContextMenu: (intent: ContextMenuIntent) => void;
+  /** Plain click on blank pane space: the shell activates the pane and clears marks. */
+  onBackgroundClick: () => void;
+  /** Right-click on blank pane space: report a folder menu-open intent. */
+  onBackgroundContextMenu: (intent: FolderContextMenuIntent) => void;
   onPointerDragDown: (source: FileSource, kind: ProviderKind, x: number, y: number) => void;
   /**
    * The row an inline rename editor is open on plus the shell-owned draft
@@ -241,6 +248,12 @@ export interface FilePanelProps {
     resolve: (index: number) => RenameTarget | null,
     reveal: (index: number) => void,
   ) => () => void;
+  /**
+   * Register this pane/tab's drop target resolver, returning its cleanup. The
+   * shell asks it where a drop at a window point lands; only this panel holds
+   * the rendered window a hovered row must be checked against.
+   */
+  registerDropTargetResolver?: (pane: PaneSide, tab: number, resolve: DropTargetResolver) => () => void;
   /**
    * The row the current window holds at the captured draft index, or `null`
    * when that index no longer resolves. Reported on every rendered window so a
@@ -567,6 +580,27 @@ export function FilePanel(props: FilePanelProps) {
       return row == null ? null : renameTarget(index, row);
     };
     onCleanup(publisher(props.side, props.tab, resolve, revealListingIndex));
+  });
+
+  /**
+   * Where a drop at window point (x, y) lands (`pane-mouse-actions`): the row
+   * node under the pointer is checked against the window rendered right now,
+   * so a recycled node never lends a stale identity to the drop.
+   */
+  createEffect(() => {
+    const publisher = props.registerDropTargetResolver;
+    if (publisher == null) return;
+    const resolve: DropTargetResolver = (folder, x, y) => {
+      const rendered = window_();
+      const element = document.elementFromPoint(x, y);
+      const hovered = element != null && scroller?.contains(element) ? hoveredRowAt(element, props.side) : null;
+      return dropDestination(folder, rendered == null ? null : {
+        source_id: rendered.source_id,
+        generation: rendered.generation,
+        rowAt: (index) => rowAtListingIndex(rendered.rows, held()?.offset ?? 0, index),
+      }, hovered);
+    };
+    onCleanup(publisher(props.side, props.tab, resolve));
   });
 
   /**
@@ -919,6 +953,40 @@ export function FilePanel(props: FilePanelProps) {
     publishRowContextMenu(event, index);
   }
 
+  // Blank scroller space (below the rows, or an empty pane) is background.
+  // Row gestures bubble here too; `backgroundPointer` ignores anything that
+  // started on a row, so rows keep their click, checkbox and drag behavior.
+  const backgroundPointer = createPaneBackgroundPointer();
+
+  function publishBackgroundContextMenu(event: MouseEvent) {
+    const rendered = window_();
+    if (scroller == null || rendered == null) return;
+    props.onBackgroundContextMenu({
+      kind: "folder",
+      side: props.side,
+      tab: props.tab,
+      source: {pane:props.side,tab:props.tab,source_id:rendered.source_id ?? 0,generation:rendered.generation,fallback_index:null},
+      anchor: { x: event.clientX, y: event.clientY },
+      origin: scroller,
+    });
+  }
+
+  function handleBackgroundMouseDown(event: MouseEvent) {
+    if (backgroundPointer.mouseDown(event) === "menu") publishBackgroundContextMenu(event);
+  }
+
+  function handleBackgroundClick(event: MouseEvent) {
+    if (!backgroundPointer.click(event)) return;
+    // Keep keyboard focus in this pane, including an empty one.
+    scroller?.focus();
+    props.onBackgroundClick();
+  }
+
+  function handleBackgroundContextMenu(event: MouseEvent) {
+    event.preventDefault();
+    if (backgroundPointer.contextMenu(event)) publishBackgroundContextMenu(event);
+  }
+
   return (
     <div class="panel">
       <div class="panel__path-filter">
@@ -1101,6 +1169,10 @@ export function FilePanel(props: FilePanelProps) {
           ref={scroller}
           onScroll={() => void fetchWindow()}
           onKeyDown={openKeyboardContextMenu}
+          onMouseDown={handleBackgroundMouseDown}
+          onMouseUp={(event) => backgroundPointer.mouseUp(event)}
+          onClick={handleBackgroundClick}
+          onContextMenu={handleBackgroundContextMenu}
           tabindex="0"
         >
           <Show

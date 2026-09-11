@@ -386,6 +386,8 @@ mod tests {
                     .unwrap()
                     .to_string()
                     .into(),
+                source_id: None,
+                row: None,
             },
             sources: offer.files.paths,
             intent: helm_api::FileTransferIntent::Move,

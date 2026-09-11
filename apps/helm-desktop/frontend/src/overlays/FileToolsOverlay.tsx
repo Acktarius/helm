@@ -13,7 +13,12 @@ import { createMemo, createSignal, For, onMount, Show, type Accessor } from "sol
 
 import { query } from "../api";
 import { dispatch } from "../coreCommandGateway";
-import type { ApplicationChoice, FileSource, FileToolPurpose } from "../generated/api";
+import type {
+  ApplicationChoice,
+  FileSource,
+  FileToolPurpose,
+  FolderTarget,
+} from "../generated/api";
 import { closeShellDialog } from "./dialog";
 import {
   createFileToolController,
@@ -32,6 +37,8 @@ export interface FileToolsOverlayProps {
   reason?: string | null;
   /** Rendered pane identity, read once when the request is captured. */
   source: () => FileSource | null;
+  /** A background menu's captured folder; Properties then targets only it. */
+  folder?: () => FolderTarget | null;
   onClose: () => void;
   /** Injected controller (tests / parent). When omitted, builds via factory. */
   controller?: FileToolController;
@@ -58,6 +65,7 @@ export function FileToolsOverlay(props: FileToolsOverlayProps) {
       dispatch,
       query,
       source: props.source,
+      folder: props.folder,
       // Every transition, not just the settled one: the loading state exists
       // only between them.
       onChange: () => setTick((n) => n + 1),

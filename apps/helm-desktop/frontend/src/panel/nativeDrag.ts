@@ -81,8 +81,10 @@ export class NativeDragController {
     this.deps.feedback(null);
     let accepted = false;
     try {
-      if (!valid || event.paths == null) throw new Error("The drop destination changed or is unavailable; drag again.");
-      const job = await this.deps.importFiles(captured, event.paths, move);
+      if (!valid || target == null || event.paths == null) throw new Error("The drop destination changed or is unavailable; drag again.");
+      // The folder must be the one first captured for this pane; the target
+      // itself is the drop-time one, so a hovered child row is honoured.
+      const job = await this.deps.importFiles(target, event.paths, move);
       accepted = true;
       this.deps.accepted(job);
     } catch (error) { this.deps.message(String(error)); }

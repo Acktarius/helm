@@ -1486,6 +1486,26 @@ including the existing viewer overlay, rename prompt, refresh, and error paths.
 The popup is portaled outside the virtual scroller, clamped to the viewport,
 and its labels and shortcut hints refresh after an in-app keymap edit.
 
+Pane **background** (blank space below the rows, or an empty folder) has its own
+scope. A plain left-click activates that pane and runs `select.clear`; the
+cursor stays. A right-click activates the pane and opens a separate folder
+menu: core captures the current folder with
+`select.context_prepare {"folder":true}` (no cursor move, no mark change), and
+every action runs `select.context_validate` first, so a pane that moved to
+another folder, tab or listing refuses instead of acting there. Paste imports
+into the captured folder; New Folder / New File validate again when the name is
+submitted; Refresh and Sort By run on that tab; Properties targets the folder
+itself through `Query::FolderPropertiesRoute` (Helm's own dialog:
+`Command::PrepareFolderProperties`), never the marked files. The same loop runs
+headlessly:
+
+```bash
+printf 'exec select.all\nexec select.context_prepare {"folder":true}\n' \
+  | ./target/release/helm-cli workspace --root /tmp/helm-demo
+# context-scope: {...,"folder":{"pane":"left","tab":1,"source_id":…,"path":"/tmp/helm-demo"}}
+# then: query-api {"FolderPropertiesRoute":{"folder":<that folder>}}
+```
+
 The dedicated packaged-WebKit check is:
 
 ```bash
@@ -1658,12 +1678,13 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `select.pattern` / `_deselect` | `Num +` / `Num -` | `{"pattern":"*.txt"}` |
 | `select.invert` | `Num *` | |
 | `select.all` | `Ctrl+A` | |
+| `select.clear` | — (pointer) | Clear every mark in the active tab, filtered-out ones too; the cursor stays. What a plain click on pane background runs |
 | `select.range_up` / `.range_down` | `Shift+Up` / `Shift+Down` | Inclusive keyboard range from the core-owned anchor; `Ctrl+Shift+Up` / `Ctrl+Shift+Down` add to the pre-gesture marks (`{"additive":true}`) |
 | `select.range_first` / `.range_last` | `Shift+Home` / `Shift+End` | Range to the first/last visible row; Ctrl+Shift variants are additive |
 | `select.range_page_up` / `.range_page_down` | `Shift+PgUp` / `Shift+PgDn` | Range by the frontend-injected viewport height; Ctrl+Shift variants are additive |
 | `select.range_to` | — (pointer) | `{"index":N,"additive":false}`; Shift-click replace / Ctrl+Shift-click add |
-| `select.context_prepare` | — (pointer/menu) | Capture the marked batch, or the pointed row alone when unmarked; prints `context-scope: <json>` from `helm-cli workspace exec`. Pair with `select.context_validate` |
-| `shell.open_terminal` | `F9` | Open a platform terminal with cwd = active pane path (local OS only); override with `HELM_TERMINAL` || `file.copy` / `file.move` | `F5` / `F6` | Submit the chosen paths to the other pane, as a job |
+| `select.context_prepare` | — (pointer/menu) | Capture the marked batch, or the pointed row alone when unmarked; prints `context-scope: <json>` from `helm-cli workspace exec`. Pair with `select.context_validate`. `{"folder":true}` captures the current folder instead (no index, marks untouched; the scope carries `folder`), which stays valid until the tab, path or listing changes |
+| `shell.open_terminal` | `F9` | Open a platform terminal with cwd = active pane path (local OS only); override with `HELM_TERMINAL` || `file.copy` / `file.move` | `F5` / `F6` | Submit the chosen paths to the other pane, as a job. Optional `{"destination":{"pane":…,"tab":N,"path":"…","source_id":N?,"row":{"index":N,"generation":N,"entry_token":"…"?}?}}` is a captured drop target (the same shape as `ImportFiles.destination`): a real child directory row targets that child; no row, or a file or symlink row, targets that pane's folder; the `..` row, a changed tab/folder/listing, a replaced row or the active pane itself refuses with no job |
 | `file.pack` | `Alt+F5` | `{"name":"…"}`; pack chosen paths into a new archive in the other pane (`.zip` / `.tar` / `.tar.gz` / `.tgz`) |
 | `file.rename` | `Shift+F6` | `{"name":"…","index":N?,"generation":N?,"source_id":N?,"pane":…?,"tab":N?,"entry_token":"…"?}`; `index` / `generation` / `source_id` select the **captured** row (the desktop's inline editor always sends all three plus `entry_token`) and omitting all three keeps the cursor-entry meaning (`helm-cli` / TUI). `pane` / `tab` are scope checks only and never select a row by themselves. `entry_token` is core's opaque object token for the captured row, checked under the same lock hold that resolves it. Single rename is inline; `file.multi_rename.*` keeps its preview dialog |
 | `file.copy_path` | unbound by default; `Ctrl+P` under the `vanilla-tc` preset (see § Keymap customization) | Resolve the cursor entry's path (`Query::CursorPath` reads the same resolution); refuses if nothing is under the cursor. Palette-reachable; rebindable like any other command. Phase 7 — registers the command `ARCHITECTURE.md` §7.2 promises exists, but does not close it: the handler resolves and discards the path, no frontend consumes `Query::CursorPath` to write it anywhere, and no chord is bound by default because binding one would be a keystroke to nothing |
@@ -1892,8 +1913,10 @@ the other configuration diagnostics.
 - **File drag and drop:** drag a rendered file or directory row to the opposite pane's current
   directory. Normal and Ctrl-modified drops copy; Shift-modified drops move, and Ctrl wins when
   both are held. An existing selection wins over the dragged row. When the selection is empty,
-  the dragged row is used. F5/F6 remain the keyboard-equivalent paths; dropping on a child row
-  does not target that child directory. Native sources are captured once when the drag begins;
+  the dragged row is used. F5/F6 remain the keyboard-equivalent paths. A drop on a real child
+  directory row targets that child; background or an ordinary file row targets the pane's current
+  directory. The `..` parent row refuses, and a target that changed before the drop refuses
+  instead of falling back to the pane. Native sources are captured once when the drag begins;
   changing the destination tab or directory before drop refuses the import. OS-accessible files
   can be dragged into another application; cancellation never deletes the source. External
   file drops queue a copy into the hovered pane, including when Shift is held. Remote and archive

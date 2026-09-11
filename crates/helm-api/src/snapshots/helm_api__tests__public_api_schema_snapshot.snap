@@ -1008,6 +1008,27 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Start Helm's Properties dialog for a captured folder itself — the background menu's fallback, never the folder's marked files. A folder the pane no longer shows refuses with `ContextScopeStale`.",
+          "type": "object",
+          "required": [
+            "PrepareFolderProperties"
+          ],
+          "properties": {
+            "PrepareFolderProperties": {
+              "type": "object",
+              "required": [
+                "folder"
+              ],
+              "properties": {
+                "folder": {
+                  "$ref": "#/definitions/FolderTarget"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Invalidate a file-tool session. Never waits for native work to return.",
           "type": "object",
           "required": [
@@ -1806,6 +1827,17 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "folder": {
+          "description": "Present for a background (`folder: true`) scope: the captured folder every folder action targets. Absent for row scopes.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FolderTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "name": {
           "type": "string"
         },
@@ -1893,6 +1925,33 @@ expression: rendered
           ]
         }
       ]
+    },
+    "DestinationRow": {
+      "description": "A destination row's identity inside [`FileDestination::source_id`]'s listing: its view index and listing generation, plus the opaque [`Row::entry_token`] when the window carried one.",
+      "type": "object",
+      "required": [
+        "generation",
+        "index"
+      ],
+      "properties": {
+        "entry_token": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "index": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
     },
     "DetectedEncoding": {
       "description": "Encoding reported for text viewer windows.",
@@ -2206,7 +2265,7 @@ expression: rendered
       ]
     },
     "FileDestination": {
-      "description": "Directory captured before a clipboard read or external drag completes.",
+      "description": "Directory captured before a clipboard read or a drag completes.\n\n`pane`/`tab`/`path` name the pane folder the capture saw. A drop also sends the listing it was captured from (`source_id`) and, when the pointer was over a row, that row's identity (`row`). Core resolves it once for `ImportFiles` and for `file.copy`/`file.move {\"destination\": …}`: a real child directory row is the destination; no row, or an ordinary file row, means the pane folder; the synthetic parent row refuses; and a changed tab, folder, listing or row refuses with `ContextScopeStale` (or `CursorGenerationMismatch`) instead of falling back to the pane folder. Both fields are optional, so a clipboard paste keeps sending three.",
       "type": "object",
       "required": [
         "pane",
@@ -2219,6 +2278,26 @@ expression: rendered
         },
         "path": {
           "type": "string"
+        },
+        "row": {
+          "description": "The row under the pointer. Requires `source_id`.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DestinationRow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_id": {
+          "description": "The pane listing the capture was made from; refused once replaced.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
         },
         "tab": {
           "type": "integer",
@@ -2746,6 +2825,35 @@ expression: rendered
           "minimum": 0.0
         }
       }
+    },
+    "FolderTarget": {
+      "description": "A pane's current folder, captured by a background context menu.\n\nFolder actions act on this, never on marked rows. Core refuses it once the pane shows another tab, another folder, or a replaced listing (`source_id`). The listing generation is deliberately absent: it moves on every landed batch, sort or rescan, none of which change the folder.",
+      "type": "object",
+      "required": [
+        "pane",
+        "path",
+        "source_id",
+        "tab"
+      ],
+      "properties": {
+        "pane": {
+          "$ref": "#/definitions/PaneSide"
+        },
+        "path": {
+          "type": "string"
+        },
+        "source_id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "tab": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
     },
     "HotlistEntry": {
       "description": "One named hotlist shortcut — answers part of [`Query::Hotlist`].",
@@ -3877,6 +3985,32 @@ expression: rendered
                 },
                 "source": {
                   "$ref": "#/definitions/FileSource"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "[`Self::PropertiesRoute`] for a captured folder itself: the background menu's Properties. The answer's paths name that folder, never its marked files; a folder the pane no longer shows refuses with `ContextScopeStale` instead of answering for whatever it shows now.",
+          "type": "object",
+          "required": [
+            "FolderPropertiesRoute"
+          ],
+          "properties": {
+            "FolderPropertiesRoute": {
+              "type": "object",
+              "required": [
+                "folder"
+              ],
+              "properties": {
+                "folder": {
+                  "$ref": "#/definitions/FolderTarget"
+                },
+                "probe_support": {
+                  "description": "Same meaning, and the same desktop default, as [`Self::PropertiesRoute`]'s field.",
+                  "default": false,
+                  "type": "boolean"
                 }
               }
             }

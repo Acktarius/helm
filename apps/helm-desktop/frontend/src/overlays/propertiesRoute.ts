@@ -22,7 +22,13 @@
  *    is in flight, so the pane stays usable, and a late answer from a request
  *    the user has already replaced cannot open a second dialog.
  */
-import type { FileSource, Query, QueryResult } from "../generated/api";
+import type {
+  FileSource,
+  FolderTarget,
+  PropertiesRoute,
+  Query,
+  QueryResult,
+} from "../generated/api";
 
 /** Prefix for every "the system dialog was not used" reason core also uses. */
 export const SYSTEM_UNAVAILABLE_PREFIX = "System dialog unavailable for these files";
@@ -42,8 +48,11 @@ export interface PropertiesHandoffError {
   message: string;
 }
 
-/** Which dialog this request ended at, or that a newer one replaced it. */
-export type PropertiesOutcome = "system" | "fallback" | "superseded";
+/**
+ * Which dialog this request ended at, that a newer one replaced it, or — for a
+ * captured folder only — that core refused the folder (it is no longer shown).
+ */
+export type PropertiesOutcome = "system" | "fallback" | "superseded" | "refused";
 
 export interface PropertiesRouterDeps {
   query: (request: Query) => Promise<QueryResult>;
@@ -54,13 +63,19 @@ export interface PropertiesRouterDeps {
   /**
    * Open Helm's own bounded dialog for the whole captured set. `null` means
    * there is no route reason to show — the dialog reports its own problem.
+   * `folder` is passed only for a folder request: the dialog must capture that
+   * folder, not the pane's chosen set.
    */
-  openFallback: (reason: string | null) => void;
+  openFallback: (reason: string | null, folder?: FolderTarget) => void;
+  /** Show why core refused a captured folder; nothing else is opened. */
+  refused?: (reason: string) => void;
 }
 
 export interface PropertiesRouter {
   /** Route one Properties invocation. */
   route: () => Promise<PropertiesOutcome>;
+  /** Route Properties for a background menu's captured folder itself. */
+  routeFolder: (folder: FolderTarget) => Promise<PropertiesOutcome>;
 }
 
 function isHandoffError(error: unknown): error is PropertiesHandoffError {
@@ -112,6 +127,38 @@ export function createPropertiesRouter(deps: PropertiesRouterDeps): PropertiesRo
     } catch (error) {
       return fallback(error instanceof Error ? error.message : String(error));
     }
+    return perform(gen, decided, fallback);
+  }
+
+  async function routeFolder(folder: FolderTarget): Promise<PropertiesOutcome> {
+    const gen = ++generation;
+    const fallback = (reason: string | null): PropertiesOutcome => {
+      if (gen !== generation) return "superseded";
+      deps.openFallback(reason, folder);
+      return "fallback";
+    };
+    let decided: PropertiesRoute;
+    try {
+      const result = await deps.query({ FolderPropertiesRoute: { folder } });
+      if (!("PropertiesRoute" in result)) {
+        throw new Error(`expected a properties route, got ${Object.keys(result)[0]}`);
+      }
+      decided = result.PropertiesRoute;
+    } catch (error) {
+      // A refused folder (the pane moved on) gets no dialog at all: Helm's
+      // dialog would only be refused again, and nothing may stand in for it.
+      if (gen !== generation) return "superseded";
+      deps.refused?.(error instanceof Error ? error.message : String(error));
+      return "refused";
+    }
+    return perform(gen, decided, fallback);
+  }
+
+  async function perform(
+    gen: number,
+    decided: PropertiesRoute,
+    fallback: (reason: string | null) => PropertiesOutcome,
+  ): Promise<PropertiesOutcome> {
     if (gen !== generation) return "superseded";
     if (decided.route !== "System") {
       return fallback(decided.reason ?? SYSTEM_UNAVAILABLE_PREFIX);
@@ -127,5 +174,5 @@ export function createPropertiesRouter(deps: PropertiesRouterDeps): PropertiesRo
     return "system";
   }
 
-  return { route };
+  return { route, routeFolder };
 }

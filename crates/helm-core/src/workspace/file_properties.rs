@@ -23,7 +23,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use helm_api::{FileSource, PropertiesRoute, PropertiesRouteKind};
+use helm_api::{FileExport, FileSource, FolderTarget, PropertiesRoute, PropertiesRouteKind};
 use helm_platform::file_properties::{
     OsSystemProperties, PropertiesError, PropertiesRequest, Support, SystemProperties,
 };
@@ -98,12 +98,33 @@ impl Workspace {
             // does and decide from what came back.
             false,
         )?;
+        Ok(self.route_for_capture(&capture, probe_support))
+    }
+
+    /// Decide the Properties route for a background menu's captured folder
+    /// itself — the same decision as [`Self::properties_route`], over a
+    /// one-entry capture of that folder, so marked files never reach it.
+    ///
+    /// # Errors
+    /// [`crate::CoreError::ContextScopeStale`] once the pane no longer shows
+    /// that folder from the captured listing (see
+    /// [`Workspace::export_folder`]); never a route for another folder.
+    pub fn folder_properties_route(
+        &self,
+        folder: &FolderTarget,
+        probe_support: bool,
+    ) -> Result<PropertiesRoute> {
+        let capture = self.export_folder(folder)?;
+        Ok(self.route_for_capture(&capture, probe_support))
+    }
+
+    fn route_for_capture(&self, capture: &FileExport, probe_support: bool) -> PropertiesRoute {
         // Bound the set before materialising any path, exactly as the platform
         // port intends: several file managers open one window per item.
         if let Err(PropertiesError::Refused(reason) | PropertiesError::Unavailable(reason)) =
             PropertiesRequest::check_count(capture.entries.len())
         {
-            return Ok(fallback(reason));
+            return fallback(reason);
         }
         let mut paths = Vec::with_capacity(capture.entries.len());
         for entry in &capture.entries {
@@ -113,10 +134,7 @@ impl Workspace {
                 // whole set to Helm's dialog, and the entry is named so the
                 // reason is about a file the user can recognise.
                 None => {
-                    return Ok(fallback(format!(
-                        "{} has no OS path Helm can hand over",
-                        entry.name
-                    )))
+                    return fallback(format!("{} has no OS path Helm can hand over", entry.name))
                 }
             }
         }
@@ -124,7 +142,7 @@ impl Workspace {
         // that asked for it while holding no UI lock.
         if probe_support {
             if let Support::Unavailable(reason) = self.system_properties.support() {
-                return Ok(fallback(reason));
+                return fallback(reason);
             }
         }
         // Validate through the platform's own bounded request type, so a path
@@ -133,7 +151,7 @@ impl Workspace {
         let request = match PropertiesRequest::new(paths) {
             Ok(request) => request,
             Err(PropertiesError::Refused(reason) | PropertiesError::Unavailable(reason)) => {
-                return Ok(fallback(reason))
+                return fallback(reason)
             }
         };
         let mut exact = Vec::with_capacity(request.paths().len());
@@ -141,17 +159,17 @@ impl Workspace {
             match path.to_str() {
                 Some(text) => exact.push(text.to_owned()),
                 None => {
-                    return Ok(fallback(format!(
+                    return fallback(format!(
                         "{} has no exactly representable OS path",
                         path.display()
-                    )))
+                    ))
                 }
             }
         }
-        Ok(PropertiesRoute {
+        PropertiesRoute {
             route: PropertiesRouteKind::System,
             reason: None,
             paths: exact,
-        })
+        }
     }
 }

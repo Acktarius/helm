@@ -1,4 +1,4 @@
-import type { Command, PaneSide, QueryResult, WorkspaceSnapshot } from "./generated/api";
+import type { Command, FileDestination, PaneSide, QueryResult, WorkspaceSnapshot } from "./generated/api";
 import { sendCoreCommand } from "./coreCommandBridge";
 
 export type CommandSender = (command: Command) => Promise<QueryResult | null>;
@@ -28,6 +28,8 @@ export interface TransferIntent {
   destinationPane: PaneSide;
   destinationTab: number;
   effect: "copy" | "move";
+  /** The captured drop target core resolves; omitted keeps the other pane's folder. */
+  destination?: FileDestination;
   refreshWorkspace: () => Promise<WorkspaceSnapshot>;
 }
 
@@ -95,6 +97,13 @@ export class CoreCommandGateway {
   transfer(intent: TransferIntent): Promise<TransferOutcome> {
     return this.#enqueue(async (raw) => {
       if (intent.sourcePane === intent.destinationPane) return "stale";
+      if (
+        intent.destination != null
+        && (intent.destination.pane !== intent.destinationPane
+          || intent.destination.tab !== intent.destinationTab)
+      ) {
+        return "stale";
+      }
 
       const beforeActivation = await intent.refreshWorkspace();
       if (
@@ -120,7 +129,12 @@ export class CoreCommandGateway {
           args: { index: intent.sourceIndex, generation: intent.sourceGeneration },
         },
       });
-      await raw({ Execute: { id: intent.effect === "copy" ? "file.copy" : "file.move" } });
+      await raw({
+        Execute: {
+          id: intent.effect === "copy" ? "file.copy" : "file.move",
+          ...(intent.destination == null ? {} : { args: { destination: intent.destination } }),
+        },
+      });
       return "executed";
     });
   }

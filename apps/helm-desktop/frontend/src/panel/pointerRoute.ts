@@ -49,6 +49,21 @@ export function pointerCommandPlan(
   return steps;
 }
 
+/**
+ * A plain click on pane background: activate that pane, then clear its marks
+ * through core. No cursor command — core keeps the existing cursor.
+ */
+export function pointerBackgroundPlan(
+  intent: Pick<PointerIntent, "activePane" | "targetPane">,
+): PointerCommandStep[] {
+  const steps: PointerCommandStep[] = [];
+  if (intent.targetPane !== intent.activePane) {
+    steps.push({ id: "panel.switch", refresh: "workspace" });
+  }
+  steps.push({ id: "select.clear", refresh: "window" });
+  return steps;
+}
+
 /** Checkbox clicks toggle exactly that row; modifiers never become a range. */
 export function pointerCheckboxPlan(intent: PointerIntent): PointerCommandStep[] {
   const steps: PointerCommandStep[] = [];

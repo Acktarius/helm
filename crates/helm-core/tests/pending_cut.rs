@@ -265,6 +265,8 @@ impl Fixture {
             pane: PaneSide::Right,
             tab: tab.id(),
             path: tab.path().to_string().into(),
+            source_id: None,
+            row: None,
         };
         Command::ImportFiles {
             destination,

@@ -398,6 +398,15 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Selection,
             Some("Ctrl+A"),
         ),
+        // `pane-mouse-actions` task 1.2: what a plain click on pane background
+        // becomes — every mark in the active tab clears and the cursor stays.
+        // Pointer-driven, so no default chord (same shape as `select.toggle_at`).
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("select.clear"),
+            "Clear Selection",
+            Category::Selection,
+            None,
+        ),
         // `pane-operation-reconciliation` task 1.4: replaces the active
         // tab's marks with the surviving, verified sources of the one
         // previous completed-copy selection it remembers
@@ -416,13 +425,15 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         // `file.trash` is the recoverable delete (catalog hint: F8). Default
         // keymap binds F8 and Delete to it; permanent delete stays on
         // Shift+Delete only, and keeps saying "permanent" in id and title.
-        CommandMeta::new::<NoArgs>(
+        // Optional `{"destination": …}`: a captured drop target. Null (F5/F6)
+        // keeps the other pane's folder.
+        CommandMeta::new::<Option<crate::command::TransferArgs>>(
             CommandId::new("file.copy"),
             "Copy to Other Pane",
             Category::File,
             Some("F5"),
         ),
-        CommandMeta::new::<NoArgs>(
+        CommandMeta::new::<Option<crate::command::TransferArgs>>(
             CommandId::new("file.move"),
             "Move to Other Pane",
             Category::File,

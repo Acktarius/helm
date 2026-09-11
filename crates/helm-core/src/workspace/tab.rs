@@ -135,6 +135,9 @@ pub(super) struct CapturedContextScope {
     pub(super) source_id: u64,
     pub(super) selection_revision: u64,
     pub(super) epoch: u64,
+    /// A background menu's captured folder. Such a scope is validated by
+    /// listing identity and path only — marks are not its target.
+    pub(super) folder: Option<VPath>,
 }
 
 /// A cursor landing a tab owes itself once its listing settles.
@@ -605,6 +608,23 @@ impl Tab {
             source_id,
             selection_revision: self.selection_revision,
             epoch,
+            folder: None,
+        });
+        token
+    }
+
+    /// Capture `folder` (this tab's current path) for a background menu,
+    /// replacing any row scope, and return the new token.
+    pub(super) fn capture_folder_context_scope(&mut self, source_id: u64, folder: VPath) -> u64 {
+        self.context_token = self.context_token.wrapping_add(1);
+        let token = self.context_token;
+        self.context_scope = Some(CapturedContextScope {
+            token,
+            generation: self.session.generation(),
+            source_id,
+            selection_revision: self.selection_revision,
+            epoch: self.session.enumeration_epoch(),
+            folder: Some(folder),
         });
         token
     }

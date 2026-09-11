@@ -26,8 +26,8 @@ use super::Workspace;
 use crate::listing::EntryId;
 use crate::{CoreError, Result};
 use helm_api::{
-    FileDestination, FileExport, FileExportEntry, FileTransferIntent, JobId, PaneSide, TabId,
-    VPathRepr, MAX_FILE_HANDOFF_BYTES, MAX_FILE_HANDOFF_ENTRIES,
+    FileDestination, FileExport, FileExportEntry, FileTransferIntent, FolderTarget, JobId,
+    PaneSide, TabId, VPathRepr, MAX_FILE_HANDOFF_BYTES, MAX_FILE_HANDOFF_ENTRIES,
 };
 use helm_vfs::{VPath, VfsName, VfsProvider};
 
@@ -739,6 +739,145 @@ impl Workspace {
         })
     }
 
+    /// The captured folder itself as a one-entry export — what background
+    /// Properties inspects, instead of the folder's marked files.
+    ///
+    /// Refuses with [`CoreError::ContextScopeStale`] once that pane no longer
+    /// shows the folder from the captured listing: another tab, another path,
+    /// a replaced listing, or find results over it. It never answers for
+    /// whatever the pane shows now.
+    pub(crate) fn export_folder(&self, folder: &FolderTarget) -> Result<FileExport> {
+        let tab = self.column(folder.pane).active();
+        let session = tab.session();
+        if tab.id() != folder.tab
+            || session.source_id() != folder.source_id
+            || tab.find_view().is_some()
+            || exact_path(tab.path())? != folder.path
+        {
+            return Err(CoreError::ContextScopeStale);
+        }
+        let path = tab.path();
+        let repr = exact_path(path)?;
+        let name = match path.segments().last() {
+            Some(name) => name
+                .as_os_str()
+                .to_str()
+                .ok_or_else(|| refused("This folder name cannot be represented exactly as UTF-8"))?
+                .to_owned(),
+            // The root has no name of its own; its path is the name.
+            None => repr.as_str().to_owned(),
+        };
+        let segments = path.segments();
+        let parent = VPath::from_segments(segments[..segments.len().saturating_sub(1)].to_vec());
+        let directory = exact_path(&parent)?;
+        let os_path = match self.mounts.project_os_path(path) {
+            Ok(native) if native.is_absolute() => Some(
+                native
+                    .to_str()
+                    .ok_or_else(|| {
+                        refused("This native path cannot be represented exactly as UTF-8")
+                    })?
+                    .to_owned(),
+            ),
+            Ok(_) | Err(_) => None,
+        };
+        let mut bytes = 256;
+        add_bytes(&mut bytes, text_bytes(directory.as_str()))?;
+        add_bytes(&mut bytes, text_bytes(&name))?;
+        add_bytes(&mut bytes, text_bytes(repr.as_str()))?;
+        add_bytes(&mut bytes, os_path.as_deref().map_or(4, text_bytes))?;
+        Ok(FileExport {
+            cut_offer: None,
+            source_id: folder.source_id,
+            pane: folder.pane,
+            tab: folder.tab,
+            generation: session.generation(),
+            directory,
+            entries: vec![FileExportEntry {
+                name,
+                path: repr,
+                os_path,
+            }],
+        })
+    }
+
+    /// `file.copy` / `file.move`'s destination folder.
+    ///
+    /// No destination keeps the F5/F6 meaning: the other pane's folder. A
+    /// captured one must name the other pane (an internal drop onto its own
+    /// source pane does no work) and then resolves exactly like an import.
+    pub(crate) fn transfer_destination(
+        &self,
+        id: &str,
+        args: Option<crate::command::TransferArgs>,
+    ) -> Result<VPath> {
+        let Some(destination) = args.and_then(|args| args.destination) else {
+            return Ok(self.other_pane_path());
+        };
+        if destination.pane == self.active_side() {
+            return Err(CoreError::InvalidArguments {
+                id: id.into(),
+                message: "A drop must target the other pane; same-pane drops do no work".into(),
+            });
+        }
+        self.resolve_drop_destination(&destination)
+    }
+
+    /// The one rule for a captured drop destination, shared by
+    /// `ImportFiles` and `file.copy`/`file.move`.
+    ///
+    /// The pane must still show the captured tab and folder (no find view),
+    /// from the captured listing when `source_id` is given — the folder rule
+    /// background menus use. Then:
+    /// - no row, or an ordinary file row: the pane folder;
+    /// - a real directory row: that child directory;
+    /// - the synthetic parent row ([`crate::is_synthetic_parent`]): refused.
+    ///
+    /// A row is resolved by [`crate::session::ListingSession::resolve_context_row`]
+    /// — generation, `source_id` and entry token under one lock hold — so a
+    /// replaced or recycled row refuses. Every refusal is final: nothing falls
+    /// back to the pane folder. Symlink rows are not directory rows here; loop
+    /// and self-descendant checks stay in the operation engine.
+    pub(crate) fn resolve_drop_destination(&self, destination: &FileDestination) -> Result<VPath> {
+        let tab = self.column(destination.pane).active();
+        let session = tab.session();
+        if tab.id() != destination.tab
+            || tab.find_view().is_some()
+            || exact_path(tab.path())? != destination.path
+            || destination
+                .source_id
+                .is_some_and(|expected| expected != session.source_id())
+        {
+            return Err(CoreError::ContextScopeStale);
+        }
+        let folder = tab.path().clone();
+        let Some(row) = &destination.row else {
+            return Ok(folder);
+        };
+        let Some(source_id) = destination.source_id else {
+            return Err(refused(
+                "A destination row needs the source_id of the listing it was read from",
+            ));
+        };
+        let resolved = session.resolve_context_row(
+            Some(row.index),
+            None,
+            0,
+            Some(row.generation),
+            Some(source_id),
+            row.entry_token.as_deref(),
+        )?;
+        if crate::is_synthetic_parent(&resolved.name, None) {
+            return Err(refused("The parent row is not a drop destination"));
+        }
+        if !resolved.is_dir {
+            return Ok(folder);
+        }
+        let mut child = folder;
+        child.push(VfsName::from(resolved.name.as_str()));
+        Ok(child)
+    }
+
     pub(crate) fn import_files_request(
         &self,
         destination: FileDestination,
@@ -746,15 +885,7 @@ impl Workspace {
         intent: FileTransferIntent,
     ) -> Result<helm_ops::JobRequest> {
         check_count(sources.len())?;
-        let tab = self.column(destination.pane).active();
-        if tab.id() != destination.tab
-            || exact_path(tab.path())? != destination.path
-            || tab.find_view().is_some()
-        {
-            return Err(refused(
-                "The destination tab or directory changed; paste again in the intended directory",
-            ));
-        }
+        let dest_dir = self.resolve_drop_destination(&destination)?;
         let mut bytes = 256;
         add_bytes(&mut bytes, text_bytes(destination.path.as_str()))?;
         let mut paths = Vec::with_capacity(sources.len());
@@ -796,7 +927,6 @@ impl Workspace {
                 )));
             }
         }
-        let dest_dir = tab.path().clone();
         Ok(match intent {
             FileTransferIntent::Copy => helm_ops::JobRequest::Copy {
                 sources: paths,

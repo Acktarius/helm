@@ -3,8 +3,8 @@ use super::Workspace;
 use crate::{CoreError, Result};
 use helm_api::{
     ApplicationChoice, ApplicationInfo, FileExport, FileInformation, FileInformationKind,
-    FileMetadata, FileSource, FileToolPurpose, FileToolState, FileToolWindow, QueryResult,
-    MAX_FILE_HANDOFF_BYTES, MAX_FILE_TOOL_ROWS,
+    FileMetadata, FileSource, FileToolPurpose, FileToolState, FileToolWindow, FolderTarget,
+    QueryResult, MAX_FILE_HANDOFF_BYTES, MAX_FILE_TOOL_ROWS,
 };
 use helm_platform::file_tools::{
     Application, Applications, FileMetadataProbe, NativeMetadata, NodeKind, OsApplications,
@@ -108,14 +108,36 @@ impl Workspace {
         purpose: FileToolPurpose,
     ) -> Result<QueryResult> {
         let permit = self.file_tools.permit()?;
-        let capture = Arc::new(self.export_files(
+        let capture = self.export_files(
             source.source_id,
             source.pane,
             source.tab,
             source.generation,
             source.fallback_index,
             false,
-        )?);
+        )?;
+        self.start_file_tool(permit, capture, purpose)
+    }
+
+    /// `Command::PrepareFolderProperties`: Helm's Properties dialog for a
+    /// background menu's captured folder itself, never its marked files. A
+    /// folder the pane no longer shows refuses before any work starts.
+    pub(crate) fn prepare_folder_properties(
+        &mut self,
+        folder: &FolderTarget,
+    ) -> Result<QueryResult> {
+        let permit = self.file_tools.permit()?;
+        let capture = self.export_folder(folder)?;
+        self.start_file_tool(permit, capture, FileToolPurpose::Properties)
+    }
+
+    fn start_file_tool(
+        &mut self,
+        permit: Permit,
+        capture: FileExport,
+        purpose: FileToolPurpose,
+    ) -> Result<QueryResult> {
+        let capture = Arc::new(capture);
         if purpose == FileToolPurpose::OpenWith {
             if let Some(file) = capture.entries.iter().find(|file| file.os_path.is_none()) {
                 return Err(CoreError::SystemOpenPathUnsupported {

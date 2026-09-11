@@ -1113,6 +1113,20 @@ body {
   white-space: nowrap;
 }
 
+/* Unavailable actions stay visible and focusable, muted, with their reason on
+   its own line under the label. */
+.context-menu__item[aria-disabled="true"] {
+  color: var(--text-secondary);
+  cursor: default;
+}
+
+.context-menu__reason {
+  grid-column: 1 / -1;
+  order: 1;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
 .context-menu__separator {
   height: 1px;
   margin: var(--space-1) var(--space-2);

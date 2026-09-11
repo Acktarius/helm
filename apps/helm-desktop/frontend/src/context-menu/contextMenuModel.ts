@@ -14,6 +14,10 @@ export interface ContextMenuCommand extends ContextMenuRosterCommand {
   title: string;
   shortcut: string;
   testId: string;
+  /** Arguments this entry dispatches with (the folder menu's Sort columns). */
+  args?: Record<string, unknown>;
+  /** Set while the action is unavailable; shown beside it, and it never activates. */
+  disabledReason?: string;
 }
 
 export type ContextMenuRosterEntry = ContextMenuRosterCommand | { kind: "separator" };

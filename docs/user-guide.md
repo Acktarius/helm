@@ -76,6 +76,16 @@ changed in Settings appears the next time the menu opens. Use Arrow keys,
 **Home**, **End**, **Enter** / **Space**, and **Escape**; keyboard dismissal
 returns focus to the originating file list.
 
+Click blank space in a pane — below the last row, or anywhere in an empty
+folder — to make that pane active and clear its marks. The cursor stays where it
+was. Right-click blank space to open the **folder menu** instead: Paste, New
+Folder, New File, Refresh, Sort By a column, and Properties for the current
+folder itself. Opening it does not change your marks, and none of its actions
+use the marked files. If the pane shows another folder or tab by the time you
+choose an action, Helm refuses and asks you to open the menu again. An action
+that cannot run right now (for example Paste while another clipboard action is
+still finishing) is shown disabled with the reason.
+
 ### Toolbar (desktop)
 
 A single toolbar runs along the top of the window, above both panes. It carries
@@ -191,8 +201,11 @@ Ctrl wins when both are held. An existing selection wins over the dragged row.
 When the selection is empty, the dragged row is used. F5/F6 remain the
 keyboard-equivalent paths.
 
-The whole opposite pane is the target: dropping on a child row does not target
-that child directory, and same-pane drops do no work.
+A drop on a real child directory row targets that child; background or an
+ordinary file row targets the pane's current directory. The `..` parent row
+refuses the drop, a target that changed before the drop (a replaced child, a
+navigated pane or another tab) refuses instead of falling back to the pane, and
+same-pane drops do no work.
 
 OS-accessible files can be dragged into another application; cancellation
 never deletes the source. A file without an OS-accessible path yet — most

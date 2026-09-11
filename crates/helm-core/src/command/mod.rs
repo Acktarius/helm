@@ -46,8 +46,8 @@ pub use args::{
     LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PaneSide,
     PatternArgs, RenameArgs, SelectContextPrepareArgs, SelectContextValidateArgs,
     SelectRangeMoveArgs, SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
-    TabActivateArgs, TabCloseArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg,
-    ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget,
+    TabActivateArgs, TabCloseArgs, TransferArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs,
+    ViewModeArg, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget,
     ViewTargetArgs,
 };
 pub use catalog::phase2a_commands;

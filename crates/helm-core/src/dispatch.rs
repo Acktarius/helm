@@ -217,6 +217,9 @@ fn handle_command_core(
         Command::PrepareFileTool { source, purpose } => {
             workspace.prepare_file_tool(source, purpose).map(Some)
         }
+        Command::PrepareFolderProperties { folder } => {
+            workspace.prepare_folder_properties(&folder).map(Some)
+        }
         Command::CloseFileTool { request_id } => {
             workspace.close_file_tool(request_id)?;
             Ok(None)
@@ -889,6 +892,15 @@ fn handle_query_core(
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::PropertiesRoute(
                 workspace.properties_route(source, probe_support)?,
+            ))
+        }
+        Query::FolderPropertiesRoute {
+            folder,
+            probe_support,
+        } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::PropertiesRoute(
+                workspace.folder_properties_route(&folder, probe_support)?,
             ))
         }
         Query::ListWindow { tab, offset, len } => {

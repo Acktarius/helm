@@ -232,6 +232,10 @@ pub struct SelectToggleAtArgs {
 
 /// `select.context_prepare`: optional row index (omitted = current cursor),
 /// plus optional source identity/generation so a stale menu cannot land.
+///
+/// `folder: true` captures the pane's current folder for a background menu
+/// instead of a row: it takes no index, moves no cursor and changes no marks,
+/// and the answer carries the typed `ContextScope::folder`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
 pub struct SelectContextPrepareArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -244,6 +248,8 @@ pub struct SelectContextPrepareArgs {
     pub pane: Option<PaneSide>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folder: bool,
 }
 
 impl<'de> Deserialize<'de> for SelectContextPrepareArgs {
@@ -262,6 +268,8 @@ impl<'de> Deserialize<'de> for SelectContextPrepareArgs {
             pane: Option<PaneSide>,
             #[serde(default)]
             tab: Option<u64>,
+            #[serde(default)]
+            folder: bool,
         }
         let raw = Option::<Raw>::deserialize(deserializer)?;
         Ok(match raw {
@@ -272,6 +280,7 @@ impl<'de> Deserialize<'de> for SelectContextPrepareArgs {
                 source_id: r.source_id,
                 pane: r.pane,
                 tab: r.tab,
+                folder: r.folder,
             },
         })
     }
@@ -1483,6 +1492,20 @@ pub struct ClipboardCaptureArgs {
     /// Omitted -> the cursor's row, as before.
     #[serde(default)]
     pub fallback_index: Option<u64>,
+}
+
+/// `file.copy` / `file.move`: an optional captured drop destination.
+///
+/// Omitted (or JSON `null` args, which the F5/F6 chords send) keeps the
+/// historical meaning: the other pane's folder. Present, it is resolved by the
+/// same rule `Command::ImportFiles` uses (see [`helm_api::FileDestination`]),
+/// and it must name the other pane — an internal drop onto its own source
+/// pane does no work.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TransferArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<helm_api::FileDestination>,
 }
 
 /// Native asynchronous callbacks name the exact offer they observed. The

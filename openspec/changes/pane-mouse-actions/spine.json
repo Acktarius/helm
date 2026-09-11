@@ -1,0 +1,42 @@
+{
+  "change": "pane-mouse-actions",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "file-panel — Pane background clicks have explicit scope (blank left-click clears marks; background right-click opens a captured current-folder menu)",
+      "library": "crates/helm-core/src/command/catalog.rs + crates/helm-core/src/selection/ (new clear-marks command; none exists today) + apps/helm-desktop/frontend/src/context-menu/contextMenuModel.ts + contextMenuOrchestration.ts (folder-scoped roster and captured folder context) + panel/pointerRoute.ts",
+      "runtimeOwner": "apps/helm-desktop/frontend/src/panel/FilePanel.tsx scroller background click / contextmenu handlers routed through the shell command gateway; helm-cli workspace exec for the new clear-marks command",
+      "writes": "Core selection state (marks cleared, cursor retained) and the active pane; folder actions dispatch existing file.clipboard_paste, file.mkdir, file.create, nav.refresh, view.sort, file.properties against the captured folder",
+      "reads": "Captured folder context (pane/tab/path/listing generation); stale contexts refuse",
+      "uiConsumer": "Desktop pane background and the folder context menu",
+      "evidence": "planned: core selection tests + apps/helm-cli/tests (task 1.2, 3.1); context-menu unit tests; native e2e background-click/menu spec (task 3.2)"
+    },
+    {
+      "capability": "file-panel + file-interchange — Drops target the hovered real child directory (internal copy/move and external OS imports), refusing synthetic parent and stale/replaced targets",
+      "library": "crates/helm-core/src/workspace/commands.rs (file.copy/file.move gain a captured destination; today NoArgs + other_pane_path) + crates/helm-core/src/workspace/interchange.rs (ImportFiles accepts a validated child of the pane directory) + apps/helm-desktop/frontend/src/panel/dragDrop.ts, dragDropOrchestrator.ts, pointerDrag.ts, nativeDrag.ts, main.tsx nativeDropTarget",
+      "runtimeOwner": "Desktop pointer-up and helm-native-drag drop handlers in main.tsx via CoreCommandGateway.transfer / importFiles; helm-cli workspace exec file.copy/file.move with a destination",
+      "writes": "One queued helm_ops copy/move/import job whose destination is the captured child directory or the pane directory; nothing on refusal",
+      "reads": "Hovered row identity (listing generation, index, name, is-directory) and destination pane/tab; apps/helm-desktop/src/drag_drop/linux.rs drop coordinates",
+      "uiConsumer": "Opposite-pane and external OS drops in the desktop panes",
+      "evidence": "planned: crates/helm-core/tests destination resolution (task 1.3); apps/helm-cli/tests nested destination disk/byte assertions (task 3.1); native internal + external drop e2e with the GTK drag-source helper (task 3.3)"
+    },
+    {
+      "capability": "file-panel — Drag feedback names the actual target and effect and clears on every terminal path",
+      "library": "apps/helm-desktop/frontend/src/panel/dragDropOrchestrator.ts + main.tsx dragFeedback signal + FilePanel.tsx row-level target highlight",
+      "runtimeOwner": "main.tsx drag feedback rendering on the destination pane and hovered row during in-app and native drags",
+      "writes": "Transient UI feedback only (row/pane highlight + Copy/Move label); no layout change",
+      "reads": "Resolved drop destination and live modifier state",
+      "uiConsumer": "Destination pane during drag",
+      "evidence": "planned: dragDropFeedback / orchestrator unit tests (task 2.1); native drag e2e screenshots (task 3.3)"
+    },
+    {
+      "capability": "file-panel — Viewport resizing preserves a previously visible current row and refreshes page capacity",
+      "library": "apps/helm-desktop/frontend/src/panel/window.ts (visibleRowCount, pageRowCount, scrollTopToRevealCursor) + panel/cursorReveal.ts",
+      "runtimeOwner": "apps/helm-desktop/frontend/src/panel/FilePanel.tsx resize observation (none exists today) triggering reveal-on-resize and a bounded window fetch; cursor.page_up/page_down dispatch with the refreshed row count",
+      "writes": "Pane scrollTop and the held listing window request; core cursor only via existing page commands",
+      "reads": "Scroller clientHeight before/after resize, cursor index, whether the cursor was visible",
+      "uiConsumer": "Desktop panes at 1280x800 and 1024x640",
+      "evidence": "planned: window/cursorReveal unit tests (task 2.2); native resize/page e2e extending cursor-scroll-margin coverage (task 3.4)"
+    }
+  ]
+}

@@ -465,9 +465,123 @@ expression: rendered
     "id": "file.copy",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
-      "title": "NoArgs",
-      "type": "null"
+      "anyOf": [
+        {
+          "$ref": "#/definitions/TransferArgs"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "definitions": {
+        "DestinationRow": {
+          "additionalProperties": false,
+          "description": "A destination row's identity inside [`FileDestination::source_id`]'s listing: its view index and listing generation, plus the opaque [`Row::entry_token`] when the window carried one.",
+          "properties": {
+            "entry_token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "index": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "generation",
+            "index"
+          ],
+          "type": "object"
+        },
+        "FileDestination": {
+          "additionalProperties": false,
+          "description": "Directory captured before a clipboard read or a drag completes.\n\n`pane`/`tab`/`path` name the pane folder the capture saw. A drop also sends the listing it was captured from (`source_id`) and, when the pointer was over a row, that row's identity (`row`). Core resolves it once for `ImportFiles` and for `file.copy`/`file.move {\"destination\": …}`: a real child directory row is the destination; no row, or an ordinary file row, means the pane folder; the synthetic parent row refuses; and a changed tab, folder, listing or row refuses with `ContextScopeStale` (or `CursorGenerationMismatch`) instead of falling back to the pane folder. Both fields are optional, so a clipboard paste keeps sending three.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "path": {
+              "type": "string"
+            },
+            "row": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/DestinationRow"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The row under the pointer. Requires `source_id`."
+            },
+            "source_id": {
+              "description": "The pane listing the capture was made from; refused once replaced.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "path",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "TransferArgs": {
+          "additionalProperties": false,
+          "description": "`file.copy` / `file.move`: an optional captured drop destination.\n\nOmitted (or JSON `null` args, which the F5/F6 chords send) keeps the historical meaning: the other pane's folder. Present, it is resolved by the same rule `Command::ImportFiles` uses (see [`helm_api::FileDestination`]), and it must name the other pane — an internal drop onto its own source pane does no work.",
+          "properties": {
+            "destination": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FileDestination"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "type": "object"
+        }
+      },
+      "title": "Nullable_TransferArgs"
     },
     "bindings": [
       "F5"
@@ -602,9 +716,123 @@ expression: rendered
     "id": "file.move",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
-      "title": "NoArgs",
-      "type": "null"
+      "anyOf": [
+        {
+          "$ref": "#/definitions/TransferArgs"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "definitions": {
+        "DestinationRow": {
+          "additionalProperties": false,
+          "description": "A destination row's identity inside [`FileDestination::source_id`]'s listing: its view index and listing generation, plus the opaque [`Row::entry_token`] when the window carried one.",
+          "properties": {
+            "entry_token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "index": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "generation",
+            "index"
+          ],
+          "type": "object"
+        },
+        "FileDestination": {
+          "additionalProperties": false,
+          "description": "Directory captured before a clipboard read or a drag completes.\n\n`pane`/`tab`/`path` name the pane folder the capture saw. A drop also sends the listing it was captured from (`source_id`) and, when the pointer was over a row, that row's identity (`row`). Core resolves it once for `ImportFiles` and for `file.copy`/`file.move {\"destination\": …}`: a real child directory row is the destination; no row, or an ordinary file row, means the pane folder; the synthetic parent row refuses; and a changed tab, folder, listing or row refuses with `ContextScopeStale` (or `CursorGenerationMismatch`) instead of falling back to the pane folder. Both fields are optional, so a clipboard paste keeps sending three.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "path": {
+              "type": "string"
+            },
+            "row": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/DestinationRow"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The row under the pointer. Requires `source_id`."
+            },
+            "source_id": {
+              "description": "The pane listing the capture was made from; refused once replaced.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "path",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "TransferArgs": {
+          "additionalProperties": false,
+          "description": "`file.copy` / `file.move`: an optional captured drop destination.\n\nOmitted (or JSON `null` args, which the F5/F6 chords send) keeps the historical meaning: the other pane's folder. Present, it is resolved by the same rule `Command::ImportFiles` uses (see [`helm_api::FileDestination`]), and it must name the other pane — an internal drop onto its own source pane does no work.",
+          "properties": {
+            "destination": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FileDestination"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "type": "object"
+        }
+      },
+      "title": "Nullable_TransferArgs"
     },
     "bindings": [
       "F6"
@@ -835,7 +1063,7 @@ expression: rendered
           ]
         }
       },
-      "description": "`file.rename`'s public plain-data argument contract: the new name, plus the optional captured row identity a frontend holds while an inline editor is open.\n\nDeliberately **not** [`NameArgs`], even though the `name` field is identical: `NameArgs` is shared by `file.mkdir` / `file.pack` / `file.create`, and a rename-only edit intent has no business appearing in three other commands' public arg schemas. Same optional-field conventions as [`FileActivateArgs`] — `index` is the position in the rendered view, `generation`/`source_id` are the listing identity that position belongs to, and `pane`/`tab` say which column and tab captured it. `entry_token` is the opaque object token core minted for that row (`Query::RenameTargetToken`), checked under the same lock hold that resolves the row so a slot recycled between the frontend's own revalidation and this dispatch cannot be renamed in the captured object's place.\n\nOmitted identity keeps the historical meaning exactly: rename the entry under the cursor of the active tab. That is what `helm-cli`, the TUI and the Shift+F6 chord send, and it is why this type has to tolerate JSON `null` (see the hand-written `Deserialize` below) rather than inheriting `NameArgs`'s strict derive.",
+      "description": "`file.rename`'s public plain-data argument contract: the new name, plus the optional captured row identity a frontend holds while an inline editor is open.\n\nDeliberately **not** [`NameArgs`], even though the `name` field is identical: `NameArgs` is shared by `file.mkdir` / `file.pack` / `file.create`, and a rename-only edit intent has no business appearing in three other commands' public arg schemas. Same optional-field conventions as [`FileActivateArgs`] — `index` is the position in the rendered view, `generation`/`source_id` are the listing identity that position belongs to, and `pane`/`tab` say which column and tab captured it. `entry_token` is the opaque object token core mints onto the listing row (`Row::entry_token`) and [`Query::RenameTargetValidate`] re-derives for that row, checked under the same lock hold that resolves the row so a slot recycled between the frontend's own revalidation and this dispatch cannot be renamed in the captured object's place.\n\nOmitted identity keeps the historical meaning exactly: rename the entry under the cursor of the active tab. That is what `helm-cli`, the TUI and the Shift+F6 chord send, and it is why this type has to tolerate JSON `null` (see the hand-written `Deserialize` below) rather than inheriting `NameArgs`'s strict derive.",
       "properties": {
         "entry_token": {
           "type": [
@@ -1735,6 +1963,16 @@ expression: rendered
     ]
   },
   {
+    "id": "select.clear",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": []
+  },
+  {
     "id": "select.context_prepare",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -1759,8 +1997,11 @@ expression: rendered
           ]
         }
       },
-      "description": "`select.context_prepare`: optional row index (omitted = current cursor), plus optional source identity/generation so a stale menu cannot land.",
+      "description": "`select.context_prepare`: optional row index (omitted = current cursor), plus optional source identity/generation so a stale menu cannot land.\n\n`folder: true` captures the pane's current folder for a background menu instead of a row: it takes no index, moves no cursor and changes no marks, and the answer carries the typed `ContextScope::folder`.",
       "properties": {
+        "folder": {
+          "type": "boolean"
+        },
         "generation": {
           "format": "uint64",
           "minimum": 0.0,
