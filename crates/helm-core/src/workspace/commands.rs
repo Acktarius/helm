@@ -106,7 +106,7 @@ use crate::command::{
     DeletePermanentArgs, FileActivateArgs, FileEditArgs, FileOpenSystemArgs, FindJumpArgs,
     FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
-    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, Registry,
+    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, Registry, RenameArgs,
     SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs,
     SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, TrashArgs,
     ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs,
@@ -277,14 +277,9 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             ws.submit_job(helm_ops::JobRequest::Trash { targets })
         },
     )?;
-    registry.attach_handler::<NameArgs, _>(
+    registry.attach_handler::<RenameArgs, _>(
         CommandId::new("file.rename"),
-        |ws, args: NameArgs| {
-            let from = ws.cursor_path()?;
-            let mut to = ws.active_tab_path();
-            to.push(VfsName::from(args.name.as_str()));
-            ws.submit_job(helm_ops::JobRequest::Rename { from, to })
-        },
+        |ws, args: RenameArgs| ws.rename_captured(&args),
     )?;
     registry.attach_handler::<NameArgs, _>(
         CommandId::new("file.mkdir"),
@@ -798,6 +793,35 @@ fn view_mode_from_arg(mode: ViewModeArg) -> ViewerMode {
     }
 }
 
+/// Validate a caller-supplied new basename for a rename. Returns the
+/// [`VfsName`] the request should carry.
+///
+/// No such check exists anywhere else: [`VfsName`] is a pass-through
+/// `OsString` wrapper by design, and `VPath::push` is a bare segment push, so
+/// an empty name becomes the directory itself while `..` walks out of it.
+/// Both would produce a "successful" job that mutated the wrong path, which
+/// is why the refusal lives at the mutation boundary rather than in a
+/// provider that only sees the damage.
+///
+/// Interior NUL bytes are refused with the same rule set: they are not a
+/// legal component on any platform this ships on, and they survive
+/// `OsString` round-trips to fail later and less clearly.
+fn validate_rename_basename(name: &str) -> Result<VfsName> {
+    let invalid = name.is_empty()
+        || name.trim().is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0');
+    if invalid {
+        return Err(CoreError::InvalidName {
+            name: name.to_owned(),
+        });
+    }
+    Ok(VfsName::from(name))
+}
+
 fn require_quick_view_session(ws: &Workspace) -> Result<()> {
     if !ws.quick_view_enabled() {
         return Err(CoreError::QuickViewDisabled);
@@ -963,6 +987,72 @@ impl Workspace {
             .map_err(crate::dispatch::from_ops)?;
         self.record_operation_capture(id, capture);
         Ok(id)
+    }
+
+    /// `file.rename` — one validated edit intent, submitted through the
+    /// existing operation engine and Ask conflict policy.
+    ///
+    /// The source is the **captured** row when the caller supplied any
+    /// identity, resolved with [`Session::resolve_context_row`] under one
+    /// table-lock hold so `index`/`generation`/`source_id` cannot disagree.
+    /// Deliberately not `cursor_path()`: a rename the user opened on a row
+    /// they clicked must not rename whatever the cursor moved to while the
+    /// editor was open, which is the bug this intent exists to prevent.
+    ///
+    /// Omitted identity keeps the historical meaning — the cursor row —
+    /// byte for byte the behavior `helm-cli`, the TUI and the Shift+F6 chord
+    /// rely on.
+    ///
+    /// Nothing about the target is mutated here: a rename of a non-cursor row
+    /// must not move the cursor, change marks, or switch panes. When the
+    /// target *is* the cursor, the existing cursor-continuity capture in
+    /// [`Self::plan_operation_capture`] follows the renamed row afterwards,
+    /// which is the one cursor change a rename is allowed to cause.
+    ///
+    /// [`Session::resolve_context_row`]: crate::session::ListingSession::resolve_context_row
+    pub(crate) fn rename_captured(&mut self, args: &RenameArgs) -> Result<()> {
+        let new_name = validate_rename_basename(&args.name)?;
+        if let Some(pane) = args.pane {
+            if pane != self.active_side() {
+                return Err(CoreError::ContextScopeStale);
+            }
+        }
+        if let Some(tab) = args.tab {
+            if helm_api::TabId::new(tab) != self.active_tab().id() {
+                return Err(CoreError::ContextScopeStale);
+            }
+        }
+
+        let has_identity =
+            args.index.is_some() || args.generation.is_some() || args.source_id.is_some();
+        let (from, to) = if has_identity {
+            let (cursor, cursor_epoch) = self.active_tab().cursor_with_epoch();
+            let row = self.active_tab().session().resolve_context_row(
+                args.index,
+                cursor,
+                cursor_epoch,
+                args.generation,
+                args.source_id,
+            )?;
+            let mut from = self.active_tab_path();
+            from.push(VfsName::from(row.name.as_str()));
+            let mut to = self.active_tab_path();
+            to.push(new_name.clone());
+            (from, to)
+        } else {
+            let from = self.cursor_path()?;
+            let mut to = self.active_tab_path();
+            to.push(new_name.clone());
+            (from, to)
+        };
+
+        // An unchanged name needs no job: the editor's "closed without an
+        // edit" answer. Checked after identity validation so a stale scope
+        // still refuses rather than closing silently.
+        if from == to {
+            return Ok(());
+        }
+        self.submit_job(helm_ops::JobRequest::Rename { from, to })
     }
 
     /// Start one recovered queued job — the registry path onto the same

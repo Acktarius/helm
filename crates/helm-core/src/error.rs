@@ -174,6 +174,23 @@ pub enum CoreError {
     /// selection, or a token that is no longer current.
     #[error("the context-menu target or selection is no longer current")]
     ContextScopeStale,
+    /// `file.rename` was handed a destination basename that cannot name one
+    /// entry: empty, whitespace-only, containing a path separator, or one of
+    /// the `.`/`..` traversal segments.
+    ///
+    /// A *name* is what the wire type carries and what the inline editor
+    /// collects; nothing upstream of the operation engine validates one
+    /// ([`helm_vfs::VfsName`] is a deliberate pass-through `OsString`
+    /// wrapper), so the refusal lives here rather than in a provider that
+    /// would otherwise try to create a path nothing can open. Classifies as
+    /// [`helm_api::ApiErrorKind::InvalidPath`], the kind that already means
+    /// "the path syntax is wrong" — the actionable field carries the
+    /// offending name back to the editor.
+    #[error("`{name}` is not a usable file name")]
+    InvalidName {
+        /// The refused basename, verbatim.
+        name: String,
+    },
     /// `crate::dispatch::handle_query` was given a workspace-scoped query
     /// (`Query::ListWindow`/`Query::Workspace`/`Query::Hotlist`/
     /// `Query::Locations`/`Query::TabHistory`) with no live `Workspace` —
@@ -808,6 +825,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::ContextScopeStale,
             None,
             Some("close the menu and choose the files again"),
+        ),
+        CoreError::InvalidName { name } => (
+            Kind::InvalidPath,
+            Some(name.clone()),
+            Some("use a single name with no path separator, `.` or `..`"),
         ),
         CoreError::UnknownHotlistEntry(name) => (
             Kind::UnknownHotlistEntry,

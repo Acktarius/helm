@@ -39,6 +39,7 @@ import { paneSelectionSummary } from "./paneFooter";
 import { providerChipClass, providerGlyph, providerPresentation } from "./paneLocations";
 import { paneSortHeaders, type VisibleSortKey } from "./sortHeaders";
 import { fileNameParts } from "./fileNameParts";
+import { inlineRenameTestId, isRenameRow, type RenameTarget } from "./inlineRename";
 import { bundledArt, createFileTypeIcons, fileTypeKey, themedArt, usableThemedSrc, type FileTypeArt } from "./fileTypeIcons";
 import { createTabBoundPanelProjection } from "./tabBoundPanelProjection";
 import type { PointerModifiers } from "./pointerRoute";
@@ -201,6 +202,13 @@ export interface FilePanelProps {
   /** Right-click or Shift+F10: report a shell-owned menu-open intent. */
   onContextMenu: (intent: ContextMenuIntent) => void;
   onPointerDragDown: (source: FileSource, kind: ProviderKind, x: number, y: number) => void;
+  /**
+   * The row an inline rename editor is open on, or `null`. The shell owns the
+   * draft and the key handling (`inlineRename.ts`); the panel only decides
+   * *which* row renders the input, and does that through {@link isRenameRow}
+   * so a recycled `<Index>` row can never adopt an editor it does not own.
+   */
+  renaming?: { target: RenameTarget; error: string | null } | null;
 }
 
 export function FilePanel(props: FilePanelProps) {
@@ -369,6 +377,22 @@ export function FilePanel(props: FilePanelProps) {
   });
 
   const rows = () => window_()?.rows ?? [];
+  // The row the shell's inline rename editor is open on. Composed here, from
+  // this pane's tab and the window's listing identity, so the markup below can
+  // decide per row through `isRenameRow` rather than trusting an index.
+  const renameTarget = (index: number, row: Row): RenameTarget => ({
+    index,
+    generation: window_()?.generation ?? 0,
+    source_id: window_()?.source_id ?? 0,
+    pane: props.side,
+    tab: props.tab,
+    name: row.name,
+    is_dir: row.is_dir,
+  });
+  const renamingThisRow = (index: number, row: Row) => {
+    const captured = props.renaming?.target;
+    return captured != null && isRenameRow(captured, renameTarget(index, row));
+  };
   const [iconPaths, setIconPaths] = createSignal<ReadonlyMap<string, FileTypeArt>>(new Map());
   const fileIcons = createFileTypeIcons({ publish: setIconPaths });
   createEffect(() => fileIcons.setWindow(
@@ -928,7 +952,34 @@ export function FilePanel(props: FilePanelProps) {
                             path={bundledArt(iconPaths().get(fileTypeKey(entry().row)))}
                             src={themedArt(iconPaths().get(fileTypeKey(entry().row)))}
                           />
-                          <span class="row__name">{entry().row.name}</span>
+                          {/* The inline editor replaces the name TEXT of the
+                              captured row only. {@link isRenameRow} compares
+                              the captured listing identity, so a recycled
+                              `<Index>` row at the same position cannot adopt
+                              it and a batch of unrelated marks can never open
+                              one. The row keeps its grid columns and its
+                              inline `height`, and `.row__rename` scrolls long
+                              text instead of growing the row. */}
+                          <Show
+                            when={renamingThisRow(entry().index, entry().row)}
+                            fallback={<span class="row__name">{entry().row.name}</span>}
+                          >
+                            <input
+                              class="row__rename row__rename-input"
+                              data-testid={inlineRenameTestId(props.side).input}
+                              type="text"
+                              value={entry().row.name}
+                              aria-label={`Rename ${entry().row.name}`}
+                              aria-describedby={
+                                props.renaming?.error != null
+                                  ? inlineRenameTestId(props.side).error
+                                  : undefined
+                              }
+                              aria-invalid={props.renaming?.error != null ? "true" : undefined}
+                              autocomplete="off"
+                              spellcheck={false}
+                            />
+                          </Show>
                           {/* Its own appearance and its own words — never the
                               selected style and never the selected aria text.
                               "Waiting" on purpose: a staged Cut has removed
@@ -943,9 +994,50 @@ export function FilePanel(props: FilePanelProps) {
                             </span>
                           </Show>
                         </span>
-                        <span class="row__extension">{fileNameParts(entry().row).extension}</span>
+                        {/* The extension keeps its own column and stays
+                            editable while the basename is being edited. */}
+                        <Show
+                          when={renamingThisRow(entry().index, entry().row)}
+                          fallback={
+                            <span class="row__extension">
+                              {fileNameParts(entry().row).extension}
+                            </span>
+                          }
+                        >
+                          <input
+                            class="row__rename row__rename-extension"
+                            data-testid={`${inlineRenameTestId(props.side).input}-extension`}
+                            type="text"
+                            value={fileNameParts(entry().row).extension}
+                            aria-label={`Extension of ${entry().row.name}`}
+                            autocomplete="off"
+                            spellcheck={false}
+                          />
+                        </Show>
                         <span class="row__size">{formatSize(entry().row)}</span>
                         <span class="row__modified">{formatModified(entry().row.mtime)}</span>
+                        {/* Outside the grid, and out of flow: the row keeps
+                            exactly its four columns and its inline height, and
+                            the message sits over the row like a tooltip while
+                            still being announced through `role="alert"` and
+                            referenced by the input's `aria-describedby`. */}
+                        <Show
+                          when={
+                            renamingThisRow(entry().index, entry().row)
+                              ? props.renaming?.error
+                              : null
+                          }
+                        >
+                          {(message) => (
+                            <p
+                              class="row__rename-error"
+                              data-testid={inlineRenameTestId(props.side).error}
+                              role="alert"
+                            >
+                              {message()}
+                            </p>
+                          )}
+                        </Show>
                       </div>
                     )}
                   </Index>

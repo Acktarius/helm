@@ -1,5 +1,6 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
+assertion_line: 353
 expression: rendered
 ---
 [
@@ -814,16 +815,80 @@ expression: rendered
     "id": "file.rename",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "description": "A single name — the new name for a rename, or the name of a directory to create.\n\nA *name*, deliberately not a path: `Shift+F6` renames in place and `F7` creates a directory beside the cursor, both relative to the tab the command was dispatched against. Accepting a path would let a keystroke write anywhere on the disk.",
+      "definitions": {
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "`file.rename`'s public plain-data argument contract: the new name, plus the optional captured row identity a frontend holds while an inline editor is open.\n\nDeliberately **not** [`NameArgs`], even though the `name` field is identical: `NameArgs` is shared by `file.mkdir` / `file.pack` / `file.create`, and a rename-only edit intent has no business appearing in three other commands' public arg schemas. Same optional-field conventions as [`FileActivateArgs`] — `index` is the position in the rendered view, `generation`/`source_id` are the listing identity that position belongs to, and `pane`/`tab` say which column and tab captured it.\n\nOmitted identity keeps the historical meaning exactly: rename the entry under the cursor of the active tab. That is what `helm-cli`, the TUI and the Shift+F6 chord send, and it is why this type has to tolerate JSON `null` (see the hand-written `Deserialize` below) rather than inheriting `NameArgs`'s strict derive.",
       "properties": {
+        "generation": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "index": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "name": {
+          "description": "The new basename.",
           "type": "string"
+        },
+        "pane": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PaneSide"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_id": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tab": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
         "name"
       ],
-      "title": "NameArgs",
+      "title": "RenameArgs",
       "type": "object"
     },
     "bindings": [

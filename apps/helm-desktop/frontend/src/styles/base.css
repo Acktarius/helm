@@ -1826,6 +1826,85 @@ img.row__icon {
   text-overflow: ellipsis;
 }
 
+/* Inline rename editor (change `pane-inline-rename`).
+ *
+ * The editor is the row's OWN name slot, not a new grid item: it replaces
+ * `.row__name` inside `.row__name-cell` and inherits that cell's centring, so
+ * the row's four columns and its inline `height` are untouched. Everything
+ * here is sizing *within* the cell — no height, min-height or padding — so the
+ * virtualizer's `--row-height` arithmetic cannot drift. A long draft scrolls
+ * horizontally inside the input instead of widening the cell or wrapping.
+ *
+ * On a COMFORTABLE row (33px) the inherited 1.4 line-height would make the
+ * input taller than the row's content box; this rule's block is scoped to
+ * compact/default densities below. */
+.row__rename {
+  min-width: 0;
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: 100%;
+  border: 0;
+  background: var(--surface-base);
+  color: inherit;
+  font: inherit;
+  line-height: var(--line-tight);
+  text-overflow: ellipsis;
+  /* `user-select: none` on `body` would otherwise make the prefilled draft
+     unselectable, which is the whole gesture the editor opens with. */
+  user-select: text;
+}
+
+.row__rename:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+/* The extension keeps its own column and its own editable field. Its width is
+   content-sized (a lone `.` still occupies a caret's worth of space) and its
+   longest value is clipped by the existing `.row__extension` ellipsis rule. */
+.row__rename-extension {
+  flex: 0 1 auto;
+  min-width: 1ch;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: var(--line-tight);
+  text-overflow: ellipsis;
+  user-select: text;
+}
+
+.row__rename-extension:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+/* Out of flow on purpose: the error sits over the row like a tooltip, so it
+   adds no grid item and changes no row geometry. `role="alert"` plus the
+   input's `aria-describedby` carry it to assistive tech regardless. */
+.row__rename-error {
+  position: absolute;
+  inset-inline: var(--row-padding-x);
+  top: 100%;
+  z-index: 1;
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised, var(--surface-base));
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The edited row hosts an out-of-flow child; `.row` already carries
+   `contain: layout paint`, which is what keeps that from invalidating its
+   neighbours. */
+
 .row__extension,
 .row__size,
 .row__modified {

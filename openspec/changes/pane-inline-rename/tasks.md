@@ -2,10 +2,10 @@ Implementation pending. Dependencies and decisions are in [design.md](design.md)
 
 ## 1. Edit lifecycle and core intent
 
-- [ ] 1.1 Confirm operation reconciliation is available; map current single-rename command/prompt and queued Ask/Undo behavior before changing its presentation.
-- [ ] 1.2 Add failing tests for captured single-target intent, unchanged names, invalid basenames, collisions and target replacement; implement core validation through existing mutation boundaries.
-- [ ] 1.3 Add editor lifecycle tests for prefill/stem selection, dotfiles/compound extensions, Enter once, Escape, IME and text shortcut ownership.
-- [ ] 1.4 Implement the accessible inline input with fixed row geometry and exact initial selection; retain the multi-rename preview path.
+- [x] 1.1 Confirm operation reconciliation is available; map current single-rename command/prompt and queued Ask/Undo behavior before changing its presentation.
+- [x] 1.2 Add failing tests for captured single-target intent, unchanged names, invalid basenames, collisions and target replacement; implement core validation through existing mutation boundaries.
+- [x] 1.3 Add editor lifecycle tests for prefill/stem selection, dotfiles/compound extensions, Enter once, Escape, IME and text shortcut ownership.
+- [x] 1.4 Implement the accessible inline input with fixed row geometry and exact initial selection; retain the multi-rename preview path.
 
 ## 2. Draft and outcome handling
 

@@ -1,0 +1,145 @@
+<!-- forge-brief-specs-hash:8cb61d9b532a5cd7 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pane inline rename — operator brief</title>
+<style>
+  body { max-width: 48rem; margin: 2rem auto; padding: 0 1rem;
+         font-family: system-ui, sans-serif; line-height: 1.55; color: #1a1a1a; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.15rem; margin-top: 1.8rem; }
+  li { margin: 0.25rem 0; }
+  pre.mermaid { background: #f6f7f9; padding: 0.75rem; border-radius: 6px; }
+  table { border-collapse: collapse; margin-top: 0.5rem; }
+  td, th { border: 1px solid #ddd; padding: 0.35rem 0.6rem; text-align: left; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+<h1>Pane inline rename</h1>
+
+<h2>TL;DR</h2>
+<p>Today Shift+F6 opens a small dialog with an empty name box, so renaming
+<code>beta.txt</code> means retyping the whole filename and looking away from
+the file you are renaming. After this change the filename itself becomes the
+edit field, prefilled, with the stem already selected, and the file you are
+editing stays visible in its row.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li><b>The name is already there and the right part is selected.</b>
+      <code>report.pdf</code> arrives with <code>report</code> highlighted and
+      <code>.pdf</code> editable. Directories, extensionless files and
+      dotfiles like <code>.bashrc</code> start fully selected;
+      <code>.config.json</code> selects <code>.config</code>;
+      <code>report.tar.gz</code> selects <code>report.tar</code>.</li>
+  <li><b>Enter saves once, Escape cancels.</b> Typing Enter in the field
+      renames and nothing else — it must not also open or launch the file.
+      Escape leaves the file untouched.</li>
+  <li><b>Exactly one file is renamed.</b> Other ticked files do not turn a
+      single rename into a batch, and the editor always targets the row you
+      asked to rename, not whichever row the list happens to be showing.</li>
+  <li><b>Errors stay in the editor.</b> A duplicate name or an invalid name
+      keeps your draft on screen with an explanation instead of silently
+      overwriting a file or throwing the draft away.</li>
+  <li><b>Unfinished edits are not lost silently.</b> Clicking away, scrolling
+      the row out of view, or switching pane/tab suspends the edit and shows
+      Resume rename / Discard. Only one draft exists at a time, and starting
+      another rename asks you to resolve the first.</li>
+  <li><b>Undo and focus still work.</b> A successful rename follows the file
+      to its new sorted position, keeps it visible, and remains undoable.</li>
+  <li><b>Multi-file rename is unchanged.</b> Renaming several ticked files
+      still uses the existing preview dialog.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Shift+F6 and the context-menu Rename stop opening the generic name dialog
+for single rename and instead open a text input inside the target's filename
+cell, sized to the cell so row height and virtualization do not change. The
+editor holds the draft text plus a token identifying the row it was opened
+for. On submit, the existing <code>file.rename</code> command runs through
+the one shell command gateway and the existing operation engine — the same
+mutation, conflict policy (Ask) and Undo path used today. Core validates the
+new basename against the originating item before any job is created, so a
+recycled row or a listing refresh cannot quietly rename a different file.</p>
+<pre class="mermaid">
+flowchart TD
+  Trigger[Shift+F6 or context-menu Rename] --> Target[Resolve the captured current item]
+  Target --> Edit[Inline input in the filename cell, stem selected]
+  Edit -- Escape --> Cancel[Close, no writes]
+  Edit -- Enter --> Validate{Name valid and unchanged?}
+  Validate -- unchanged --> Close[Close, no job]
+  Validate -- invalid or collision --> Inline[Keep draft, show error inline]
+  Validate -- ok --> Submit[file.rename through the command gateway and operation engine]
+  Submit --> Outcome{Job outcome}
+  Outcome -- success --> Follow[Follow renamed item, keep it visible, Undo available]
+  Outcome -- late conflict --> Ask[Explicit Ask conflict handling, never implicit overwrite]
+  Outcome -- refused or failed --> Resume[Keep draft attached to the same target]
+  Edit -. click-away, row recycled, pane or tab switch .-> Suspend[One suspended draft: Resume rename / Discard]
+</pre>
+
+<h2>What changes for you</h2>
+<table>
+  <tr><th>Situation</th><th>Today</th><th>After</th></tr>
+  <tr><td>Shift+F6 on one file</td><td>Dialog with an empty name</td><td>Inline edit of that filename, stem selected</td></tr>
+  <tr><td>Context-menu Rename</td><td>Same empty dialog</td><td>Same inline edit for the clicked row</td></tr>
+  <tr><td>Other files are ticked</td><td>Prompt still shows</td><td>Still one file renamed; ticks untouched</td></tr>
+  <tr><td>Enter in the editor</td><td>Dialog confirms</td><td>Saves once, never opens or launches the file</td></tr>
+  <tr><td>Name collides</td><td>Error after the dialog closes</td><td>Error inline, draft kept, no overwrite</td></tr>
+  <tr><td>Click away mid-edit</td><td>Not possible (modal)</td><td>Draft suspended with Resume / Discard</td></tr>
+  <tr><td>Rename several files</td><td>Preview dialog</td><td>Unchanged</td></tr>
+  <tr><td>F2</td><td>Not a rename binding</td><td>Unchanged — no rebinding in this change</td></tr>
+  <tr><td>New folder / New file</td><td>Name dialog</td><td>Unchanged</td></tr>
+</table>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li><b>Enter ownership.</b> The previous batch made Enter activate files.
+      This change must prove Enter inside the rename field renames only, using
+      a harmless marker executable as the fixture.</li>
+  <li><b>Row recycling.</b> The list is virtualized and rows are keyed by
+      position, so a scroll or refresh can put a different file where the
+      editor was. The draft is bound to a validated target identity; the worst
+      acceptable outcome is a suspended draft, never a rename of the wrong
+      file.</li>
+  <li><b>Draft lifecycle cost.</b> One bounded draft per workspace is added
+      UI state. It is deliberately not persisted across restarts.</li>
+  <li><b>Small windows and large text.</b> Resume / Discard controls must
+      remain reachable at 1024×640 and at 200% text size; this is checked on
+      the native run, not assumed.</li>
+  <li><b>Conflict timing.</b> A name that becomes taken between preflight and
+      execution is handled by the existing Ask policy and is not reported as
+      success.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Batch or multi-file rename redesign — the existing preview dialog stays.</li>
+  <li>Slow-click / double-click-to-rename behavior and any F2 rebinding.</li>
+  <li>Blank-space menus, child-folder drop targets, and resize visibility
+      (the later mouse-actions batch).</li>
+  <li>Changing the transfer confirmation dialog (owned by copy-move-dialog).</li>
+  <li>Persisting drafts across application restart.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ol>
+  <li><b>Edit lifecycle and core intent</b> (4 tasks) — regressions for
+      captured single-target intent, unchanged/invalid/colliding names and
+      target replacement; editor lifecycle for prefill, stem selection,
+      dotfiles, Enter-once, Escape, IME and shortcut ownership; the accessible
+      inline input with fixed row geometry.</li>
+  <li><b>Draft and outcome handling</b> (4 tasks) — one suspended draft with
+      Resume / Discard across click-away, recycling and tab changes; identity-
+      bound reattachment after refresh; pending jobs, preflight errors, late
+      Ask conflicts and failed-job recovery; successful-rename focus plus
+      Undo and gateway/API updates.</li>
+  <li><b>Product verification and delivery</b> (5 tasks) — helm-cli proof with
+      real filesystem assertions; native Shift+F6 and menu runs at two window
+      sizes; the executable rename-without-launch check against the activation
+      batch; updated chained/rename UI tests plus narrow suites and lints;
+      recorded evidence, strict validation and archive with the ADR judgment.</li>
+</ol>
+</body>
+</html>

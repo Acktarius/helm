@@ -3,7 +3,8 @@
 //! stamp is stale once the authored cmds have been run on Linux.
 #![allow(clippy::expect_used, clippy::panic)]
 
-const E2E: &str = include_str!("../../../openspec/changes/pane-item-activation/e2e.json");
+const E2E: &str =
+    include_str!("../../../openspec/changes/archive/2026-09-10-pane-item-activation/e2e.json");
 const RUNNING: &str = include_str!("../../../docs/running-helm.md");
 
 #[test]

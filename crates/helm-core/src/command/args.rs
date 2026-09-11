@@ -792,6 +792,81 @@ pub struct NameArgs {
     pub name: String,
 }
 
+/// `file.rename`'s public plain-data argument contract: the new name, plus
+/// the optional captured row identity a frontend holds while an inline editor
+/// is open.
+///
+/// Deliberately **not** [`NameArgs`], even though the `name` field is
+/// identical: `NameArgs` is shared by `file.mkdir` / `file.pack` /
+/// `file.create`, and a rename-only edit intent has no business appearing in
+/// three other commands' public arg schemas. Same optional-field conventions
+/// as [`FileActivateArgs`] — `index` is the position in the rendered view,
+/// `generation`/`source_id` are the listing identity that position belongs to,
+/// and `pane`/`tab` say which column and tab captured it.
+///
+/// Omitted identity keeps the historical meaning exactly: rename the entry
+/// under the cursor of the active tab. That is what `helm-cli`, the TUI and
+/// the Shift+F6 chord send, and it is why this type has to tolerate JSON
+/// `null` (see the hand-written `Deserialize` below) rather than inheriting
+/// `NameArgs`'s strict derive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct RenameArgs {
+    /// The new basename.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<PaneSide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<u64>,
+}
+
+/// Same optional-field conventions as [`FileActivateArgs`], and the same
+/// hand-written `Option<Raw>` wrapper so the accepted JSON shapes are explicit
+/// at one site: a full object, or a set of explicit `null`s for the optional
+/// fields.
+///
+/// A **missing `name` is an argument error**, not an empty name. That is what
+/// `helm-core/tests/file_commands.rs`'s generic `file.*` argument probe relies
+/// on (`dispatch_with_registered_args` probes every registered file operation
+/// with `null` first and only then re-dispatches with `{"name": …}`), and it
+/// is the honest classification: the caller sent the wrong argument shape, so
+/// no edit intent was ever formed.
+impl<'de> Deserialize<'de> for RenameArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            name: String,
+            #[serde(default)]
+            index: Option<u64>,
+            #[serde(default)]
+            generation: Option<u64>,
+            #[serde(default)]
+            source_id: Option<u64>,
+            #[serde(default)]
+            pane: Option<PaneSide>,
+            #[serde(default)]
+            tab: Option<u64>,
+        }
+        let raw = Option::<Raw>::deserialize(deserializer)?;
+        let raw = raw.ok_or_else(|| serde::de::Error::custom("missing field `name`"))?;
+        Ok(Self {
+            name: raw.name,
+            index: raw.index,
+            generation: raw.generation,
+            source_id: raw.source_id,
+            pane: raw.pane,
+            tab: raw.tab,
+        })
+    }
+}
+
 /// Exactly one opaque job identifier — the argument for queue-control
 /// registry commands that name a job (today: `queue.resume_recovered`).
 ///
