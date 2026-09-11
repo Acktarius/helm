@@ -7,6 +7,7 @@ import {
   type DragSource,
   type DropRequest,
 } from "./dragDrop";
+import type { DropTargetFeedback } from "./dropTargetFeedback";
 
 export interface DragFeedback {
   pane: DropRequest["pane"];
@@ -19,6 +20,8 @@ export interface DragDropOrchestratorOptions {
   transfer: (intent: TransferIntent) => Promise<TransferOutcome>;
   refreshWorkspace: TransferIntent["refreshWorkspace"];
   publishFeedback: (feedback: DragFeedback | null) => void;
+  /** The exact target and effect a drop would submit, cleared with the feedback. */
+  publishTarget?: (target: DropTargetFeedback | null) => void;
   onExecuted: (id: "file.copy" | "file.move") => void;
   onError: (message: string) => void;
 }
@@ -30,9 +33,10 @@ export function createDragDropOrchestrator(options: DragDropOrchestratorOptions)
   let feedback: DragFeedback | null = null;
   let destination: Pick<DropRequest, "pane" | "tab"> | null = null;
 
-  const publish = (next: DragFeedback | null) => {
+  const publish = (next: DragFeedback | null, target: DropTargetFeedback | null = null) => {
     feedback = next;
     options.publishFeedback(next);
+    options.publishTarget?.(next == null ? null : target);
   };
 
   const clear = (terminal: "drop" | "end" | "cancel" | "refuse" | "failure") => {
@@ -60,7 +64,13 @@ export function createDragDropOrchestrator(options: DragDropOrchestratorOptions)
         return null;
       }
       const next = { pane: operation.destinationPane, effect: operation.effect };
-      publish(next);
+      // The target is the operation a drop here would transfer, not a guess.
+      publish(next, {
+        pane: operation.destinationPane,
+        tab: operation.destinationTab,
+        effect: operation.effect,
+        destination: operation.destination ?? null,
+      });
       return next;
     },
 

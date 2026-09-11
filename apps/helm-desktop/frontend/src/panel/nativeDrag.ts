@@ -1,5 +1,6 @@
 import type { FileDestination, FileSource, ProviderKind } from "../generated/api";
 import type { DragFeedback } from "./dragDropOrchestrator";
+import type { DropTargetFeedback } from "./dropTargetFeedback";
 
 export interface NativeDragEvent {
   id: number;
@@ -20,9 +21,13 @@ interface Dependencies {
   finish: (id: number, accepted: boolean) => Promise<void>;
   importFiles: (destination: FileDestination, paths: string[], move: boolean) => Promise<number>;
   feedback: (feedback: DragFeedback | null) => void;
+  /** The exact target and effect a drop would import into, cleared with the feedback. */
+  target?: (target: DropTargetFeedback | null) => void;
   message: (message: string) => void;
   accepted: (job: number) => void;
   sourceEnded?: () => void;
+  /** A drop landed on a pane (once per drop, before importing). */
+  dropped?: () => void;
 }
 /** Native waits never occupy the workspace command queue. */
 export class NativeDragController {
@@ -43,6 +48,10 @@ export class NativeDragController {
     }).catch(error => { if (gesture === this.#gesture) this.deps.message(String(error)); });
     return true;
   }
+  #feedback(next: DragFeedback | null, target: DropTargetFeedback | null = null): void {
+    this.deps.feedback(next);
+    this.deps.target?.(next == null ? null : target);
+  }
   releasePointer(): void { this.#gesture++; }
   dispose(): void { this.#disposed = true; this.releasePointer(); this.#session = null; }
   async event(event: NativeDragEvent, target: FileDestination | null): Promise<void> {
@@ -55,14 +64,14 @@ export class NativeDragController {
       this.#terminal = event.id;
       this.#session = null;
       this.deps.message(event.error ?? "Native drag failed; try again.");
-      this.deps.feedback(null);
+      this.#feedback(null);
       return;
     }
-    if (event.kind === "leave") { this.deps.feedback(null); return; }
+    if (event.kind === "leave") { this.#feedback(null); return; }
     if (event.kind === "end") {
       this.#terminal = event.id;
       if (this.#session?.id === event.id) this.#session = null;
-      this.deps.feedback(null);
+      this.#feedback(null);
       return;
     }
     if (this.#session?.id !== event.id) this.#session = {id: event.id, destinations: {}};
@@ -73,12 +82,16 @@ export class NativeDragController {
       && captured.tab === target.tab && captured.path === target.path;
     const move = event.withinHelm && event.shift && !event.ctrl;
     if (event.kind === "over") {
-      this.deps.feedback(valid ? {pane: captured.pane, effect: move ? "move" : "copy"} : null);
+      const effect = move ? "move" : "copy";
+      // The hovered target is what a drop now would import into.
+      if (valid && target != null) this.#feedback({pane: captured.pane, effect}, {pane: captured.pane, tab: captured.tab, effect, destination: target});
+      else this.#feedback(null);
       return;
     }
     this.#terminal = event.id;
     this.#session = null;
-    this.deps.feedback(null);
+    this.#feedback(null);
+    if (target != null) this.deps.dropped?.();
     let accepted = false;
     try {
       if (!valid || target == null || event.paths == null) throw new Error("The drop destination changed or is unavailable; drag again.");

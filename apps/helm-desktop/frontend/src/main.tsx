@@ -8,6 +8,7 @@ import { listen } from "@tauri-apps/api/event";
 import { NativeDragController, type NativeDragEvent } from "./panel/nativeDrag";
 import { PointerDrag } from "./panel/pointerDrag";
 import type { DropFolder, DropTargetResolver } from "./panel/dropDestination";
+import type { DropTargetFeedback } from "./panel/dropTargetFeedback";
 /**
  * The app: two panes, their tab strips, the keyboard, and invalidation.
  *
@@ -441,6 +442,8 @@ function Pane(props: {
    */
   onCursorRow: (target: RenameTarget) => void;
   dragFeedback: DragFeedback | null;
+  /** The exact target and effect a drop would submit; the panel highlights and names it. */
+  dropTarget: DropTargetFeedback | null;
   onPointerDragDown: (source: FileSource, kind: ProviderKind, x: number, y: number) => void;
   onDragOver: (request: DropRequest) => DragFeedback | null;
   onDragLeave: (pane: PaneSide) => void;
@@ -597,6 +600,7 @@ function Pane(props: {
                 onRenameRowResolved={props.onRenameRowResolved}
                 registerRenameRowResolver={props.registerRenameRowResolver}
                 registerDropTargetResolver={props.registerDropTargetResolver}
+                dropTarget={props.dropTarget}
                 onCursorRow={props.onCursorRow}
               />
             }
@@ -673,12 +677,16 @@ function App(props: AppProps) {
   const [message, setMessage] = createSignal<string | null>(null);
   const [dragState, setDragState] = createSignal(emptyDragState());
   const [dragFeedback, setDragFeedback] = createSignal<DragFeedback | null>(null);
+  // The exact child directory or pane folder the drag would drop into, published
+  // by the same controllers, from the same destination, as each drop submits.
+  const [dropTarget, setDropTarget] = createSignal<DropTargetFeedback | null>(null);
   const dragDrop = createDragDropOrchestrator({
     state: dragState,
     setState: setDragState,
     transfer: (intent) => coreCommands.transfer(intent),
     refreshWorkspace: refreshWorkspaceForChrome,
     publishFeedback: setDragFeedback,
+    publishTarget: setDropTarget,
     onExecuted: handleExecutedCommand,
     onError: setMessage,
   });
@@ -696,13 +704,20 @@ function App(props: AppProps) {
       return result.JobQueued;
     },
     feedback: setDragFeedback,
+    target: setDropTarget,
     message: setMessage,
     accepted: job => { void queue.onJobUpdated(job); },
     sourceEnded: () => pointerDrag.cancel(),
+    // A drop onto a pane leaves the edited row like a click-away: the inline
+    // rename draft parks with its text and is never committed.
+    dropped: () => suspendRename("left-the-row"),
   });
   const beginNativeDrag = (source: FileSource, kind: ProviderKind, x: number, y: number) => nativeDrag.begin(source, kind, x, y);
   const pointerDrag = new PointerDrag({native: beginNativeDrag, start: source => dragDrop.start(source),
-    over: request => dragDrop.over(request), drop: request => void dragDrop.drop(request), cancel: () => dragDrop.cancel()});
+    // Dragging a row away parks a pending inline rename; it never commits it.
+    began: () => suspendRename("left-the-row"),
+    over: request => dragDrop.over(request), drop: request => void dragDrop.drop(request), cancel: () => dragDrop.cancel(),
+    leave: pane => dragDrop.leave(pane)});
   const pointerDragDown = (source: FileSource, kind: ProviderKind, x: number, y: number) => pointerDrag.down(source, kind, x, y);
   function nativeDropTarget(event: {x: number; y: number}): FileDestination | null {
     const element = document.elementFromPoint(event.x, event.y)?.closest<HTMLElement>(".pane[data-side]");
@@ -4100,6 +4115,9 @@ function App(props: AppProps) {
    */
   async function openFolderContextMenu(intent: FolderContextMenuIntent): Promise<boolean> {
     setMessage(null);
+    // A background right-click leaves the edited row: park a pending inline
+    // rename with its text before anything else runs. Never commit it.
+    suspendRename("left-the-row");
     setContextMenuIntent(null);
     setFolderMenuIntent(null);
     try {
@@ -4156,6 +4174,9 @@ function App(props: AppProps) {
     intent: FolderContextMenuIntent,
     entry: ContextMenuCommand,
   ): Promise<boolean> {
+    // No folder action may run over a live inline rename draft (inert when the
+    // menu's open already parked it, or while a submission is in flight).
+    suspendRename("left-the-row");
     return activateFolderContextMenuCommand(intent, entry, {
       close: () => {
         setFolderMenuIntent(null);
@@ -4725,6 +4746,7 @@ function App(props: AppProps) {
                   registerDropTargetResolver={registerDropTargetResolver}
                   onCursorRow={noteCursorRow}
                   dragFeedback={dragFeedback()}
+                  dropTarget={dropTarget()}
                   onPointerDragDown={pointerDragDown}
                   onDragOver={dragOver}
                   onDragLeave={(pane) => dragDrop.leave(pane)}
@@ -4771,6 +4793,7 @@ function App(props: AppProps) {
                   registerDropTargetResolver={registerDropTargetResolver}
                   onCursorRow={noteCursorRow}
                   dragFeedback={dragFeedback()}
+                  dropTarget={dropTarget()}
                   onPointerDragDown={pointerDragDown}
                   onDragOver={dragOver}
                   onDragLeave={(pane) => dragDrop.leave(pane)}

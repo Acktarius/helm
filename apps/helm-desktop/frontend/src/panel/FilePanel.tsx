@@ -61,13 +61,14 @@ import {
 } from "./cursorPreview";
 import { rowOptionId, virtualOptionMetadata } from "./virtualListAccessibility";
 import { dropDestination, hoveredRowAt, type DropTargetResolver } from "./dropDestination";
+import { dropTargetPresentation, type DropTargetFeedback } from "./dropTargetFeedback";
 import { decideCursorReveal, type CursorRevealIdentity } from "./cursorReveal";
+import { createViewportResizeCorrection } from "./viewportResize";
 import {
   addressListingRow,
   needsPagePrefetch,
   needsRefetch,
   pageWindowFor,
-  pageRowCount,
   placeRows,
   rowAtListingIndex,
   scrollTopToRevealCursor,
@@ -254,6 +255,12 @@ export interface FilePanelProps {
    * the rendered window a hovered row must be checked against.
    */
   registerDropTargetResolver?: (pane: PaneSide, tab: number, resolve: DropTargetResolver) => () => void;
+  /**
+   * The exact target and effect the current drag would drop into, as the shell
+   * published it from the destination the drop submits, or `null`. The panel
+   * highlights the child row and names the target without changing row geometry.
+   */
+  dropTarget?: DropTargetFeedback | null;
   /**
    * The row the current window holds at the captured draft index, or `null`
    * when that index no longer resolves. Reported on every rendered window so a
@@ -604,6 +611,24 @@ export function FilePanel(props: FilePanelProps) {
   });
 
   /**
+   * What this pane shows for the drag's target, read against the window
+   * rendered right now. The row index is its own memo so a pointer move that
+   * keeps the same row does not re-run every row's class binding.
+   */
+  const dropPresentation = createMemo(() => {
+    const rendered = window_();
+    return dropTargetPresentation(props.dropTarget ?? null, {
+      pane: props.side,
+      tab: props.tab,
+      source_id: rendered?.source_id,
+      generation: rendered?.generation ?? 0,
+      folderPath: chrome()?.path ?? null,
+      rowAt: (index) => rowAtListingIndex(rows(), held()?.offset ?? 0, index),
+    });
+  });
+  const dropTargetRow = createMemo(() => dropPresentation()?.rowIndex ?? null);
+
+  /**
    * Scroll the listing so the entry at `index` is inside the rendered window.
    *
    * The same minimum-movement arithmetic the cursor reveal uses, on the pane's
@@ -747,10 +772,32 @@ export function FilePanel(props: FilePanelProps) {
       return window == null ? null : { pane: props.side, tab: props.tab, source_id: window.source_id ?? 0, generation: window.generation, fallback_index: null };
     }));
     publish();
+    // A resize keeps a visible cursor row visible and re-reads the window the
+    // new height needs (`pane-mouse-actions`). The scroller's own size is the
+    // source — window resizes, splitter drags and chrome growth all change it —
+    // and a burst of notifications becomes one correction per animation frame.
+    const viewportResize = createViewportResizeCorrection({
+      measure: currentViewport,
+      cursorIndex: displayedCursorIndex,
+      total: listingTotal,
+      setScrollTop: (px) => {
+        if (scroller != null) scroller.scrollTop = px;
+      },
+      refreshWindow: () => void fetchWindow(),
+      requestFrame: (run) => requestAnimationFrame(run),
+      cancelFrame: (handle) => cancelAnimationFrame(handle),
+    });
+    const resizeObserver = new ResizeObserver(() => viewportResize.observe());
+    if (scroller != null) resizeObserver.observe(scroller);
+    onCleanup(() => {
+      resizeObserver.disconnect();
+      viewportResize.dispose();
+    });
     // The chord resolver asks for this pane's page size on every
     // PgUp/PgDn — see `panel/viewports.ts` for why a registry and not a
-    // signal.
-    onCleanup(registerPageRows(props.side, () => pageRowCount(currentViewport())));
+    // signal. It is measured live, so the first page after a resize uses the
+    // new capacity even before the coalesced correction has run.
+    onCleanup(registerPageRows(props.side, () => viewportResize.pageRows()));
     onCleanup(
       registerPreviewStepper(props.side, {
         step: (delta, paging) => {
@@ -1230,6 +1277,7 @@ export function FilePanel(props: FilePanelProps) {
                           "row--pending-cut": entry().row.pending_cut,
                           "row--cursor": displayedCursorIndex() === entry().index,
                           "row--hidden": entry().row.is_hidden,
+                          "row--drop-target": dropTargetRow() === entry().index,
                         }}
                         style={{ height: `${rowHeight()}px` }}
                         onMouseDown={(event) => {
@@ -1338,6 +1386,10 @@ export function FilePanel(props: FilePanelProps) {
                                  otherwise suspend the draft the user is
                                  typing into. */
                               onClick={(event) => event.stopPropagation()}
+                              /* Pressing inside the editor selects text; it must
+                                 not arm the row's drag, which would park the
+                                 draft the user is typing into. */
+                              onMouseDown={(event) => event.stopPropagation()}
                               onDblClick={(event) => event.preventDefault()}
                             />
                           </Show>
@@ -1492,6 +1544,15 @@ export function FilePanel(props: FilePanelProps) {
               </div>
             </div>
           </div>
+        </Show>
+        {/* The drag's exact target and effect. At the viewport level, outside
+            the virtualized window, so it never moves a row or takes the pointer. */}
+        <Show when={dropPresentation()}>
+          {(presentation) => (
+            <p class="panel__drop-target" data-testid={`pane-${props.side}-drop-target`} aria-hidden="true">
+              {presentation().label}
+            </p>
+          )}
         </Show>
       </div>
       <footer class="panel__footer" data-testid={paneFooterTestId(props.side)}>

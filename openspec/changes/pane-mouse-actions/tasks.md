@@ -9,10 +9,10 @@ Implementation pending. Dependencies and decisions are in [design.md](design.md)
 
 ## 2. Feedback and viewport
 
-- [ ] 2.1 Highlight/name the actual target and Copy/Move effect without changing row geometry; test cleanup on drop, cancellation, refusal, leave and failure.
-- [ ] 2.2 Add regression coverage for a visible last row hidden by resize, manual offscreen cursor position and page capacity changes in empty/small/large directories.
-- [ ] 2.3 Implement resize-only minimum visibility correction and refreshed page capacity while preserving inactive-pane wheel behavior and bounded window requests.
-- [ ] 2.4 Integrate menu/drop/scroll behavior with pending inline drafts when that change is present; ensure no implicit rename commit.
+- [x] 2.1 Highlight/name the actual target and Copy/Move effect without changing row geometry; test cleanup on drop, cancellation, refusal, leave and failure.
+- [x] 2.2 Add regression coverage for a visible last row hidden by resize, manual offscreen cursor position and page capacity changes in empty/small/large directories.
+- [x] 2.3 Implement resize-only minimum visibility correction and refreshed page capacity while preserving inactive-pane wheel behavior and bounded window requests.
+- [x] 2.4 Integrate menu/drop/scroll behavior with pending inline drafts when that change is present; ensure no implicit rename commit.
 
 ## 3. Product verification and delivery
 

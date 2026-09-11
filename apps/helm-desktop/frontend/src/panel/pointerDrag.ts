@@ -3,7 +3,11 @@ import {HELM_DRAG_MIME, type DragSource, type DropRequest} from "./dragDrop";
 interface Dependencies {
   native: (source: FileSource, kind: ProviderKind, x: number, y: number) => boolean;
   start: (source: DragSource) => void;
+  /** A press became a drag (once per gesture, before it starts): the pointer has left the row it was on. */
+  began?: () => void;
   over: (request: DropRequest) => unknown;
+  /** The pointer is no longer over the captured destination (another folder, no target, or the source pane). */
+  leave?: (pane: FileDestination["pane"]) => void;
   drop: (request: DropRequest) => void;
   cancel: () => void;
 }
@@ -22,13 +26,18 @@ export class PointerDrag {
     if (!gesture.active) {
       if (Math.hypot(x - gesture.x, y - gesture.y) < 6) return false;
       gesture.active = true;
+      this.deps.began?.();
       gesture.native = this.deps.native(gesture.source, gesture.kind, x, y);
       if (!gesture.native) this.deps.start({pane: gesture.source.pane, tab: gesture.source.tab,
         index: gesture.source.fallback_index ?? 0, generation: gesture.source.generation});
     }
-    if (!gesture.native && target != null && target.pane !== gesture.source.pane) {
-      gesture.target ??= {...target};
-      if (sameTarget(gesture.target, target)) this.deps.over(request(target, shift, ctrl));
+    if (!gesture.native) {
+      const valid = target != null && target.pane !== gesture.source.pane;
+      if (valid) gesture.target ??= {...target};
+      if (valid && sameTarget(gesture.target, target)) this.deps.over(request(target, shift, ctrl));
+      // Feedback must not outlive the target it named: the synthetic parent, the
+      // source pane and a navigated pane all resolve to no drop here.
+      else if (gesture.target != null) this.deps.leave?.(gesture.target.pane);
     }
     return true;
   }
