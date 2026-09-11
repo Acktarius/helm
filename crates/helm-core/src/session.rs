@@ -260,6 +260,47 @@ fn row_from(row_ref: crate::listing::RowRef<'_>) -> Row {
         // Nor of the owned Cut offer, which is the workspace's, not the
         // session's — `Workspace::query_list_window` decorates it.
         pending_cut: false,
+        // The object token needs the slot stamp, which this path does not
+        // hold; `ListingSession::query_window_with_ids` decorates it, exactly
+        // as `Tab::query_window` decorates selection.
+        entry_token: None,
+    }
+}
+
+/// The opaque per-object token [`ListingSession::rename_target_identity`]
+/// mints and compares.
+///
+/// Two ingredients, in preference order:
+///
+/// 1. **The provider's [`helm_vfs::ObjectIdentity`]**, which
+///    `crates/helm-vfs/src/provider.rs` defines as "stable across rename and
+///    distinct for a replacement object". It is the only thing that can tell a
+///    same-name, same-size, same-second replacement apart from the object it
+///    replaced, so it decides whenever it is present.
+/// 2. **The slot's insert stamp**, when the provider reports no identity. A
+///    freed slot is recycled by the next insert and every insert takes a fresh
+///    stamp (`crate::listing::ListingTable::next_stamp`), so a replacement
+///    lands on a different token — `workspace::reconcile` reaches for the same
+///    evidence for the same reason.
+///
+/// The enumeration epoch is mixed into the fallback because stamps restart at
+/// zero in a rebuilt table (`Rescan`): without it, a stale `(slot, stamp)`
+/// from the previous epoch could coincide with an unrelated entry's in the new
+/// one. The provider identity needs no epoch — it is neither slot- nor
+/// generation-scoped.
+fn entry_token_for(table: &crate::listing::ListingTable, epoch: u64, id: EntryId) -> String {
+    match table.object_identity(id) {
+        Some(identity) => {
+            let [a, b, c, d] = identity.0;
+            format!("oid:{a:016x}{b:016x}{c:016x}{d:016x}")
+        }
+        None => match table.slot_stamp(id) {
+            Some(stamp) => format!("slot:{epoch}:{stamp}"),
+            // No identity and no stamp: neither ingredient this token is
+            // allowed to be made of exists, so there is nothing honest to
+            // compare later. The empty token never equals a minted one.
+            None => String::new(),
+        },
     }
 }
 
@@ -918,6 +959,13 @@ impl ListingSession {
                         .is_some_and(|stamp| table.slot_stamp(*id) == Some(*stamp));
                 }
             }
+        }
+        // The per-row object token travels with the window it was read from:
+        // minting it later, under a second lock, is exactly the stale-slot
+        // hazard this method's one-acquisition shape exists to close.
+        let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
+        for (row, id) in result.rows.iter_mut().zip(&ids) {
+            row.entry_token = Some(entry_token_for(&table, epoch, *id));
         }
         result.source_id = self.shared.source_id;
         result.generation = self.generation();
@@ -1618,6 +1666,7 @@ impl ListingSession {
         cursor_epoch: u64,
         expected_generation: Option<u64>,
         expected_source_id: Option<u64>,
+        expected_entry_token: Option<&str>,
     ) -> Result<ContextRow> {
         self.run_view_resolve_interleave();
         let table = lock_or_recover(&self.shared.table);
@@ -1659,6 +1708,17 @@ impl ListingSession {
             .get(id)
             .map(|row| row.name().to_owned())
             .ok_or(CoreError::NothingChosen)?;
+        // A captured object token, when the caller supplied one, is checked
+        // here — under the same lock hold that resolved the row — so a slot
+        // recycled between the frontend's refresh reconciliation and this
+        // dispatch cannot be renamed as if it were the captured object. Absent
+        // token keeps the historical meaning: index/generation/source identity
+        // alone, which is what `helm-cli` and the TUI send.
+        if let Some(captured) = expected_entry_token {
+            if entry_token_for(&table, epoch, id) != captured {
+                return Err(CoreError::ContextScopeStale);
+            }
+        }
         Ok(ContextRow {
             id,
             name,
@@ -1666,6 +1726,67 @@ impl ListingSession {
             generation: actual_generation,
             source_id: self.shared.source_id,
         })
+    }
+
+    /// Object-identity evidence for the row at `index`, under the caller's
+    /// claimed generation/source — the read-only question an inline rename
+    /// draft asks after a refresh moved the listing under it.
+    ///
+    /// `entry_token` is the token the caller captured from the window
+    /// ([`helm_api::Row::entry_token`]) — the same value, computed by the same
+    /// function that decorated that window, so a captured token and this answer
+    /// can never disagree about what identifies an object.
+    ///
+    /// Unlike [`Self::resolve_context_row`] this MUTATES NOTHING and reports
+    /// absence in the answer instead of erroring: a superseded generation, a
+    /// foreign source, or an out-of-range index all answer
+    /// `same_object: false`. That is deliberate — the refresh reconciliation
+    /// path runs on every listing batch while an editor is open, and a typed
+    /// error there would have to be caught and reinterpreted anyway; the
+    /// honest answer is "this is not the object you captured".
+    pub(crate) fn rename_target_identity(
+        &self,
+        index: u64,
+        expected_generation: u64,
+        expected_source_id: u64,
+        entry_token: &str,
+    ) -> helm_api::RenameTargetIdentity {
+        let table = lock_or_recover(&self.shared.table);
+        let actual_generation = self.generation();
+        let actual_source_id = self.shared.source_id;
+        let miss = |name: &str| helm_api::RenameTargetIdentity {
+            same_object: false,
+            generation: actual_generation,
+            source_id: actual_source_id,
+            name: name.to_owned(),
+            entry_token: String::new(),
+        };
+        // A stale generation or a foreign source is proof the caller's
+        // captured enumeration is not the one to resolve against — refuse
+        // before touching a slot that generation no longer describes.
+        if expected_generation != actual_generation
+            || expected_source_id == 0
+            || expected_source_id != actual_source_id
+        {
+            return miss("");
+        }
+        let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
+        let Some(id) = table.id_at(index as usize) else {
+            return miss("");
+        };
+        let Some(row) = table.get(id) else {
+            return miss("");
+        };
+        let name = row.name().to_owned();
+        let token = entry_token_for(&table, epoch, id);
+        let same_object = entry_token == token;
+        helm_api::RenameTargetIdentity {
+            same_object,
+            generation: actual_generation,
+            source_id: actual_source_id,
+            name,
+            entry_token: if same_object { token } else { String::new() },
+        }
     }
 
     /// Monotonically increasing counter, bumped once per landed batch and

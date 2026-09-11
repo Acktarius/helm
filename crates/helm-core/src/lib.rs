@@ -226,6 +226,7 @@ mod listing_tests {
                     mtime: None,
                     selected: false,
                     pending_cut: false,
+                    entry_token: None,
                 }),
                 0..40,
             )

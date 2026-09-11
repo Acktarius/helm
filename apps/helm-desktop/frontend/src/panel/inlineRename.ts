@@ -15,8 +15,8 @@
  * draft keyed by index or basename would silently retarget it. The draft
  * therefore carries the exact `{pane, tab, generation, source_id, index}`
  * identity core's `RenameArgs` accepts, and the shell may only keep rendering
- * the editor while `draftMatchesTarget` still agrees with the row it was
- * opened on.
+ * the editor while `isRenameRow` still agrees with the row it was opened on,
+ * and only core's object token may reattach it after a refresh.
  *
  * # Submit is a decision, not a side effect
  *
@@ -43,6 +43,17 @@ export interface RenameTarget {
   /** The row's full name as rendered — the prefill and the accessible label. */
   name: string;
   is_dir: boolean;
+  /**
+   * Core's opaque object-identity token for this row, as the panel read it
+   * from the listing window. Identity, never a name or a position: a refresh
+   * can put a different object at this index wearing this basename, and only
+   * the token tells the two apart.
+   *
+   * Optional because a row from a provider that mints no token still has to
+   * render; the reconciliation check then falls back to the generation-scoped
+   * name/source comparison it can honestly make.
+   */
+  entry_token?: string;
 }
 
 /** A caret or selection over `text`, in UTF-16 code-unit offsets. */
@@ -120,37 +131,7 @@ export function createInlineRenameDraft(identity: RenameTarget): InlineRenameDra
   };
 }
 
-/**
- * Whether `draft` still belongs to `target`.
- *
- * Every identity field participates. A recycled row can share a basename and
- * an index with the row the editor opened on; it cannot share the listing
- * generation, the source id, the tab and the pane.
- */
-export function draftMatchesTarget(draft: InlineRenameDraft, target: RenameTarget): boolean {
-  const captured = draft.identity;
-  return (
-    captured.index === target.index &&
-    captured.generation === target.generation &&
-    captured.source_id === target.source_id &&
-    captured.pane === target.pane &&
-    captured.tab === target.tab
-  );
-}
-
 const CLIPBOARD_CTRL_KEYS = new Set(["a", "c", "x", "v"]);
-
-function clampSelection(selection: RenameSelection, length: number): RenameSelection {
-  const anchor = Math.min(Math.max(0, selection.anchor), length);
-  const start = Math.min(Math.max(0, selection.start), length);
-  const end = Math.min(Math.max(0, selection.end), length);
-  return { start, end, anchor };
-}
-
-/** The `[start, end)` the input's `setSelectionRange` should use. */
-export function selectionRange(draft: InlineRenameDraft): { start: number; end: number } {
-  return { start: draft.selection.start, end: draft.selection.end };
-}
 
 function replaceSelection(draft: InlineRenameDraft, inserted: string): InlineRenameDraft {
   const { start, end } = draft.selection;
@@ -299,24 +280,6 @@ export function editingKey(
     return text(replaceSelection(draft, key));
   }
   return { draft, command: null, key: { kind: "command", id: key } };
-}
-
-/**
- * Replace the current selection with `inserted` — the panel's paste path.
- *
- * Separate from `editingKey` because the payload is not a key: `Ctrl+V` decides
- * that the paste belongs to the text, and this performs it.
- */
-export function pasteIntoDraft(draft: InlineRenameDraft, inserted: string): InlineRenameDraft {
-  if (draft.state !== "editing") {
-    return draft;
-  }
-  return replaceSelection(draft, inserted);
-}
-
-/** Re-clamp a draft's selection after an external text change. */
-export function reconcileSelection(draft: InlineRenameDraft): InlineRenameDraft {
-  return { ...draft, selection: clampSelection(draft.selection, draft.text.length) };
 }
 
 /**

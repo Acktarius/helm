@@ -54,13 +54,26 @@ function declarationsOf(selector: string): string[] {
   return found;
 }
 
-/** The slice of row markup that renders the inline rename editor. */
+/**
+ * The slice of row markup that renders the inline rename editor: from the
+ * shared row predicate through the extension cell, which is the last piece of
+ * editor markup. The bound moved out from 6000 because the review-fix comments
+ * in between grew; the END anchor is what keeps this honest, so it is found
+ * rather than counted.
+ */
 function renameEditorMarkup(): string {
   const at = panel.indexOf("renamingThisRow(");
   expect(at, "FilePanel must decide its editor from the shared row predicate").toBeGreaterThan(-1);
   const input = panel.indexOf("row__rename", at);
   expect(input, "the decision must guard rename markup").toBeGreaterThan(at);
-  return panel.slice(at, at + 4000);
+  // End at `.row__size`, which follows the extension cell in the row's grid.
+  const end = panel.indexOf("class=\"row__size\"", at);
+  expect(end, "the extension cell must follow the editor").toBeGreaterThan(input);
+  expect(
+    panel.slice(input, end),
+    "the extension cell is part of the editor markup slice",
+  ).toContain("row__extension");
+  return panel.slice(input, end);
 }
 
 describe("inline rename editor placement", () => {
@@ -87,34 +100,103 @@ describe("inline rename editor placement", () => {
   });
 
   it("renders a real input in the filename cell while the row is edited", () => {
+    // The fallback lives in the same row markup as the editor; the slice
+    // starts at the editor itself, so the fallback is asserted against the
+    // panel source with the editor's own position as the ordering anchor.
     const markup = renameEditorMarkup();
     expect(markup).toContain("<input");
     expect(markup).toContain("inlineRenameTestId(props.side).input");
     expect(markup).toContain("row__rename");
     // The name text is reachable only as the predicate's fallback, so a row
     // that is not the captured one cannot render the editor.
-    const fallback = markup.indexOf('fallback={<span class="row__name"');
+    const fallback = panel.indexOf('fallback={<span class="row__name"');
     expect(fallback, "the plain name must be the Show fallback").toBeGreaterThan(-1);
-    expect(markup.indexOf("<input")).toBeGreaterThan(fallback);
+    // The rename input is the first `<input` after that fallback.
+    expect(panel.indexOf("<input", fallback)).toBeGreaterThan(fallback);
   });
 
   it("labels the input with the rename intent and the current name", () => {
     const markup = renameEditorMarkup();
     expect(markup).toMatch(/aria-label=\{?[^}]*Rename/);
     expect(markup).toContain("entry().row.name");
-    expect(markup).toContain("aria-describedby");
+    // `aria-describedby` is on the input in the row; the element it names is
+    // the viewport-level banner asserted below and by the native spec.
+    expect(panel).toContain("aria-describedby");
   });
 
-  it("keeps the extension its own editable field in the extension column", () => {
+  /**
+   * Review round 1, finding 2. The extension column used to render a second
+   * `<input type="text">` with no `onInput`, no `onKeyDown` and a value read
+   * from the row: a focusable control that accepted keystrokes and silently
+   * discarded them. The whole basename — extension included — is edited in the
+   * one input to the left, so the honest surface is non-interactive text.
+   */
+  it("renders the extension as non-interactive text, never a second editor", () => {
     const markup = renameEditorMarkup();
-    expect(markup).toContain("row__rename-extension");
-    // The extension editor is NOT folded into the basename field's label.
-    expect(markup).toContain("extension");
+    const extension = markup.indexOf('class="row__extension"');
+    expect(extension, "the extension cell must be in the editor markup").toBeGreaterThan(-1);
+    const openTag = markup.slice(markup.lastIndexOf("<", extension), extension + 400);
+    // A `<span>`: no input, no button, no contenteditable, and out of the tab
+    // order. Deleting it or swapping it back to an `<input>` fails here.
+    expect(openTag).toMatch(/^<span\b/);
+    expect(openTag).not.toMatch(/<(input|button|textarea)\b/);
+    expect(openTag).not.toContain("contenteditable");
+    expect(openTag).toContain('tabindex="-1"');
+    expect(openTag).toContain('aria-hidden="true"');
+    // The editor markup carries exactly one basename input. (The row's own
+    // selection checkbox is deliberately outside this slice.)
+    const editors = markup.match(/<input[^>]*row__rename-input/g) ?? [];
+    expect(editors.length, "exactly one basename editor").toBe(1);
+    // And that one input edits the full basename, so the extension really is
+    // editable there (the spec's "leaving the entire extension editable").
+    expect(markup).toContain("value={props.renaming?.text ?? entry().row.name}");
+    // Review round 2, finding 1: the static cell must follow the DRAFT while
+    // this row is edited, so it cannot state an extension the pending name no
+    // longer has. `pendingExtension` is exercised against real draft strings in
+    // `fileNameParts.test.ts`; here the panel is pinned to that derivation.
+    expect(markup).toContain("pendingExtension(");
   });
 
-  it("exposes an inline error region with a stable test id", () => {
+  it("exposes an inline error region with a stable test id and a real element id", () => {
     expect(panel).toContain("inlineRenameTestId(props.side).error");
     expect(panel).toMatch(/role="alert"/);
+    // Review round 1, finding 7: `aria-describedby` pointed at the testid, so
+    // the association resolved to nothing. The error element must carry that
+    // value as an `id`.
+    expect(panel).toMatch(/id=\{inlineRenameTestId\(props\.side\)\.error\}/);
+    // The rename INPUT is the one whose description names the error; the row
+    // itself also carries `aria-describedby` for its pending-cut badge.
+    const renameInput = panel.indexOf('class="row__rename row__rename-input"');
+    expect(renameInput, "the rename input must exist").toBeGreaterThan(-1);
+    const describes = panel.slice(renameInput, renameInput + 900);
+    expect(describes, "the editor must describe itself").toContain("aria-describedby");
+    expect(
+      describes,
+      "the description must name the error element",
+    ).toContain("inlineRenameTestId(props.side).error");
+  });
+
+  /**
+   * Review round 1, finding 1: the error used to be a child of the row, one
+   * row-height below it, where `.row`'s `contain: layout paint` clipped it out
+   * of existence. It must live OUTSIDE the row subtree — the e2e spec measures
+   * the real geometry, and this pins the structural half of that fix.
+   */
+  it("keeps the inline error out of the row's paint containment", () => {
+    const rowsStart = panel.indexOf("<Index each={positioned()}>");
+    expect(rowsStart).toBeGreaterThan(-1);
+    const rowsEnd = panel.indexOf("class=\"row__size\"", rowsStart);
+    expect(rowsEnd, "the row markup must close before the error banner").toBeGreaterThan(rowsStart);
+    const rowMarkup = panel.slice(rowsStart, rowsEnd);
+    expect(rowMarkup, "the clipped row subtree must not carry the error").not.toContain(
+      "row__rename-error",
+    );
+    const banner = panel.indexOf("row__rename-error");
+    expect(banner, "the error banner must exist at the viewport level").toBeGreaterThan(rowsEnd);
+    // It sits between the scroller and the loading overlay, both siblings of
+    // the always-mounted scroller inside `.panel__listing-viewport`.
+    const viewport = panel.indexOf('class="panel__listing-viewport"');
+    expect(banner).toBeGreaterThan(viewport);
   });
 
   it("does not touch the row's fixed inline height", () => {

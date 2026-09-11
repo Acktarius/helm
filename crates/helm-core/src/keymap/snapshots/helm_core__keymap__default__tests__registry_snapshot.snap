@@ -1,6 +1,5 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
-assertion_line: 353
 expression: rendered
 ---
 [
@@ -836,8 +835,14 @@ expression: rendered
           ]
         }
       },
-      "description": "`file.rename`'s public plain-data argument contract: the new name, plus the optional captured row identity a frontend holds while an inline editor is open.\n\nDeliberately **not** [`NameArgs`], even though the `name` field is identical: `NameArgs` is shared by `file.mkdir` / `file.pack` / `file.create`, and a rename-only edit intent has no business appearing in three other commands' public arg schemas. Same optional-field conventions as [`FileActivateArgs`] — `index` is the position in the rendered view, `generation`/`source_id` are the listing identity that position belongs to, and `pane`/`tab` say which column and tab captured it.\n\nOmitted identity keeps the historical meaning exactly: rename the entry under the cursor of the active tab. That is what `helm-cli`, the TUI and the Shift+F6 chord send, and it is why this type has to tolerate JSON `null` (see the hand-written `Deserialize` below) rather than inheriting `NameArgs`'s strict derive.",
+      "description": "`file.rename`'s public plain-data argument contract: the new name, plus the optional captured row identity a frontend holds while an inline editor is open.\n\nDeliberately **not** [`NameArgs`], even though the `name` field is identical: `NameArgs` is shared by `file.mkdir` / `file.pack` / `file.create`, and a rename-only edit intent has no business appearing in three other commands' public arg schemas. Same optional-field conventions as [`FileActivateArgs`] — `index` is the position in the rendered view, `generation`/`source_id` are the listing identity that position belongs to, and `pane`/`tab` say which column and tab captured it. `entry_token` is the opaque object token core minted for that row (`Query::RenameTargetToken`), checked under the same lock hold that resolves the row so a slot recycled between the frontend's own revalidation and this dispatch cannot be renamed in the captured object's place.\n\nOmitted identity keeps the historical meaning exactly: rename the entry under the cursor of the active tab. That is what `helm-cli`, the TUI and the Shift+F6 chord send, and it is why this type has to tolerate JSON `null` (see the hand-written `Deserialize` below) rather than inheriting `NameArgs`'s strict derive.",
       "properties": {
+        "entry_token": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "generation": {
           "format": "uint64",
           "minimum": 0.0,

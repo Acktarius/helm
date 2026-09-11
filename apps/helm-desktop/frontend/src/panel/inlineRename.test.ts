@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   createInlineRenameDraft,
-  draftMatchesTarget,
   editingKey,
   initialSelection,
+  isRenameRow,
   type InlineRenameDraft,
   type InlineRenameKey,
   type RenameTarget,
@@ -224,28 +224,33 @@ describe("inline rename text editing", () => {
   });
 });
 
+/**
+ * Which row renders the editor is decided by `isRenameRow` — the production
+ * predicate `FilePanel.tsx` calls per row — not by a basename or a rendered
+ * position. (This replaced a same-shaped check on a dead `draftMatchesTarget`
+ * export review round 1 found had no production caller.)
+ */
 describe("inline rename draft identity", () => {
-  it("matches only the captured target, not an index or a basename", () => {
-    const draft = editing();
-    expect(draftMatchesTarget(draft, target())).toBe(true);
+  it("matches only the captured row, not an index or a basename", () => {
+    const captured = target();
+    expect(isRenameRow(captured, captured)).toBe(true);
 
     // A recycled `<Index>` row: same basename, same block of the view,
     // different listing identity.
-    expect(draftMatchesTarget(draft, target({ generation: 42 }))).toBe(false);
-    expect(draftMatchesTarget(draft, target({ source_id: 8 }))).toBe(false);
-    expect(draftMatchesTarget(draft, target({ tab: 9 }))).toBe(false);
-    expect(draftMatchesTarget(draft, target({ pane: "right" }))).toBe(false);
-    expect(draftMatchesTarget(draft, target({ index: 4 }))).toBe(false);
+    expect(isRenameRow(captured, target({ generation: 42 }))).toBe(false);
+    expect(isRenameRow(captured, target({ source_id: 8 }))).toBe(false);
+    expect(isRenameRow(captured, target({ tab: 9 }))).toBe(false);
+    expect(isRenameRow(captured, target({ pane: "right" }))).toBe(false);
+    expect(isRenameRow(captured, target({ index: 4 }))).toBe(false);
   });
 
-  it("does not let a different target adopt an existing draft", () => {
-    const draft = editing();
-    const typed = editingKey(draft, key({ key: "x" })).draft;
+  it("does not let a different row adopt the editor", () => {
+    const captured = target();
     const other = target({ index: 9, name: "other.txt" });
 
-    expect(draftMatchesTarget(typed, other)).toBe(false);
-    // The drafted text is not retargeted: it still belongs to its own row.
-    expect(typed.text).toBe("x.pdf");
-    expect(draftMatchesTarget(typed, target())).toBe(true);
+    expect(isRenameRow(captured, other)).toBe(false);
+    // The same basename at another position is still not the captured row.
+    expect(isRenameRow(captured, target({ index: 9 }))).toBe(false);
+    expect(isRenameRow(captured, captured)).toBe(true);
   });
 });

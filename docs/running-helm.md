@@ -1665,7 +1665,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `select.context_prepare` | — (pointer/menu) | Capture the marked batch, or the pointed row alone when unmarked; prints `context-scope: <json>` from `helm-cli workspace exec`. Pair with `select.context_validate` |
 | `shell.open_terminal` | `F9` | Open a platform terminal with cwd = active pane path (local OS only); override with `HELM_TERMINAL` || `file.copy` / `file.move` | `F5` / `F6` | Submit the chosen paths to the other pane, as a job |
 | `file.pack` | `Alt+F5` | `{"name":"…"}`; pack chosen paths into a new archive in the other pane (`.zip` / `.tar` / `.tar.gz` / `.tgz`) |
-| `file.rename` | `Shift+F6` | `{"name":"…"}`; renames the cursor entry in place |
+| `file.rename` | `Shift+F6` | `{"name":"…","index":N?,"generation":N?,"source_id":N?,"pane":…?,"tab":N?,"entry_token":"…"?}`; `index` / `generation` / `source_id` select the **captured** row (the desktop's inline editor always sends all three plus `entry_token`) and omitting all three keeps the cursor-entry meaning (`helm-cli` / TUI). `pane` / `tab` are scope checks only and never select a row by themselves. `entry_token` is core's opaque object token for the captured row, checked under the same lock hold that resolves it. Single rename is inline; `file.multi_rename.*` keeps its preview dialog |
 | `file.copy_path` | unbound by default; `Ctrl+P` under the `vanilla-tc` preset (see § Keymap customization) | Resolve the cursor entry's path (`Query::CursorPath` reads the same resolution); refuses if nothing is under the cursor. Palette-reachable; rebindable like any other command. Phase 7 — registers the command `ARCHITECTURE.md` §7.2 promises exists, but does not close it: the handler resolves and discards the path, no frontend consumes `Query::CursorPath` to write it anywhere, and no chord is bound by default because binding one would be a keystroke to nothing |
 | `file.mkdir` | `F7` | `{"name":"…"}` |
 | `file.create` | `Shift+F4` | `{"name":"…"}`; empty file in the active pane (create-only; no editor) |
@@ -1732,6 +1732,37 @@ entry under the cursor to that name beside itself, ignoring the selection entire
 `mkdir` / `create` read neither cursor nor selection. So `Shift+F6` renames in place; it does
 not rename into the other pane, which would be a move. `Shift+F4` creates an empty file only —
 it does not launch an editor (`F4` / `file.edit` is the edit path).
+
+`file.rename` additionally accepts the captured row identity that the desktop's **inline editor**
+sends: `index`, `generation` and `source_id` select the captured row rather than the live cursor, and
+a capture whose listing moved on is refused with a typed error instead of renaming whatever now sits
+there. `pane` and `tab` are scope checks only — supplying them alone does **not** select a row.
+Omitting all three selecting fields keeps the historical cursor-entry meaning above, which is what
+`helm-cli` and the TUI use. **Single rename is inline in the desktop** (the row's filename cell);
+**batch rename keeps its preview dialog** — `file.multi_rename.preview` / `.apply` are unchanged,
+and marks never turn a single rename into a batch.
+
+The inline editor also sends `entry_token`: core's **opaque object-identity token** for the row
+(`Row::entry_token` in a listing window, echoed back by `Query::RenameTargetValidate`). It is what
+separates "the same row" from "a different object now sitting at the same index with the same name"
+— a freed listing slot is recycled by the next insert, so a position and a basename are not
+identity. Core checks the token under the same lock hold that resolves the row, so a slot recycled
+between the editor's own refresh check and the dispatch refuses with `ContextScopeStale` instead of
+renaming the replacement. A frontend never parses the token; `helm-cli` and the TUI omit it and keep
+the historical index/generation/source behaviour.
+
+The new basename is validated the same way for every entry point, and two of those rules are
+cross-platform decisions rather than platform facts:
+
+- **`\` is always refused**, including on Linux and macOS where it is a legal filename character.
+  It is a path separator on Windows, and one product needs one name grammar — a name that works on
+  one build and is refused by another is a portability trap. `report\final.txt` therefore refuses
+  with `InvalidPath` on every platform even though Linux could store it.
+- **Whitespace-only names are refused; surrounding whitespace is not.** `" x "` is a legal
+  (intentionally padded) filename and renames fine; `"   "` names nothing a person can find again.
+  The asymmetry is deliberate.
+
+Also refused on every platform: empty, `.`, `..`, any `/`, and interior NUL.
 
 A copy, move, trash or delete dispatched with nothing chosen is refused rather than treated as
 "everything in this directory" — a `copy` that read an empty selection as "the whole directory"

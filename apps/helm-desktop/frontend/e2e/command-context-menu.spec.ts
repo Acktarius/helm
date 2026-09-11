@@ -129,12 +129,15 @@ test.describe("command context menu in the real WebKit product", () => {
 
     await dispatchContextMenuAt(targetName!, "row-center");
     await page.getByTestId("context-menu-file-rename").click();
-    const renamePrompt = page.locator('[role="dialog"][aria-label="Rename"]');
-    await expect(renamePrompt).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
+    // Context-menu Rename opens the inline editor on the clicked row — the
+    // name-prompt dialog this spec used to drive was replaced by
+    // `pane-inline-rename`.
+    const renameEditor = page.getByTestId("pane-left-inline-rename");
+    await expect(renameEditor).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
     const renamedName = `renamed-${targetName}`;
-    await renamePrompt.locator(".name-prompt__input").fill(renamedName);
-    await renamePrompt.locator(".name-prompt__btn--primary").click();
-    await expect(renamePrompt).toHaveCount(0, { timeout: ASSERT_TIMEOUT_MS });
+    await renameEditor.fill(renamedName);
+    await page.keyboard.press("Enter");
+    await expect(renameEditor).toHaveCount(0, { timeout: ASSERT_TIMEOUT_MS });
     await expect(async () => {
       const names = await rowNames(page, `${rowsSelector} .row`);
       expect(names).toContain(renamedName);

@@ -38,7 +38,7 @@ import { paneCapacityPresentation } from "./paneCapacity";
 import { paneSelectionSummary } from "./paneFooter";
 import { providerChipClass, providerGlyph, providerPresentation } from "./paneLocations";
 import { paneSortHeaders, type VisibleSortKey } from "./sortHeaders";
-import { fileNameParts } from "./fileNameParts";
+import { fileNameParts, pendingExtension } from "./fileNameParts";
 import {
   initialSelection,
   inlineRenameTestId,
@@ -60,11 +60,13 @@ import {
 import { rowOptionId, virtualOptionMetadata } from "./virtualListAccessibility";
 import { decideCursorReveal, type CursorRevealIdentity } from "./cursorReveal";
 import {
+  addressListingRow,
   needsPagePrefetch,
   needsRefetch,
   pageWindowFor,
   pageRowCount,
   placeRows,
+  rowAtListingIndex,
   scrollTopToRevealCursor,
   windowFor,
 } from "./window";
@@ -227,14 +229,17 @@ export interface FilePanelProps {
    */
   onRenameEditorUnmounted?: () => void;
   /**
-   * Register a resolver for this pane/tab's rows, returning a cleanup that
-   * unregisters it. The shell asks it for the captured identity of a row it
-   * was told about by index (the context menu's row).
+   * Register a resolver and a revealer for this pane/tab's rows, returning a
+   * cleanup that unregisters them. The shell asks the resolver for the captured
+   * identity of a row it was told about by index (the context menu's row), and
+   * calls the revealer when it needs the listing moved so an absolute index is
+   * inside the rendered window (opening or resuming an inline rename).
    */
   registerRenameRowResolver?: (
     pane: PaneSide,
     tab: number,
     resolve: (index: number) => RenameTarget | null,
+    reveal: (index: number) => void,
   ) => () => void;
   /**
    * The row the current window holds at the captured draft index, or `null`
@@ -265,6 +270,11 @@ export function FilePanel(props: FilePanelProps) {
   const [announcementCount, setAnnouncementCount] = createSignal(0);
   const capacityRevision = () => props.capacityRevision ?? 0;
   const [settledCapacityRevision, setSettledCapacityRevision] = createSignal(capacityRevision());
+  /**
+   * Vertical offset (px, within `.panel__listing-viewport`) of the edited row,
+   * or `null` when no inline error is showing. See `measureRenameError`.
+   */
+  const [renameErrorTop, setRenameErrorTop] = createSignal<number | null>(null);
 
   let scroller: HTMLDivElement | undefined;
   let filterInput: HTMLInputElement | undefined;
@@ -428,6 +438,9 @@ export function FilePanel(props: FilePanelProps) {
     tab: props.tab,
     name: row.name,
     is_dir: row.is_dir,
+    // Core's object token travels with the row it was read for; the shell
+    // captures it when the editor opens and hands it back for validation.
+    entry_token: row.entry_token ?? undefined,
   });
   /**
    * Whether this row renders the editor.
@@ -449,6 +462,55 @@ export function FilePanel(props: FilePanelProps) {
     });
   };
   /**
+   * The inline error's copy, or `null` when there is nothing to show.
+   *
+   * A plain accessor rather than a `<Show>` callback so the banner below is a
+   * single element whose `ref` runs once: the measurement it performs reads
+   * layout, and a Solid keyed callback child would re-create the node on every
+   * error change for no benefit.
+   */
+  const renameErrorCopy = () => (props.renaming == null ? null : props.renaming.error);
+
+  /**
+   * Anchor the inline rename error to the edited row.
+   *
+   * Review round 1, finding 1: the error used to render INSIDE the row, one
+   * row-height below it (`top: 100%`), where `.row`'s `contain: layout paint`
+   * clipped it away — invisible to a sighted user while `toBeVisible()` still
+   * passed. It therefore lives at the viewport level (outside every clipped
+   * subtree) and is positioned here, from the row's own geometry, so it still
+   * reads as that row's error.
+   *
+   * Runs as an EFFECT, not from the banner's `ref`. A `ref` runs once, when the
+   * element is created — and at that instant `<Index>` has not yet written the
+   * edited row's `data-rename-row` (it lands in the same commit), so the
+   * measurement would find no row and park the banner `visibility: hidden`
+   * forever. The effect re-runs whenever the error, the window rows or the
+   * captured target change, which is exactly when the answer can change; the
+   * banner element is looked up by id because the viewport element it is
+   * positioned against is a static ancestor.
+   */
+  const measureRenameError = () => {
+    const captured = props.renaming?.target;
+    const rows = window_()?.rows;
+    if (captured == null || scroller == null || rows == null) {
+      setRenameErrorTop(null);
+      return;
+    }
+    const row = scroller.querySelector<HTMLElement>(
+      `.row[data-rename-row="${captured.index}"]`,
+    );
+    const banner = document.getElementById(inlineRenameTestId(props.side).error);
+    const viewport = banner?.parentElement;
+    if (row == null || viewport == null) {
+      setRenameErrorTop(null);
+      return;
+    }
+    setRenameErrorTop(row.getBoundingClientRect().bottom - viewport.getBoundingClientRect().top);
+  };
+  createEffect(measureRenameError);
+
+  /**
    * Report an *unmounted* editor while the shell still believes its draft is
    * live: that is scrolling having recycled the captured row out of the
    * rendered window. Reported instead of intercepting the scroller's own
@@ -457,20 +519,43 @@ export function FilePanel(props: FilePanelProps) {
   createEffect(() => {
     if (props.renaming == null) return;
     const selector = `[data-testid="${inlineRenameTestId(props.side).input}"]`;
+    // The editor is not necessarily in the DOM the instant the shell's draft
+    // goes live: opening or Resuming may need this pane to scroll the captured
+    // row back into the window first. Only an editor that was *seen* and then
+    // left is the scroll-recycle this reports; an editor that has not appeared
+    // yet is a reveal in flight.
+    let editorSeen = document.querySelector(selector) != null;
     const observer = new MutationObserver(() => {
-      if (document.querySelector(selector) == null) props.onRenameEditorUnmounted?.();
+      const input = document.querySelector<HTMLInputElement>(selector);
+      if (input == null) {
+        if (editorSeen) props.onRenameEditorUnmounted?.();
+        return;
+      }
+      editorSeen = true;
+      // The virtual window moves row nodes as it re-slices; a move detaches and
+      // reattaches the node, which blurs an input that was already focused. A
+      // live draft means this editor is the shell's one editor, so focus comes
+      // back to it when nothing else holds it.
+      if (document.activeElement === document.body) input.focus();
     });
     observer.observe(document.body, { childList: true, subtree: true });
     onCleanup(() => observer.disconnect());
   });
 
   /**
-   * Publish this panel's row resolver for its pane and tab.
+   * Publish this panel's row resolver and row revealer for its pane and tab.
    *
    * The shell needs a captured row identity for a row it did not click — the
    * one a context menu was invoked on — and only this panel holds the rendered
    * window that identity is made of. Registering a resolver keeps the shell
    * from re-deriving an identity out of a listing it does not render.
+   *
+   * The revealer is the same seam in the other direction: opening an editor and
+   * Resuming one both need the listing moved so the captured row is inside the
+   * rendered window, and the panel is the only owner of that scroller. It is
+   * deliberately the *shell's* call — a live draft must not drag the listing
+   * back when the user scrolls it away, because that scroll is the suspend the
+   * spec asks for.
    */
   createEffect(() => {
     const publisher = props.registerRenameRowResolver;
@@ -478,11 +563,35 @@ export function FilePanel(props: FilePanelProps) {
     const resolve = (index: number): RenameTarget | null => {
       const rendered = window_();
       if (rendered == null) return null;
-      const row = rendered.rows.at(index);
+      const row = rowAtListingIndex(rendered.rows, held()?.offset ?? 0, index);
       return row == null ? null : renameTarget(index, row);
     };
-    onCleanup(publisher(props.side, props.tab, resolve));
+    onCleanup(publisher(props.side, props.tab, resolve, revealListingIndex));
   });
+
+  /**
+   * Scroll the listing so the entry at `index` is inside the rendered window.
+   *
+   * The same minimum-movement arithmetic the cursor reveal uses, on the pane's
+   * own scroller: a draft whose row scrolled away cannot come back until the
+   * listing moves, and the panel is the only place that owns the scroller. The
+   * fetch is what actually brings the row into `rows()`.
+   */
+  function revealListingIndex(index: number) {
+    if (scroller == null) return;
+    // A row this pane is already rendering needs no reveal, and must not be
+    // nudged by one: the scroller stays still for a visible row (that is what
+    // `scrollTopToRevealCursor`'s safe region is for), and a move here would
+    // recycle the row — and its editor — for nothing, which reads to the draft
+    // as "the rows moved".
+    if (rowAtListingIndex(rows(), held()?.offset ?? 0, index) != null) return;
+    const viewport = currentViewport();
+    const next = scrollTopToRevealCursor(index, viewport, listingTotal());
+    if (next !== viewport.scrollTopPx) {
+      scroller.scrollTop = next;
+    }
+    void fetchWindow();
+  }
 
   /**
    * Report the row the listing currently holds at the captured draft index.
@@ -490,6 +599,14 @@ export function FilePanel(props: FilePanelProps) {
    * The rendered window is the panel's own state, so this fires on whatever
    * moved it — a watch-driven re-read, a sort, a filter, a rescan. The shell
    * decides what it means; this only says what is there now.
+   *
+   * The captured index is an **absolute listing index** and the window is a
+   * bounded slice from `held().offset`, so it is addressed through
+   * {@link addressListingRow} rather than read out of the slice. An index the
+   * window does not hold is no evidence at all — reporting it as `null` used to
+   * suspend a draft whose row had merely been scrolled away — so a `reveal` is
+   * reported as nothing at all and the shell's own reveal call is what moves
+   * the listing back.
    */
   createEffect(() => {
     if (props.renaming == null) return;
@@ -499,8 +616,18 @@ export function FilePanel(props: FilePanelProps) {
       props.onRenameRowResolved?.(null);
       return;
     }
-    const row = rendered.rows.at(captured.index);
-    props.onRenameRowResolved?.(row == null ? null : renameTarget(captured.index, row));
+    const address = addressListingRow(
+      rendered.rows,
+      held()?.offset ?? 0,
+      captured.index,
+      listingTotal(),
+    );
+    if (address.kind === "reveal") {
+      return;
+    }
+    props.onRenameRowResolved?.(
+      address.kind === "missing" ? null : renameTarget(captured.index, address.row),
+    );
   });
 
   /**
@@ -517,7 +644,7 @@ export function FilePanel(props: FilePanelProps) {
     const rendered = window_();
     const index = rendered?.cursor_index;
     if (rendered == null || index == null) return;
-    const row = rendered.rows.at(index);
+    const row = rowAtListingIndex(rendered.rows, held()?.offset ?? 0, index);
     if (row == null) return;
     const target = renameTarget(index, row);
     const signature = `${target.index}\u0000${target.generation}\u0000${target.source_id}\u0000${target.pane}\u0000${target.tab}\u0000${target.name}`;
@@ -1000,6 +1127,11 @@ export function FilePanel(props: FilePanelProps) {
                         id={virtualOptionMetadata(props.side, entry(), listingTotal()).id}
                         aria-label={entry().row.name}
                         title={entry().row.name}
+                        data-rename-row={
+                          renamingThisRow(entry().index, entry().row)
+                            ? String(entry().index)
+                            : undefined
+                        }
                         aria-selected={entry().row.selected}
                         /* Pending-cut is NOT selection, so it must not touch
                            `aria-selected` or the row's own label. It gets its
@@ -1114,6 +1246,15 @@ export function FilePanel(props: FilePanelProps) {
                                  (`editingKey`); the panel only forwards it. */
                               onKeyDown={(event) => props.onRenameKey?.(event)}
                               onInput={(event) => props.onRenameText?.(event.currentTarget.value)}
+                              /* A live draft means the shell asked for this
+                                 editor; Resume only reveals the row after a
+                                 fetch, so the input takes focus when it
+                                 appears (the shell's own attempt is earlier). */
+                              ref={(element) => {
+                                if (props.renaming != null && document.activeElement !== element) {
+                                  element.focus();
+                                }
+                              }}
                               /* Opens with the stem selected — the shell's
                                  `initialSelection` decides the range. */
                               onFocus={(event) => {
@@ -1142,50 +1283,44 @@ export function FilePanel(props: FilePanelProps) {
                             </span>
                           </Show>
                         </span>
-                        {/* The extension keeps its own column and stays
-                            editable while the basename is being edited. */}
-                        <Show
-                          when={renamingThisRow(entry().index, entry().row)}
-                          fallback={
-                            <span class="row__extension">
-                              {fileNameParts(entry().row).extension}
-                            </span>
+                        {/* The extension's own column, and deliberately NOT a
+                            second editor. Review round 1 found the previous
+                            `<input type="text">` here was focusable and inert:
+                            no `onInput`, no `onKeyDown`, and a value read from
+                            the row rather than the draft, so it accepted
+                            keystrokes and discarded them while disagreeing with
+                            the editor. The whole basename — extension included —
+                            is edited in the one input to the left, so this is
+                            plain text that CANNOT take focus: it never traps a
+                            keystroke, never disagrees with the draft, and
+                            `tabindex="-1"` (with no interactive role) keeps it
+                            out of the tab order while `aria-hidden` keeps the
+                            duplicated text out of the a11y tree. */}
+                        <span
+                          class="row__extension"
+                          data-testid={
+                            renamingThisRow(entry().index, entry().row)
+                              ? `${inlineRenameTestId(props.side).input}-extension`
+                              : undefined
                           }
+                          tabindex="-1"
+                          aria-hidden="true"
                         >
-                          <input
-                            class="row__rename row__rename-extension"
-                            data-testid={`${inlineRenameTestId(props.side).input}-extension`}
-                            type="text"
-                            value={fileNameParts(entry().row).extension}
-                            aria-label={`Extension of ${entry().row.name}`}
-                            autocomplete="off"
-                            spellcheck={false}
-                          />
-                        </Show>
+                          {/* While this row is being renamed the cell follows the
+                              DRAFT, not the row, so it cannot state an extension
+                              the pending name no longer has. The whole basename
+                              (extension included) is edited in the input to its
+                              left, so this cell is a duplicate view of the same
+                              text — never a second source of truth. */}
+                          {renamingThisRow(entry().index, entry().row)
+                            ? pendingExtension(
+                                props.renaming?.text ?? entry().row.name,
+                                entry().row.is_dir,
+                              )
+                            : fileNameParts(entry().row).extension}
+                        </span>
                         <span class="row__size">{formatSize(entry().row)}</span>
                         <span class="row__modified">{formatModified(entry().row.mtime)}</span>
-                        {/* Outside the grid, and out of flow: the row keeps
-                            exactly its four columns and its inline height, and
-                            the message sits over the row like a tooltip while
-                            still being announced through `role="alert"` and
-                            referenced by the input's `aria-describedby`. */}
-                        <Show
-                          when={
-                            renamingThisRow(entry().index, entry().row)
-                              ? props.renaming?.error
-                              : null
-                          }
-                        >
-                          {(message) => (
-                            <p
-                              class="row__rename-error"
-                              data-testid={inlineRenameTestId(props.side).error}
-                              role="alert"
-                            >
-                              {message()}
-                            </p>
-                          )}
-                        </Show>
                       </div>
                     )}
                   </Index>
@@ -1233,6 +1368,31 @@ export function FilePanel(props: FilePanelProps) {
             </div>
           </div>
         </Show>
+        {/* The inline rename error, OUT of the row it belongs to.
+            `.row` carries `contain: layout paint`, so an error positioned below
+            a row inside that subtree is clipped away entirely — which is what
+            review round 1 found (the screenshot showed no error text at all).
+            At the viewport level it is outside every clipped subtree; it is
+            positioned from the edited row's own geometry by
+            `measureRenameError`, so it still appears directly under that row
+            without adding a grid item or changing any row height. `role="alert"`
+            carries it to assistive tech, and its `id` is what the editor's
+            `aria-describedby` names. It sits after the listing-state overlay so
+            the scroller and that overlay stay siblings in the markup. */}
+        {renameErrorCopy() && (
+          <p
+            id={inlineRenameTestId(props.side).error}
+            class="row__rename-error"
+            data-testid={inlineRenameTestId(props.side).error}
+            role="alert"
+            style={{
+              "--rename-error-top": `${renameErrorTop() ?? 0}px`,
+              visibility: renameErrorTop() == null ? "hidden" : "visible",
+            }}
+          >
+            {renameErrorCopy()}
+          </p>
+        )}
         <Show when={state().kind === "cancelled"}>
           <div
             class="panel__listing-state"

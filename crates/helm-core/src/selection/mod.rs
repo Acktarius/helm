@@ -144,6 +144,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                entry_token: None,
             })
             .collect();
         let table = ListingTable::from_rows(rows);

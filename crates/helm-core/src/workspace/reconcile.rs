@@ -1521,6 +1521,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                entry_token: None,
             },
             stamp: 1,
             destination: destination.to_owned(),

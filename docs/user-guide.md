@@ -397,6 +397,39 @@ in and out with the normal F5/F6 path. `.rar` needs a build with the optional
 - **Ctrl+M** — multi-rename with live preview; a completed apply can own the
   same global **Ctrl+Z** undo step as every other file job.
 
+### Renaming one item, and renaming many
+
+**Shift+F6** (or **Rename** in the row's context menu, or the command palette)
+renames **one** item **inline**: the row's filename cell becomes an editable
+field, prefilled with the whole basename, with the part before the final dot
+selected — so `report.pdf` opens with `report` selected and `.pdf` still
+editable. Directories, extensionless files, and names that are only a leading
+dot (`.bashrc`) open with the whole name selected instead. The editor stays
+inside the filename cell, so long names scroll within the row rather than
+resizing it, and it works the same in either pane.
+
+- **Enter** submits the rename (once — key repeat cannot queue a second one)
+  and never activates or launches the file. **Escape** cancels and writes
+  nothing. Typing edits; the usual text-editing shortcuts stay with the text.
+- An unchanged name closes the editor without queueing a job. An invalid name,
+  or one that already exists, is refused **with the draft still on screen** and
+  an inline error, so the text is never lost.
+- A rename that collides only when the job reaches the queue asks through the
+  normal conflict card; Helm never overwrites implicitly.
+- After a successful rename the current row follows the item into its new
+  sorted position, and **Ctrl+Z** undoes the rename like any other file job.
+- Clicking another row, scrolling the edited row out of view, or switching pane
+  or tab **suspends** the draft instead of committing or discarding it. A
+  **Resume rename** / **Discard** banner keeps the text until you decide. Only
+  one draft exists at a time; starting another rename asks you to resolve the
+  parked one first.
+
+**Ctrl+M** is the **batch** path and stays a preview dialog: it applies
+search/replace, counter, and extension rules to the whole selection (or the
+cursor entry) and shows every resulting name before anything is applied. Marks
+never turn a single rename into a batch — Shift+F6 always edits exactly one
+item.
+
 ## Connections and network locations
 
 Open **Locations** with **Alt+F1** or **Alt+F2**, then choose **Connect to server**.

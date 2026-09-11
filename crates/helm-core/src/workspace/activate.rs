@@ -126,6 +126,7 @@ impl Workspace {
             cursor_epoch,
             args.generation,
             args.source_id,
+            None,
         )?;
         let side = self.active_side();
         let tab = self.column_mut(side).active_mut();

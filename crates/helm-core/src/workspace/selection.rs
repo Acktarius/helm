@@ -232,6 +232,7 @@ impl Workspace {
             cursor_epoch,
             args.generation,
             args.source_id,
+            None,
         )?;
         self.clear_keyboard_range_session();
         let parent = sel::is_synthetic_parent(&row.name, None);
@@ -260,6 +261,39 @@ impl Workspace {
             revision,
             parent_only: parent,
         })
+    }
+
+    /// `Query::RenameTargetValidate`: the read-only object-identity evidence
+    /// for one listing row.
+    ///
+    /// Deliberately answers a **value** rather than `Result`: an unresolved
+    /// index, a superseded generation and a mismatched token are all "this is
+    /// not the object you captured", which is a normal answer on the refresh
+    /// reconciliation path, not a failure. `Ok(Err(_))` would force every
+    /// caller to flatten the same two cases.
+    ///
+    /// An unknown `tab` is a real error ([`CoreError::UnknownTab`]) because the
+    /// caller named something that does not exist, not a state of the world.
+    ///
+    /// Mutates nothing: no cursor place, no selection write, no keyboard-range
+    /// reset, no session-dirty mark. That is the whole point of the query —
+    /// see this module's `prepare_context_target`, which does all four.
+    ///
+    /// `entry_token` is the token the caller captured from its listing window;
+    /// this asks whether that token still identifies the row at `index` under
+    /// `generation`/`source_id`.
+    pub fn rename_target_identity(
+        &self,
+        tab: helm_api::TabId,
+        index: u64,
+        generation: u64,
+        source_id: u64,
+        entry_token: &str,
+    ) -> Result<helm_api::RenameTargetIdentity> {
+        let tab = self.find_tab(tab).ok_or(CoreError::UnknownTab(tab.get()))?;
+        Ok(tab
+            .session()
+            .rename_target_identity(index, generation, source_id, entry_token))
     }
 
     /// `select.context_validate`: refuse if the captured listing or selection

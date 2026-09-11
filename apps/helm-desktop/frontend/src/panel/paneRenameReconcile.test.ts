@@ -4,7 +4,9 @@ import type { RenameTarget } from "./inlineRename";
 import {
   beginPaneRename,
   reconcilePaneRename,
+  sameCapturedRenameTarget,
   suspendPaneRenameDraft,
+  type PaneRenameContinuity,
   type PaneRenameDraft,
 } from "./paneRenameDraft";
 
@@ -17,6 +19,7 @@ function target(overrides: Partial<RenameTarget> = {}): RenameTarget {
     tab: 1,
     name: "invoice.pdf",
     is_dir: false,
+    entry_token: "oid:000000000000000a0000000000000000000000000000000000000000000000",
     ...overrides,
   };
 }
@@ -28,20 +31,47 @@ function liveDraft(): PaneRenameDraft {
 }
 
 /**
- * What a core-confirmed continuity check looks like. Every fixture below is
- * intentionally *discriminating*: the rejected candidate differs from the
- * accepted one in the field the rule keys on, so a rule that matched the wrong
- * candidate would fail rather than pass by coincidence.
+ * The authoritative answer core gives for one captured target, exactly as
+ * `main.tsx`'s `confirmRenameContinuity` builds it from
+ * `Query::RenameTargetValidate`. Review round 1, finding 5: these fixtures are
+ * **not** a stubbed flag — every assertion below runs the real production
+ * check (`sameCapturedRenameTarget`, which `reconcilePaneRename` consumes)
+ * against answers core can really produce, and the rejected candidate differs
+ * from the accepted one only in the field the rule keys on.
  */
+function coreAnswer(
+  draft: PaneRenameDraft,
+  row: RenameTarget | null,
+  overrides: Partial<PaneRenameContinuity> = {},
+): PaneRenameContinuity {
+  if (row == null) {
+    return {
+      resolved: false,
+      pane: draft.target.pane,
+      tab: draft.target.tab,
+      generation: draft.target.generation,
+      source_id: draft.target.source_id,
+      name: draft.target.name,
+      entry_token: "",
+      ...overrides,
+    };
+  }
+  return {
+    resolved: true,
+    pane: row.pane,
+    tab: row.tab,
+    name: row.name,
+    // The same object, re-read under a newer listing generation.
+    generation: row.generation,
+    source_id: row.source_id,
+    entry_token: row.entry_token ?? "",
+    ...overrides,
+  };
+}
+
+/** `main.tsx`'s `confirmRenameContinuity` shape: core's answer → the boolean. */
 function coreConfirms(draft: PaneRenameDraft, row: RenameTarget | null): boolean {
-  if (row == null) return false;
-  // The same object: same tab, same source identity, same basename.
-  return (
-    row.pane === draft.target.pane &&
-    row.tab === draft.target.tab &&
-    row.source_id === draft.target.source_id &&
-    row.name === draft.target.name
-  );
+  return sameCapturedRenameTarget(draft, coreAnswer(draft, row));
 }
 
 describe("refresh reconciliation", () => {
@@ -60,6 +90,7 @@ describe("refresh reconciliation", () => {
     // The refreshed identity is adopted only through the confirmed check.
     expect(outcome.draft.target.generation).toBe(57);
     expect(outcome.draft.target.source_id).toBe(8);
+    expect(outcome.draft.target.entry_token).toBe(refreshed.entry_token);
   });
 
   it("suspends with a reason when the row is gone from the listing", () => {
@@ -76,8 +107,9 @@ describe("refresh reconciliation", () => {
   it("refuses to reattach when a recycled row shares the index and basename but not the identity", () => {
     const draft = liveDraft();
     // The trap `reconcile.rs` names: same position, same basename, different
-    // object — a different source generation and a different listing source.
-    const recycled = target({ generation: 57, source_id: 9 });
+    // object — a different source generation, a different listing source and,
+    // above all, a different object token.
+    const recycled = target({ generation: 57, source_id: 9, entry_token: "oid:beef" });
     const outcome = reconcilePaneRename(draft, recycled, coreConfirms(draft, recycled));
 
     expect(outcome.action).toBe("suspend");
@@ -86,12 +118,39 @@ describe("refresh reconciliation", () => {
     expect(outcome.draft.target).toEqual(target());
   });
 
+  /**
+   * The exact case review round 1 found unhandled: the replacement wears the
+   * captured basename at the captured index, in the same pane, tab and listing
+   * source, and only core's object token says it is a different object. A check
+   * that compared `ContextScope.name` (the old production code) accepts it.
+   */
+  it("suspends when the same basename at the same index is a different object", () => {
+    const draft = liveDraft();
+    const impostor = target({ generation: 57, entry_token: "oid:cafe" });
+    expect(
+      coreConfirms(draft, impostor),
+      "the fixture must discriminate: only the object token differs",
+    ).toBe(false);
+
+    const outcome = reconcilePaneRename(draft, impostor, coreConfirms(draft, impostor));
+    expect(outcome.action).toBe("suspend");
+    expect(outcome.reason).toBe("recycled");
+    expect(outcome.draft.target).toEqual(target());
+    expect(outcome.draft.text).toBe("invoice.pdf");
+  });
+
   it.each([
     ["a different basename at the same index", target({ name: "other.pdf" })],
     ["the same basename from another tab", target({ tab: 4 })],
     ["the same basename in the other pane", target({ pane: "right" })],
+    ["the same basename with no object token", target({ entry_token: undefined })],
   ])("refuses to reattach after %s", (_label, candidate) => {
-    const outcome = reconcilePaneRename(liveDraft(), candidate, coreConfirms(liveDraft(), candidate));
+    const draft = liveDraft();
+    expect(
+      coreConfirms(draft, candidate),
+      "the production check must refuse this candidate",
+    ).toBe(false);
+    const outcome = reconcilePaneRename(draft, candidate, coreConfirms(draft, candidate));
 
     expect(outcome.action).toBe("suspend");
     expect(outcome.draft.state).toBe("suspended");
@@ -102,6 +161,8 @@ describe("refresh reconciliation", () => {
   it("trusts core's refusal even when the candidate looks identical", () => {
     const draft = liveDraft();
     const looksTheSame = target({ generation: 57 });
+    // Core answered `same_object: false` for the same row — the shape a
+    // superseded slot or a token the listing never minted produces.
     const outcome = reconcilePaneRename(draft, looksTheSame, false);
 
     expect(outcome.action).toBe("suspend");
@@ -116,5 +177,42 @@ describe("refresh reconciliation", () => {
     expect(outcome.action).toBe("keep");
     expect(outcome.draft).toBe(parked);
     expect(outcome.draft.state).toBe("suspended");
+  });
+});
+
+describe("the continuity check keys on core's object evidence", () => {
+  const draft = liveDraft();
+
+  it("refuses a token minted for a superseded generation", () => {
+    // Core refuses a stale generation outright (it answers `same_object:
+    // false`), and the check must not reattach on the strength of a token
+    // alone.
+    expect(
+      sameCapturedRenameTarget(
+        draft,
+        coreAnswer(draft, target({ generation: 57 }), { resolved: false, entry_token: "" }),
+      ),
+    ).toBe(false);
+  });
+
+  it("refuses when core answers a different source", () => {
+    expect(
+      sameCapturedRenameTarget(draft, coreAnswer(draft, target({ generation: 57, source_id: 9 }))),
+    ).toBe(false);
+  });
+
+  it("refuses a token that no longer matches, even with every other field equal", () => {
+    expect(
+      sameCapturedRenameTarget(
+        draft,
+        coreAnswer(draft, target({ generation: 57, entry_token: "oid:dead" })),
+      ),
+    ).toBe(false);
+  });
+
+  it("accepts the same object re-read under a newer generation", () => {
+    expect(sameCapturedRenameTarget(draft, coreAnswer(draft, target({ generation: 57 })))).toBe(
+      true,
+    );
   });
 });

@@ -1529,6 +1529,10 @@ body {
   position: relative;
   flex: 1;
   min-height: 0;
+  /* Clips the inline rename error banner, which is anchored to a row's bottom
+     edge inside this viewport but must never paint over the pane footer or
+     bleed into the neighbouring pane. */
+  overflow: hidden;
 }
 
 .panel__listing-state {
@@ -1859,36 +1863,26 @@ img.row__icon {
   outline-offset: -1px;
 }
 
-/* The extension keeps its own column and its own editable field. Its width is
-   content-sized (a lone `.` still occupies a caret's worth of space) and its
-   longest value is clipped by the existing `.row__extension` ellipsis rule. */
-.row__rename-extension {
-  flex: 0 1 auto;
-  min-width: 1ch;
-  max-width: 100%;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  line-height: var(--line-tight);
-  text-overflow: ellipsis;
-  user-select: text;
-}
-
-.row__rename-extension:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
-}
-
-/* Out of flow on purpose: the error sits over the row like a tooltip, so it
-   adds no grid item and changes no row geometry. `role="alert"` plus the
-   input's `aria-describedby` carry it to assistive tech regardless. */
+/* Out of flow, and deliberately NOT a child of `.row`.
+ *
+ * `.row` carries `contain: layout paint`, which clips every descendant to the
+ * row's padding box. An error placed inside a row and positioned below it
+ * (`top: 100%`) is therefore invisible — review round 1 found exactly that: the
+ * "invalid name" screenshot showed the editor holding `nested/invalid.txt` with
+ * no error text anywhere, while `toBeVisible()` passed because Playwright never
+ * looks at an ancestor's clipping.
+ *
+ * So the banner lives at the pane's `.panel__listing-viewport` level, outside
+ * every clipped subtree. `--rename-error-top` is the offset of the edited row's
+ * bottom edge within that viewport, measured by the panel; the banner hangs
+ * directly under its own row without adding a grid item or changing any row
+ * height, and `max-height` plus the viewport anchor keeps a row near the bottom
+ * from pushing it out of view. */
 .row__rename-error {
   position: absolute;
   inset-inline: var(--row-padding-x);
-  top: 100%;
-  z-index: 1;
+  top: min(var(--rename-error-top, 0px), calc(100% - 1.5rem));
+  z-index: 30;
   margin: 0;
   padding: var(--space-1) var(--space-2);
   border: 1px solid var(--accent);
@@ -1899,11 +1893,10 @@ img.row__icon {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  /* Informational only: it must never intercept a click aimed at the row it
+     annotates. */
+  pointer-events: none;
 }
-
-/* The edited row hosts an out-of-flow child; `.row` already carries
-   `contain: layout paint`, which is what keeps that from invalidating its
-   neighbours. */
 
 .row__extension,
 .row__size,

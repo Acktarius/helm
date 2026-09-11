@@ -191,11 +191,13 @@ fn to_api_category(category: CoreCategory) -> ApiCategory {
 /// deliberate — helm-api's own doc comment on the variant makes the argument
 /// ("a caller that could not learn the id would have to guess which of the
 /// queue's jobs was its own"), and the shape was pinned into the v3 schema
-/// snapshot before this signature caught up with it. Every other command
-/// answers `None`, which is the honest shape for "this changed something and
-/// has nothing to report"; a `CommandOutcome` enum of its own would strand
-/// `JobQueued` as dead wire and cost a second snapshot bump for no new
-/// information.
+/// snapshot before this signature caught up with it. `file.rename` answers the
+/// same variant for the same reason: its inline editor submits through this
+/// gateway and cannot follow a rename it cannot name (see the `file.rename`
+/// arm below). Every other command answers `None`, which is the honest shape
+/// for "this changed something and has nothing to report"; a `CommandOutcome`
+/// enum of its own would strand `JobQueued` as dead wire and cost a second
+/// snapshot bump for no new information.
 pub fn handle_command(
     workspace: &mut Workspace,
     registry: &Registry<Workspace>,
@@ -283,6 +285,23 @@ fn handle_command_core(
                 return workspace
                     .prepare_context_target(parsed)
                     .map(|scope| Some(QueryResult::ContextScope(scope)));
+            }
+            // `file.rename` answers the id of the job it queued, for the same
+            // reason `Command::SubmitJob` does: the inline rename editor
+            // submits through this gateway and can only follow its rename to a
+            // terminal outcome if core names the job. `None` is the one
+            // submission that queues nothing — an unchanged name, which the
+            // spec closes without a job.
+            if id.as_str() == "file.rename" {
+                registry.validate_args(&id, &args)?;
+                let parsed: crate::command::RenameArgs =
+                    serde_json::from_value(args).map_err(|error| CoreError::InvalidArguments {
+                        id: id.clone(),
+                        message: error.to_string(),
+                    })?;
+                return workspace
+                    .rename_captured_job(&parsed)
+                    .map(|job| job.map(QueryResult::JobQueued));
             }
             registry.dispatch(workspace, &id, args)?;
             Ok(None)
@@ -980,6 +999,30 @@ fn handle_query_core(
             Ok(QueryResult::FileOutcomeWindow(to_api_file_outcome_window(
                 &window,
             )))
+        }
+        // The inline rename editor's read-only identity evidence: a value,
+        // never an error, for an unresolved row — see
+        // `Workspace::rename_target_identity`. A superseded generation or a
+        // foreign source is refused by the comparison itself rather than by a
+        // typed error, because "this is not the object you captured" is a
+        // normal answer on the refresh path.
+        Query::RenameTargetValidate {
+            tab,
+            index,
+            generation,
+            source_id,
+            entry_token,
+        } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::RenameTarget(
+                workspace.rename_target_identity(
+                    tab,
+                    index,
+                    generation,
+                    source_id,
+                    &entry_token,
+                )?,
+            ))
         }
         Query::Commands { query } => Ok(QueryResult::Commands(commands_snapshot(
             registry,

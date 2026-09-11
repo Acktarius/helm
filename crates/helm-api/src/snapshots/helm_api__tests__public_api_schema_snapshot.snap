@@ -36,6 +36,7 @@ expression: rendered
     "query_result_pane_chrome",
     "query_result_queue_summary",
     "query_result_queue_window",
+    "query_result_rename_target",
     "query_result_selection_summary",
     "query_result_session",
     "query_result_settings",
@@ -135,6 +136,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_queue_window": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_rename_target": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_selection_summary": {
@@ -4352,6 +4356,52 @@ expression: rendered
           "enum": [
             "Connections"
           ]
+        },
+        {
+          "description": "Re-derive the object-identity token for the row at `index` in `tab` under the claimed listing `generation`/`source_id`, and answer whether it is still the SAME OBJECT the caller's `entry_token` was minted for.\n\nThis is the read-only \"is this captured row still the same object\" question. A matching basename, a matching index, or even a matching `EntryId` is never enough on its own: a freed slot is recycled by the next insert and the object that lands in it can wear the same name at the same position. The token carries the provider's `object_identity` when one exists and the slot's insert stamp otherwise, so a replacement mints a different token and this answers `same_object: false`.\n\nA stale `generation`/`source_id` answers `false` rather than resolving a superseded slot.\n\nA `&self` read: it places no cursor, writes no selection and does not reset the keyboard-range session — unlike `select.context_prepare`, the mutating command this replaced on the refresh reconciliation path.\n\nRequires a live workspace; an unknown `tab` is [`ApiErrorKind::UnknownTab`].",
+          "type": "object",
+          "required": [
+            "RenameTargetValidate"
+          ],
+          "properties": {
+            "RenameTargetValidate": {
+              "type": "object",
+              "required": [
+                "entry_token",
+                "generation",
+                "index",
+                "source_id",
+                "tab"
+              ],
+              "properties": {
+                "entry_token": {
+                  "description": "The token the caller captured when its editor opened.",
+                  "type": "string"
+                },
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "index": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "source_id": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "tab": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -4850,6 +4900,19 @@ expression: rendered
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::RenameTargetValidate`] — the identity evidence behind one captured listing row.",
+          "type": "object",
+          "required": [
+            "RenameTarget"
+          ],
+          "properties": {
+            "RenameTarget": {
+              "$ref": "#/definitions/RenameTargetIdentity"
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -4998,6 +5061,43 @@ expression: rendered
         },
         "total": {
           "description": "This view's own total — never the other view's, never a blended figure.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "RenameTargetIdentity": {
+      "description": "Object-identity evidence for one row captured from a listing window.\n\n# Why a token, and why it is opaque An inline rename draft outlives the listing it was opened on. Reattaching it after a refresh needs the answer to \"is the row at this index still the same OBJECT\", and every cheaper answer is wrong: a basename can be reused, an index is a position, and a core `EntryId` is a slot number that a later insert recycles (`crates/helm-core/src/listing.rs`). The token carries what actually identifies the object — the provider's `ObjectIdentity` when it supplies one, the slot's insert stamp otherwise — mixed with the enumeration epoch so a `Rescan` cannot resurrect a stale slot.\n\nIt is opaque on purpose: a frontend carries it back verbatim and never parses it, so core may strengthen what the token encodes (as it does when a provider starts reporting `ObjectIdentity`) without a wire change.",
+      "type": "object",
+      "required": [
+        "entry_token",
+        "generation",
+        "name",
+        "same_object",
+        "source_id"
+      ],
+      "properties": {
+        "entry_token": {
+          "description": "The opaque per-object token. Empty when `same_object` is false.",
+          "type": "string"
+        },
+        "generation": {
+          "description": "The listing generation the answer was resolved under — the value a reattached draft must carry to a later submission.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "name": {
+          "description": "The row's current basename, for copy and accessibility. Never identity.",
+          "type": "string"
+        },
+        "same_object": {
+          "description": "Whether the row addressed by the query resolved at all.\n\n`false` is not an error: it is the honest answer for an index past the end of the listing, a superseded generation, or a token that no longer matches the object now at that index. Absence is data here for exactly the reason [`QueryResult::Job`]'s `Option` documents.",
+          "type": "boolean"
+        },
+        "source_id": {
+          "description": "The listing source the answer was resolved under.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
@@ -5170,6 +5270,13 @@ expression: rendered
         "size"
       ],
       "properties": {
+        "entry_token": {
+          "description": "Opaque object-identity token for THIS row, minted by the session that produced the window — the evidence an inline single-rename draft captures and hands back to [`Query::RenameTargetValidate`].\n\nIdentity, never a name or a position: a freed listing slot is recycled by the next insert, and the object that lands in it can wear the same basename at the same index. Core mints the token (see `helm_core::session::entry_token_for`); a frontend carries it verbatim.\n\n`None` from a bare [`helm_api::WindowResult`] with no session context (the listing engine and find engine have no per-object identity of their own), and from test fixtures built by hand. A row without a token is never reattached to a draft on identity alone.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "is_dir": {
           "type": "boolean"
         },

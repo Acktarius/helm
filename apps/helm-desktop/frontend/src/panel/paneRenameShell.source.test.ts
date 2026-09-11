@@ -85,17 +85,53 @@ describe("the shell owns the one draft", () => {
     expect(shell).toContain("paneRenameStatus(renameDraft())");
   });
 
-  it("reconciles a refresh through the captured identity, not the rendered position", () => {
+  it("reconciles a refresh through a read-only object-identity query", () => {
     // The pane reports the row its window holds at the captured index; the
     // shell asks core before adopting it.
     expect(shell).toContain("onRenameRowResolved={noteRenameRow}");
+    // The captured index is absolute and the window is a bounded slice, so the
+    // pane resolves it through the shared addressing helper rather than reading
+    // it out of the slice.
+    expect(panel).toContain("addressListingRow(");
     expect(panel).toContain(
-      "props.onRenameRowResolved?.(row == null ? null : renameTarget(captured.index, row))",
+      'address.kind === "missing" ? null : renameTarget(captured.index, address.row)',
     );
     expect(shell).toContain("reconcilePaneRename(");
-    expect(shell).toContain('execute("select.context_prepare"');
-    // Core's answer must name the draft's own object, not merely resolve.
-    expect(shell).toContain("result.ContextScope.name === draft.target.name");
+    // Review round 1, finding 4: validation must not mutate cursor, marks or
+    // selection, so it uses the read-only query instead of the mutating
+    // `select.context_prepare`.
+    expect(shell).toContain("RenameTargetValidate:");
+    const confirm = shell.indexOf("async function confirmRenameContinuity");
+    expect(confirm, "the shell must have one continuity check").toBeGreaterThan(-1);
+    const confirmBody = shell.slice(confirm, confirm + 2200);
+    expect(
+      confirmBody,
+      "the refresh reconciliation path must not mutate the selection",
+    ).not.toContain("select.context_prepare");
+    expect(confirmBody).toContain("RenameTargetValidate:");
+    // The decision is the production identity check, keyed on core's token —
+    // never on the basename.
+    expect(shell).toContain("sameCapturedRenameTarget(current, answer)");
+    expect(shell).not.toContain("result.ContextScope.name === draft.target.name");
+  });
+
+  it("reveals the captured row instead of calling it missing when it scrolled away", () => {
+    // The row leaving the rendered window is not evidence it is gone: the pane
+    // reports nothing for it, and the shell's own reveal call moves the listing
+    // back so the editor can exist again.
+    expect(panel).toContain("addressListingRow(");
+    expect(panel).toContain("if (address.kind === \"reveal\") {");
+    // The revealer travels over the same pane/tab registration as the resolver.
+    expect(panel).toContain("onCleanup(publisher(props.side, props.tab, resolve, revealListingIndex))");
+    expect(panel).toContain("function revealListingIndex(index: number)");
+    expect(shell).toContain("revealRenameRow(target.pane, target.tab, target.index)");
+    expect(shell).toContain(
+      "revealRenameRow(draft.target.pane, draft.target.tab, draft.target.index)",
+    );
+    // Resume returns to the draft's own tab (and pane) first, through the
+    // existing tabstrip path.
+    expect(shell).toContain("await activateTab(draft.target.tab)");
+    expect(shell).toContain("workspaceShowsTab(draft.target.pane, draft.target.tab)");
   });
 
   it("captures the context menu's own row, not the cursor row", () => {
@@ -105,7 +141,7 @@ describe("the shell owns the one draft", () => {
     expect(shell).toContain("if (requiresInlineRename(id))");
     expect(shell).toContain("registerRenameRowResolver={registerRenameRowResolver}");
     expect(panel).toContain("props.registerRenameRowResolver");
-    expect(panel).toContain("onCleanup(publisher(props.side, props.tab, resolve))");
+    expect(panel).toContain("onCleanup(publisher(props.side, props.tab, resolve, revealListingIndex))");
   });
 
   it("routes Shift+F6 and shell chrome through one inline-rename entry point", () => {
@@ -121,17 +157,53 @@ describe("the shell owns the one draft", () => {
     expect(shell).toContain("source_id: target.source_id");
   });
 
-  it("never dispatches an empty name from the editor", () => {
-    // Core's `RenameArgs` maps a bare `exec file.rename` to an empty name and
-    // refuses it; the frontend must not be the one to send it.
-    expect(shell).toMatch(/confirmedNameArgs\(rawName\)/);
+  it("forgets the last-reported row when a draft opens or resumes", () => {
+    // A report is evidence for the draft that was live when it arrived. The
+    // second editor in a session must not be judged against the first one's
+    // row: that report can carry an older listing generation, and asking core
+    // to confirm a superseded generation refuses a row the user is looking at.
+    expect(shell).toContain("function forgetRenameRow()");
+    const open = shell.indexOf("function openInlineRename(");
+    expect(open, "the shell must have one open entry point").toBeGreaterThan(-1);
+    expect(shell.slice(open, open + 1200)).toContain("forgetRenameRow();");
+    const resume = shell.indexOf("async function resumeInlineRename(");
+    expect(resume, "the shell must have one resume entry point").toBeGreaterThan(-1);
+    expect(shell.slice(resume, resume + 2200)).toContain("forgetRenameRow();");
+  });
+
+  /**
+   * Review round 1: the previous version of this test asserted a call that
+   * lives in the mkdir/create dialog path (`submitNamedCommand`), so it did not
+   * test the editor at all. The editor does send whatever the user typed —
+   * including an empty name — and CORE refuses it, which is the spec's
+   * behaviour ("Invalid names and preflight collisions SHALL retain the draft
+   * with an accessible error"). This pins that chain instead of pretending
+   * there is a frontend guard.
+   */
+  it("submits the editor's raw text and lets core refuse an empty name", () => {
     const submit = shell.indexOf("async function submitRenameDraft");
-    expect(submit).toBeGreaterThan(-1);
-    expect(shell.slice(submit, submit + 1600)).toContain("name,");
+    expect(submit, "the shell must have one rename submission").toBeGreaterThan(-1);
+    const body = shell.slice(submit, submit + 1800);
+    // No frontend guard: the typed name goes to core verbatim.
+    expect(body).not.toMatch(/trim\(\)\.length|name\.length === 0|if \(name === ""\)/);
+    expect(body).toContain('coreCommands.execute("file.rename"');
+    expect(body).toContain("name,");
+    // A refusal from core is what keeps the draft, with the entered text.
+    expect(shell).toContain("settlePaneRename(current, err)");
+    // The named-command guard the old assertion really named is still there,
+    // on the dialog path where it belongs.
+    expect(shell).toMatch(/confirmedNameArgs\(rawName\)/);
   });
 
   it("follows the submitted job to a real outcome instead of claiming success", () => {
-    expect(shell).toContain("settlePaneRenameJob(draft, job.state as PaneRenameJobState)");
+    // Review round 1, finding 3: the state NAME is not enough. `helm-ops`
+    // reports a one-target rename that failed or was skipped as
+    // `CompletedWithErrors`, so the shell hands the whole report over and the
+    // draft module decides on the counters.
+    expect(shell).toContain("settlePaneRenameJob(draft, {");
+    expect(shell).toContain("state: job.state as PaneRenameJobState");
+    expect(shell).toContain("failure_count: job.failure_count");
+    expect(shell).toContain("skipped: job.skipped");
     // The existing queue card owns conflict resolution — no second surface.
     expect(shell).toContain("queue.job(draft.job)()");
     expect(shell).not.toContain("renameConflict");

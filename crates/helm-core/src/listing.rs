@@ -582,7 +582,12 @@ impl ListingTable {
     /// Read alongside a row, never instead of one: the row is what a caller
     /// shows, and this is what tells it whether the row is the same OBJECT it
     /// saw before. See [`Self::next_stamp`] for why a row alone cannot.
-    pub(crate) fn slot_stamp(&self, id: EntryId) -> Option<u64> {
+    ///
+    /// `pub` (not `pub(crate)`) for
+    /// [`crate::session::ListingSession::rename_target_identity`], which mints
+    /// the opaque object token an inline rename draft captures. The token is
+    /// what crosses the wire; the stamp itself stays core's.
+    pub fn slot_stamp(&self, id: EntryId) -> Option<u64> {
         let idx = id.index();
         if !*self.columns.occupied.get(idx)? {
             return None;
@@ -590,7 +595,12 @@ impl ListingTable {
         self.columns.stamps.get(idx).copied()
     }
 
-    pub(crate) fn object_identity(&self, id: EntryId) -> Option<helm_vfs::ObjectIdentity> {
+    /// The provider's [`helm_vfs::ObjectIdentity`] for the object `id` names,
+    /// or `None` when it is stale, out of range, or its provider reports no
+    /// identity. The strongest per-object evidence the listing holds; see
+    /// [`crate::session::entry_token_for`] for how the rename token prefers it
+    /// over a slot stamp.
+    pub fn object_identity(&self, id: EntryId) -> Option<helm_vfs::ObjectIdentity> {
         self.get(id)?;
         self.columns
             .object_identities
@@ -1091,6 +1101,10 @@ impl ListingTable {
             // Nor of the clipboard: `Workspace::query_list_window` is the
             // one place that decorates a pending Cut (`Row::pending_cut`).
             pending_cut: false,
+            // The object token needs the insert stamp, which this row-building
+            // helper is not handed; the session decorates it while it holds
+            // the table lock (`ListingSession::query_window_with_ids`).
+            entry_token: None,
         })
     }
 
@@ -2377,6 +2391,7 @@ mod tests {
             mtime: None,
             selected: false,
             pending_cut: false,
+            entry_token: None,
         }]);
         let id = table.id_at(0).expect("one row");
 
@@ -2421,6 +2436,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                entry_token: None,
             },
             Row {
                 name: "bbb".into(),
@@ -2431,6 +2447,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                entry_token: None,
             },
         ]);
         table.set_sort(SortKey::Size, SortDirection::Desc);
@@ -2709,6 +2726,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                entry_token: None,
             },
             Row {
                 name: "afile".into(),
@@ -2719,6 +2737,7 @@ mod tests {
                 mtime: Some(123),
                 selected: false,
                 pending_cut: false,
+                entry_token: None,
             },
         ];
         let table = ListingTable::from_rows(rows);
@@ -2743,6 +2762,7 @@ mod tests {
             mtime: None,
             selected: false,
             pending_cut: false,
+            entry_token: None,
         }];
         let mut flagged_table = ListingTable::from_rows(flagged);
         let flagged_row_ref = flagged_table
@@ -3596,6 +3616,7 @@ mod tests {
                     mtime,
                     selected: false,
                     pending_cut: false,
+                    entry_token: None,
                 })
         }
 
@@ -3813,9 +3834,11 @@ mod tests {
                 let table = ListingTable::from_rows(vec![
                     Row { name: a.clone(), size: 0, is_dir: false, is_symlink: false,
                           is_hidden: false, mtime: None, selected: false,
+                              entry_token: None,
                           pending_cut: false, },
                     Row { name: b.clone(), size: 0, is_dir: false, is_symlink: false,
                           is_hidden: false, mtime: None, selected: false,
+                              entry_token: None,
                           pending_cut: false, },
                 ]);
                 let columns = &table.columns;
@@ -3856,6 +3879,7 @@ mod tests {
                         mtime: Some((i % 4) as i64),
                         selected: false,
                         pending_cut: false,
+                        entry_token: None,
                     })
                     .collect();
 
@@ -4110,6 +4134,7 @@ mod tests {
                     mtime,
                     selected: false,
                     pending_cut: false,
+                    entry_token: None,
                 })
         }
 
@@ -4321,6 +4346,7 @@ mod tests {
                         mtime: None,
                         selected: false,
                         pending_cut: false,
+                        entry_token: None,
                     }
                 })
                 .collect()
@@ -4400,6 +4426,7 @@ mod tests {
                         mtime: None,
                         selected: false,
                         pending_cut: false,
+                        entry_token: None,
                     }));
                 }
                 assert_eq!(
@@ -4463,6 +4490,7 @@ mod tests {
                     mtime,
                     selected: false,
                     pending_cut: false,
+                    entry_token: None,
                 })
         }
 
@@ -4765,6 +4793,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                entry_token: None,
             },
             Row {
                 name: "reportx".into(),
@@ -4775,6 +4804,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                entry_token: None,
             },
             Row {
                 name: "unrelated".into(),
@@ -4785,6 +4815,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                entry_token: None,
             },
         ];
         let mut narrowed = ListingTable::from_rows(rows.clone());
@@ -4828,6 +4859,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                entry_token: None,
             })
             .collect();
 
@@ -4964,6 +4996,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                entry_token: None,
             })
         }
 

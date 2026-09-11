@@ -145,18 +145,20 @@ import { FilePanel, type RowActivateTarget } from "./panel/FilePanel";
 import { inlineRenameTestId, type RenameTarget } from "./panel/inlineRename";
 import {
   applyPaneRenameKey,
-  attachPaneRenameJob,
   beginPaneRename,
   discardPaneRenameDraft,
   paneRenameEditorFor,
   paneRenameStatus,
   reconcilePaneRename,
+  sameCapturedRenameTarget,
   resumePaneRenameDraft,
   settlePaneRenameJob,
+  settlePaneRenameSubmission,
   setPaneRenameText,
   settlePaneRename,
   suspendPaneRenameDraft,
   type PaneRenameDraft,
+  type PaneRenameContinuity,
   type PaneRenameJobState,
   type PaneRenameSuspendReason,
 } from "./panel/paneRenameDraft";
@@ -399,11 +401,12 @@ function Pane(props: {
   onRenameEditorUnmounted: () => void;
   /** The row the pane's current window holds at the captured draft index. */
   onRenameRowResolved: (row: RenameTarget | null) => void;
-  /** Register this pane/tab's row resolver; returns its cleanup. */
+  /** Register this pane/tab's row resolver and revealer; returns its cleanup. */
   registerRenameRowResolver: (
     pane: PaneSide,
     tab: number,
     resolve: (index: number) => RenameTarget | null,
+    reveal: (index: number) => void,
   ) => () => void;
   /**
    * The pane's cursor row, reported whenever it changes. The shell needs A
@@ -709,6 +712,13 @@ function App(props: AppProps) {
    * the resolver and the shell asks for the row it needs.
    */
   const renameRowResolvers = new Map<string, (index: number) => RenameTarget | null>();
+  /**
+   * Per-pane revealers, registered alongside the resolvers. Only the panel owns
+   * the scroller, so moving the listing to an absolute index is its job; only
+   * the shell knows *when* (opening or Resuming a rename, never a user scroll
+   * the draft is supposed to suspend on).
+   */
+  const renameRowRevealers = new Map<string, (index: number) => void>();
   /**
    * The row the pane's window currently holds at the draft's captured index,
    * as last reported. Reconciliation compares this against the draft's
@@ -2134,7 +2144,13 @@ function App(props: AppProps) {
     const opened = beginPaneRename(renameDraft(), target);
     if (opened.decision !== null) return;
     setMessage(null);
+    forgetRenameRow();
     setRenameDraft(opened.draft);
+    // The captured row may have scrolled out of the rendered window since the
+    // shell last heard about it (a stale chord target). The editor only exists
+    // on a rendered row, so the pane brings it back; for a row already in the
+    // window this moves nothing.
+    revealRenameRow(target.pane, target.tab, target.index);
     queueMicrotask(() => {
       document
         .querySelector<HTMLInputElement>(
@@ -2155,17 +2171,45 @@ function App(props: AppProps) {
     openInlineRename(requested ?? cursorRenameTarget());
   }
 
-  /** Register (or clear) one pane/tab's row resolver; returns its cleanup. */
+  /** Register (or clear) one pane/tab's row resolver and revealer. */
   function registerRenameRowResolver(
     pane: PaneSide,
     tab: number,
     resolve: (index: number) => RenameTarget | null,
+    reveal: (index: number) => void,
   ): () => void {
     const key = `${pane}:${tab}`;
     renameRowResolvers.set(key, resolve);
+    renameRowRevealers.set(key, reveal);
     return () => {
       if (renameRowResolvers.get(key) === resolve) renameRowResolvers.delete(key);
+      if (renameRowRevealers.get(key) === reveal) renameRowRevealers.delete(key);
     };
+  }
+
+  /**
+   * Ask the pane that renders `tab` to move its listing so the entry at
+   * `index` is inside the window. Inert when the row is already rendered — the
+   * reveal keeps the viewport still for a visible row — so opening a rename
+   * never jumps the pane.
+   */
+  function revealRenameRow(pane: PaneSide, tab: number, index: number) {
+    renameRowRevealers.get(`${pane}:${tab}`)?.(index);
+  }
+
+  /**
+   * Drop the last-reported row before a draft opens or resumes.
+   *
+   * A report is evidence *for the draft that was live when it arrived*. A new
+   * editor must not be judged against the previous draft's row: that report can
+   * carry an older listing generation than the identity the shell just
+   * captured, and asking core to confirm a superseded generation refuses a row
+   * the user is looking at — which suspends a rename that never had a chance.
+   * Clearing it makes the shell wait for the pane to say what this draft's own
+   * row is now.
+   */
+  function forgetRenameRow() {
+    if (renameRow() !== undefined) setRenameRow(undefined);
   }
 
   /**
@@ -2231,11 +2275,15 @@ function App(props: AppProps) {
         source_id: target.source_id,
         pane: target.pane,
         tab: target.tab,
+        // The object token core minted for this row. Core checks it under the
+        // same lock hold that resolves the row, so a slot recycled after the
+        // shell's own revalidation refuses instead of renaming the impostor.
+        ...(target.entry_token == null ? {} : { entry_token: target.entry_token }),
       });
       const job =
         result != null && "JobQueued" in result ? (result.JobQueued as number) : null;
       setRenameDraft((current) =>
-        current == null ? current : attachPaneRenameJob(current, job),
+        current == null ? current : settlePaneRenameSubmission(current, job),
       );
       handleExecutedCommand("file.rename");
     } catch (err) {
@@ -2248,7 +2296,36 @@ function App(props: AppProps) {
     }
   }
 
-  /** Resume the parked draft — one attempt at a time. */
+  /**
+   * Whether the workspace snapshot currently shows `pane`'s `tab` in front.
+   * `null` when the snapshot cannot answer — still loading, or in a terminal
+   * error state.
+   */
+  function workspaceShowsTab(pane: PaneSide, tab: number): boolean | null {
+    if (workspace.error != null) return null;
+    const snapshot = workspace();
+    if (snapshot == null) return null;
+    const column = pane === "left" ? snapshot.left : snapshot.right;
+    return snapshot.active_side === pane && column.active_tab === tab;
+  }
+
+  /**
+   * Resume the parked draft — one attempt at a time.
+   *
+   * Resume is a reveal, not a state flip. The draft may have parked on
+   * `pane-navigation` or `tab-navigation`, so its own tab comes back to the
+   * front first — `tab.activate` is core's command for exactly that, and
+   * activating by id makes its pane active too. The panel then scrolls the
+   * captured row back into its rendered window (the editor only exists on a
+   * row the pane is showing), and, when the listing moved underneath the
+   * draft, asks core to confirm continuity before adopting it. A draft that
+   * cannot be brought back stays parked with its text and the reason it
+   * parked for.
+   *
+   * The awaited snapshot is what keeps the reconciliation effect from
+   * suspending the restored draft right back for a disagreement core has
+   * already resolved.
+   */
   async function resumeInlineRename() {
     const draft = renameDraft();
     if (draft == null || draft.state !== "suspended" || resumeInFlight) return;
@@ -2260,6 +2337,19 @@ function App(props: AppProps) {
         );
         return;
       }
+      if (workspaceShowsTab(draft.target.pane, draft.target.tab) === false) {
+        // The existing tabstrip path: `tab.activate` brings the draft's own
+        // tab — and its pane — back to the front.
+        await activateTab(draft.target.tab);
+        await refetch();
+        if (workspaceShowsTab(draft.target.pane, draft.target.tab) !== true) return;
+      }
+      // The row may have been scrolled out of the rendered window before the
+      // draft parked; the editor only exists on a row the pane is showing, so
+      // the pane reveals the captured index first and the editor comes back
+      // when that window lands.
+      revealRenameRow(draft.target.pane, draft.target.tab, draft.target.index);
+      forgetRenameRow();
       setRenameDraft(resumePaneRenameDraft(draft));
       queueMicrotask(() => {
         document
@@ -2287,7 +2377,13 @@ function App(props: AppProps) {
     if (draft == null || draft.state !== "submitting" || draft.job == null) return;
     const job = queue.job(draft.job)();
     if (job == null) return;
-    const outcome = settlePaneRenameJob(draft, job.state as PaneRenameJobState);
+    // The whole report, not just the state name: `CompletedWithErrors` for a
+    // one-target rename means it did NOT rename, and only the counters say so.
+    const outcome = settlePaneRenameJob(draft, {
+      state: job.state as PaneRenameJobState,
+      failure_count: job.failure_count,
+      skipped: job.skipped,
+    });
     // A parked job leaves the draft exactly as it is — the existing conflict
     // card owns resolution — so the message is the only new fact.
     if (outcome.parked && outcome.message != null) setMessage(outcome.message);
@@ -2357,11 +2453,11 @@ function App(props: AppProps) {
    *
    * The captured identity is the evidence. A row at the same index means
    * nothing on its own — a recycled `<Index>` row can wear the same basename —
-   * so reattachment additionally asks core, through the same
-   * `select.context_prepare` resolution the menu uses, whether that row still
-   * resolves in the *current* generation. Only when core confirms and the
-   * identity agrees does the draft adopt the fresh generation; anything else
-   * suspends it with its text and its original target intact.
+   * so reattachment additionally asks core, through the read-only
+   * `Query::RenameTargetValidate`, whether the row's OBJECT TOKEN is still the
+   * one the draft captured. Only when core confirms and the identity agrees
+   * does the draft adopt the fresh generation; anything else suspends it with
+   * its text and its original target intact.
    */
   createEffect(() => {
     const draft = renameDraft();
@@ -2394,15 +2490,27 @@ function App(props: AppProps) {
       setRenameDraft(outcome.draft);
       return;
     }
-    // Synchronous decision first, so an unchanged row never costs a round
-    // trip; core is asked only when the identity could plausibly have moved.
+    // Synchronous decision first, so a row that provably cannot be the captured
+    // object never costs a round trip.
+    const capturedToken = draft.target.entry_token;
     if (row.generation === draft.target.generation) {
-      if (
+      const definitelyMoved =
         row.source_id !== draft.target.source_id ||
         row.name !== draft.target.name ||
-        row.is_dir !== draft.target.is_dir
-      ) {
+        row.is_dir !== draft.target.is_dir;
+      if (definitelyMoved) {
         setRenameDraft(reconcilePaneRename(draft, row, false).draft);
+        return;
+      }
+      // Nothing observably moved. Core's object token is still the deciding
+      // evidence: a DIFFERENT token is a different object at this index (a
+      // freed slot is recycled by the next insert and the replacement can wear
+      // the same basename), and a token that is missing on either side proves
+      // nothing. In both cases the draft must not stay attached on the
+      // strength of a name.
+      if (capturedToken == null || row.entry_token !== capturedToken) {
+        setRenameDraft(reconcilePaneRename(draft, row, false).draft);
+        return;
       }
       return;
     }
@@ -2411,31 +2519,73 @@ function App(props: AppProps) {
 
   /**
    * Core's authoritative answer to "is the row at the captured index still the
-   * object the draft was opened on?" — the same generation-checked resolution
-   * `select.context_prepare` performs for the context menu, asked here without
-   * selecting anything. A refusal or a different name means the draft parks.
+   * object the draft was opened on?" — a **read-only** query.
+   *
+   * This used to call `select.context_prepare`, which is not a probe: that
+   * command places the cursor and REPLACES the whole selection, hidden marks
+   * included (`crates/helm-core/src/workspace/selection.rs`). A watch-driven
+   * listing batch landing under an open editor therefore destroyed unrelated
+   * marks, contradicting the capability's "regardless of unrelated marks" and
+   * the core contract pinned by
+   * `crates/helm-core/tests/rename_captured_target.rs` ("marks are independent
+   * of the captured rename target").
+   *
+   * `Query::RenameTargetValidate` answers the same continuity question with no
+   * cursor write, no selection write and no keyboard-range reset, and it
+   * answers it by OBJECT IDENTITY: core re-derives the row's opaque token and
+   * compares it with the one the draft captured. `sameCapturedRenameTarget` is
+   * the whole decision — a matching basename is never enough.
    */
   async function confirmRenameContinuity(draft: PaneRenameDraft, row: RenameTarget) {
-    let confirmed = false;
+    const token = draft.target.entry_token;
+    let answer: PaneRenameContinuity = {
+      resolved: false,
+      pane: row.pane,
+      tab: row.tab,
+      generation: row.generation,
+      source_id: row.source_id,
+      name: row.name,
+      entry_token: "",
+    };
     try {
-      const result = await execute("select.context_prepare", {
-        index: row.index,
-        generation: row.generation,
-        source_id: row.source_id,
+      const result = await query({
+        RenameTargetValidate: {
+          tab: row.tab,
+          index: row.index,
+          generation: row.generation,
+          source_id: row.source_id,
+          entry_token: token ?? "",
+        },
+      });
+      if ("RenameTarget" in result) {
+        // Core's wire spelling is `same_object`; the shell's continuity shape
+        // names the same fact `resolved`.
+        const identity = result.RenameTarget;
+        answer = {
+          resolved: identity.same_object,
+          pane: row.pane,
+          tab: row.tab,
+          generation: identity.generation,
+          source_id: identity.source_id,
+          name: identity.name,
+          entry_token: identity.entry_token,
+        };
+      }
+    } catch {
+      answer = {
+        resolved: false,
         pane: row.pane,
         tab: row.tab,
-      });
-      confirmed =
-        result != null &&
-        "ContextScope" in result &&
-        result.ContextScope.name === draft.target.name;
-    } catch {
-      confirmed = false;
+        generation: row.generation,
+        source_id: row.source_id,
+        name: row.name,
+        entry_token: "",
+      };
     }
     const current = renameDraft();
     // Nothing to reconcile if the draft moved on while core was answering.
     if (current == null || current !== draft || current.state !== "live") return;
-    const outcome = reconcilePaneRename(current, row, confirmed);
+    const outcome = reconcilePaneRename(current, row, sameCapturedRenameTarget(current, answer));
     setRenameDraft(outcome.draft);
   }
 
@@ -3839,9 +3989,11 @@ function App(props: AppProps) {
   async function activateOpenContextMenu(id: string): Promise<boolean> {
     const intent = contextMenuIntent();
     if (intent == null) return false;
-    // Resolve the invoked row BEFORE routing: once the shell is routed, the
-    // `file.rename` handler must open the editor on that row, not on the
-    // cursor row — a right-click never moved the cursor.
+    // Resolve the invoked row BEFORE routing. The menu-open path already
+    // places the cursor on the pointed row (the `desktop-shell` requirement:
+    // publish cursor placement before the menu), so this is defence in depth —
+    // it pins the editor to the exact row the menu was invoked on rather than
+    // to whatever the cursor resolves to by the time the command routes.
     if (requiresInlineRename(id)) {
       renameTargetToOpen = resolveRenameTarget(intent.side, intent.tab, intent.index);
     }

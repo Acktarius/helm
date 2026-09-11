@@ -131,10 +131,12 @@ test.describe("V2-b complete discoverability workflows in packaged WebKit", () =
 
     await openContextMenu(page, "right", fixture.payloadName);
     await page.getByTestId("context-menu-file-rename").click();
-    const renamePrompt = page.locator('[role="dialog"][aria-label="Rename"]');
-    await expect(renamePrompt).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
-    await renamePrompt.locator(".name-prompt__input").fill(fixture.renamedName);
-    await renamePrompt.locator(".name-prompt__btn--primary").click();
+    // Context-menu Rename edits the row's filename inline (the name prompt
+    // dialog was replaced by `pane-inline-rename`).
+    const renameEditor = page.getByTestId("pane-right-inline-rename");
+    await expect(renameEditor).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
+    await renameEditor.fill(fixture.renamedName);
+    await page.keyboard.press("Enter");
     const renamedPath = join(fixture.destinationDir, fixture.renamedName);
     await expectBytes(renamedPath, fixture.payloadBytes);
     await expect
@@ -222,10 +224,8 @@ test.describe("V2-b complete discoverability workflows in packaged WebKit", () =
     await page.keyboard.press("Tab");
     await moveCursorTo(page, "right", fixture.payloadName);
     await page.keyboard.press("Shift+F6");
-    const renamePrompt = page.locator('[role="dialog"][aria-label="Rename"]');
-    await expect(renamePrompt.locator(".name-prompt__input")).toBeFocused({
-      timeout: ASSERT_TIMEOUT_MS,
-    });
+    const renamePrompt = page.getByTestId("pane-right-inline-rename");
+    await expect(renamePrompt).toBeFocused({ timeout: ASSERT_TIMEOUT_MS });
     await page.keyboard.press("Control+A");
     await page.keyboard.type(fixture.renamedName);
     await page.keyboard.press("Enter");

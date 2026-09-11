@@ -882,6 +882,36 @@ pub enum Query {
     /// data, not an error. Requires a live workspace
     /// ([`ApiErrorKind::NoWorkspace`] otherwise).
     Connections,
+    /// Re-derive the object-identity token for the row at `index` in `tab`
+    /// under the claimed listing `generation`/`source_id`, and answer whether
+    /// it is still the SAME OBJECT the caller's `entry_token` was minted for.
+    ///
+    /// This is the read-only "is this captured row still the same object"
+    /// question. A matching basename, a matching index, or even a matching
+    /// `EntryId` is never enough on its own: a freed slot is recycled by the
+    /// next insert and the object that lands in it can wear the same name at
+    /// the same position. The token carries the provider's `object_identity`
+    /// when one exists and the slot's insert stamp otherwise, so a
+    /// replacement mints a different token and this answers
+    /// `same_object: false`.
+    ///
+    /// A stale `generation`/`source_id` answers `false` rather than resolving
+    /// a superseded slot.
+    ///
+    /// A `&self` read: it places no cursor, writes no selection and does not
+    /// reset the keyboard-range session — unlike `select.context_prepare`, the
+    /// mutating command this replaced on the refresh reconciliation path.
+    ///
+    /// Requires a live workspace; an unknown `tab` is
+    /// [`ApiErrorKind::UnknownTab`].
+    RenameTargetValidate {
+        tab: TabId,
+        index: u64,
+        generation: u64,
+        source_id: u64,
+        /// The token the caller captured when its editor opened.
+        entry_token: String,
+    },
 }
 
 /// The answer to a [`Query`] — one variant per `Query` case, so a transport
@@ -987,6 +1017,44 @@ pub enum QueryResult {
     MultiRenamePreview(MultiRenamePreviewResult),
     /// Answers [`Query::Connections`] — saved connections with status flags.
     Connections(Vec<ConnectionInfo>),
+    /// Answers [`Query::RenameTargetValidate`] — the identity evidence behind
+    /// one captured listing row.
+    RenameTarget(RenameTargetIdentity),
+}
+
+/// Object-identity evidence for one row captured from a listing window.
+///
+/// # Why a token, and why it is opaque
+/// An inline rename draft outlives the listing it was opened on. Reattaching
+/// it after a refresh needs the answer to "is the row at this index still the
+/// same OBJECT", and every cheaper answer is wrong: a basename can be reused,
+/// an index is a position, and a core `EntryId` is a slot number that a later
+/// insert recycles (`crates/helm-core/src/listing.rs`). The token carries what
+/// actually identifies the object — the provider's `ObjectIdentity` when it
+/// supplies one, the slot's insert stamp otherwise — mixed with the
+/// enumeration epoch so a `Rescan` cannot resurrect a stale slot.
+///
+/// It is opaque on purpose: a frontend carries it back verbatim and never
+/// parses it, so core may strengthen what the token encodes (as it does when
+/// a provider starts reporting `ObjectIdentity`) without a wire change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RenameTargetIdentity {
+    /// Whether the row addressed by the query resolved at all.
+    ///
+    /// `false` is not an error: it is the honest answer for an index past the
+    /// end of the listing, a superseded generation, or a token that no longer
+    /// matches the object now at that index. Absence is data here for exactly
+    /// the reason [`QueryResult::Job`]'s `Option` documents.
+    pub same_object: bool,
+    /// The listing generation the answer was resolved under — the value a
+    /// reattached draft must carry to a later submission.
+    pub generation: u64,
+    /// The listing source the answer was resolved under.
+    pub source_id: u64,
+    /// The row's current basename, for copy and accessibility. Never identity.
+    pub name: String,
+    /// The opaque per-object token. Empty when `same_object` is false.
+    pub entry_token: String,
 }
 
 /// Known current reachability of a Location or saved connection.
@@ -1516,6 +1584,21 @@ pub struct Row {
     /// stays pending — see `helm_core::workspace::reconcile`.
     #[serde(default)]
     pub pending_cut: bool,
+    /// Opaque object-identity token for THIS row, minted by the session that
+    /// produced the window — the evidence an inline single-rename draft
+    /// captures and hands back to [`Query::RenameTargetValidate`].
+    ///
+    /// Identity, never a name or a position: a freed listing slot is recycled
+    /// by the next insert, and the object that lands in it can wear the same
+    /// basename at the same index. Core mints the token (see
+    /// `helm_core::session::entry_token_for`); a frontend carries it verbatim.
+    ///
+    /// `None` from a bare [`helm_api::WindowResult`] with no session context
+    /// (the listing engine and find engine have no per-object identity of their
+    /// own), and from test fixtures built by hand. A row without a token is
+    /// never reattached to a draft on identity alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_token: Option<String>,
 }
 
 /// Lifecycle of a tab's provider enumeration — wire mirror of core's
@@ -3112,6 +3195,7 @@ pub struct PublicApiSurface {
     pub query_result_find: QueryResult,
     pub query_result_multi_rename_preview: QueryResult,
     pub query_result_connections: QueryResult,
+    pub query_result_rename_target: QueryResult,
     pub event: Event,
     pub event_job: Event,
     pub job_submission: JobSubmission,
@@ -3226,6 +3310,7 @@ mod tests {
                 mtime: Some(1_700_000_000),
                 selected: false,
                 pending_cut: false,
+                entry_token: Some("oid:0000000000000001".into()),
             }],
             total: 1,
             generation: 7,
@@ -3359,6 +3444,7 @@ mod tests {
             mtime: None,
             selected: true,
             pending_cut: true,
+            entry_token: Some("oid:0000000000000001".into()),
         };
         let json = serde_json::to_string(&row).expect("Row should serialize");
         let round_tripped: Row = serde_json::from_str(&json).expect("Row should deserialize");
@@ -3855,6 +3941,7 @@ mod tests {
                     mtime: Some(1_700_000_000),
                     selected: true,
                     pending_cut: true,
+                    entry_token: Some("oid:0000000000000001".into()),
                 }],
                 total: 1,
                 generation: 5,
@@ -4239,6 +4326,7 @@ mod tests {
                         mtime: None,
                         selected: false,
                         pending_cut: false,
+                        entry_token: Some("oid:0000000000000001".into()),
                     }],
                     total: 1,
                     generation: 2,
@@ -4263,6 +4351,13 @@ mod tests {
                     apply_job_completed: false,
                 },
             ),
+            query_result_rename_target: QueryResult::RenameTarget(RenameTargetIdentity {
+                same_object: true,
+                generation: 5,
+                source_id: 3,
+                name: "readme.md".into(),
+                entry_token: "oid:0000000000000001".into(),
+            }),
             query_result_connections: QueryResult::Connections(vec![
                 ConnectionInfo {
                     nickname: "nas".into(),
@@ -4331,6 +4426,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                entry_token: Some("oid:0000000000000001".into()),
             },
             path: VPathRepr::from("/docs"),
             provider_kind: ProviderKind::Virtual,

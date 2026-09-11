@@ -122,10 +122,33 @@ mod pending_cut_identity_tests {
             "fixture must stay in the same enumeration"
         );
         if replacement == "a" {
+            // The recycled slot holds a row whose user-visible metadata is
+            // byte-for-byte the one that was there before, so nothing a
+            // frontend can see distinguishes them — which is exactly why
+            // identity has to come from elsewhere. `entry_token` IS that
+            // "elsewhere": it is the identity evidence the row carries, so the
+            // two rows are compared with it stripped (proving the rest is
+            // identical) and then its difference is asserted on its own (the
+            // proof the fix depends on).
             let after = ws.find_tab(tab).expect("tab").query_window(0, 10);
+            let strip = |mut rows: Vec<helm_api::Row>| {
+                for row in rows.iter_mut() {
+                    row.entry_token = None;
+                }
+                rows
+            };
             assert_eq!(
-                before.rows, after.rows,
+                strip(before.rows.clone()),
+                strip(after.rows.clone()),
                 "identical row metadata cannot prove identity"
+            );
+            assert!(
+                before.rows[0].entry_token.is_some() && after.rows[0].entry_token.is_some(),
+                "a session window must carry an object token for every row"
+            );
+            assert_ne!(
+                before.rows[0].entry_token, after.rows[0].entry_token,
+                "the replacement object must not carry the captured object's token"
             );
         }
         (ws, tab, export)

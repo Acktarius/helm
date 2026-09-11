@@ -208,6 +208,62 @@ export function placeRows<T>(
 }
 
 /**
+ * The row at an absolute listing index, or `null` when this window omits it.
+ *
+ * A `Query::ListWindow` answer is a bounded slice that begins at the request's
+ * `offset`, so `rows[i]` is the entry at listing index `offset + i` — not at
+ * `i`. Reading a window by an absolute index (`rows.at(index)`) is therefore
+ * correct only while the offset happens to be zero: past the first screen it
+ * returns a *different* row, and past the slice it returns nothing. The cursor's
+ * index and a rename draft's captured index are both absolute, so both are
+ * resolved through here.
+ */
+export function rowAtListingIndex<T>(
+  rows: readonly T[],
+  offset: number,
+  index: number,
+): T | null {
+  const relative = index - offset;
+  if (relative < 0 || relative >= rows.length) {
+    return null;
+  }
+  return rows[relative] ?? null;
+}
+
+/**
+ * Where a rename draft's captured row is, from one rendered window's point of
+ * view.
+ *
+ * - `row` — the window holds the captured index, so there is evidence to act
+ *   on.
+ * - `reveal` — the listing still reaches that index but this window does not
+ *   hold it: the row was scrolled out of the rendered slice, which is what
+ *   scrolling an open editor away looks like. The pane must move the listing
+ *   back before anything can be said about the row — it is *not* evidence the
+ *   row is gone, and suspending on it is what stranded Resume.
+ * - `missing` — the index is past the listing's own end, the one answer that
+ *   really means the captured row is no longer there.
+ */
+export type ListingRowAddress<T> =
+  | { kind: "row"; row: T }
+  | { kind: "reveal" }
+  | { kind: "missing" };
+
+/** Address `index` against one window — see {@link ListingRowAddress}. */
+export function addressListingRow<T>(
+  rows: readonly T[],
+  offset: number,
+  index: number,
+  total: number,
+): ListingRowAddress<T> {
+  const row = rowAtListingIndex(rows, offset, index);
+  if (row != null) {
+    return { kind: "row", row };
+  }
+  return index < total ? { kind: "reveal" } : { kind: "missing" };
+}
+
+/**
  * Scroll offset that reveals `cursorIndex` with minimum viewport movement.
  *
  * The viewport stays fixed while the cursor is inside the symmetric safe

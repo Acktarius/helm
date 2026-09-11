@@ -120,4 +120,21 @@ describe("Enter ownership vs pane item activation", () => {
     expect(h.fed).toEqual([]);
     expect(h.executed).toEqual([]);
   });
+
+  // pane-inline-rename task 3.3. The inline rename editor's input is the
+  // "editable text input" above, and the panel's own key handler consumes
+  // Enter before the shell sees it. This is the discriminating half of the
+  // pair: outside an editor the SAME key and the SAME row must still launch.
+  it("feeds pane Enter from a non-editable row target, so the launcher keeps working", async () => {
+    const h = harness();
+    const prevented = { count: 0 };
+
+    await routeKeyDown(
+      { ...enterEvent(prevented), target: { tagName: "DIV" } },
+      h.deps,
+    );
+
+    expect(h.fed, "Enter outside the editor reaches the activation feed").toHaveLength(1);
+    expect(h.executed).toEqual(["file.activate"]);
+  });
 });

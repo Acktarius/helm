@@ -87,6 +87,13 @@ impl Panel {
     }
 
     fn exec(&mut self, id: &str, args: Value) -> Result<(), ApiError> {
+        self.exec_outcome(id, args).map(|_| ())
+    }
+
+    /// The same dispatch, answering what `Command::Execute` answered — the
+    /// `Option<QueryResult>` a frontend reads to learn whether a job was
+    /// queued and which one it was.
+    fn exec_outcome(&mut self, id: &str, args: Value) -> Result<Option<QueryResult>, ApiError> {
         handle_command(
             &mut self.ws,
             &self.registry,
@@ -95,7 +102,6 @@ impl Panel {
                 args,
             },
         )
-        .map(|_| ())
     }
 
     fn window(&mut self, pane: PaneSide) -> WindowResult {
@@ -565,5 +571,73 @@ fn missing_name_is_an_argument_error() {
     assert!(
         panel.settle().is_empty(),
         "no argument shape may queue a rename job"
+    );
+}
+
+/// `Command::Execute "file.rename"` names the job it queued.
+///
+/// The shell's inline editor submits through this gateway and can only follow
+/// its rename to a terminal outcome if core answers with the id — a frontend
+/// that cannot learn the id would hold a draft in `submitting` with nothing to
+/// wait for, which is exactly the invisible blocker this pins shut. The id is
+/// checked against the queue rather than merely "some number", and the rename
+/// itself is checked to have landed, so an `Ok(Some(_))` carrying the wrong
+/// job or no work at all cannot pass.
+#[test]
+fn rename_names_the_job_it_queued() {
+    let mut panel = Panel::open();
+    panel.focus("alpha.txt");
+
+    let outcome = panel
+        .exec_outcome("file.rename", json!({ "name": "alpha.renamed" }))
+        .expect("file.rename must dispatch");
+
+    let Some(QueryResult::JobQueued(job)) = outcome else {
+        panic!("file.rename must name the job it queued, got {outcome:?}");
+    };
+
+    let jobs = panel.settle();
+    assert_eq!(jobs.len(), 1, "exactly one rename job, got {jobs:?}");
+    assert_eq!(
+        jobs[0].id, job,
+        "the answered id must be the queued rename's own job, not another one"
+    );
+    assert_eq!(jobs[0].state, JobState::Completed, "{jobs:?}");
+    assert_eq!(
+        panel.names(LEFT),
+        vec!["alpha.renamed", "beta.txt", "gamma.log", "nested"],
+        "the answered job really was the rename"
+    );
+}
+
+/// `Command::Execute "file.rename"` answers `Ok(None)` for the one submission
+/// that queues nothing: the destination name is the source's own name.
+///
+/// This is the other half of the frontend contract above. A shell reads
+/// "no job" as a terminal outcome (the spec's "Unchanged names SHALL close
+/// without a job"), so an unchanged name must not start answering with a job
+/// id — and, just as importantly, a real rename must not start answering
+/// `None` again.
+#[test]
+fn an_unchanged_name_answers_without_a_job() {
+    let mut panel = Panel::open();
+    panel.focus("alpha.txt");
+
+    let outcome = panel
+        .exec_outcome("file.rename", json!({ "name": "alpha.txt" }))
+        .expect("an unchanged name is not an error");
+
+    assert!(
+        outcome.is_none(),
+        "an unchanged name queues nothing, so there is no job to name; got {outcome:?}"
+    );
+    assert!(
+        panel.settle().is_empty(),
+        "an unchanged name must queue no job"
+    );
+    assert_eq!(
+        panel.names(LEFT),
+        vec!["alpha.txt", "beta.txt", "gamma.log", "nested"],
+        "an unchanged name writes nothing"
     );
 }

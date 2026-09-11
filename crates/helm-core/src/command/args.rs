@@ -802,7 +802,12 @@ pub struct NameArgs {
 /// three other commands' public arg schemas. Same optional-field conventions
 /// as [`FileActivateArgs`] — `index` is the position in the rendered view,
 /// `generation`/`source_id` are the listing identity that position belongs to,
-/// and `pane`/`tab` say which column and tab captured it.
+/// and `pane`/`tab` say which column and tab captured it. `entry_token` is the
+/// opaque object token core mints onto the listing row (`Row::entry_token`) and
+/// [`Query::RenameTargetValidate`] re-derives for that row, checked under the
+/// same lock hold that resolves the row so a slot recycled
+/// between the frontend's own revalidation and this dispatch cannot be renamed
+/// in the captured object's place.
 ///
 /// Omitted identity keeps the historical meaning exactly: rename the entry
 /// under the cursor of the active tab. That is what `helm-cli`, the TUI and
@@ -823,6 +828,8 @@ pub struct RenameArgs {
     pub pane: Option<PaneSide>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_token: Option<String>,
 }
 
 /// Same optional-field conventions as [`FileActivateArgs`], and the same
@@ -853,6 +860,8 @@ impl<'de> Deserialize<'de> for RenameArgs {
             pane: Option<PaneSide>,
             #[serde(default)]
             tab: Option<u64>,
+            #[serde(default)]
+            entry_token: Option<String>,
         }
         let raw = Option::<Raw>::deserialize(deserializer)?;
         let raw = raw.ok_or_else(|| serde::de::Error::custom("missing field `name`"))?;
@@ -863,6 +872,7 @@ impl<'de> Deserialize<'de> for RenameArgs {
             source_id: raw.source_id,
             pane: raw.pane,
             tab: raw.tab,
+            entry_token: raw.entry_token,
         })
     }
 }

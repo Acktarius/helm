@@ -4817,6 +4817,7 @@ mod tests {
                 mtime: None,
                 selected,
                 pending_cut,
+                entry_token: None,
             }
         }
         fn marker(row: &Row) -> String {
@@ -8955,6 +8956,7 @@ auto_reconnect = true
                         mtime: None,
                         selected: false,
                         pending_cut: false,
+                        entry_token: None,
                     })
                     .collect(),
                 total,
@@ -11692,6 +11694,7 @@ auto_reconnect = true
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                entry_token: None,
             })
             .collect();
         let window = WindowResult {

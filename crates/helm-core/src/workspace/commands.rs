@@ -806,6 +806,21 @@ fn view_mode_from_arg(mode: ViewModeArg) -> ViewerMode {
 /// Interior NUL bytes are refused with the same rule set: they are not a
 /// legal component on any platform this ships on, and they survive
 /// `OsString` round-trips to fail later and less clearly.
+///
+/// # The two cross-platform refusals (deliberate, and documented in
+/// `docs/running-helm.md`)
+///
+/// **`\` is refused on every platform**, including Unix where it is a legal
+/// filename character. Helm is one product with one name grammar: a name that
+/// works in the Linux build and is refused by the Windows build (where `\` is
+/// a path separator) is a portability trap, not a feature, and the refusal is
+/// cheap to explain. The `entry_token`/captured-identity path does not change
+/// this — the name is validated before any row is resolved.
+///
+/// **Whitespace-only is refused; leading/trailing whitespace is not.** `"  "`
+/// names nothing a person can find again, while `" x "` is a legal,
+/// intentionally-padded filename. The asymmetry is the point, not an
+/// oversight, so it is pinned by a test rather than "fixed".
 fn validate_rename_basename(name: &str) -> Result<VfsName> {
     let invalid = name.is_empty()
         || name.trim().is_empty()
@@ -1011,6 +1026,22 @@ impl Workspace {
     ///
     /// [`Session::resolve_context_row`]: crate::session::ListingSession::resolve_context_row
     pub(crate) fn rename_captured(&mut self, args: &RenameArgs) -> Result<()> {
+        self.rename_captured_job(args).map(|_| ())
+    }
+
+    /// [`Self::rename_captured`], answering the id of the job it queued.
+    ///
+    /// `None` is the one submission that queues nothing: `from == to`, the
+    /// unchanged name that closes the editor without a job. Naming the id is
+    /// what lets `Command::Execute "file.rename"` answer
+    /// [`helm_api::QueryResult::JobQueued`], the same shape
+    /// `Command::SubmitJob` already returns, so a frontend can follow the
+    /// rename it submitted to a real terminal outcome. The registry path
+    /// keeps the `Result<()>` wrapper because it has nowhere to report an id.
+    pub(crate) fn rename_captured_job(
+        &mut self,
+        args: &RenameArgs,
+    ) -> Result<Option<helm_api::JobId>> {
         let new_name = validate_rename_basename(&args.name)?;
         if let Some(pane) = args.pane {
             if pane != self.active_side() {
@@ -1033,6 +1064,7 @@ impl Workspace {
                 cursor_epoch,
                 args.generation,
                 args.source_id,
+                args.entry_token.as_deref(),
             )?;
             let mut from = self.active_tab_path();
             from.push(VfsName::from(row.name.as_str()));
@@ -1050,9 +1082,13 @@ impl Workspace {
         // edit" answer. Checked after identity validation so a stale scope
         // still refuses rather than closing silently.
         if from == to {
-            return Ok(());
+            return Ok(None);
         }
-        self.submit_job(helm_ops::JobRequest::Rename { from, to })
+        self.submit_job_returning_id(
+            helm_ops::JobRequest::Rename { from, to },
+            helm_ops::ConflictPolicy::Ask,
+        )
+        .map(Some)
     }
 
     /// Start one recovered queued job — the registry path onto the same
