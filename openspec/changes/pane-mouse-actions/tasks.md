@@ -17,7 +17,7 @@ Implementation pending. Dependencies and decisions are in [design.md](design.md)
 ## 3. Product verification and delivery
 
 - [x] 3.1 Prove captured nested destinations through helm-cli/queued operations, asserting resulting paths and bytes rather than success text.
-- [x] 3.2 Use native background left/right clicks and every offered menu action in empty/six/10,000-file fixtures; check Properties acts on the folder and Copy marks remain separate.
+- [x] 3.2 Use native background left/right clicks and every offered menu action in empty/six/10,000-file fixtures (in the 10,000-file fixture a full page of rows covers the scroller, so no background point is reachable — recorded as `no-reachable-background-10k`; menu targeting is still checked there); check Properties acts on the folder and Copy marks remain separate.
 - [x] 3.3 Use native internal Copy/Shift-Move and external OS drops onto child directories, ordinary files and background; verify destination disk paths and modifier feedback. External drops need a foreign X client as the drag source: build the operator-approved (2026-09-11) e2e-only GTK drag-source helper on the `gtk` crate helm-desktop already uses (offers `text/uri-list`, driven by the existing XTest pointer helper), rather than substituting synthetic events.
 - [x] 3.4 Repeat wheel, arrows, Home/End, PageUp/PageDown and resize at 1280×800 and 1024×640; record current-row visibility and active pane, including small text-scaled layouts.
 - [x] 3.5 Run narrow affected tests and formatting/clippy; update drag/navigation docs and shared snapshots/consumers where required, then record actual e2e outcomes and screenshots.

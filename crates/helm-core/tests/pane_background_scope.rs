@@ -373,6 +373,39 @@ fn folder_scope_ignores_mark_changes_but_refuses_after_a_tab_change() {
 }
 
 #[test]
+fn folder_scope_survives_a_listing_generation_change_from_sorting() {
+    let mut ws = open_fake("/left");
+    let registry = build_registry().unwrap();
+    let token = prepare_folder(&mut ws, &registry)["token"]
+        .as_u64()
+        .unwrap();
+
+    // A row scope refuses a new generation (`selection_context.rs`), because the
+    // row it named may have moved. A folder scope must not: the folder is the
+    // same folder however its rows are ordered or restreamed, and refusing here
+    // would break the folder menu on any sorting or still-streaming directory.
+    let generation_before = window(&ws, PaneSide::Left).generation;
+    exec(
+        &mut ws,
+        &registry,
+        "view.sort",
+        json!({ "key": "Size", "direction": "Desc" }),
+    );
+    let generation_after = window(&ws, PaneSide::Left).generation;
+    assert_ne!(
+        generation_after, generation_before,
+        "sort must change generation, or this test proves nothing"
+    );
+
+    exec(
+        &mut ws,
+        &registry,
+        "select.context_validate",
+        json!({ "token": token }),
+    );
+}
+
+#[test]
 fn a_navigated_pane_refuses_the_folder_scope_instead_of_redirecting() {
     let mut ws = open_fake("/left");
     let registry = build_registry().unwrap();

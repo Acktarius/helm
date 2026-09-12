@@ -7,7 +7,7 @@ The desktop SHALL open a folder context menu when the user right-clicks pane bac
 - **Actions:** its roster SHALL contain only folder actions: Paste, New Folder, New File, Refresh, Sort By and folder Properties. It SHALL NOT contain row actions.
 - **Registry:** titles and shortcut hints SHALL come from the current `Query::Commands` result, following the same omission and unbound-hint rules as the file-row menu.
 - **Captured folder:** the menu SHALL act on the folder scope captured when it opened, and SHALL re-validate that scope before running any action.
-- **Unavailable actions:** an action that cannot run SHALL be shown disabled with a visible reason.
+- **Unavailable actions:** an action the desktop already knows cannot run when the menu opens — for example Paste while the clipboard is busy — SHALL be shown disabled with a visible reason. An action whose failure is only knowable once attempted SHALL stay enabled and report that failure through the normal error path, matching the file-row menu.
 - **Keyboard and dismissal:** the menu SHALL follow the existing context-menu keyboard, viewport and dismissal conventions.
 
 #### Scenario: Background right-click opens folder actions only
@@ -15,7 +15,7 @@ The desktop SHALL open a folder context menu when the user right-clicks pane bac
 - **THEN** a menu opens that offers folder actions for the current folder, no row actions appear, and the marks are unchanged
 
 #### Scenario: Unavailable action explains itself
-- **WHEN** a folder action cannot currently run
+- **WHEN** a folder action is already known to be unavailable as the menu opens
 - **THEN** it is shown disabled with a reason instead of being hidden or failing silently
 
 #### Scenario: Stale folder menu refuses
