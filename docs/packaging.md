@@ -63,6 +63,12 @@ Tauri's `bundle.icon` list supplies the default window icon and the Linux,
 Windows, and macOS bundle/installer icons. The release workflow uses that same
 configuration; it has no separate installer artwork override.
 
+Linux also sets the native GTK window icon list explicitly at startup (32, 64,
+128 and 256 pixels). This makes the taskbar icon available in direct `cargo run`
+builds without installing a launcher, and lets the desktop choose a matching size.
+On X11, verify a running window with
+`python3 scripts/check-taskbar-icon.py WINDOW_ID` (find its ID with `xwininfo`).
+
 Regenerate all platform assets from the repository root (Node/npm and
 `rsvg-convert` required):
 

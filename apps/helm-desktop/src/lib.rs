@@ -59,6 +59,8 @@ mod state;
 #[cfg(test)]
 mod test_support;
 mod webkit;
+#[cfg(target_os = "linux")]
+mod window_icon;
 
 pub use e2e_bridge::{bridge_compiled_in, SOCKET_PATH};
 pub use error::ShellError;
@@ -141,6 +143,8 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
         .manage(drag_drop::DragState::default())
         .setup(move |app| {
             drag_drop::setup(app).map_err(std::io::Error::other)?;
+            #[cfg(target_os = "linux")]
+            window_icon::setup(app)?;
             events::spawn_pump(app.handle().clone());
             match mode {
                 acceptance::AutorunMode::Acceptance => {
