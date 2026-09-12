@@ -189,7 +189,13 @@ impl Panel {
     }
 
     fn pane_path(&self, pane: PaneSide) -> String {
-        self.ws.column(pane).active().path().to_string()
+        self.ws
+            .column(pane)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path()
+            .to_string()
     }
 
     /// The destination a drop over `pane`'s background captures.
@@ -705,7 +711,7 @@ impl Disk {
         json!({
             "pane": "right",
             "tab": tab.id().get(),
-            "path": tab.path().to_string(),
+            "path": tab.file().expect("file fixture").path().to_string(),
             "source_id": window.source_id,
             "row": {
                 "index": index,

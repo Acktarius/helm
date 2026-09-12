@@ -262,6 +262,7 @@ impl Workspace {
             self.mounts.unmount(&mount_at);
         }
         self.mounts.mount(mount_at, provider);
+        self.remote_route_identities.remove(&location.id);
         self.remote_locations.insert(location.id.clone(), location);
         Ok(())
     }
@@ -337,8 +338,16 @@ impl Workspace {
             None => Location::sftp(&opts.username, &opts.host, opts.port, &opts.remote_root),
         };
         let id = location.id.clone();
+        let identity = helm_api::RemoteRouteIdentity::Sftp {
+            host: opts.host.clone(),
+            port: opts.port,
+            username: opts.username.clone(),
+            root: opts.remote_root.clone(),
+            relative_path: String::new(),
+        };
         let provider = SftpProvider::connect(opts).map_err(CoreError::Vfs)?;
         self.register_remote(location, Arc::new(provider))?;
+        self.remote_route_identities.insert(id.clone(), identity);
 
         if let Some(secret) = password_to_store {
             if let Err(err) = self.credentials.set(SFTP_SERVICE, &account, &secret) {
@@ -640,8 +649,20 @@ mod tests {
     ) -> Workspace {
         let ws = Workspace::new_with_drives(mounts(vfs), vp(left), vp(right), drives)
             .expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws
     }
 
@@ -767,9 +788,20 @@ mod tests {
 
         ws.open_location(&id, PaneSide::Left)
             .expect("open must succeed");
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/mnt/nas"));
         assert_eq!(
-            ws.column(PaneSide::Right).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/mnt/nas")
+        );
+        assert_eq!(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp("/home"),
             "other pane must stay put"
         );
@@ -794,7 +826,14 @@ mod tests {
             matches!(&err, CoreError::UnknownLocation(id) if id == "loc:/no/such"),
             "expected UnknownLocation, got {err:?}"
         );
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/home"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/home")
+        );
     }
 
     #[test]
@@ -857,7 +896,14 @@ mod tests {
             matches!(&err, CoreError::InvalidArguments { id, .. } if id == "locations.open"),
             "expected InvalidArguments, got {err:?}"
         );
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/")
+        );
     }
 
     #[test]
@@ -890,7 +936,14 @@ mod tests {
         registry
             .dispatch(&mut ws, "locations.open", json!({"id": id, "pane": "left"}))
             .expect("locations.open must be wired");
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/mnt/nas"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/mnt/nas")
+        );
     }
 
     #[test]
@@ -997,18 +1050,35 @@ mod tests {
 
         ws.open_location(&remote.id, PaneSide::Left)
             .expect("open remote");
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &mount);
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &mount
+        );
 
-        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         let names: Vec<_> = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .view_ids()
             .into_iter()
             .filter_map(|id| {
                 ws.column(PaneSide::Left)
                     .active()
+                    .file()
+                    .expect("file fixture")
                     .session()
                     .entry(id)
                     .map(|row| row.name)
@@ -1100,16 +1170,26 @@ mod tests {
         assert_eq!(remote.kind, LocationKind::Remote);
 
         ws.open_location(&id, PaneSide::Left).expect("open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         let names: Vec<_> = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .view_ids()
             .into_iter()
             .filter_map(|id| {
                 ws.column(PaneSide::Left)
                     .active()
+                    .file()
+                    .expect("file fixture")
                     .session()
                     .entry(id)
                     .map(|row| row.name)
@@ -1151,14 +1231,33 @@ mod tests {
             .find(|l| l.kind == LocationKind::Remote)
             .expect("remote");
         assert_eq!(
-            ws.column(PaneSide::Right).active().path(),
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &VPath::from_os_path(&remote.root).expect("path")
         );
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/"));
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/")
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         assert!(ws
             .column(PaneSide::Right)
             .active()
+            .file()
+            .expect("file fixture")
             .query_window(0, 16)
             .rows
             .iter()

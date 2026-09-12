@@ -66,11 +66,26 @@ mod pending_cut_identity_tests {
         mounts.mount(vp("/"), vfs.clone());
         let mut ws = Workspace::new(mounts, vp("/src"), vp("/dst")).expect("workspace");
         let tab = ws.column(PaneSide::Left).active().id();
-        until(|| ws.find_tab(tab).expect("tab").query_window(0, 10).total == 2);
-        let before = ws.find_tab(tab).expect("tab").query_window(0, 10);
+        until(|| {
+            ws.find_tab(tab)
+                .expect("tab")
+                .file()
+                .expect("file fixture")
+                .query_window(0, 10)
+                .total
+                == 2
+        });
+        let before = ws
+            .find_tab(tab)
+            .expect("tab")
+            .file()
+            .expect("file fixture")
+            .query_window(0, 10);
         let (old_ids, epoch) = ws
             .find_tab(tab)
             .expect("tab")
+            .file()
+            .expect("file fixture")
             .session()
             .resolve_basenames(&["a"]);
         let export = FileExport {
@@ -102,7 +117,15 @@ mod pending_cut_identity_tests {
             path: vp("/src/a"),
             kind: WatchEventKind::Deleted,
         });
-        until(|| ws.find_tab(tab).expect("tab").query_window(0, 10).total == 1);
+        until(|| {
+            ws.find_tab(tab)
+                .expect("tab")
+                .file()
+                .expect("file fixture")
+                .query_window(0, 10)
+                .total
+                == 1
+        });
         let destination = format!("/src/{replacement}");
         vfs.rename(&vp("/donor"), &vp(&destination), RenameOptions::default())
             .expect("replacement");
@@ -110,10 +133,20 @@ mod pending_cut_identity_tests {
             path: vp(&destination),
             kind: WatchEventKind::Created,
         });
-        until(|| ws.find_tab(tab).expect("tab").query_window(0, 10).total == 2);
+        until(|| {
+            ws.find_tab(tab)
+                .expect("tab")
+                .file()
+                .expect("file fixture")
+                .query_window(0, 10)
+                .total
+                == 2
+        });
         let (new_ids, new_epoch) = ws
             .find_tab(tab)
             .expect("tab")
+            .file()
+            .expect("file fixture")
             .session()
             .resolve_basenames(&[replacement]);
         assert_eq!(old_ids, new_ids, "fixture must recycle the staged slot");
@@ -130,7 +163,12 @@ mod pending_cut_identity_tests {
             // two rows are compared with it stripped (proving the rest is
             // identical) and then its difference is asserted on its own (the
             // proof the fix depends on).
-            let after = ws.find_tab(tab).expect("tab").query_window(0, 10);
+            let after = ws
+                .find_tab(tab)
+                .expect("tab")
+                .file()
+                .expect("file fixture")
+                .query_window(0, 10);
             let strip = |mut rows: Vec<helm_api::Row>| {
                 for row in rows.iter_mut() {
                     row.entry_token = None;
@@ -475,7 +513,7 @@ impl Workspace {
         let window = match (tab.find_view(), self.find_session.as_ref()) {
             (Some(_), Some(session)) => session.query_window(0, 0),
             (Some(_), None) => return Err(CoreError::NothingChosen),
-            (None, _) => tab.query_window(0, 0),
+            (None, _) => tab.file()?.query_window(0, 0),
         };
         self.export_files(
             window.source_id,
@@ -497,7 +535,9 @@ impl Workspace {
     /// paste of it must still be single-use) with no pending rows at all,
     /// which is the same fail-closed direction the rest of this change takes.
     fn stage_pending_cut(&mut self, export: &FileExport) {
-        let tab = self.column(export.pane).active();
+        let Ok(tab) = self.column(export.pane).active().file() else {
+            return;
+        };
         let tab_id = tab.id();
         let epoch = tab.enumeration_epoch();
         let sources: HashSet<String> = export
@@ -548,6 +588,9 @@ impl Workspace {
             return Vec::new();
         }
         let Some(found) = self.find_tab(tab) else {
+            return Vec::new();
+        };
+        let Ok(found) = found.file() else {
             return Vec::new();
         };
         if found.enumeration_epoch() != pending.epoch
@@ -674,24 +717,26 @@ impl Workspace {
             (base, vec![name])
         } else {
             // Bound the chosen set BEFORE collecting its ids or names.
-            let count = if tab.selection().is_empty() {
+            let count = if tab.file()?.selection().is_empty() {
                 1
             } else {
-                tab.selection().len()
+                tab.file()?.selection().len()
             };
             check_count(count)?;
-            let ids: Vec<_> = if !tab.selection().is_empty() {
-                tab.selection().iter().copied().collect()
+            let ids: Vec<_> = if !tab.file()?.selection().is_empty() {
+                tab.file()?.selection().iter().copied().collect()
             } else if fallback_index.is_none() {
-                tab.cursor().into_iter().collect()
+                tab.file()?.cursor().into_iter().collect()
             } else {
                 Vec::new()
             };
-            let mut names = tab.export_names(source_id, generation, &ids, fallback_index)?;
+            let mut names =
+                tab.file()?
+                    .export_names(source_id, generation, &ids, fallback_index)?;
             names.sort();
-            (tab.path().clone(), names)
+            (tab.file()?.path().clone(), names)
         };
-        let directory = exact_path(tab.path())?;
+        let directory = exact_path(tab.file()?.path())?;
         // Includes envelope, scalar fields and punctuation. Every repeated path
         // and escaped name is charged below, before retaining another entry.
         let mut bytes = 256;
@@ -748,15 +793,15 @@ impl Workspace {
     /// whatever the pane shows now.
     pub(crate) fn export_folder(&self, folder: &FolderTarget) -> Result<FileExport> {
         let tab = self.column(folder.pane).active();
-        let session = tab.session();
+        let session = tab.file()?.session();
         if tab.id() != folder.tab
             || session.source_id() != folder.source_id
             || tab.find_view().is_some()
-            || exact_path(tab.path())? != folder.path
+            || exact_path(tab.file()?.path())? != folder.path
         {
             return Err(CoreError::ContextScopeStale);
         }
-        let path = tab.path();
+        let path = tab.file()?.path();
         let repr = exact_path(path)?;
         let name = match path.segments().last() {
             Some(name) => name
@@ -812,7 +857,7 @@ impl Workspace {
         args: Option<crate::command::TransferArgs>,
     ) -> Result<VPath> {
         let Some(destination) = args.and_then(|args| args.destination) else {
-            return Ok(self.other_pane_path());
+            return self.other_pane_path();
         };
         if destination.pane == self.active_side() {
             return Err(CoreError::InvalidArguments {
@@ -840,17 +885,17 @@ impl Workspace {
     /// and self-descendant checks stay in the operation engine.
     pub(crate) fn resolve_drop_destination(&self, destination: &FileDestination) -> Result<VPath> {
         let tab = self.column(destination.pane).active();
-        let session = tab.session();
+        let session = tab.file()?.session();
         if tab.id() != destination.tab
             || tab.find_view().is_some()
-            || exact_path(tab.path())? != destination.path
+            || exact_path(tab.file()?.path())? != destination.path
             || destination
                 .source_id
                 .is_some_and(|expected| expected != session.source_id())
         {
             return Err(CoreError::ContextScopeStale);
         }
-        let folder = tab.path().clone();
+        let folder = tab.file()?.path().clone();
         let Some(row) = &destination.row else {
             return Ok(folder);
         };

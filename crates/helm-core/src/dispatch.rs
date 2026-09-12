@@ -231,13 +231,21 @@ fn handle_command_core(
             workspace.launch_file_application(request_id, application)?;
             Ok(None)
         }
+        Command::NavigateRoute { pane, route } => {
+            workspace.navigate_route(pane, route)?;
+            Ok(None)
+        }
+        Command::SetCatalogueCursor { pane, cursor } => {
+            workspace.set_catalogue_cursor(pane, cursor)?;
+            Ok(None)
+        }
         Command::Navigate { path } => {
             let target = VPath::parse(path.as_str())?;
             workspace.navigate(workspace.active_side(), target)?;
             Ok(None)
         }
         Command::SetSort { key, direction } => {
-            workspace.set_sort(to_core_sort_key(key), to_core_sort_direction(direction));
+            workspace.set_sort(to_core_sort_key(key), to_core_sort_direction(direction))?;
             Ok(None)
         }
         Command::SetFilter { pattern } => {
@@ -252,7 +260,7 @@ fn handle_command_core(
         // `crate::session::ListingSession::cancel_enumeration`'s
         // terminal-phase guard.
         Command::CancelListing => {
-            workspace.cancel_active_enumeration();
+            workspace.cancel_active_enumeration()?;
             Ok(None)
         }
         Command::Execute { id, args } => {
@@ -1607,32 +1615,27 @@ fn to_api_chord_resolution(resolution: Resolution) -> ApiChordResolution {
 /// computed by [`crate::session::ListingSession::query_window`] with `len =
 /// 0`, which short-circuits before materializing any rows).
 fn tab_snapshot(workspace: &Workspace, tab: &Tab, find_total: Option<u64>) -> TabSnapshot {
-    let (sort_key, sort_direction) = tab.session().sort();
-    // A fed tab's snapshot describes the find overlay: `total` is the find
-    // hit count (keeping the invariant that it matches what `ListWindow`
-    // serves for this tab), not the listing underneath.
-    let find_total = if tab.find_view().is_some() {
-        find_total
-    } else {
-        None
-    };
+    let file = tab.file().ok();
+    let sort = file.map(|file| file.session().sort());
+    let find_total = tab.find_view().and(find_total);
     TabSnapshot {
         tab: tab.id(),
-        path: tab.path().display().into(),
-        sort_key: to_api_sort_key(sort_key),
-        sort_direction: to_api_sort_direction(sort_direction),
-        filter: tab.session().filter(),
-        total: find_total.unwrap_or_else(|| tab.session().query_window(0, 0).total),
-        listing_kind: if find_total.is_some() {
-            helm_api::ListingKind::FindResults
-        } else {
-            helm_api::ListingKind::Directory
-        },
-        // Bounded and read-only: one verification of this tab's single
-        // previous-copy snapshot, under one listing lock, answering the same
-        // question `select.restore_previous` would. Nothing about the
-        // snapshot itself crosses the wire (repo rule P1).
-        restore_previous_available: workspace.can_restore_previous_selection(tab.id()),
+        route: tab.route(),
+        path: file.map(|file| file.path().display().into()),
+        sort_key: sort.map(|(key, _)| to_api_sort_key(key)),
+        sort_direction: sort.map(|(_, direction)| to_api_sort_direction(direction)),
+        filter: file.and_then(|file| file.session().filter()),
+        total: file
+            .map(|file| find_total.unwrap_or_else(|| file.session().query_window(0, 0).total)),
+        listing_kind: file.map(|_| {
+            if find_total.is_some() {
+                helm_api::ListingKind::FindResults
+            } else {
+                helm_api::ListingKind::Directory
+            }
+        }),
+        restore_previous_available: file.is_some()
+            && workspace.can_restore_previous_selection(tab.id()),
     }
 }
 
@@ -1926,16 +1929,8 @@ fn to_api_connection_kind(kind: CoreConnectionKind) -> ApiConnectionKind {
 fn tab_history_snapshot(workspace: &Workspace) -> TabHistory {
     let history = workspace.column(workspace.active_side()).active().history();
     TabHistory {
-        back: history
-            .back()
-            .iter()
-            .map(|p| VPathRepr::from(p.display()))
-            .collect(),
-        forward: history
-            .forward()
-            .iter()
-            .map(|p| VPathRepr::from(p.display()))
-            .collect(),
+        back: history.back().to_vec(),
+        forward: history.forward().to_vec(),
     }
 }
 
@@ -2408,8 +2403,20 @@ mod dispatch_tests {
 
     fn workspace(vfs: FakeVfs, left: &str, right: &str) -> Workspace {
         let ws = Workspace::new(mounts(vfs), vp(left), vp(right)).expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws
     }
 
@@ -2602,8 +2609,20 @@ mod dispatch_tests {
         let clock = LocalTestClock::new();
         let mut ws = Workspace::new_with_clock(table, vp("/"), vp("/"), Arc::new(clock.clone()))
             .expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         assert_eq!(ws.active_side(), PaneSide::Left);
 
         let registry = build_registry().expect("registry must build");
@@ -2635,6 +2654,8 @@ mod dispatch_tests {
             let phase = ws
                 .column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .enumeration_phase();
             if phase == CoreEnumerationPhase::Stalled || Instant::now() >= deadline {
@@ -2715,8 +2736,21 @@ mod dispatch_tests {
         )
         .expect("Navigate dispatch should succeed");
 
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a/sub"));
-        wait_complete(ws.column(PaneSide::Left).active().session());
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/a/sub")
+        );
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         let tab_id = ws.column(PaneSide::Left).active().id();
         let window = expect_window(
             handle_query(
@@ -2775,7 +2809,11 @@ mod dispatch_tests {
         .expect("Execute dispatch should succeed");
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp("/a"),
             "Execute(nav.parent) must really move the active tab"
         );
@@ -3067,13 +3105,20 @@ mod dispatch_tests {
         let bbb_id = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .id_at(1)
             .expect("bbb.txt at index 1");
         {
             let tab = ws.column_mut(PaneSide::Left).active_mut();
-            tab.set_cursor(Some(bbb_id));
-            tab.selection_mut().insert(bbb_id);
+            tab.file_mut()
+                .expect("file fixture")
+                .set_cursor(Some(bbb_id));
+            tab.file_mut()
+                .expect("file fixture")
+                .selection_mut()
+                .insert(bbb_id);
         }
 
         let window = expect_window(
@@ -3112,7 +3157,13 @@ mod dispatch_tests {
         let tab_id = ws.column(PaneSide::Left).active().id();
 
         ws.parent().expect("parent must succeed");
-        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         let window = expect_window(
             handle_query(
@@ -3148,11 +3199,15 @@ mod dispatch_tests {
         let drop_id = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .id_at(0)
             .expect("drop.txt at index 0 (name asc)");
         ws.column_mut(PaneSide::Left)
             .active_mut()
+            .file_mut()
+            .expect("file fixture")
             .set_cursor(Some(drop_id));
 
         handle_command(
@@ -3330,12 +3385,26 @@ mod dispatch_tests {
         };
         assert_eq!(snapshot.active_side, PaneSide::Left);
         assert_eq!(snapshot.left.tabs.len(), 1);
-        assert_eq!(snapshot.left.tabs[0].path.as_str(), "/a");
+        assert_eq!(
+            snapshot.left.tabs[0]
+                .path
+                .as_ref()
+                .expect("file snapshot")
+                .as_str(),
+            "/a"
+        );
         assert_eq!(snapshot.left.tabs[0].filter.as_deref(), Some("one"));
-        assert_eq!(snapshot.left.tabs[0].total, 1);
+        assert_eq!(snapshot.left.tabs[0].total, Some(1));
         assert_eq!(snapshot.left.active_tab, snapshot.left.tabs[0].tab);
         assert_eq!(snapshot.right.tabs.len(), 1);
-        assert_eq!(snapshot.right.tabs[0].path.as_str(), "/b");
+        assert_eq!(
+            snapshot.right.tabs[0]
+                .path
+                .as_ref()
+                .expect("file snapshot")
+                .as_str(),
+            "/b"
+        );
         assert_eq!(snapshot.right.tabs[0].filter, None);
     }
 
@@ -3446,8 +3515,20 @@ mod dispatch_tests {
             DriveCache::new(Box::new(probe)),
         )
         .expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         let expected = ws.list_locations(false);
         assert!(
@@ -3571,8 +3652,20 @@ mod dispatch_tests {
             DriveCache::new(Box::new(probe)),
         )
         .expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         let registry = build_registry().expect("registry must build");
         let keymap = test_keymap();
 
@@ -3696,8 +3789,20 @@ mod dispatch_tests {
             DriveCache::new(Box::new(probe)),
         )
         .expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws.set_connection_store(conn_store);
 
         let creds = Arc::new(FakeCredentialStore::new());
@@ -3975,8 +4080,20 @@ mod dispatch_tests {
             DriveCache::new(Box::new(probe)),
         )
         .expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws.set_connection_store(conn_store);
 
         let listed: Vec<_> = ws.list_locations(false);
@@ -4084,8 +4201,16 @@ mod dispatch_tests {
             QueryResult::TabHistory(history) => history,
             other => panic!("expected QueryResult::TabHistory, got {other:?}"),
         };
-        let back: Vec<&str> = history.back.iter().map(|p| p.as_str()).collect();
-        let forward: Vec<&str> = history.forward.iter().map(|p| p.as_str()).collect();
+        let back: Vec<&str> = history
+            .back
+            .iter()
+            .map(|p| p.file_path().expect("file history fixture"))
+            .collect();
+        let forward: Vec<&str> = history
+            .forward
+            .iter()
+            .map(|p| p.file_path().expect("file history fixture"))
+            .collect();
         assert_eq!(
             back,
             vec!["/a", "/b"],
@@ -4124,8 +4249,16 @@ mod dispatch_tests {
             QueryResult::TabHistory(history) => history,
             other => panic!("expected QueryResult::TabHistory, got {other:?}"),
         };
-        let back: Vec<&str> = history.back.iter().map(|p| p.as_str()).collect();
-        let forward: Vec<&str> = history.forward.iter().map(|p| p.as_str()).collect();
+        let back: Vec<&str> = history
+            .back
+            .iter()
+            .map(|p| p.file_path().expect("file history fixture"))
+            .collect();
+        let forward: Vec<&str> = history
+            .forward
+            .iter()
+            .map(|p| p.file_path().expect("file history fixture"))
+            .collect();
         assert!(
             back.is_empty(),
             "after history_back from /b to /a the back stack must be empty, got {back:?}"
@@ -4201,18 +4334,35 @@ mod dispatch_tests {
     fn set_cursor_named(ws: &mut Workspace, name: &str) {
         let side = ws.active_side();
         let tab = ws.column(side).active();
-        let total = tab.session().query_window(0, u32::MAX).total;
+        let total = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .query_window(0, u32::MAX)
+            .total;
         let mut found = None;
         for i in 0..total {
-            if let Some(id) = tab.session().id_at(i) {
-                if tab.session().entry(id).map(|r| r.name).as_deref() == Some(name) {
+            if let Some(id) = tab.file().expect("file fixture").session().id_at(i) {
+                if tab
+                    .file()
+                    .expect("file fixture")
+                    .session()
+                    .entry(id)
+                    .map(|r| r.name)
+                    .as_deref()
+                    == Some(name)
+                {
                     found = Some(id);
                     break;
                 }
             }
         }
         let id = found.unwrap_or_else(|| panic!("entry `{name}` not in listing"));
-        ws.column_mut(side).active_mut().set_cursor(Some(id));
+        ws.column_mut(side)
+            .active_mut()
+            .file_mut()
+            .expect("file fixture")
+            .set_cursor(Some(id));
     }
 
     fn expect_view(result: QueryResult) -> helm_api::ViewResult {
@@ -4808,12 +4958,13 @@ mod dispatch_tests {
             .iter()
             .find(|t| t.tab == right_tab)
             .expect("right tab in snapshot");
-        assert_eq!(left.listing_kind, helm_api::ListingKind::FindResults);
+        assert_eq!(left.listing_kind, Some(helm_api::ListingKind::FindResults));
         assert_eq!(
-            left.total, 2,
+            left.total,
+            Some(2),
             "a fed tab's snapshot total is the find hit count, matching its window"
         );
-        assert_eq!(right.listing_kind, helm_api::ListingKind::Directory);
+        assert_eq!(right.listing_kind, Some(helm_api::ListingKind::Directory));
     }
 
     /// frontend-api: mid-walk find query reports incomplete (no wall-clock sleep —
@@ -4837,8 +4988,20 @@ mod dispatch_tests {
             Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>,
         );
         let mut ws = Workspace::new(table, vp("/"), vp("/")).expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         let registry = build_registry().expect("registry must build");
         let keymap = test_keymap();
 
@@ -4970,8 +5133,20 @@ mod dispatch_tests {
         let mut table = MountTable::new();
         table.mount(VPath::from_segments(Vec::new()), Arc::clone(&provider));
         let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         let journal_dir = tempfile::tempdir().expect("journal directory");
         let engine = helm_ops::Engine::open_with_provider_identity(
             provider,
@@ -5092,8 +5267,20 @@ mod dispatch_tests {
         let mut table = MountTable::new();
         table.mount(VPath::from_segments(Vec::new()), Arc::clone(&provider));
         let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         let journal_dir = tempfile::tempdir().expect("journal directory");
         let engine = helm_ops::Engine::open_with_provider_identity(
             provider,
@@ -6729,7 +6916,13 @@ mod dispatch_tests {
         .expect("tab.new");
         handle_command(&mut ws, &registry, Command::Navigate { path: "/b".into() })
             .expect("navigate new tab to /b");
-        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         handle_command(
             &mut ws,
@@ -6817,8 +7010,20 @@ mod dispatch_tests {
             vp(dir),
         )
         .expect("restore");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         // Deliberately do NOT call apply_pending_session_rebinds — the query
         // path must apply settled rebinds on its own.
         let registry = build_registry().expect("registry must build");
@@ -6913,7 +7118,13 @@ mod dispatch_tests {
         .expect("tab.new");
         handle_command(&mut ws, &registry, Command::Navigate { path: "/b".into() })
             .expect("navigate");
-        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         handle_command(
             &mut ws,
@@ -6986,8 +7197,22 @@ mod dispatch_tests {
             vp("/safe"),
         )
         .expect("reopen");
-        wait_complete(reopened.column(PaneSide::Left).active().session());
-        wait_complete(reopened.column(PaneSide::Right).active().session());
+        wait_complete(
+            reopened
+                .column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            reopened
+                .column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         let after = match handle_query(Some(&mut reopened), &registry, &keymap, Query::Session)
             .expect("query after reopen")

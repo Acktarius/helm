@@ -153,7 +153,12 @@ impl Wire {
     /// The source pane's window WITHOUT going through `Query::ListWindow`, so
     /// reading it never reconciles. See this file's module docs.
     fn peek(&self) -> WindowResult {
-        self.ws.column(PaneSide::Left).active().query_window(0, 256)
+        self.ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .query_window(0, 256)
     }
 
     /// The source pane's window through the wire — the panel poll, which is
@@ -295,14 +300,23 @@ impl Wire {
     /// an id that no longer names a row, which is what "the cursor was left
     /// alone" has to be asserted on once its entry is gone.
     fn cursor_id(&self) -> Option<EntryId> {
-        self.ws.column(PaneSide::Left).active().cursor()
+        self.ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .cursor()
     }
 
     /// The name of the row the source pane's cursor is on, or `None` when
     /// there is no cursor or its id no longer names a row.
     fn cursor_name(&self) -> Option<String> {
         let tab = self.ws.column(PaneSide::Left).active();
-        tab.session().entry(tab.cursor()?).map(|row| row.name)
+        tab.file()
+            .expect("file fixture")
+            .session()
+            .entry(tab.file().expect("file fixture").cursor()?)
+            .map(|row| row.name)
     }
 
     /// Put the cursor on `name`, exactly as a click on that rendered row does.
@@ -1083,6 +1097,8 @@ fn a_rescan_between_capture_and_completion_leaves_the_replacement_unmarked() {
         .ws
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .session()
         .enumeration_epoch();
     script.emit(helm_vfs::WatchEvent {
@@ -1093,6 +1109,8 @@ fn a_rescan_between_capture_and_completion_leaves_the_replacement_unmarked() {
         wire.ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .enumeration_epoch()
             > epoch_before
@@ -1930,12 +1948,19 @@ fn a_tab_that_navigated_away_while_the_job_ran_is_not_pulled_back() {
         wire.ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .is_complete()
     });
     wire.poll();
     assert_eq!(
-        wire.ws.column(PaneSide::Left).active().path(),
+        wire.ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
         &elsewhere,
         "completion must leave the tab where the user navigated it"
     );
@@ -2027,6 +2052,8 @@ fn a_rescan_between_submission_and_completion_never_reapplies_an_old_epoch_curso
         .ws
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .session()
         .enumeration_epoch();
     script.emit(helm_vfs::WatchEvent {
@@ -2037,6 +2064,8 @@ fn a_rescan_between_submission_and_completion_never_reapplies_an_old_epoch_curso
         wire.ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .enumeration_epoch()
             > epoch_before

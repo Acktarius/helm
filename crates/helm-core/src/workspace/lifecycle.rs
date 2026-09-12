@@ -18,7 +18,16 @@ impl Workspace {
     /// cursor, and selection (both start empty, same as any freshly opened
     /// tab).
     pub fn new_tab(&mut self, side: PaneSide) -> Result<()> {
-        let path = self.column(side).active().path().clone();
+        let route = self.column(side).active().route();
+        if !matches!(route, helm_api::PaneRoute::File { .. }) {
+            let id = self.alloc_tab_id();
+            let mut tab = Tab::catalogue(id, route)?;
+            tab.clear_network_origin();
+            self.column_mut(side).push_tab(tab);
+            self.mark_session_dirty();
+            return Ok(());
+        }
+        let path = self.column(side).active().file()?.path().clone();
         let locations = self.cached_drive_locations();
         let session = open_session(&self.mounts, &path, &self.clock, &locations)?;
         // workspace-session spec, Task 5.4 (show_hidden) + Task 6.3 (sort
@@ -48,7 +57,11 @@ impl Workspace {
         }
         let id = self.alloc_tab_id();
         self.bus.spawn_pump(side, id, session.events());
-        self.column_mut(side).push_tab(Tab::new(id, path, session));
+        let mut tab = Tab::new(id, path, session);
+        if let helm_api::PaneRoute::File { remote, .. } = route {
+            tab.set_remote_identity(remote);
+        }
+        self.column_mut(side).push_tab(tab);
         self.mark_session_dirty();
         Ok(())
     }
@@ -239,8 +252,20 @@ mod tests {
 
     fn workspace(vfs: FakeVfs, left: &str, right: &str) -> Workspace {
         let ws = Workspace::new(mounts(vfs), vp(left), vp(right)).expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws
     }
 
@@ -256,7 +281,10 @@ mod tests {
         let column = ws.column(PaneSide::Left);
         assert_eq!(column.tabs().len(), 2);
         assert_eq!(column.active_index(), 1);
-        assert_eq!(column.active().path(), &vp("/a"));
+        assert_eq!(
+            column.active().file().expect("file fixture").path(),
+            &vp("/a")
+        );
     }
 
     /// Task 4.2: `tab.new` must thread the workspace's cached `Location`
@@ -357,7 +385,13 @@ mod tests {
             drives,
         )
         .expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         // Warm the drive cache so `cached_drive_locations` sees the Network
         // entry (classification only ever reads this cache, never probes).
@@ -383,6 +417,8 @@ mod tests {
                 || ws
                     .column(PaneSide::Right)
                     .active()
+                    .file()
+                    .expect("file fixture")
                     .session()
                     .enumeration_phase()
                     == crate::EnumerationPhase::Stalled,
@@ -396,7 +432,7 @@ mod tests {
                     .column(PaneSide::Left)
                     .tab(1)
                     .expect("tab 1")
-                    .session()
+                    .file().expect("file fixture").session()
                     .enumeration_phase()
                     == crate::EnumerationPhase::Stalled,
                 POLL_TIMEOUT,
@@ -413,7 +449,13 @@ mod tests {
         let vfs = FakeVfs::builder().dir("/a").build();
         let mut ws = workspace(vfs, "/a", "/a");
         ws.new_tab(PaneSide::Left).expect("new tab must succeed");
-        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         let old_tab_id = ws.column(PaneSide::Left).tab(0).expect("tab 0").id();
         let new_tab_id = ws.column(PaneSide::Left).tab(1).expect("tab 1").id();
@@ -428,6 +470,8 @@ mod tests {
         assert_eq!(
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .query_window(0, 10)
                 .total,
@@ -437,6 +481,8 @@ mod tests {
             ws.column(PaneSide::Left)
                 .tab(0)
                 .expect("tab 0")
+                .file()
+                .expect("file fixture")
                 .session()
                 .filter(),
             None,
@@ -461,6 +507,8 @@ mod tests {
         assert_eq!(
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .query_window(0, 10)
                 .total,
@@ -481,15 +529,28 @@ mod tests {
         ws.set_settings_store(store);
 
         ws.new_tab(PaneSide::Left).expect("new tab must succeed");
-        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         assert!(
-            ws.column(PaneSide::Left).active().session().show_hidden(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session()
+                .show_hidden(),
             "a newly created tab must adopt the configured show_hidden default"
         );
         assert_eq!(
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .query_window(0, 10)
                 .total,
@@ -500,6 +561,8 @@ mod tests {
             !ws.column(PaneSide::Left)
                 .tab(0)
                 .expect("tab 0")
+                .file()
+                .expect("file fixture")
                 .session()
                 .show_hidden(),
             "the pre-existing tab must not be retroactively rewritten"
@@ -525,11 +588,19 @@ mod tests {
             .file("/a/c-mid.txt", 50)
             .build();
         let mut ws = workspace(vfs, "/a", "/a");
-        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         let pre_existing_names = |ws: &Workspace| -> Vec<String> {
             ws.column(PaneSide::Left)
                 .tab(0)
                 .expect("tab 0")
+                .file()
+                .expect("file fixture")
                 .session()
                 .query_window(0, 10)
                 .rows
@@ -557,16 +628,29 @@ mod tests {
         ws.set_settings_store(store);
 
         ws.new_tab(PaneSide::Left).expect("new tab must succeed");
-        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().session().sort(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session()
+                .sort(),
             (SortKey::Size, SortDirection::Desc),
             "a newly created tab must adopt the configured sort default"
         );
         let new_tab_names: Vec<String> = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .query_window(0, 10)
             .rows
@@ -602,7 +686,14 @@ mod tests {
             crate::error::CoreError::LastTabInColumn { side: "left" }
         ));
         assert_eq!(ws.column(PaneSide::Left).tabs().len(), 1);
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/a")
+        );
     }
 
     #[test]
@@ -765,12 +856,24 @@ mod tests {
         ws.cursor_to(1).expect("place left cursor");
         ws.toggle_selection().expect("select left cursor");
         ws.new_tab(PaneSide::Left).expect("new left tab");
-        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws.cursor_to(0).expect("place other left cursor");
 
         // Give both right tabs distinguishable cursor/selection state too.
         ws.new_tab(PaneSide::Right).expect("new right tab");
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws.set_active_side(PaneSide::Right);
         ws.cursor_to(1).expect("place right foreground cursor");
         ws.toggle_selection()
@@ -788,9 +891,9 @@ mod tests {
                     .map(|tab| {
                         (
                             tab.id(),
-                            tab.path().clone(),
-                            tab.cursor(),
-                            tab.selection().clone(),
+                            tab.file().expect("file fixture").path().clone(),
+                            tab.file().expect("file fixture").cursor(),
+                            tab.file().expect("file fixture").selection().clone(),
                         )
                     })
                     .collect::<Vec<_>>()

@@ -33,6 +33,8 @@ fn workspace() -> Workspace {
     while !workspace
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .session()
         .is_complete()
     {
@@ -46,6 +48,8 @@ fn cursor_name(workspace: &Workspace) -> Option<String> {
     let window = workspace
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .query_window(0, u32::MAX);
     window
         .cursor_index
@@ -56,7 +60,12 @@ fn cursor_name(workspace: &Workspace) -> Option<String> {
 #[test]
 fn generation_coherence_window_rows_and_generation_share_one_observation() {
     let workspace = workspace();
-    let session = workspace.column(PaneSide::Left).active().session();
+    let session = workspace
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file fixture")
+        .session();
     let before = session.query_window(0, u32::MAX);
 
     arm_window_snapshot_try_lock_interleave();
@@ -89,6 +98,8 @@ fn generation_coherence_cursor_check_and_resolution_share_one_observation() {
     let rendered = workspace
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .query_window(0, u32::MAX);
     let seed_name = "bravo.txt";
     let seed_index = rendered
@@ -121,6 +132,8 @@ fn generation_coherence_cursor_check_and_resolution_share_one_observation() {
     let actual = workspace
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .session()
         .generation();
     assert_eq!(

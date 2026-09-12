@@ -15,13 +15,13 @@ impl Workspace {
         let tab = self
             .find_tab_mut(tab)
             .ok_or(CoreError::UnknownTab(tab.get()))?;
-        Ok(tab.selection_summary())
+        Ok(tab.file_mut()?.selection_summary())
     }
 
     /// Instrumented walk count for the summary path. Repeat queries that
     /// hit the revision-keyed cache do not increase this.
     pub fn selection_summary_scan_count(&self, tab: TabId) -> Result<u64> {
         let tab = self.find_tab(tab).ok_or(CoreError::UnknownTab(tab.get()))?;
-        Ok(tab.selection_summary_scan_count())
+        Ok(tab.file()?.selection_summary_scan_count())
     }
 }

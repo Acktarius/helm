@@ -18,6 +18,8 @@ fn wait_complete(workspace: &Workspace) {
     while !workspace
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .session()
         .is_complete()
     {
@@ -98,14 +100,20 @@ fn large_selection_survives_window_changes_without_exporting_ids() {
         workspace
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .query_window(0, 40),
         workspace
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .query_window(4_980, 40),
         workspace
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .query_window(9_960, 40),
     ];
     for window in &windows {
@@ -147,6 +155,8 @@ fn filtered_and_unknown_entries_stay_truthful() {
     let (ids, _epoch) = workspace
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .session()
         .resolve_basenames(&["empty_known", "sized_dir"]);
     let empty_id = ids[0].expect("empty_known id");
@@ -154,6 +164,8 @@ fn filtered_and_unknown_entries_stay_truthful() {
     let handle = workspace
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .session()
         .directory_size_handle();
     handle.apply(empty_id, 0);
@@ -176,6 +188,8 @@ fn filtered_and_unknown_entries_stay_truthful() {
     let window = workspace
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .query_window(0, 32);
     let visible_selected = window.rows.iter().filter(|row| row.selected).count() as u64;
     assert_eq!(visible_selected, 1);

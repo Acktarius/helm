@@ -179,7 +179,10 @@ mod tests {
         let column = PaneColumn::new(PaneSide::Left, tab(1, "/a"));
         assert_eq!(column.tabs().len(), 1);
         assert_eq!(column.active_index(), 0);
-        assert_eq!(column.active().path(), &vp("/a"));
+        assert_eq!(
+            column.active().file().expect("file fixture").path(),
+            &vp("/a")
+        );
     }
 
     #[test]
@@ -188,7 +191,10 @@ mod tests {
         column.push_tab(tab(2, "/b"));
         assert_eq!(column.tabs().len(), 2);
         assert_eq!(column.active_index(), 1);
-        assert_eq!(column.active().path(), &vp("/b"));
+        assert_eq!(
+            column.active().file().expect("file fixture").path(),
+            &vp("/b")
+        );
     }
 
     #[test]
@@ -216,7 +222,10 @@ mod tests {
             .expect_err("must refuse to empty the column");
         assert!(matches!(err, CoreError::LastTabInColumn { side: "right" }));
         assert_eq!(column.tabs().len(), 1, "the tab must still be there");
-        assert_eq!(column.active().path(), &vp("/a"));
+        assert_eq!(
+            column.active().file().expect("file fixture").path(),
+            &vp("/a")
+        );
     }
 
     #[test]
@@ -247,7 +256,10 @@ mod tests {
             1,
             "removing a tab before the active one must shift the active index left"
         );
-        assert_eq!(column.active().path(), &vp("/c"));
+        assert_eq!(
+            column.active().file().expect("file fixture").path(),
+            &vp("/c")
+        );
     }
 
     #[test]
@@ -261,7 +273,10 @@ mod tests {
             .expect("closing the active tab must succeed");
         assert_eq!(column.tabs().len(), 1);
         assert_eq!(column.active_index(), 0);
-        assert_eq!(column.active().path(), &vp("/a"));
+        assert_eq!(
+            column.active().file().expect("file fixture").path(),
+            &vp("/a")
+        );
     }
 
     #[test]
@@ -273,7 +288,10 @@ mod tests {
 
         column.close_tab(2).expect("closing index 2 must succeed");
         assert_eq!(column.active_index(), 0, "active tab wasn't touched");
-        assert_eq!(column.active().path(), &vp("/a"));
+        assert_eq!(
+            column.active().file().expect("file fixture").path(),
+            &vp("/a")
+        );
     }
 
     #[test]
@@ -287,7 +305,10 @@ mod tests {
 
         assert_eq!(column.tabs().len(), 1);
         assert_eq!(column.active_index(), 0);
-        assert_eq!(column.active().path(), &vp("/b"));
+        assert_eq!(
+            column.active().file().expect("file fixture").path(),
+            &vp("/b")
+        );
     }
 
     /// The never-empty invariant: `close_others` on a single-tab column is a
@@ -299,6 +320,9 @@ mod tests {
         column.close_others();
 
         assert_eq!(column.tabs().len(), 1);
-        assert_eq!(column.active().path(), &vp("/a"));
+        assert_eq!(
+            column.active().file().expect("file fixture").path(),
+            &vp("/a")
+        );
     }
 }

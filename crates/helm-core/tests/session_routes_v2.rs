@@ -161,11 +161,39 @@ fn assert_typed_remote_decoy_refused(position: &str) -> Result<(), Box<dyn std::
         .build();
     let mut mounts = MountTable::new();
     mounts.mount(VPath::root(), Arc::new(local_decoy));
-    let result = Workspace::open_from_session(mounts, store.clone(), VPath::root());
-    assert!(
-        matches!(result, Err(helm_core::CoreError::InvalidArguments { ref id, ref message }) if id == "session.restore" && message.contains("remote")),
-        "typed remote {position} must be refused before local restoration"
+    let mut workspace = Workspace::open_from_session(mounts, store.clone(), VPath::root())?;
+    if position == "back" {
+        assert!(
+            workspace.history_back().is_err(),
+            "unmounted remote history cannot become local"
+        );
+    } else if position == "forward" {
+        assert!(
+            workspace.history_forward().is_err(),
+            "unmounted remote history cannot become local"
+        );
+    }
+    let tab = workspace.column(helm_core::PaneSide::Left).active();
+    assert_eq!(
+        tab.file()?.path(),
+        &VPath::root(),
+        "remote {position} must never open the local decoy path"
     );
+    assert_eq!(
+        tab.file()?.session().path(),
+        &VPath::root(),
+        "no decoy listing is opened"
+    );
+    if position == "current" {
+        assert!(
+            tab.file()?.cursor().is_none(),
+            "remote cursor cannot bind to fallback files"
+        );
+        assert!(
+            tab.file()?.selection().is_empty(),
+            "remote marks cannot bind to fallback files"
+        );
+    }
     assert_eq!(std::fs::read_to_string(store.path())?, encoded);
     Ok(())
 }
@@ -213,11 +241,9 @@ fn session_routes_v2_migration_backup_and_interrupted_retry() {
     std::fs::remove_dir(&backup_tmp).unwrap();
     store.save(&session).unwrap();
     assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
-    assert!(
-        std::fs::read_to_string(store.path())
-            .unwrap()
-            .contains("version = 2")
-    );
+    assert!(std::fs::read_to_string(store.path())
+        .unwrap()
+        .contains("version = 2"));
     assert_eq!(SessionStore::at(store.path()).load().unwrap(), session);
     // Retry after the backup was published but before session replacement.
     std::fs::write(store.path(), original).unwrap();
@@ -241,4 +267,95 @@ fn session_routes_v2_invalid_route_save_cannot_persist_credentials() {
     assert!(store.save(&session).is_err());
     assert_eq!(std::fs::read(store.path()).unwrap(), original);
     assert!(!dir.path().join("session.toml.tmp").exists());
+}
+
+/// Task 2.3 wiring: a LIVE workspace — file pane on the left, catalogue on the
+/// right — must save a version-2 store through its own session writer and give
+/// both routes back on restart. The fixture VFS contains only the left folder,
+/// so any attempt to resolve the catalogue against the filesystem falls back to
+/// the safe root and the route assertions below fail.
+#[test]
+fn session_routes_v2_live_catalogue_and_file_panes_survive_a_restart() {
+    use helm_core::{build_registry, PaneSide, Workspace};
+    use helm_vfs::{MountTable, VPath};
+    use std::sync::Arc;
+
+    let fixture = || {
+        let mut mounts = MountTable::new();
+        mounts.mount(
+            VPath::root(),
+            Arc::new(
+                helm_testkit::FakeVfs::builder()
+                    .dir("/")
+                    .dir("/left")
+                    .file_with_content("/left/alpha.txt", b"alpha".to_vec())
+                    .build(),
+            ),
+        );
+        mounts
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.toml");
+    let left_root = VPath::parse("/left").unwrap();
+
+    let mut ws = Workspace::new(fixture(), left_root.clone(), left_root.clone()).unwrap();
+    ws.set_session_store(SessionStore::at(&path));
+    let registry = build_registry().unwrap();
+    registry
+        .dispatch(
+            &mut ws,
+            "locations.browse_network",
+            serde_json::json!({"pane":"right"}),
+        )
+        .unwrap();
+    let server = PaneRoute::Server {
+        host: "nas.example".into(),
+        filter: "team".into(),
+        cursor: Some("share:team".into()),
+    };
+    ws.navigate_route(PaneSide::Right, server.clone()).unwrap();
+    let saved_left = ws.column(PaneSide::Left).active().route();
+    let saved_history = ws
+        .column(PaneSide::Right)
+        .active()
+        .history()
+        .back()
+        .to_vec();
+    assert!(
+        !saved_history.is_empty(),
+        "the catalogue must have walked at least one route for this test to prove history"
+    );
+    ws.flush_session()
+        .expect("a live workspace saves its routes");
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        written.contains("version = 2"),
+        "a live save writes the version-2 store, got {written}"
+    );
+    drop(ws);
+
+    let restarted =
+        Workspace::open_from_session(fixture(), SessionStore::at(&path), VPath::root()).unwrap();
+    let right = restarted.column(PaneSide::Right).active();
+    assert_eq!(right.route(), server, "the catalogue route comes back");
+    assert!(
+        right.file().is_err(),
+        "a restored catalogue owns no file listing"
+    );
+    assert_eq!(
+        right.history().back(),
+        saved_history.as_slice(),
+        "bounded catalogue history survives the restart"
+    );
+    let left = restarted.column(PaneSide::Left).active();
+    assert_eq!(
+        left.route(),
+        saved_left,
+        "the file pane restores its own route, not a fallback"
+    );
+    assert_eq!(
+        left.file().expect("file route").path(),
+        &left_root,
+        "the file pane still owns a real listing"
+    );
 }

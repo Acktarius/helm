@@ -103,7 +103,7 @@ pub use reconcile::{
     MAX_CAPTURED_SOURCES,
 };
 pub use session_persist::{SessionTabRestoreFailure, WorkspaceRestoreReport};
-pub use tab::{Tab, TabId};
+pub use tab::{FileTab, Tab, TabId};
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -310,6 +310,7 @@ pub struct Workspace {
     drives: DriveCache,
     /// Connected remote Locations (SFTP, …), keyed by Location id.
     remote_locations: HashMap<String, Location>,
+    remote_route_identities: HashMap<String, helm_api::RemoteRouteIdentity>,
     /// Credential store for remote passwords (OS keychain in production).
     credentials: Arc<dyn helm_platform::credentials::CredentialStore>,
     /// LAN discovery probe behind `locations.discover`.
@@ -636,7 +637,10 @@ impl Workspace {
             let id = TabId::new(next_tab_id);
             next_tab_id += 1;
             bus.spawn_pump(side, id, session.events());
-            Ok(Tab::new(id, path, session))
+            let identity = navigation::smb_identity_at(&path, &initial_locations);
+            let mut tab = Tab::new(id, path, session);
+            tab.set_remote_identity(identity);
+            Ok(tab)
         };
 
         let left_tab = open_tab(PaneSide::Left, left_path)?;
@@ -657,6 +661,7 @@ impl Workspace {
             clock,
             drives,
             remote_locations: HashMap::new(),
+            remote_route_identities: HashMap::new(),
             credentials: Arc::new(helm_platform::credentials::OsKeychain),
             discovery: Arc::new(helm_platform::discovery::LanDiscoveryProbe::new()),
             smb_network: Arc::new(helm_platform::smb_network::OsSmbNetwork::new()),
@@ -937,8 +942,20 @@ mod tests {
     fn sample_workspace() -> Workspace {
         let vfs = FakeVfs::builder().dir("/a").dir("/a/sub").dir("/b").build();
         let ws = Workspace::new(mounts(vfs), vp("/a"), vp("/b")).expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws
     }
 
@@ -946,8 +963,22 @@ mod tests {
     fn new_workspace_opens_each_column_at_its_given_path_left_active() {
         let ws = sample_workspace();
         assert_eq!(ws.active_side(), PaneSide::Left);
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a"));
-        assert_eq!(ws.column(PaneSide::Right).active().path(), &vp("/b"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/a")
+        );
+        assert_eq!(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/b")
+        );
     }
 
     /// Phase-7 task 6.3 (the structural fix): a settings store passed into
@@ -981,16 +1012,38 @@ mod tests {
 
         let ws = Workspace::new_with_settings(mounts(vfs), vp("/a"), vp("/a"), Some(store))
             .expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         for side in [PaneSide::Left, PaneSide::Right] {
             assert!(
-                ws.column(side).active().session().show_hidden(),
+                ws.column(side)
+                    .active()
+                    .file()
+                    .expect("file fixture")
+                    .session()
+                    .show_hidden(),
                 "{side:?} initial pane must honour the configured show_hidden default at startup"
             );
             assert_eq!(
-                ws.column(side).active().session().sort(),
+                ws.column(side)
+                    .active()
+                    .file()
+                    .expect("file fixture")
+                    .session()
+                    .sort(),
                 (
                     crate::listing::SortKey::Size,
                     crate::listing::SortDirection::Desc
@@ -1009,11 +1062,28 @@ mod tests {
         let vfs = FakeVfs::builder().dir("/a").build();
         let ws = Workspace::new_with_settings(mounts(vfs), vp("/a"), vp("/a"), None)
             .expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
-        assert!(!ws.column(PaneSide::Left).active().session().show_hidden());
+        assert!(!ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session()
+            .show_hidden());
         assert_eq!(
-            ws.column(PaneSide::Left).active().session().sort(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session()
+                .sort(),
             (
                 crate::listing::SortKey::Name,
                 crate::listing::SortDirection::Asc
@@ -1033,9 +1103,19 @@ mod tests {
     #[test]
     fn changing_left_active_tab_leaves_right_active_tab_unchanged() {
         let mut ws = sample_workspace();
-        ws.column_mut(PaneSide::Left).active_mut().set_cursor(None); // touch the left column
+        ws.column_mut(PaneSide::Left)
+            .active_mut()
+            .file_mut()
+            .expect("file fixture")
+            .set_cursor(None); // touch the left column
         let left_before = ws.column(PaneSide::Left).active_index();
-        let right_path_before = ws.column(PaneSide::Right).active().path().clone();
+        let right_path_before = ws
+            .column(PaneSide::Right)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path()
+            .clone();
 
         // Add a second left tab and switch to it — a real "changing the
         // active tab" mutation.
@@ -1054,7 +1134,11 @@ mod tests {
         assert_ne!(ws.column(PaneSide::Left).active_index(), left_before);
 
         assert_eq!(
-            ws.column(PaneSide::Right).active().path(),
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &right_path_before,
             "the right column's active tab must be untouched by a left-column change"
         );
@@ -1098,20 +1182,52 @@ mod tests {
     #[test]
     fn toggling_active_side_and_back_leaves_columns_untouched() {
         let mut ws = sample_workspace();
-        let left_path_before = ws.column(PaneSide::Left).active().path().clone();
-        let right_path_before = ws.column(PaneSide::Right).active().path().clone();
-        let left_cursor_before = ws.column(PaneSide::Left).active().cursor();
+        let left_path_before = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path()
+            .clone();
+        let right_path_before = ws
+            .column(PaneSide::Right)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path()
+            .clone();
+        let left_cursor_before = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .cursor();
 
         ws.toggle_active_side();
         ws.toggle_active_side();
 
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &left_path_before);
         assert_eq!(
-            ws.column(PaneSide::Right).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &left_path_before
+        );
+        assert_eq!(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &right_path_before
         );
         assert_eq!(
-            ws.column(PaneSide::Left).active().cursor(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .cursor(),
             left_cursor_before
         );
     }

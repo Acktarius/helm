@@ -95,12 +95,19 @@ fn remote_navigation_skips_metadata_preflight() {
         workspace
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .is_complete()
     });
 
     assert_eq!(
-        workspace.column(PaneSide::Left).active().path(),
+        workspace
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
         &path("/remote")
     );
     assert_eq!(
@@ -141,11 +148,15 @@ fn registered_remote_location_skips_metadata_for_a_virtual_provider() {
         workspace
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .is_complete()
             && workspace
                 .column(PaneSide::Right)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .is_complete()
     });
@@ -160,12 +171,19 @@ fn registered_remote_location_skips_metadata_for_a_virtual_provider() {
         workspace
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .is_complete()
     });
 
     assert_eq!(
-        workspace.column(PaneSide::Left).active().path(),
+        workspace
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
         &remote_root
     );
     assert_eq!(
@@ -209,11 +227,15 @@ fn blocking_network_navigation_stalls_and_remains_cancellable_without_metadata()
         workspace
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .is_complete()
             && workspace
                 .column(PaneSide::Right)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .is_complete()
     });
@@ -244,7 +266,12 @@ fn blocking_network_navigation_stalls_and_remains_cancellable_without_metadata()
     );
     navigation_result.expect("network navigation returns after starting its listing");
     assert_eq!(
-        workspace.column(PaneSide::Left).active().path(),
+        workspace
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
         &path("/network")
     );
     assert_eq!(
@@ -258,13 +285,22 @@ fn blocking_network_navigation_stalls_and_remains_cancellable_without_metadata()
         workspace
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .enumeration_phase()
             == EnumerationPhase::Stalled
     });
 
-    workspace.cancel_active_enumeration();
-    let session = workspace.column(PaneSide::Left).active().session();
+    workspace
+        .cancel_active_enumeration()
+        .expect("cancel file fixture");
+    let session = workspace
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file fixture")
+        .session();
     assert_eq!(session.enumeration_phase(), EnumerationPhase::Cancelled);
     assert!(session.is_complete());
     assert_eq!(session.first_error(), None);
@@ -319,11 +355,15 @@ fn network_and_remote_list_failures_finish_as_failed_with_typed_reasons() {
         workspace
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .is_complete()
             && workspace
                 .column(PaneSide::Right)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .is_complete()
     });
@@ -351,11 +391,18 @@ fn network_and_remote_list_failures_finish_as_failed_with_typed_reasons() {
             workspace
                 .column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .is_complete()
         });
 
-        let session = workspace.column(PaneSide::Left).active().session();
+        let session = workspace
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session();
         assert_eq!(
             session.enumeration_phase(),
             EnumerationPhase::Failed,

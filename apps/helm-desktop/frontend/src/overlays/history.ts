@@ -3,13 +3,15 @@
  */
 import { query } from "../api";
 import { dispatch } from "../coreCommandGateway";
-import type { QueryResult, TabHistory } from "../generated/api";
+import { paneRouteLabel } from "../paneRoutes";
+import type { PaneRoute, PaneSide, QueryResult, TabHistory } from "../generated/api";
 
 export type HistorySection = "back" | "forward";
 
 export interface HistoryRow {
   section: HistorySection;
-  path: string;
+  label: string;
+  route: PaneRoute;
 }
 
 /** Load the active tab's back/forward stacks. */
@@ -27,12 +29,12 @@ export async function loadTabHistory(): Promise<TabHistory> {
  */
 export function flattenHistoryRows(history: TabHistory): HistoryRow[] {
   return [
-    ...history.back.map((path) => ({ section: "back" as const, path })),
-    ...history.forward.map((path) => ({ section: "forward" as const, path })),
+    ...history.back.map((route) => ({ section: "back" as const, label: paneRouteLabel(route), route })),
+    ...history.forward.map((route) => ({ section: "forward" as const, label: paneRouteLabel(route), route })),
   ];
 }
 
 /** Navigate the active tab to a chosen history path. */
-export async function navigateToHistoryPath(path: string): Promise<void> {
-  await dispatch({ Navigate: { path } });
+export async function navigateToHistoryPath(route: PaneRoute, pane: PaneSide): Promise<void> {
+  await dispatch({ NavigateRoute: { pane, route } });
 }

@@ -243,7 +243,9 @@ impl Workspace {
                 let count = self.column(side).tabs().len();
                 for index in 0..count {
                     if let Some(tab) = self.column_mut(side).tab_mut(index) {
-                        tab.exit_find_view();
+                        if let Ok(file) = tab.file_mut() {
+                            file.exit_find_view();
+                        }
                     }
                 }
             }
@@ -267,7 +269,7 @@ impl Workspace {
                     .tabs()
                     .iter()
                     .enumerate()
-                    .filter(|(_, t)| uses(t.path()))
+                    .filter(|(_, t)| t.file().is_ok_and(|file| uses(file.path())))
                     .map(move |(i, _)| (side, i))
             })
             .collect();
@@ -313,6 +315,7 @@ impl Workspace {
             }
         } else {
             self.remote_locations.remove(id);
+            self.remote_route_identities.remove(id);
             self.mounts.unmount(&root);
         }
         Ok(())

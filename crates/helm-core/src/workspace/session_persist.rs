@@ -281,6 +281,7 @@ impl Workspace {
             clock,
             drives,
             remote_locations: std::collections::HashMap::new(),
+            remote_route_identities: std::collections::HashMap::new(),
             credentials: Arc::new(helm_platform::credentials::OsKeychain),
             discovery: Arc::new(helm_platform::discovery::LanDiscoveryProbe::new()),
             smb_network: Arc::new(helm_platform::smb_network::OsSmbNetwork::new()),
@@ -545,48 +546,31 @@ fn open_restored_tab(
     // every bit as much as a failed open is. Carry "did the saved path
     // parse" forward rather than comparing paths afterwards so cursor and
     // selection cannot bind against the safe root by accident.
-    // Until restore matches authoritative endpoint identity, a typed remote
-    // route must not be flattened into a same-shaped local path. History is
-    // included because its next navigation would otherwise lose that identity.
-    if std::iter::once(&tab_session.route)
-        .chain(&tab_session.history_back)
-        .chain(&tab_session.history_forward)
-        .any(|route| {
-            matches!(
-                route,
-                helm_api::PaneRoute::File {
-                    remote: Some(_),
-                    ..
-                }
-            )
-        })
-    {
-        return Err(crate::CoreError::InvalidArguments {
-            id: "session.restore".into(),
-            message: "typed remote route restoration requires authoritative endpoint matching"
-                .into(),
-        });
-    }
-    let raw_path =
-        tab_session
-            .route
-            .file_path()
-            .ok_or_else(|| crate::CoreError::InvalidArguments {
-                id: "session.restore".into(),
-                message: "catalogue route restoration is not available yet".into(),
-            })?;
-    if tab_session
-        .history_back
-        .iter()
-        .chain(&tab_session.history_forward)
-        .any(|route| route.file_path().is_none())
-    {
-        return Err(crate::CoreError::InvalidArguments {
-            id: "session.restore".into(),
-            message: "catalogue history restoration is not available yet".into(),
-        });
-    }
-    let saved_path = parse_tab_path(raw_path);
+    let helm_api::PaneRoute::File {
+        path: raw_path,
+        remote,
+    } = &tab_session.route
+    else {
+        let id = TabId::new(*next_tab_id);
+        *next_tab_id += 1;
+        let mut tab = Tab::catalogue(id, tab_session.route.clone())?;
+        tab.seed_history(
+            tab_session.history_back.clone(),
+            tab_session.history_forward.clone(),
+        );
+        return Ok((tab, None));
+    };
+    let saved_path = match remote {
+        Some(identity) => resolve_remote_route(
+            identity,
+            raw_path.as_str(),
+            mounts,
+            remote_locations,
+            locations,
+        ),
+        None => parse_tab_path(raw_path.as_str()),
+    };
+    let remote_missing = remote.is_some() && saved_path.is_none();
     let saved_path_parsed = saved_path.is_some();
     let preferred = saved_path.unwrap_or_else(|| safe_root.clone());
     let is_reserved_remote = is_reserved_sftp_path(&preferred);
@@ -595,45 +579,50 @@ fn open_restored_tab(
         .filter_map(|location| VPath::from_os_path(&location.root).ok())
         .any(|root| path_has_prefix(&preferred, &root));
 
-    let (path, session, opened_saved_path, failure) = if is_reserved_remote && !registered_remote {
-        (
-            safe_root.clone(),
-            open_session(mounts, safe_root, clock, locations)?,
-            false,
-            Some("no registered remote provider covers the saved SFTP path".to_owned()),
-        )
-    } else {
-        let opened = if is_reserved_remote {
-            open_sftp_session(mounts, &preferred, clock, locations)
+    let (path, session, opened_saved_path, failure) =
+        if remote_missing || (is_reserved_remote && !registered_remote) {
+            (
+                safe_root.clone(),
+                open_session(mounts, safe_root, clock, locations)?,
+                false,
+                Some("no registered remote provider covers the saved SFTP path".to_owned()),
+            )
         } else {
-            open_session(mounts, &preferred, clock, locations)
-        };
-        match opened {
-            Ok(session) => (preferred, session, saved_path_parsed, None),
-            Err(err) => {
-                let failure = is_reserved_remote.then(|| {
-                    format!("registered remote provider could not open the saved path: {err}")
-                });
-                (
-                    safe_root.clone(),
-                    open_session(mounts, safe_root, clock, locations)?,
-                    false,
-                    failure,
-                )
+            let opened = if is_reserved_remote {
+                open_sftp_session(mounts, &preferred, clock, locations)
+            } else {
+                open_session(mounts, &preferred, clock, locations)
+            };
+            match opened {
+                Ok(session) => (preferred, session, saved_path_parsed, None),
+                Err(err) => {
+                    let failure = is_reserved_remote.then(|| {
+                        format!("registered remote provider could not open the saved path: {err}")
+                    });
+                    (
+                        safe_root.clone(),
+                        open_session(mounts, safe_root, clock, locations)?,
+                        false,
+                        failure,
+                    )
+                }
             }
-        }
-    };
+        };
 
     let id = TabId::new(*next_tab_id);
     *next_tab_id += 1;
     bus.spawn_pump(side, id, session.events());
     let mut tab = Tab::new(id, path, session);
     tab.seed_history(
-        parse_history_stack(&tab_session.history_back),
-        parse_history_stack(&tab_session.history_forward),
+        tab_session.history_back.clone(),
+        tab_session.history_forward.clone(),
     );
     if opened_saved_path {
-        tab.set_pending_rebind(
+        let identity = remote
+            .clone()
+            .or_else(|| super::navigation::smb_identity_at(tab.file().ok()?.path(), locations));
+        tab.set_remote_identity(identity);
+        tab.file_mut()?.set_pending_rebind(
             tab_session.cursor_name.clone(),
             tab_session.selected_names.clone(),
         );
@@ -649,10 +638,12 @@ fn open_restored_tab(
             crate::listing::SortDirection::Asc,
         )
     {
-        tab.session().set_sort(restored_sort.0, restored_sort.1);
+        tab.file()?
+            .session()
+            .set_sort(restored_sort.0, restored_sort.1);
     }
     if tab_session.show_hidden {
-        tab.session().set_show_hidden(true);
+        tab.file()?.session().set_show_hidden(true);
     }
     Ok((tab, failure))
 }
@@ -714,12 +705,76 @@ fn parse_tab_path(raw: &str) -> Option<VPath> {
     VPath::parse(raw).ok()
 }
 
-fn parse_history_stack(paths: &[helm_api::PaneRoute]) -> Vec<VPath> {
-    paths
-        .iter()
-        .filter_map(helm_api::PaneRoute::file_path)
-        .filter_map(|p| VPath::parse(p).ok())
-        .collect()
+/// Resolve a recorded endpoint only against authoritative mounted locations.
+/// The persisted path alone is never evidence that a remote route is mounted.
+pub(super) fn resolve_remote_route(
+    identity: &helm_api::RemoteRouteIdentity,
+    saved_path: &str,
+    mounts: &MountedProvider,
+    remotes: &std::collections::HashMap<String, crate::Location>,
+    locations: &[crate::Location],
+) -> Option<VPath> {
+    use helm_api::RemoteRouteIdentity;
+    let (roots, relative): (Vec<_>, &str) = match identity {
+        RemoteRouteIdentity::Smb {
+            host,
+            share,
+            relative_path,
+        } => (
+            locations
+                .iter()
+                .filter(|location| {
+                    location
+                        .smb_identity
+                        .as_ref()
+                        .is_some_and(|smb| smb.matches_endpoint(host, share))
+                })
+                .map(|location| &location.root)
+                .collect(),
+            relative_path,
+        ),
+        RemoteRouteIdentity::Sftp {
+            host,
+            port,
+            username,
+            root,
+            relative_path,
+        } => {
+            let expected = crate::Location::sftp(username, host, *port, root);
+            let registered = remotes
+                .get(&expected.id)
+                .filter(|location| location.root == expected.root)?;
+            let prefix = VPath::from_os_path(&registered.root).ok()?;
+            if mounts.provider_kind_at(&prefix).ok()? != ProviderKind::Sftp {
+                return None;
+            }
+            (vec![&registered.root], relative_path)
+        }
+    };
+    if relative.starts_with('/')
+        || relative.contains('\\')
+        || relative.split('/').any(|part| matches!(part, "." | ".."))
+    {
+        return None;
+    }
+    let targets: Vec<VPath> = roots
+        .into_iter()
+        .filter_map(|root| {
+            let mut path = VPath::from_os_path(root).ok()?;
+            for part in relative.split('/').filter(|part| !part.is_empty()) {
+                path.push(VfsName::from(part));
+            }
+            Some(path)
+        })
+        .collect();
+    if let Some(exact) = targets.iter().find(|path| path.display() == saved_path) {
+        return Some(exact.clone());
+    }
+    if targets.len() == 1 {
+        targets.into_iter().next()
+    } else {
+        None
+    }
 }
 
 fn capture_pane(column: &PaneColumn) -> PaneSession {
@@ -752,36 +807,28 @@ fn capture_pane(column: &PaneColumn) -> PaneSession {
 /// basename worth writing, and a restored tab with no cursor is exactly the
 /// state a freshly opened tab has.
 fn capture_tab(tab: &Tab) -> TabSession {
-    let cursor_name = tab.cursor_row_within_epoch().map(|row| row.name);
-    let selection: Vec<_> = tab.selection().iter().copied().collect();
-    let mut selected_names: Vec<String> = tab
-        .rows_within_epoch(&selection)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|row| row.name)
-        .collect();
-    selected_names.sort();
-    let (sort_key, sort_direction) = tab.session().sort();
-    TabSession {
-        route: helm_api::PaneRoute::file(tab.path().display()),
-        cursor_name,
-        selected_names,
-        history_back: tab
-            .history()
-            .back()
-            .iter()
-            .map(|path| helm_api::PaneRoute::file(path.display()))
-            .collect(),
-        history_forward: tab
-            .history()
-            .forward()
-            .iter()
-            .map(|path| helm_api::PaneRoute::file(path.display()))
-            .collect(),
-        sort_key: crate::dispatch::to_api_sort_key(sort_key),
-        sort_direction: crate::dispatch::to_api_sort_direction(sort_direction),
-        show_hidden: tab.session().show_hidden(),
+    let mut snapshot = TabSession {
+        route: tab.route(),
+        history_back: tab.history().back().to_vec(),
+        history_forward: tab.history().forward().to_vec(),
+        ..TabSession::default()
+    };
+    if let Ok(file) = tab.file() {
+        snapshot.cursor_name = file.cursor_row_within_epoch().map(|row| row.name);
+        let selection: Vec<_> = file.selection().iter().copied().collect();
+        snapshot.selected_names = file
+            .rows_within_epoch(&selection)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| row.name)
+            .collect();
+        snapshot.selected_names.sort();
+        let (key, direction) = file.session().sort();
+        snapshot.sort_key = crate::dispatch::to_api_sort_key(key);
+        snapshot.sort_direction = crate::dispatch::to_api_sort_direction(direction);
+        snapshot.show_hidden = file.session().show_hidden();
     }
+    snapshot
 }
 
 #[cfg(test)]
@@ -813,7 +860,7 @@ mod tests {
     fn wait_workspace(ws: &Workspace) {
         for side in [PaneSide::Left, PaneSide::Right] {
             for tab in ws.column(side).tabs() {
-                wait_complete(tab.session());
+                wait_complete(tab.file().expect("file fixture").session());
             }
         }
     }
@@ -992,7 +1039,12 @@ mod tests {
         ws.set_settings_store(settings_store);
 
         assert!(
-            ws.column(PaneSide::Left).active().session().show_hidden(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session()
+                .show_hidden(),
             "a tab restored from the session store must keep its SAVED show_hidden \
              (true), not fall back to the table default or pick up the configured \
              default set afterward (both are false)"
@@ -1000,6 +1052,8 @@ mod tests {
         assert_eq!(
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .query_window(0, 10)
                 .total,
@@ -1012,13 +1066,20 @@ mod tests {
         wait_workspace(&ws);
 
         assert!(
-            !ws.column(PaneSide::Left).active().session().show_hidden(),
+            !ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session()
+                .show_hidden(),
             "a tab CREATED afterward, on the same workspace, must honour the \
              configured default (false), not inherit the sibling tab's saved true"
         );
         assert_eq!(
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .query_window(0, 10)
                 .total,
@@ -1094,6 +1155,8 @@ mod tests {
         let row_names = |ws: &Workspace| -> Vec<String> {
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .query_window(0, 10)
                 .rows
@@ -1103,7 +1166,12 @@ mod tests {
         };
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().session().sort(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session()
+                .sort(),
             (
                 crate::listing::SortKey::Size,
                 crate::listing::SortDirection::Asc
@@ -1122,7 +1190,12 @@ mod tests {
         wait_workspace(&ws);
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().session().sort(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session()
+                .sort(),
             (
                 crate::listing::SortKey::Size,
                 crate::listing::SortDirection::Desc
@@ -1160,14 +1233,22 @@ mod tests {
             fixture.left.active_tab
         );
         assert_eq!(
-            ws.column(PaneSide::Left).tabs()[0].path().display(),
+            ws.column(PaneSide::Left).tabs()[0]
+                .file()
+                .expect("file fixture")
+                .path()
+                .display(),
             fixture.left.tabs[0]
                 .route
                 .file_path()
                 .expect("file fixture")
         );
         assert_eq!(
-            ws.column(PaneSide::Left).tabs()[1].path().display(),
+            ws.column(PaneSide::Left).tabs()[1]
+                .file()
+                .expect("file fixture")
+                .path()
+                .display(),
             fixture.left.tabs[1]
                 .route
                 .file_path()
@@ -1178,7 +1259,12 @@ mod tests {
             fixture.right.tabs.len()
         );
         assert_eq!(
-            ws.column(PaneSide::Right).active().path().display(),
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path()
+                .display(),
             fixture.right.tabs[0]
                 .route
                 .file_path()
@@ -1188,18 +1274,14 @@ mod tests {
             ws.column(PaneSide::Left).tabs()[1]
                 .history()
                 .back()
-                .iter()
-                .map(|p| helm_api::PaneRoute::file(p.display()))
-                .collect::<Vec<_>>(),
+                .to_vec(),
             fixture.left.tabs[1].history_back
         );
         assert_eq!(
             ws.column(PaneSide::Left).tabs()[1]
                 .history()
                 .forward()
-                .iter()
-                .map(|p| helm_api::PaneRoute::file(p.display()))
-                .collect::<Vec<_>>(),
+                .to_vec(),
             fixture.left.tabs[1].history_forward
         );
     }
@@ -1240,12 +1322,20 @@ mod tests {
         wait_workspace(&ws);
 
         assert_eq!(
-            ws.column(PaneSide::Left).tabs()[0].path().display(),
+            ws.column(PaneSide::Left).tabs()[0]
+                .file()
+                .expect("file fixture")
+                .path()
+                .display(),
             safe_root,
             "unreachable tab must open at the caller-provided safe root"
         );
         assert_eq!(
-            ws.column(PaneSide::Left).tabs()[1].path().display(),
+            ws.column(PaneSide::Left).tabs()[1]
+                .file()
+                .expect("file fixture")
+                .path()
+                .display(),
             good_path,
             "reachable sibling must keep its snapshot path"
         );
@@ -1298,18 +1388,30 @@ mod tests {
 
         let tab = ws.column(PaneSide::Left).active();
         let cursor = tab
+            .file()
+            .expect("file fixture")
             .cursor()
             .expect("cursor must rebind to present basename");
         let cursor_row = tab
+            .file()
+            .expect("file fixture")
             .session()
             .entry(cursor)
             .expect("rebound cursor must resolve");
         assert_eq!(cursor_row.name, cursor_name);
 
         let selected: Vec<String> = tab
+            .file()
+            .expect("file fixture")
             .selection()
             .iter()
-            .filter_map(|id| tab.session().entry(*id).map(|r| r.name))
+            .filter_map(|id| {
+                tab.file()
+                    .expect("file fixture")
+                    .session()
+                    .entry(*id)
+                    .map(|r| r.name)
+            })
             .collect();
         assert!(
             selected.contains(&selected_a.to_owned()),
@@ -1426,11 +1528,13 @@ mod tests {
 
         let tab = ws.column(PaneSide::Left).active();
         assert_eq!(
-            tab.path().display(),
+            tab.file().expect("file fixture").path().display(),
             safe_root,
             "fixture assumption: the unreachable tab must have fallen back to the safe root"
         );
         let listed: Vec<String> = tab
+            .file()
+            .expect("file fixture")
             .session()
             .query_window(0, 10)
             .rows
@@ -1444,8 +1548,10 @@ mod tests {
         );
 
         let landed = tab
+            .file()
+            .expect("file fixture")
             .cursor()
-            .and_then(|id| tab.session().entry(id))
+            .and_then(|id| tab.file().expect("file fixture").session().entry(id))
             .map(|row| row.name);
         assert_eq!(
             landed, None,
@@ -1453,9 +1559,17 @@ mod tests {
              {unreachable}; it landed on the same-named entry in {safe_root}"
         );
         let selected: Vec<String> = tab
+            .file()
+            .expect("file fixture")
             .selection()
             .iter()
-            .filter_map(|id| tab.session().entry(*id).map(|row| row.name))
+            .filter_map(|id| {
+                tab.file()
+                    .expect("file fixture")
+                    .session()
+                    .entry(*id)
+                    .map(|row| row.name)
+            })
             .collect();
         assert!(
             selected.is_empty(),
@@ -1465,27 +1579,19 @@ mod tests {
 
         // The neighbours: still applied on the fallback branch, by design.
         assert_eq!(
-            tab.history()
-                .back()
-                .iter()
-                .map(|p| helm_api::PaneRoute::file(p.display()))
-                .collect::<Vec<_>>(),
+            tab.history().back().to_vec(),
             fixture.left.tabs[0].history_back,
             "history is a list of paths, not names — a fallback does not \
              invalidate it, so seeding must still happen"
         );
         assert_eq!(
-            tab.history()
-                .forward()
-                .iter()
-                .map(|p| helm_api::PaneRoute::file(p.display()))
-                .collect::<Vec<_>>(),
+            tab.history().forward().to_vec(),
             fixture.left.tabs[0].history_forward,
             "the forward stack seeds on a fallback too — it can still lead back \
              to the saved path once it is reachable"
         );
         assert_eq!(
-            tab.session().sort(),
+            tab.file().expect("file fixture").session().sort(),
             (
                 crate::listing::SortKey::Size,
                 crate::listing::SortDirection::Desc
@@ -1494,7 +1600,7 @@ mod tests {
              applies to a fallback listing"
         );
         assert!(
-            tab.session().show_hidden(),
+            tab.file().expect("file fixture").session().show_hidden(),
             "hidden-entry visibility is a view preference too and still applies"
         );
         assert!(
@@ -1540,29 +1646,24 @@ mod tests {
             .file(&format!("{safe_root}/{cursor_name}"), 1)
             .dir(&format!("{safe_root}/{selected_name}"))
             .build();
-        let fixture = Session {
-            active_side: PaneSide::Left,
-            quick_view_enabled: false,
-            left: PaneSession {
-                active_tab: 0,
-                tabs: vec![TabSession {
-                    // Not absolute: `VPath::parse` rejects it, so no open is
-                    // attempted and the safe root is substituted outright.
-                    route: helm_api::PaneRoute::file("home/me/proj"),
-                    cursor_name: Some(cursor_name.to_owned()),
-                    selected_names: vec![selected_name.to_owned()],
-                    ..TabSession::default()
-                }],
-            },
-            right: PaneSession {
-                active_tab: 0,
-                tabs: vec![TabSession {
-                    route: helm_api::PaneRoute::file(safe_root.to_owned()),
-                    ..TabSession::default()
-                }],
-            },
-        };
-        let (_dir, store) = store_with_session(&fixture);
+        // The version-2 writer validates routes, so this store cannot be
+        // produced by `SessionStore::save` any more — an unparseable path
+        // reaches core only from a legacy version-1 file (hand-edited, or
+        // written on another platform), which the legacy reader still accepts
+        // verbatim. Written as raw bytes for exactly that reason.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SessionStore::at(dir.path().join("session.toml"));
+        std::fs::write(
+            store.path(),
+            format!(
+                "version = 1\nactive_side = 'left'\n\
+                 [[left.tabs]]\npath = 'home/me/proj'\n\
+                 cursor_name = '{cursor_name}'\nselected_names = ['{selected_name}']\n\
+                 [[right.tabs]]\npath = '{safe_root}'\n"
+            ),
+        )
+        .expect("legacy fixture");
+        let _dir = dir;
 
         let mut ws = Workspace::open_from_session(mounts(vfs), store, vp(safe_root))
             .expect("an unusable saved path must not abort open");
@@ -1571,11 +1672,13 @@ mod tests {
 
         let tab = ws.column(PaneSide::Left).active();
         assert_eq!(
-            tab.path().display(),
+            tab.file().expect("file fixture").path().display(),
             safe_root,
             "fixture assumption: an unparseable saved path opens the safe root"
         );
         let listed: Vec<String> = tab
+            .file()
+            .expect("file fixture")
             .session()
             .query_window(0, 10)
             .rows
@@ -1589,8 +1692,10 @@ mod tests {
         );
 
         let landed = tab
+            .file()
+            .expect("file fixture")
             .cursor()
-            .and_then(|id| tab.session().entry(id))
+            .and_then(|id| tab.file().expect("file fixture").session().entry(id))
             .map(|row| row.name);
         assert_eq!(
             landed, None,
@@ -1598,9 +1703,17 @@ mod tests {
              were saved for some other directory, so nothing may be bound here"
         );
         let selected: Vec<String> = tab
+            .file()
+            .expect("file fixture")
             .selection()
             .iter()
-            .filter_map(|id| tab.session().entry(*id).map(|row| row.name))
+            .filter_map(|id| {
+                tab.file()
+                    .expect("file fixture")
+                    .session()
+                    .entry(*id)
+                    .map(|row| row.name)
+            })
             .collect();
         assert!(
             selected.is_empty(),
@@ -1625,13 +1738,25 @@ mod tests {
         ws.set_session_store(store);
         ws.navigate(PaneSide::Left, vp("/nav"))
             .expect("navigate left");
-        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws.new_tab(PaneSide::Left).expect("open tab");
         // New tab duplicates active path (/nav); move it to /extra so the
         // flushed structure is discriminating (two distinct left paths).
         ws.navigate(PaneSide::Left, vp("/extra"))
             .expect("navigate new tab");
-        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws.set_active_side(PaneSide::Right);
 
         ws.flush_session().expect("flush must write");
@@ -1679,15 +1804,28 @@ mod tests {
         wait_workspace(&ws);
         ws.set_session_store(store);
 
-        ws.column(PaneSide::Left).active().session().set_sort(
-            crate::listing::SortKey::Size,
-            crate::listing::SortDirection::Desc,
-        );
         ws.column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
+            .session()
+            .set_sort(
+                crate::listing::SortKey::Size,
+                crate::listing::SortDirection::Desc,
+            );
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
             .session()
             .set_show_hidden(true);
-        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         ws.flush_session().expect("flush must write");
 
@@ -1733,16 +1871,31 @@ mod tests {
         let mut first = Workspace::new(mounts(vfs_fixture()), vp("/a"), vp("/a")).expect("open");
         wait_workspace(&first);
         first.set_session_store(SessionStore::at(&path));
-        first.column(PaneSide::Left).active().session().set_sort(
-            crate::listing::SortKey::Size,
-            crate::listing::SortDirection::Desc,
-        );
         first
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
+            .session()
+            .set_sort(
+                crate::listing::SortKey::Size,
+                crate::listing::SortDirection::Desc,
+            );
+        first
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
             .session()
             .set_show_hidden(true);
-        wait_complete(first.column(PaneSide::Left).active().session());
+        wait_complete(
+            first
+                .column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         first.flush_session().expect("flush must write");
         drop(first);
 
@@ -1755,6 +1908,8 @@ mod tests {
             restored
                 .column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .show_hidden(),
             "restored tab must show its saved hidden-entry visibility"
@@ -1762,6 +1917,8 @@ mod tests {
         let rows: Vec<String> = restored
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .query_window(0, 10)
             .rows
@@ -1811,7 +1968,13 @@ mod tests {
             wait_workspace(&ws);
             ws.set_session_store(SessionStore::at(&path));
             ws.navigate(PaneSide::Left, vp("/b")).expect("dirty nav");
-            wait_complete(ws.column(PaneSide::Left).active().session());
+            wait_complete(
+                ws.column(PaneSide::Left)
+                    .active()
+                    .file()
+                    .expect("file fixture")
+                    .session(),
+            );
             // Drop immediately — must not wait for SESSION_DEBOUNCE.
         }
 
@@ -1835,9 +1998,22 @@ mod tests {
             .expect("corrupt store must not abort open");
         assert_eq!(ws.active_side(), PaneSide::Left);
         assert_eq!(ws.column(PaneSide::Left).tabs().len(), 1);
-        assert_eq!(ws.column(PaneSide::Left).active().path().display(), "/safe");
         assert_eq!(
-            ws.column(PaneSide::Right).active().path().display(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path()
+                .display(),
+            "/safe"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path()
+                .display(),
             "/safe"
         );
         let err = ws
@@ -1885,15 +2061,33 @@ mod tests {
 
         // Cursor and selection on c.txt — what the user actually chose.
         let tab = ws.column(PaneSide::Left).active();
-        let total = tab.session().query_window(0, u32::MAX).total;
+        let total = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .query_window(0, u32::MAX)
+            .total;
         let chosen = (0..total)
-            .filter_map(|i| tab.session().id_at(i))
-            .find(|id| tab.session().entry(*id).map(|row| row.name).as_deref() == Some("c.txt"))
+            .filter_map(|i| tab.file().expect("file fixture").session().id_at(i))
+            .find(|id| {
+                tab.file()
+                    .expect("file fixture")
+                    .session()
+                    .entry(*id)
+                    .map(|row| row.name)
+                    .as_deref()
+                    == Some("c.txt")
+            })
             .expect("c.txt must be listed");
         {
             let tab = ws.column_mut(PaneSide::Left).active_mut();
-            tab.set_cursor(Some(chosen));
-            tab.selection_mut().insert(chosen);
+            tab.file_mut()
+                .expect("file fixture")
+                .set_cursor(Some(chosen));
+            tab.file_mut()
+                .expect("file fixture")
+                .selection_mut()
+                .insert(chosen);
         }
         assert_eq!(
             ws.session_snapshot().left.tabs[0].cursor_name.as_deref(),
@@ -1910,6 +2104,8 @@ mod tests {
         while ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .enumeration_epoch()
             == 0
@@ -1920,6 +2116,8 @@ mod tests {
         assert_eq!(
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .entry(chosen)
                 .map(|row| row.name)

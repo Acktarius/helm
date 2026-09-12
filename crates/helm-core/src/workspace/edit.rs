@@ -29,6 +29,7 @@ impl Workspace {
     /// Directories and non-OS-mapped paths (remote/archive/`FakeVfs`) are
     /// refused without spawning.
     pub fn edit_file(&mut self, path: Option<VPath>) -> Result<()> {
+        self.active_tab().file()?;
         let path = match path {
             Some(p) => p,
             None => self.cursor_path()?,
@@ -197,8 +198,20 @@ mod tests {
 
     fn workspace(vfs: FakeVfs, left: &str, right: &str) -> Workspace {
         let ws = Workspace::new(mounts(vfs), vp(left), vp(right)).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws
     }
 
@@ -255,18 +268,35 @@ mod tests {
     fn set_cursor_named(ws: &mut Workspace, name: &str) {
         let side = ws.active_side();
         let tab = ws.column(side).active();
-        let total = tab.session().query_window(0, u32::MAX).total;
+        let total = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .query_window(0, u32::MAX)
+            .total;
         let mut found = None;
         for i in 0..total {
-            if let Some(id) = tab.session().id_at(i) {
-                if tab.session().entry(id).map(|r| r.name).as_deref() == Some(name) {
+            if let Some(id) = tab.file().expect("file fixture").session().id_at(i) {
+                if tab
+                    .file()
+                    .expect("file fixture")
+                    .session()
+                    .entry(id)
+                    .map(|r| r.name)
+                    .as_deref()
+                    == Some(name)
+                {
                     found = Some(id);
                     break;
                 }
             }
         }
         let id = found.unwrap_or_else(|| panic!("entry `{name}` not in listing"));
-        ws.column_mut(side).active_mut().set_cursor(Some(id));
+        ws.column_mut(side)
+            .active_mut()
+            .file_mut()
+            .expect("file fixture")
+            .set_cursor(Some(id));
     }
 
     fn with_editor_env<F, R>(visual: Option<&str>, editor: Option<&str>, f: F) -> R
@@ -352,8 +382,20 @@ mod tests {
         table.mount(VPath::from_segments(Vec::new()), provider_dyn);
 
         let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         let fake = Arc::new(FakeEditor::new());
         ws.set_editor_launcher(Arc::clone(&fake) as Arc<dyn EditorLauncher>);
@@ -400,8 +442,20 @@ mod tests {
         table.mount(VPath::from_segments(Vec::new()), provider_dyn);
 
         let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         let settings_dir = tempfile::tempdir().expect("settings dir");
         let settings_store = crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
@@ -459,8 +513,20 @@ mod tests {
         table.mount(VPath::from_segments(Vec::new()), provider_dyn);
 
         let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         let settings_dir = tempfile::tempdir().expect("settings dir");
         let settings_store = crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
@@ -514,8 +580,20 @@ mod tests {
         table.mount(VPath::from_segments(Vec::new()), provider_dyn);
 
         let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         let fake = Arc::new(FakeEditor::new());
         ws.set_editor_launcher(Arc::clone(&fake) as Arc<dyn EditorLauncher>);
@@ -557,8 +635,20 @@ mod tests {
         table.mount(VPath::from_segments(Vec::new()), provider_dyn);
 
         let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         set_cursor_named(&mut ws, "cursor.txt");
 
         let fake = Arc::new(FakeEditor::new());
@@ -596,8 +686,20 @@ mod tests {
         table.mount(VPath::from_segments(Vec::new()), provider_dyn);
 
         let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         let fake = Arc::new(FakeEditor::new());
         ws.set_editor_launcher(Arc::clone(&fake) as Arc<dyn EditorLauncher>);
@@ -632,8 +734,20 @@ mod tests {
         table.mount(VPath::from_segments(Vec::new()), provider_dyn);
 
         let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         let settings_dir = tempfile::tempdir().expect("settings dir");
         let settings_store = crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
@@ -678,8 +792,20 @@ mod tests {
         table.mount(VPath::from_segments(Vec::new()), provider_dyn);
 
         let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         let settings_dir = tempfile::tempdir().expect("settings dir");
         let settings_store = crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
@@ -739,8 +865,20 @@ mod tests {
         table.mount(VPath::from_segments(Vec::new()), provider_dyn);
 
         let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         let refusing = Arc::new(RefusingEditor::default());
         ws.set_editor_launcher(Arc::clone(&refusing) as Arc<dyn EditorLauncher>);

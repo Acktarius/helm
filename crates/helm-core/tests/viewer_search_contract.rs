@@ -21,7 +21,12 @@ fn workspace(vfs: FakeVfs) -> Workspace {
     let ws = Workspace::new(mounts, path("/"), path("/")).expect("workspace opens");
     for side in [PaneSide::Left, PaneSide::Right] {
         let deadline = Instant::now() + Duration::from_secs(5);
-        let session = ws.column(side).active().session();
+        let session = ws
+            .column(side)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session();
         while !session.is_complete() && Instant::now() < deadline {
             std::thread::yield_now();
         }
@@ -100,6 +105,8 @@ fn text_workspace() -> (Workspace, Registry<Workspace>) {
     let listing = ws
         .column(ws.active_side())
         .active()
+        .file()
+        .expect("file fixture")
         .query_window(0, u32::MAX);
     let quick_index = listing
         .rows

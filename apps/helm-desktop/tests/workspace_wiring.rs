@@ -144,7 +144,7 @@ fn settled_active_pane_snapshot(state: &ShellState) -> WorkspaceSnapshot {
         let ws = snapshot(state);
         let settled = active_pane(&ws).tabs.iter().all(|tab| {
             let window = list_window(state, tab.tab);
-            window.complete && window.total == tab.total
+            window.complete && Some(window.total) == tab.total
         });
         if settled {
             return ws;
@@ -152,6 +152,16 @@ fn settled_active_pane_snapshot(state: &ShellState) -> WorkspaceSnapshot {
         std::thread::sleep(Duration::from_millis(5));
     }
     panic!("the active pane's tabs never reached coherent listings within 30s");
+}
+
+/// A File route's path. The typed snapshot makes `path` optional because
+/// catalogue routes have none; every tab these tests open is a File route, so
+/// a missing path is a fixture failure, not a case to handle.
+fn file_path(tab: &helm_api::TabSnapshot) -> &str {
+    tab.path
+        .as_ref()
+        .expect("a file route reports its path")
+        .as_str()
 }
 
 fn active_pane(ws: &WorkspaceSnapshot) -> &helm_api::PaneSnapshot {
@@ -169,7 +179,7 @@ fn active_path(ws: &WorkspaceSnapshot, side: PaneSide) -> String {
     pane.tabs
         .iter()
         .find(|tab| tab.tab == pane.active_tab)
-        .map(|tab| tab.path.as_str().to_owned())
+        .map(|tab| file_path(tab).to_owned())
         .expect("the active tab is always present in its own tab strip")
 }
 
@@ -380,11 +390,7 @@ fn a_new_tab_is_a_distinct_id_even_on_the_same_directory() {
 
     // Same directory, different identity — which is precisely why the API
     // addresses tabs by id and not by path (ADR-0010).
-    let paths: Vec<String> = pane
-        .tabs
-        .iter()
-        .map(|t| t.path.as_str().to_owned())
-        .collect();
+    let paths: Vec<String> = pane.tabs.iter().map(|t| file_path(t).to_owned()).collect();
     assert!(
         paths.windows(2).all(|w| w[0] == w[1]),
         "a fresh tab opens on the same directory: {paths:?}"
@@ -403,7 +409,7 @@ fn navigating_one_tab_leaves_the_others_alone() {
         .tabs
         .iter()
         .filter(|tab| tab.tab != pane_before.active_tab)
-        .map(|tab| (tab.tab.get(), tab.path.as_str().to_owned()))
+        .map(|tab| (tab.tab.get(), file_path(tab).to_owned()))
         .collect();
     assert!(
         !sibling_paths.is_empty(),
@@ -422,7 +428,7 @@ fn navigating_one_tab_leaves_the_others_alone() {
             .iter()
             .find(|tab| tab.tab.get() == id)
             .unwrap_or_else(|| panic!("tab {id} must still exist"));
-        let now = still.path.as_str().to_owned();
+        let now = file_path(still).to_owned();
         assert_eq!(now, path, "tab {id} must not have followed the active tab");
     }
 }
@@ -465,7 +471,8 @@ fn each_tab_is_readable_by_its_own_id() {
             "every open tab must have finished enumerating"
         );
         assert_eq!(
-            window.total, tab.total,
+            Some(window.total),
+            tab.total,
             "the window's total must agree with the tab's own snapshot"
         );
     }

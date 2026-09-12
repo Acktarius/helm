@@ -1226,12 +1226,18 @@ mod tests {
             QueryResult::Workspace(ws) => {
                 assert_eq!(
                     (ws.left.tabs[0].sort_key, ws.left.tabs[0].sort_direction),
-                    (helm_api::SortKey::Size, helm_api::SortDirection::Desc),
+                    (
+                        Some(helm_api::SortKey::Size),
+                        Some(helm_api::SortDirection::Desc)
+                    ),
                     "left initial pane must honour the configured sort at startup"
                 );
                 assert_eq!(
                     (ws.right.tabs[0].sort_key, ws.right.tabs[0].sort_direction),
-                    (helm_api::SortKey::Size, helm_api::SortDirection::Desc),
+                    (
+                        Some(helm_api::SortKey::Size),
+                        Some(helm_api::SortDirection::Desc)
+                    ),
                     "right initial pane must honour the configured sort at startup"
                 );
                 (ws.left.active_tab, ws.right.active_tab)
@@ -1490,10 +1496,14 @@ mod tests {
             (
                 ws.column(helm_core::PaneSide::Left)
                     .active()
+                    .file()
+                    .expect("left pane is a file route")
                     .path()
                     .display(),
                 ws.column(helm_core::PaneSide::Right)
                     .active()
+                    .file()
+                    .expect("right pane is a file route")
                     .path()
                     .display(),
             )
@@ -1569,10 +1579,14 @@ mod tests {
             (
                 ws.column(helm_core::PaneSide::Left)
                     .active()
+                    .file()
+                    .expect("left pane is a file route")
                     .path()
                     .display(),
                 ws.column(helm_core::PaneSide::Right)
                     .active()
+                    .file()
+                    .expect("right pane is a file route")
                     .path()
                     .display(),
                 ws.active_side(),

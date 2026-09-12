@@ -252,7 +252,12 @@ fn workspace_root(app: &AppHandle) -> Result<PathBuf, String> {
                 .tabs
                 .first()
                 .ok_or_else(|| "left pane has no tabs".to_owned())?;
-            let path = PathBuf::from(tab.path.as_str());
+            let path = PathBuf::from(
+                tab.path
+                    .as_ref()
+                    .ok_or_else(|| "queue fixture requires a file route".to_owned())?
+                    .as_str(),
+            );
             std::fs::canonicalize(&path)
                 .map_err(|err| format!("canonicalize {}: {err}", path.display()))
         }

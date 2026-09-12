@@ -46,8 +46,20 @@ fn local_workspace(files: &[(&str, &[u8])]) -> LocalPane {
     let mut table = MountTable::new();
     table.mount(VPath::from_segments(Vec::new()), provider_dyn);
     let ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-    wait_listing(ws.column(PaneSide::Left).active().session());
-    wait_listing(ws.column(PaneSide::Right).active().session());
+    wait_listing(
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session(),
+    );
+    wait_listing(
+        ws.column(PaneSide::Right)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session(),
+    );
     LocalPane {
         _dir: dir,
         provider,
@@ -60,7 +72,11 @@ fn os_path(pane: &LocalPane, vpath: &str) -> PathBuf {
 }
 
 fn window(ws: &Workspace) -> WindowResult {
-    ws.column(PaneSide::Left).active().query_window(0, u32::MAX)
+    ws.column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file fixture")
+        .query_window(0, u32::MAX)
 }
 
 fn index_of(ws: &Workspace, name: &str) -> u64 {
@@ -141,8 +157,20 @@ fn activate_remote_or_fake_path_is_typed_without_handoff() {
     let mut table = MountTable::new();
     table.mount(VPath::from_segments(Vec::new()), Arc::new(vfs));
     let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-    wait_listing(ws.column(PaneSide::Left).active().session());
-    wait_listing(ws.column(PaneSide::Right).active().session());
+    wait_listing(
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session(),
+    );
+    wait_listing(
+        ws.column(PaneSide::Right)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session(),
+    );
     let (opener, launcher) = inject(&mut ws);
     let registry = build_registry().expect("registry");
     let report = index_of(&ws, "report.pdf");
@@ -168,8 +196,20 @@ fn activate_archive_member_is_typed_without_handoff() {
     let mut table = MountTable::new();
     table.mount(VPath::from_segments(Vec::new()), Arc::new(vfs));
     let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-    wait_listing(ws.column(PaneSide::Left).active().session());
-    wait_listing(ws.column(PaneSide::Right).active().session());
+    wait_listing(
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session(),
+    );
+    wait_listing(
+        ws.column(PaneSide::Right)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session(),
+    );
     let (opener, launcher) = inject(&mut ws);
     let registry = build_registry().expect("registry");
     let zip_index = index_of(&ws, "backup.zip");
@@ -180,7 +220,13 @@ fn activate_archive_member_is_typed_without_handoff() {
         json!({ "index": zip_index }),
     );
     exec(&mut ws, &registry, "file.activate", json!({}));
-    wait_listing(ws.column(PaneSide::Left).active().session());
+    wait_listing(
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session(),
+    );
     let member_index = index_of(&ws, member_name);
     exec(
         &mut ws,

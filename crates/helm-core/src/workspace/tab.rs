@@ -41,7 +41,7 @@ pub use helm_api::TabId;
 /// cursor (at most one entry, by stable [`EntryId`] — Task 5.7), a
 /// selection set (storage only; toggle/pattern/invert semantics are group
 /// 6's), and per-tab back/forward [`History`] (Task 5.5).
-pub struct Tab {
+pub struct FileTab {
     id: TabId,
     /// The full logical path this tab is showing — NOT necessarily
     /// identical to `session.path()`, which may be a provider-relative path
@@ -77,7 +77,6 @@ pub struct Tab {
     summary_cache: Option<CachedSelectionSummary>,
     /// How many times this tab walked selected entries to build a summary.
     summary_scan_count: u64,
-    history: History,
     /// Cached [`ListingSession::enumeration_epoch`] as of the last time this
     /// tab reconciled against it — see [`Self::sync_enumeration_epoch`].
     enumeration_epoch: u64,
@@ -100,6 +99,190 @@ pub struct Tab {
     /// Last context-menu scope, validated by `select.context_validate`.
     context_scope: Option<CapturedContextScope>,
     context_token: u64,
+}
+
+/// A tab owns exactly one live route. Catalogue routes have no listing session.
+pub struct Tab {
+    id: TabId,
+    history: History,
+    state: TabState,
+    network_origin: bool,
+    route_generation: u64,
+}
+
+enum TabState {
+    File {
+        file: Box<FileTab>,
+        remote: Option<helm_api::RemoteRouteIdentity>,
+    },
+    Catalogue(helm_api::PaneRoute),
+}
+
+impl Tab {
+    pub(super) fn new(id: TabId, path: VPath, session: ListingSession) -> Self {
+        Self {
+            id,
+            history: History::new(),
+            state: TabState::File {
+                file: Box::new(FileTab::new(id, path, session)),
+                remote: None,
+            },
+            network_origin: false,
+            route_generation: 0,
+        }
+    }
+
+    pub(super) fn catalogue(id: TabId, route: helm_api::PaneRoute) -> crate::Result<Self> {
+        if matches!(route, helm_api::PaneRoute::File { .. }) {
+            return Err(crate::CoreError::InvalidArguments {
+                id: "route".into(),
+                message: "file route requires a live listing".into(),
+            });
+        }
+        Ok(Self {
+            id,
+            history: History::new(),
+            state: TabState::Catalogue(route),
+            network_origin: true,
+            route_generation: 0,
+        })
+    }
+
+    pub fn id(&self) -> TabId {
+        self.id
+    }
+
+    pub fn file(&self) -> crate::Result<&FileTab> {
+        match &self.state {
+            TabState::File { file, .. } => Ok(file),
+            TabState::Catalogue(_) => Err(crate::CoreError::NotFileRoute),
+        }
+    }
+
+    pub fn file_mut(&mut self) -> crate::Result<&mut FileTab> {
+        match &mut self.state {
+            TabState::File { file, .. } => Ok(file),
+            TabState::Catalogue(_) => Err(crate::CoreError::NotFileRoute),
+        }
+    }
+
+    pub fn route(&self) -> helm_api::PaneRoute {
+        match &self.state {
+            TabState::File { file, remote } => helm_api::PaneRoute::File {
+                path: file.path().display().into(),
+                remote: remote.clone(),
+            },
+            TabState::Catalogue(route) => route.clone(),
+        }
+    }
+
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+    pub fn route_generation(&self) -> u64 {
+        self.route_generation
+    }
+    pub(super) fn network_origin(&self) -> bool {
+        self.network_origin
+    }
+    /// Explicit duplicates are independent tabs; only the original is reusable.
+    pub(super) fn clear_network_origin(&mut self) {
+        self.network_origin = false;
+    }
+    pub(super) fn seed_history(
+        &mut self,
+        back: Vec<helm_api::PaneRoute>,
+        forward: Vec<helm_api::PaneRoute>,
+    ) {
+        self.history = History::from_stacks(back, forward);
+    }
+    pub(super) fn peek_history_back(&self) -> Option<&helm_api::PaneRoute> {
+        self.history.peek_back()
+    }
+    pub(super) fn peek_history_forward(&self) -> Option<&helm_api::PaneRoute> {
+        self.history.peek_forward()
+    }
+    pub(super) fn set_remote_identity(&mut self, identity: Option<helm_api::RemoteRouteIdentity>) {
+        if let TabState::File { remote, .. } = &mut self.state {
+            *remote = identity;
+        }
+    }
+    pub(super) fn apply_navigation(
+        &mut self,
+        path: VPath,
+        session: ListingSession,
+        mode: HistoryMode,
+    ) {
+        self.history.record(self.route(), mode);
+        match &mut self.state {
+            TabState::File { file, remote } => {
+                file.apply_navigation(path, session);
+                *remote = None;
+            }
+            TabState::Catalogue(_) => {
+                self.state = TabState::File {
+                    file: Box::new(FileTab::new(self.id, path, session)),
+                    remote: None,
+                }
+            }
+        }
+        self.route_generation = self.route_generation.wrapping_add(1);
+    }
+    pub(super) fn apply_catalogue(
+        &mut self,
+        route: helm_api::PaneRoute,
+        mode: HistoryMode,
+    ) -> crate::Result<()> {
+        if matches!(route, helm_api::PaneRoute::File { .. }) {
+            return Err(crate::CoreError::NotFileRoute);
+        }
+        self.history.record(self.route(), mode);
+        self.state = TabState::Catalogue(route);
+        self.route_generation = self.route_generation.wrapping_add(1);
+        Ok(())
+    }
+    pub(super) fn set_catalogue_filter(&mut self, pattern: &str) -> bool {
+        match &mut self.state {
+            TabState::Catalogue(
+                helm_api::PaneRoute::Network { filter, .. }
+                | helm_api::PaneRoute::Server { filter, .. },
+            ) => {
+                *filter = pattern.into();
+                true
+            }
+            _ => false,
+        }
+    }
+    pub(super) fn set_catalogue_cursor(&mut self, cursor: Option<String>) -> crate::Result<()> {
+        match &mut self.state {
+            TabState::Catalogue(
+                helm_api::PaneRoute::Network {
+                    cursor: current, ..
+                }
+                | helm_api::PaneRoute::Server {
+                    cursor: current, ..
+                },
+            ) => {
+                *current = cursor;
+                Ok(())
+            }
+            _ => Err(crate::CoreError::InvalidArguments {
+                id: "catalogue.cursor".into(),
+                message: "this action requires a catalogue route".into(),
+            }),
+        }
+    }
+    pub(crate) fn try_rebind_pending(&mut self) {
+        if let Ok(file) = self.file_mut() {
+            file.try_rebind_pending();
+        }
+    }
+    pub(crate) fn find_view(&self) -> Option<FindViewState> {
+        self.file().ok().and_then(FileTab::find_view)
+    }
+    pub(super) fn sync_enumeration_epoch(&mut self) -> bool {
+        self.file_mut().is_ok_and(FileTab::sync_enumeration_epoch)
+    }
 }
 
 /// State for a tab's find-results overlay: an index-based cursor into the
@@ -152,7 +335,7 @@ pub(super) enum PendingCursor {
     FirstRow,
 }
 
-impl Tab {
+impl FileTab {
     /// Build a freshly opened tab at `path` with no history, no cursor, and
     /// no selection.
     pub(super) fn new(id: TabId, path: VPath, session: ListingSession) -> Self {
@@ -168,7 +351,6 @@ impl Tab {
             context_revision: 0,
             summary_cache: None,
             summary_scan_count: 0,
-            history: History::new(),
             enumeration_epoch,
             pending_cursor: None,
             pending_selected_names: None,
@@ -177,11 +359,6 @@ impl Tab {
             context_scope: None,
             context_token: 0,
         }
-    }
-
-    /// Seed directory history from a restored session snapshot.
-    pub(super) fn seed_history(&mut self, back: Vec<VPath>, forward: Vec<VPath>) {
-        self.history = History::from_stacks(back, forward);
     }
 
     /// Queue cursor/selection basename rebind for after listing settles.
@@ -703,23 +880,6 @@ impl Tab {
         self.summary_scan_count
     }
 
-    /// This tab's directory history.
-    pub fn history(&self) -> &History {
-        &self.history
-    }
-
-    /// The path a `nav.history_back` navigation on this tab would target,
-    /// without mutating anything.
-    pub(super) fn peek_history_back(&self) -> Option<&VPath> {
-        self.history.peek_back()
-    }
-
-    /// The path a `nav.history_forward` navigation on this tab would
-    /// target.
-    pub(super) fn peek_history_forward(&self) -> Option<&VPath> {
-        self.history.peek_forward()
-    }
-
     /// Replace this tab's session and path with an ALREADY-OPENED
     /// `new_session`/`new_path`, recording `mode`'s history bookkeeping.
     ///
@@ -746,14 +906,8 @@ impl Tab {
     /// therefore not an extra policy decision layered on top of navigation;
     /// it is what correctness requires the moment the id space itself is
     /// replaced.
-    pub(super) fn apply_navigation(
-        &mut self,
-        new_path: VPath,
-        new_session: ListingSession,
-        mode: HistoryMode,
-    ) {
-        let previous_path = std::mem::replace(&mut self.path, new_path);
-        self.history.record(previous_path, mode);
+    pub(super) fn apply_navigation(&mut self, new_path: VPath, new_session: ListingSession) {
+        self.path = new_path;
         self.touch_context();
         self.enumeration_epoch = new_session.enumeration_epoch();
         self.session = new_session;
@@ -930,18 +1084,18 @@ mod tests {
     fn a_fresh_tab_has_no_cursor_no_selection_and_empty_history() {
         let vfs = FakeVfs::builder().dir("/a").build();
         let tab = tab_at(1, vfs, "/a");
-        assert_eq!(tab.cursor(), None);
-        assert!(tab.selection().is_empty());
+        assert_eq!(tab.file().expect("file fixture").cursor(), None);
+        assert!(tab.file().expect("file fixture").selection().is_empty());
         assert!(tab.history().back().is_empty());
         assert!(tab.history().forward().is_empty());
-        assert_eq!(tab.path(), &vp("/a"));
+        assert_eq!(tab.file().expect("file fixture").path(), &vp("/a"));
     }
 
     #[test]
     fn cursor_view_index_is_none_without_a_cursor() {
         let vfs = FakeVfs::builder().dir("/a").file("/a/f.txt", 1).build();
         let tab = tab_at(1, vfs, "/a");
-        assert_eq!(tab.cursor_view_index(), None);
+        assert_eq!(tab.file().expect("file fixture").cursor_view_index(), None);
     }
 
     #[test]
@@ -960,18 +1114,25 @@ mod tests {
             .build();
         let mut tab = tab_at(1, vfs, "/a");
         let bbb_id = tab
+            .file()
+            .expect("file fixture")
             .session()
             .id_at(1)
             .expect("bbb.txt at index 1 (name asc)");
-        tab.set_cursor(Some(bbb_id));
-        assert_eq!(tab.cursor_view_index(), Some(1));
+        tab.file_mut()
+            .expect("file fixture")
+            .set_cursor(Some(bbb_id));
+        assert_eq!(
+            tab.file().expect("file fixture").cursor_view_index(),
+            Some(1)
+        );
 
-        tab.session().set_sort(
+        tab.file().expect("file fixture").session().set_sort(
             crate::listing::SortKey::Size,
             crate::listing::SortDirection::Desc,
         );
         assert_eq!(
-            tab.cursor_view_index(),
+            tab.file().expect("file fixture").cursor_view_index(),
             Some(2),
             "size-desc order is aaa.txt(3), ccc.txt(2), bbb.txt(1) — bbb.txt \
              is now third, not still second"
@@ -987,16 +1148,30 @@ mod tests {
             .build();
         let mut tab = tab_at(1, vfs, "/a");
         // Name-asc default order: "drop.txt" < "keep.txt", so index 0.
-        let drop_id = tab.session().id_at(0).expect("drop.txt at index 0");
+        let drop_id = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .id_at(0)
+            .expect("drop.txt at index 0");
         assert_eq!(
-            tab.session().entry(drop_id).map(|r| r.name),
+            tab.file()
+                .expect("file fixture")
+                .session()
+                .entry(drop_id)
+                .map(|r| r.name),
             Some("drop.txt".to_owned())
         );
-        tab.set_cursor(Some(drop_id));
+        tab.file_mut()
+            .expect("file fixture")
+            .set_cursor(Some(drop_id));
 
-        tab.session().set_filter("keep");
+        tab.file()
+            .expect("file fixture")
+            .session()
+            .set_filter("keep");
         assert_eq!(
-            tab.cursor_view_index(),
+            tab.file().expect("file fixture").cursor_view_index(),
             None,
             "a cursor whose entry is filtered out must report absent"
         );
@@ -1045,11 +1220,19 @@ mod tests {
         );
 
         let mut tab = Tab::new(TabId::new(1), path.clone(), session);
-        let id = tab.session().id_at(0).expect("f.txt at index 0");
-        tab.set_cursor(Some(id));
-        tab.selection_mut().insert(id);
-        assert_eq!(tab.cursor(), Some(id));
-        assert!(!tab.selection().is_empty());
+        let id = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .id_at(0)
+            .expect("f.txt at index 0");
+        tab.file_mut().expect("file fixture").set_cursor(Some(id));
+        tab.file_mut()
+            .expect("file fixture")
+            .selection_mut()
+            .insert(id);
+        assert_eq!(tab.file().expect("file fixture").cursor(), Some(id));
+        assert!(!tab.file().expect("file fixture").selection().is_empty());
 
         script.emit(helm_vfs::WatchEvent {
             path: path.clone(),
@@ -1065,7 +1248,12 @@ mod tests {
 
         assert!(
             wait_for(
-                || tab.session().enumeration_epoch() > 0,
+                || tab
+                    .file()
+                    .expect("file fixture")
+                    .session()
+                    .enumeration_epoch()
+                    > 0,
                 Duration::from_secs(5)
             ),
             "the rescan never landed"
@@ -1075,38 +1263,43 @@ mod tests {
         // is not itself a bug (nothing has read them since), but it pins
         // that the epoch bump alone doesn't retroactively fix anything;
         // `sync_enumeration_epoch` is what has to run.
-        assert_eq!(tab.cursor(), Some(id));
+        assert_eq!(tab.file().expect("file fixture").cursor(), Some(id));
 
         assert!(
-            tab.sync_enumeration_epoch(),
+            tab.file_mut()
+                .expect("file fixture")
+                .sync_enumeration_epoch(),
             "sync_enumeration_epoch must report that it reset something"
         );
 
-        let restored = tab.cursor();
+        let restored = tab.file().expect("file fixture").cursor();
         assert_ne!(
             restored, None,
             "the cursor must survive a rescan by rebinding onto its basename"
         );
         assert_eq!(
-            tab.cursor_view_index(),
+            tab.file().expect("file fixture").cursor_view_index(),
             Some(0),
             "f.txt is still the only entry — the cursor lands back on its row"
         );
         assert_eq!(
             restored
-                .and_then(|id| tab.session().entry(id))
+                .and_then(|id| tab.file().expect("file fixture").session().entry(id))
                 .map(|row| row.name),
             Some("f.txt".to_owned()),
             "the restored cursor must name the same file, under the fresh id space"
         );
-        let (_, adopted_epoch) = tab.cursor_with_epoch();
+        let (_, adopted_epoch) = tab.file().expect("file fixture").cursor_with_epoch();
         assert_eq!(
             adopted_epoch,
-            tab.session().enumeration_epoch(),
+            tab.file()
+                .expect("file fixture")
+                .session()
+                .enumeration_epoch(),
             "the restored id must be filed under the CURRENT enumeration"
         );
         assert!(
-            tab.selection().is_empty(),
+            tab.file().expect("file fixture").selection().is_empty(),
             "selection must still be cleared once the tab reconciles after a rescan"
         );
     }
@@ -1132,9 +1325,19 @@ mod tests {
         assert!(wait_for(|| session.is_complete(), Duration::from_secs(5)));
 
         let mut tab = Tab::new(TabId::new(1), path.clone(), session);
-        let stale_id = tab.session().id_at(0).expect("f_old.txt at index 0");
-        tab.set_cursor(Some(stale_id));
-        tab.selection_mut().insert(stale_id);
+        let stale_id = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .id_at(0)
+            .expect("f_old.txt at index 0");
+        tab.file_mut()
+            .expect("file fixture")
+            .set_cursor(Some(stale_id));
+        tab.file_mut()
+            .expect("file fixture")
+            .selection_mut()
+            .insert(stale_id);
 
         script.emit(helm_vfs::WatchEvent {
             path: path.clone(),
@@ -1143,13 +1346,18 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         clock.advance(Duration::from_millis(100));
         assert!(wait_for(
-            || tab.session().enumeration_epoch() > 0,
+            || tab
+                .file()
+                .expect("file fixture")
+                .session()
+                .enumeration_epoch()
+                > 0,
             Duration::from_secs(5)
         ));
 
         // Slot 0 now names zzz.txt — exactly the entry the stale ids must
         // NOT be allowed to light up.
-        let window = tab.query_window(0, 10);
+        let window = tab.file().expect("file fixture").query_window(0, 10);
         assert_eq!(window.rows.len(), 1);
         assert_eq!(window.rows[0].name, "zzz.txt");
         assert_eq!(
@@ -1162,8 +1370,15 @@ mod tests {
         );
 
         // Reconciling without the entry present falls back to absent.
-        assert!(tab.sync_enumeration_epoch());
-        assert_eq!(tab.cursor(), None, "a vanished basename leaves no cursor");
+        assert!(tab
+            .file_mut()
+            .expect("file fixture")
+            .sync_enumeration_epoch());
+        assert_eq!(
+            tab.file().expect("file fixture").cursor(),
+            None,
+            "a vanished basename leaves no cursor"
+        );
     }
 
     /// The same superseded-id rule, for the owned Cut offer's rows.
@@ -1190,25 +1405,45 @@ mod tests {
         assert!(wait_for(|| session.is_complete(), Duration::from_secs(5)));
 
         let mut tab = Tab::new(TabId::new(1), path.clone(), session);
-        let staged_id = tab.session().id_at(0).expect("f_old.txt at index 0");
+        let staged_id = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .id_at(0)
+            .expect("f_old.txt at index 0");
         let staged_name = tab
+            .file()
+            .expect("file fixture")
             .session()
             .entry(staged_id)
             .map(|row| row.name)
             .expect("the staged row must exist before the rescan");
         // Both decorations start from the same id, so the assertions below
         // compare two things that really did agree a moment ago.
-        tab.selection_mut().insert(staged_id);
-        let observed = tab.query_window(0, 10);
-        let pending = tab.session().capture_named_stamps(
-            tab.enumeration_epoch(),
-            observed.source_id,
-            observed.generation,
-            &[staged_name.as_str()],
-        );
+        tab.file_mut()
+            .expect("file fixture")
+            .selection_mut()
+            .insert(staged_id);
+        let observed = tab.file().expect("file fixture").query_window(0, 10);
+        let pending = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .capture_named_stamps(
+                tab.file().expect("file fixture").enumeration_epoch(),
+                observed.source_id,
+                observed.generation,
+                &[staged_name.as_str()],
+            );
 
-        let (before, _) =
-            tab.query_window_with_ids(0, 10, Some((tab.enumeration_epoch(), &pending)));
+        let (before, _) = tab.file().expect("file fixture").query_window_with_ids(
+            0,
+            10,
+            Some((
+                tab.file().expect("file fixture").enumeration_epoch(),
+                &pending,
+            )),
+        );
         assert_eq!(before.rows.len(), 1);
         assert_eq!(before.rows[0].name, staged_name);
         assert!(
@@ -1223,12 +1458,23 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         clock.advance(Duration::from_millis(100));
         assert!(wait_for(
-            || tab.session().enumeration_epoch() > 0,
+            || tab
+                .file()
+                .expect("file fixture")
+                .session()
+                .enumeration_epoch()
+                > 0,
             Duration::from_secs(5)
         ));
 
-        let (window, _) =
-            tab.query_window_with_ids(0, 10, Some((tab.enumeration_epoch(), &pending)));
+        let (window, _) = tab.file().expect("file fixture").query_window_with_ids(
+            0,
+            10,
+            Some((
+                tab.file().expect("file fixture").enumeration_epoch(),
+                &pending,
+            )),
+        );
         assert_eq!(window.rows.len(), 1);
         assert_ne!(
             window.rows[0].name, staged_name,
@@ -1274,9 +1520,19 @@ mod tests {
         assert!(wait_for(|| session.is_complete(), Duration::from_secs(5)));
 
         let mut tab = Tab::new(TabId::new(1), path.clone(), session);
-        let ccc_id = tab.session().id_at(2).expect("ccc.txt at index 2");
-        tab.set_cursor(Some(ccc_id));
-        assert_eq!(tab.cursor_view_index(), Some(2));
+        let ccc_id = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .id_at(2)
+            .expect("ccc.txt at index 2");
+        tab.file_mut()
+            .expect("file fixture")
+            .set_cursor(Some(ccc_id));
+        assert_eq!(
+            tab.file().expect("file fixture").cursor_view_index(),
+            Some(2)
+        );
 
         script.emit(helm_vfs::WatchEvent {
             path: path.clone(),
@@ -1285,19 +1541,29 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         clock.advance(Duration::from_millis(100));
         assert!(wait_for(
-            || tab.session().enumeration_epoch() > 0,
+            || tab
+                .file()
+                .expect("file fixture")
+                .session()
+                .enumeration_epoch()
+                > 0,
             Duration::from_secs(5)
         ));
 
-        assert!(tab.sync_enumeration_epoch());
+        assert!(tab
+            .file_mut()
+            .expect("file fixture")
+            .sync_enumeration_epoch());
         assert_eq!(
-            tab.cursor_view_index(),
+            tab.file().expect("file fixture").cursor_view_index(),
             Some(3),
             "000.txt sorts first now, so ccc.txt moved to row 3 — the cursor follows the FILE"
         );
         assert_eq!(
-            tab.cursor()
-                .and_then(|id| tab.session().entry(id))
+            tab.file()
+                .expect("file fixture")
+                .cursor()
+                .and_then(|id| tab.file().expect("file fixture").session().entry(id))
                 .map(|row| row.name),
             Some("ccc.txt".to_owned())
         );
@@ -1362,21 +1628,33 @@ mod tests {
     fn apply_navigation_clears_cursor_selection_and_records_history() {
         let vfs_a = FakeVfs::builder().dir("/a").file("/a/f.txt", 1).build();
         let mut tab = tab_at(1, vfs_a, "/a");
-        let id = tab.session().id_at(0).expect("f.txt");
-        tab.set_cursor(Some(id));
-        tab.selection_mut().insert(id);
-        assert!(!tab.selection().is_empty());
+        let id = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .id_at(0)
+            .expect("f.txt");
+        tab.file_mut().expect("file fixture").set_cursor(Some(id));
+        tab.file_mut()
+            .expect("file fixture")
+            .selection_mut()
+            .insert(id);
+        assert!(!tab.file().expect("file fixture").selection().is_empty());
 
         let vfs_b = FakeVfs::builder().dir("/a").dir("/a/sub").build();
         let new_session = open_at(vfs_b, "/a/sub");
         tab.apply_navigation(vp("/a/sub"), new_session, HistoryMode::Push);
 
-        assert_eq!(tab.path(), &vp("/a/sub"));
-        assert_eq!(tab.cursor(), None, "cursor must reset across a navigation");
+        assert_eq!(tab.file().expect("file fixture").path(), &vp("/a/sub"));
+        assert_eq!(
+            tab.file().expect("file fixture").cursor(),
+            None,
+            "cursor must reset across a navigation"
+        );
         assert!(
-            tab.selection().is_empty(),
+            tab.file().expect("file fixture").selection().is_empty(),
             "selection must reset across a navigation (fresh EntryId space)"
         );
-        assert_eq!(tab.history().back(), &[vp("/a")]);
+        assert_eq!(tab.history().back(), &[helm_api::PaneRoute::file("/a")]);
     }
 }

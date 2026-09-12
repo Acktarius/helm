@@ -61,7 +61,15 @@ fn malformed_hotlist_keeps_browsing_and_retains_typed_diagnostic() {
             .iter()
             .find(|tab| tab.tab == snapshot.left.active_tab)
             .expect("active left tab");
-        assert_eq!(left.total, 1, "the fixture directory remains browsable");
+        assert!(
+            matches!(left.route, helm_api::PaneRoute::File { .. }),
+            "the active left tab is still a file route"
+        );
+        assert_eq!(
+            left.total,
+            Some(1),
+            "the fixture directory remains browsable"
+        );
     });
 
     let error = state

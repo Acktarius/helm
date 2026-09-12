@@ -149,7 +149,12 @@ impl Fixture {
     /// The source pane's window WITHOUT going through `Query::ListWindow`, so
     /// reading it never reconciles.
     fn peek(&self) -> WindowResult {
-        self.ws.column(PaneSide::Left).active().query_window(0, 256)
+        self.ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .query_window(0, 256)
     }
 
     /// The source pane's window through the wire — the panel poll, which is
@@ -210,7 +215,13 @@ impl Fixture {
             .ws
             .pending_cut_entries(tab.id())
             .into_iter()
-            .filter_map(|id| tab.session().entry(id).map(|row| row.name))
+            .filter_map(|id| {
+                tab.file()
+                    .expect("file fixture")
+                    .session()
+                    .entry(id)
+                    .map(|row| row.name)
+            })
             .collect();
         names.sort();
         names
@@ -264,7 +275,7 @@ impl Fixture {
         let destination = helm_api::FileDestination {
             pane: PaneSide::Right,
             tab: tab.id(),
-            path: tab.path().to_string().into(),
+            path: tab.file().expect("file fixture").path().to_string().into(),
             source_id: None,
             row: None,
         };

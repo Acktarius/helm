@@ -1,4 +1,4 @@
-//! Per-tab directory history (Task 5.5): back/forward stacks of `VPath`.
+//! Per-tab directory history (Task 5.5): back/forward stacks of `PaneRoute`.
 //!
 //! `docs/ARCHITECTURE.md`'s workspace-session spec: "Navigating pushes the
 //! previous path onto back and clears forward; going back moves the current
@@ -8,7 +8,7 @@
 //! successfully (see that method's doc comment for why the ordering
 //! matters).
 
-use helm_vfs::VPath;
+use helm_api::PaneRoute;
 
 /// Which stack (if any) a navigation's previous path should land on.
 ///
@@ -38,7 +38,7 @@ pub(super) enum HistoryMode {
 /// for their own back/forward-ish history (e.g. a shell's default
 /// `HISTSIZE`) — comfortably beyond any interactive back/forward workflow a
 /// person would actually reach past, while keeping the memory attributable
-/// to history fixed and trivial (100 `VPath`s is a few KB at most)
+/// to history fixed and trivial (100 `PaneRoute`s is a few KB at most)
 /// regardless of how long a session runs. Without this bound, per-tab
 /// history grows one entry per navigation forever — finding F76, the root
 /// cause of the growth `soak nav-leak` measured (~6-7KB retained per
@@ -53,7 +53,7 @@ const HISTORY_CAP: usize = 100;
 /// the cap if it was written before this bound existed; the newest — most
 /// recently visited — entries are kept, exactly what `record` would have
 /// left behind had the cap always applied).
-fn enforce_cap(stack: &mut Vec<VPath>) {
+fn enforce_cap(stack: &mut Vec<PaneRoute>) {
     if stack.len() > HISTORY_CAP {
         let drop_count = stack.len() - HISTORY_CAP;
         stack.drain(0..drop_count);
@@ -66,8 +66,8 @@ fn enforce_cap(stack: &mut Vec<VPath>) {
 /// "previous path" until the tab has navigated at least once.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct History {
-    back: Vec<VPath>,
-    forward: Vec<VPath>,
+    back: Vec<PaneRoute>,
+    forward: Vec<PaneRoute>,
 }
 
 impl History {
@@ -80,7 +80,7 @@ impl History {
     /// clamped to [`HISTORY_CAP`] on the way in — see [`enforce_cap`] — so a
     /// session file written before the cap existed cannot reintroduce
     /// unbounded history on restore.
-    pub(super) fn from_stacks(mut back: Vec<VPath>, mut forward: Vec<VPath>) -> Self {
+    pub(super) fn from_stacks(mut back: Vec<PaneRoute>, mut forward: Vec<PaneRoute>) -> Self {
         enforce_cap(&mut back);
         enforce_cap(&mut forward);
         Self { back, forward }
@@ -88,26 +88,26 @@ impl History {
 
     /// The back stack, oldest first — `back.last()` is what `nav.history_back`
     /// would navigate to next.
-    pub fn back(&self) -> &[VPath] {
+    pub fn back(&self) -> &[PaneRoute] {
         &self.back
     }
 
     /// The forward stack, oldest first — `forward.last()` is what
     /// `nav.history_forward` would navigate to next.
-    pub fn forward(&self) -> &[VPath] {
+    pub fn forward(&self) -> &[PaneRoute] {
         &self.forward
     }
 
     /// The path a `nav.history_back` navigation would target, without
     /// mutating anything. `None` means the back stack is empty — the
     /// caller's cue to no-op rather than attempt a navigation.
-    pub(super) fn peek_back(&self) -> Option<&VPath> {
+    pub(super) fn peek_back(&self) -> Option<&PaneRoute> {
         self.back.last()
     }
 
     /// The path a `nav.history_forward` navigation would target. See
     /// [`Self::peek_back`].
-    pub(super) fn peek_forward(&self) -> Option<&VPath> {
+    pub(super) fn peek_forward(&self) -> Option<&PaneRoute> {
         self.forward.last()
     }
 
@@ -120,14 +120,9 @@ impl History {
     /// known to succeed — a failed navigation must leave history exactly as
     /// it was, same as it leaves the tab's path and session untouched.
     ///
-    /// Only `Push` enforces [`HISTORY_CAP`] directly: `Push` clears
-    /// `forward` first, so immediately after it `back.len() + forward.len()
-    /// <= HISTORY_CAP`. `Back` and `Forward` each move exactly one entry
-    /// between the two stacks (one pop, one push) without changing that
-    /// sum, so neither stack can grow past whatever the sum was capped to
-    /// at the last `Push` — bounding `back` on push alone is enough to
-    /// bound both stacks everywhere.
-    pub(super) fn record(&mut self, previous_path: VPath, mode: HistoryMode) {
+    /// Every destination push enforces the bound: restored sessions can
+    /// independently fill both stacks before the first Back or Forward.
+    pub(super) fn record(&mut self, previous_path: PaneRoute, mode: HistoryMode) {
         match mode {
             HistoryMode::Push => {
                 self.back.push(previous_path);
@@ -137,10 +132,12 @@ impl History {
             HistoryMode::Back => {
                 self.back.pop();
                 self.forward.push(previous_path);
+                enforce_cap(&mut self.forward);
             }
             HistoryMode::Forward => {
                 self.forward.pop();
                 self.back.push(previous_path);
+                enforce_cap(&mut self.back);
             }
             HistoryMode::Refresh => {}
         }
@@ -151,8 +148,8 @@ impl History {
 mod tests {
     use super::*;
 
-    fn vp(s: &str) -> VPath {
-        VPath::parse(s).expect("valid test path")
+    fn vp(s: &str) -> PaneRoute {
+        PaneRoute::file(s)
     }
 
     /// workspace-session spec scenario "History is bounded": pushing more
@@ -172,7 +169,7 @@ mod tests {
             "back stack must never exceed the cap, got {}",
             history.back().len()
         );
-        let expected: Vec<VPath> = ((total_pushes - HISTORY_CAP)..total_pushes)
+        let expected: Vec<PaneRoute> = ((total_pushes - HISTORY_CAP)..total_pushes)
             .map(|i| vp(&format!("/p{i}")))
             .collect();
         assert_eq!(
@@ -189,8 +186,8 @@ mod tests {
     #[test]
     fn from_stacks_clamps_an_oversized_restored_stack_keeping_the_most_recent_entries() {
         let total = HISTORY_CAP + 42;
-        let back: Vec<VPath> = (0..total).map(|i| vp(&format!("/b{i}"))).collect();
-        let forward: Vec<VPath> = (0..total).map(|i| vp(&format!("/f{i}"))).collect();
+        let back: Vec<PaneRoute> = (0..total).map(|i| vp(&format!("/b{i}"))).collect();
+        let forward: Vec<PaneRoute> = (0..total).map(|i| vp(&format!("/f{i}"))).collect();
 
         let history = History::from_stacks(back.clone(), forward.clone());
 

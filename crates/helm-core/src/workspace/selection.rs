@@ -126,10 +126,10 @@ impl Workspace {
             return Ok(());
         }
         let tab = self.active_tab_mut();
-        let Some(id) = tab.cursor() else {
+        let Some(id) = tab.file()?.cursor() else {
             return Ok(());
         };
-        sel::toggle(tab.selection_mut(), id);
+        sel::toggle(tab.file_mut()?.selection_mut(), id);
         self.mark_session_dirty();
         self.cursor_down()
     }
@@ -145,16 +145,20 @@ impl Workspace {
             return Ok(());
         }
         self.clear_keyboard_range_session();
-        let (id, total, epoch) = self.active_tab().session().resolve_id_at_with_total(index);
+        let (id, total, epoch) = self
+            .active_tab()
+            .file()?
+            .session()
+            .resolve_id_at_with_total(index);
         let Some(id) = id else {
             return Err(CoreError::CursorIndexOutOfRange { index, total });
         };
 
         let side = self.active_side();
         let tab = self.column_mut(side).active_mut();
-        tab.adopt_epoch_of(epoch);
-        sel::toggle(tab.selection_mut(), id);
-        tab.set_cursor(Some(id));
+        tab.file_mut()?.adopt_epoch_of(epoch);
+        sel::toggle(tab.file_mut()?.selection_mut(), id);
+        tab.file_mut()?.set_cursor(Some(id));
 
         self.sync_quick_view();
         self.mark_session_dirty();
@@ -171,9 +175,10 @@ impl Workspace {
             return Ok(());
         }
         self.clear_keyboard_range_session();
-        let (cursor, cursor_epoch) = self.active_tab().cursor_with_epoch();
+        let (cursor, cursor_epoch) = self.active_tab().file()?.cursor_with_epoch();
         let context = self
             .active_tab()
+            .file()?
             .session()
             .resolve_range_context(index, cursor, cursor_epoch)
             .map_err(|total| CoreError::CursorIndexOutOfRange { index, total })?;
@@ -186,14 +191,15 @@ impl Workspace {
 
         let side = self.active_side();
         let tab = self.column_mut(side).active_mut();
-        tab.adopt_epoch_of(context.epoch);
+        tab.file_mut()?.adopt_epoch_of(context.epoch);
         if !additive {
             let visible: std::collections::HashSet<_> = context.view_ids.iter().copied().collect();
-            tab.selection_mut()
+            tab.file_mut()?
+                .selection_mut()
                 .retain(|id| !visible.contains(id) || range.contains(id));
         }
-        tab.selection_mut().extend(range);
-        tab.set_cursor(Some(target_id));
+        tab.file_mut()?.selection_mut().extend(range);
+        tab.file_mut()?.set_cursor(Some(target_id));
 
         self.sync_quick_view();
         self.mark_session_dirty();
@@ -202,7 +208,9 @@ impl Workspace {
 
     pub(super) fn clear_keyboard_range_session(&mut self) {
         let side = self.active_side();
-        self.column_mut(side).active_mut().clear_keyboard_range();
+        if let Ok(file) = self.column_mut(side).active_mut().file_mut() {
+            file.clear_keyboard_range();
+        }
     }
 
     /// `select.context_prepare`: place the cursor on the target, keep marks
@@ -228,8 +236,8 @@ impl Workspace {
         if args.folder {
             return self.prepare_folder_context(args);
         }
-        let (cursor, cursor_epoch) = self.active_tab().cursor_with_epoch();
-        let row = self.active_tab().session().resolve_context_row(
+        let (cursor, cursor_epoch) = self.active_tab().file()?.cursor_with_epoch();
+        let row = self.active_tab().file()?.session().resolve_context_row(
             args.index,
             cursor,
             cursor_epoch,
@@ -242,18 +250,20 @@ impl Workspace {
 
         let side = self.active_side();
         let tab = self.column_mut(side).active_mut();
-        tab.adopt_epoch_of(row.epoch);
-        tab.set_cursor(Some(row.id));
-        if parent || !tab.selection().contains(&row.id) {
-            let selection = tab.selection_mut();
+        tab.file_mut()?.adopt_epoch_of(row.epoch);
+        tab.file_mut()?.set_cursor(Some(row.id));
+        if parent || !tab.file()?.selection().contains(&row.id) {
+            let selection = tab.file_mut()?.selection_mut();
             selection.clear();
             if !parent {
                 selection.insert(row.id);
             }
         }
-        let count = tab.selection().len() as u64;
-        let revision = tab.selection_revision();
-        let token = tab.capture_context_scope(row.generation, row.source_id, row.epoch);
+        let count = tab.file()?.selection().len() as u64;
+        let revision = tab.file()?.selection_revision();
+        let token = tab
+            .file_mut()?
+            .capture_context_scope(row.generation, row.source_id, row.epoch);
 
         self.sync_quick_view();
         self.mark_session_dirty();
@@ -286,11 +296,11 @@ impl Workspace {
         }
         let side = self.active_side();
         let tab = self.column_mut(side).active_mut();
-        let source_id = tab.session().source_id();
+        let source_id = tab.file()?.session().source_id();
         if args.source_id.is_some_and(|expected| expected != source_id) {
             return Err(CoreError::ContextScopeStale);
         }
-        let path = tab.path().clone();
+        let path = tab.file()?.path().clone();
         let name = path.segments().last().map_or_else(
             || path.to_string(),
             |name| name.as_os_str().to_string_lossy().into_owned(),
@@ -301,8 +311,10 @@ impl Workspace {
             source_id,
             path: path.to_string().into(),
         };
-        let revision = tab.selection_revision();
-        let token = tab.capture_folder_context_scope(source_id, path);
+        let revision = tab.file()?.selection_revision();
+        let token = tab
+            .file_mut()?
+            .capture_folder_context_scope(source_id, path);
         Ok(helm_api::ContextScope {
             count: 1,
             name,
@@ -342,6 +354,7 @@ impl Workspace {
     ) -> Result<helm_api::RenameTargetIdentity> {
         let tab = self.find_tab(tab).ok_or(CoreError::UnknownTab(tab.get()))?;
         Ok(tab
+            .file()?
             .session()
             .rename_target_identity(index, generation, source_id, entry_token))
     }
@@ -350,15 +363,18 @@ impl Workspace {
     /// has changed since prepare.
     pub fn validate_context_scope(&self, token: u64) -> Result<()> {
         let tab = self.active_tab();
-        let captured = tab.context_scope().ok_or(CoreError::ContextScopeStale)?;
+        let captured = tab
+            .file()?
+            .context_scope()
+            .ok_or(CoreError::ContextScopeStale)?;
         if captured.token != token {
             return Err(CoreError::ContextScopeStale);
         }
-        let session = tab.session();
+        let session = tab.file()?.session();
         if let Some(folder) = &captured.folder {
             // Still the same folder while the tab shows it from the same
             // listing. Marks, batches, sorts and rescans do not change it.
-            if session.source_id() != captured.source_id || tab.path() != folder {
+            if session.source_id() != captured.source_id || tab.file()?.path() != folder {
                 return Err(CoreError::ContextScopeStale);
             }
             return Ok(());
@@ -366,7 +382,7 @@ impl Workspace {
         if session.generation() != captured.generation
             || session.source_id() != captured.source_id
             || session.enumeration_epoch() != captured.epoch
-            || tab.selection_revision() != captured.selection_revision
+            || tab.file()?.selection_revision() != captured.selection_revision
         {
             return Err(CoreError::ContextScopeStale);
         }
@@ -407,10 +423,11 @@ impl Workspace {
         if self.active_tab_in_find_mode() {
             return Ok(());
         }
-        let existing = self.active_tab().keyboard_range().cloned();
-        let (cursor, cursor_epoch) = self.active_tab().cursor_with_epoch();
+        let existing = self.active_tab().file()?.keyboard_range().cloned();
+        let (cursor, cursor_epoch) = self.active_tab().file()?.cursor_with_epoch();
         let view = self
             .active_tab()
+            .file()?
             .session()
             .resolve_keyboard_range_view(cursor, cursor_epoch);
         if view.view_ids.is_empty() {
@@ -458,33 +475,36 @@ impl Workspace {
 
         let side = self.active_side();
         let tab = self.column_mut(side).active_mut();
-        tab.adopt_epoch_of(view.epoch);
+        tab.file_mut()?.adopt_epoch_of(view.epoch);
         let baseline = match continuing {
             Some(session) => session.baseline,
             None => {
                 let captured = if additive {
-                    tab.selection().clone()
+                    tab.file()?.selection().clone()
                 } else {
                     std::collections::HashSet::new()
                 };
-                tab.set_keyboard_range(super::tab::KeyboardRangeSession {
-                    anchor: view.view_ids[anchor_index as usize],
-                    epoch: view.epoch,
-                    additive,
-                    baseline: captured.clone(),
-                });
+                tab.file_mut()?
+                    .set_keyboard_range(super::tab::KeyboardRangeSession {
+                        anchor: view.view_ids[anchor_index as usize],
+                        epoch: view.epoch,
+                        additive,
+                        baseline: captured.clone(),
+                    });
                 captured
             }
         };
         if additive {
-            tab.selection_mut()
+            tab.file_mut()?
+                .selection_mut()
                 .retain(|id| baseline.contains(id) || range.contains(id));
         } else {
-            tab.selection_mut()
+            tab.file_mut()?
+                .selection_mut()
                 .retain(|id| !visible.contains(id) || range.contains(id));
         }
-        tab.selection_mut().extend(range);
-        tab.set_cursor(Some(target_id));
+        tab.file_mut()?.selection_mut().extend(range);
+        tab.file_mut()?.set_cursor(Some(target_id));
 
         self.sync_quick_view();
         self.mark_session_dirty();
@@ -501,9 +521,9 @@ impl Workspace {
         }
         self.clear_keyboard_range_session();
         let tab = self.active_tab_mut();
-        let (ids, epoch) = tab.session().resolve_matching_view_ids(pattern);
-        tab.adopt_epoch_of(epoch);
-        sel::select(tab.selection_mut(), ids);
+        let (ids, epoch) = tab.file()?.session().resolve_matching_view_ids(pattern);
+        tab.file_mut()?.adopt_epoch_of(epoch);
+        sel::select(tab.file_mut()?.selection_mut(), ids);
         self.mark_session_dirty();
         Ok(())
     }
@@ -524,9 +544,9 @@ impl Workspace {
         }
         self.clear_keyboard_range_session();
         let tab = self.active_tab_mut();
-        let (ids, epoch) = tab.session().resolve_matching_view_ids(pattern);
-        tab.adopt_epoch_of(epoch);
-        sel::deselect(tab.selection_mut(), ids);
+        let (ids, epoch) = tab.file()?.session().resolve_matching_view_ids(pattern);
+        tab.file_mut()?.adopt_epoch_of(epoch);
+        sel::deselect(tab.file_mut()?.selection_mut(), ids);
         self.mark_session_dirty();
         Ok(())
     }
@@ -546,9 +566,9 @@ impl Workspace {
         }
         self.clear_keyboard_range_session();
         let tab = self.active_tab_mut();
-        let (ids, epoch) = tab.session().resolve_view_ids();
-        tab.adopt_epoch_of(epoch);
-        sel::invert(tab.selection_mut(), &ids);
+        let (ids, epoch) = tab.file()?.session().resolve_view_ids();
+        tab.file_mut()?.adopt_epoch_of(epoch);
+        sel::invert(tab.file_mut()?.selection_mut(), &ids);
         self.mark_session_dirty();
         Ok(())
     }
@@ -563,9 +583,9 @@ impl Workspace {
         }
         self.clear_keyboard_range_session();
         let tab = self.active_tab_mut();
-        let (ids, epoch) = tab.session().resolve_view_ids();
-        tab.adopt_epoch_of(epoch);
-        sel::select(tab.selection_mut(), ids);
+        let (ids, epoch) = tab.file()?.session().resolve_view_ids();
+        tab.file_mut()?.adopt_epoch_of(epoch);
+        sel::select(tab.file_mut()?.selection_mut(), ids);
         self.mark_session_dirty();
         Ok(())
     }
@@ -581,8 +601,8 @@ impl Workspace {
         }
         self.clear_keyboard_range_session();
         let tab = self.active_tab_mut();
-        if !tab.selection().is_empty() {
-            tab.selection_mut().clear();
+        if !tab.file()?.selection().is_empty() {
+            tab.file_mut()?.selection_mut().clear();
         }
         self.mark_session_dirty();
         Ok(())
@@ -612,10 +632,10 @@ impl Workspace {
 
         let (id, target) = {
             let tab = self.active_tab_mut();
-            let Some(id) = tab.cursor() else {
+            let Some(id) = tab.file()?.cursor() else {
                 return Ok(());
             };
-            sel::toggle(tab.selection_mut(), id);
+            sel::toggle(tab.file_mut()?.selection_mut(), id);
 
             // `cursor_row_within_epoch`, not `session().entry(id)`: this
             // resolution becomes a `VPath` that a background thread WALKS
@@ -628,9 +648,9 @@ impl Workspace {
             // starts no job. The toggle above stays: it files `id` under the
             // tab's cached epoch, so if that epoch is stale every reader
             // refuses it rather than resolving it.
-            let target = match tab.cursor_row_within_epoch() {
+            let target = match tab.file()?.cursor_row_within_epoch() {
                 Some(row) if row.is_dir => {
-                    let mut target = tab.path().clone();
+                    let mut target = tab.file()?.path().clone();
                     target.push(VfsName::from(row.name.as_str()));
                     Some(target)
                 }
@@ -647,7 +667,7 @@ impl Workspace {
         let (provider, relative) = self.mounts.resolve(&target)?;
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_for_job = Arc::clone(&cancel);
-        let size_handle = self.active_tab().session().directory_size_handle();
+        let size_handle = self.active_tab().file()?.session().directory_size_handle();
         thread::spawn(move || {
             if let Some(size) = sel::compute_dir_size(provider.as_ref(), &relative, &cancel_for_job)
             {
@@ -699,19 +719,46 @@ mod tests {
 
     fn workspace(vfs: FakeVfs, left: &str, right: &str) -> Workspace {
         let ws = Workspace::new(mounts(vfs), vp(left), vp(right)).expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws
     }
 
     fn cursor_to_name(ws: &mut Workspace, name: &str) {
         let tab = ws.column(PaneSide::Left).active();
-        let total = tab.session().query_window(0, u32::MAX).total;
+        let total = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .query_window(0, u32::MAX)
+            .total;
         for i in 0..total {
-            if let Some(id) = tab.session().id_at(i) {
-                if tab.session().entry(id).map(|r| r.name).as_deref() == Some(name) {
+            if let Some(id) = tab.file().expect("file fixture").session().id_at(i) {
+                if tab
+                    .file()
+                    .expect("file fixture")
+                    .session()
+                    .entry(id)
+                    .map(|r| r.name)
+                    .as_deref()
+                    == Some(name)
+                {
                     ws.column_mut(PaneSide::Left)
                         .active_mut()
+                        .file_mut()
+                        .expect("file fixture")
                         .set_cursor(Some(id));
                     return;
                 }
@@ -722,9 +769,17 @@ mod tests {
 
     fn selected_names(ws: &Workspace) -> std::collections::BTreeSet<String> {
         let tab = ws.column(PaneSide::Left).active();
-        tab.selection()
+        tab.file()
+            .expect("file fixture")
+            .selection()
             .iter()
-            .filter_map(|&id| tab.session().entry(id).map(|r| r.name))
+            .filter_map(|&id| {
+                tab.file()
+                    .expect("file fixture")
+                    .session()
+                    .entry(id)
+                    .map(|r| r.name)
+            })
             .collect()
     }
 
@@ -745,8 +800,10 @@ mod tests {
         assert_eq!(selected_names(&ws), ["aaa.txt".to_owned()].into());
         let cursor_name = {
             let tab = ws.column(PaneSide::Left).active();
-            tab.cursor()
-                .and_then(|id| tab.session().entry(id))
+            tab.file()
+                .expect("file fixture")
+                .cursor()
+                .and_then(|id| tab.file().expect("file fixture").session().entry(id))
                 .map(|r| r.name)
         };
         assert_eq!(
@@ -774,8 +831,10 @@ mod tests {
         assert_eq!(selected_names(&ws), ["bbb.txt".to_owned()].into());
         let cursor_name = {
             let tab = ws.column(PaneSide::Left).active();
-            tab.cursor()
-                .and_then(|id| tab.session().entry(id))
+            tab.file()
+                .expect("file fixture")
+                .cursor()
+                .and_then(|id| tab.file().expect("file fixture").session().entry(id))
                 .map(|r| r.name)
         };
         assert_eq!(
@@ -800,6 +859,8 @@ mod tests {
         }
         let target = ws
             .active_tab()
+            .file()
+            .expect("file fixture")
             .session()
             .query_window(0, u32::MAX)
             .rows
@@ -817,8 +878,15 @@ mod tests {
         );
         assert_eq!(
             ws.active_tab()
+                .file()
+                .expect("file fixture")
                 .cursor()
-                .and_then(|id| ws.active_tab().session().entry(id))
+                .and_then(|id| ws
+                    .active_tab()
+                    .file()
+                    .expect("file fixture")
+                    .session()
+                    .entry(id))
                 .map(|row| row.name),
             Some("bravo.txt".to_owned()),
             "toggle_at must land the cursor on the target, not advance it"
@@ -842,9 +910,20 @@ mod tests {
         let mut ws = workspace(vfs, "/a", "/a");
         cursor_to_name(&mut ws, "alpha.txt");
         ws.toggle_selection().expect("seed selection");
-        let before_cursor = ws.active_tab().cursor();
-        let before_selection = ws.active_tab().selection().clone();
-        let total = ws.active_tab().session().query_window(0, 0).total;
+        let before_cursor = ws.active_tab().file().expect("file fixture").cursor();
+        let before_selection = ws
+            .active_tab()
+            .file()
+            .expect("file fixture")
+            .selection()
+            .clone();
+        let total = ws
+            .active_tab()
+            .file()
+            .expect("file fixture")
+            .session()
+            .query_window(0, 0)
+            .total;
 
         let error = ws
             .toggle_selection_at(total)
@@ -857,10 +936,18 @@ mod tests {
                 total,
             }
         );
-        assert_eq!(ws.active_tab().cursor(), before_cursor);
-        assert_eq!(ws.active_tab().selection(), &before_selection);
+        assert_eq!(
+            ws.active_tab().file().expect("file fixture").cursor(),
+            before_cursor
+        );
+        assert_eq!(
+            ws.active_tab().file().expect("file fixture").selection(),
+            &before_selection
+        );
         assert!(
             ws.active_tab()
+                .file()
+                .expect("file fixture")
                 .rows_within_epoch(&before_selection.iter().copied().collect::<Vec<_>>())
                 .is_some(),
             "a rejected target must not change the tab's cached enumeration epoch"
@@ -923,6 +1010,8 @@ mod tests {
 
     fn view_index_of(ws: &Workspace, name: &str) -> u64 {
         ws.active_tab()
+            .file()
+            .expect("file fixture")
             .session()
             .query_window(0, u32::MAX)
             .rows
@@ -1026,7 +1115,11 @@ mod tests {
             "/a",
         );
         assert!(
-            ws.active_tab().cursor().is_none(),
+            ws.active_tab()
+                .file()
+                .expect("file fixture")
+                .cursor()
+                .is_none(),
             "fixture starts without a cursor"
         );
         let target = view_index_of(&ws, names[1]);
@@ -1062,14 +1155,22 @@ mod tests {
         );
         ws.toggle_selection_at(view_index_of(&ws, hidden))
             .expect("seed hidden selection");
-        let hidden_id = ws.active_tab().cursor().expect("hidden cursor seeded");
+        let hidden_id = ws
+            .active_tab()
+            .file()
+            .expect("file fixture")
+            .cursor()
+            .expect("hidden cursor seeded");
         ws.quick_filter("visible")
             .expect("hide cursor and hidden selection");
         let visible_outsider = view_index_of(&ws, visible[0]);
         ws.toggle_selection_at(visible_outsider)
             .expect("seed visible outsider");
         // Restore the filtered-out cursor after toggle-at moved it.
-        ws.active_tab_mut().set_cursor(Some(hidden_id));
+        ws.active_tab_mut()
+            .file_mut()
+            .expect("file fixture")
+            .set_cursor(Some(hidden_id));
         let target = view_index_of(&ws, visible[1]);
 
         ws.select_range_to(target, false)
@@ -1102,9 +1203,20 @@ mod tests {
             .quick_view_session()
             .map(|session| session.path().clone());
         ws.session_dirty = false;
-        let before_cursor = ws.active_tab().cursor();
-        let before_selection = ws.active_tab().selection().clone();
-        let total = ws.active_tab().session().query_window(0, 0).total;
+        let before_cursor = ws.active_tab().file().expect("file fixture").cursor();
+        let before_selection = ws
+            .active_tab()
+            .file()
+            .expect("file fixture")
+            .selection()
+            .clone();
+        let total = ws
+            .active_tab()
+            .file()
+            .expect("file fixture")
+            .session()
+            .query_window(0, 0)
+            .total;
 
         let error = ws
             .select_range_to(total, false)
@@ -1117,8 +1229,14 @@ mod tests {
                 total
             }
         );
-        assert_eq!(ws.active_tab().cursor(), before_cursor);
-        assert_eq!(ws.active_tab().selection(), &before_selection);
+        assert_eq!(
+            ws.active_tab().file().expect("file fixture").cursor(),
+            before_cursor
+        );
+        assert_eq!(
+            ws.active_tab().file().expect("file fixture").selection(),
+            &before_selection
+        );
         assert_eq!(
             ws.quick_view_session().map(|session| session.path()),
             before_quick_view.as_ref(),
@@ -1130,6 +1248,8 @@ mod tests {
         );
         assert!(
             ws.active_tab()
+                .file()
+                .expect("file fixture")
                 .rows_within_epoch(&before_selection.iter().copied().collect::<Vec<_>>())
                 .is_some(),
             "refusal must not change the cached enumeration epoch"
@@ -1154,7 +1274,12 @@ mod tests {
         let vfs_for_hook = Arc::clone(&vfs);
         let mut ws = workspace_on_shared_vfs(vfs, "/a", "/", clock.clone());
         cursor_to_name(&mut ws, old_names[2]);
-        let stale_cursor = ws.active_tab().cursor().expect("cursor seeded");
+        let stale_cursor = ws
+            .active_tab()
+            .file()
+            .expect("file fixture")
+            .cursor()
+            .expect("cursor seeded");
         let post_rescan_order = [added, old_names[0], old_names[1], old_names[2]];
         let target = post_rescan_order
             .iter()
@@ -1209,7 +1334,14 @@ mod tests {
         ws.toggle_selection().expect("no-op must not error");
 
         assert!(selected_names(&ws).is_empty());
-        assert_eq!(ws.column(PaneSide::Left).active().cursor(), None);
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .cursor(),
+            None
+        );
     }
 
     // --- selection survives re-sort and filtering (Task 6.2) ----------
@@ -1267,6 +1399,8 @@ mod tests {
         assert_eq!(
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .query_window(0, 10)
                 .total,
@@ -1490,8 +1624,20 @@ mod tests {
         let mut table = MountTable::new();
         table.mount(VPath::from_segments(Vec::new()), Arc::new(provider));
         let ws = Workspace::new(table, vp(left), vp(right)).expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         (ws, gate_tx)
     }
 
@@ -1550,10 +1696,18 @@ mod tests {
         let big_id = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .cursor()
             .expect("cursor set on big");
         let tab_id = ws.column(PaneSide::Left).active().id();
-        let generation_before = ws.column(PaneSide::Left).active().session().generation();
+        let generation_before = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session()
+            .generation();
 
         // Dispatch returns here, BEFORE the gate is ever released — the
         // background thread is still blocked inside `provider.list("/a/big")`
@@ -1564,6 +1718,8 @@ mod tests {
         assert_eq!(
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .entry(big_id)
                 .map(|r| r.size),
@@ -1594,13 +1750,20 @@ mod tests {
         assert_eq!(
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .entry(big_id)
                 .map(|r| r.size),
             Some(7),
             "the computed recursive size (3 + 4) must be queryable"
         );
-        let window = ws.column(PaneSide::Left).active().query_window(0, 10);
+        let window = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .query_window(0, 10);
         let big_row = window
             .rows
             .iter()
@@ -1627,6 +1790,8 @@ mod tests {
         let big_id = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .cursor()
             .expect("cursor set on big");
 
@@ -1641,6 +1806,8 @@ mod tests {
                 || ws
                     .column(PaneSide::Left)
                     .active()
+                    .file()
+                    .expect("file fixture")
                     .session()
                     .entry(big_id)
                     .map(|r| r.size)
@@ -1695,7 +1862,14 @@ mod tests {
         // anything the background thread does.
         ws.navigate(PaneSide::Left, vp("/a/other"))
             .expect("navigate away");
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a/other"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/a/other")
+        );
         assert!(
             !ws.size_jobs.contains_key(&tab_id),
             "navigating away must drop (and so cancel) the tab's outstanding size job"
@@ -1720,8 +1894,20 @@ mod tests {
     ) -> Workspace {
         let ws = Workspace::new_with_clock(mounts(vfs), vp(left), vp(right), Arc::new(clock))
             .expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws
     }
 
@@ -1742,8 +1928,20 @@ mod tests {
         );
         let ws = Workspace::new_with_clock(table, vp(left), vp(right), Arc::new(clock))
             .expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws
     }
 
@@ -1792,7 +1990,13 @@ mod tests {
         cursor_to_name(&mut ws, "f.txt");
         ws.toggle_selection().expect("select f.txt");
         assert!(!selected_names(&ws).is_empty());
-        assert!(ws.column(PaneSide::Left).active().cursor().is_some());
+        assert!(ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .cursor()
+            .is_some());
 
         script.emit(helm_vfs::WatchEvent {
             path: vp("/a"),
@@ -1805,6 +2009,8 @@ mod tests {
                 || ws
                     .column(PaneSide::Left)
                     .active()
+                    .file()
+                    .expect("file fixture")
                     .session()
                     .enumeration_epoch()
                     > 0,
@@ -1848,14 +2054,25 @@ mod tests {
         ws.select_by_pattern("no-such-pattern-zzz")
             .expect("neutral trigger");
 
-        let restored = ws.column(PaneSide::Left).active().cursor();
+        let restored = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .cursor();
         assert_ne!(
             restored, None,
             "the cursor must survive a rescan by rebinding onto its basename"
         );
         assert_eq!(
             restored
-                .and_then(|id| ws.column(PaneSide::Left).active().session().entry(id))
+                .and_then(|id| ws
+                    .column(PaneSide::Left)
+                    .active()
+                    .file()
+                    .expect("file fixture")
+                    .session()
+                    .entry(id))
                 .map(|row| row.name),
             Some("f.txt".to_owned()),
             "the restored cursor must name the same file under the fresh id space"
@@ -1933,6 +2150,8 @@ mod tests {
         assert!(
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .enumeration_epoch()
                 > 0,
@@ -1987,6 +2206,8 @@ mod tests {
         assert_eq!(
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .query_window(0, 10)
                 .total,
@@ -1996,6 +2217,8 @@ mod tests {
         let cursor = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .cursor()
             .expect("a filtered-out cursor stays set");
 
@@ -2015,6 +2238,8 @@ mod tests {
         assert!(
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .selection()
                 .contains(&cursor),
             "the cursor entry must still have been toggled into the selection"
@@ -2053,15 +2278,28 @@ mod tests {
         // merge" clause exists for.
         let seeded = {
             let tab = ws.column(PaneSide::Left).active();
-            let total = tab.session().query_window(0, u32::MAX).total;
+            let total = tab
+                .file()
+                .expect("file fixture")
+                .session()
+                .query_window(0, u32::MAX)
+                .total;
             let id = (0..total)
-                .filter_map(|i| tab.session().id_at(i))
+                .filter_map(|i| tab.file().expect("file fixture").session().id_at(i))
                 .find(|id| {
-                    tab.session().entry(*id).map(|row| row.name).as_deref() == Some("f3.txt")
+                    tab.file()
+                        .expect("file fixture")
+                        .session()
+                        .entry(*id)
+                        .map(|row| row.name)
+                        .as_deref()
+                        == Some("f3.txt")
                 })
                 .expect("f3.txt must be listed");
             ws.column_mut(PaneSide::Left)
                 .active_mut()
+                .file_mut()
+                .expect("file fixture")
                 .selection_mut()
                 .insert(id);
             id
@@ -2093,6 +2331,8 @@ mod tests {
         assert_eq!(
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .entry(seeded)
                 .map(|row| row.name)
@@ -2149,6 +2389,8 @@ mod tests {
                 || ws
                     .column(PaneSide::Left)
                     .active()
+                    .file()
+                    .expect("file fixture")
                     .session()
                     .enumeration_epoch()
                     > 0,

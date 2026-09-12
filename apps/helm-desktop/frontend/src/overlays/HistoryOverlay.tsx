@@ -7,6 +7,7 @@
  */
 import { createMemo, createResource, createSignal, For, onMount, Show } from "solid-js";
 
+import type { PaneSide, PaneRoute } from "../generated/api";
 import { closeShellDialog } from "./dialog";
 import {
   flattenHistoryRows,
@@ -16,6 +17,7 @@ import {
 } from "./history";
 
 export interface HistoryOverlayProps {
+  pane: PaneSide | undefined;
   /** After a successful navigate — parent closes + refetches workspace. */
   onConfirm: () => void;
   onCancel: () => void;
@@ -55,11 +57,12 @@ export function HistoryOverlay(props: HistoryOverlayProps) {
     closeShellDialog(dialogRef);
   }
 
-  async function pick(path: string) {
+  async function pick(route: PaneRoute) {
     setBusy(true);
     setError(null);
     try {
-      await navigateToHistoryPath(path);
+      if (props.pane == null) throw new Error("Workspace is not available");
+      await navigateToHistoryPath(route, props.pane);
       confirmed = true;
       requestClose();
     } catch (err) {
@@ -73,7 +76,7 @@ export function HistoryOverlay(props: HistoryOverlayProps) {
     if (list.length === 0) return;
     const row = list[highlight()];
     if (!row) return;
-    void pick(row.path);
+    void pick(row.route);
   }
 
   function onDialogClose() {
@@ -137,12 +140,12 @@ export function HistoryOverlay(props: HistoryOverlayProps) {
                         aria-selected={index() === highlight()}
                         onClick={() => {
                           setSelected(index());
-                          void pick(row.path);
+                          void pick(row.route);
                         }}
                       >
                         <span class="shell-overlay__row-main">
                           <span class="shell-overlay__row-section">{sectionLabel(row.section)}</span>
-                          <span class="shell-overlay__row-title">{row.path}</span>
+                          <span class="shell-overlay__row-title">{row.label}</span>
                         </span>
                       </li>
                     )}

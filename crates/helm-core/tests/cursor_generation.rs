@@ -36,6 +36,8 @@ fn workspace() -> Workspace {
     while !workspace
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .session()
         .is_complete()
     {
@@ -49,6 +51,8 @@ fn window(workspace: &Workspace) -> WindowResult {
     workspace
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .query_window(0, u32::MAX)
 }
 

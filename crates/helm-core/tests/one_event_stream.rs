@@ -101,9 +101,14 @@ fn a_job_event_and_a_listing_event_reach_the_same_subscription() {
     // one this test caused rather than an opening batch the bus replays to a
     // late subscriber from its backlog.
     until("both panes' opening enumeration to complete", || {
-        [PaneSide::Left, PaneSide::Right]
-            .iter()
-            .all(|side| ws.column(*side).active().session().is_complete())
+        [PaneSide::Left, PaneSide::Right].iter().all(|side| {
+            ws.column(*side)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session()
+                .is_complete()
+        })
     });
 
     let engine = Arc::new(Engine::new(
@@ -113,7 +118,13 @@ fn a_job_event_and_a_listing_event_reach_the_same_subscription() {
     ws.attach_engine(Arc::clone(&engine));
 
     let watched_tab = ws.column(PaneSide::Right).active().id();
-    let generation_before = ws.column(PaneSide::Right).active().session().generation();
+    let generation_before = ws
+        .column(PaneSide::Right)
+        .active()
+        .file()
+        .expect("file fixture")
+        .session()
+        .generation();
 
     // ONE subscription. Everything asserted below is read from this handle;
     // a consumer that had to take a second one for jobs would not satisfy the

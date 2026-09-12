@@ -94,7 +94,7 @@ impl Workspace {
     /// unchanged.
     pub fn hotlist_add(&mut self) -> Result<()> {
         let side = self.active_side();
-        let path = self.column(side).active().path().clone();
+        let path = self.column(side).active().file()?.path().clone();
         let label = default_label(&path);
         let store = self.hotlist_store.as_ref().ok_or_else(|| {
             CoreError::from(crate::HotlistError::Io {
@@ -193,8 +193,20 @@ mod tests {
     fn workspace(vfs: helm_testkit::FakeVfs, left: &str, right: &str) -> Workspace {
         let ws =
             Workspace::new(test_mounts(vfs), vp(left), vp(right)).expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws
     }
 
@@ -229,10 +241,24 @@ mod tests {
         // Move the active tab elsewhere, then use the hotlist to return.
         ws.navigate(PaneSide::Left, vp("/a"))
             .expect("navigate away");
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/a")
+        );
 
         ws.hotlist_go("b").expect("hotlist go must succeed");
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a/b"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/a/b")
+        );
     }
 
     #[test]
@@ -244,6 +270,13 @@ mod tests {
             .hotlist_go("nope")
             .expect_err("unknown entry must be rejected");
         assert!(matches!(err, CoreError::UnknownHotlistEntry(name) if name == "nope"));
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/a")
+        );
     }
 }

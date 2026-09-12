@@ -120,15 +120,15 @@ describe("activePanePath", () => {
       side: "left",
       active_tab: 1,
       tabs: [
-        { tab: 0, path: "/wrong", sort_key: "Name", sort_direction: "Asc", total: 0 },
-        { tab: 1, path: "/tmp/e2e/src", sort_key: "Name", sort_direction: "Asc", total: 3 },
+        { tab: 0, path: "/wrong", route: { kind: "file", path: "/wrong" }, sort_key: "Name", sort_direction: "Asc", total: 0 },
+        { tab: 1, path: "/tmp/e2e/src", route: { kind: "file", path: "/tmp/e2e/src" }, sort_key: "Name", sort_direction: "Asc", total: 3 },
       ],
     },
     right: {
       side: "right",
       active_tab: 0,
       tabs: [
-        { tab: 0, path: "/other", sort_key: "Name", sort_direction: "Asc", total: 0 },
+        { tab: 0, path: "/other", route: { kind: "file", path: "/other" }, sort_key: "Name", sort_direction: "Asc", total: 0 },
       ],
     },
   };

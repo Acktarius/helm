@@ -117,7 +117,7 @@ fn desktop_file_tools_export_selection_is_exact_and_beats_cursor() {
 
 impl Harness {
     fn import(&mut self, names: &[&str], intent: &str) -> Command {
-        serde_json::from_value(json!({"ImportFiles": {"destination": {"pane":"right", "tab": self.ws.column(PaneSide::Right).active().id(), "path": self.ws.column(PaneSide::Right).active().path().to_string()}, "sources":names.iter().map(|name| self.root.path().join("src").join(name).to_str().unwrap().to_owned()).collect::<Vec<_>>(), "intent": intent, "conflict":"Fail", "error":"Stop"}})).expect("ImportFiles must be a public command")
+        serde_json::from_value(json!({"ImportFiles": {"destination": {"pane":"right", "tab": self.ws.column(PaneSide::Right).active().id(), "path": self.ws.column(PaneSide::Right).active().file().expect("file fixture").path().to_string()}, "sources":names.iter().map(|name| self.root.path().join("src").join(name).to_str().unwrap().to_owned()).collect::<Vec<_>>(), "intent": intent, "conflict":"Fail", "error":"Stop"}})).expect("ImportFiles must be a public command")
     }
     fn settle(&mut self, id: helm_api::JobId) -> helm_api::JobInfo {
         let deadline = Instant::now() + Duration::from_secs(10);

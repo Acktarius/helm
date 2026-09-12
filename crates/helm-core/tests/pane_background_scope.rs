@@ -32,7 +32,14 @@ fn path(value: &str) -> VPath {
 
 fn wait_complete(workspace: &Workspace, side: PaneSide) {
     let deadline = Instant::now() + Duration::from_secs(30);
-    while !workspace.column(side).active().session().is_complete() {
+    while !workspace
+        .column(side)
+        .active()
+        .file()
+        .expect("file fixture")
+        .session()
+        .is_complete()
+    {
         assert!(
             Instant::now() < deadline,
             "{side:?} listing never completed"
@@ -67,7 +74,12 @@ fn open_fake(left: &str) -> Workspace {
 }
 
 fn window(workspace: &Workspace, side: PaneSide) -> WindowResult {
-    workspace.column(side).active().query_window(0, u32::MAX)
+    workspace
+        .column(side)
+        .active()
+        .file()
+        .expect("file fixture")
+        .query_window(0, u32::MAX)
 }
 
 fn index_of(workspace: &Workspace, side: PaneSide, name: &str) -> u64 {
@@ -279,7 +291,13 @@ fn folder_prepare_captures_the_current_folder_without_touching_marks_or_cursor()
     let revision = selection_summary(&mut ws, PaneSide::Left).revision;
     let rendered = window(&ws, PaneSide::Left);
     let tab = ws.column(PaneSide::Left).active().id();
-    let folder_path = ws.column(PaneSide::Left).active().path().to_string();
+    let folder_path = ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file fixture")
+        .path()
+        .to_string();
 
     let scope = prepare_folder(&mut ws, &registry);
 

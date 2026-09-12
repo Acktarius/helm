@@ -6,6 +6,9 @@ use thiserror::Error;
 /// Errors from helm-core operations (listing engine, …).
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum CoreError {
+    /// A file-only action or query targeted a catalogue tab.
+    #[error("this action requires a file route")]
+    NotFileRoute,
     /// Failure originating in the VFS provider.
     #[error(transparent)]
     Vfs(#[from] VfsError),
@@ -740,6 +743,7 @@ fn system_open_reason_is_gvfs_mount(reason: &str) -> bool {
 fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<&'static str>) {
     use helm_api::ApiErrorKind as Kind;
     match err {
+        CoreError::NotFileRoute => (Kind::NotFileRoute, None, None),
         CoreError::Vfs(VfsError::HostKeyUntrusted { host, port, .. }) => (
             Kind::HostKeyUntrusted {
                 host: host.clone(),

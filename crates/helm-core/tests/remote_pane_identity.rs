@@ -324,13 +324,13 @@ fn auto_reconnect_mounts_before_session_restore_opens_the_remote_tab() {
     assert!(report.tab_failures.is_empty());
     let tab = workspace.column(PaneSide::Left).active();
     assert_eq!(
-        tab.path(),
+        tab.file().expect("file fixture").path(),
         &VPath::from_os_path(&remote_path).expect("remote VPath")
     );
     assert_eq!(
         workspace
             .mounted_provider()
-            .provider_kind_at(tab.path())
+            .provider_kind_at(tab.file().expect("file fixture").path())
             .expect("provider kind"),
         helm_vfs::ProviderKind::Sftp
     );
@@ -381,9 +381,9 @@ fn missing_sftp_mount_refuses_a_same_shaped_local_path_and_reports_the_fallback(
         .reason
         .contains("no registered remote"));
     let tab = workspace.column(PaneSide::Left).active();
-    assert_eq!(tab.path(), &VPath::root());
-    assert!(tab.cursor().is_none());
-    assert!(tab.selection().is_empty());
+    assert_eq!(tab.file().expect("file fixture").path(), &VPath::root());
+    assert!(tab.file().expect("file fixture").cursor().is_none());
+    assert!(tab.file().expect("file fixture").selection().is_empty());
 }
 
 #[test]
@@ -460,7 +460,12 @@ fn failed_auto_reconnect_report_is_bounded_non_fatal_and_secret_free() {
     assert!(messages.iter().any(|message| message.contains(nickname)));
     assert!(messages.iter().all(|message| !message.contains(secret)));
     assert_eq!(
-        workspace.column(PaneSide::Left).active().path(),
+        workspace
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
         &VPath::root()
     );
 }
@@ -530,9 +535,9 @@ fn registered_but_unmounted_sftp_path_cannot_fall_through_to_local_data() {
 
     assert_eq!(report.tab_failures.len(), 1);
     let tab = workspace.column(PaneSide::Left).active();
-    assert_eq!(tab.path(), &VPath::root());
-    assert!(tab.cursor().is_none());
-    assert!(tab.selection().is_empty());
+    assert_eq!(tab.file().expect("file fixture").path(), &VPath::root());
+    assert!(tab.file().expect("file fixture").cursor().is_none());
+    assert!(tab.file().expect("file fixture").selection().is_empty());
 }
 
 #[test]
@@ -596,9 +601,9 @@ fn nested_local_mount_cannot_shadow_a_registered_sftp_provider() {
 
     assert_eq!(report.tab_failures.len(), 1);
     let tab = workspace.column(PaneSide::Left).active();
-    assert_eq!(tab.path(), &VPath::root());
-    assert!(tab.cursor().is_none());
-    assert!(tab.selection().is_empty());
+    assert_eq!(tab.file().expect("file fixture").path(), &VPath::root());
+    assert!(tab.file().expect("file fixture").cursor().is_none());
+    assert!(tab.file().expect("file fixture").selection().is_empty());
 }
 
 #[test]

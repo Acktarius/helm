@@ -26,8 +26,8 @@ beforeEach(() => {
 describe("loadTabHistory", () => {
   it("returns back and forward stacks from Query::TabHistory", async () => {
     const fixture: TabHistory = {
-      back: ["/a", "/b"],
-      forward: ["/c"],
+      back: [{ kind: "file", path: "/a" }, { kind: "file", path: "/b" }],
+      forward: [{ kind: "file", path: "/c" }],
     };
     queryMock.mockResolvedValueOnce({ TabHistory: fixture });
 
@@ -50,19 +50,19 @@ describe("loadTabHistory", () => {
 describe("flattenHistoryRows", () => {
   it("labels back and forward sections from the stacks", () => {
     const fixture: TabHistory = {
-      back: ["/old", "/older"],
-      forward: ["/next"],
+      back: [{ kind: "file", path: "/old" }, { kind: "file", path: "/older" }],
+      forward: [{ kind: "file", path: "/next" }],
     };
     const rows = flattenHistoryRows(fixture);
 
     expect(rows).toEqual([
-      { section: "back", path: "/old" },
-      { section: "back", path: "/older" },
-      { section: "forward", path: "/next" },
+      { section: "back", label: "/old", route: { kind: "file", path: "/old" } },
+      { section: "back", label: "/older", route: { kind: "file", path: "/older" } },
+      { section: "forward", label: "/next", route: { kind: "file", path: "/next" } },
     ]);
     // Discriminating: first back path ≠ last forward path, so a bug that
     // duplicated one stack into both sections would fail this equality.
-    expect(rows[0]!.path).not.toBe(rows[rows.length - 1]!.path);
+    expect(rows[0]!.label).not.toBe(rows[rows.length - 1]!.label);
     expect(rows.filter((r) => r.section === "back")).toHaveLength(fixture.back.length);
     expect(rows.filter((r) => r.section === "forward")).toHaveLength(fixture.forward.length);
   });
@@ -74,8 +74,8 @@ describe("flattenHistoryRows", () => {
 
 describe("navigateToHistoryPath", () => {
   it("dispatches Command::Navigate with the chosen path", async () => {
-    await navigateToHistoryPath("/chosen");
+    await navigateToHistoryPath({ kind: "file", path: "/chosen" }, "left");
 
-    expect(dispatchMock).toHaveBeenCalledWith({ Navigate: { path: "/chosen" } });
+    expect(dispatchMock).toHaveBeenCalledWith({ NavigateRoute: { pane: "left", route: { kind: "file", path: "/chosen" } } });
   });
 });

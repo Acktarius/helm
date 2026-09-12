@@ -625,8 +625,14 @@ fn run_nav_leak(profile: SoakProfile, ctx: &ScenarioContext) -> Result<ScenarioR
         post_count = post_warmup.len(),
         warmup_pct = WARMUP_FRACTION * 100.0,
         pct = ratio * 100.0,
-        final_path = final_tab.path.as_str(),
-        final_total = final_tab.total,
+        final_path = final_tab
+            .path
+            .as_ref()
+            .ok_or_else(|| CliError::Msg("navigation soak left its file route".into()))?
+            .as_str(),
+        final_total = final_tab
+            .total
+            .ok_or_else(|| CliError::Msg("navigation soak left its file route".into()))?,
     );
 
     Ok(ScenarioRun {

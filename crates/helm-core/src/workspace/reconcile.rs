@@ -521,7 +521,7 @@ fn parent_of(path: &VPath) -> Option<VPath> {
 /// this same directory under a different name: the source stays, so the
 /// rename-follow below must never see it.
 fn capture_cursor(
-    tab: &Tab,
+    tab: &super::FileTab,
     pairs: &[(VPath, VPath)],
     captured: &HashSet<EntryId>,
     is_copy: bool,
@@ -588,7 +588,7 @@ impl Workspace {
         let is_copy = matches!(request, helm_ops::JobRequest::Copy { .. });
         let pairs = source_destination_pairs(request);
         let parent = parent_of(&pairs.first()?.0)?;
-        let tab = self.tab_showing(&parent)?;
+        let tab = self.tab_showing(&parent)?.file().ok()?;
         // One lock hold, refused outright when the ids belong to an
         // enumeration a `Rescan` has superseded (ADR-0011).
         let marked = tab.marked_rows_within_epoch()?;
@@ -665,7 +665,7 @@ impl Workspace {
     /// that does not.
     fn capture_pending_cut(
         &self,
-        tab: &Tab,
+        tab: &super::FileTab,
         pairs: &[(VPath, VPath)],
         is_copy: bool,
     ) -> (Option<u64>, Vec<CapturedSource>) {
@@ -829,7 +829,7 @@ impl Workspace {
     /// is the proper fix and belongs with whoever extends `JobRequest`.
     fn tab_showing(&self, path: &VPath) -> Option<&Tab> {
         let active = self.column(self.active_side()).active();
-        if active.path() == path {
+        if active.file().is_ok_and(|file| file.path() == path) {
             return Some(active);
         }
         [PaneSide::Left, PaneSide::Right]
@@ -838,7 +838,7 @@ impl Workspace {
                 self.column(side)
                     .tabs()
                     .iter()
-                    .find(|tab| tab.path() == path)
+                    .find(|tab| tab.file().is_ok_and(|file| file.path() == path))
             })
     }
 
@@ -876,6 +876,10 @@ impl Workspace {
         self.settle_pending_cut(&capture, proof);
         let Some(tab) = self.find_tab_mut(capture.tab) else {
             report.outcome = ReconciliationOutcome::TabGone;
+            return report;
+        };
+        let Ok(tab) = tab.file_mut() else {
+            report.outcome = ReconciliationOutcome::SupersededByContext;
             return report;
         };
         // Both epochs, not just the adopted one: a `Rescan` that has landed
@@ -1029,7 +1033,8 @@ impl Workspace {
             let job = intent.job;
             let Some((epoch, context_revision)) = self
                 .find_tab(tab_id)
-                .map(|tab| (tab.enumeration_epoch(), tab.context_revision()))
+                .and_then(|tab| tab.file().ok())
+                .map(|file| (file.enumeration_epoch(), file.context_revision()))
             else {
                 // The tab closed; `Workspace::close_tab` dropped its retained
                 // report with it, so there is nothing left to revise either.
@@ -1091,6 +1096,9 @@ impl Workspace {
         cursor: &CapturedCursor,
     ) -> CursorReconciliation {
         let Some(tab) = self.find_tab_mut(tab_id) else {
+            return CursorReconciliation::Superseded;
+        };
+        let Ok(tab) = tab.file_mut() else {
             return CursorReconciliation::Superseded;
         };
         // Both epochs, exactly as `apply_reconciliation` compares them: an id
@@ -1208,7 +1216,7 @@ impl Workspace {
         let tab = self
             .find_tab_mut(tab_id)
             .ok_or(CoreError::UnknownTab(tab_id.get()))?;
-        *tab.selection_mut() = verified;
+        *tab.file_mut()?.selection_mut() = verified;
         Ok(())
     }
 
@@ -1240,6 +1248,13 @@ impl Workspace {
     /// comparison below passes in that window, but the read under the
     /// listing lock does not.
     fn verified_previous_selection(&self, tab_id: TabId) -> Result<HashSet<EntryId>> {
+        // The route comes first: a catalogue tab has no selection to restore,
+        // and saying "no previous selection is available" would blame the
+        // snapshot for what the route decides. `frontend-api`: file-only work
+        // on a Network/Server route answers with a typed not-file-route result.
+        self.find_tab(tab_id)
+            .ok_or(CoreError::UnknownTab(tab_id.get()))?
+            .file()?;
         let Some(snapshot) = self.previous_selections.get(&tab_id) else {
             return Err(CoreError::RestoreUnavailable(
                 "no previous selection is available for this tab".to_owned(),
@@ -1252,7 +1267,7 @@ impl Workspace {
         let tab = self
             .find_tab(tab_id)
             .ok_or(CoreError::UnknownTab(tab_id.get()))?;
-        if tab.enumeration_epoch() != epoch {
+        if tab.file()?.enumeration_epoch() != epoch {
             return Err(CoreError::RestoreUnavailable(
                 "the source listing has changed since the copy completed".to_owned(),
             ));
@@ -1260,7 +1275,7 @@ impl Workspace {
         // Same epoch-under-lock guarantee `apply_reconciliation` relies on:
         // refuses outright if a `Rescan` commits between the check above and
         // this read.
-        let Some(current) = tab.session().ids_and_rows_within_epoch(epoch, &ids) else {
+        let Some(current) = tab.file()?.session().ids_and_rows_within_epoch(epoch, &ids) else {
             return Err(CoreError::RestoreUnavailable(
                 "the source listing has changed since the copy completed".to_owned(),
             ));
@@ -1393,13 +1408,27 @@ mod tests {
         mounts.mount(vpath("/"), vfs.clone());
         let mut ws = Workspace::new(mounts, vpath("/src"), vpath("/dst")).unwrap();
         let until = Instant::now() + Duration::from_secs(10);
-        while ws.column(PaneSide::Left).active().query_window(0, 10).total != 3 {
+        while ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .query_window(0, 10)
+            .total
+            != 3
+        {
             assert!(Instant::now() < until);
             std::thread::yield_now();
         }
         let tab = ws.column_mut(PaneSide::Left).active_mut();
-        let (ids, _) = tab.session().resolve_basenames(&["a", "b", "c"]);
-        tab.selection_mut()
+        let (ids, _) = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .resolve_basenames(&["a", "b", "c"]);
+        tab.file_mut()
+            .expect("file fixture")
+            .selection_mut()
             .extend([ids[0].unwrap(), ids[1].unwrap()]);
         let tab_id = tab.id();
         ws.capture_clipboard_files(
@@ -1410,8 +1439,11 @@ mod tests {
         .unwrap();
         assert_eq!(ws.pending_cut_entries(tab_id).len(), 2);
         let tab = ws.column_mut(PaneSide::Left).active_mut();
-        tab.selection_mut().clear();
-        tab.set_cursor(ids[2]);
+        tab.file_mut()
+            .expect("file fixture")
+            .selection_mut()
+            .clear();
+        tab.file_mut().expect("file fixture").set_cursor(ids[2]);
         ws.attach_engine(Arc::new(helm_ops::Engine::new(
             vfs.clone(),
             ws.job_event_sink(),
@@ -1460,15 +1492,33 @@ mod tests {
             b"existing-b"
         );
         assert_eq!(
-            ws.column(PaneSide::Left).active().query_window(0, 10).total,
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .query_window(0, 10)
+                .total,
             3,
             "watch delivery must remain held"
         );
         let reports = ws.reconcile_completed_operations();
         assert_eq!(reports.len(), 1);
         assert_eq!(ws.pending_cut_entries(tab_id), vec![ids[1].unwrap()], "moved a loses pending state; skipped b retains it even without marks or cursor capture");
-        assert!(ws.column(PaneSide::Left).active().selection().is_empty());
-        assert_eq!(ws.column(PaneSide::Left).active().cursor(), ids[2]);
+        assert!(ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .selection()
+            .is_empty());
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .cursor(),
+            ids[2]
+        );
     }
 
     /// Real ids from a real table — [`EntryId`] is deliberately not
@@ -1740,6 +1790,8 @@ mod tab_lifetime_tests {
                 epoch: ws
                     .column(PaneSide::Left)
                     .active()
+                    .file()
+                    .expect("file fixture")
                     .session()
                     .enumeration_epoch(),
                 entries: Vec::new(),
@@ -1762,6 +1814,8 @@ mod tab_lifetime_tests {
         let epoch = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .enumeration_epoch();
         let kept = ws.column(PaneSide::Left).active().id();

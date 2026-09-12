@@ -1,0 +1,556 @@
+#![allow(clippy::expect_used, clippy::panic)]
+use helm_api::{NetworkRouteView, PaneRoute};
+use helm_core::{build_registry, PaneSide, Workspace};
+use helm_vfs::{MountTable, VPath};
+use serde_json::json;
+use std::sync::Arc;
+use std::time::Duration;
+
+#[test]
+fn browse_network_creates_and_reuses_its_own_tab() {
+    let mut mounts = MountTable::new();
+    mounts.mount(
+        VPath::root(),
+        Arc::new(helm_testkit::FakeVfs::builder().dir("/").build()),
+    );
+    let mut ws = Workspace::new(mounts, VPath::root(), VPath::root()).expect("workspace");
+    let original = ws.column(PaneSide::Left).active().id();
+    let opposite = ws.column(PaneSide::Right).active().id();
+    let registry = build_registry().expect("registry");
+    registry
+        .dispatch(&mut ws, "locations.browse_network", json!({"pane":"left"}))
+        .expect("browse network");
+    let network = ws.column(PaneSide::Left).active().id();
+    assert_ne!(network, original);
+    assert_eq!(
+        ws.column(PaneSide::Left).active().route(),
+        PaneRoute::Network {
+            view: NetworkRouteView::SavedConnected,
+            filter: String::new(),
+            cursor: None
+        }
+    );
+    assert!(ws.column(PaneSide::Left).active().file().is_err());
+    ws.set_active_tab(PaneSide::Left, 0)
+        .expect("return to file tab");
+    registry
+        .dispatch(&mut ws, "locations.browse_network", json!({"pane":"left"}))
+        .expect("reuse network");
+    assert_eq!(ws.column(PaneSide::Left).active().id(), network);
+    assert_eq!(ws.column(PaneSide::Left).tabs().len(), 2);
+    assert_eq!(ws.column(PaneSide::Right).active().id(), opposite);
+}
+
+#[test]
+fn catalogue_restore_keeps_typed_history_without_opening_a_listing() {
+    let dir = tempfile::tempdir().expect("directory");
+    let store = helm_core::SessionStore::at(dir.path().join("session.toml"));
+    let route = PaneRoute::Server {
+        host: "nas.example".into(),
+        filter: "team".into(),
+        cursor: Some("share:team".into()),
+    };
+    let back = PaneRoute::Network {
+        view: NetworkRouteView::Nearby,
+        filter: "nas".into(),
+        cursor: Some("server:nas.example".into()),
+    };
+    let mut saved = helm_core::Session::default();
+    saved.left.tabs[0].route = route.clone();
+    saved.left.tabs[0].history_back = vec![back.clone()];
+    store.save(&saved).expect("save");
+    let mut mounts = MountTable::new();
+    mounts.mount(
+        VPath::root(),
+        Arc::new(helm_testkit::FakeVfs::builder().dir("/").build()),
+    );
+    let mut ws =
+        Workspace::open_from_session(mounts, store, VPath::root()).expect("restore catalogue");
+    assert_eq!(ws.column(PaneSide::Left).active().route(), route);
+    assert!(ws.column(PaneSide::Left).active().file().is_err());
+    ws.history_back().expect("back");
+    assert_eq!(ws.column(PaneSide::Left).active().route(), back);
+    ws.history_forward().expect("forward");
+    assert_eq!(ws.column(PaneSide::Left).active().route(), route);
+    assert_eq!(ws.session_snapshot().left.tabs[0].route, route);
+}
+
+#[test]
+fn typed_remote_restore_falls_back_without_reading_a_local_decoy() {
+    let dir = tempfile::tempdir().expect("directory");
+    let store = helm_core::SessionStore::at(dir.path().join("session.toml"));
+    let mut saved = helm_core::Session::default();
+    saved.left.tabs[0].route = PaneRoute::File {
+        path: "/decoy".into(),
+        remote: Some(helm_api::RemoteRouteIdentity::Smb {
+            host: "nas.example".into(),
+            share: "Team".into(),
+            relative_path: String::new(),
+        }),
+    };
+    saved.left.tabs[0].cursor_name = Some("victim".into());
+    saved.left.tabs[0].selected_names = vec!["victim".into()];
+    store.save(&saved).expect("save");
+    let mut mounts = MountTable::new();
+    mounts.mount(
+        VPath::root(),
+        Arc::new(
+            helm_testkit::FakeVfs::builder()
+                .dir("/")
+                .dir("/decoy")
+                .file_with_content("/decoy/victim", b"local".to_vec())
+                .build(),
+        ),
+    );
+    let ws =
+        Workspace::open_from_session(mounts, store, VPath::root()).expect("restore with fallback");
+    let tab = ws.column(PaneSide::Left).active();
+    assert_eq!(tab.route(), PaneRoute::file("/"));
+    assert!(tab.file().expect("safe local route").selection().is_empty());
+    assert!(tab.file().expect("safe local route").cursor().is_none());
+}
+
+#[test]
+fn connected_sftp_route_captures_endpoint_and_relative_path() {
+    use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+    let server = FixtureServer::start(&[("child", FixtureNode::Dir(&[]))]);
+    let mut mounts = MountTable::new();
+    mounts.mount(
+        VPath::root(),
+        Arc::new(helm_testkit::FakeVfs::builder().dir("/").build()),
+    );
+    let mut ws = Workspace::new(mounts, VPath::root(), VPath::root()).expect("workspace");
+    let host = server.addr().ip().to_string();
+    let port = server.addr().port();
+    let id = ws
+        .connect_sftp(helm_vfs::SftpConnectOptions {
+            host: host.clone(),
+            port,
+            username: FIXTURE_USER.into(),
+            password: FIXTURE_PASS.into(),
+            remote_root: "/".into(),
+            insecure_accept_any_host_key: true,
+            accept_new_host_key: false,
+            known_hosts_path: None,
+        })
+        .expect("connect");
+    ws.open_location(&id, PaneSide::Left)
+        .expect("open mounted endpoint");
+    let mut child = ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file route")
+        .path()
+        .clone();
+    child.push(helm_vfs::VfsName::from("child"));
+    ws.navigate(PaneSide::Left, child.clone())
+        .expect("navigate within endpoint");
+    let expected = PaneRoute::File {
+        path: child.display().into(),
+        remote: Some(helm_api::RemoteRouteIdentity::Sftp {
+            host,
+            port,
+            username: FIXTURE_USER.into(),
+            root: "/".into(),
+            relative_path: "child".into(),
+        }),
+    };
+    assert_eq!(ws.session_snapshot().left.tabs[0].route, expected);
+    ws.new_tab(PaneSide::Left).expect("duplicate remote tab");
+    assert_eq!(ws.session_snapshot().left.tabs[1].route, expected);
+}
+
+#[test]
+fn duplicate_catalogue_does_not_steal_network_origin() {
+    let mut mounts = MountTable::new();
+    mounts.mount(
+        VPath::root(),
+        Arc::new(helm_testkit::FakeVfs::builder().dir("/").build()),
+    );
+    let mut ws = Workspace::new(mounts, VPath::root(), VPath::root()).expect("workspace");
+    ws.browse_network(PaneSide::Left).expect("network");
+    let origin = ws.column(PaneSide::Left).active().id();
+    let server = PaneRoute::Server {
+        host: "nas.example".into(),
+        filter: "team".into(),
+        cursor: Some("share:team".into()),
+    };
+    ws.navigate_route(PaneSide::Left, server.clone())
+        .expect("server");
+    ws.new_tab(PaneSide::Left).expect("duplicate");
+    let duplicate = ws.column(PaneSide::Left).active().id();
+    assert_ne!(origin, duplicate);
+    ws.browse_network(PaneSide::Left).expect("reuse origin");
+    assert_eq!(ws.column(PaneSide::Left).active().id(), origin);
+    ws.history_back().expect("back to server");
+    assert_eq!(ws.column(PaneSide::Left).active().route(), server);
+    ws.close_tab(PaneSide::Left, 1).expect("close origin");
+    ws.browse_network(PaneSide::Left).expect("fresh origin");
+    assert_ne!(ws.column(PaneSide::Left).active().id(), duplicate);
+    assert_eq!(ws.column(PaneSide::Left).tabs()[1].route(), server);
+}
+
+#[test]
+fn remote_disconnect_clears_find_overlays_without_refusing_unrelated_catalogue() {
+    let mut mounts = MountTable::new();
+    mounts.mount(
+        VPath::root(),
+        Arc::new(helm_testkit::FakeVfs::builder().dir("/").build()),
+    );
+    let mut ws = Workspace::new(mounts, VPath::root(), VPath::root()).expect("workspace");
+    let remote = helm_core::Location::sftp("user", "nas.example", 22, "/");
+    let id = remote.id.clone();
+    ws.register_remote(
+        remote,
+        Arc::new(helm_testkit::FakeVfs::builder().dir("/").build()),
+    )
+    .expect("remote provider");
+    let registry = build_registry().expect("registry");
+    registry
+        .dispatch(&mut ws, "find.start", json!({"root":"/", "name":"needle"}))
+        .expect("find");
+    ws.browse_network(PaneSide::Right).expect("catalogue");
+    registry
+        .dispatch(&mut ws, "locations.disconnect", json!({"id":id}))
+        .expect("disconnect despite catalogue");
+    assert!(ws.find_session().is_none());
+    assert!(matches!(
+        ws.column(PaneSide::Right).active().route(),
+        PaneRoute::Network { .. }
+    ));
+    assert!(ws
+        .list_locations(false)
+        .iter()
+        .all(|location| location.id != id));
+}
+
+#[test]
+fn mounted_smb_identity_survives_initial_tab_duplicate_and_navigation() {
+    use helm_platform::drives::{
+        DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, SmbIdentity, VolumeKind,
+    };
+    struct Probe;
+    impl DriveProbe for Probe {
+        fn probe(&self) -> DriveSnapshot {
+            DriveSnapshot {
+                entries: vec![DriveEntry {
+                    root: "/mnt/team".into(),
+                    label: "Team".into(),
+                    kind: VolumeKind::Network,
+                    access: DriveAccess::Reachable,
+                    total_bytes: None,
+                    available_bytes: None,
+                    smb_identity: SmbIdentity::new("nas.example", "Team"),
+                }],
+                errors: vec![],
+            }
+        }
+    }
+    let drives = DriveCache::new(Box::new(Probe));
+    drives.read();
+    let mut mounts = MountTable::new();
+    mounts.mount(
+        VPath::root(),
+        Arc::new(
+            helm_testkit::FakeVfs::builder()
+                .dir("/")
+                .dir("/mnt/team")
+                .dir("/mnt/team/child")
+                .build(),
+        ),
+    );
+    let root = VPath::parse("/mnt/team").expect("root");
+    let mut ws =
+        Workspace::new_with_drives(mounts, root, VPath::root(), drives).expect("workspace");
+    let expected = |relative: &str| {
+        Some(helm_api::RemoteRouteIdentity::Smb {
+            host: "nas.example".into(),
+            share: "Team".into(),
+            relative_path: relative.into(),
+        })
+    };
+    assert_eq!(
+        ws.column(PaneSide::Left).active().route(),
+        PaneRoute::File {
+            path: "/mnt/team".into(),
+            remote: expected("")
+        }
+    );
+    ws.new_tab(PaneSide::Left).expect("duplicate");
+    ws.navigate(
+        PaneSide::Left,
+        VPath::parse("/mnt/team/child").expect("child"),
+    )
+    .expect("navigate");
+    let saved = ws.session_snapshot();
+    assert_eq!(
+        saved.left.tabs[0].route,
+        PaneRoute::File {
+            path: "/mnt/team".into(),
+            remote: expected("")
+        }
+    );
+    assert_eq!(
+        saved.left.tabs[1].route,
+        PaneRoute::File {
+            path: "/mnt/team/child".into(),
+            remote: expected("child")
+        }
+    );
+    assert_eq!(
+        saved.left.tabs[1].history_back,
+        vec![saved.left.tabs[0].route.clone()]
+    );
+}
+
+#[test]
+fn typed_gateway_preserves_catalogue_cursor_through_file_and_back() {
+    let mut mounts = MountTable::new();
+    mounts.mount(
+        VPath::root(),
+        Arc::new(helm_testkit::FakeVfs::builder().dir("/").build()),
+    );
+    let mut ws = Workspace::new(mounts, VPath::root(), VPath::root()).expect("workspace");
+    let registry = build_registry().expect("registry");
+    ws.browse_network(PaneSide::Left).expect("network");
+    let server = PaneRoute::Server {
+        host: "nas.example".into(),
+        filter: String::new(),
+        cursor: None,
+    };
+    helm_core::handle_command(
+        &mut ws,
+        &registry,
+        helm_api::Command::NavigateRoute {
+            pane: PaneSide::Left,
+            route: server,
+        },
+    )
+    .expect("typed server navigation");
+    helm_core::handle_command(
+        &mut ws,
+        &registry,
+        helm_api::Command::SetCatalogueCursor {
+            pane: PaneSide::Left,
+            cursor: Some("share:team".into()),
+        },
+    )
+    .expect("stable row cursor");
+    let before = ws.column(PaneSide::Left).active().route();
+    assert!(matches!(&before, PaneRoute::Server { cursor: Some(key), .. } if key == "share:team"));
+    ws.navigate(PaneSide::Left, VPath::root()).expect("file");
+    ws.history_back().expect("back");
+    assert_eq!(ws.column(PaneSide::Left).active().route(), before);
+}
+
+#[test]
+fn catalogue_filter_preserves_cursor_and_history() {
+    let mut mounts = MountTable::new();
+    mounts.mount(
+        VPath::root(),
+        Arc::new(helm_testkit::FakeVfs::builder().dir("/").build()),
+    );
+    let mut ws = Workspace::new(mounts, VPath::root(), VPath::root()).expect("workspace");
+    ws.browse_network(PaneSide::Left).expect("network");
+    ws.set_catalogue_cursor(PaneSide::Left, Some("server:nas".into()))
+        .expect("cursor");
+    let history = ws.column(PaneSide::Left).active().history().back().to_vec();
+    ws.quick_filter("nas").expect("catalogue filter");
+    assert!(
+        matches!(ws.column(PaneSide::Left).active().route(), PaneRoute::Network { filter, cursor: Some(key), .. } if filter == "nas" && key == "server:nas")
+    );
+    assert_eq!(ws.column(PaneSide::Left).active().history().back(), history);
+}
+
+/// Task 2.1: opening Network must not disturb the other pane, other tabs or focus.
+fn ws_with_files() -> Workspace {
+    let mut mounts = MountTable::new();
+    mounts.mount(
+        VPath::root(),
+        Arc::new(
+            helm_testkit::FakeVfs::builder()
+                .dir("/")
+                .dir("/right")
+                .file_with_content("/right/keep", b"keep".to_vec())
+                .dir("/other")
+                .file_with_content("/other/mine", b"mine".to_vec())
+                .build(),
+        ),
+    );
+    Workspace::new(
+        mounts,
+        VPath::root(),
+        VPath::parse("/right").expect("right"),
+    )
+    .expect("ws")
+}
+
+fn wait_listing(ws: &Workspace, side: PaneSide) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if ws
+            .column(side)
+            .active()
+            .file()
+            .expect("file route")
+            .session()
+            .is_complete()
+        {
+            return;
+        }
+        std::thread::yield_now();
+    }
+    panic!("listing never completed");
+}
+
+#[test]
+fn browse_network_leaves_the_opposite_pane_and_unrelated_tabs_untouched() {
+    let mut ws = ws_with_files();
+    let registry = build_registry().expect("registry");
+    // Left gets a second, unrelated file tab with its own selection.
+    ws.navigate(PaneSide::Left, VPath::parse("/other").expect("other"))
+        .expect("nav");
+    wait_listing(&ws, PaneSide::Left);
+    registry
+        .dispatch(&mut ws, "cursor.first", json!(null))
+        .expect("cursor");
+    registry
+        .dispatch(&mut ws, "select.toggle", json!(null))
+        .expect("select");
+    let left_file_tab = ws.column(PaneSide::Left).active().id();
+    let left_selection = ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("f")
+        .selection()
+        .clone();
+    assert_eq!(left_selection.len(), 1);
+    // Right pane: own selection and cursor.
+    registry
+        .dispatch(&mut ws, "panel.switch", json!(null))
+        .expect("switch");
+    assert_eq!(ws.active_side(), PaneSide::Right);
+    wait_listing(&ws, PaneSide::Right);
+    registry
+        .dispatch(&mut ws, "cursor.first", json!(null))
+        .expect("cursor");
+    registry
+        .dispatch(&mut ws, "select.toggle", json!(null))
+        .expect("select");
+    let right_tab = ws.column(PaneSide::Right).active().id();
+    let right_route = ws.column(PaneSide::Right).active().route();
+    let right_selection = ws
+        .column(PaneSide::Right)
+        .active()
+        .file()
+        .expect("f")
+        .selection()
+        .clone();
+    let right_cursor = ws
+        .column(PaneSide::Right)
+        .active()
+        .file()
+        .expect("f")
+        .cursor();
+    let right_tabs = ws.column(PaneSide::Right).tabs().len();
+    assert_eq!(right_selection.len(), 1);
+
+    registry
+        .dispatch(&mut ws, "locations.browse_network", json!({"pane":"left"}))
+        .expect("browse network");
+
+    assert_eq!(
+        ws.column(PaneSide::Right).tabs().len(),
+        right_tabs,
+        "opposite pane tab count"
+    );
+    assert_eq!(
+        ws.column(PaneSide::Right).active().id(),
+        right_tab,
+        "opposite pane tab identity"
+    );
+    assert_eq!(
+        ws.column(PaneSide::Right).active().route(),
+        right_route,
+        "opposite pane route"
+    );
+    assert_eq!(
+        ws.column(PaneSide::Right)
+            .active()
+            .file()
+            .expect("f")
+            .selection(),
+        &right_selection,
+        "opposite pane selection"
+    );
+    assert_eq!(
+        ws.column(PaneSide::Right)
+            .active()
+            .file()
+            .expect("f")
+            .cursor(),
+        right_cursor,
+        "opposite pane cursor"
+    );
+    assert_eq!(
+        ws.active_side(),
+        PaneSide::Right,
+        "browse of the other pane must not steal focus"
+    );
+    let unrelated = ws
+        .column(PaneSide::Left)
+        .tabs()
+        .iter()
+        .find(|t| t.id() == left_file_tab)
+        .expect("unrelated left tab retained");
+    assert_eq!(
+        unrelated.file().expect("f").selection(),
+        &left_selection,
+        "unrelated file tab selection"
+    );
+}
+
+#[test]
+fn live_catalogue_navigation_keeps_history_bounded_and_walks_both_ways() {
+    let mut mounts = MountTable::new();
+    mounts.mount(
+        VPath::root(),
+        Arc::new(helm_testkit::FakeVfs::builder().dir("/").build()),
+    );
+    let mut ws = Workspace::new(mounts, VPath::root(), VPath::root()).expect("ws");
+    ws.browse_network(PaneSide::Left).expect("network");
+    let mut pushed = vec![ws.column(PaneSide::Left).active().route()];
+    for i in 0..200u32 {
+        let route = PaneRoute::Server {
+            host: format!("nas{i}.example"),
+            filter: String::new(),
+            cursor: Some(format!("share:{i}")),
+        };
+        ws.navigate_route(PaneSide::Left, route.clone())
+            .expect("server");
+        pushed.push(route);
+    }
+    let back = ws.column(PaneSide::Left).active().history().back().to_vec();
+    assert!(
+        back.len() < pushed.len() - 1,
+        "catalogue back stack must be bounded, held {} of {} visited routes",
+        back.len(),
+        pushed.len() - 1
+    );
+    let visited = &pushed[..pushed.len() - 1];
+    assert_eq!(
+        back.as_slice(),
+        &visited[visited.len() - back.len()..],
+        "bounded stack keeps the most recent catalogue routes"
+    );
+    let current = pushed.last().expect("current").clone();
+    ws.history_back().expect("back");
+    assert_eq!(
+        ws.column(PaneSide::Left).active().route(),
+        *back.last().expect("back target")
+    );
+    ws.history_forward().expect("forward");
+    assert_eq!(ws.column(PaneSide::Left).active().route(), current);
+}

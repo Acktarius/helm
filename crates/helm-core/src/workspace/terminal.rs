@@ -29,7 +29,7 @@ impl Workspace {
     /// Non-OS-mapped paths (remote/archive/`FakeVfs`) are refused without
     /// spawning. Does not wait for the terminal process to exit.
     pub fn open_terminal(&mut self) -> Result<()> {
-        let path = self.active_tab_path();
+        let path = self.active_tab_path()?;
         let provider = self.vfs_provider();
 
         let os_path = match provider.to_os_path(&path) {
@@ -105,8 +105,20 @@ mod tests {
 
     fn workspace(vfs: FakeVfs, left: &str, right: &str) -> Workspace {
         let ws = Workspace::new(mounts(vfs), vp(left), vp(right)).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws
     }
 
@@ -180,8 +192,20 @@ mod tests {
         table.mount(helm_vfs::VPath::from_segments(Vec::new()), provider_dyn);
 
         let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         let fake = Arc::new(FakeTerminal::new());
         ws.set_terminal_launcher(Arc::clone(&fake) as Arc<dyn TerminalLauncher>);
@@ -216,8 +240,20 @@ mod tests {
         table.mount(helm_vfs::VPath::from_segments(Vec::new()), provider_dyn);
 
         let mut ws = Workspace::new(table, vp("/pane"), vp("/other")).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         let fake = Arc::new(FakeTerminal::new());
         ws.set_terminal_launcher(Arc::clone(&fake) as Arc<dyn TerminalLauncher>);

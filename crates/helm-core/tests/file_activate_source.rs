@@ -44,8 +44,20 @@ fn mounts_fake(vfs: FakeVfs) -> MountTable {
 
 fn fake_workspace(vfs: FakeVfs, left: &str, right: &str) -> Workspace {
     let ws = Workspace::new(mounts_fake(vfs), vp(left), vp(right)).expect("workspace");
-    wait_listing(ws.column(PaneSide::Left).active().session());
-    wait_listing(ws.column(PaneSide::Right).active().session());
+    wait_listing(
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session(),
+    );
+    wait_listing(
+        ws.column(PaneSide::Right)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session(),
+    );
     ws
 }
 
@@ -69,8 +81,20 @@ fn local_workspace(files: &[(&str, &[u8])]) -> LocalPane {
     let mut table = MountTable::new();
     table.mount(VPath::from_segments(Vec::new()), provider_dyn);
     let ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-    wait_listing(ws.column(PaneSide::Left).active().session());
-    wait_listing(ws.column(PaneSide::Right).active().session());
+    wait_listing(
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session(),
+    );
+    wait_listing(
+        ws.column(PaneSide::Right)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session(),
+    );
     LocalPane {
         _dir: dir,
         provider,
@@ -83,7 +107,11 @@ fn os_path(pane: &LocalPane, vpath: &str) -> PathBuf {
 }
 
 fn window(ws: &Workspace) -> WindowResult {
-    ws.column(PaneSide::Left).active().query_window(0, u32::MAX)
+    ws.column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file fixture")
+        .query_window(0, u32::MAX)
 }
 
 fn index_of(ws: &Workspace, name: &str) -> u64 {
@@ -271,7 +299,15 @@ fn nav_enter_on_an_ordinary_file_does_not_open_or_launch() {
 
     exec(&mut pane.ws, &registry, "nav.enter", json!(null));
 
-    assert_eq!(pane.ws.column(PaneSide::Left).active().path(), &vp("/left"));
+    assert_eq!(
+        pane.ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
+        &vp("/left")
+    );
     assert!(opener.opened().is_empty());
     assert!(launcher.launched().is_empty());
 }
@@ -360,7 +396,11 @@ fn activate_find_stale_generation_refuses_without_navigating() {
         other => panic!("stale Find generation must be a typed refusal, got {other:?}"),
     }
     assert_eq!(
-        ws.column(PaneSide::Left).active().path(),
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
         &vp("/work"),
         "stale Find activate must not reveal winner.txt under /nest"
     );
@@ -394,7 +434,11 @@ fn activate_find_stale_source_id_refuses_without_navigating() {
     let err = exec_err(&mut ws, &registry, "file.activate", winner_args);
     assert_eq!(err.kind, ApiErrorKind::ContextScopeStale);
     assert_eq!(
-        ws.column(PaneSide::Left).active().path(),
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
         &vp("/work"),
         "stale Find source_id must not reveal winner.txt under /nest"
     );
@@ -430,10 +474,20 @@ fn activate_find_index_reveals_that_hit_not_the_cursor() {
     );
 
     exec(&mut ws, &registry, "file.activate", winner_args);
-    wait_listing(ws.column(PaneSide::Left).active().session());
+    wait_listing(
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session(),
+    );
 
     assert_eq!(
-        ws.column(PaneSide::Left).active().path(),
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
         &vp("/nest"),
         "activating the winner index must reveal /nest, not loser's /other"
     );

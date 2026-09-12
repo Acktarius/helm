@@ -47,7 +47,10 @@ use super::Workspace;
 /// The active tab's cursor position in ITS OWN active view, or `None` if
 /// absent (unset, or its entry no longer matches the active filter).
 fn view_index(tab: &Tab) -> Option<u64> {
-    tab.cursor().and_then(|id| tab.session().position_of(id))
+    tab.file()
+        .ok()?
+        .cursor()
+        .and_then(|id| tab.file().ok()?.session().position_of(id))
 }
 
 impl Workspace {
@@ -117,13 +120,19 @@ impl Workspace {
     /// change exists to remove. Either way the documented contract holds, since
     /// no stale cursor survives and nothing panics.
     fn land_cursor_at(&mut self, target: u64) {
-        let (id, epoch) = self.active_tab().session().resolve_id_at(target);
+        let Ok(file) = self.active_tab().file() else {
+            return;
+        };
+        let (id, epoch) = file.session().resolve_id_at(target);
         self.land_resolved_cursor(id, epoch);
     }
 
     /// File one already-resolved id under the enumeration observed with it.
     fn land_resolved_cursor(&mut self, id: Option<crate::EntryId>, epoch: u64) {
         let tab = self.active_tab_mut();
+        let Ok(tab) = tab.file_mut() else {
+            return;
+        };
         tab.adopt_epoch_of(epoch);
         if let Some(id) = id {
             tab.set_cursor(Some(id));
@@ -155,7 +164,7 @@ impl Workspace {
             self.land_find_cursor(target as usize);
             return Ok(());
         }
-        let total = self.active_tab().session().query_window(0, 0).total;
+        let total = self.active_tab().file()?.session().query_window(0, 0).total;
         if total == 0 {
             return Ok(());
         }
@@ -204,7 +213,7 @@ impl Workspace {
             self.land_find_cursor(0);
             return Ok(());
         }
-        let total = self.active_tab().session().query_window(0, 0).total;
+        let total = self.active_tab().file()?.session().query_window(0, 0).total;
         if total == 0 {
             return Ok(());
         }
@@ -224,7 +233,7 @@ impl Workspace {
             self.land_find_cursor(total as usize - 1);
             return Ok(());
         }
-        let total = self.active_tab().session().query_window(0, 0).total;
+        let total = self.active_tab().file()?.session().query_window(0, 0).total;
         if total == 0 {
             return Ok(());
         }
@@ -275,6 +284,7 @@ impl Workspace {
         }
         let (id, total, epoch) = self
             .active_tab()
+            .file()?
             .session()
             .resolve_id_at_with_generation(index, expected_generation)?;
         if id.is_none() {
@@ -314,8 +324,20 @@ mod tests {
 
     fn workspace(vfs: FakeVfs, left: &str, right: &str) -> Workspace {
         let ws = Workspace::new(mounts(vfs), vp(left), vp(right)).expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws
     }
 
@@ -323,6 +345,8 @@ mod tests {
     fn view_names(ws: &Workspace) -> Vec<String> {
         ws.column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .query_window(0, u32::MAX)
             .rows
@@ -333,8 +357,12 @@ mod tests {
 
     fn cursor_name(ws: &Workspace) -> Option<String> {
         let tab = ws.column(PaneSide::Left).active();
-        let id = tab.cursor()?;
-        tab.session().entry(id).map(|r| r.name)
+        let id = tab.file().expect("file fixture").cursor()?;
+        tab.file()
+            .expect("file fixture")
+            .session()
+            .entry(id)
+            .map(|r| r.name)
     }
 
     #[test]
@@ -346,7 +374,14 @@ mod tests {
             .file("/a/ccc.txt", 1)
             .build();
         let mut ws = workspace(vfs, "/a", "/a");
-        assert_eq!(ws.column(PaneSide::Left).active().cursor(), None);
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .cursor(),
+            None
+        );
 
         ws.cursor_down().expect("cursor_down must succeed");
         assert_eq!(cursor_name(&ws).as_deref(), Some("aaa.txt"));
@@ -588,7 +623,11 @@ mod tests {
         ws.cursor_page_up(5).expect("page up on empty");
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().cursor(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .cursor(),
             None,
             "no relative movement on an empty view may ever set a cursor"
         );
@@ -678,8 +717,20 @@ mod tests {
         );
         let mut ws = Workspace::new_with_clock(table, vp("/a"), vp("/"), Arc::new(clock.clone()))
             .expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         let fired = Arc::new(AtomicBool::new(false));
         let fired_in_hook = Arc::clone(&fired);
@@ -707,6 +758,8 @@ mod tests {
         assert!(
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .enumeration_epoch()
                 > 0,

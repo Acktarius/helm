@@ -2124,6 +2124,8 @@ impl Panel {
             .ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .enumeration_epoch();
         self.vfs.watch_script(&vp(LEFT)).emit(helm_vfs::WatchEvent {
@@ -2134,6 +2136,8 @@ impl Panel {
             self.ws
                 .column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .enumeration_epoch()
                 != before_epoch

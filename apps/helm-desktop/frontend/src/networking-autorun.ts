@@ -5,13 +5,14 @@ import type {
   ConnectionInfo,
   LocationAvailability,
   WorkspaceSnapshot,
+  PaneRoute,
 } from "./generated/api";
 
 interface NetworkingAdvisoryState {
   commandCount: number;
   activeSide: WorkspaceSnapshot["active_side"];
-  left: { activeTab: number; tabs: Array<{ tab: number; path: string }> };
-  right: { activeTab: number; tabs: Array<{ tab: number; path: string }> };
+  left: { activeTab: number; tabs: Array<{ tab: number; route: PaneRoute }> };
+  right: { activeTab: number; tabs: Array<{ tab: number; route: PaneRoute }> };
   connections: Array<{ nickname: string; locationId: string; connected: boolean }>;
 }
 
@@ -23,7 +24,7 @@ export function captureNetworkingAdvisoryState(
 ): NetworkingAdvisoryState {
   const pane = (value: WorkspaceSnapshot["left"]) => ({
     activeTab: value.active_tab,
-    tabs: value.tabs.map(({ tab, path }) => ({ tab, path })),
+    tabs: value.tabs.map(({ tab, route }) => ({ tab, route })),
   });
   return {
     commandCount,

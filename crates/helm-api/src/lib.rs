@@ -241,6 +241,13 @@ pub enum Command {
     },
     /// Navigate the active pane's active tab to `path`.
     Navigate { path: VPathRepr },
+    /// Navigate a specific pane using typed route intent.
+    NavigateRoute { pane: PaneSide, route: PaneRoute },
+    /// Place the catalogue cursor using a stable row key, never a file EntryId.
+    SetCatalogueCursor {
+        pane: PaneSide,
+        cursor: Option<String>,
+    },
     /// Re-sort the active tab's listing view by `key`/`direction`.
     SetSort {
         key: SortKey,
@@ -1780,17 +1787,18 @@ pub struct TabSnapshot {
     /// This tab's stable identity — the value a later `Query::ListWindow`
     /// names to read its rows.
     pub tab: TabId,
-    pub path: VPathRepr,
-    pub sort_key: SortKey,
-    pub sort_direction: SortDirection,
+    pub route: PaneRoute,
+    pub path: Option<VPathRepr>,
+    pub sort_key: Option<SortKey>,
+    pub sort_direction: Option<SortDirection>,
     /// The active filter pattern, if any.
     pub filter: Option<String>,
     /// The tab's active-view entry count (post filter) — the same count
     /// `WindowResult.total` reports for this tab.
-    pub total: u64,
+    pub total: Option<u64>,
     /// Whether the pane shows its directory listing or fed find results.
     #[serde(default)]
-    pub listing_kind: ListingKind,
+    pub listing_kind: Option<ListingKind>,
     /// Whether this tab has a previous completed-copy selection that could
     /// still be restored right now — the signal `file-panel` requires for
     /// "expose a named Restore previous selection action **when available**".
@@ -2106,8 +2114,8 @@ pub struct SmbMountAssistance {
 /// never directory listings (ADR-0002).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TabHistory {
-    pub back: Vec<VPathRepr>,
-    pub forward: Vec<VPathRepr>,
+    pub back: Vec<PaneRoute>,
+    pub forward: Vec<PaneRoute>,
 }
 
 // ------------------------------------------------------------------ jobs ---
@@ -2963,6 +2971,8 @@ pub struct CursorToArgs {
 /// every failure into one stringly-typed variant.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum ApiErrorKind {
+    /// A file-only operation targeted a catalogue route.
+    NotFileRoute,
     /// The VFS provider itself failed (I/O, permission, not found, …).
     Vfs,
     /// SSH host key is unknown (first-seen / TOFU decision point) — distinct
@@ -3774,16 +3784,16 @@ mod tests {
     #[test]
     fn tab_history_result_round_trips_back_and_forward_stacks() {
         let history = TabHistory {
-            back: vec![VPathRepr::from("/a"), VPathRepr::from("/b")],
-            forward: vec![VPathRepr::from("/c")],
+            back: vec![PaneRoute::file("/a"), PaneRoute::file("/b")],
+            forward: vec![PaneRoute::file("/c")],
         };
         let result = QueryResult::TabHistory(history.clone());
         let value = serde_json::to_value(&result).expect("QueryResult::TabHistory serializes");
         assert_eq!(
             value.pointer("/TabHistory/back"),
-            Some(&json!(["/a", "/b"]))
+            Some(&json!([{"kind":"file", "path":"/a"}, {"kind":"file", "path":"/b"}]))
         );
-        assert_eq!(value.pointer("/TabHistory/forward"), Some(&json!(["/c"])));
+        assert_eq!(value.pointer("/TabHistory/forward"), Some(&json!([{"kind":"file", "path":"/c"}])));
         let round_tripped: QueryResult =
             serde_json::from_value(value).expect("QueryResult::TabHistory deserializes");
         assert_eq!(round_tripped, QueryResult::TabHistory(history));
@@ -3826,12 +3836,13 @@ mod tests {
                 side: PaneSide::Left,
                 tabs: vec![TabSnapshot {
                     tab: TabId::new(1),
-                    path: VPathRepr::from("/a"),
-                    sort_key: SortKey::Name,
-                    sort_direction: SortDirection::Asc,
+                    route: PaneRoute::file(VPathRepr::from("/a")),
+                    path: Some(VPathRepr::from("/a")),
+                    sort_key: Some(SortKey::Name),
+                    sort_direction: Some(SortDirection::Asc),
                     filter: None,
-                    total: 3,
-                    listing_kind: ListingKind::Directory,
+                    total: Some(3),
+                    listing_kind: Some(ListingKind::Directory),
                     restore_previous_available: true,
                 }],
                 active_tab: TabId::new(1),
@@ -3840,12 +3851,13 @@ mod tests {
                 side: PaneSide::Right,
                 tabs: vec![TabSnapshot {
                     tab: TabId::new(2),
-                    path: VPathRepr::from("/b"),
-                    sort_key: SortKey::Size,
-                    sort_direction: SortDirection::Desc,
+                    route: PaneRoute::file(VPathRepr::from("/b")),
+                    path: Some(VPathRepr::from("/b")),
+                    sort_key: Some(SortKey::Size),
+                    sort_direction: Some(SortDirection::Desc),
                     filter: Some("*.rs".into()),
-                    total: 1,
-                    listing_kind: ListingKind::FindResults,
+                    total: Some(1),
+                    listing_kind: Some(ListingKind::FindResults),
                     restore_previous_available: false,
                 }],
                 active_tab: TabId::new(2),
@@ -4022,12 +4034,13 @@ mod tests {
                     side: PaneSide::Left,
                     tabs: vec![TabSnapshot {
                         tab: TabId::new(1),
-                        path: VPathRepr::from("/a"),
-                        sort_key: SortKey::Name,
-                        sort_direction: SortDirection::Asc,
+                        route: PaneRoute::file(VPathRepr::from("/a")),
+                        path: Some(VPathRepr::from("/a")),
+                        sort_key: Some(SortKey::Name),
+                        sort_direction: Some(SortDirection::Asc),
                         filter: Some("*.rs".into()),
-                        total: 3,
-                        listing_kind: ListingKind::Directory,
+                        total: Some(3),
+                        listing_kind: Some(ListingKind::Directory),
                         restore_previous_available: true,
                     }],
                     active_tab: TabId::new(1),
@@ -4036,12 +4049,13 @@ mod tests {
                     side: PaneSide::Right,
                     tabs: vec![TabSnapshot {
                         tab: TabId::new(2),
-                        path: VPathRepr::from("/b"),
-                        sort_key: SortKey::Size,
-                        sort_direction: SortDirection::Desc,
+                        route: PaneRoute::file(VPathRepr::from("/b")),
+                        path: Some(VPathRepr::from("/b")),
+                        sort_key: Some(SortKey::Size),
+                        sort_direction: Some(SortDirection::Desc),
                         filter: None,
-                        total: 0,
-                        listing_kind: ListingKind::FindResults,
+                        total: Some(0),
+                        listing_kind: Some(ListingKind::FindResults),
                         restore_previous_available: false,
                     }],
                     active_tab: TabId::new(2),
@@ -4140,8 +4154,8 @@ mod tests {
                 },
             ),
             query_result_tab_history: QueryResult::TabHistory(TabHistory {
-                back: vec![VPathRepr::from("/a"), VPathRepr::from("/b")],
-                forward: vec![VPathRepr::from("/c")],
+                back: vec![PaneRoute::file("/a"), PaneRoute::file("/b")],
+                forward: vec![PaneRoute::file("/c")],
             }),
             query_result_chord_resolution: QueryResult::ChordResolution(ChordResolution::Command {
                 id: "nav.parent".into(),

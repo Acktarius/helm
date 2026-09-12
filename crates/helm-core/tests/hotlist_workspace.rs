@@ -32,7 +32,12 @@ fn mounts() -> MountTable {
 fn workspace(left: &str, right: &str) -> Workspace {
     let workspace = Workspace::new(mounts(), vp(left), vp(right)).expect("workspace opens");
     for side in [PaneSide::Left, PaneSide::Right] {
-        let session = workspace.column(side).active().session();
+        let session = workspace
+            .column(side)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session();
         let deadline = Instant::now() + Duration::from_secs(5);
         while !session.is_complete() && Instant::now() < deadline {
             std::thread::yield_now();
@@ -121,7 +126,15 @@ fn hotlist_persistence_contract_add_survives_reconstruction_and_go() {
     );
 
     execute(&mut second, "hotlist.go", json!({"name": "b"})).expect("go to stored entry");
-    assert_eq!(second.column(PaneSide::Left).active().path(), &vp("/a/b"));
+    assert_eq!(
+        second
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
+        &vp("/a/b")
+    );
 }
 
 #[test]

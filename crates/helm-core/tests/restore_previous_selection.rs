@@ -148,7 +148,12 @@ impl Wire {
     }
 
     fn peek(&self) -> WindowResult {
-        self.ws.column(PaneSide::Left).active().query_window(0, 256)
+        self.ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .query_window(0, 256)
     }
 
     fn poll(&mut self) -> WindowResult {
@@ -452,6 +457,8 @@ fn a_rescan_between_the_copy_and_the_restore_refuses_rather_than_reusing_old_ids
         .ws
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .session()
         .enumeration_epoch();
     script.emit(helm_vfs::WatchEvent {
@@ -462,6 +469,8 @@ fn a_rescan_between_the_copy_and_the_restore_refuses_rather_than_reusing_old_ids
         wire.ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .enumeration_epoch()
             > epoch_before
@@ -498,6 +507,8 @@ fn a_same_name_replacement_is_not_restored_but_a_surviving_sibling_still_is() {
         .ws
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .session()
         .enumeration_epoch();
     let original_a_size = wire
@@ -564,6 +575,8 @@ fn a_same_name_replacement_is_not_restored_but_a_surviving_sibling_still_is() {
         wire.ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .enumeration_epoch(),
         epoch_before,
@@ -639,6 +652,8 @@ fn a_same_name_replacement_with_identical_metadata_is_not_restored() {
         .ws
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .session()
         .enumeration_epoch();
     let captured_row = wire
@@ -702,6 +717,8 @@ fn a_same_name_replacement_with_identical_metadata_is_not_restored() {
         wire.ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .enumeration_epoch(),
         epoch_before,
@@ -828,8 +845,14 @@ fn a_same_metadata_replacement_before_first_reconcile_is_not_cleared_or_restored
     wire.mark("a.txt");
     wire.mark("b.txt");
     let tab = wire.ws.column(PaneSide::Left).active();
-    let (old_ids, epoch) = tab.session().resolve_basenames(&["a.txt"]);
+    let (old_ids, epoch) = tab
+        .file()
+        .expect("file fixture")
+        .session()
+        .resolve_basenames(&["a.txt"]);
     let original = tab
+        .file()
+        .expect("file fixture")
         .session()
         .ids_and_rows_within_epoch(epoch, &[old_ids[0].unwrap()])
         .unwrap();
@@ -867,8 +890,14 @@ fn a_same_metadata_replacement_before_first_reconcile_is_not_cleared_or_restored
         wire.peek().rows.iter().any(|row| row.name == "a.txt")
     });
     let tab = wire.ws.column(PaneSide::Left).active();
-    let (new_ids, new_epoch) = tab.session().resolve_basenames(&["a.txt"]);
+    let (new_ids, new_epoch) = tab
+        .file()
+        .expect("file fixture")
+        .session()
+        .resolve_basenames(&["a.txt"]);
     let replacement = tab
+        .file()
+        .expect("file fixture")
         .session()
         .ids_and_rows_within_epoch(new_epoch, &[new_ids[0].unwrap()])
         .unwrap();

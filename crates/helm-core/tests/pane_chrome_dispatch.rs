@@ -42,7 +42,8 @@ fn dispatch_projects_background_opaque_tab_chrome_without_listing_data() {
     let background = ws.column(PaneSide::Left).active().id();
     ws.navigate(PaneSide::Left, VPath::parse("/alpha/deep").expect("path"))
         .expect("navigate");
-    ws.set_sort(SortKey::Size, SortDirection::Desc);
+    ws.set_sort(SortKey::Size, SortDirection::Desc)
+        .expect("sort file fixture");
     ws.quick_filter("*.txt").expect("filter");
     ws.activate_tab_by_id(foreground)
         .expect("activate foreground");

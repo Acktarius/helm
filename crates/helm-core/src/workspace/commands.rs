@@ -294,14 +294,14 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NameArgs, _>(
         CommandId::new("file.mkdir"),
         |ws, args: NameArgs| {
-            let mut path = ws.active_tab_path();
+            let mut path = ws.active_tab_path()?;
             path.push(VfsName::from(args.name.as_str()));
             ws.submit_job(helm_ops::JobRequest::Mkdir { path })
         },
     )?;
     registry.attach_handler::<NameArgs, _>(CommandId::new("file.pack"), |ws, args: NameArgs| {
         let sources = ws.chosen_paths()?;
-        let mut destination = ws.other_pane_path();
+        let mut destination = ws.other_pane_path()?;
         destination.push(VfsName::from(args.name.as_str()));
         ws.submit_job(helm_ops::JobRequest::Pack {
             sources,
@@ -311,7 +311,7 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NameArgs, _>(
         CommandId::new("file.create"),
         |ws, args: NameArgs| {
-            let mut path = ws.active_tab_path();
+            let mut path = ws.active_tab_path()?;
             path.push(VfsName::from(args.name.as_str()));
             ws.submit_job_with_policy(
                 helm_ops::JobRequest::CreateFile { path },
@@ -547,6 +547,10 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             Ok(())
         },
     )?;
+    registry
+        .attach_handler::<PaneArgs, _>(CommandId::new("locations.browse_network"), |ws, args| {
+            ws.browse_network(args.pane)
+        })?;
     registry.attach_handler::<crate::command::LocationsBrowseSharesArgs, _>(
         CommandId::new("locations.browse_shares"),
         |ws, args| ws.browse_network_shares(args),
@@ -902,7 +906,7 @@ impl Workspace {
                 .map(|hit| vec![hit.path])
                 .ok_or(CoreError::NothingChosen);
         }
-        let tab = self.column(self.active_side()).active();
+        let tab = self.column(self.active_side()).active().file()?;
         let selection: Vec<crate::listing::EntryId> = tab.selection().iter().copied().collect();
         let mut rows = tab
             .rows_within_epoch(&selection)
@@ -947,7 +951,7 @@ impl Workspace {
         if let Some(hit) = self.active_find_cursor_hit() {
             return hit.map(|hit| hit.path).ok_or(CoreError::NothingChosen);
         }
-        let tab = self.column(self.active_side()).active();
+        let tab = self.column(self.active_side()).active().file()?;
         let row = tab
             .cursor_row_within_epoch()
             .ok_or(CoreError::NothingChosen)?;
@@ -957,16 +961,23 @@ impl Workspace {
     }
 
     /// The active tab's directory.
-    pub(crate) fn active_tab_path(&self) -> VPath {
-        self.column(self.active_side()).active().path().clone()
+    pub(crate) fn active_tab_path(&self) -> Result<VPath> {
+        Ok(self
+            .column(self.active_side())
+            .active()
+            .file()?
+            .path()
+            .clone())
     }
 
     /// Where the *other* pane is pointing — a copy's destination.
-    pub(crate) fn other_pane_path(&self) -> VPath {
-        self.column(self.active_side().other())
+    pub(crate) fn other_pane_path(&self) -> Result<VPath> {
+        Ok(self
+            .column(self.active_side().other())
             .active()
+            .file()?
             .path()
-            .clone()
+            .clone())
     }
 
     /// Hand a request to the attached queue under [`ConflictPolicy::Ask`].
@@ -1070,8 +1081,8 @@ impl Workspace {
         let has_identity =
             args.index.is_some() || args.generation.is_some() || args.source_id.is_some();
         let (from, to) = if has_identity {
-            let (cursor, cursor_epoch) = self.active_tab().cursor_with_epoch();
-            let row = self.active_tab().session().resolve_context_row(
+            let (cursor, cursor_epoch) = self.active_tab().file()?.cursor_with_epoch();
+            let row = self.active_tab().file()?.session().resolve_context_row(
                 args.index,
                 cursor,
                 cursor_epoch,
@@ -1079,14 +1090,14 @@ impl Workspace {
                 args.source_id,
                 args.entry_token.as_deref(),
             )?;
-            let mut from = self.active_tab_path();
+            let mut from = self.active_tab_path()?;
             from.push(VfsName::from(row.name.as_str()));
-            let mut to = self.active_tab_path();
+            let mut to = self.active_tab_path()?;
             to.push(new_name.clone());
             (from, to)
         } else {
             let from = self.cursor_path()?;
-            let mut to = self.active_tab_path();
+            let mut to = self.active_tab_path()?;
             to.push(new_name.clone());
             (from, to)
         };
@@ -1322,8 +1333,20 @@ mod tests {
 
     fn workspace(vfs: FakeVfs, left: &str, right: &str) -> Workspace {
         let ws = Workspace::new(mounts(vfs), vp(left), vp(right)).expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws
     }
 
@@ -1338,8 +1361,12 @@ mod tests {
     /// names — `None` if absent.
     fn cursor_row_name(ws: &Workspace) -> Option<String> {
         let tab = ws.column(PaneSide::Left).active();
-        let id = tab.cursor()?;
-        tab.session().entry(id).map(|r| r.name)
+        let id = tab.file().expect("file fixture").cursor()?;
+        tab.file()
+            .expect("file fixture")
+            .session()
+            .entry(id)
+            .map(|r| r.name)
     }
 
     #[test]
@@ -1362,7 +1389,14 @@ mod tests {
             .dispatch(&mut ws, "nav.parent", serde_json::Value::Null)
             .expect("dispatch must succeed");
 
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/a")
+        );
     }
 
     #[test]
@@ -1394,6 +1428,8 @@ mod tests {
         assert_eq!(
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .query_window(0, 10)
                 .total,
@@ -1408,6 +1444,8 @@ mod tests {
         assert_eq!(
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .query_window(0, 10)
                 .total,
@@ -1430,6 +1468,8 @@ mod tests {
         let total_before = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .query_window(0, 10)
             .total;
@@ -1449,6 +1489,8 @@ mod tests {
         assert_eq!(
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .query_window(0, 10)
                 .total,
@@ -1602,7 +1644,11 @@ mod tests {
             }
         ));
         assert_eq!(
-            ws.column(PaneSide::Left).active().cursor(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .cursor(),
             None,
             "a rejected cursor.to must not move the cursor at all"
         );
@@ -1693,12 +1739,26 @@ mod tests {
         registry
             .dispatch(&mut ws, "nav.root", serde_json::Value::Null)
             .expect("nav.root dispatch must succeed");
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/")
+        );
 
         registry
             .dispatch(&mut ws, "hotlist.go", json!({"name": "b"}))
             .expect("hotlist.go dispatch must succeed");
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a/b"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/a/b")
+        );
     }
 
     #[test]
@@ -1715,15 +1775,28 @@ mod tests {
         let before = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .query_window(0, 10);
         registry
             .dispatch(&mut ws, "ui.quick_filter_open", serde_json::Value::Null)
             .expect("UI entry dispatch must succeed");
         let tab = ws.column(PaneSide::Left).active();
-        let after = tab.session().query_window(0, 10);
+        let after = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .query_window(0, 10);
 
-        assert_eq!(tab.session().filter().as_deref(), Some("keep"));
+        assert_eq!(
+            tab.file()
+                .expect("file fixture")
+                .session()
+                .filter()
+                .as_deref(),
+            Some("keep")
+        );
         assert_eq!(after, before, "UI entry must preserve generation and rows");
     }
 
@@ -1744,6 +1817,8 @@ mod tests {
         let window = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .query_window(0, 10);
         assert_eq!(window.total, 1);
@@ -1774,6 +1849,8 @@ mod tests {
         let names: Vec<String> = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .query_window(0, 10)
             .rows
@@ -1804,7 +1881,12 @@ mod tests {
             .expect("key-only dispatch must succeed");
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().session().sort(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session()
+                .sort(),
             (
                 crate::listing::SortKey::Size,
                 crate::listing::SortDirection::Asc
@@ -1825,7 +1907,12 @@ mod tests {
         let vfs = FakeVfs::builder().dir("/a").build();
         let mut ws = workspace(vfs, "/a", "/a");
         assert_eq!(
-            ws.column(PaneSide::Left).active().session().sort(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session()
+                .sort(),
             (
                 crate::listing::SortKey::Name,
                 crate::listing::SortDirection::Asc
@@ -1838,7 +1925,12 @@ mod tests {
             .expect("dispatch must succeed");
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().session().sort(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session()
+                .sort(),
             (
                 crate::listing::SortKey::Name,
                 crate::listing::SortDirection::Desc
@@ -1864,8 +1956,20 @@ mod tests {
             .dispatch(&mut ws, "tab.new", serde_json::Value::Null)
             .expect("seed second left tab");
 
-        let expected_left = ws.column(PaneSide::Left).active().path().clone();
-        let expected_right = ws.column(PaneSide::Right).active().path().clone();
+        let expected_left = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path()
+            .clone();
+        let expected_right = ws
+            .column(PaneSide::Right)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path()
+            .clone();
         let expected_left_tabs = ws.column(PaneSide::Left).tabs().len();
         let expected_right_tabs = ws.column(PaneSide::Right).tabs().len();
         let expected_locations = ws.list_locations(false);
@@ -1883,12 +1987,20 @@ mod tests {
             .expect("panel.drive_menu must succeed as a no-op");
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &expected_left,
             "panel.drive_menu must not change the left path"
         );
         assert_eq!(
-            ws.column(PaneSide::Right).active().path(),
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &expected_right,
             "panel.drive_menu must not change the right path"
         );
@@ -1932,7 +2044,13 @@ mod tests {
             .dispatch(&mut ws, "tab.new", serde_json::Value::Null)
             .expect("seed second tab");
 
-        let expected_path = ws.column(PaneSide::Left).active().path().clone();
+        let expected_path = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path()
+            .clone();
         let expected_tab_count = ws.column(PaneSide::Left).tabs().len();
         let expected_hotlist: Vec<_> = ws.hotlist().entries().to_vec();
         assert_eq!(
@@ -1950,7 +2068,11 @@ mod tests {
             .expect("palette.open must succeed as a no-op");
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &expected_path,
             "palette.open must not change the active path"
         );
@@ -1990,7 +2112,13 @@ mod tests {
             .dispatch(&mut ws, "tab.new", serde_json::Value::Null)
             .expect("seed second tab");
 
-        let expected_path = ws.column(PaneSide::Left).active().path().clone();
+        let expected_path = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path()
+            .clone();
         let expected_tab_count = ws.column(PaneSide::Left).tabs().len();
         let expected_hotlist: Vec<_> = ws.hotlist().entries().to_vec();
         assert_eq!(
@@ -2008,7 +2136,11 @@ mod tests {
             .expect("ui.settings_open must succeed as a no-op");
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &expected_path,
             "ui.settings_open must not change the active path"
         );
@@ -2053,7 +2185,13 @@ mod tests {
             registry
                 .dispatch(&mut ws, "tab.new", serde_json::Value::Null)
                 .expect("seed second tab");
-            wait_complete(ws.column(PaneSide::Left).active().session());
+            wait_complete(
+                ws.column(PaneSide::Left)
+                    .active()
+                    .file()
+                    .expect("file fixture")
+                    .session(),
+            );
 
             // A fresh tab has entries but no cursor yet, so nothing is chosen
             // — the entry command owns that decision and must refuse.
@@ -2080,7 +2218,13 @@ mod tests {
                 "fixture assumption: cursor.down lands on a real entry"
             );
 
-            let expected_path = ws.column(PaneSide::Left).active().path().clone();
+            let expected_path = ws
+                .column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path()
+                .clone();
             let expected_tab_count = ws.column(PaneSide::Left).tabs().len();
             let expected_hotlist: Vec<_> = ws.hotlist().entries().to_vec();
             assert_eq!(
@@ -2105,7 +2249,11 @@ mod tests {
             );
 
             assert_eq!(
-                ws.column(PaneSide::Left).active().path(),
+                ws.column(PaneSide::Left)
+                    .active()
+                    .file()
+                    .expect("file fixture")
+                    .path(),
                 &expected_path,
                 "{id} must not change the active path"
             );
@@ -2142,7 +2290,13 @@ mod tests {
             .dispatch(&mut ws, "tab.new", serde_json::Value::Null)
             .expect("seed second tab");
 
-        let expected_path = ws.column(PaneSide::Left).active().path().clone();
+        let expected_path = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path()
+            .clone();
         let expected_tab_count = ws.column(PaneSide::Left).tabs().len();
         let expected_hotlist: Vec<_> = ws.hotlist().entries().to_vec();
         assert_eq!(
@@ -2160,7 +2314,11 @@ mod tests {
             .expect("connections.manager_open must succeed as a no-op");
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &expected_path,
             "connections.manager_open must not change the active path"
         );
@@ -2199,7 +2357,13 @@ mod tests {
         ));
         ws.attach_engine(Arc::clone(&engine));
 
-        let expected_path = ws.column(PaneSide::Left).active().path().clone();
+        let expected_path = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path()
+            .clone();
         let expected_tab_count = ws.column(PaneSide::Left).tabs().len();
         let expected_hotlist: Vec<_> = ws.hotlist().entries().to_vec();
         let expected_job_count = engine.jobs().len();
@@ -2223,7 +2387,11 @@ mod tests {
         );
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &expected_path,
             "queue.panel_open must not change the active path"
         );
@@ -2258,7 +2426,13 @@ mod tests {
             .dispatch(&mut ws, "nav.parent", serde_json::Value::Null)
             .expect("seed history via parent navigation");
 
-        let expected_path = ws.column(PaneSide::Left).active().path().clone();
+        let expected_path = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path()
+            .clone();
         let expected_back: Vec<_> = ws.column(PaneSide::Left).active().history().back().to_vec();
         let expected_forward: Vec<_> = ws
             .column(PaneSide::Left)
@@ -2273,7 +2447,7 @@ mod tests {
 
         let tab = ws.column(PaneSide::Left).active();
         assert_eq!(
-            tab.path(),
+            tab.file().expect("file fixture").path(),
             &expected_path,
             "nav.history_list must not change the active path"
         );
@@ -2338,9 +2512,17 @@ mod tests {
             .expect("select.toggle dispatch must succeed");
 
         let tab = ws.column(PaneSide::Left).active();
-        let selected_id = tab.session().id_at(0).expect("aaa.txt at index 0");
+        let selected_id = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .id_at(0)
+            .expect("aaa.txt at index 0");
         assert!(
-            tab.selection().contains(&selected_id),
+            tab.file()
+                .expect("file fixture")
+                .selection()
+                .contains(&selected_id),
             "aaa.txt must now be selected"
         );
         assert_eq!(
@@ -2372,7 +2554,12 @@ mod tests {
             "/a",
             "/a",
         );
-        let window = ws.active_tab().session().query_window(0, u32::MAX);
+        let window = ws
+            .active_tab()
+            .file()
+            .expect("file fixture")
+            .session()
+            .query_window(0, u32::MAX);
         let index_of = |name: &str| {
             window
                 .rows
@@ -2395,9 +2582,17 @@ mod tests {
 
         let selected_names = |ws: &Workspace| -> std::collections::BTreeSet<String> {
             let tab = ws.active_tab();
-            tab.selection()
+            tab.file()
+                .expect("file fixture")
+                .selection()
                 .iter()
-                .filter_map(|&id| tab.session().entry(id).map(|row| row.name))
+                .filter_map(|&id| {
+                    tab.file()
+                        .expect("file fixture")
+                        .session()
+                        .entry(id)
+                        .map(|row| row.name)
+                })
                 .collect()
         };
         assert_eq!(
@@ -2440,7 +2635,12 @@ mod tests {
         registry
             .dispatch(&mut ws, "select.toggle", serde_json::Value::Null)
             .expect("seed selection");
-        let window = ws.active_tab().session().query_window(0, u32::MAX);
+        let window = ws
+            .active_tab()
+            .file()
+            .expect("file fixture")
+            .session()
+            .query_window(0, u32::MAX);
         let target = window
             .rows
             .iter()
@@ -2453,9 +2653,17 @@ mod tests {
 
         let tab = ws.active_tab();
         let selected_names: std::collections::BTreeSet<_> = tab
+            .file()
+            .expect("file fixture")
             .selection()
             .iter()
-            .filter_map(|&id| tab.session().entry(id).map(|row| row.name))
+            .filter_map(|&id| {
+                tab.file()
+                    .expect("file fixture")
+                    .session()
+                    .entry(id)
+                    .map(|row| row.name)
+            })
             .collect();
         assert_eq!(
             selected_names,
@@ -2464,8 +2672,13 @@ mod tests {
         );
         assert_eq!(cursor_row_name(&ws), Some("charlie.txt".to_owned()));
 
-        let before_cursor = ws.active_tab().cursor();
-        let before_selection = ws.active_tab().selection().clone();
+        let before_cursor = ws.active_tab().file().expect("file fixture").cursor();
+        let before_selection = ws
+            .active_tab()
+            .file()
+            .expect("file fixture")
+            .selection()
+            .clone();
         let invalid = window.total;
         let error = registry
             .dispatch(&mut ws, "select.toggle_at", json!({"index": invalid}))
@@ -2477,8 +2690,14 @@ mod tests {
                 total: window.total,
             }
         );
-        assert_eq!(ws.active_tab().cursor(), before_cursor);
-        assert_eq!(ws.active_tab().selection(), &before_selection);
+        assert_eq!(
+            ws.active_tab().file().expect("file fixture").cursor(),
+            before_cursor
+        );
+        assert_eq!(
+            ws.active_tab().file().expect("file fixture").selection(),
+            &before_selection
+        );
     }
 
     /// `select.pattern` through the registry must select matching entries
@@ -2499,9 +2718,17 @@ mod tests {
 
         let tab = ws.column(PaneSide::Left).active();
         let names: std::collections::BTreeSet<String> = tab
+            .file()
+            .expect("file fixture")
             .selection()
             .iter()
-            .filter_map(|&id| tab.session().entry(id).map(|r| r.name))
+            .filter_map(|&id| {
+                tab.file()
+                    .expect("file fixture")
+                    .session()
+                    .entry(id)
+                    .map(|r| r.name)
+            })
             .collect();
         assert_eq!(names, ["keep.txt".to_owned()].into());
     }
@@ -2525,20 +2752,40 @@ mod tests {
             .expect("position the cursor on one.txt");
         assert_eq!(cursor_row_name(&ws), Some("one.txt".to_owned()));
 
-        let expected_left = ws.column(PaneSide::Left).active().path().clone();
-        let expected_right = ws.column(PaneSide::Right).active().path().clone();
+        let expected_left = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path()
+            .clone();
+        let expected_right = ws
+            .column(PaneSide::Right)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path()
+            .clone();
 
         registry
             .dispatch(&mut ws, "file.copy_path", serde_json::Value::Null)
             .expect("file.copy_path must succeed with a cursor entry");
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &expected_left,
             "file.copy_path must not change the left path"
         );
         assert_eq!(
-            ws.column(PaneSide::Right).active().path(),
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &expected_right,
             "file.copy_path must not change the right path"
         );
@@ -2630,14 +2877,28 @@ mod tests {
         let script = vfs.watch_script(&vp("/a"));
         let mut ws =
             Workspace::new(mounts_shared(&vfs), vp("/a"), vp("/a")).expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         cursor_to_name(&mut ws, "c.txt");
         ws.toggle_selection().expect("select c.txt");
         let stale = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .cursor()
             .expect("the cursor must be on c.txt");
         assert_eq!(
@@ -2656,6 +2917,8 @@ mod tests {
         until("the rescan to re-enumerate the tab", || {
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .enumeration_epoch()
                 > 0
@@ -2667,6 +2930,8 @@ mod tests {
         assert_eq!(
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .entry(stale)
                 .map(|row| row.name),
@@ -2692,7 +2957,11 @@ mod tests {
         // The refusal is a read-only comparison: clearing stays lazy, on the
         // next command that takes the mutable path (`active_tab_mut`).
         assert_eq!(
-            ws.column(PaneSide::Left).active().cursor(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .cursor(),
             Some(stale),
             "the resolvers must refuse WITHOUT mutating — the lazy clear is \
              still what clears"
@@ -2720,13 +2989,27 @@ mod tests {
         let script = vfs.watch_script(&vp("/a"));
         let mut ws =
             Workspace::new(mounts_shared(&vfs), vp("/a"), vp("/a")).expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         cursor_to_name(&mut ws, "zzz");
         let stale = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .cursor()
             .expect("the cursor must be on zzz");
 
@@ -2738,6 +3021,8 @@ mod tests {
         until("the rescan to re-enumerate the tab", || {
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .enumeration_epoch()
                 > 0
@@ -2745,6 +3030,8 @@ mod tests {
         let aliased = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .entry(stale)
             .map(|row| row.name);
@@ -2758,7 +3045,11 @@ mod tests {
         ws.enter().expect("nav.enter must not error");
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp("/a"),
             "nav.enter must be a no-op on a superseded cursor id, not a walk \
              into `/a/mmm` — the directory the stale id now names"
@@ -2783,8 +3074,20 @@ mod tests {
         let script = vfs.watch_script(&vp("/a"));
         let mut ws =
             Workspace::new(mounts_shared(&vfs), vp("/a"), vp("/b")).expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         // Cursor into the LEFT pane, then make RIGHT active: left is now the
         // source `open_in_other_pane` reads, and it is not the active side.
@@ -2800,6 +3103,8 @@ mod tests {
         until("the rescan to re-enumerate the left tab", || {
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .enumeration_epoch()
                 > 0
@@ -2809,7 +3114,11 @@ mod tests {
             .expect("nav.open_in_other_pane must not error");
 
         assert_eq!(
-            ws.column(PaneSide::Right).active().path(),
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp("/b"),
             "the target pane must not be walked into a directory resolved \
              from the INACTIVE pane's superseded cursor id"
@@ -2832,8 +3141,20 @@ mod tests {
         let script = vfs.watch_script(&vp("/a"));
         let mut ws =
             Workspace::new(mounts_shared(&vfs), vp("/a"), vp("/a")).expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         cursor_to_name(&mut ws, "c.txt");
         vfs.mkdir(&vp("/a/aaa")).expect("mkdir must succeed");
@@ -2844,6 +3165,8 @@ mod tests {
         until("the rescan to re-enumerate the tab", || {
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .enumeration_epoch()
                 > 0
@@ -2876,12 +3199,19 @@ mod tests {
     /// writes the cursor field directly and would skip reconciliation.
     fn cursor_to_name_through_commands(ws: &mut Workspace, name: &str) {
         let tab = ws.column(PaneSide::Left).active();
-        let total = tab.session().query_window(0, u32::MAX).total;
+        let total = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .query_window(0, u32::MAX)
+            .total;
         let index = (0..total)
             .find(|i| {
-                tab.session()
+                tab.file()
+                    .expect("file fixture")
+                    .session()
                     .id_at(*i)
-                    .and_then(|id| tab.session().entry(id))
+                    .and_then(|id| tab.file().expect("file fixture").session().entry(id))
                     .map(|row| row.name)
                     .as_deref()
                     == Some(name)
@@ -2895,12 +3225,27 @@ mod tests {
     /// "ids held across a rescan", not "ids a command just landed".
     fn cursor_to_name(ws: &mut Workspace, name: &str) {
         let tab = ws.column(PaneSide::Left).active();
-        let total = tab.session().query_window(0, u32::MAX).total;
+        let total = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .query_window(0, u32::MAX)
+            .total;
         for i in 0..total {
-            if let Some(id) = tab.session().id_at(i) {
-                if tab.session().entry(id).map(|r| r.name).as_deref() == Some(name) {
+            if let Some(id) = tab.file().expect("file fixture").session().id_at(i) {
+                if tab
+                    .file()
+                    .expect("file fixture")
+                    .session()
+                    .entry(id)
+                    .map(|r| r.name)
+                    .as_deref()
+                    == Some(name)
+                {
                     ws.column_mut(PaneSide::Left)
                         .active_mut()
+                        .file_mut()
+                        .expect("file fixture")
                         .set_cursor(Some(id));
                     return;
                 }

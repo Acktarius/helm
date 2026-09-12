@@ -80,7 +80,7 @@ impl Workspace {
             return Err(CoreError::MultiRenameCollision);
         }
 
-        let parent = self.active_tab_path();
+        let parent = self.active_tab_path()?;
         let mut pairs: Vec<(VPath, VPath)> = Vec::new();
         for (path, row) in paths.iter().zip(rows.iter()) {
             if row.status == PreviewStatus::Unchanged {
@@ -133,7 +133,7 @@ impl Workspace {
     }
 
     fn sibling_basenames(&self) -> Result<Vec<String>> {
-        let path = self.active_tab_path();
+        let path = self.active_tab_path()?;
         let stream = self
             .mounts
             .as_provider()

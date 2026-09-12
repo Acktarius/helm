@@ -45,8 +45,20 @@ fn mounts_fake(vfs: FakeVfs) -> MountTable {
 
 fn fake_workspace(vfs: FakeVfs, left: &str, right: &str) -> Workspace {
     let ws = Workspace::new(mounts_fake(vfs), vp(left), vp(right)).expect("workspace");
-    wait_listing(ws.column(PaneSide::Left).active().session());
-    wait_listing(ws.column(PaneSide::Right).active().session());
+    wait_listing(
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session(),
+    );
+    wait_listing(
+        ws.column(PaneSide::Right)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session(),
+    );
     ws
 }
 
@@ -81,8 +93,20 @@ fn local_workspace_with_dirs(files: &[(&str, &[u8])], dirs: &[&str]) -> LocalPan
     let mut table = MountTable::new();
     table.mount(VPath::from_segments(Vec::new()), provider_dyn);
     let ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-    wait_listing(ws.column(PaneSide::Left).active().session());
-    wait_listing(ws.column(PaneSide::Right).active().session());
+    wait_listing(
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session(),
+    );
+    wait_listing(
+        ws.column(PaneSide::Right)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session(),
+    );
     LocalPane { dir, provider, ws }
 }
 
@@ -91,7 +115,11 @@ fn os_path(pane: &LocalPane, vpath: &str) -> PathBuf {
 }
 
 fn window(ws: &Workspace) -> WindowResult {
-    ws.column(PaneSide::Left).active().query_window(0, u32::MAX)
+    ws.column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file fixture")
+        .query_window(0, u32::MAX)
 }
 
 fn index_of(ws: &Workspace, name: &str) -> u64 {
@@ -243,7 +271,15 @@ fn activate_opens_the_ordinary_file_not_its_marked_peers() {
         marked,
         "unrelated marks must survive an association open"
     );
-    assert_eq!(pane.ws.column(PaneSide::Left).active().path(), &vp("/left"));
+    assert_eq!(
+        pane.ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
+        &vp("/left")
+    );
 }
 
 /// Direct executable: one launch, containing directory as cwd.
@@ -289,7 +325,15 @@ fn activate_launches_the_direct_executable_once_with_containing_cwd() {
         "a direct executable must not be association-opened, opened={:?}",
         opener.opened()
     );
-    assert_eq!(pane.ws.column(PaneSide::Left).active().path(), &vp("/left"));
+    assert_eq!(
+        pane.ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
+        &vp("/left")
+    );
 }
 
 /// Folder: enter once using existing nav semantics.
@@ -311,9 +355,22 @@ fn activate_enters_a_directory_once() {
     cursor_to_named(&mut ws, &registry, "docs");
 
     exec(&mut ws, &registry, "file.activate", json!({}));
-    wait_listing(ws.column(PaneSide::Left).active().session());
+    wait_listing(
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session(),
+    );
 
-    assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/left/docs"));
+    assert_eq!(
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
+        &vp("/left/docs")
+    );
     assert_eq!(
         window(&ws)
             .rows
@@ -347,10 +404,20 @@ fn activate_mounts_and_enters_a_supported_archive_once() {
     cursor_to_named(&mut ws, &registry, "backup.zip");
 
     exec(&mut ws, &registry, "file.activate", json!({}));
-    wait_listing(ws.column(PaneSide::Left).active().session());
+    wait_listing(
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session(),
+    );
 
     assert_eq!(
-        ws.column(PaneSide::Left).active().path(),
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
         &vp("/left/backup.zip")
     );
     assert_eq!(
@@ -386,10 +453,20 @@ fn activate_on_synthetic_parent_navigates_up() {
     cursor_to_named(&mut ws, &registry, "..");
 
     exec(&mut ws, &registry, "file.activate", json!({}));
-    wait_listing(ws.column(PaneSide::Left).active().session());
+    wait_listing(
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session(),
+    );
 
     assert_eq!(
-        ws.column(PaneSide::Left).active().path(),
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
         &vp("/left"),
         "parent activation must call parent navigation, not enter a `..` child"
     );
@@ -436,9 +513,22 @@ fn activate_on_find_file_hit_reveals_parent_and_lands_cursor() {
     exec(&mut ws, &registry, "find.feed_to_listbox", json!(null));
 
     exec(&mut ws, &registry, "file.activate", json!({}));
-    wait_listing(ws.column(PaneSide::Left).active().session());
+    wait_listing(
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session(),
+    );
 
-    assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/nest"));
+    assert_eq!(
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
+        &vp("/nest")
+    );
     assert_eq!(cursor_name(&ws).as_deref(), Some("target.txt"));
     assert!(opener.opened().is_empty());
     assert!(launcher.launched().is_empty());
@@ -552,7 +642,12 @@ fn activate_app_bundle_directory_does_not_enter() {
     let err = exec_err(&mut pane.ws, &registry, "file.activate", json!({}));
     assert_eq!(err.kind, ApiErrorKind::ExecutableUnsupported);
     assert_eq!(
-        pane.ws.column(PaneSide::Left).active().path(),
+        pane.ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
         &vp("/left"),
         "activating Foo.app must not browse into the bundle, loser was {}",
         loser.display()

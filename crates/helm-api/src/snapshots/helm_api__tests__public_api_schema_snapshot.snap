@@ -223,6 +223,13 @@ expression: rendered
       "description": "Machine-readable classification of an [`ApiError`].\n\nMaps 1:1 onto `helm_core::CoreError`'s variants (see that crate's `impl From<CoreError> for ApiError`) — a frontend can branch on `kind` without parsing `reason`, per this project's rule against collapsing every failure into one stringly-typed variant.",
       "oneOf": [
         {
+          "description": "A file-only operation targeted a catalogue route.",
+          "type": "string",
+          "enum": [
+            "NotFileRoute"
+          ]
+        },
+        {
           "description": "The VFS provider itself failed (I/O, permission, not found, …).",
           "type": "string",
           "enum": [
@@ -1137,6 +1144,58 @@ expression: rendered
               "properties": {
                 "path": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Navigate a specific pane using typed route intent.",
+          "type": "object",
+          "required": [
+            "NavigateRoute"
+          ],
+          "properties": {
+            "NavigateRoute": {
+              "type": "object",
+              "required": [
+                "pane",
+                "route"
+              ],
+              "properties": {
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                },
+                "route": {
+                  "$ref": "#/definitions/PaneRoute"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Place the catalogue cursor using a stable row key, never a file EntryId.",
+          "type": "object",
+          "required": [
+            "SetCatalogueCursor"
+          ],
+          "properties": {
+            "SetCatalogueCursor": {
+              "type": "object",
+              "required": [
+                "pane"
+              ],
+              "properties": {
+                "cursor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
                 }
               }
             }
@@ -5959,13 +6018,13 @@ expression: rendered
         "back": {
           "type": "array",
           "items": {
-            "type": "string"
+            "$ref": "#/definitions/PaneRoute"
           }
         },
         "forward": {
           "type": "array",
           "items": {
-            "type": "string"
+            "$ref": "#/definitions/PaneRoute"
           }
         }
       }
@@ -5974,11 +6033,8 @@ expression: rendered
       "description": "One tab's summary within [`PaneSnapshot`] — answers part of [`Query::Workspace`].",
       "type": "object",
       "required": [
-        "path",
-        "sort_direction",
-        "sort_key",
-        "tab",
-        "total"
+        "route",
+        "tab"
       ],
       "properties": {
         "filter": {
@@ -5990,26 +6046,49 @@ expression: rendered
         },
         "listing_kind": {
           "description": "Whether the pane shows its directory listing or fed find results.",
-          "default": "directory",
-          "allOf": [
+          "default": null,
+          "anyOf": [
             {
               "$ref": "#/definitions/ListingKind"
+            },
+            {
+              "type": "null"
             }
           ]
         },
         "path": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "restore_previous_available": {
           "description": "Whether this tab has a previous completed-copy selection that could still be restored right now — the signal `file-panel` requires for \"expose a named Restore previous selection action **when available**\".\n\nA bounded flag and nothing more. The snapshot behind it (which rows, and the identity evidence they were verified against) stays in core and never crosses this boundary. True means the very same verification `select.restore_previous` would perform has just succeeded, so the action will not refuse; false means it would answer [`ApiErrorKind::RestoreUnavailable`].\n\nGoes false again the moment navigation, a refresh or a rescan invalidates the snapshot, or none of its sources can still be verified against the current listing. **Not an Undo slot:** restoring replaces marks and touches no file, so a frontend must not present it as undoing the copy.\n\nWritten by `helm_core::dispatch`'s tab snapshot from `helm_core::Workspace::can_restore_previous_selection`.",
           "default": false,
           "type": "boolean"
         },
+        "route": {
+          "$ref": "#/definitions/PaneRoute"
+        },
         "sort_direction": {
-          "$ref": "#/definitions/SortDirection"
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SortDirection"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "sort_key": {
-          "$ref": "#/definitions/SortKey"
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SortKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "tab": {
           "description": "This tab's stable identity — the value a later `Query::ListWindow` names to read its rows.",
@@ -6019,7 +6098,10 @@ expression: rendered
         },
         "total": {
           "description": "The tab's active-view entry count (post filter) — the same count `WindowResult.total` reports for this tab.",
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint64",
           "minimum": 0.0
         }

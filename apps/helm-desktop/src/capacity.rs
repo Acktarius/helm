@@ -188,7 +188,14 @@ mod tests {
             .iter()
             .find(|tab| tab.tab == snapshot.left.active_tab)
             .expect("fixture left pane has an active tab");
-        assert_eq!(active.path.as_str(), expected_path.display());
+        assert_eq!(
+            active
+                .path
+                .as_ref()
+                .expect("a file route reports its path")
+                .as_str(),
+            expected_path.display()
+        );
 
         gate.release();
         tauri::async_runtime::block_on(hydration)

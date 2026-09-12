@@ -87,6 +87,7 @@ impl Workspace {
         let row = self
             .column(self.active_side())
             .active()
+            .file()?
             .cursor_row_within_epoch()
             .ok_or(CoreError::NothingChosen)?;
         if crate::is_synthetic_parent(&row.name, None) {
@@ -119,8 +120,8 @@ impl Workspace {
         if self.active_tab_in_find_mode() {
             return self.place_find_activation_cursor(args);
         }
-        let (cursor, cursor_epoch) = self.active_tab().cursor_with_epoch();
-        let row = self.active_tab().session().resolve_context_row(
+        let (cursor, cursor_epoch) = self.active_tab().file()?.cursor_with_epoch();
+        let row = self.active_tab().file()?.session().resolve_context_row(
             args.index,
             cursor,
             cursor_epoch,
@@ -130,8 +131,8 @@ impl Workspace {
         )?;
         let side = self.active_side();
         let tab = self.column_mut(side).active_mut();
-        tab.adopt_epoch_of(row.epoch);
-        tab.set_cursor(Some(row.id));
+        tab.file_mut()?.adopt_epoch_of(row.epoch);
+        tab.file_mut()?.set_cursor(Some(row.id));
         self.sync_quick_view();
         Ok(())
     }

@@ -252,10 +252,20 @@ struct PaneRender {
     path: String,
     filter: Option<String>,
     active: bool,
-    window: WindowResult,
+    window: Option<WindowResult>,
+    catalogue: Option<helm_api::PaneRoute>,
     request: WindowRequest,
     scroll_top: u64,
     body_height: u16,
+}
+
+impl PaneRender {
+    fn total(&self) -> u64 {
+        self.window.as_ref().map_or(0, |window| window.total)
+    }
+    fn cursor(&self) -> Option<u64> {
+        self.window.as_ref().and_then(|window| window.cursor_index)
+    }
 }
 
 impl App {
@@ -724,7 +734,7 @@ impl App {
         self.search = Some(SearchState {
             lifecycle: SearchLifecycle::Draft,
             drafts: SearchDrafts {
-                root: display_path(&tab.path),
+                root: display_path(tab.path.as_ref().ok_or_else(not_file_route)?),
                 ..SearchDrafts::default()
             },
             focus: SearchFocus::Name,
@@ -2571,7 +2581,7 @@ impl App {
                     visible_rows,
                     scroll_top,
                 },
-                tab_snapshot.total,
+                tab_snapshot.total.ok_or_else(not_file_route)?,
             );
             let _fresh_window = query_list_window(ws, reg, km, tab, &request)?;
             Ok(tab_snapshot.filter.clone().unwrap_or_default())
@@ -2831,10 +2841,10 @@ impl App {
         self.draw_queue_strip(frame, layout.progress, &theme, &queue);
         self.draw_status(frame, layout.status, &theme, settings_error.as_deref());
 
-        self.left_scroll.total = left.window.total;
-        self.left_scroll.cursor = left.window.cursor_index;
-        self.right_scroll.total = right.window.total;
-        self.right_scroll.cursor = right.window.cursor_index;
+        self.left_scroll.total = left.total();
+        self.left_scroll.cursor = left.cursor();
+        self.right_scroll.total = right.total();
+        self.right_scroll.cursor = right.cursor();
         if active == PaneSide::Left {
             self.left_scroll.top = left.scroll_top;
         } else {
@@ -3440,13 +3450,13 @@ impl App {
             match active {
                 PaneSide::Left => {
                     self.left_scroll.top = pane.scroll_top;
-                    self.left_scroll.total = pane.window.total;
-                    self.left_scroll.cursor = pane.window.cursor_index;
+                    self.left_scroll.total = pane.total();
+                    self.left_scroll.cursor = pane.cursor();
                 }
                 PaneSide::Right => {
                     self.right_scroll.top = pane.scroll_top;
-                    self.right_scroll.total = pane.window.total;
-                    self.right_scroll.cursor = pane.window.cursor_index;
+                    self.right_scroll.total = pane.total();
+                    self.right_scroll.cursor = pane.cursor();
                 }
             }
             self.active_side.set(active);
@@ -3633,13 +3643,38 @@ impl App {
     ) -> Result<PaneRender, ApiError> {
         let visible_rows = u32::from(body_height);
         self.page_rows.set(visible_rows.max(1));
+        if !matches!(tab.route, helm_api::PaneRoute::File { .. }) {
+            let path = match &tab.route {
+                helm_api::PaneRoute::Network { .. } => "Network".into(),
+                helm_api::PaneRoute::Server { host, .. } => format!("Server: {host}"),
+                helm_api::PaneRoute::File { .. } => unreachable!(),
+            };
+            return Ok(PaneRender {
+                tab: tab_id,
+                path,
+                filter: None,
+                active,
+                window: None,
+                catalogue: Some(tab.route.clone()),
+                request: window_for(
+                    Viewport {
+                        visible_rows,
+                        scroll_top: 0,
+                    },
+                    0,
+                ),
+                scroll_top: 0,
+                body_height,
+            });
+        }
+
         let mut scroll_top = scroll.top;
         let mut request = window_for(
             Viewport {
                 visible_rows,
                 scroll_top,
             },
-            tab.total,
+            tab.total.ok_or_else(not_file_route)?,
         );
         #[cfg(test)]
         self.bump_query_count(|counts| counts.list_window += 1);
@@ -3665,7 +3700,7 @@ impl App {
             #[cfg(test)]
             eprintln!(
                 "DBG bp active={active} cur={cursor} prev={:?} top={scroll_top} derived={derived:?} use={travel:?} h={visible_rows} total={} adj_hint",
-                scroll.cursor, tab.total,
+                scroll.cursor, tab.total.ok_or_else(not_file_route)?,
             );
             let adjusted = scroll_to_show_cursor(
                 cursor,
@@ -3673,7 +3708,7 @@ impl App {
                     visible_rows,
                     scroll_top,
                 },
-                tab.total,
+                tab.total.ok_or_else(not_file_route)?,
                 travel,
             );
             if adjusted != scroll_top {
@@ -3683,7 +3718,7 @@ impl App {
                         visible_rows,
                         scroll_top,
                     },
-                    tab.total,
+                    tab.total.ok_or_else(not_file_route)?,
                 );
                 #[cfg(test)]
                 self.bump_query_count(|counts| counts.list_window += 1);
@@ -3693,10 +3728,11 @@ impl App {
 
         Ok(PaneRender {
             tab: tab_id,
-            path: display_path(&tab.path),
+            path: display_path(tab.path.as_ref().ok_or_else(not_file_route)?),
             filter: tab.filter.clone(),
             active,
-            window,
+            window: Some(window),
+            catalogue: None,
             request,
             scroll_top,
             body_height,
@@ -4035,7 +4071,7 @@ impl App {
             } if *tab == pane.tab => {
                 if draft == committed {
                     (
-                        format!("Filter [editing]: {draft}█ — {} matches", pane.window.total),
+                        format!("Filter [editing]: {draft}█ — {} matches", pane.total()),
                         theme.selection,
                     )
                 } else {
@@ -4047,7 +4083,7 @@ impl App {
                     (
                         format!(
                             "Filter [editing]: {draft}█ — not applied; committed: {committed} — {} matches",
-                            pane.window.total
+                            pane.total()
                         ),
                         theme.warning,
                     )
@@ -4056,7 +4092,7 @@ impl App {
             _ => {
                 let filter = pane.filter.as_deref().unwrap_or("off");
                 (
-                    format!("Filter: {filter} — {} matches", pane.window.total),
+                    format!("Filter: {filter} — {} matches", pane.total()),
                     theme.muted,
                 )
             }
@@ -4652,6 +4688,15 @@ fn query_workspace(
     }
 }
 
+fn not_file_route() -> ApiError {
+    ApiError {
+        kind: helm_api::ApiErrorKind::NotFileRoute,
+        reason: "This pane is a network catalogue; file rows are unavailable.".into(),
+        target: None,
+        action: None,
+    }
+}
+
 fn display_path(path: &helm_api::VPathRepr) -> String {
     path.as_str().to_string()
 }
@@ -4661,6 +4706,17 @@ fn non_empty(value: &str) -> Option<&str> {
 }
 
 fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
+    let Some(window) = &pane.window else {
+        let title = match &pane.catalogue {
+            Some(helm_api::PaneRoute::Server { .. }) => "Server catalogue",
+            _ => "Network catalogue",
+        };
+        return vec![
+            ListItem::new(title),
+            ListItem::new("Use Back to return to the previous location."),
+        ];
+    };
+
     // The fetched window starts OVERSCAN_ROWS above the viewport (clamped
     // against both listing ends), so the first window row is usually NOT
     // scroll_top. Rendering must begin AT scroll_top: ratatui's List draws
@@ -4670,9 +4726,8 @@ fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
     // differently (asymmetric-looking scrolling).
     let skipped = pane.scroll_top.saturating_sub(pane.request.offset);
     let skip = usize::try_from(skipped).unwrap_or(usize::MAX);
-    let cursor = pane.window.cursor_index;
-    let mut items = pane
-        .window
+    let cursor = window.cursor_index;
+    let mut items = window
         .rows
         .iter()
         .skip(skip)
@@ -4685,8 +4740,8 @@ fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
             ListItem::new(format_row(row, is_cursor, theme))
         })
         .collect::<Vec<_>>();
-    if pane.window.enumeration_phase == EnumerationPhase::Failed {
-        if let Some(error) = pane.window.listing_error.as_ref() {
+    if window.enumeration_phase == EnumerationPhase::Failed {
+        if let Some(error) = window.listing_error.as_ref() {
             items.insert(
                 0,
                 ListItem::new(Line::styled(
@@ -5015,7 +5070,10 @@ mod tests {
         let after = app.workspace_snapshot().expect("workspace after open");
         assert_eq!(after.left, before.left, "left pane must not change");
         let right_tab = find_tab(&after.right.tabs, after.right.active_tab).expect("right tab");
-        assert_eq!(right_tab.path.as_str(), selected_root);
+        assert_eq!(
+            right_tab.path.as_ref().expect("file snapshot").as_str(),
+            selected_root
+        );
     }
 
     #[test]
@@ -5554,6 +5612,8 @@ mod tests {
             })
             .expect("active left tab")
             .path
+            .as_ref()
+            .expect("file snapshot")
             .as_str()
             .to_owned();
         assert_eq!(
@@ -5856,6 +5916,8 @@ mod tests {
                     })
                     .expect("active left tab")
                     .path
+                    .as_ref()
+                    .expect("file snapshot")
                     .as_str()
                     .to_owned();
                 let expected_path = helm_vfs::VPath::from_os_path(&matching_root)
@@ -6488,7 +6550,7 @@ auto_reconnect = true
         let tab = pane.active_tab;
         let active = find_tab(&pane.tabs, tab).expect("active remote tab");
         assert_eq!(
-            active.path.as_str(),
+            active.path.as_ref().expect("file snapshot").as_str(),
             helm_vfs::VPath::from_os_path(&location_root)
                 .expect("queried remote root is a VPath")
                 .to_string()
@@ -7906,7 +7968,10 @@ auto_reconnect = true
         let search = app.search.as_ref().expect("search form state");
         let active = pane_snapshot(&before, before.active_side);
         let active_tab = find_tab(&active.tabs, active.active_tab).expect("active tab");
-        assert_eq!(search.drafts.root, display_path(&active_tab.path));
+        assert_eq!(
+            search.drafts.root,
+            display_path(active_tab.path.as_ref().expect("file snapshot"))
+        );
         assert_eq!(search.focus, SearchFocus::Name);
         assert_eq!(
             app.workspace_snapshot().expect("workspace after search"),
@@ -8512,7 +8577,10 @@ auto_reconnect = true
             .rsplit_once('/')
             .map(|(parent, _)| parent)
             .expect("hit parent");
-        assert_eq!(tab.path.as_str(), expected_parent);
+        assert_eq!(
+            tab.path.as_ref().expect("file snapshot").as_str(),
+            expected_parent
+        );
 
         app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
         let _ = render_buffer(&mut app, 100, 20);
@@ -8594,7 +8662,7 @@ auto_reconnect = true
                     active_tab.tab,
                     &WindowRequest {
                         offset: 0,
-                        len: u32::try_from(active_tab.total)
+                        len: u32::try_from(active_tab.total.expect("file snapshot"))
                             .expect("fixture listing fits u32")
                             .max(1),
                     },
@@ -9206,7 +9274,7 @@ auto_reconnect = true
                 .iter()
                 .find(|tab| tab.tab == pane.active_tab)
                 .expect("active tab");
-            let len = u32::try_from(tab.total)
+            let len = u32::try_from(tab.total.expect("file snapshot"))
                 .expect("test listing fits u32")
                 .max(1);
             let window = app
@@ -10804,9 +10872,9 @@ auto_reconnect = true
         let left = find_tab(&snapshot.left.tabs, snapshot.left.active_tab).expect("left tab");
         let right = find_tab(&snapshot.right.tabs, snapshot.right.active_tab).expect("right tab");
         assert_eq!(left.filter.as_deref(), Some("*.txt"));
-        assert_eq!(left.total, 2);
+        assert_eq!(left.total, Some(2));
         assert_eq!(right.filter.as_deref(), Some("beta*"));
-        assert_eq!(right.total, 1);
+        assert_eq!(right.total, Some(1));
     }
 
     #[test]
@@ -11715,7 +11783,8 @@ auto_reconnect = true
             request: WindowRequest { offset: 5, len: 30 },
             scroll_top: 8,
             body_height: 10,
-            window,
+            window: Some(window),
+            catalogue: None,
         };
         let theme = TuiTheme::from_choice(ThemeChoice::System);
         let items = pane_rows(&pane, &theme);
@@ -11753,7 +11822,8 @@ auto_reconnect = true
             request: WindowRequest { offset: 0, len: 10 },
             scroll_top: 0,
             body_height: 10,
-            window,
+            window: Some(window),
+            catalogue: None,
         };
         let theme = TuiTheme::from_choice(ThemeChoice::System);
 
@@ -12966,3 +13036,7 @@ auto_reconnect = true
         }
     }
 }
+
+#[cfg(test)]
+#[path = "network_route_render_tests.rs"]
+mod network_route_render_tests;

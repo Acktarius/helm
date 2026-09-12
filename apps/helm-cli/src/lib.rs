@@ -2611,6 +2611,7 @@ fn all_tab_windows(
         .tabs
         .iter()
         .chain(snapshot.right.tabs.iter())
+        .filter(|tab| matches!(tab.route, helm_api::PaneRoute::File { .. }))
         .map(|tab_snapshot| {
             match handle_query(
                 Some(ws),
@@ -4041,7 +4042,18 @@ fn path_for_pane(
         .iter()
         .find(|t| t.tab == column.active_tab)
         .ok_or_else(|| CliError::Msg("active tab missing from workspace snapshot".into()))?;
-    Ok(tab.path.as_str().to_owned())
+    tab.path
+        .as_ref()
+        .map(|path| path.as_str().to_owned())
+        .ok_or_else(|| CliError::Msg("this query requires a file route".into()))
+}
+
+fn format_route(route: &helm_api::PaneRoute) -> String {
+    match route {
+        helm_api::PaneRoute::File { path, .. } => path.as_str().to_owned(),
+        helm_api::PaneRoute::Network { .. } => "Network".into(),
+        helm_api::PaneRoute::Server { host, .. } => format!("Server: {host}"),
+    }
 }
 
 /// Active-tab back/forward stacks through [`Query::TabHistory`].
@@ -4059,14 +4071,14 @@ fn format_tab_history(ws: &mut Workspace, ctx: &DispatchContext) -> Result<Strin
         out.push_str("back: (none)\n");
     } else {
         for path in &history.back {
-            out.push_str(&format!("back: {}\n", path.as_str()));
+            out.push_str(&format!("back: {}\n", format_route(path)));
         }
     }
     if history.forward.is_empty() {
         out.push_str("forward: (none)\n");
     } else {
         for path in &history.forward {
-            out.push_str(&format!("forward: {}\n", path.as_str()));
+            out.push_str(&format!("forward: {}\n", format_route(path)));
         }
     }
     Ok(out)
@@ -4611,7 +4623,12 @@ pub fn run_workspace_with_queue(
                 let mut destination = helm_api::FileDestination {
                     pane,
                     tab: tab_id,
-                    path: tab.path().to_string().into(),
+                    path: tab
+                        .file()
+                        .map_err(|error| CliError::Msg(error.to_string()))?
+                        .path()
+                        .to_string()
+                        .into(),
                     source_id: None,
                     row: None,
                 };
@@ -8565,12 +8582,22 @@ mod tests {
 
         for side in [PaneSide::Left, PaneSide::Right] {
             assert!(
-                ws.column(side).active().session().show_hidden(),
+                ws.column(side)
+                    .active()
+                    .file()
+                    .expect("file fixture")
+                    .session()
+                    .show_hidden(),
                 "{side:?} initial pane must honour configured show_hidden at startup, \
                  before any tab.new"
             );
             assert_eq!(
-                ws.column(side).active().session().sort(),
+                ws.column(side)
+                    .active()
+                    .file()
+                    .expect("file fixture")
+                    .session()
+                    .sort(),
                 (helm_core::SortKey::Size, helm_core::SortDirection::Desc),
                 "{side:?} initial pane must honour configured sort at startup"
             );
@@ -8875,11 +8902,16 @@ mod tests {
         assert_eq!(report.auto_reconnect.connected_nicknames, ["CLI Vault"]);
         assert!(report.tab_failures.is_empty());
         let tab = ws.column(PaneSide::Left).active();
-        assert_eq!(tab.path().display(), remote_path.to_string_lossy());
+        assert_eq!(
+            tab.file().expect("file fixture").path().display(),
+            remote_path.to_string_lossy()
+        );
         assert!(
             ws.list_locations(false).iter().any(|location| {
                 location.kind == LocationKind::Remote
                     && tab
+                        .file()
+                        .expect("file fixture")
                         .path()
                         .display()
                         .starts_with(location.root.to_string_lossy().as_ref())

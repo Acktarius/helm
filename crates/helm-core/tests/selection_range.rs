@@ -22,6 +22,8 @@ fn wait_complete(workspace: &Workspace) {
     while !workspace
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .session()
         .is_complete()
     {
@@ -59,6 +61,8 @@ fn window(workspace: &Workspace) -> WindowResult {
     workspace
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .query_window(0, u32::MAX)
 }
 
@@ -80,9 +84,17 @@ fn index_of(workspace: &Workspace, name: &str) -> u64 {
 
 fn selected_names(workspace: &Workspace) -> BTreeSet<String> {
     let tab = workspace.column(PaneSide::Left).active();
-    tab.selection()
+    tab.file()
+        .expect("file fixture")
+        .selection()
         .iter()
-        .filter_map(|&id| tab.session().entry(id).map(|row| row.name))
+        .filter_map(|&id| {
+            tab.file()
+                .expect("file fixture")
+                .session()
+                .entry(id)
+                .map(|row| row.name)
+        })
         .collect()
 }
 
@@ -604,6 +616,8 @@ fn rescan_ends_the_range_session_before_the_next_gesture() {
     while workspace
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .session()
         .enumeration_epoch()
         == 0

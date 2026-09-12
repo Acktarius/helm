@@ -193,8 +193,20 @@ mod tests {
 
     fn workspace(vfs: FakeVfs, left: &str, right: &str) -> Workspace {
         let ws = Workspace::new(mounts(vfs), vp(left), vp(right)).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws
     }
 
@@ -237,8 +249,20 @@ mod tests {
     ) -> Workspace {
         let ws = Workspace::new_with_drives(mounts(vfs), vp(left), vp(right), drives)
             .expect("workspace must open");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws
     }
 
@@ -258,18 +282,35 @@ mod tests {
     fn set_cursor_named(ws: &mut Workspace, name: &str) {
         let side = ws.active_side();
         let tab = ws.column(side).active();
-        let total = tab.session().query_window(0, u32::MAX).total;
+        let total = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .query_window(0, u32::MAX)
+            .total;
         let mut found = None;
         for i in 0..total {
-            if let Some(id) = tab.session().id_at(i) {
-                if tab.session().entry(id).map(|r| r.name).as_deref() == Some(name) {
+            if let Some(id) = tab.file().expect("file fixture").session().id_at(i) {
+                if tab
+                    .file()
+                    .expect("file fixture")
+                    .session()
+                    .entry(id)
+                    .map(|r| r.name)
+                    .as_deref()
+                    == Some(name)
+                {
                     found = Some(id);
                     break;
                 }
             }
         }
         let id = found.unwrap_or_else(|| panic!("entry `{name}` not in listing"));
-        ws.column_mut(side).active_mut().set_cursor(Some(id));
+        ws.column_mut(side)
+            .active_mut()
+            .file_mut()
+            .expect("file fixture")
+            .set_cursor(Some(id));
     }
 
     /// FakeVfs has no `to_os_path` — `file.open_system` must refuse with an
@@ -327,8 +368,20 @@ mod tests {
         table.mount(VPath::from_segments(Vec::new()), provider_dyn);
 
         let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         let fake = Arc::new(FakeOpener::new());
         ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
@@ -369,8 +422,20 @@ mod tests {
         table.mount(VPath::from_segments(Vec::new()), provider_dyn);
 
         let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         set_cursor_named(&mut ws, "cursor.pdf");
 
         let fake = Arc::new(FakeOpener::new());
@@ -402,8 +467,20 @@ mod tests {
         table.mount(VPath::from_segments(Vec::new()), provider_dyn);
 
         let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         let fake = Arc::new(FakeOpener::new());
         ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
@@ -440,8 +517,20 @@ mod tests {
         table.mount(VPath::from_segments(Vec::new()), provider_dyn);
 
         let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         let fake = Arc::new(FakeOpener::new());
         let expected_os = provider
@@ -481,8 +570,20 @@ mod tests {
         table.mount(VPath::from_segments(Vec::new()), provider_dyn);
 
         let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         let fake = Arc::new(FakeOpener::new());
         ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
@@ -517,8 +618,20 @@ mod tests {
         table.mount(VPath::from_segments(Vec::new()), provider_dyn);
 
         let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
 
         let fake = Arc::new(FakeOpener::new());
         ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
@@ -619,12 +732,20 @@ mod tests {
             "fixture must keep matching and loser Locations distinct"
         );
         assert_eq!(
-            ws.column(PaneSide::Left).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp(&matching_root),
             "supplied pane must open the matching Location, not {other_root}"
         );
         assert_eq!(
-            ws.column(PaneSide::Right).active().path(),
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp(right_start),
             "inactive pane must stay put"
         );
@@ -702,12 +823,20 @@ mod tests {
             .expect("already-mounted GVfs share must open without remounting");
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp(matching_root),
             "supplied pane must open the GVfs smb-share Location"
         );
         assert_eq!(
-            ws.column(PaneSide::Right).active().path(),
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp(right_start),
             "inactive pane must stay put"
         );
@@ -781,12 +910,20 @@ mod tests {
             fake.opened_urls()
         );
         assert_eq!(
-            ws.column(PaneSide::Left).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp(left_start),
             "left pane path must stay unchanged on a miss"
         );
         assert_eq!(
-            ws.column(PaneSide::Right).active().path(),
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp(right_start),
             "right pane path must stay unchanged on a miss"
         );
@@ -848,8 +985,22 @@ mod tests {
             fake.opened_urls().is_empty() && fake.mounted_urls().is_empty(),
             "failed wait must not record a successful invoke"
         );
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp(left_start));
-        assert_eq!(ws.column(PaneSide::Right).active().path(), &vp(right_start));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp(left_start)
+        );
+        assert_eq!(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp(right_start)
+        );
     }
 
     /// Matching Location is absent on the first probe (already-mounted check)
@@ -938,12 +1089,20 @@ mod tests {
             .expect("non-matching network Location stays listed");
         assert_ne!(matching.id, other.id, "must not pick the loser Location");
         assert_eq!(
-            ws.column(PaneSide::Left).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp(&matching_root),
             "supplied pane must open the matching Location that appeared after refresh"
         );
         assert_eq!(
-            ws.column(PaneSide::Right).active().path(),
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp(right_start),
             "inactive pane must stay put"
         );
@@ -1014,10 +1173,21 @@ mod tests {
             .expect("matching Location after a failed child must still succeed");
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp(&matching_root)
         );
-        assert_eq!(ws.column(PaneSide::Right).active().path(), &vp(right_start));
+        assert_eq!(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp(right_start)
+        );
         assert_eq!(
             fake.failed_invokes(),
             vec![plan.invoke.clone()],

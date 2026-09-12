@@ -25,16 +25,16 @@ impl Workspace {
     /// a serving mount.
     pub fn pane_chrome(&self, tab: TabId) -> Result<PaneChromeSnapshot> {
         let tab = self.find_tab(tab).ok_or(CoreError::UnknownTab(tab.get()))?;
-        let path = tab.path().clone();
-        let (sort_key, sort_direction) = tab.session().sort();
-        let filter = tab.session().filter();
+        let path = tab.file()?.path().clone();
+        let (sort_key, sort_direction) = tab.file()?.session().sort();
+        let filter = tab.file()?.session().filter();
 
         // Find-results overlay: report the mode plus the query summary a
         // frontend needs for the badge. `path`/`breadcrumbs` stay the tab's
         // real directory — the listing underneath the overlay — and a stale
         // overlay (session gone) degrades to `Directory` until the next
         // `ListWindow` clears it.
-        let find_session = if tab.find_view().is_some() {
+        let find_session = if tab.file()?.find_view().is_some() {
             self.find_session()
         } else {
             None

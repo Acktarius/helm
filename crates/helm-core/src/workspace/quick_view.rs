@@ -23,7 +23,18 @@ impl Workspace {
     /// Flip quick-view mode; sync on enable, clear session on disable.
     ///
     /// Enabling or disabling MUST NOT destroy either pane's listing session.
+    ///
+    /// Enabling needs a file route: quick view previews the file under the
+    /// active cursor, and a catalogue route has no such file. Refused here,
+    /// before the flag moves, rather than turned on with an empty session —
+    /// `workspace-session`'s "file-only actions are unavailable on Network and
+    /// Server routes". Disabling is deliberately NOT guarded: it only clears
+    /// state, and a pane that could not turn the preview back off would trap
+    /// whoever walked into a catalogue with quick view on.
     pub fn toggle_quick_view(&mut self) -> Result<()> {
+        if !self.quick_view_enabled {
+            self.column(self.active_side()).active().file()?;
+        }
         self.quick_view_enabled = !self.quick_view_enabled;
         if self.quick_view_enabled {
             self.sync_quick_view();
@@ -174,30 +185,65 @@ mod tests {
 
     fn workspace(vfs: FakeVfs, left: &str, right: &str) -> Workspace {
         let ws = Workspace::new(mounts(vfs), vp(left), vp(right)).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws
     }
 
     fn set_cursor_named(ws: &mut Workspace, name: &str) {
         let side = ws.active_side();
         let tab = ws.column(side).active();
-        let total = tab.session().query_window(0, u32::MAX).total;
+        let total = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .query_window(0, u32::MAX)
+            .total;
         let mut found = None;
         for i in 0..total {
-            if let Some(id) = tab.session().id_at(i) {
-                if tab.session().entry(id).map(|r| r.name).as_deref() == Some(name) {
+            if let Some(id) = tab.file().expect("file fixture").session().id_at(i) {
+                if tab
+                    .file()
+                    .expect("file fixture")
+                    .session()
+                    .entry(id)
+                    .map(|r| r.name)
+                    .as_deref()
+                    == Some(name)
+                {
                     found = Some(id);
                     break;
                 }
             }
         }
         let id = found.unwrap_or_else(|| panic!("entry `{name}` not in listing"));
-        ws.column_mut(side).active_mut().set_cursor(Some(id));
+        ws.column_mut(side)
+            .active_mut()
+            .file_mut()
+            .expect("file fixture")
+            .set_cursor(Some(id));
     }
 
     fn listing_still_answers(ws: &Workspace, side: PaneSide) {
-        let window = ws.column(side).active().session().query_window(0, 10);
+        let window = ws
+            .column(side)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session()
+            .query_window(0, 10);
         assert!(
             window.total > 0,
             "{side:?} listing must still answer window queries"
@@ -607,8 +653,20 @@ mod tests {
             Arc::clone(&provider) as Arc<dyn VfsProvider + Send + Sync>,
         );
         let mut ws = Workspace::new(table, vp("/"), vp("/")).expect("workspace");
-        wait_listing(ws.column(PaneSide::Left).active().session());
-        wait_listing(ws.column(PaneSide::Right).active().session());
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         set_cursor_named(&mut ws, "a.txt");
         ws.toggle_quick_view().expect("quick view on A");
 

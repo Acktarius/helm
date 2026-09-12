@@ -56,10 +56,15 @@ impl helm_platform::opener::SystemOpener for MountPublic {
 fn pane_names(ws: &mut Workspace, pane: PaneSide) -> Vec<String> {
     let tab = ws.column(pane).active();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !tab.session().is_complete() && std::time::Instant::now() < deadline {
+    while !tab.file().expect("file fixture").session().is_complete()
+        && std::time::Instant::now() < deadline
+    {
         std::thread::yield_now();
     }
-    assert!(tab.session().is_complete(), "listing completes");
+    assert!(
+        tab.file().expect("file fixture").session().is_complete(),
+        "listing completes"
+    );
     let query = Query::ListWindow {
         tab: tab.id(),
         offset: 0,
@@ -350,11 +355,17 @@ fn share_controls_browse_disconnect_and_keep_sibling_contents() {
     assert!(!ws
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .path()
         .display()
         .contains("Storage"));
     assert_eq!(
-        ws.column(PaneSide::Right).active().path(),
+        ws.column(PaneSide::Right)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
         &VPath::from_os_path(&public).expect("path")
     );
     assert_eq!(
@@ -639,7 +650,13 @@ fn queued_parent_move_refuses_disconnect_before_reader_cleanup_and_allows_siblin
         "busy guard precedes native invocation"
     );
     assert_eq!(
-        fixture.ws.column(PaneSide::Left).active().path(),
+        fixture
+            .ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
         &vp("/nas/Storage")
     );
     assert!(

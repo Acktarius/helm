@@ -281,7 +281,14 @@ fn desktop_file_tools_remote_basic_metadata_needs_no_content_or_listing_reads() 
     )
     .unwrap();
     window(&mut ws);
-    while !ws.column(PaneSide::Right).active().session().is_complete() {
+    while !ws
+        .column(PaneSide::Right)
+        .active()
+        .file()
+        .expect("file fixture")
+        .session()
+        .is_complete()
+    {
         std::thread::yield_now();
     }
     let lists = vfs.lists.load(Ordering::SeqCst);

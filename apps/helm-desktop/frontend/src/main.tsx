@@ -77,6 +77,7 @@ import { confirmedNameArgs, requiresInlineRename } from "./keys/namePrompt";
 import { isCursorOrSelectionOnly } from "./refreshClass";
 import { createSingleFlightTrailingRequest } from "./listingRefreshGate";
 import { ChordResolver, type ExecutedPane } from "./keys/resolver";
+import { fileTabSnapshot, paneRouteLabel } from "./paneRoutes";
 import { HistoryOverlay } from "./overlays/HistoryOverlay";
 import { HotlistOverlay } from "./overlays/HotlistOverlay";
 import { LocationsOverlay } from "./overlays/LocationsOverlay";
@@ -454,7 +455,7 @@ function Pane(props: {
 
   const dragRequest = (event: DragEvent): DropRequest | null => {
     const tab = activeTab();
-    if (tab == null) return null;
+    if (tab == null || fileTabSnapshot(tab) == null) return null;
     return {
       pane: props.pane.side,
       tab: tab.tab,
@@ -510,17 +511,17 @@ function Pane(props: {
             <span
               class="tabstrip__tab"
               classList={{ "tabstrip__tab--active": tab.tab === props.pane.active_tab }}
-              title={tab.path}
+              title={paneRouteLabel(tab.route)}
             >
               <button
                 type="button"
                 class="tabstrip__label"
                 data-tab-id={tab.tab}
-                aria-label={tab.path}
+                aria-label={paneRouteLabel(tab.route)}
                 aria-current={tab.tab === props.pane.active_tab ? "page" : undefined}
                 onClick={() => props.onActivateTab(tab.tab)}
               >
-                {tabLabel(tab.path)}
+                {tab.route.kind === "file" ? tabLabel(tab.route.path) : paneRouteLabel(tab.route)}
               </button>
               {/* Core refuses to close a column's last tab; not rendering the
                   ✕ at all says the same thing without an error round trip. */}
@@ -528,7 +529,7 @@ function Pane(props: {
                 <button
                   type="button"
                   class="tabstrip__close"
-                  aria-label={`Close tab ${tab.path}`}
+                  aria-label={`Close tab ${paneRouteLabel(tab.route)}`}
                   title="Close tab"
                   onClick={(event) => {
                     event.stopPropagation();
@@ -570,14 +571,21 @@ function Pane(props: {
         }
       >
         {(tab) => (
+          <Show when={fileTabSnapshot(tab())} fallback={
+            <div class="pane__body empty-state" data-route-kind={tab().route.kind}>
+              <p class="empty-state__title">{paneRouteLabel(tab().route)}</p>
+              <p class="empty-state__hint">Network catalogue</p>
+            </div>
+          }>
+            {(fileTab) => (
           <Show
             when={props.showQuickView}
             fallback={
               <FilePanel
-                tab={tab().tab}
-                total={tab().total}
-                chromeIdentity={`${tab().path}\u0000${tab().listing_kind ?? ""}\u0000${tab().sort_key}\u0000${tab().sort_direction}`}
-                revision={props.revisionOf(tab().tab)}
+                tab={fileTab().tab}
+                total={fileTab().total}
+                chromeIdentity={`${fileTab().path}\u0000${fileTab().listing_kind ?? ""}\u0000${fileTab().sort_key}\u0000${fileTab().sort_direction}`}
+                revision={props.revisionOf(fileTab().tab)}
                 capacityRevision={props.capacityRevision}
                 capacityPending={props.capacityPending}
                 side={props.pane.side}
@@ -610,6 +618,8 @@ function Pane(props: {
               onControllerReady={props.onQuickViewControllerReady}
               onBarClosed={props.onQuickViewBarClosed}
             />
+          </Show>
+            )}
           </Show>
         )}
       </Show>
@@ -726,7 +736,7 @@ function App(props: AppProps) {
     if ((side !== "left" && side !== "right") || snapshot == null || workspace.error != null) return null;
     const pane = snapshot[side];
     const tab = pane.tabs.find(tab => tab.tab === pane.active_tab);
-    if (tab == null) return null;
+    if (tab == null || tab.path == null || tab.route.kind !== "file") return null;
     const folder: DropFolder = {pane: side, tab: tab.tab, path: tab.path};
     // The pane resolves the row under the pointer against its rendered window:
     // a child directory, the pane folder, or no target at all.
@@ -913,7 +923,7 @@ function App(props: AppProps) {
     if (snapshot == null) return null;
     const pane = snapshot.active_side === "left" ? snapshot.left : snapshot.right;
     const tab = pane.tabs.find(tab => tab.tab === pane.active_tab);
-    return tab == null ? null : {pane: snapshot.active_side, tab: tab.tab, path: tab.path};
+    return tab == null || tab.path == null || tab.route.kind !== "file" ? null : {pane: snapshot.active_side, tab: tab.tab, path: tab.path};
   }
   /**
    * Core's own answer to "would `select.restore_previous` succeed on this
@@ -4915,6 +4925,7 @@ function App(props: AppProps) {
       </Show>
       <Show when={historyOpen()}>
         <HistoryOverlay
+          pane={workspace()?.active_side}
           onConfirm={() => {
             setHistoryOpen(false);
             setMessage(null);

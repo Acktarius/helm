@@ -49,11 +49,11 @@ fn parent_of(path: &VPath) -> Option<VPath> {
 /// [`Workspace::open_in_other_pane`], which reads the **inactive** pane's
 /// cursor.
 fn cursor_target(tab: &Tab) -> Option<VPath> {
-    let row = tab.cursor_row_within_epoch()?;
+    let row = tab.file().ok()?.cursor_row_within_epoch()?;
     if !row.is_dir {
         return None;
     }
-    let mut child = tab.path().clone();
+    let mut child = tab.file().ok()?.path().clone();
     child.push(VfsName::from(row.name.as_str()));
     Some(child)
 }
@@ -66,11 +66,11 @@ fn cursor_target(tab: &Tab) -> Option<VPath> {
 /// archive the user never picked is the archive-shaped form of the same
 /// aliasing bug.
 fn cursor_archive_path(tab: &Tab) -> Option<VPath> {
-    let row = tab.cursor_row_within_epoch()?;
+    let row = tab.file().ok()?.cursor_row_within_epoch()?;
     if row.is_dir || !is_archive_extension(&row.name) {
         return None;
     }
-    let mut child = tab.path().clone();
+    let mut child = tab.file().ok()?.path().clone();
     child.push(VfsName::from(row.name.as_str()));
     Some(child)
 }
@@ -81,6 +81,37 @@ fn is_exact_mount_point(mounts: &MountedProvider, path: &VPath) -> bool {
         Ok((_, relative)) => relative.segments().is_empty(),
         Err(_) => false,
     }
+}
+
+/// Derive SMB identity only from an exact OS mount, using its longest root.
+pub(super) fn smb_identity_at(
+    target: &VPath,
+    locations: &[crate::Location],
+) -> Option<helm_api::RemoteRouteIdentity> {
+    locations
+        .iter()
+        .filter_map(|location| {
+            let smb = location.smb_identity.as_ref()?;
+            let root = VPath::from_os_path(&location.root).ok()?;
+            if !target.segments().starts_with(root.segments()) {
+                return None;
+            }
+            let relative_path = target.segments()[root.segments().len()..]
+                .iter()
+                .map(VfsName::display)
+                .collect::<Vec<_>>()
+                .join("/");
+            Some((
+                root.segments().len(),
+                helm_api::RemoteRouteIdentity::Smb {
+                    host: smb.host.clone(),
+                    share: smb.share.clone(),
+                    relative_path,
+                },
+            ))
+        })
+        .max_by_key(|(length, _)| *length)
+        .map(|(_, identity)| identity)
 }
 
 impl Workspace {
@@ -128,6 +159,39 @@ impl Workspace {
         }
     }
 
+    /// Capture endpoint intent from registered connection facts.
+    fn remote_identity_at(&self, target: &VPath) -> Option<helm_api::RemoteRouteIdentity> {
+        let mut locations: Vec<_> = self.remote_locations.values().collect();
+        locations.sort_by_key(|location| std::cmp::Reverse(location.root.components().count()));
+        for location in locations {
+            let Ok(root) = VPath::from_os_path(&location.root) else {
+                continue;
+            };
+            if !target.segments().starts_with(root.segments()) {
+                continue;
+            }
+            let relative_path = target.segments()[root.segments().len()..]
+                .iter()
+                .map(VfsName::display)
+                .collect::<Vec<_>>()
+                .join("/");
+            if let Some(mut identity) = self.remote_route_identities.get(&location.id).cloned() {
+                match &mut identity {
+                    helm_api::RemoteRouteIdentity::Smb {
+                        relative_path: relative,
+                        ..
+                    }
+                    | helm_api::RemoteRouteIdentity::Sftp {
+                        relative_path: relative,
+                        ..
+                    } => *relative = relative_path,
+                }
+                return Some(identity);
+            }
+        }
+        smb_identity_at(target, &self.cached_drive_locations())
+    }
+
     /// Navigate the tab at `(side, index)` to `target`, recording `mode`'s
     /// history bookkeeping.
     ///
@@ -147,6 +211,18 @@ impl Workspace {
         index: usize,
         target: VPath,
         mode: HistoryMode,
+    ) -> Result<()> {
+        let remote = self.remote_identity_at(&target);
+        self.navigate_file_tab(side, index, target, mode, remote)
+    }
+
+    fn navigate_file_tab(
+        &mut self,
+        side: PaneSide,
+        index: usize,
+        target: VPath,
+        mode: HistoryMode,
+        remote: Option<helm_api::RemoteRouteIdentity>,
     ) -> Result<()> {
         let tab_id = self
             .column(side)
@@ -175,6 +251,7 @@ impl Workspace {
         // live), so this lookup cannot fail.
         if let Some(tab) = self.column_mut(side).tab_mut(index) {
             tab.apply_navigation(target, new_session, mode);
+            tab.set_remote_identity(remote);
         }
         // Drop (and so cancel — see `SizeJobHandle`) any `select.toggle_size`
         // job outstanding for this tab: its `EntryId` and target path belong
@@ -197,6 +274,103 @@ impl Workspace {
         self.cancel_pending_cursor_continuity(tab_id);
         // Navigation clears the tab cursor; refresh (or clear) the quick-view
         // overlay so a prior file preview cannot outlive the cwd change.
+        self.sync_quick_view();
+        self.mark_session_dirty();
+        Ok(())
+    }
+
+    /// Navigate using typed route intent. Catalogue navigation performs no filesystem I/O.
+    pub fn navigate_route(&mut self, side: PaneSide, route: helm_api::PaneRoute) -> Result<()> {
+        let index = self.column(side).active_index();
+        self.navigate_route_tab(side, index, route, HistoryMode::Push)
+    }
+
+    fn navigate_route_tab(
+        &mut self,
+        side: PaneSide,
+        index: usize,
+        route: helm_api::PaneRoute,
+        mode: HistoryMode,
+    ) -> Result<()> {
+        match route {
+            helm_api::PaneRoute::File { path, remote } => {
+                let target = match &remote {
+                    Some(identity) => super::session_persist::resolve_remote_route(
+                        identity,
+                        path.as_str(),
+                        &self.mounts,
+                        &self.remote_locations,
+                        &self.cached_drive_locations(),
+                    )
+                    .ok_or_else(|| CoreError::InvalidArguments {
+                        id: "route".into(),
+                        message: "remote endpoint is not mounted".into(),
+                    })?,
+                    None => VPath::parse(path.as_str())?,
+                };
+                let remote = remote.or_else(|| self.remote_identity_at(&target));
+                self.navigate_file_tab(side, index, target, mode, remote)
+            }
+            route => {
+                let count = self.column(side).tabs().len();
+                let tab =
+                    self.column_mut(side)
+                        .tab_mut(index)
+                        .ok_or(CoreError::TabIndexOutOfRange {
+                            side: side_label(side),
+                            index,
+                            count,
+                        })?;
+                let id = tab.id();
+                tab.apply_catalogue(route, mode)?;
+                self.size_jobs.remove(&id);
+                self.previous_selections.remove(&id);
+                self.cancel_pending_cursor_continuity(id);
+                self.sync_quick_view();
+                self.mark_session_dirty();
+                Ok(())
+            }
+        }
+    }
+
+    /// Retain a catalogue row cursor independently from file selection state.
+    pub fn set_catalogue_cursor(&mut self, side: PaneSide, cursor: Option<String>) -> Result<()> {
+        self.column_mut(side)
+            .active_mut()
+            .set_catalogue_cursor(cursor)?;
+        self.mark_session_dirty();
+        Ok(())
+    }
+
+    /// Open or focus the invoking pane's Network-origin tab.
+    pub fn browse_network(&mut self, side: PaneSide) -> Result<()> {
+        if let Some(index) = self
+            .column(side)
+            .tabs()
+            .iter()
+            .position(Tab::network_origin)
+        {
+            self.set_active_tab(side, index)?;
+            let route = helm_api::PaneRoute::Network {
+                view: helm_api::NetworkRouteView::SavedConnected,
+                filter: String::new(),
+                cursor: None,
+            };
+            if !matches!(
+                self.column(side).active().route(),
+                helm_api::PaneRoute::Network { .. }
+            ) {
+                self.navigate_route_tab(side, index, route, HistoryMode::Push)?;
+            }
+            return Ok(());
+        }
+        let id = self.alloc_tab_id();
+        let route = helm_api::PaneRoute::Network {
+            view: helm_api::NetworkRouteView::SavedConnected,
+            filter: String::new(),
+            cursor: None,
+        };
+        self.column_mut(side).push_tab(Tab::catalogue(id, route)?);
         self.sync_quick_view();
         self.mark_session_dirty();
         Ok(())
@@ -270,7 +444,9 @@ impl Workspace {
     /// moves the cursor before the listing completes.
     fn queue_first_row_landing(&mut self, side: PaneSide, index: usize) {
         if let Some(tab) = self.column_mut(side).tab_mut(index) {
-            tab.set_pending_cursor(PendingCursor::FirstRow);
+            if let Ok(file) = tab.file_mut() {
+                file.set_pending_cursor(PendingCursor::FirstRow);
+            }
         }
     }
 
@@ -285,7 +461,7 @@ impl Workspace {
     pub fn parent(&mut self) -> Result<()> {
         let side = self.active_side;
         let index = self.column(side).active_index();
-        let current = self.column(side).active().path().clone();
+        let current = self.column(side).active().file()?.path().clone();
         let Some(target) = parent_of(&current) else {
             return Ok(());
         };
@@ -298,7 +474,8 @@ impl Workspace {
         if let Some(leaf) = current.segments().last() {
             let name = leaf.display();
             if let Some(tab) = self.column_mut(side).tab_mut(index) {
-                tab.set_pending_cursor(PendingCursor::Name(name));
+                tab.file_mut()?
+                    .set_pending_cursor(PendingCursor::Name(name));
             }
         }
         if leaving_exact_mount
@@ -315,7 +492,10 @@ impl Workspace {
         let prefix_segs = prefix.segments();
         for side in [PaneSide::Left, PaneSide::Right] {
             for tab in self.column(side).tabs() {
-                let segs = tab.path().segments();
+                let Ok(file) = tab.file() else {
+                    continue;
+                };
+                let segs = file.path().segments();
                 if prefix_segs.len() <= segs.len() && prefix_segs == &segs[..prefix_segs.len()] {
                     return true;
                 }
@@ -329,7 +509,14 @@ impl Workspace {
     pub fn root(&mut self) -> Result<()> {
         let side = self.active_side;
         let index = self.column(side).active_index();
-        if self.column(side).active().path().segments().is_empty() {
+        if self
+            .column(side)
+            .active()
+            .file()?
+            .path()
+            .segments()
+            .is_empty()
+        {
             return Ok(());
         }
         self.navigate_tab(
@@ -347,15 +534,15 @@ impl Workspace {
     pub fn refresh(&mut self) -> Result<()> {
         let side = self.active_side;
         let index = self.column(side).active_index();
-        let target = self.column(side).active().path().clone();
+        let target = self.column(side).active().file()?.path().clone();
         self.navigate_tab(side, index, target, HistoryMode::Refresh)
     }
 
     /// `panel.swap`: swap the two columns' active tabs' paths — left
     /// navigates to what right was showing and vice versa.
     pub fn swap_panes(&mut self) -> Result<()> {
-        let left_path = self.left.active().path().clone();
-        let right_path = self.right.active().path().clone();
+        let left_path = self.left.active().file()?.path().clone();
+        let right_path = self.right.active().file()?.path().clone();
         let left_index = self.left.active_index();
         let right_index = self.right.active_index();
 
@@ -394,7 +581,7 @@ impl Workspace {
         let Some(target) = self.column(side).active().peek_history_back().cloned() else {
             return Ok(());
         };
-        self.navigate_tab(side, index, target, HistoryMode::Back)
+        self.navigate_route_tab(side, index, target, HistoryMode::Back)
     }
 
     /// `nav.history_forward`: the mirror of [`Self::history_back`].
@@ -404,7 +591,7 @@ impl Workspace {
         let Some(target) = self.column(side).active().peek_history_forward().cloned() else {
             return Ok(());
         };
-        self.navigate_tab(side, index, target, HistoryMode::Forward)
+        self.navigate_route_tab(side, index, target, HistoryMode::Forward)
     }
 
     /// `nav.quick_filter`: set the active tab's filter pattern. Does not
@@ -415,18 +602,30 @@ impl Workspace {
     /// listing, and the underlying session's filter must survive untouched
     /// for when the overlay exits.
     pub fn quick_filter(&mut self, pattern: &str) -> Result<()> {
+        if self
+            .column_mut(self.active_side)
+            .active_mut()
+            .set_catalogue_filter(pattern)
+        {
+            self.mark_session_dirty();
+            return Ok(());
+        }
         if self.active_tab_in_find_mode() {
             return Ok(());
         }
         self.clear_keyboard_range_session();
         self.column(self.active_side)
             .active()
+            .file()?
             .session()
             .set_filter(pattern);
         // A filter change is the user changing what they are looking at —
         // see `Tab::context_revision`.
         let side = self.active_side;
-        self.column_mut(side).active_mut().touch_context();
+        self.column_mut(side)
+            .active_mut()
+            .file_mut()?
+            .touch_context();
         Ok(())
     }
 
@@ -434,19 +633,24 @@ impl Workspace {
     /// toggle policy). The mechanical primitive [`Self::apply_sort`] builds
     /// on for `view.sort`. A no-op in find-results mode (see
     /// [`Self::quick_filter`]).
-    pub fn set_sort(&mut self, key: SortKey, direction: SortDirection) {
+    pub fn set_sort(&mut self, key: SortKey, direction: SortDirection) -> Result<()> {
         if self.active_tab_in_find_mode() {
-            return;
+            return Ok(());
         }
         self.clear_keyboard_range_session();
         self.column(self.active_side)
             .active()
+            .file()?
             .session()
             .set_sort(key, direction);
         // A re-sort moves every row the user was looking at — see
         // `Tab::context_revision`.
         let side = self.active_side;
-        self.column_mut(side).active_mut().touch_context();
+        self.column_mut(side)
+            .active_mut()
+            .file_mut()?
+            .touch_context();
+        Ok(())
     }
 
     /// `Command::CancelListing`: stop the active tab's in-flight
@@ -463,11 +667,13 @@ impl Workspace {
     /// (complete, failed, or already cancelled); see
     /// [`crate::session::ListingSession::cancel_enumeration`]'s own
     /// terminal-phase guard.
-    pub fn cancel_active_enumeration(&mut self) {
+    pub fn cancel_active_enumeration(&mut self) -> Result<()> {
         self.column(self.active_side)
             .active()
+            .file()?
             .session()
             .cancel_enumeration();
+        Ok(())
     }
 
     /// `view.sort`: apply `key`/`direction` (helm-api's wire types, mapped
@@ -491,8 +697,12 @@ impl Workspace {
         let core_direction = match direction {
             Some(direction) => to_core_sort_direction(direction),
             None => {
-                let (current_key, current_direction) =
-                    self.column(self.active_side).active().session().sort();
+                let (current_key, current_direction) = self
+                    .column(self.active_side)
+                    .active()
+                    .file()?
+                    .session()
+                    .sort();
                 if current_key == core_key {
                     match current_direction {
                         SortDirection::Asc => SortDirection::Desc,
@@ -504,7 +714,7 @@ impl Workspace {
             }
         };
         self.clear_keyboard_range_session();
-        self.set_sort(core_key, core_direction);
+        self.set_sort(core_key, core_direction)?;
         Ok(())
     }
 
@@ -551,11 +761,11 @@ impl Workspace {
         self.clear_keyboard_range_session();
         let cursor_cleared = {
             let tab = self.active_tab_mut();
-            let next = !tab.session().show_hidden();
-            tab.session().set_show_hidden(next);
-            match tab.cursor() {
-                Some(id) if tab.session().position_of(id).is_none() => {
-                    tab.set_cursor(None);
+            let next = !tab.file()?.session().show_hidden();
+            tab.file()?.session().set_show_hidden(next);
+            match tab.file()?.cursor() {
+                Some(id) if tab.file()?.session().position_of(id).is_none() => {
+                    tab.file_mut()?.set_cursor(None);
                     true
                 }
                 _ => false,
@@ -595,7 +805,13 @@ mod tests {
     }
 
     fn wait_tab_complete(ws: &Workspace, side: PaneSide) {
-        wait_complete(ws.column(side).active().session());
+        wait_complete(
+            ws.column(side)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
     }
 
     fn workspace(vfs: FakeVfs, left: &str, right: &str) -> Workspace {
@@ -622,8 +838,10 @@ mod tests {
         wait_tab_complete(&ws, PaneSide::Left);
 
         let tab = ws.column(PaneSide::Left).active();
-        assert_eq!(tab.path(), &vp("/a/sub"));
+        assert_eq!(tab.file().expect("file fixture").path(), &vp("/a/sub"));
         let names: Vec<String> = tab
+            .file()
+            .expect("file fixture")
             .session()
             .query_window(0, 10)
             .rows
@@ -762,6 +980,8 @@ mod tests {
                 || ws
                     .column(PaneSide::Right)
                     .active()
+                    .file()
+                    .expect("file fixture")
                     .session()
                     .enumeration_phase()
                     == crate::EnumerationPhase::Stalled,
@@ -774,6 +994,8 @@ mod tests {
                 || ws
                     .column(PaneSide::Left)
                     .active()
+                    .file()
+                    .expect("file fixture")
                     .session()
                     .enumeration_phase()
                     == crate::EnumerationPhase::Stalled,
@@ -806,12 +1028,16 @@ mod tests {
         let keep_id = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .view_ids()
             .into_iter()
             .find(|id| {
                 ws.column(PaneSide::Left)
                     .active()
+                    .file()
+                    .expect("file fixture")
                     .session()
                     .entry(*id)
                     .is_some_and(|row| row.name == "keep.txt")
@@ -820,12 +1046,16 @@ mod tests {
         let selected_id = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .view_ids()
             .into_iter()
             .find(|id| {
                 ws.column(PaneSide::Left)
                     .active()
+                    .file()
+                    .expect("file fixture")
                     .session()
                     .entry(*id)
                     .is_some_and(|row| row.name == "selected.txt")
@@ -833,17 +1063,22 @@ mod tests {
             .expect("selected.txt id");
         {
             let tab = ws.column_mut(PaneSide::Left).active_mut();
-            tab.set_cursor(Some(keep_id));
-            tab.selection_mut().insert(selected_id);
+            tab.file_mut()
+                .expect("file fixture")
+                .set_cursor(Some(keep_id));
+            tab.file_mut()
+                .expect("file fixture")
+                .selection_mut()
+                .insert(selected_id);
         }
 
         let before = {
             let tab = ws.column(PaneSide::Left).active();
             (
-                tab.path().clone(),
-                tab.query_window(0, 10),
-                tab.cursor(),
-                tab.selection().clone(),
+                tab.file().expect("file fixture").path().clone(),
+                tab.file().expect("file fixture").query_window(0, 10),
+                tab.file().expect("file fixture").cursor(),
+                tab.file().expect("file fixture").selection().clone(),
                 tab.history().clone(),
             )
         };
@@ -868,15 +1103,23 @@ mod tests {
             assert_eq!(err, CoreError::Vfs(expected));
 
             let tab = ws.column(PaneSide::Left).active();
-            assert_eq!(tab.path(), &before.0, "path changed after {target}");
             assert_eq!(
-                tab.query_window(0, 10),
+                tab.file().expect("file fixture").path(),
+                &before.0,
+                "path changed after {target}"
+            );
+            assert_eq!(
+                tab.file().expect("file fixture").query_window(0, 10),
                 before.1,
                 "listing changed after {target}"
             );
-            assert_eq!(tab.cursor(), before.2, "cursor changed after {target}");
             assert_eq!(
-                tab.selection(),
+                tab.file().expect("file fixture").cursor(),
+                before.2,
+                "cursor changed after {target}"
+            );
+            assert_eq!(
+                tab.file().expect("file fixture").selection(),
                 &before.3,
                 "selection changed after {target}"
             );
@@ -890,7 +1133,14 @@ mod tests {
         let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
         let mut ws = workspace(vfs, "/a/b", "/a");
         ws.parent().expect("parent must succeed");
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/a")
+        );
     }
 
     /// Total Commander's return landing: going back to the parent puts the
@@ -909,19 +1159,23 @@ mod tests {
         ws.parent().expect("parent must succeed");
         {
             let tab = ws.column(PaneSide::Left).active();
-            assert_eq!(tab.path(), &vp("/a"));
+            assert_eq!(tab.file().expect("file fixture").path(), &vp("/a"));
             assert_eq!(
-                tab.cursor_view_index(),
+                tab.file().expect("file fixture").cursor_view_index(),
                 None,
                 "navigation clears the cursor; the landing is pending"
             );
-            wait_complete(tab.session());
+            wait_complete(tab.file().expect("file fixture").session());
         }
         ws.apply_pending_session_rebinds();
 
         // Dirs first, name-asc: alpha=0, beta=1, zebra.txt=2.
         assert_eq!(
-            ws.column(PaneSide::Left).active().cursor_view_index(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .cursor_view_index(),
             Some(1),
             "the cursor must land on `beta`, the directory just exited"
         );
@@ -941,23 +1195,31 @@ mod tests {
         let sub_id = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .id_at(0)
             .expect("sub at index 0");
         ws.column_mut(PaneSide::Left)
             .active_mut()
+            .file_mut()
+            .expect("file fixture")
             .set_cursor(Some(sub_id));
 
         ws.enter().expect("enter must succeed");
         {
             let tab = ws.column(PaneSide::Left).active();
-            assert_eq!(tab.path(), &vp("/a/sub"));
-            wait_complete(tab.session());
+            assert_eq!(tab.file().expect("file fixture").path(), &vp("/a/sub"));
+            wait_complete(tab.file().expect("file fixture").session());
         }
         ws.apply_pending_session_rebinds();
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().cursor_view_index(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .cursor_view_index(),
             Some(0),
             "entering a directory must land the cursor on its first row"
         );
@@ -977,22 +1239,30 @@ mod tests {
         let sub_id = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .id_at(0)
             .expect("sub at index 0");
         ws.column_mut(PaneSide::Left)
             .active_mut()
+            .file_mut()
+            .expect("file fixture")
             .set_cursor(Some(sub_id));
 
         ws.enter().expect("enter must succeed");
         {
             let tab = ws.column(PaneSide::Left).active();
-            wait_complete(tab.session());
+            wait_complete(tab.file().expect("file fixture").session());
         }
         // The user moves before the landing applies.
         ws.cursor_down().expect("cursor.down");
         assert_eq!(
-            ws.column(PaneSide::Left).active().cursor_view_index(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .cursor_view_index(),
             Some(0),
             "absent cursor + down lands on the first row"
         );
@@ -1000,7 +1270,11 @@ mod tests {
         ws.apply_pending_session_rebinds();
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().cursor_view_index(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .cursor_view_index(),
             Some(0),
             "the queued first-row landing must not move a live cursor"
         );
@@ -1009,10 +1283,16 @@ mod tests {
         ws.cursor_down().expect("cursor.down to row 1");
         ws.column_mut(PaneSide::Left)
             .active_mut()
+            .file_mut()
+            .expect("file fixture")
             .set_pending_cursor(PendingCursor::FirstRow);
         ws.apply_pending_session_rebinds();
         assert_eq!(
-            ws.column(PaneSide::Left).active().cursor_view_index(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .cursor_view_index(),
             Some(1),
             "a live cursor on row 1 must survive the queued landing"
         );
@@ -1024,13 +1304,31 @@ mod tests {
     fn parent_at_root_is_a_no_op() {
         let vfs = FakeVfs::builder().dir("/").build();
         let mut ws = workspace(vfs, "/", "/");
-        let before_generation = ws.column(PaneSide::Left).active().session().generation();
+        let before_generation = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session()
+            .generation();
 
         ws.parent().expect("parent at root must not error");
 
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/"));
         assert_eq!(
-            ws.column(PaneSide::Left).active().session().generation(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/")
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session()
+                .generation(),
             before_generation,
             "a no-op parent must not even replace the session"
         );
@@ -1045,7 +1343,14 @@ mod tests {
             .build();
         let mut ws = workspace(vfs, "/a/b/c", "/a");
         ws.root().expect("root must succeed");
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/")
+        );
     }
 
     /// workspace-session spec scenario: swap with left at `/a` and right at
@@ -1055,8 +1360,22 @@ mod tests {
         let vfs = FakeVfs::builder().dir("/a").dir("/b").build();
         let mut ws = workspace(vfs, "/a", "/b");
         ws.swap_panes().expect("swap must succeed");
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/b"));
-        assert_eq!(ws.column(PaneSide::Right).active().path(), &vp("/a"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/b")
+        );
+        assert_eq!(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/a")
+        );
     }
 
     #[test]
@@ -1066,15 +1385,26 @@ mod tests {
         let sub_id = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .id_at(0)
             .expect("sub at index 0");
         ws.column_mut(PaneSide::Left)
             .active_mut()
+            .file_mut()
+            .expect("file fixture")
             .set_cursor(Some(sub_id));
 
         ws.enter().expect("enter must succeed");
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a/sub"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/a/sub")
+        );
     }
 
     #[test]
@@ -1082,7 +1412,14 @@ mod tests {
         let vfs = FakeVfs::builder().dir("/a").dir("/a/sub").build();
         let mut ws = workspace(vfs, "/a", "/a");
         ws.enter().expect("enter with no cursor must not error");
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/a")
+        );
     }
 
     #[test]
@@ -1092,15 +1429,26 @@ mod tests {
         let file_id = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .id_at(0)
             .expect("f.txt");
         ws.column_mut(PaneSide::Left)
             .active_mut()
+            .file_mut()
+            .expect("file fixture")
             .set_cursor(Some(file_id));
 
         ws.enter().expect("enter on a file must not error");
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/a")
+        );
     }
 
     /// Stored zip with one top-level member — fixture bytes drive expected names.
@@ -1144,11 +1492,28 @@ mod tests {
 
     fn cursor_to_row_named(ws: &mut Workspace, side: PaneSide, name: &str) {
         let tab = ws.column(side).active();
-        let total = tab.session().query_window(0, u32::MAX).total;
+        let total = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .query_window(0, u32::MAX)
+            .total;
         for i in 0..total {
-            if let Some(id) = tab.session().id_at(i) {
-                if tab.session().entry(id).map(|r| r.name).as_deref() == Some(name) {
-                    ws.column_mut(side).active_mut().set_cursor(Some(id));
+            if let Some(id) = tab.file().expect("file fixture").session().id_at(i) {
+                if tab
+                    .file()
+                    .expect("file fixture")
+                    .session()
+                    .entry(id)
+                    .map(|r| r.name)
+                    .as_deref()
+                    == Some(name)
+                {
+                    ws.column_mut(side)
+                        .active_mut()
+                        .file_mut()
+                        .expect("file fixture")
+                        .set_cursor(Some(id));
                     return;
                 }
             }
@@ -1178,8 +1543,13 @@ mod tests {
         wait_tab_complete(&ws, PaneSide::Left);
 
         let tab = ws.column(PaneSide::Left).active();
-        assert_eq!(tab.path(), &vp("/data/backup.zip"));
+        assert_eq!(
+            tab.file().expect("file fixture").path(),
+            &vp("/data/backup.zip")
+        );
         let names: Vec<String> = tab
+            .file()
+            .expect("file fixture")
             .session()
             .query_window(0, 10)
             .rows
@@ -1214,8 +1584,13 @@ mod tests {
         wait_tab_complete(&ws, PaneSide::Left);
 
         let tab = ws.column(PaneSide::Left).active();
-        assert_eq!(tab.path(), &vp("/data/bundle.7z"));
+        assert_eq!(
+            tab.file().expect("file fixture").path(),
+            &vp("/data/bundle.7z")
+        );
         let names: Vec<String> = tab
+            .file()
+            .expect("file fixture")
             .session()
             .query_window(0, 10)
             .rows
@@ -1252,7 +1627,11 @@ mod tests {
         );
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp("/data"),
             "tab path must be unchanged after sniff failure"
         );
@@ -1279,7 +1658,14 @@ mod tests {
         ws.parent().expect("parent out of archive root");
         wait_tab_complete(&ws, PaneSide::Left);
 
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/data"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/data")
+        );
         assert!(
             !is_exact_mount(&ws, &vp("/data/backup.zip")),
             "unused archive mount must be removed after parent-out"
@@ -1306,9 +1692,20 @@ mod tests {
         ws.parent().expect("left parents out");
         wait_tab_complete(&ws, PaneSide::Left);
 
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/data"));
         assert_eq!(
-            ws.column(PaneSide::Right).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/data")
+        );
+        assert_eq!(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp("/data/backup.zip")
         );
         assert!(
@@ -1331,7 +1728,11 @@ mod tests {
         ws.enter().expect("enter outer");
         wait_tab_complete(&ws, PaneSide::Left);
         assert_eq!(
-            ws.column(PaneSide::Left).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp("/data/outer.zip")
         );
         assert!(is_exact_mount(&ws, &vp("/data/outer.zip")));
@@ -1340,13 +1741,19 @@ mod tests {
         ws.enter().expect("enter inner");
         wait_tab_complete(&ws, PaneSide::Left);
         assert_eq!(
-            ws.column(PaneSide::Left).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp("/data/outer.zip/inner.zip")
         );
         assert!(is_exact_mount(&ws, &vp("/data/outer.zip/inner.zip")));
         let names: Vec<String> = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .query_window(0, 10)
             .rows
@@ -1359,7 +1766,11 @@ mod tests {
         wait_tab_complete(&ws, PaneSide::Left);
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp("/data/outer.zip")
         );
         assert!(
@@ -1394,7 +1805,14 @@ mod tests {
         ws.parent().expect("leave outer");
         wait_tab_complete(&ws, PaneSide::Left);
 
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/data"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/data")
+        );
         assert!(!is_exact_mount(&ws, &vp("/data/outer.zip/inner.zip")));
         assert!(!is_exact_mount(&ws, &vp("/data/outer.zip")));
     }
@@ -1417,17 +1835,27 @@ mod tests {
         wait_tab_complete(&ws, PaneSide::Right);
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp("/data"),
             "source pane must stay put"
         );
         assert_eq!(
-            ws.column(PaneSide::Right).active().path(),
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp("/data/backup.zip")
         );
         let names: Vec<String> = ws
             .column(PaneSide::Right)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .query_window(0, 10)
             .rows
@@ -1444,23 +1872,35 @@ mod tests {
         let sub_id = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .id_at(0)
             .expect("sub at index 0");
         ws.column_mut(PaneSide::Left)
             .active_mut()
+            .file_mut()
+            .expect("file fixture")
             .set_cursor(Some(sub_id));
 
         // target_side = Right => source = Right.other() = Left.
         ws.open_in_other_pane(PaneSide::Right)
             .expect("must succeed");
         assert_eq!(
-            ws.column(PaneSide::Right).active().path(),
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp("/a/sub"),
             "the right pane must open the LEFT pane's cursor target"
         );
         assert_eq!(
-            ws.column(PaneSide::Left).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp("/a"),
             "the source pane itself must be untouched"
         );
@@ -1472,13 +1912,27 @@ mod tests {
         let mut ws = workspace(vfs, "/a", "/a");
         ws.navigate(PaneSide::Left, vp("/b"))
             .expect("navigate to /b");
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/b"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/b")
+        );
 
         ws.history_back().expect("history back must succeed");
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/a")
+        );
         assert_eq!(
             ws.column(PaneSide::Left).active().history().forward(),
-            &[vp("/b")]
+            &[helm_api::PaneRoute::file("/b")]
         );
     }
 
@@ -1516,7 +1970,14 @@ mod tests {
             .expect("back on empty stack must not error");
         ws.history_forward()
             .expect("forward on empty stack must not error");
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/a"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/a")
+        );
     }
 
     #[test]
@@ -1527,16 +1988,26 @@ mod tests {
             .file("/a/skip.txt", 1)
             .build();
         let mut ws = workspace(vfs, "/a", "/a");
-        let generation_before = ws.column(PaneSide::Left).active().session().generation();
+        let generation_before = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session()
+            .generation();
 
         ws.quick_filter("keep").expect("quick filter must succeed");
 
         let tab = ws.column(PaneSide::Left).active();
         assert!(
-            tab.session().generation() > generation_before,
+            tab.file().expect("file fixture").session().generation() > generation_before,
             "set_filter must still bump generation"
         );
-        let window = tab.session().query_window(0, 10);
+        let window = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .query_window(0, 10);
         assert_eq!(window.total, 1);
         assert_eq!(window.rows[0].name, "keep.txt");
     }
@@ -1549,11 +2020,14 @@ mod tests {
             .file("/a/zzz.txt", 500)
             .build();
         let mut ws = workspace(vfs, "/a", "/a");
-        ws.set_sort(SortKey::Size, SortDirection::Desc);
+        ws.set_sort(SortKey::Size, SortDirection::Desc)
+            .expect("sort file fixture");
 
         let names: Vec<String> = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .query_window(0, 10)
             .rows
@@ -1581,6 +2055,8 @@ mod tests {
         let names: Vec<String> = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .query_window(0, 10)
             .rows
@@ -1599,7 +2075,12 @@ mod tests {
             .expect("apply_sort must succeed");
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().session().sort(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session()
+                .sort(),
             (SortKey::Size, SortDirection::Asc)
         );
     }
@@ -1613,14 +2094,26 @@ mod tests {
         ws.apply_sort(helm_api::SortKey::Size, None)
             .expect("first sort");
         assert_eq!(
-            ws.column(PaneSide::Left).active().session().sort().1,
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session()
+                .sort()
+                .1,
             SortDirection::Asc
         );
 
         ws.apply_sort(helm_api::SortKey::Size, None)
             .expect("second sort");
         assert_eq!(
-            ws.column(PaneSide::Left).active().session().sort().1,
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session()
+                .sort()
+                .1,
             SortDirection::Desc,
             "repeating the same key with no explicit direction must toggle"
         );
@@ -1628,7 +2121,13 @@ mod tests {
         ws.apply_sort(helm_api::SortKey::Size, None)
             .expect("third sort");
         assert_eq!(
-            ws.column(PaneSide::Left).active().session().sort().1,
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session()
+                .sort()
+                .1,
             SortDirection::Asc,
             "toggling twice must return to ascending"
         );
@@ -1644,14 +2143,24 @@ mod tests {
         ws.apply_sort(helm_api::SortKey::Size, None)
             .expect("toggled to desc");
         assert_eq!(
-            ws.column(PaneSide::Left).active().session().sort(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session()
+                .sort(),
             (SortKey::Size, SortDirection::Desc)
         );
 
         ws.apply_sort(helm_api::SortKey::Mtime, None)
             .expect("switch to a new key");
         assert_eq!(
-            ws.column(PaneSide::Left).active().session().sort(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session()
+                .sort(),
             (SortKey::Mtime, SortDirection::Asc),
             "a genuinely new key must not inherit the old key's toggled direction"
         );
@@ -1671,10 +2180,18 @@ mod tests {
             .hidden_file("/a/.secret", 1)
             .build();
         let mut ws = workspace(vfs, "/a", "/a");
-        let generation_before = ws.column(PaneSide::Left).active().session().generation();
+        let generation_before = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session()
+            .generation();
         assert_eq!(
             ws.column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .query_window(0, 10)
                 .total,
@@ -1686,10 +2203,14 @@ mod tests {
 
         let tab = ws.column(PaneSide::Left).active();
         assert!(
-            tab.session().generation() > generation_before,
+            tab.file().expect("file fixture").session().generation() > generation_before,
             "toggle_hidden must bump generation like set_filter/set_sort"
         );
-        let window = tab.session().query_window(0, 10);
+        let window = tab
+            .file()
+            .expect("file fixture")
+            .session()
+            .query_window(0, 10);
         assert_eq!(window.total, 2);
         let mut names: Vec<String> = window.rows.into_iter().map(|r| r.name).collect();
         names.sort();
@@ -1711,6 +2232,8 @@ mod tests {
         let keep_id = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .matching_view_ids("keep.txt")
             .into_iter()
@@ -1718,12 +2241,18 @@ mod tests {
             .expect("keep.txt must resolve to an id");
         ws.column_mut(PaneSide::Left)
             .active_mut()
+            .file_mut()
+            .expect("file fixture")
             .set_cursor(Some(keep_id));
 
         ws.toggle_hidden().expect("toggle_hidden must succeed");
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().cursor(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .cursor(),
             Some(keep_id),
             "the cursor's entry stayed visible, so it must be preserved"
         );
@@ -1750,6 +2279,8 @@ mod tests {
         let secret_id = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .matching_view_ids(".secret")
             .into_iter()
@@ -1757,20 +2288,33 @@ mod tests {
             .expect(".secret must resolve to an id while shown");
         ws.column_mut(PaneSide::Left)
             .active_mut()
+            .file_mut()
+            .expect("file fixture")
             .set_cursor(Some(secret_id));
-        assert_eq!(ws.column(PaneSide::Left).active().cursor(), Some(secret_id));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .cursor(),
+            Some(secret_id)
+        );
 
         ws.toggle_hidden().expect("hide hidden entries again");
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().cursor(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .cursor(),
             None,
             "the cursor's own entry left the view, so it must be cleared, not left dangling"
         );
     }
 
     /// Independent-review fix-round finding (Important): clearing the cursor
-    /// with a bare `tab.set_cursor(None)` skipped the two side effects every
+    /// with a bare `tab.file_mut().expect("file fixture").set_cursor(None)` skipped the two side effects every
     /// other cursor change performs via
     /// [`Workspace::land_cursor_at`](super::cursor) — `sync_quick_view` and
     /// `mark_session_dirty` (`find.rs` states the rule at its own direct
@@ -1793,6 +2337,8 @@ mod tests {
         let secret_id = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .matching_view_ids(".secret")
             .into_iter()
@@ -1800,6 +2346,8 @@ mod tests {
             .expect(".secret must resolve to an id while shown");
         ws.column_mut(PaneSide::Left)
             .active_mut()
+            .file_mut()
+            .expect("file fixture")
             .set_cursor(Some(secret_id));
         ws.toggle_quick_view().expect("enable quick view");
         assert_eq!(
@@ -1814,7 +2362,11 @@ mod tests {
         ws.toggle_hidden().expect("hide hidden entries again");
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().cursor(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .cursor(),
             None,
             "precondition: this toggle must be the cursor-clearing case"
         );
@@ -1851,6 +2403,8 @@ mod tests {
         let keep_id = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .matching_view_ids("keep.txt")
             .into_iter()
@@ -1858,13 +2412,19 @@ mod tests {
             .expect("keep.txt must resolve to an id");
         ws.column_mut(PaneSide::Left)
             .active_mut()
+            .file_mut()
+            .expect("file fixture")
             .set_cursor(Some(keep_id));
         ws.toggle_quick_view().expect("enable quick view");
 
         ws.toggle_hidden().expect("reveal hidden entries");
 
         assert_eq!(
-            ws.column(PaneSide::Left).active().cursor(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .cursor(),
             Some(keep_id),
             "precondition: this toggle must be the cursor-surviving case"
         );
@@ -1908,6 +2468,8 @@ mod tests {
             let secret_id = ws
                 .column(PaneSide::Left)
                 .active()
+                .file()
+                .expect("file fixture")
                 .session()
                 .matching_view_ids(".secret")
                 .into_iter()
@@ -1915,6 +2477,8 @@ mod tests {
                 .expect(".secret must resolve to an id while shown");
             ws.column_mut(PaneSide::Left)
                 .active_mut()
+                .file_mut()
+                .expect("file fixture")
                 .set_cursor(Some(secret_id));
             ws.flush_session().expect("seed the store with that cursor");
             assert_eq!(

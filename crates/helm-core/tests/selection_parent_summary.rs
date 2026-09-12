@@ -17,6 +17,8 @@ fn wait_complete(workspace: &Workspace) {
     while !workspace
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .session()
         .is_complete()
     {
@@ -68,6 +70,8 @@ fn conventional_parent_basename_is_excluded_from_workspace_summaries() {
     let window = workspace
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .query_window(0, 32);
     assert!(
         window.rows.iter().any(|row| row.name == parent),
@@ -79,6 +83,8 @@ fn conventional_parent_basename_is_excluded_from_workspace_summaries() {
     let marked = workspace
         .column(PaneSide::Left)
         .active()
+        .file()
+        .expect("file fixture")
         .query_window(0, 32);
     assert!(
         marked

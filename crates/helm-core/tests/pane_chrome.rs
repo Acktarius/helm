@@ -43,7 +43,9 @@ fn arbitrary_background_tab_projects_its_independent_committed_state_without_act
     workspace
         .navigate(PaneSide::Left, vp("/alpha/deep"))
         .expect("navigate background");
-    workspace.set_sort(SortKey::Size, SortDirection::Desc);
+    workspace
+        .set_sort(SortKey::Size, SortDirection::Desc)
+        .expect("sort file fixture");
     workspace.quick_filter("*.txt").expect("filter background");
 
     workspace
@@ -52,7 +54,9 @@ fn arbitrary_background_tab_projects_its_independent_committed_state_without_act
     workspace
         .navigate(PaneSide::Left, vp("/beta"))
         .expect("navigate foreground");
-    workspace.set_sort(SortKey::Mtime, SortDirection::Asc);
+    workspace
+        .set_sort(SortKey::Mtime, SortDirection::Asc)
+        .expect("sort file fixture");
     workspace.quick_filter("other*").expect("filter foreground");
 
     let before_side = workspace.active_side();

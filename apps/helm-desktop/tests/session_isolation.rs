@@ -61,11 +61,15 @@ fn an_isolated_open_starts_on_the_fixture_root() {
             "{side:?} must open with exactly the one fresh tab, not a restored session: {:?}",
             pane.tabs
                 .iter()
-                .map(|t| t.path.as_str())
+                .map(|t| t.path.as_ref().map(helm_api::VPathRepr::as_str))
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            pane.tabs[0].path.as_str(),
+            pane.tabs[0]
+                .path
+                .as_ref()
+                .expect("a file route reports its path")
+                .as_str(),
             expected,
             "{side:?} must open on the fixture root"
         );

@@ -670,6 +670,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Navigation,
             None,
         ),
+        CommandMeta::new::<PaneArgs>(
+            CommandId::new("locations.browse_network"),
+            "Browse Network",
+            Category::Navigation,
+            None,
+        ),
         CommandMeta::new::<LocationsBrowseSharesArgs>(
             CommandId::new("locations.browse_shares"),
             "Browse SMB Shares",

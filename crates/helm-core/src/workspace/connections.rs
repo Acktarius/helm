@@ -286,8 +286,20 @@ mod tests {
     ) -> Workspace {
         let ws = Workspace::new_with_drives(mounts(vfs), vp(left), vp(right), drives)
             .expect("workspace must open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         ws
     }
 
@@ -498,14 +510,33 @@ mod tests {
             .find(|l| l.kind == LocationKind::Remote)
             .expect("remote after connect-by-nickname");
         assert_eq!(
-            ws.column(PaneSide::Right).active().path(),
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &VPath::from_os_path(&remote.root).expect("path")
         );
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/home"));
-        wait_complete(ws.column(PaneSide::Right).active().session());
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/home")
+        );
+        wait_complete(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         assert!(ws
             .column(PaneSide::Right)
             .active()
+            .file()
+            .expect("file fixture")
             .query_window(0, 16)
             .rows
             .iter()
@@ -573,16 +604,26 @@ mod tests {
         );
 
         ws.open_location(&remote.id, PaneSide::Left).expect("open");
-        wait_complete(ws.column(PaneSide::Left).active().session());
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
         let names: Vec<_> = ws
             .column(PaneSide::Left)
             .active()
+            .file()
+            .expect("file fixture")
             .session()
             .view_ids()
             .into_iter()
             .filter_map(|id| {
                 ws.column(PaneSide::Left)
                     .active()
+                    .file()
+                    .expect("file fixture")
                     .session()
                     .entry(id)
                     .map(|row| row.name)
@@ -851,12 +892,20 @@ mod tests {
         assert_ne!(id, other.id, "must not pick the first Network Location");
 
         assert_eq!(
-            ws.column(ws.active_side()).active().path(),
+            ws.column(ws.active_side())
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp(&matching_root),
             "CLI connect opens the matching Location in the active pane"
         );
         assert_eq!(
-            ws.column(PaneSide::Right).active().path(),
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp("/home"),
             "inactive pane must stay put"
         );
@@ -901,7 +950,14 @@ mod tests {
             fake.opened_urls().is_empty() && fake.mounted_urls().is_empty(),
             "failed wait must not record a successful invoke"
         );
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/home"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/home")
+        );
         assert!(ws
             .list_locations(false)
             .iter()
@@ -967,11 +1023,22 @@ mod tests {
             "matching network Location must remain listed after remount"
         );
         assert_eq!(
-            ws.column(PaneSide::Left).active().path(),
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp("/"),
             "auto-reconnect must not navigate a pane"
         );
-        assert_eq!(ws.column(PaneSide::Right).active().path(), &vp("/"));
+        assert_eq!(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/")
+        );
         assert!(!report
             .connected_nicknames
             .iter()
@@ -1019,7 +1086,14 @@ mod tests {
         assert!(report.failures.is_empty(), "failures={:?}", report.failures);
         assert_eq!(fake.mounted_invokes(), vec![plan.invoke.clone()]);
         assert!(fake.opened_urls().is_empty());
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/")
+        );
     }
 
     #[test]
@@ -1065,7 +1139,11 @@ mod tests {
         assert_eq!(fake.mounted_invokes(), vec![plan.invoke.clone()]);
         assert!(fake.opened_urls().is_empty());
         assert_eq!(
-            ws.column(ws.active_side()).active().path(),
+            ws.column(ws.active_side())
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp(&matching_root)
         );
         assert!(id.starts_with("loc:"));
@@ -1115,7 +1193,11 @@ mod tests {
         assert_eq!(fake.failed_invokes(), vec![plan.invoke.clone()]);
         assert!(fake.mounted_invokes().is_empty());
         assert_eq!(
-            ws.column(ws.active_side()).active().path(),
+            ws.column(ws.active_side())
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
             &vp(&matching_root)
         );
         assert!(id.starts_with("loc:"));
@@ -1157,7 +1239,14 @@ mod tests {
         assert_secret_free(&rendered);
         assert_eq!(fake.mounted_invokes(), vec![plan.invoke.clone()]);
         assert!(fake.opened_urls().is_empty());
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/home"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/home")
+        );
     }
 
     #[test]
@@ -1200,6 +1289,13 @@ mod tests {
         assert!(fake.mounted_urls().is_empty());
         assert!(fake.mounted_invokes().is_empty());
         assert!(!ws.list_locations(false).is_empty());
-        assert_eq!(ws.column(PaneSide::Left).active().path(), &vp("/"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/")
+        );
     }
 }
