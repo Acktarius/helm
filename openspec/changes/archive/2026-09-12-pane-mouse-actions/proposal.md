@@ -29,3 +29,7 @@ None.
 ## Impact
 
 Desktop hit-testing, folder context menu, viewport/window requests and native drag adapter, plus core destination validation and CLI disk-outcome tests. Depends on `pane-selection-contract` for clearing marks and context scope. Integrate synthetic parent rows with `pane-parent-entry`; same-pane internal transfers and spring-loaded folder opening remain out of scope.
+
+## Decision record
+
+This change is recorded as ADR-0110 (docs/adr/0110-pointer-scopes-cross-as-validated-captures.md) and ADR-0111 (docs/adr/0111-os-input-proofs-use-real-x-input.md).

@@ -113,3 +113,5 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0107 | Core reconciles operation intent against verified identities | Accepted | 2026-09-10 |
 | 0108 | Pane item activation is one shared `file.activate` command | Accepted | 2026-09-10 |
 | 0109 | Single rename is one captured inline edit intent | Accepted | 2026-09-11 |
+| 0110 | A pointer target crosses to core as a captured scope core re-validates | Accepted | 2026-09-12 |
+| 0111 | Pointer and OS-drag behaviour is proven with real X input | Accepted | 2026-09-12 |

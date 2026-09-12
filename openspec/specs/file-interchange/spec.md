@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change desktop-file-tools. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: Native file clipboard interoperability
 The desktop SHALL offer Copy, Cut and Paste for files using native file-list clipboard formats on supported desktop platforms. Selection SHALL take precedence over cursor, empty or stale sources SHALL be refused, and OS handoffs SHALL require real OS-accessible paths. Requests SHALL be bounded by count and bytes and preserve exact paths. Ctrl+C/X/V SHALL apply to files only when a text-editing control does not own the input.
 
@@ -38,7 +40,7 @@ Clipboard pastes and external file drops SHALL submit explicit sources and a cap
 - **THEN** Helm reports an actionable refusal and creates no mutation job
 
 ### Requirement: OS drag handoffs
-Helm SHALL export OS-accessible files through native file drag data and accept external OS file drops at a pane's current directory. External imports SHALL default to copy when the platform does not reliably expose move intent. Export cancellation SHALL not delete sources. Existing internal copy and Shift-move behavior SHALL remain available, with temporary destination feedback and no recursive hovered-directory targeting.
+Helm SHALL export OS-accessible files through native file drag data and accept external OS file drops at a hovered real child directory or, over background/ordinary files, the pane's current directory. External imports SHALL default to copy when the platform does not reliably expose move intent. Export cancellation SHALL not delete sources. Existing internal copy and Shift-move behavior SHALL remain available, with temporary feedback naming the actual destination and no hover-to-open folder navigation. Synthetic parent rows SHALL refuse drops. Core SHALL validate the captured destination and refuse stale/replaced targets rather than redirecting to the pane root.
 
 #### Scenario: Drag to another application
 - **WHEN** a local file is dragged from Helm into an editor or upload target
@@ -46,7 +48,11 @@ Helm SHALL export OS-accessible files through native file drag data and accept e
 
 #### Scenario: External drop into a pane
 - **WHEN** OS file paths are dropped over a pane
-- **THEN** Helm queues a copy to that pane's captured current directory and clears drop feedback on every terminal path
+- **THEN** Helm queues a copy to the captured hovered child directory or pane directory according to the drop position and clears drop feedback on every terminal path
+
+#### Scenario: External drop uses the highlighted child
+- **WHEN** native OS file paths are dropped on a valid child directory
+- **THEN** resulting files land inside that child and retain existing import conflict and ownership semantics
 
 ### Requirement: Pending cut is visible without becoming selection state
 
