@@ -19,7 +19,7 @@ unchanged.
 - [ ] 2.1 Add core File/Network/Server routes, stable catalogue cursors and Network-origin tab reuse; prove opening Network preserves unrelated tabs, the opposite pane and bounded Back/Forward history.
 - [ ] 2.2 Guard all file operations, drag/drop, viewer/editor, terminal and selection queries in catalogue contexts; update duplicate/close/switch tab behavior and exhaustive CLI/TUI consumers without hidden ListingSession actions.
 - [ ] 2.3 Add version-2 session route encoding and legacy reads, including trustworthy remote endpoint/relative path; preserve file preferences, basename intent, history and active tabs while retaining current remote fallback until the recovery slice.
-- [ ] 2.4 Implement atomic first migration with pre-migration backup and visible unknown/malformed-version errors; test interrupted writes, old snapshots, typed-route restart and no secret persistence.
+- [x] 2.4 Implement atomic first migration with pre-migration backup and visible unknown/malformed-version errors; test interrupted writes, old snapshots, typed-route restart and no secret persistence.
 
 ## 3. Build bounded catalogue and browse work
 

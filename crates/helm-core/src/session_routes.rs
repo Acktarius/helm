@@ -1,5 +1,4 @@
-//! Version 2 schema beside the legacy loader. Activation of durable v2 writes
-//! requires first-conversion backup support; encode_v2 never touches disk.
+//! Version 2 schema beside the legacy loader; encode_v2 never touches disk.
 use super::*;
 use helm_api::{PaneRoute, RemoteRouteIdentity};
 
@@ -9,12 +8,15 @@ struct Document {
     version: u32,
     #[serde(default = "left_side")]
     active_side: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     quick_view_enabled: bool,
     #[serde(default)]
     left: Pane,
     #[serde(default)]
     right: Pane,
+}
+fn is_false(value: &bool) -> bool {
+    !value
 }
 fn left_side() -> String {
     "left".into()
@@ -179,7 +181,6 @@ fn pane_out_v2(pane: &PaneSession) -> Pane {
 }
 impl SessionStore {
     /// Validate and encode typed routes without writing or converting the store.
-    /// Durable activation requires the pre-migration backup in the next slice.
     pub fn encode_v2(&self, session: &Session) -> Result<String, SessionError> {
         for tab in session.left.tabs.iter().chain(&session.right.tabs) {
             for route in std::iter::once(&tab.route)
@@ -198,40 +199,4 @@ impl SessionStore {
         })
         .map_err(|e| syntax(&self.path, e.to_string()))
     }
-}
-pub(super) fn validate_legacy_write(path: &Path, session: &Session) -> Result<(), SessionError> {
-    for tab in session.left.tabs.iter().chain(&session.right.tabs) {
-        for route in std::iter::once(&tab.route)
-            .chain(&tab.history_back)
-            .chain(&tab.history_forward)
-        {
-            if !matches!(route, PaneRoute::File { remote: None, .. }) {
-                return Err(syntax(
-                    path,
-                    "typed route requires version-2 writer with migration backup",
-                ));
-            }
-        }
-    }
-    // Never replace an unreadable store or erase a newer schema.
-    let source = match std::fs::read_to_string(path) {
-        Ok(source) => source,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(SessionError::Io {
-                path: path.display().to_string(),
-                reason: error.to_string(),
-            });
-        }
-    };
-    super::parse_session_toml(path, &source)?;
-    let value: toml::Value = toml::from_str(&source).map_err(|e| syntax(path, e.to_string()))?;
-    if value
-        .get("version")
-        .and_then(toml::Value::as_integer)
-        .is_some_and(|v| v != 1)
-    {
-        return Err(syntax(path, "refusing legacy write over non-v1 session"));
-    }
-    Ok(())
 }

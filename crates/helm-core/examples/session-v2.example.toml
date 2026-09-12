@@ -1,4 +1,7 @@
-# Typed-route schema example. Durable v2 write activation awaits migration backups.
+# Typed-route schema written by SessionStore::save.
+# First v1 conversion preserves original bytes in session.toml.v1.bak.
+# Downgrade: restore that backup; subsequent route edits are lost.
+# Catalogue/typed-remote runtime restoration remains pending.
 version = 2
 active_side = "right"
 quick_view_enabled = true

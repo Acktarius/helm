@@ -6,9 +6,9 @@
 //! [`Session::default`]. Malformed TOML, an unknown `version`, or a field
 //! of the wrong type fails fast naming the offending key; fields that are
 //! absent take their defaults. A file with no `version` key is legacy v1.
-//! Version 2 uses typed routes (see `session_routes.rs`); durable writes
-//! remain v1 until migration backup support is activated. The legacy writer
-//! refuses to erase typed route intent or replace a non-v1/corrupt store.
+//! Version 2 uses typed routes (see `session_routes.rs`). First conversion
+//! retains the original bytes in `session.toml.v1.bak`; saves refuse corrupt
+//! or unsupported stores. See `../examples/session-v2.example.toml`.
 //!
 //! # Schema (v1)
 //! ```toml
@@ -65,7 +65,7 @@ use thiserror::Error;
 
 use crate::command::PaneSide;
 
-/// Latest readable schema. Durable saves remain v1 until backup activation.
+/// Latest readable and writable schema.
 pub const SCHEMA_VERSION: u32 = 2;
 const LEGACY_SCHEMA_VERSION: u32 = 1;
 
@@ -87,7 +87,9 @@ pub enum SessionError {
         reason: String,
     },
     /// The file declares a schema version this build doesn't understand.
-    #[error("session file declares unsupported version {found} (this build supports version {supported})")]
+    #[error(
+        "session file declares unsupported version {found} (this build supports version {supported})"
+    )]
     UnsupportedVersion {
         /// The version read from the file.
         found: u64,
@@ -252,37 +254,59 @@ impl SessionStore {
     /// then rename it over. A crash mid-save leaves the old complete file
     /// or the new one, never a partial.
     pub fn save(&self, session: &Session) -> Result<(), SessionError> {
-        routes::validate_legacy_write(&self.path, session)?;
+        let body = self.encode_v2(session)?;
+        // Validate the entire current document before touching any disk state.
+        let legacy = match std::fs::read_to_string(&self.path) {
+            Ok(source) => {
+                parse_session_toml(&self.path, &source)?;
+                let value: toml::Value =
+                    toml::from_str(&source).map_err(|e| SessionError::Syntax {
+                        path: self.path.display().to_string(),
+                        reason: e.to_string(),
+                    })?;
+                (value
+                    .get("version")
+                    .and_then(toml::Value::as_integer)
+                    .unwrap_or(1)
+                    == 1)
+                    .then_some(source)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(io_error(&self.path, e)),
+        };
         if let Some(parent) = self.path.parent() {
             if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| SessionError::Io {
-                    path: parent.display().to_string(),
-                    reason: e.to_string(),
-                })?;
+                std::fs::create_dir_all(parent).map_err(|e| io_error(parent, e))?;
             }
         }
-
-        let doc = RawSessionDocOut {
-            version: LEGACY_SCHEMA_VERSION,
-            active_side: active_side_str(session.active_side),
-            quick_view_enabled: session.quick_view_enabled.then_some(true),
-            left: pane_out(&session.left),
-            right: pane_out(&session.right),
-        };
-        let body = toml::to_string_pretty(&doc).map_err(|e| SessionError::Syntax {
-            path: self.path.display().to_string(),
-            reason: e.to_string(),
-        })?;
-
         let tmp = self.temp_path();
-        std::fs::write(&tmp, body).map_err(|e| SessionError::Io {
-            path: tmp.display().to_string(),
-            reason: e.to_string(),
-        })?;
-        std::fs::rename(&tmp, &self.path).map_err(|e| SessionError::Io {
-            path: self.path.display().to_string(),
-            reason: e.to_string(),
-        })
+        write_synced(&tmp, body.as_bytes())?;
+        if let Some(source) = legacy {
+            self.ensure_legacy_backup(source.as_bytes())?;
+        }
+        std::fs::rename(&tmp, &self.path).map_err(|e| io_error(&self.path, e))
+    }
+
+    // Publish only a complete backup, without replacing an existing backup.
+    // A matching backup means an earlier attempt reached publication and can retry.
+    fn ensure_legacy_backup(&self, source: &[u8]) -> Result<(), SessionError> {
+        let backup = self.path.with_file_name(format!(
+            "{}.v1.bak",
+            self.path.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        match std::fs::read(&backup) {
+            Ok(existing) if existing == source => return Ok(()),
+            Ok(_) => return Err(SessionError::Io {
+                path: backup.display().to_string(),
+                reason: "pre-migration backup differs from current legacy session; preserve or relocate it before retrying".into(),
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_error(&backup, e)),
+        }
+        let tmp = Self::at(&backup).temp_path();
+        write_synced(&tmp, source)?;
+        std::fs::hard_link(&tmp, &backup).map_err(|e| io_error(&backup, e))?;
+        std::fs::remove_file(&tmp).map_err(|e| io_error(&tmp, e))
     }
 
     /// Temp sibling the atomic save writes before renaming over the target.
@@ -295,6 +319,20 @@ impl SessionStore {
         name.push(".tmp");
         self.path.with_file_name(name)
     }
+}
+
+fn io_error(path: &Path, error: std::io::Error) -> SessionError {
+    SessionError::Io {
+        path: path.display().to_string(),
+        reason: error.to_string(),
+    }
+}
+
+fn write_synced(path: &Path, body: &[u8]) -> Result<(), SessionError> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path).map_err(|e| io_error(path, e))?;
+    file.write_all(body).map_err(|e| io_error(path, e))?;
+    file.sync_all().map_err(|e| io_error(path, e))
 }
 
 fn active_side_str(side: PaneSide) -> &'static str {
@@ -359,67 +397,6 @@ struct RawTabSession {
     sort_direction: Option<String>,
     #[serde(default)]
     show_hidden: Option<bool>,
-}
-
-/// Serialization writes every field — the file is meant to be hand-edited,
-/// so defaults are spelled out, never omitted (except optional `cursor_name`
-/// when absent).
-#[derive(Debug, Serialize)]
-struct RawSessionDocOut<'a> {
-    version: u32,
-    active_side: &'a str,
-    /// Omitted while disabled so pre-existing files stay byte-identical.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    quick_view_enabled: Option<bool>,
-    left: RawPaneSessionOut<'a>,
-    right: RawPaneSessionOut<'a>,
-}
-
-#[derive(Debug, Serialize)]
-struct RawPaneSessionOut<'a> {
-    active_tab: u64,
-    tabs: Vec<RawTabSessionOut<'a>>,
-}
-
-#[derive(Debug, Serialize)]
-struct RawTabSessionOut<'a> {
-    path: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    cursor_name: Option<&'a str>,
-    selected_names: &'a [String],
-    history_back: Vec<&'a str>,
-    history_forward: Vec<&'a str>,
-    sort_key: &'static str,
-    sort_direction: &'static str,
-    show_hidden: bool,
-}
-
-fn pane_out<'a>(pane: &'a PaneSession) -> RawPaneSessionOut<'a> {
-    RawPaneSessionOut {
-        active_tab: pane.active_tab as u64,
-        tabs: pane.tabs.iter().map(tab_out).collect(),
-    }
-}
-
-fn tab_out<'a>(tab: &'a TabSession) -> RawTabSessionOut<'a> {
-    RawTabSessionOut {
-        path: tab.route.file_path().unwrap_or_default(),
-        cursor_name: tab.cursor_name.as_deref(),
-        selected_names: &tab.selected_names,
-        history_back: tab
-            .history_back
-            .iter()
-            .filter_map(helm_api::PaneRoute::file_path)
-            .collect(),
-        history_forward: tab
-            .history_forward
-            .iter()
-            .filter_map(helm_api::PaneRoute::file_path)
-            .collect(),
-        sort_key: tab_sort_key_as_str(tab.sort_key),
-        sort_direction: tab_sort_direction_as_str(tab.sort_direction),
-        show_hidden: tab.show_hidden,
-    }
 }
 
 /// TOML form of a persisted tab's sort key — lowercase, matching
@@ -825,7 +802,7 @@ mod tests {
 
         let on_disk = std::fs::read_to_string(&path).expect("read saved file");
         assert!(
-            on_disk.contains("version = 1"),
+            on_disk.contains("version = 2"),
             "saved file must carry the schema version, got:\n{on_disk}"
         );
         assert!(

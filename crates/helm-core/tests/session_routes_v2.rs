@@ -37,12 +37,10 @@ fn session_routes_v2_round_trip_and_legacy_reads() {
     session.right.active_tab = 1;
     let encoded = store.encode_v2(&session).unwrap();
     assert!(encoded.contains("version = 2"));
-    std::fs::write(store.path(), encoded).unwrap();
+    store.save(&session).unwrap();
     assert_eq!(store.load().unwrap(), session);
-    assert!(
-        store.save(&session).is_err(),
-        "temporary v1 writer must not flatten routes"
-    );
+    store.save(&session).unwrap();
+    assert_eq!(store.load().unwrap(), session);
     std::fs::write(store.path(), "version = 1\n[[left.tabs]]\npath = '/legacy'\nhistory_back = ['/older']\ncursor_name = 'x'\nshow_hidden = true\n").unwrap();
     let legacy = store.load().unwrap();
     assert_eq!(legacy.left.tabs[0].route, PaneRoute::file("/legacy"));
@@ -88,8 +86,8 @@ fn session_routes_v2_bounds_history_and_preserves_existing_store_on_refused_save
     let expected = &history[history.len() - 100..];
     assert_eq!(loaded.left.tabs[0].history_back, expected);
     assert_eq!(loaded.left.tabs[0].history_forward, expected);
-    assert!(store.save(&Session::default()).is_err());
-    assert_eq!(std::fs::read_to_string(store.path()).unwrap(), encoded);
+    store.save(&loaded).unwrap();
+    assert_eq!(store.load().unwrap(), loaded);
     for source in ["version = 99\n", "version = ["] {
         std::fs::write(store.path(), source).unwrap();
         assert!(store.load().is_err());
@@ -183,4 +181,64 @@ fn session_routes_v2_review_remote_back_cannot_become_local_history() {
 #[test]
 fn session_routes_v2_review_remote_forward_cannot_become_local_history() {
     assert_typed_remote_decoy_refused("forward").unwrap();
+}
+
+#[test]
+fn session_routes_v2_migration_backup_and_interrupted_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::at(dir.path().join("session.toml"));
+    let backup = dir.path().join("session.toml.v1.bak");
+    let original = "# retain original comments\n[[left.tabs]]\npath = '/legacy'\n";
+    std::fs::write(store.path(), original).unwrap();
+    let session = store.load().unwrap();
+    // An interrupted temporary write must leave the legacy store readable.
+    let tmp = dir.path().join("session.toml.tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    assert!(store.save(&session).is_err());
+    assert_eq!(std::fs::read_to_string(store.path()).unwrap(), original);
+    std::fs::remove_dir(&tmp).unwrap();
+    // A partial backup temp is replaceable; an unrelated published backup is not.
+    std::fs::write(dir.path().join("session.toml.v1.bak.tmp"), "partial").unwrap();
+    std::fs::write(&backup, "unrelated").unwrap();
+    assert!(store.save(&session).is_err());
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), "unrelated");
+    assert_eq!(std::fs::read_to_string(store.path()).unwrap(), original);
+    std::fs::remove_file(&backup).unwrap();
+    let backup_tmp = dir.path().join("session.toml.v1.bak.tmp");
+    std::fs::remove_file(&backup_tmp).unwrap();
+    std::fs::create_dir(&backup_tmp).unwrap();
+    assert!(store.save(&session).is_err());
+    assert_eq!(std::fs::read_to_string(store.path()).unwrap(), original);
+    assert!(!backup.exists());
+    std::fs::remove_dir(&backup_tmp).unwrap();
+    store.save(&session).unwrap();
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
+    assert!(
+        std::fs::read_to_string(store.path())
+            .unwrap()
+            .contains("version = 2")
+    );
+    assert_eq!(SessionStore::at(store.path()).load().unwrap(), session);
+    // Retry after the backup was published but before session replacement.
+    std::fs::write(store.path(), original).unwrap();
+    store.save(&session).unwrap();
+    store.save(&Session::default()).unwrap();
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
+}
+
+#[test]
+fn session_routes_v2_invalid_route_save_cannot_persist_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::at(dir.path().join("session.toml"));
+    store.save(&Session::default()).unwrap();
+    let original = std::fs::read(store.path()).unwrap();
+    let mut session = Session::default();
+    session.left.tabs[0].route = PaneRoute::Server {
+        host: "user:password@nas.example".into(),
+        filter: String::new(),
+        cursor: None,
+    };
+    assert!(store.save(&session).is_err());
+    assert_eq!(std::fs::read(store.path()).unwrap(), original);
+    assert!(!dir.path().join("session.toml.tmp").exists());
 }

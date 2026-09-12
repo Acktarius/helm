@@ -658,11 +658,21 @@ reason, never through a same-shaped local directory (ADR-0091).
 The session data contract now uses `route` (`file`, `network`, or `server`)
 and typed history in `Query::Session`; consumers must match the route kind
 instead of reading a tab-level `path`. File paths live in `route.path`.
-The store reads legacy v1 and typed v2, but the current writer still emits
-v1 for file-only state. It refuses writes over corrupt/newer stores or writes
-that would discard catalogue/remote intent. Catalogue and typed-remote restoration and the
-first-conversion backup/write activation remain pending; `encode_v2` only
-prepares validated TOML and does not migrate a file.
+The store reads legacy v1 and typed v2 and writes v2 on every successful flush.
+On the first conversion, it preserves the exact legacy bytes (including comments)
+in the sibling `session.toml.v1.bak` before atomically replacing `session.toml`.
+Interrupted temporary writes leave the original readable. Retry reuses an identical
+backup; a different existing backup blocks conversion until you preserve or relocate
+it. Later v2 saves retain that backup. Missing stores start directly at v2.
+Malformed, unknown-version, or unreadable current files block saves without replacement.
+
+To downgrade, close Helm, preserve any newer session separately, and restore
+`session.toml.v1.bak` as `session.toml` before starting the older binary.
+This loses route edits made after migration. Without a legacy backup, preserve the
+v2 file separately and start the older binary with a fresh session.
+Catalogue and typed-remote runtime restoration remain pending and explicitly reject
+unsupported restoration; typed routes already round-trip through the actual store.
+Session route identity contains no passwords, tokens, or credential payloads.
 
 Optional `--hotlist-store <PATH>` injects the durable hotlist TOML path
 (default: `data_dir()/hotlist.toml`). A missing file starts empty. `hotlist.add`
