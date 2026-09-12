@@ -5,10 +5,10 @@
 //! here, next to the loader. A missing file is NOT an error — it yields
 //! [`Session::default`]. Malformed TOML, an unknown `version`, or a field
 //! of the wrong type fails fast naming the offending key; fields that are
-//! absent take their defaults, so a future v2 can add fields without a
-//! migration. A file with no `version` key parses as the current schema
-//! version — deliberate: missing fields take defaults, and `version` is
-//! just another field.
+//! absent take their defaults. A file with no `version` key is legacy v1.
+//! Version 2 uses typed routes (see `session_routes.rs`); durable writes
+//! remain v1 until migration backup support is activated. The legacy writer
+//! refuses to erase typed route intent or replace a non-v1/corrupt store.
 //!
 //! # Schema (v1)
 //! ```toml
@@ -55,6 +55,9 @@
 //! *from*, matching what `[panel]` in `settings.toml` already persists for
 //! newly created tabs.
 
+#[path = "session_routes.rs"]
+mod routes;
+
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -62,8 +65,9 @@ use thiserror::Error;
 
 use crate::command::PaneSide;
 
-/// Schema version this build reads and writes.
-pub const SCHEMA_VERSION: u32 = 1;
+/// Latest readable schema. Durable saves remain v1 until backup activation.
+pub const SCHEMA_VERSION: u32 = 2;
+const LEGACY_SCHEMA_VERSION: u32 = 1;
 
 /// Default tab path when a session file is missing or a tab path field is
 /// absent — VPath root display form (`"/"`), not the empty string (which
@@ -111,15 +115,15 @@ pub enum SessionError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabSession {
     /// Directory path in VPath string form.
-    pub path: String,
+    pub route: helm_api::PaneRoute,
     /// Cursor basename within the listing, if any.
     pub cursor_name: Option<String>,
     /// Selected entry basenames.
     pub selected_names: Vec<String>,
     /// Paths behind the current directory in history (oldest → newest).
-    pub history_back: Vec<String>,
+    pub history_back: Vec<helm_api::PaneRoute>,
     /// Paths ahead of the current directory in history (nearest → farthest).
-    pub history_forward: Vec<String>,
+    pub history_forward: Vec<helm_api::PaneRoute>,
     /// Sort key in effect for this tab when captured; table default (`Name`)
     /// for a tab that never had its sort changed, or for a session file
     /// written before this field existed (additive per ADR-0047). Reuses
@@ -138,7 +142,7 @@ pub struct TabSession {
 impl Default for TabSession {
     fn default() -> Self {
         Self {
-            path: DEFAULT_TAB_PATH.to_owned(),
+            route: helm_api::PaneRoute::file(DEFAULT_TAB_PATH),
             cursor_name: None,
             selected_names: Vec::new(),
             history_back: Vec::new(),
@@ -168,8 +172,8 @@ impl Default for PaneSession {
     }
 }
 
-/// Typed workspace session snapshot (schema v1). `version` is a schema
-/// constant ([`SCHEMA_VERSION`]), not runtime state: saving always writes it.
+/// Typed workspace session snapshot, shared by legacy reads and v2 encoding.
+/// The store owns schema versions; they are not workspace runtime state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {
     /// Which pane holds keyboard focus.
@@ -248,6 +252,7 @@ impl SessionStore {
     /// then rename it over. A crash mid-save leaves the old complete file
     /// or the new one, never a partial.
     pub fn save(&self, session: &Session) -> Result<(), SessionError> {
+        routes::validate_legacy_write(&self.path, session)?;
         if let Some(parent) = self.path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent).map_err(|e| SessionError::Io {
@@ -258,7 +263,7 @@ impl SessionStore {
         }
 
         let doc = RawSessionDocOut {
-            version: SCHEMA_VERSION,
+            version: LEGACY_SCHEMA_VERSION,
             active_side: active_side_str(session.active_side),
             quick_view_enabled: session.quick_view_enabled.then_some(true),
             left: pane_out(&session.left),
@@ -324,7 +329,7 @@ struct RawSessionDoc {
 }
 
 fn default_version() -> u64 {
-    u64::from(SCHEMA_VERSION)
+    u64::from(LEGACY_SCHEMA_VERSION)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -336,6 +341,7 @@ struct RawPaneSession {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawTabSession {
     #[serde(default)]
     path: Option<String>,
@@ -381,8 +387,8 @@ struct RawTabSessionOut<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     cursor_name: Option<&'a str>,
     selected_names: &'a [String],
-    history_back: &'a [String],
-    history_forward: &'a [String],
+    history_back: Vec<&'a str>,
+    history_forward: Vec<&'a str>,
     sort_key: &'static str,
     sort_direction: &'static str,
     show_hidden: bool,
@@ -397,11 +403,19 @@ fn pane_out<'a>(pane: &'a PaneSession) -> RawPaneSessionOut<'a> {
 
 fn tab_out<'a>(tab: &'a TabSession) -> RawTabSessionOut<'a> {
     RawTabSessionOut {
-        path: &tab.path,
+        path: tab.route.file_path().unwrap_or_default(),
         cursor_name: tab.cursor_name.as_deref(),
         selected_names: &tab.selected_names,
-        history_back: &tab.history_back,
-        history_forward: &tab.history_forward,
+        history_back: tab
+            .history_back
+            .iter()
+            .filter_map(helm_api::PaneRoute::file_path)
+            .collect(),
+        history_forward: tab
+            .history_forward
+            .iter()
+            .filter_map(helm_api::PaneRoute::file_path)
+            .collect(),
         sort_key: tab_sort_key_as_str(tab.sort_key),
         sort_direction: tab_sort_direction_as_str(tab.sort_direction),
         show_hidden: tab.show_hidden,
@@ -451,12 +465,19 @@ fn tab_sort_direction_as_str(direction: helm_api::SortDirection) -> &'static str
 }
 
 fn parse_session_toml(path: &Path, source: &str) -> Result<Session, SessionError> {
+    let version: toml::Value = toml::from_str(source).map_err(|e| SessionError::Syntax {
+        path: path.display().to_string(),
+        reason: e.to_string(),
+    })?;
+    if version.get("version").and_then(toml::Value::as_integer) == Some(2) {
+        return routes::decode(path, source);
+    }
     let doc: RawSessionDoc = toml::from_str(source).map_err(|e| SessionError::Syntax {
         path: path.display().to_string(),
         reason: e.to_string(),
     })?;
 
-    if doc.version != u64::from(SCHEMA_VERSION) {
+    if doc.version != u64::from(LEGACY_SCHEMA_VERSION) {
         return Err(SessionError::UnsupportedVersion {
             found: doc.version,
             supported: SCHEMA_VERSION,
@@ -492,14 +513,27 @@ fn parse_pane(raw: RawPaneSession) -> PaneSession {
 
 fn parse_tab(raw: RawTabSession) -> TabSession {
     TabSession {
-        path: raw
-            .path
-            .filter(|p| !p.is_empty())
-            .unwrap_or_else(|| DEFAULT_TAB_PATH.to_owned()),
+        route: helm_api::PaneRoute::file(
+            raw.path
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| DEFAULT_TAB_PATH.to_owned()),
+        ),
         cursor_name: raw.cursor_name.filter(|n| !n.is_empty()),
         selected_names: raw.selected_names.unwrap_or_default(),
-        history_back: raw.history_back.unwrap_or_default(),
-        history_forward: raw.history_forward.unwrap_or_default(),
+        history_back: routes::bounded(
+            raw.history_back
+                .unwrap_or_default()
+                .into_iter()
+                .map(helm_api::PaneRoute::file)
+                .collect(),
+        ),
+        history_forward: routes::bounded(
+            raw.history_forward
+                .unwrap_or_default()
+                .into_iter()
+                .map(helm_api::PaneRoute::file)
+                .collect(),
+        ),
         sort_key: raw
             .sort_key
             .as_deref()
@@ -529,8 +563,20 @@ mod tests {
         assert_eq!(session.right.tabs.len(), 1);
         assert_eq!(session.left.active_tab, 0);
         assert_eq!(session.right.active_tab, 0);
-        assert_eq!(session.left.tabs[0].path, DEFAULT_TAB_PATH);
-        assert_eq!(session.right.tabs[0].path, DEFAULT_TAB_PATH);
+        assert_eq!(
+            session.left.tabs[0]
+                .route
+                .file_path()
+                .expect("file fixture"),
+            DEFAULT_TAB_PATH
+        );
+        assert_eq!(
+            session.right.tabs[0]
+                .route
+                .file_path()
+                .expect("file fixture"),
+            DEFAULT_TAB_PATH
+        );
         assert!(session.left.tabs[0].cursor_name.is_none());
         assert!(session.left.tabs[0].selected_names.is_empty());
         assert!(session.left.tabs[0].history_back.is_empty());
@@ -558,17 +604,22 @@ mod tests {
                 active_tab: 1,
                 tabs: vec![
                     TabSession {
-                        path: "/projects".to_owned(),
+                        route: helm_api::PaneRoute::file("/projects".to_owned()),
                         cursor_name: Some("readme.md".to_owned()),
                         selected_names: vec!["a.rs".to_owned(), "b.rs".to_owned()],
-                        history_back: vec!["/".to_owned(), "/home".to_owned()],
-                        history_forward: vec!["/projects/src".to_owned()],
+                        history_back: vec![
+                            helm_api::PaneRoute::file("/".to_owned()),
+                            helm_api::PaneRoute::file("/home".to_owned()),
+                        ],
+                        history_forward: vec![helm_api::PaneRoute::file(
+                            "/projects/src".to_owned(),
+                        )],
                         sort_key: helm_api::SortKey::Size,
                         sort_direction: helm_api::SortDirection::Desc,
                         show_hidden: true,
                     },
                     TabSession {
-                        path: "/tmp".to_owned(),
+                        route: helm_api::PaneRoute::file("/tmp".to_owned()),
                         cursor_name: None,
                         selected_names: vec![],
                         history_back: vec![],
@@ -580,10 +631,10 @@ mod tests {
             right: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
-                    path: "/data".to_owned(),
+                    route: helm_api::PaneRoute::file("/data".to_owned()),
                     cursor_name: Some("notes.txt".to_owned()),
                     selected_names: vec!["notes.txt".to_owned()],
-                    history_back: vec!["/".to_owned()],
+                    history_back: vec![helm_api::PaneRoute::file("/".to_owned())],
                     history_forward: vec![],
                     ..TabSession::default()
                 }],
@@ -627,7 +678,13 @@ mod tests {
         assert_eq!(loaded.left.tabs.len(), session.left.tabs.len());
         assert_eq!(loaded.right.tabs.len(), session.right.tabs.len());
         assert_eq!(loaded.left.active_tab, session.left.active_tab);
-        assert_eq!(loaded.left.tabs[0].path, session.left.tabs[0].path);
+        assert_eq!(
+            loaded.left.tabs[0].route.file_path().expect("file fixture"),
+            session.left.tabs[0]
+                .route
+                .file_path()
+                .expect("file fixture")
+        );
         assert_eq!(
             loaded.left.tabs[0].cursor_name,
             session.left.tabs[0].cursor_name
@@ -644,7 +701,16 @@ mod tests {
             loaded.left.tabs[0].history_forward,
             session.left.tabs[0].history_forward
         );
-        assert_eq!(loaded.right.tabs[0].path, session.right.tabs[0].path);
+        assert_eq!(
+            loaded.right.tabs[0]
+                .route
+                .file_path()
+                .expect("file fixture"),
+            session.right.tabs[0]
+                .route
+                .file_path()
+                .expect("file fixture")
+        );
         assert_eq!(loaded.left.tabs[0].sort_key, session.left.tabs[0].sort_key);
         assert_eq!(
             loaded.left.tabs[0].sort_direction,
@@ -767,11 +833,21 @@ mod tests {
             "got:\n{on_disk}"
         );
         assert!(
-            on_disk.contains(&session.left.tabs[0].path),
+            on_disk.contains(
+                session.left.tabs[0]
+                    .route
+                    .file_path()
+                    .expect("file fixture")
+            ),
             "left tab path from fixture must appear, got:\n{on_disk}"
         );
         assert!(
-            on_disk.contains(&session.right.tabs[0].path),
+            on_disk.contains(
+                session.right.tabs[0]
+                    .route
+                    .file_path()
+                    .expect("file fixture")
+            ),
             "right tab path from fixture must appear, got:\n{on_disk}"
         );
         assert!(

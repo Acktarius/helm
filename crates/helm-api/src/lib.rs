@@ -10,6 +10,9 @@
 //! no process-local references (ADR-0004) — see the
 //! `public_api_surface_round_trips_through_json` test.
 
+mod routes;
+pub use routes::{NetworkRouteView, PaneRoute, RemoteRouteIdentity};
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -2896,12 +2899,12 @@ pub struct SettingsSnapshot {
 
 /// One persisted tab within a pane — part of [`SessionSnapshot`].
 ///
-/// Wire-level mirror of `helm_core::TabSession`. Paths as [`VPathRepr`];
+/// Wire-level mirror of `helm_core::TabSession`. Typed destinations as [`PaneRoute`];
 /// cursor and selection as basenames (not entry ids). Never carries listing
 /// rows (ADR-0002).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionTabSnapshot {
-    pub path: VPathRepr,
+    pub route: PaneRoute,
     /// Cursor basename within the listing, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor_name: Option<String>,
@@ -2910,10 +2913,10 @@ pub struct SessionTabSnapshot {
     pub selected_names: Vec<String>,
     /// Paths behind the current directory in history (oldest → newest).
     #[serde(default)]
-    pub history_back: Vec<VPathRepr>,
+    pub history_back: Vec<PaneRoute>,
     /// Paths ahead of the current directory in history (nearest → farthest).
     #[serde(default)]
-    pub history_forward: Vec<VPathRepr>,
+    pub history_forward: Vec<PaneRoute>,
 }
 
 /// One pane's ordered tabs and active-tab index — part of [`SessionSnapshot`].
@@ -4312,17 +4315,17 @@ mod tests {
                 left: SessionPaneSnapshot {
                     active_tab: 0,
                     tabs: vec![SessionTabSnapshot {
-                        path: VPathRepr::from("/a"),
+                        route: PaneRoute::file(VPathRepr::from("/a")),
                         cursor_name: Some("readme.md".into()),
                         selected_names: vec!["a.txt".into()],
-                        history_back: vec![VPathRepr::from("/")],
+                        history_back: vec![PaneRoute::file("/")],
                         history_forward: vec![],
                     }],
                 },
                 right: SessionPaneSnapshot {
                     active_tab: 0,
                     tabs: vec![SessionTabSnapshot {
-                        path: VPathRepr::from("/b"),
+                        route: PaneRoute::file(VPathRepr::from("/b")),
                         cursor_name: None,
                         selected_names: vec![],
                         history_back: vec![],
@@ -5323,25 +5326,25 @@ mod tests {
                 active_tab: 1,
                 tabs: vec![
                     SessionTabSnapshot {
-                        path: VPathRepr::from("/a"),
+                        route: PaneRoute::file(VPathRepr::from("/a")),
                         cursor_name: Some("readme.md".into()),
                         selected_names: vec!["a.txt".into(), "b.txt".into()],
-                        history_back: vec![VPathRepr::from("/")],
+                        history_back: vec![PaneRoute::file("/")],
                         history_forward: vec![],
                     },
                     SessionTabSnapshot {
-                        path: VPathRepr::from("/b"),
+                        route: PaneRoute::file(VPathRepr::from("/b")),
                         cursor_name: None,
                         selected_names: vec![],
                         history_back: vec![],
-                        history_forward: vec![VPathRepr::from("/c")],
+                        history_forward: vec![PaneRoute::file("/c")],
                     },
                 ],
             },
             right: SessionPaneSnapshot {
                 active_tab: 0,
                 tabs: vec![SessionTabSnapshot {
-                    path: VPathRepr::from("/c"),
+                    route: PaneRoute::file(VPathRepr::from("/c")),
                     cursor_name: None,
                     selected_names: vec![],
                     history_back: vec![],

@@ -297,7 +297,7 @@ fn auto_reconnect_mounts_before_session_restore_opens_the_remote_tab() {
             left: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
-                    path: remote_path.display().to_string(),
+                    route: helm_api::PaneRoute::file(remote_path.display().to_string()),
                     ..TabSession::default()
                 }],
             },
@@ -351,7 +351,9 @@ fn missing_sftp_mount_refuses_a_same_shaped_local_path_and_reports_the_fallback(
             left: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
-                    path: "/remote/sftp/host.test/22/alice/team".to_owned(),
+                    route: helm_api::PaneRoute::file(
+                        "/remote/sftp/host.test/22/alice/team".to_owned(),
+                    ),
                     cursor_name: Some("decoy.txt".to_owned()),
                     selected_names: vec!["decoy.txt".to_owned()],
                     ..TabSession::default()
@@ -419,15 +421,17 @@ fn failed_auto_reconnect_report_is_bounded_non_fatal_and_secret_free() {
             left: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
-                    path: sftp_mount_root(
-                        FIXTURE_USER,
-                        &server.addr().ip().to_string(),
-                        server.addr().port(),
-                        "/",
-                    )
-                    .join("team")
-                    .to_string_lossy()
-                    .into_owned(),
+                    route: helm_api::PaneRoute::file(
+                        sftp_mount_root(
+                            FIXTURE_USER,
+                            &server.addr().ip().to_string(),
+                            server.addr().port(),
+                            "/",
+                        )
+                        .join("team")
+                        .to_string_lossy()
+                        .into_owned(),
+                    ),
                     ..TabSession::default()
                 }],
             },
@@ -507,7 +511,7 @@ fn registered_but_unmounted_sftp_path_cannot_fall_through_to_local_data() {
             left: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
-                    path: remote_path.display(),
+                    route: helm_api::PaneRoute::file(remote_path.display()),
                     cursor_name: Some("decoy.txt".to_owned()),
                     selected_names: vec!["decoy.txt".to_owned()],
                     ..TabSession::default()
@@ -573,7 +577,7 @@ fn nested_local_mount_cannot_shadow_a_registered_sftp_provider() {
             left: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
-                    path: remote_path.display(),
+                    route: helm_api::PaneRoute::file(remote_path.display()),
                     cursor_name: Some("decoy.txt".to_owned()),
                     selected_names: vec!["decoy.txt".to_owned()],
                     ..TabSession::default()

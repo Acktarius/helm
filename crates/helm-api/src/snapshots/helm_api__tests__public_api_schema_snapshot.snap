@@ -3474,6 +3474,25 @@ expression: rendered
         "invalid"
       ]
     },
+    "NetworkRouteView": {
+      "description": "Which retained catalogue group the pane shows.",
+      "oneOf": [
+        {
+          "description": "Saved endpoints and current mounts.",
+          "type": "string",
+          "enum": [
+            "saved_connected"
+          ]
+        },
+        {
+          "description": "Advisory discovery observations.",
+          "type": "string",
+          "enum": [
+            "nearby"
+          ]
+        }
+      ]
+    },
     "NetworkServer": {
       "type": "object",
       "required": [
@@ -3740,6 +3759,101 @@ expression: rendered
           "$ref": "#/definitions/SortKey"
         }
       }
+    },
+    "PaneRoute": {
+      "description": "The destination and view intent of a pane tab or history entry.",
+      "oneOf": [
+        {
+          "description": "Filesystem listing, optionally tied to authoritative remote identity.",
+          "type": "object",
+          "required": [
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "file"
+              ]
+            },
+            "path": {
+              "type": "string"
+            },
+            "remote": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/RemoteRouteIdentity"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Network catalogue; cursor is a stable catalogue row key.",
+          "type": "object",
+          "required": [
+            "kind",
+            "view"
+          ],
+          "properties": {
+            "cursor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "filter": {
+              "default": "",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "network"
+              ]
+            },
+            "view": {
+              "$ref": "#/definitions/NetworkRouteView"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "SMB server; host uses canonical endpoint spelling.",
+          "type": "object",
+          "required": [
+            "host",
+            "kind"
+          ],
+          "properties": {
+            "cursor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "filter": {
+              "default": "",
+              "type": "string"
+            },
+            "host": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "server"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "PaneSide": {
       "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
@@ -5201,6 +5315,77 @@ expression: rendered
         }
       }
     },
+    "RemoteRouteIdentity": {
+      "description": "Authoritative remote identity captured from a provider or OS mount. Never construct this from a friendly label or a guessed legacy path.",
+      "oneOf": [
+        {
+          "description": "Exact SMB endpoint and path within the share.",
+          "type": "object",
+          "required": [
+            "host",
+            "protocol",
+            "relative_path",
+            "share"
+          ],
+          "properties": {
+            "host": {
+              "type": "string"
+            },
+            "protocol": {
+              "type": "string",
+              "enum": [
+                "smb"
+              ]
+            },
+            "relative_path": {
+              "type": "string"
+            },
+            "share": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Exact SFTP connection and path within its registered root.",
+          "type": "object",
+          "required": [
+            "host",
+            "port",
+            "protocol",
+            "relative_path",
+            "root",
+            "username"
+          ],
+          "properties": {
+            "host": {
+              "type": "string"
+            },
+            "port": {
+              "type": "integer",
+              "format": "uint16",
+              "minimum": 0.0
+            },
+            "protocol": {
+              "type": "string",
+              "enum": [
+                "sftp"
+              ]
+            },
+            "relative_path": {
+              "type": "string"
+            },
+            "root": {
+              "type": "string"
+            },
+            "username": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
     "RenameTargetIdentity": {
       "description": "Object-identity evidence for one row captured from a listing window.\n\n# Why a token, and why it is opaque An inline rename draft outlives the listing it was opened on. Reattaching it after a refresh needs the answer to \"is the row at this index still the same OBJECT\", and every cheaper answer is wrong: a basename can be reused, an index is a position, and a core `EntryId` is a slot number that a later insert recycles (`crates/helm-core/src/listing.rs`). The token carries what actually identifies the object — the provider's `ObjectIdentity` when it supplies one, the slot's insert stamp otherwise — mixed with the enumeration epoch so a `Rescan` cannot resurrect a stale slot.\n\nIt is opaque on purpose: a frontend carries it back verbatim and never parses it, so core may strengthen what the token encodes (as it does when a provider starts reporting `ObjectIdentity`) without a wire change.",
       "type": "object",
@@ -5554,10 +5739,10 @@ expression: rendered
       }
     },
     "SessionTabSnapshot": {
-      "description": "One persisted tab within a pane — part of [`SessionSnapshot`].\n\nWire-level mirror of `helm_core::TabSession`. Paths as [`VPathRepr`]; cursor and selection as basenames (not entry ids). Never carries listing rows (ADR-0002).",
+      "description": "One persisted tab within a pane — part of [`SessionSnapshot`].\n\nWire-level mirror of `helm_core::TabSession`. Typed destinations as [`PaneRoute`]; cursor and selection as basenames (not entry ids). Never carries listing rows (ADR-0002).",
       "type": "object",
       "required": [
-        "path"
+        "route"
       ],
       "properties": {
         "cursor_name": {
@@ -5572,7 +5757,7 @@ expression: rendered
           "default": [],
           "type": "array",
           "items": {
-            "type": "string"
+            "$ref": "#/definitions/PaneRoute"
           }
         },
         "history_forward": {
@@ -5580,11 +5765,11 @@ expression: rendered
           "default": [],
           "type": "array",
           "items": {
-            "type": "string"
+            "$ref": "#/definitions/PaneRoute"
           }
         },
-        "path": {
-          "type": "string"
+        "route": {
+          "$ref": "#/definitions/PaneRoute"
         },
         "selected_names": {
           "description": "Selected entry basenames.",

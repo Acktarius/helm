@@ -1507,19 +1507,11 @@ fn to_api_session_pane(pane: &crate::PaneSession) -> helm_api::SessionPaneSnapsh
 
 fn to_api_session_tab(tab: &crate::TabSession) -> helm_api::SessionTabSnapshot {
     helm_api::SessionTabSnapshot {
-        path: VPathRepr::from(tab.path.as_str()),
+        route: tab.route.clone(),
         cursor_name: tab.cursor_name.clone(),
         selected_names: tab.selected_names.clone(),
-        history_back: tab
-            .history_back
-            .iter()
-            .map(|p| VPathRepr::from(p.as_str()))
-            .collect(),
-        history_forward: tab
-            .history_forward
-            .iter()
-            .map(|p| VPathRepr::from(p.as_str()))
-            .collect(),
+        history_back: tab.history_back.clone(),
+        history_forward: tab.history_forward.clone(),
     }
 }
 
@@ -6761,9 +6753,20 @@ mod dispatch_tests {
         assert_eq!(snapshot.active_side, PaneSide::Right);
         assert_eq!(snapshot.left.tabs.len(), left_tab_count);
         assert_eq!(snapshot.right.tabs.len(), 1);
-        let left_paths: Vec<&str> = snapshot.left.tabs.iter().map(|t| t.path.as_str()).collect();
+        let left_paths: Vec<&str> = snapshot
+            .left
+            .tabs
+            .iter()
+            .map(|t| t.route.file_path().expect("file fixture"))
+            .collect();
         assert_eq!(left_paths, vec!["/a", "/b"]);
-        assert_eq!(snapshot.right.tabs[0].path.as_str(), "/c");
+        assert_eq!(
+            snapshot.right.tabs[0]
+                .route
+                .file_path()
+                .expect("file fixture"),
+            "/c"
+        );
     }
 
     /// After `open_from_session`, listings often settle *after* the one-shot
@@ -6789,7 +6792,7 @@ mod dispatch_tests {
             left: crate::PaneSession {
                 active_tab: 0,
                 tabs: vec![crate::TabSession {
-                    path: dir.to_owned(),
+                    route: helm_api::PaneRoute::file(dir.to_owned()),
                     cursor_name: Some(cursor_name.to_owned()),
                     selected_names: vec![selected_a.to_owned(), selected_b.to_owned()],
                     ..crate::TabSession::default()
@@ -6798,7 +6801,7 @@ mod dispatch_tests {
             right: crate::PaneSession {
                 active_tab: 0,
                 tabs: vec![crate::TabSession {
-                    path: dir.to_owned(),
+                    route: helm_api::PaneRoute::file(dir.to_owned()),
                     ..crate::TabSession::default()
                 }],
             },
@@ -6951,7 +6954,7 @@ mod dispatch_tests {
             .left
             .tabs
             .iter()
-            .find(|t| t.path.as_str() == "/b")
+            .find(|t| t.route.file_path().expect("file fixture") == "/b")
             .expect("/b tab before flush");
         assert!(
             before_b.cursor_name.is_some(),
@@ -6999,20 +7002,20 @@ mod dispatch_tests {
                 .left
                 .tabs
                 .iter()
-                .map(|t| t.path.as_str())
+                .map(|t| t.route.file_path().expect("file fixture"))
                 .collect::<Vec<_>>(),
             before
                 .left
                 .tabs
                 .iter()
-                .map(|t| t.path.as_str())
+                .map(|t| t.route.file_path().expect("file fixture"))
                 .collect::<Vec<_>>()
         );
         let after_b = after
             .left
             .tabs
             .iter()
-            .find(|t| t.path.as_str() == "/b")
+            .find(|t| t.route.file_path().expect("file fixture") == "/b")
             .expect("/b tab after reopen");
         assert_eq!(after_b.cursor_name, before_b.cursor_name);
         assert_eq!(after_b.selected_names, before_b.selected_names);

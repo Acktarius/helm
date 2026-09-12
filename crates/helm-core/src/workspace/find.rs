@@ -1572,7 +1572,8 @@ mod tests {
         let snapshot = ws.session_snapshot();
         let tab = &snapshot.left.tabs[snapshot.left.active_tab];
         assert_eq!(
-            tab.path, "/here",
+            tab.route.file_path().expect("file fixture"),
+            "/here",
             "a fed tab must persist as its real directory"
         );
         assert_eq!(

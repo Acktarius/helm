@@ -515,7 +515,7 @@ fn restore_panes(
                 failures.push(SessionTabRestoreFailure {
                     pane: side,
                     tab_index,
-                    saved_path: tab_session.path.clone(),
+                    saved_path: tab_session.route.file_path().unwrap_or_default().to_owned(),
                     reason,
                 });
             }
@@ -545,7 +545,48 @@ fn open_restored_tab(
     // every bit as much as a failed open is. Carry "did the saved path
     // parse" forward rather than comparing paths afterwards so cursor and
     // selection cannot bind against the safe root by accident.
-    let saved_path = parse_tab_path(&tab_session.path);
+    // Until restore matches authoritative endpoint identity, a typed remote
+    // route must not be flattened into a same-shaped local path. History is
+    // included because its next navigation would otherwise lose that identity.
+    if std::iter::once(&tab_session.route)
+        .chain(&tab_session.history_back)
+        .chain(&tab_session.history_forward)
+        .any(|route| {
+            matches!(
+                route,
+                helm_api::PaneRoute::File {
+                    remote: Some(_),
+                    ..
+                }
+            )
+        })
+    {
+        return Err(crate::CoreError::InvalidArguments {
+            id: "session.restore".into(),
+            message: "typed remote route restoration requires authoritative endpoint matching"
+                .into(),
+        });
+    }
+    let raw_path =
+        tab_session
+            .route
+            .file_path()
+            .ok_or_else(|| crate::CoreError::InvalidArguments {
+                id: "session.restore".into(),
+                message: "catalogue route restoration is not available yet".into(),
+            })?;
+    if tab_session
+        .history_back
+        .iter()
+        .chain(&tab_session.history_forward)
+        .any(|route| route.file_path().is_none())
+    {
+        return Err(crate::CoreError::InvalidArguments {
+            id: "session.restore".into(),
+            message: "catalogue history restoration is not available yet".into(),
+        });
+    }
+    let saved_path = parse_tab_path(raw_path);
     let saved_path_parsed = saved_path.is_some();
     let preferred = saved_path.unwrap_or_else(|| safe_root.clone());
     let is_reserved_remote = is_reserved_sftp_path(&preferred);
@@ -651,7 +692,7 @@ fn path_has_prefix(path: &VPath, prefix: &VPath) -> bool {
 /// Dual-pane snapshot with one tab per side at `path` (corrupt-store seed).
 fn session_at_path(path: &VPath) -> Session {
     let tab = TabSession {
-        path: path.display().to_string(),
+        route: helm_api::PaneRoute::file(path.display().to_string()),
         ..TabSession::default()
     };
     let pane = PaneSession {
@@ -673,8 +714,12 @@ fn parse_tab_path(raw: &str) -> Option<VPath> {
     VPath::parse(raw).ok()
 }
 
-fn parse_history_stack(paths: &[String]) -> Vec<VPath> {
-    paths.iter().filter_map(|p| VPath::parse(p).ok()).collect()
+fn parse_history_stack(paths: &[helm_api::PaneRoute]) -> Vec<VPath> {
+    paths
+        .iter()
+        .filter_map(helm_api::PaneRoute::file_path)
+        .filter_map(|p| VPath::parse(p).ok())
+        .collect()
 }
 
 fn capture_pane(column: &PaneColumn) -> PaneSession {
@@ -718,11 +763,21 @@ fn capture_tab(tab: &Tab) -> TabSession {
     selected_names.sort();
     let (sort_key, sort_direction) = tab.session().sort();
     TabSession {
-        path: tab.path().display(),
+        route: helm_api::PaneRoute::file(tab.path().display()),
         cursor_name,
         selected_names,
-        history_back: tab.history().back().iter().map(VPath::display).collect(),
-        history_forward: tab.history().forward().iter().map(VPath::display).collect(),
+        history_back: tab
+            .history()
+            .back()
+            .iter()
+            .map(|path| helm_api::PaneRoute::file(path.display()))
+            .collect(),
+        history_forward: tab
+            .history()
+            .forward()
+            .iter()
+            .map(|path| helm_api::PaneRoute::file(path.display()))
+            .collect(),
         sort_key: crate::dispatch::to_api_sort_key(sort_key),
         sort_direction: crate::dispatch::to_api_sort_direction(sort_direction),
         show_hidden: tab.session().show_hidden(),
@@ -780,7 +835,7 @@ mod tests {
             left: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
-                    path: "/a".to_owned(),
+                    route: helm_api::PaneRoute::file("/a".to_owned()),
                     cursor_name: Some("readme.txt".to_owned()),
                     ..TabSession::default()
                 }],
@@ -788,7 +843,7 @@ mod tests {
             right: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
-                    path: "/a".to_owned(),
+                    route: helm_api::PaneRoute::file("/a".to_owned()),
                     ..TabSession::default()
                 }],
             },
@@ -842,13 +897,13 @@ mod tests {
                 active_tab: 1,
                 tabs: vec![
                     TabSession {
-                        path: "/a".to_owned(),
+                        route: helm_api::PaneRoute::file("/a".to_owned()),
                         ..TabSession::default()
                     },
                     TabSession {
-                        path: "/b".to_owned(),
-                        history_back: vec!["/".to_owned()],
-                        history_forward: vec!["/b/nested".to_owned()],
+                        route: helm_api::PaneRoute::file("/b".to_owned()),
+                        history_back: vec![helm_api::PaneRoute::file("/".to_owned())],
+                        history_forward: vec![helm_api::PaneRoute::file("/b/nested".to_owned())],
                         ..TabSession::default()
                     },
                 ],
@@ -856,7 +911,7 @@ mod tests {
             right: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
-                    path: "/c".to_owned(),
+                    route: helm_api::PaneRoute::file("/c".to_owned()),
                     ..TabSession::default()
                 }],
             },
@@ -905,7 +960,7 @@ mod tests {
             left: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
-                    path: "/a".to_owned(),
+                    route: helm_api::PaneRoute::file("/a".to_owned()),
                     show_hidden: true,
                     ..TabSession::default()
                 }],
@@ -913,7 +968,7 @@ mod tests {
             right: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
-                    path: "/a".to_owned(),
+                    route: helm_api::PaneRoute::file("/a".to_owned()),
                     ..TabSession::default()
                 }],
             },
@@ -1003,7 +1058,7 @@ mod tests {
             left: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
-                    path: "/a".to_owned(),
+                    route: helm_api::PaneRoute::file("/a".to_owned()),
                     sort_key: helm_api::SortKey::Size,
                     sort_direction: helm_api::SortDirection::Asc,
                     ..TabSession::default()
@@ -1012,7 +1067,7 @@ mod tests {
             right: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
-                    path: "/a".to_owned(),
+                    route: helm_api::PaneRoute::file("/a".to_owned()),
                     ..TabSession::default()
                 }],
             },
@@ -1085,10 +1140,13 @@ mod tests {
     fn restore_rebuilds_tabs_active_indices_and_active_side() {
         let (vfs, fixture) = restore_structure_fixture();
         let (_dir, store) = store_with_session(&fixture);
-        let safe = fixture.left.tabs[0].path.clone();
+        let safe = fixture.left.tabs[0]
+            .route
+            .file_path()
+            .expect("file fixture");
 
         let mut ws =
-            Workspace::open_from_session(mounts(vfs), store, vp(&safe)).expect("restore must open");
+            Workspace::open_from_session(mounts(vfs), store, vp(safe)).expect("restore must open");
         wait_workspace(&ws);
         ws.apply_pending_session_rebinds();
 
@@ -1103,11 +1161,17 @@ mod tests {
         );
         assert_eq!(
             ws.column(PaneSide::Left).tabs()[0].path().display(),
-            fixture.left.tabs[0].path
+            fixture.left.tabs[0]
+                .route
+                .file_path()
+                .expect("file fixture")
         );
         assert_eq!(
             ws.column(PaneSide::Left).tabs()[1].path().display(),
-            fixture.left.tabs[1].path
+            fixture.left.tabs[1]
+                .route
+                .file_path()
+                .expect("file fixture")
         );
         assert_eq!(
             ws.column(PaneSide::Right).tabs().len(),
@@ -1115,14 +1179,17 @@ mod tests {
         );
         assert_eq!(
             ws.column(PaneSide::Right).active().path().display(),
-            fixture.right.tabs[0].path
+            fixture.right.tabs[0]
+                .route
+                .file_path()
+                .expect("file fixture")
         );
         assert_eq!(
             ws.column(PaneSide::Left).tabs()[1]
                 .history()
                 .back()
                 .iter()
-                .map(VPath::display)
+                .map(|p| helm_api::PaneRoute::file(p.display()))
                 .collect::<Vec<_>>(),
             fixture.left.tabs[1].history_back
         );
@@ -1131,7 +1198,7 @@ mod tests {
                 .history()
                 .forward()
                 .iter()
-                .map(VPath::display)
+                .map(|p| helm_api::PaneRoute::file(p.display()))
                 .collect::<Vec<_>>(),
             fixture.left.tabs[1].history_forward
         );
@@ -1155,11 +1222,11 @@ mod tests {
                 active_tab: 0,
                 tabs: vec![
                     TabSession {
-                        path: bad_path.to_owned(),
+                        route: helm_api::PaneRoute::file(bad_path.to_owned()),
                         ..TabSession::default()
                     },
                     TabSession {
-                        path: good_path.to_owned(),
+                        route: helm_api::PaneRoute::file(good_path.to_owned()),
                         ..TabSession::default()
                     },
                 ],
@@ -1205,7 +1272,7 @@ mod tests {
             left: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
-                    path: dir.to_owned(),
+                    route: helm_api::PaneRoute::file(dir.to_owned()),
                     cursor_name: Some(cursor_name.to_owned()),
                     selected_names: vec![
                         selected_a.to_owned(),
@@ -1218,7 +1285,7 @@ mod tests {
             right: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
-                    path: dir.to_owned(),
+                    route: helm_api::PaneRoute::file(dir.to_owned()),
                     ..TabSession::default()
                 }],
             },
@@ -1329,11 +1396,11 @@ mod tests {
             left: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
-                    path: unreachable.to_owned(),
+                    route: helm_api::PaneRoute::file(unreachable.to_owned()),
                     cursor_name: Some(cursor_name.to_owned()),
                     selected_names: vec![selected_name.to_owned()],
-                    history_back: vec!["/".to_owned()],
-                    history_forward: vec![unreachable.to_owned()],
+                    history_back: vec![helm_api::PaneRoute::file("/".to_owned())],
+                    history_forward: vec![helm_api::PaneRoute::file(unreachable)],
                     // Distinct from the table default (Name/Asc) and from the
                     // saved-view tests' values, so these assertions cannot pass
                     // on a no-op restore.
@@ -1345,7 +1412,7 @@ mod tests {
             right: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
-                    path: safe_root.to_owned(),
+                    route: helm_api::PaneRoute::file(safe_root.to_owned()),
                     ..TabSession::default()
                 }],
             },
@@ -1401,7 +1468,7 @@ mod tests {
             tab.history()
                 .back()
                 .iter()
-                .map(VPath::display)
+                .map(|p| helm_api::PaneRoute::file(p.display()))
                 .collect::<Vec<_>>(),
             fixture.left.tabs[0].history_back,
             "history is a list of paths, not names — a fallback does not \
@@ -1411,7 +1478,7 @@ mod tests {
             tab.history()
                 .forward()
                 .iter()
-                .map(VPath::display)
+                .map(|p| helm_api::PaneRoute::file(p.display()))
                 .collect::<Vec<_>>(),
             fixture.left.tabs[0].history_forward,
             "the forward stack seeds on a fallback too — it can still lead back \
@@ -1481,7 +1548,7 @@ mod tests {
                 tabs: vec![TabSession {
                     // Not absolute: `VPath::parse` rejects it, so no open is
                     // attempted and the safe root is substituted outright.
-                    path: "home/me/proj".to_owned(),
+                    route: helm_api::PaneRoute::file("home/me/proj"),
                     cursor_name: Some(cursor_name.to_owned()),
                     selected_names: vec![selected_name.to_owned()],
                     ..TabSession::default()
@@ -1490,7 +1557,7 @@ mod tests {
             right: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
-                    path: safe_root.to_owned(),
+                    route: helm_api::PaneRoute::file(safe_root.to_owned()),
                     ..TabSession::default()
                 }],
             },
@@ -1572,10 +1639,22 @@ mod tests {
         let loaded = SessionStore::at(&path).load().expect("reload");
         assert_eq!(loaded.active_side, PaneSide::Right);
         assert_eq!(loaded.left.tabs.len(), 2);
-        assert_eq!(loaded.left.tabs[0].path, "/nav");
-        assert_eq!(loaded.left.tabs[1].path, "/extra");
+        assert_eq!(
+            loaded.left.tabs[0].route.file_path().expect("file fixture"),
+            "/nav"
+        );
+        assert_eq!(
+            loaded.left.tabs[1].route.file_path().expect("file fixture"),
+            "/extra"
+        );
         assert_eq!(loaded.left.active_tab, 1);
-        assert_eq!(loaded.right.tabs[0].path, "/start");
+        assert_eq!(
+            loaded.right.tabs[0]
+                .route
+                .file_path()
+                .expect("file fixture"),
+            "/start"
+        );
     }
 
     /// workspace-session / session-store spec: sort key/direction and
@@ -1713,14 +1792,14 @@ mod tests {
                 left: PaneSession {
                     active_tab: 0,
                     tabs: vec![TabSession {
-                        path: "/a".to_owned(),
+                        route: helm_api::PaneRoute::file("/a".to_owned()),
                         ..TabSession::default()
                     }],
                 },
                 right: PaneSession {
                     active_tab: 0,
                     tabs: vec![TabSession {
-                        path: "/a".to_owned(),
+                        route: helm_api::PaneRoute::file("/a".to_owned()),
                         ..TabSession::default()
                     }],
                 },
@@ -1738,7 +1817,8 @@ mod tests {
 
         let loaded = SessionStore::at(&path).load().expect("reload after drop");
         assert_eq!(
-            loaded.left.tabs[0].path, "/b",
+            loaded.left.tabs[0].route.file_path().expect("file fixture"),
+            "/b",
             "Drop must flush dirty navigation before debounce elapses"
         );
     }

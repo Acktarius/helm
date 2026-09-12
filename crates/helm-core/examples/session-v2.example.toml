@@ -1,0 +1,30 @@
+# Typed-route schema example. Durable v2 write activation awaits migration backups.
+version = 2
+active_side = "right"
+quick_view_enabled = true
+
+[left]
+active_tab = 0
+[[left.tabs]]
+cursor_name = "budget.csv"
+selected_names = ["budget.csv"]
+sort_key = "size"
+sort_direction = "desc"
+show_hidden = true
+[left.tabs.route]
+kind = "file"
+path = "/mnt/team/reports"
+[left.tabs.route.remote]
+protocol = "smb"
+host = "nas.example"
+share = "Team"
+relative_path = "reports"
+
+[right]
+active_tab = 0
+[[right.tabs]]
+[right.tabs.route]
+kind = "network"
+view = "nearby"
+filter = "nas"
+cursor = "server:nas.example"

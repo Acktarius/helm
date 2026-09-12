@@ -655,6 +655,15 @@ reserved `/remote/sftp` namespace may resolve only through a covering registered
 remote Location; otherwise it falls back to `--root` with a secret-free stderr
 reason, never through a same-shaped local directory (ADR-0091).
 
+The session data contract now uses `route` (`file`, `network`, or `server`)
+and typed history in `Query::Session`; consumers must match the route kind
+instead of reading a tab-level `path`. File paths live in `route.path`.
+The store reads legacy v1 and typed v2, but the current writer still emits
+v1 for file-only state. It refuses writes over corrupt/newer stores or writes
+that would discard catalogue/remote intent. Catalogue and typed-remote restoration and the
+first-conversion backup/write activation remain pending; `encode_v2` only
+prepares validated TOML and does not migrate a file.
+
 Optional `--hotlist-store <PATH>` injects the durable hotlist TOML path
 (default: `data_dir()/hotlist.toml`). A missing file starts empty. `hotlist.add`
 writes immediately; malformed, unsupported, unreadable, or unwritable stores

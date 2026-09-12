@@ -1541,14 +1541,14 @@ mod tests {
                 left: PaneSession {
                     active_tab: 0,
                     tabs: vec![TabSession {
-                        path: left_vp.clone(),
+                        route: helm_api::PaneRoute::file(left_vp.clone()),
                         ..TabSession::default()
                     }],
                 },
                 right: PaneSession {
                     active_tab: 0,
                     tabs: vec![TabSession {
-                        path: right_vp.clone(),
+                        route: helm_api::PaneRoute::file(right_vp.clone()),
                         ..TabSession::default()
                     }],
                 },

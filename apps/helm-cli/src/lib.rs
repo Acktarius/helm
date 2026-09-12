@@ -4073,6 +4073,22 @@ fn format_tab_history(ws: &mut Workspace, ctx: &DispatchContext) -> Result<Strin
 }
 
 /// Workspace session snapshot through [`Query::Session`].
+fn format_session_route(route: &helm_api::PaneRoute) -> String {
+    match route {
+        helm_api::PaneRoute::File { path, .. } => path.as_str().to_owned(),
+        helm_api::PaneRoute::Network {
+            view,
+            filter,
+            cursor,
+        } => format!("Network({view:?}, filter={filter:?}, cursor={cursor:?})"),
+        helm_api::PaneRoute::Server {
+            host,
+            filter,
+            cursor,
+        } => format!("Server({host}, filter={filter:?}, cursor={cursor:?})"),
+    }
+}
+
 fn format_session(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String, CliError> {
     let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Session)
         .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
@@ -4108,7 +4124,7 @@ fn format_session(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String, C
             };
             out.push_str(&format!(
                 "session: {label} tab[{i}] path={} cursor={cursor} selected={selected}\n",
-                tab.path.as_str()
+                format_session_route(&tab.route)
             ));
             if tab.history_back.is_empty() {
                 out.push_str(&format!("session: {label} tab[{i}] history_back=(none)\n"));
@@ -4116,7 +4132,7 @@ fn format_session(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String, C
                 for path in &tab.history_back {
                     out.push_str(&format!(
                         "session: {label} tab[{i}] history_back={}\n",
-                        path.as_str()
+                        format_session_route(path)
                     ));
                 }
             }
@@ -4128,7 +4144,7 @@ fn format_session(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String, C
                 for path in &tab.history_forward {
                     out.push_str(&format!(
                         "session: {label} tab[{i}] history_forward={}\n",
-                        path.as_str()
+                        format_session_route(path)
                     ));
                 }
             }
@@ -8814,7 +8830,9 @@ mod tests {
                 left: helm_core::PaneSession {
                     active_tab: 0,
                     tabs: vec![helm_core::TabSession {
-                        path: remote_path.to_string_lossy().into_owned(),
+                        route: helm_api::PaneRoute::file(
+                            remote_path.to_string_lossy().into_owned(),
+                        ),
                         ..helm_core::TabSession::default()
                     }],
                 },
@@ -9015,7 +9033,7 @@ mod tests {
             .left
             .tabs
             .iter()
-            .find(|t| t.path.as_str() == path_b_str.as_str())
+            .find(|t| t.route.file_path().expect("file fixture") == path_b_str.as_str())
             .expect("pane-b tab before flush");
         assert!(
             before_b.cursor_name.is_some(),
@@ -9059,8 +9077,18 @@ mod tests {
         };
         assert_eq!(after.active_side, before.active_side);
         assert_eq!(after.left.tabs.len(), before.left.tabs.len());
-        let after_paths: Vec<&str> = after.left.tabs.iter().map(|t| t.path.as_str()).collect();
-        let before_paths: Vec<&str> = before.left.tabs.iter().map(|t| t.path.as_str()).collect();
+        let after_paths: Vec<&str> = after
+            .left
+            .tabs
+            .iter()
+            .map(|t| t.route.file_path().expect("file fixture"))
+            .collect();
+        let before_paths: Vec<&str> = before
+            .left
+            .tabs
+            .iter()
+            .map(|t| t.route.file_path().expect("file fixture"))
+            .collect();
         assert_eq!(after_paths, before_paths);
         assert!(
             after_paths.contains(&path_a_str.as_str())
@@ -9072,7 +9100,7 @@ mod tests {
             .left
             .tabs
             .iter()
-            .find(|t| t.path.as_str() == path_b_str.as_str())
+            .find(|t| t.route.file_path().expect("file fixture") == path_b_str.as_str())
             .expect("pane-b tab after reopen");
         assert_eq!(
             after_b.cursor_name, before_b.cursor_name,
