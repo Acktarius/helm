@@ -555,6 +555,16 @@ is *stateful* — panes, tabs, cursor, selection and history persist across dire
 one-shot command cannot express.
 
 File handoffs use `query export left` (selection, otherwise cursor) and `query destination right`.
+`query destination <pane>` alone captures the pane's current folder (`source_id`/`row` both `null`).
+Add a row's exact name — `query destination right child` — to capture that row's identity too: the
+directive looks it up by name in `pane`'s current window and fills in `source_id` and `row`
+(`index`, `generation`, `entry_token`). A named row that is a real child directory becomes the
+destination's *child directory* once resolved (by `file.copy`/`file.move {"destination":...}` or
+`ImportFiles`); an ordinary file row or no row name both mean the pane folder itself. This is the
+only way a script captures a destination row's identity — there is no other directive that answers
+it in one call; reproducing it by hand means combining `query-api {"Workspace":null}` and
+`query-api {"ListWindow":...}` yourself, the way `apps/helm-cli/tests/drop_destination_args.rs`'s
+`right_row()` helper does.
 Pass the returned destination unchanged to `command {"ImportFiles":{"destination":...,"sources":["/absolute/file.txt"],"intent":"Copy","conflict":"Fail","error":"Stop"}}`.
 `Move` starts only when submitted; both intents use the normal queue, conflict decisions, progress and supported undo. Sources are native absolute paths, never URLs or shell text. On Windows use JSON-escaped absolute drive paths.
 
@@ -584,7 +594,7 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `query-api <JSON Query>` | Issue an addressed shared API query and print `result: <json>` |
 | `wait-file-tool <id>` | Poll a file-tool request for up to 30 seconds; print its first bounded page, and fail on a failed request or timeout |
 | `query export <pane>` | Print `export: <json>` containing the coherent chosen set, exact names/VPaths and available native paths |
-| `query destination <pane>` | Print `destination: <json>` with pane, tab and path for a later explicit import |
+| `query destination <pane>[ <row-name>]` | Print `destination: <json>` with pane, tab and path for a later explicit import; naming a row also captures its `source_id`/`row` identity |
 | `exec-nowait <command-id> [<json>]` | Run without waiting for listing completion (diagnostic scripts) |
 | `navigate <JSON-encoded VPathRepr string>` | Dispatch typed `Command::Navigate`; pass a parsed breadcrumb `target` back with JSON string encoding |
 | `wait` | Wait for all open-tab listings to complete |

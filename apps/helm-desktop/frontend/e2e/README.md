@@ -62,6 +62,43 @@ ownership between begin/over/drop phases and releases it on test teardown.
 Run those targets on X11 (or Xvfb); this harness does not claim native Windows
 or macOS runtime coverage.
 
+### External OS drops: the e2e-only GTK drag source
+
+`pane-mouse-actions-drops.spec.ts` proves external drops with a real foreign X
+client as the drag source: `apps/helm-desktop/examples/e2e_drag_source.rs`, a
+tiny GTK 3 window whose body offers its file arguments as `text/uri-list`
+(percent-encoded `file://` URIs) with Copy and Move allowed, so Helm picks the
+effect. It never touches the files and prints JSON lines only (`pid`, `ready`
+with its root geometry, `data-get`, `data-delete`, `failed`, and `end` with the
+action the destination selected). It is a Cargo example, so the normal and
+e2e desktop builds never compile it, and it is not in `tauri.conf.json` or any
+bundle. Build it into the e2e target directory after the desktop binary:
+
+```bash
+cargo build -p helm-desktop --release --example e2e_drag_source --target-dir target-e2e
+```
+
+`helpers/externalDragSource.ts` starts it (`HELM_E2E_DRAG_SOURCE_BIN` selects
+the binary). `nativeExternalDragInput` (`phase: "external"` in
+`nativePointer.py`) finds its window by PID, presses inside it, carries the
+drag across the root window into Helm and keeps the button down; the usual
+`over`/`drop`/`end` phases finish the gesture.
+
+Run it on an isolated X display, never the desktop you are using, and give the
+run a private session bus with no service directory so nothing (for example a
+file manager) is auto-started on your real display:
+
+```bash
+Xephyr :94 -screen 1600x1000 -ac -br -noreset &
+DISPLAY=:94 metacity --replace --sm-disable &
+cd apps/helm-desktop/frontend
+DISPLAY=:94 GDK_BACKEND=x11 NO_AT_BRIDGE=1 \
+  HELM_DESKTOP_BIN=$PWD/../../../target-e2e/release/helm-desktop \
+  HELM_E2E_DRAG_SOURCE_BIN=$PWD/../../../target-e2e/release/examples/e2e_drag_source \
+  dbus-run-session --config-file=e2e/helpers/isolated-session-bus.conf -- \
+  npx playwright test -c e2e/playwright.config.ts e2e/pane-mouse-actions-drops.spec.ts --reporter=line
+```
+
 The V2-b release checks use the same exact binary with stronger isolated
 fixtures. `v2-b-workflows.spec.ts` runs the complete pointer-driven and
 keyboard-only daily workflows; `live-keymap-help.spec.ts` proves the full live

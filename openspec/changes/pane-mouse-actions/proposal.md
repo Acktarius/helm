@@ -21,6 +21,10 @@ None.
 
 - `file-panel`: Background clicks, child-folder drops, accurate drag feedback and viewport anchoring.
 - `file-interchange`: External drop destination resolution for hovered child folders.
+- `frontend-api`: `select.clear`, typed folder context scope, folder Properties route, and optional captured destinations on `file.copy`/`file.move` and `FileDestination`.
+- `desktop-discoverability`: Folder-scoped background context menu.
+- `file-information`: Folder Properties targets the captured folder, not the chosen set.
+- `helm-cli-ls`: `query destination <pane> [<row>]` captures a row identity for scripted child-directory transfers.
 
 ## Impact
 

@@ -13,10 +13,37 @@ export async function nativeKeyInput(input: {
   await nativeDragInput({phase: "key", ...input});
 }
 
+/** Real XTest wheel ticks (X11 button 4/5) at a point in the fixture window. */
+export async function nativeWheelInput(input: {
+  target: [number, number];
+  direction: "up" | "down";
+  ticks?: number;
+  scale?: number;
+}): Promise<void> {
+  await nativeDragInput({phase: "wheel", ...input});
+}
+
+/**
+ * Press inside a foreign X client's window (the e2e-only `e2e_drag_source`
+ * example, found by its PID) at `source` in its own pixels, carry the drag
+ * into the Helm fixture window at `target`, and keep the button down. Finish
+ * with the `over`/`drop`/`end` phases, exactly like an in-app `begin`.
+ */
+export async function nativeExternalDragInput(input: {
+  sourcePid: number;
+  source: [number, number];
+  target: [number, number];
+  scale: number;
+  shiftKey?: boolean;
+  ctrlKey?: boolean;
+}): Promise<void> {
+  await nativeDragInput({phase: "external", ...input});
+}
+
 export async function nativeDragInput(input: Record<string, unknown>): Promise<void> {
   if (process.platform !== "linux" || !process.env.DISPLAY || pid == null)
     throw new Error("Native drag tests require the running Linux/X11 Helm fixture and DISPLAY");
-  if (input.phase === "begin") dragging = true;
+  if (input.phase === "begin" || input.phase === "external") dragging = true;
   await run("/usr/bin/python3", [fileURLToPath(new URL("./nativePointer.py", import.meta.url)), JSON.stringify({pid, ...input})]);
   if (input.phase === "drop" || input.phase === "end") dragging = false;
 }

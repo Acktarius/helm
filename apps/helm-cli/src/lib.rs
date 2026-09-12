@@ -3580,8 +3580,12 @@ enum Directive {
     Command { command: Command },
     /// `query-api <JSON Query>`: issue an exact addressed API query.
     QueryApi { query: Query },
-    /// `query destination <pane>`: capture the directory for a later import.
-    QueryDestination { pane: PaneSide },
+    /// `query destination <pane>[ <row-name>]`: capture the directory for a
+    /// later import. With a row name, look it up by name in `pane`'s current
+    /// window and also capture its `source_id`/row identity — the shape
+    /// `file.copy`/`file.move {"destination": …}` and `ImportFiles` need to
+    /// target that child directory rather than the pane folder.
+    QueryDestination { pane: PaneSide, row: Option<String> },
     /// `query properties-route <pane>`: which Properties dialog the pane's
     /// chosen set would open, and why — `Query::PropertiesRoute` with
     /// `probe_support`, so the answer reflects whether *this machine* has the
@@ -3808,13 +3812,22 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     }
                     Ok(Directive::QuerySession)
                 }
-                "export" | "properties-route" | "destination" | "window" | "pane-chrome" | "selection-summary" | "selection" | "cursor" | "path"
+                "destination" => {
+                    let mut args = it.next().unwrap_or("").trim().splitn(2, char::is_whitespace);
+                    let pane = parse_pane(args.next().unwrap_or("").trim())?;
+                    let row = args
+                        .next()
+                        .map(str::trim)
+                        .filter(|row| !row.is_empty())
+                        .map(str::to_string);
+                    Ok(Directive::QueryDestination { pane, row })
+                }
+                "export" | "properties-route" | "window" | "pane-chrome" | "selection-summary" | "selection" | "cursor" | "path"
                 | "listing-status" | "pending-cut" | "restore-previous" | "reconciliation" => {
                     let pane = parse_pane(it.next().unwrap_or("").trim())?;
                     Ok(match sub {
                         "export" => Directive::QueryExport { pane },
                         "properties-route" => Directive::QueryPropertiesRoute { pane },
-                        "destination" => Directive::QueryDestination { pane },
                         "window" => Directive::QueryWindow { pane },
                         "pane-chrome" => Directive::QueryPaneChrome { pane },
                         "selection-summary" => Directive::QuerySelectionSummary { pane },
@@ -4576,16 +4589,34 @@ pub fn run_workspace_with_queue(
                     .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
                 print!("{}", json_record("result", &result)?);
             }
-            Directive::QueryDestination { pane } => {
+            Directive::QueryDestination { pane, row } => {
                 let tab_id = active_tab_id(&mut ws, &ctx, pane)?;
                 let tab = ws.column(pane).active();
-                let destination = helm_api::FileDestination {
+                let mut destination = helm_api::FileDestination {
                     pane,
                     tab: tab_id,
                     path: tab.path().to_string().into(),
                     source_id: None,
                     row: None,
                 };
+                if let Some(row_name) = row {
+                    let window = window_for_pane(&mut ws, &ctx, pane)?;
+                    let index = window
+                        .rows
+                        .iter()
+                        .position(|candidate| candidate.name == row_name)
+                        .ok_or_else(|| {
+                            CliError::Msg(format!(
+                                "query destination: no row named `{row_name}` in {pane:?}'s current window"
+                            ))
+                        })?;
+                    destination.source_id = Some(window.source_id);
+                    destination.row = Some(helm_api::DestinationRow {
+                        index: index as u64,
+                        generation: window.generation,
+                        entry_token: window.rows[index].entry_token.clone(),
+                    });
+                }
                 print!("{}", json_record("destination", &destination)?);
             }
             Directive::QueryExport { pane } => {

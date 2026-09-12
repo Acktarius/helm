@@ -1,19 +1,49 @@
 {
   "change": "pane-mouse-actions",
-  "status": "notRun",
   "notApplicable": null,
-  "reason": "Proposal only. The native audit records pre-fix behavior; implementation acceptance has not run.",
+  "reason": "Closed product loop for background clicks, captured child-directory drops and resize visibility: core and helm-cli assert real queued destinations and disk bytes; the instrumented desktop is then driven with native XTest input on a private Xephyr display (run-isolated-native.sh, isolated session bus) for background clicks/menu, internal and external OS drops (e2e-only GTK drag source) and viewport resize/paging. Linux/X11 only; Windows/macOS native input, screen readers and touch are not run.",
   "evidenceBaseline": "../../../docs/reports/pane-audit-2026-09-09/REPORT.md",
   "steps": [
     {
-      "name": "Headless core product entry point",
-      "status": "planned",
-      "expect": "Assert command state and real filesystem/process outcomes for the scenarios in tasks.md."
+      "name": "Headless core: drop destinations and background scope",
+      "cmd": "cargo test -p helm-core --test drop_destination --test pane_background_scope",
+      "expect": "test result: ok",
+      "timeoutMs": 600000
     },
     {
-      "name": "Native desktop interaction on an isolated display",
-      "status": "planned",
-      "expect": "Use real clicks, keys and drag input; record exact build/platform, screenshots and outcomes. Synthetic DOM events alone are insufficient."
+      "name": "helm-cli product loop: captured nested destinations on disk",
+      "cmd": "cargo test -p helm-cli --test pane_mouse_actions_product --test drop_destination_args --test pane_background_scope",
+      "expect": "test result: ok",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "Build instrumented desktop and e2e drag source",
+      "cmd": "cd apps/helm-desktop/frontend && npm run build && cd ../../.. && cargo build -p helm-desktop --features e2e-testing --release --target-dir target-e2e && cargo build -p helm-desktop --release --example e2e_drag_source --target-dir target-e2e",
+      "timeoutMs": 1800000
+    },
+    {
+      "name": "Native background clicks and folder menu (isolated display)",
+      "cmd": "apps/helm-desktop/frontend/e2e/run-isolated-native.sh e2e/pane-mouse-actions-background.spec.ts",
+      "expect": "4 passed",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "Native internal and external OS drops onto child, file and background (isolated display)",
+      "cmd": "apps/helm-desktop/frontend/e2e/run-isolated-native.sh e2e/pane-mouse-actions-drops.spec.ts",
+      "expect": "8 passed",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "Native viewport resize, wheel and paging at 1280x800 and 1024x640 (isolated display)",
+      "cmd": "apps/helm-desktop/frontend/e2e/run-isolated-native.sh e2e/pane-mouse-actions-viewport.spec.ts --timeout=150000",
+      "expect": "6 passed",
+      "timeoutMs": 1200000
+    },
+    {
+      "name": "Native regression: cursor scroll margin (isolated display)",
+      "cmd": "apps/helm-desktop/frontend/e2e/run-isolated-native.sh e2e/cursor-scroll-margin.spec.ts",
+      "expect": "1 passed",
+      "timeoutMs": 600000
     }
   ]
 }

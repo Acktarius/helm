@@ -177,17 +177,18 @@ impl ThemeChoice {
 /// listing's row grid is. The values are names, not pixels — each frontend
 /// maps them to its own geometry (the desktop re-picks the `--row-height`
 /// token; icon size is its own independent axis). The desktop's pixel
-/// figures below are the user-approved 27/33/39px grid
-/// (`design/workspace-refresh/VISUAL-CONTRACT.md`, September 6 2026); the
-/// stored names are unchanged.
+/// figures below are the 22/27/33px grid of the September 7 2026 pane
+/// redesign, one step denser than the September 6 27/33/39px grid
+/// (`design/workspace-refresh/VISUAL-CONTRACT.md` records both); the stored
+/// names are unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DensityChoice {
-    /// 27px rows — the most listing per screen.
+    /// 22px rows — the most listing per screen.
     Compact,
-    /// The shipped 33px row grid.
+    /// The shipped 27px row grid.
     #[default]
     Default,
-    /// 39px rows — touchpads, presentations, tired eyes.
+    /// 33px rows — touchpads, presentations, tired eyes.
     Comfortable,
 }
 
@@ -282,7 +283,7 @@ pub struct UiSettings {
     pub pane_split_percent: u8,
     /// Hide the bottom function-key bar; default `false` (bar visible).
     pub fn_bar_hidden: bool,
-    /// Row-density selection; default `default` (the shipped 33px grid).
+    /// Row-density selection; default `default` (the shipped 27px grid).
     pub density: DensityChoice,
     /// Row-icon size; default `medium`. Independent of [`Self::density`].
     pub icon_size: IconSizeChoice,

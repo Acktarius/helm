@@ -39,6 +39,29 @@ export function paneSortHeaders(chrome: PaneChromeSnapshot): SortHeaderModel[] {
   });
 }
 
+/**
+ * Whether two header projections render identically.
+ *
+ * Every bounded window publish hands the panel its chrome again and
+ * `paneSortHeaders` builds fresh models each time. `<For>` matches by identity,
+ * so an unchanged sort used to rebuild all four buttons on every scroll step;
+ * WebKit then laid the pane out once without the header's content and clamped
+ * the listing's scrollTop by that height near the listing end, leaving End's
+ * last row hidden (`pane-mouse-actions` 3.4). The panel's header memo compares
+ * with this, so the rendered buttons stay until the sort really changes.
+ */
+export function sameSortHeaders(previous: readonly SortHeaderModel[], next: readonly SortHeaderModel[]): boolean {
+  return previous.length === next.length && previous.every((header, index) => {
+    const other = next[index];
+    return other != null
+      && header.key === other.key
+      && header.pressed === other.pressed
+      && header.visibleIndicator === other.visibleIndicator
+      && header.visibleLabel === other.visibleLabel
+      && header.accessibleName === other.accessibleName;
+  });
+}
+
 /** Registered semantic action; omitted direction leaves same-key toggling to core. */
 export function sortHeaderCommand(key: SortKey): Command {
   return { Execute: { id: "view.sort", args: { key } } };

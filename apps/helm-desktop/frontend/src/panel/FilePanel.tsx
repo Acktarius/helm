@@ -37,7 +37,7 @@ import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { paneCapacityPresentation } from "./paneCapacity";
 import { paneSelectionSummary } from "./paneFooter";
 import { providerChipClass, providerGlyph, providerPresentation } from "./paneLocations";
-import { paneSortHeaders, type VisibleSortKey } from "./sortHeaders";
+import { paneSortHeaders, sameSortHeaders, type VisibleSortKey } from "./sortHeaders";
 import { fileNameParts, pendingExtension } from "./fileNameParts";
 import {
   initialSelection,
@@ -884,10 +884,13 @@ export function FilePanel(props: FilePanelProps) {
   const paneLabel = () => `${props.side === "left" ? "Left" : "Right"} pane`;
   const capacityPending = () => props.capacityPending || capacityRevision() !== settledCapacityRevision();
   const capacity = () => paneCapacityPresentation(chrome()?.capacity, capacityPending());
-  const headers = () => {
+  // Compared by what the buttons show, not by identity: bounded window
+  // publishes repeat the same sort on every scroll step, and rebuilding the
+  // header each time clamped the listing's scrollTop (`sameSortHeaders`).
+  const headers = createMemo(() => {
     const snapshot = chrome();
     return snapshot == null ? [] : paneSortHeaders(snapshot);
-  };
+  }, [], { equals: sameSortHeaders });
 
   async function sortByHeader(key: VisibleSortKey) {
     const request = held() ?? windowFor(currentViewport(), listingTotal());
