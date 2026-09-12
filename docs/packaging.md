@@ -59,6 +59,9 @@ cargo tauri build
 
 The selected app icon is **Split H** (2026-09-08). Its editable source is
 [`design/identity/app-icon.svg`](../design/identity/app-icon.svg).
+The small-size refinement (2026-09-12) uses a 32-unit pixel grid, flat navy,
+bright blue and ice fills, and whole-pixel straight edges at 32px. Keep these
+edges aligned when editing; gradients and fractional edges soften the taskbar mark.
 Tauri's `bundle.icon` list supplies the default window icon and the Linux,
 Windows, and macOS bundle/installer icons. The release workflow uses that same
 configuration; it has no separate installer artwork override.
