@@ -1,0 +1,51 @@
+{
+  "change": "workspace-network-browser",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Typed File/Network/Server routes and file-command refusal",
+      "library": "crates/helm-core/src/workspace",
+      "runtimeOwner": "Workspace command dispatch and shared query dispatch",
+      "writes": "Tab route, catalogue cursor, bounded back/forward history and route generation",
+      "reads": "Invoking pane/tab identity and current file state",
+      "uiConsumer": "Desktop pane, CLI workspace session and TUI route presentation",
+      "evidence": "Planned: route regression tests and CLI workspace_network_browser product test; not yet executed"
+    },
+    {
+      "capability": "Version-2 session migration and reversible atomic persistence",
+      "library": "crates/helm-core/src/session_store.rs and workspace/session_persist.rs",
+      "runtimeOwner": "Workspace session boot, capture and flush",
+      "writes": "Typed session.toml and first-conversion legacy backup",
+      "reads": "Validated v1/v2 session snapshots and trustworthy remote identity",
+      "uiConsumer": "Desktop/CLI/TUI restored tabs and visible store errors",
+      "evidence": "Planned: migration, interruption and typed-route restart tests; not yet executed"
+    },
+    {
+      "capability": "Bounded catalogue and shared discovery observations",
+      "library": "crates/helm-core/src/workspace/locations.rs and network_shares.rs",
+      "runtimeOwner": "Workspace discovery worker and catalogue query/refresh commands",
+      "writes": "Bounded endpoint observations, generation, status and timestamps",
+      "reads": "Saved endpoints, exact mounted instances and discovery observations",
+      "uiConsumer": "Locations switcher, Network/Server panes and CLI catalogue windows",
+      "evidence": "Planned: catalogue bounds/identity fixtures and CLI product test; not yet executed"
+    },
+    {
+      "capability": "Off-lock share browse and stale navigation protection",
+      "library": "crates/helm-core/src/workspace/network_shares.rs",
+      "runtimeOwner": "Shared browse/open command capture, bounded worker and completion reconciliation",
+      "writes": "Known share cache and guarded target-tab navigation",
+      "reads": "Canonical host/request generation and captured pane/tab/route intent",
+      "uiConsumer": "Server share rows, exact mount chooser and CLI commands",
+      "evidence": "Planned: held-browse regression, distinct marker CLI/native product tests; not yet executed"
+    },
+    {
+      "capability": "Compact desktop switcher and network browsing acceptance",
+      "library": "apps/helm-desktop/frontend/src/overlays and panel",
+      "runtimeOwner": "Locations command, pane route renderer and existing Tauri command/query bridge",
+      "writes": "Core routes through shared commands and local focus/menu state",
+      "reads": "Authoritative catalogue windows, route capabilities and existing editor handoffs",
+      "uiConsumer": "N01\u2013N05, N17, N19, N22 in Daylight/Night and narrow variants",
+      "evidence": "design/workspace-refresh/evidence/workspace-network-browser/README.md: planned acceptance only; native run pending"
+    }
+  ]
+}

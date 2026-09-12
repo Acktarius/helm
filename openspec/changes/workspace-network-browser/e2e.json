@@ -1,0 +1,26 @@
+{
+  "change": "workspace-network-browser",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "CLI route, catalogue and distinct-share product proof",
+      "cmd": "cargo test -p helm-cli --test workspace_network_browser",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "Build current frontend for native acceptance",
+      "cmd": "cd apps/helm-desktop/frontend && npm run build",
+      "timeoutMs": 180000
+    },
+    {
+      "name": "Build instrumented native application after other checks",
+      "cmd": "cargo build -p helm-desktop --features e2e-testing --release",
+      "timeoutMs": 1200000
+    },
+    {
+      "name": "Native network browser states and real share effects",
+      "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npx playwright test -c e2e/playwright.config.ts workspace-network-browser.spec.ts",
+      "timeoutMs": 900000
+    }
+  ]
+}

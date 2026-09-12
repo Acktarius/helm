@@ -1,0 +1,28 @@
+<!-- forge-brief-specs-hash:14eba2a55b53be8d -->
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Helm network browser — change brief</title>
+<style>body{max-width:48rem;margin:3rem auto;padding:0 1.5rem;font:17px/1.6 system-ui,sans-serif;color:#202631;background:#fafbfc}h1,h2{line-height:1.2}h2{margin-top:2rem}li{margin:.4rem 0}a{color:#254fa9}pre{padding:1rem;background:#edf0f5;white-space:pre-wrap}</style>
+<h1>A network browser inside your workspace</h1>
+<h2>At a glance</h2>
+<p>Locations becomes a compact switcher for known destinations. A separate Network tab lets you explore servers and their shares while keeping your existing file tabs and the opposite pane intact.</p>
+<h2>What you'll get</h2>
+<ul><li>This device, Saved and Other connected groups, with Browse network, Connect to server and Manage saved always reachable.</li>
+<li>Saved &amp; connected and Nearby views, compact share rows, filtering, keyboard navigation and row menus.</li>
+<li>Clear distinctions between no results, incomplete discovery and failed browsing. Known shares remain available after an error.</li>
+<li>Exact mount choice when a share has several mounts. Late connection results cannot replace a tab you have since moved away from.</li>
+<li>Network tabs and their navigation history survive restart without pretending to be filesystem directories.</li></ul>
+<h2>How it works</h2>
+<p>The shared Rust core owns each tab's kind of destination and combines saved, mounted and discovered facts into limited-size result windows. Browsing runs outside the workspace lock so local commands can continue. Desktop, terminal and command-line clients consume the same route and availability rules.</p>
+<pre>Locations → Network tab → Server shares → Files on the chosen share
+                          ← Back         ← Back</pre>
+<h2>What changes for you</h2>
+<p>Alt+F1 and Alt+F2 still open Locations for their respective panes. Browse network creates or reuses that pane's Network-origin tab. Copy, delete and other file-only actions are unavailable while a catalogue is visible. The existing connection forms remain the setup path for this release.</p>
+<p>Sessions move from format 1 to format 2. The first successful conversion keeps a backup; returning to an older binary requires restoring that backup and loses later session edits. Unknown or malformed formats produce visible errors.</p>
+<h2>Risks and open questions</h2>
+<p>Routes affect commands, history, restore and every frontend. Tests must prove that hidden file selections cannot be acted on, that delayed work cannot steal navigation, and that migration preserves existing file preferences. Native checks use the existing Linux webview harness; Windows and macOS runtime proof remains separate. Network mockups are proposed references, not approved screenshot goldens.</p>
+<h2>Out of scope</h2>
+<p>The unified connection editor, stable saved-record IDs and shared connection attempts come next. Retaining unavailable remote tabs and changing reconnect behavior follow in the recovery change. This work adds no protocol or dependency; SMB remains OS-assisted and SFTP native.</p>
+<h2>Work overview</h2>
+<ol><li>Confirm completed predecessors and protect route behavior (3 tasks).</li><li>Add typed routes and reversible session migration (4 tasks).</li><li>Build limited-size catalogues and safe background browse work (5 tasks).</li><li>Expose shared contracts and prove them through the CLI (2 tasks).</li><li>Build and adapt desktop browsing surfaces (4 tasks).</li><li>Run product and visual checks, update documentation, review and archive (6 tasks).</li></ol>
+</html>

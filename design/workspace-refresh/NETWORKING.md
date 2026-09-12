@@ -1,6 +1,6 @@
 # Network locations redesign
 
-September 8, 2026 · **Proposal for review, not implemented or visually approved.**
+September 8, 2026 · **Design reference; browser implementation started September 12, 2026. Mockups remain proposed.**
 This extends workspace-refresh using its Daylight/Night identity. It preserves
 the approved shell and settings references. The user requested a better network
 model and mockups after supplying four screenshots of the running application.
@@ -10,7 +10,8 @@ Implementation artifacts are complete in three sequential OpenSpec changes:
 [connections](../../openspec/changes/workspace-network-connections/proposal.md)
 and [recovery](../../openspec/changes/workspace-network-recovery/proposal.md).
 See [delivery and verification](#delivery-and-verification) for tasks and screen
-ownership; implementation remains pending after shell and operations.
+ownership; shell and operations are archived and synced. Browser implementation is in progress;
+connections and recovery remain pending in delivery order.
 
 ## Recommendation
 

@@ -1,10 +1,20 @@
 ## 1. Confirm predecessors and protect route behavior
 
-- [ ] 1.1 Confirm workspace-shell-redesign and workspace-operations-redesign are completed and synced; reconcile their final workspace-session/frontend/queue contracts and any landed pane-parent-entry changes before applying these deltas.
+- [x] 1.1 Confirm workspace-shell-redesign and workspace-operations-redesign are completed and synced; reconcile their final workspace-session/frontend/queue contracts and any landed pane-parent-entry changes before applying these deltas.
 - [ ] 1.2 Inventory file-only commands, tab/history consumers, discovery bounds and existing native fixture controls; add failing regressions for catalogue command refusal, stale browse navigation and remote work holding local commands.
-- [ ] 1.3 Record N01–N05/N17/N19/N22 acceptance regions against NETWORKING and the latest visual contract; retain the current editor as the explicit intermediate setup path.
+- [x] 1.3 Record N01–N05/N17/N19/N22 acceptance regions against NETWORKING and the latest visual contract; retain the current editor as the explicit intermediate setup path.
 
 ## 2. Implement typed routes and session migration
+
+Implementation ordering note (September 12 preflight): establish the typed
+session/data representation in 2.3 and the safe write transition in 2.4 before
+exposing catalogue navigation in 2.1. Every dirty-state save currently captures
+every tab's mandatory path/session; introducing Network first would fabricate
+file state or lose saved tabs. API snapshot shape prerequisites from 4.1 move
+with that representation; catalogue commands/queries and final API proof remain
+in 4.1. Keep each task's tests and review separate, and leave any task with
+pending runtime wiring unchecked. The change's scope and delivery order are
+unchanged.
 
 - [ ] 2.1 Add core File/Network/Server routes, stable catalogue cursors and Network-origin tab reuse; prove opening Network preserves unrelated tabs, the opposite pane and bounded Back/Forward history.
 - [ ] 2.2 Guard all file operations, drag/drop, viewer/editor, terminal and selection queries in catalogue contexts; update duplicate/close/switch tab behavior and exhaustive CLI/TUI consumers without hidden ListingSession actions.
