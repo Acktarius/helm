@@ -137,8 +137,10 @@ test.describe("network location identity", () => {
       await page.keyboard.press("Alt+F1");
       const locations = page.getByTestId("locations-overlay");
       await expect(locations).toBeVisible();
+      // The switcher lists the mounted share once, as one known place — the
+      // expanded in-menu server browser it used to live in is retired.
       const mounted = locations.locator(
-        `[data-share-address="smb://atheneum.local/storage"] .network-places__primary`,
+        `[data-row-key="ep:smb:atheneum.local/storage"]`,
       );
       await expect(mounted).toHaveCount(1);
       await mounted.click();
@@ -175,16 +177,33 @@ test.describe("network location identity", () => {
     });
 
     await test.step("correlated SMB server remains browsable alongside its mounted shortcut", async () => {
+      // Exploration lives on the pane's Network route now; the switcher keeps
+      // only the known place. Both must still be exactly one row each.
       await page.keyboard.press("Alt+F1");
       const locations = page.getByTestId("locations-overlay");
       await expect(locations).toBeVisible();
+      expect(await page.evaluate(`document.querySelectorAll('[data-row-key="ep:smb:atheneum.local/storage"]').length`)).toBe(1);
+      await page.getByTestId("switcher-browse-network").click();
+      await expect(locations).toHaveCount(0);
+
+      const pane = page.getByTestId("catalogue-left");
+      await expect(pane).toBeVisible();
+      await page.getByTestId("catalogue-view-nearby").click();
       await page.evaluate(
         'window.__TAURI_INTERNALS__.invoke("release_networking_discovery")',
       );
 
-      await expect.poll(() => page.evaluate(`document.querySelector('[data-server-host="assist-nas.local"]') !== null`), { timeout: 20_000 }).toBe(true);
-      expect(await page.evaluate(`document.querySelectorAll('[data-server-host="atheneum.local"]').length`)).toBe(1);
-      expect(await page.evaluate(`document.querySelectorAll('[data-share-address="smb://atheneum.local/storage"]').length`)).toBe(1);
+      await expect.poll(
+        () => page.evaluate(`document.querySelector('[data-testid="catalogue-left"] [data-row-id^="ep:smb:assist-nas.local"]') !== null`),
+        { timeout: 20_000 },
+      ).toBe(true);
+      // The mounted share's own server stays a browsable Nearby row, and
+      // neither identity is duplicated.
+      expect(await page.evaluate(`document.querySelectorAll('[data-testid="catalogue-left"] [data-row-id^="ep:smb:atheneum.local"]').length`)).toBe(1);
+      await page.keyboard.press("Alt+F1");
+      await expect(locations).toBeVisible();
+      expect(await page.evaluate(`document.querySelectorAll('[data-row-key="ep:smb:atheneum.local/storage"]').length`)).toBe(1);
+      await page.keyboard.press("Escape");
     });
   });
 });

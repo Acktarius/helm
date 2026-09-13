@@ -18,7 +18,7 @@
       "writes": "Typed session.toml and first-conversion legacy backup",
       "reads": "Validated v1/v2 session snapshots and trustworthy remote identity",
       "uiConsumer": "Desktop/CLI/TUI restored tabs and visible store errors",
-      "evidence": "Planned: migration, interruption and typed-route restart tests; not yet executed"
+      "evidence": "cargo test -p helm-core --test session_routes_v2 (11 tests: v2 write, legacy read, backup, interrupted writes, typed-route restart, credential refusal) and --test typed_network_routes catalogue_restore_keeps_typed_history_without_opening_a_listing; executed in Forge tasks 2.3/2.4"
     },
     {
       "capability": "Bounded catalogue and shared discovery observations",
@@ -40,12 +40,12 @@
     },
     {
       "capability": "Compact desktop switcher and network browsing acceptance",
-      "library": "apps/helm-desktop/frontend/src/overlays and panel",
-      "runtimeOwner": "Locations command, pane route renderer and existing Tauri command/query bridge",
-      "writes": "Core routes through shared commands and local focus/menu state",
-      "reads": "Authoritative catalogue windows, route capabilities and existing editor handoffs",
-      "uiConsumer": "N01–N05, N17, N19, N22 in Daylight/Night and narrow variants",
-      "evidence": "design/workspace-refresh/evidence/workspace-network-browser/README.md: planned acceptance only; native run pending"
+      "library": "apps/helm-desktop/frontend/src/overlays/locationsSwitcher.ts, LocationsOverlay.tsx, mountChoice.ts, MountChoiceOverlay.tsx and src/panel/cataloguePanel.ts, CataloguePanel.tsx",
+      "runtimeOwner": "Locations switcher + CataloguePanel pane body + MountChoiceOverlay over the shared CoreCommandGateway (NavigateRoute, SetCatalogueCursor, locations.open/browse_network/browse_shares/open_smb_assist/disconnect/refresh_discovery/stop_discovery, connections.connect)",
+      "writes": "Typed route, catalogue cursor and exact mount choice through core commands; local menu/focus state only",
+      "reads": "Query::NetworkCatalogue windows with generation re-anchoring, Query::DiscoveryStatus, Query::NetworkShares and row capabilities",
+      "uiConsumer": "N02–N05, N17, N19, N22 pane surfaces in Daylight/Night/Dark/System and narrow splits",
+      "evidence": "vitest src/overlays/locationsSwitcher.test.ts, LocationsOverlayDiscovery.source.test.ts, LocationsOverlayCapacity.source.test.ts, networkShares.test.ts and src/panel/CataloguePanel.test.ts, cataloguePanel.source.test.ts, catalogueStates.test.ts, catalogueResponsive.source.test.ts, catalogueAccessibility.test.ts, CataloguePanel.dom.test.ts (jsdom), src/overlays/mountChoice.test.ts, MountChoiceOverlay.source.test.ts — executed, exit 0 (tasks 5.1–5.4). Native N01–N05/N17/N19/N22 run is task 6.2."
     }
   ]
 }

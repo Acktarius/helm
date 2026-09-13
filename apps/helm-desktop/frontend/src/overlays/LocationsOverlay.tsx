@@ -1,181 +1,143 @@
 /**
- * Locations / drive-menu dropdown — Locations + saved connections, opened by
- * the pane's drive-menu button or `panel.drive_menu` (Alt+F1/F2). Confirm
- * dispatches `locations.open` / `connections.connect` with the target pane,
- * then closes via native `.close()`.
+ * Locations — the compact known-place switcher, opened by the pane's
+ * drive-menu button or `panel.drive_menu` (Alt+F1 → left, Alt+F2 → right).
  *
- * Non-modal and anchored under the invoking pane's chrome: it is a menu for
- * one pane, not a workspace-blocking dialog. Esc and click-outside dismiss;
- * the single `onClose` path tells confirm from cancel via `confirmed`.
+ * This is a menu for one pane, not a workspace-blocking dialog: it is
+ * non-modal and anchored under the invoking pane's chrome, Esc and
+ * click-outside dismiss, and the single `onClose` path tells confirm from
+ * cancel via `confirmed`.
+ *
+ * It answers "which place I already know, and in which pane?" — This device,
+ * Saved and, only when needed, Other connected, deduplicated by endpoint, with
+ * one short state per row and a pinned Browse network / Connect to server /
+ * Manage saved footer. Exploration is the pane's Network route
+ * (`panel/CataloguePanel.tsx`), so opening this menu starts no discovery, no
+ * share browse and no capacity read.
  */
-import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
-import type { DiscoveredLocations, NetworkShares } from "../generated/api";
+import type { CatalogueMount } from "../generated/api";
 import { PHOSPHOR_VIEWBOX } from "../icons/phosphor";
 import type { ExecutedPane } from "../keys/resolver";
-import {
-  locationProviderKind,
-  locationRowAriaLabel,
-  providerGlyph,
-  type LocationStripItem,
-} from "../panel/paneLocations";
+import { providerGlyph } from "../panel/paneLocations";
 import { paneDriveMenuTestId } from "../panel/paneTestIds";
+import { coreCommands } from "../coreCommandGateway";
 import { closeShellDialog } from "./dialog";
 import {
-  activateLocationItem,
   clampLocationsIndex,
-  createDiscoverySnapshotRefresh,
-  createLocationMenuSnapshotRefresh,
-  unprojectedLocationItems,
-  filterLocationItems,
-  groupLocationItems,
   handleManualNetworkLocationKey,
-  isDiscoveredLocationItem,
-  isInertDiscoveredLocationItem,
-  loadLocationMenu,
-  loadLocationMenuFlow,
-  locationMenuItemAriaLabel,
   manualNetworkLocationActivation,
   routeLocationActivation,
-  toDiscoveredLocationItems,
   type LocationActivation,
-  type LocationMenuItem,
 } from "./locations";
-import { NetworkPlaces } from "./NetworkPlaces";
+import {
+  browseNetworkInPane,
+  composeSwitcherGroups,
+  loadSwitcherSnapshot,
+  openSwitcherRow,
+  switcherBoundsCopy,
+  switcherRowAriaLabel,
+  type SwitcherBounds,
+  type SwitcherRow,
+  type SwitcherSnapshot,
+} from "./locationsSwitcher";
 import type { NetworkLocationDraft } from "./addNetworkLocation";
 
 export interface LocationsOverlayProps {
-  /** Pane the drive-menu button / chord targeted. */
+  /** Pane the drive-menu button / chord targeted. Alt+F1 left, Alt+F2 right. */
   pane: ExecutedPane;
-  /** Changes whenever the worker publishes a new cached discovery generation. */
+  /** Changes whenever core publishes a new `LocationsChanged` generation. */
   locationsRevision: number;
-  /** The explicit Locations query succeeded, so pane chrome may reread cached capacity. */
-  onLoaded: () => void;
   /** After a successful open/connect — parent closes + refetches workspace. */
-  onConfirm: (commandId: "locations.open" | "connections.connect" | "locations.open_smb_assist") => void;
-  /** Manual and discovered setup open the same typed network-location form. */
+  onConfirm: (commandId: "locations.open" | "connections.connect" | "locations.browse_network") => void;
+  /** Manual setup opens the existing typed network-location form. */
   onNetworkLocation: (draft: NetworkLocationDraft) => void;
-  onMutation: (commandId: "locations.disconnect") => void;
+  /** Manage saved opens the existing saved-locations editor. */
+  onManageSaved: () => void;
+  /** More than one mount is an explicit question, never a guess. */
+  onChooseMount: (row: SwitcherRow, candidates: CatalogueMount[]) => void;
   onCancel: () => void;
 }
 
-type MountedLocationItem = Extract<LocationStripItem, { action: "open" }>;
-
-function MountedLocationDetails(props: { location: MountedLocationItem }) {
-  return (
-    <>
-      <svg
-        class="locations-menu__provider-icon"
-        data-testid="location-provider-glyph"
-        viewBox={PHOSPHOR_VIEWBOX}
-        fill="currentColor"
-        aria-hidden="true"
-      >
-        <For each={providerGlyph(locationProviderKind(props.location.kind)).paths}>
-          {(path) => <path d={path} />}
-        </For>
-      </svg>
-      <span class="locations-menu__row-main">
-        <span class="locations-menu__row-title">{props.location.label}</span>
-        <span class="locations-menu__row-id">{props.location.root}</span>
-        <span class="locations-menu__capacity">{props.location.capacityCopy}</span>
-        <Show when={props.location.usedRatio != null}>
-          <span
-            class="locations-menu__space-track"
-            data-testid="location-space-track"
-            aria-hidden="true"
-          >
-            <span
-              class="locations-menu__space-fill"
-              data-testid="location-space-fill"
-              style={{ width: `${(props.location.usedRatio ?? 0) * 100}%` }}
-            />
-          </span>
-        </Show>
-      </span>
-    </>
-  );
-}
+const EMPTY_BOUNDS: SwitcherBounds = { truncated: false, retainedTotal: 0, matchedTotal: 0 };
 
 export function LocationsOverlay(props: LocationsOverlayProps) {
-  const [networkBusy, setNetworkBusy] = createSignal(false);
-  const [serverView, setServerView] = createSignal(false);
-  const [network, setNetwork] = createSignal<NetworkShares | null>(null);
-  const [entries, setEntries] = createSignal<LocationStripItem[] | null>(null);
-  const [discovery, setDiscovery] = createSignal<DiscoveredLocations>({ candidates: [], errors: [] });
-  const discoveredItems = createMemo(() => toDiscoveredLocationItems(
-    discovery().candidates.filter((candidate) => candidate.kind !== "smb"),
-  ));
-  const [discoveryState, setDiscoveryState] = createSignal<"idle" | "loading" | "complete" | "error">("idle");
-  const [loadError, setLoadError] = createSignal<string | null>(null);
-  const [discoveryError, setDiscoveryError] = createSignal<string | null>(null);
+  const [snapshot, setSnapshot] = createSignal<SwitcherSnapshot | null>(null);
   const [needle, setNeedle] = createSignal("");
   const [selected, setSelected] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  const [loadError, setLoadError] = createSignal<string | null>(null);
   let dialogRef: HTMLDialogElement | undefined;
   /** Set before `.close()` so the single `onClose` path can tell confirm from cancel. */
   let confirmed: LocationActivation = null;
-  let baseReady = false;
-  let baseSnapshotRequested = false;
-  let observedRevision = props.locationsRevision;
-  const discoveryRefresh = createDiscoverySnapshotRefresh(
-    (snapshot) => {
-      setDiscovery(snapshot);
-      setDiscoveryError(null);
-      setDiscoveryState("complete");
-    },
-    (err) => {
-      setDiscoveryError(err instanceof Error ? err.message : String(err));
-      setDiscoveryState("error");
-    },
-  );
+  let alive = true;
+  let read = 0;
 
-  const baseRefresh = createLocationMenuSnapshotRefresh(
-    (snapshot) => {
-      batch(() => { setEntries(snapshot.entries); setNetwork(snapshot.network); setLoadError(null); });
-      baseReady = true;
-    },
-    (error) => setLoadError(error instanceof Error ? error.message : String(error)),
-  );
-
-  function list(): LocationMenuItem[] {
-    return filterLocationItems([
-      ...unprojectedLocationItems(entries() ?? [], network()),
-      ...discoveredItems(),
-    ], needle());
+  function sections() {
+    const current = snapshot();
+    if (current == null) return [];
+    return composeSwitcherGroups({
+      locations: current.locations,
+      catalogue: current.catalogue,
+      filter: needle(),
+    });
   }
 
-  function baseSections() {
-    return groupLocationItems(list()).filter((section) => section.title !== "Discovered");
+  function rows(): SwitcherRow[] {
+    return sections().flatMap((section) => section.rows);
   }
 
-  function discoveredList() {
-    return list().filter(isDiscoveredLocationItem);
+  function bounds(): SwitcherBounds {
+    const current = snapshot();
+    if (current == null) return EMPTY_BOUNDS;
+    return { ...current.bounds, matchedTotal: rows().length };
   }
 
   function highlight(): number {
-    return clampLocationsIndex(selected(), list().length);
+    return clampLocationsIndex(selected(), rows().length);
   }
 
   function requestClose() {
     closeShellDialog(dialogRef);
   }
 
-  async function pick(item: LocationMenuItem) {
-    if (busy() || networkBusy()) return;
-    if (isDiscoveredLocationItem(item) && isInertDiscoveredLocationItem(item)) return;
-    if (!isDiscoveredLocationItem(item) && item.action === "none") return;
+  /** Queries only — the switcher costs nothing to open. */
+  async function reload(): Promise<void> {
+    const current = ++read;
+    try {
+      const loaded = await loadSwitcherSnapshot({ commandGateway: coreCommands });
+      if (alive && current === read) {
+        setSnapshot(loaded);
+        setLoadError(null);
+      }
+    } catch (err) {
+      if (alive && current === read) setLoadError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function pick(row: SwitcherRow) {
+    if (busy() || row.action.kind === "none") return;
     setBusy(true);
     setError(null);
     try {
-      const outcome = await activateLocationItem(item, props.pane);
-      if (outcome == null) {
+      const outcome = await openSwitcherRow(row, props.pane, coreCommands);
+      if (!alive) return;
+      if (outcome.kind === "choose-mount") {
+        confirmed = null;
+        props.onChooseMount(row, outcome.candidates);
+        requestClose();
+        return;
+      }
+      if (outcome.kind === "none") {
         setBusy(false);
         return;
       }
       if (!dialogRef?.open) return;
-      confirmed = outcome;
+      confirmed = {
+        kind: "command",
+        commandId: outcome.kind === "opened" ? "locations.open" : "connections.connect",
+      };
       requestClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -183,10 +145,32 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
     }
   }
 
+  function browseNetwork() {
+    if (busy()) return;
+    setBusy(true);
+    setError(null);
+    void browseNetworkInPane(props.pane, coreCommands)
+      .then(() => {
+        if (!alive || !dialogRef?.open) return;
+        confirmed = { kind: "command", commandId: "locations.browse_network" };
+        requestClose();
+      })
+      .catch((err: unknown) => {
+        setError(err instanceof Error ? err.message : String(err));
+        setBusy(false);
+      });
+  }
 
   function addNetworkLocation() {
-    if (busy() || networkBusy()) return;
+    if (busy()) return;
     confirmed = manualNetworkLocationActivation();
+    requestClose();
+  }
+
+  function manageSaved() {
+    if (busy()) return;
+    confirmed = null;
+    props.onManageSaved();
     requestClose();
   }
 
@@ -195,7 +179,8 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
     confirmed = null;
     routeLocationActivation(outcome, {
       onCancel: props.onCancel,
-      onCommand: props.onConfirm,
+      onCommand: (commandId) =>
+        props.onConfirm(commandId as "locations.open" | "connections.connect" | "locations.browse_network"),
       onNetworkLocation: props.onNetworkLocation,
     });
   }
@@ -218,27 +203,11 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
   }
 
   createEffect(() => {
-    const revision = props.locationsRevision;
-    if (revision === observedRevision) return;
-    observedRevision = revision;
-    if (baseReady) { void discoveryRefresh.refresh(); void baseRefresh.refresh(); }
+    void props.locationsRevision;
+    void reload();
   });
 
   onMount(() => {
-    let alive = true;
-    setDiscoveryState("loading");
-    void loadLocationMenuFlow({
-      onBase: (loaded) => {
-        if (!alive) return;
-        if (!baseReady && !baseSnapshotRequested) setEntries(loaded);
-        baseReady = true;
-        props.onLoaded();
-      },
-    }, discoveryRefresh, loadLocationMenu).catch((err: unknown) => {
-      if (!alive) return;
-      const message = err instanceof Error ? err.message : String(err);
-      setLoadError(message);
-    });
     // Non-modal: anchored to the invoking pane's chrome, not screen-centered.
     dialogRef?.show();
     const anchor = document.querySelector(`[data-testid="${paneDriveMenuTestId(props.pane)}"]`);
@@ -262,9 +231,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
     document.addEventListener("pointerdown", onPointerDown, true);
     onCleanup(() => {
       alive = false;
-      baseReady = false;
-      discoveryRefresh.dispose();
-      baseRefresh.dispose();
+      read += 1;
       document.removeEventListener("pointerdown", onPointerDown, true);
     });
   });
@@ -279,11 +246,10 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
       onClose={onDialogClose}
       onKeyDown={onKeyDown}
     >
-      <Show when={!serverView()}>
       <div class="locations-menu__filter">
         <input
           type="search"
-          placeholder="Filter locations…"
+          placeholder="Go to a location…"
           aria-label="Filter locations"
           value={needle()}
           onInput={(event) => {
@@ -292,63 +258,80 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
           }}
         />
       </div>
-      </Show>
       <div class="locations-menu__body">
-        <Show when={!serverView()}>
         <Show when={error()}>
           {(text) => <p class="locations-menu__error" role="alert">{text()}</p>}
         </Show>
         <Show when={loadError()}>
           {(text) => <p class="locations-menu__error" role="alert">{text()}</p>}
         </Show>
-        <Show when={entries()} fallback={
+        <Show when={snapshot()} fallback={
           <Show when={loadError() == null}>
             <p class="locations-menu__empty">Loading locations…</p>
           </Show>
         }>
-          <ul class="locations-menu__list" aria-label="Mounted and saved locations">
-            <For each={baseSections()}>
+          <ul class="locations-menu__list" aria-label="Known locations">
+            <For each={sections()}>
               {(section) => (
                 <>
                   <li class="locations-menu__section" role="presentation">{section.title}</li>
-                  <For each={section.items}>
-                    {(menuItem) => {
-                      const item = menuItem as LocationStripItem;
-                      const index = () => list().indexOf(item);
+                  <For each={section.rows}>
+                    {(row) => {
+                      const index = () => rows().indexOf(row);
                       return (
                         <li
                           class="locations-menu__row"
                           classList={{
                             "locations-menu__row--active": index() === highlight(),
-                            "locations-menu__row--inert": item.action === "none",
+                            "locations-menu__row--inert": row.action.kind === "none",
                           }}
                           role="button"
-                          tabIndex={item.action === "none" ? -1 : 0}
-                          aria-disabled={item.action === "none"}
+                          tabIndex={row.action.kind === "none" ? -1 : 0}
+                          aria-disabled={row.action.kind === "none"}
                           data-location-focus
+                          data-row-key={row.key}
                           onFocus={() => setSelected(index())}
-                          aria-label={locationRowAriaLabel(item)}
+                          aria-label={switcherRowAriaLabel(row)}
                           onClick={() => {
                             setSelected(index());
-                            void pick(item);
+                            void pick(row);
                           }}
                         >
-                          <Show
-                            when={item.action === "open" ? item : null}
-                            fallback={
-                              <span class="locations-menu__row-main">
-                                <span class="locations-menu__row-title">{item.label}</span>
-                              </span>
-                            }
+                          <svg
+                            class="locations-menu__provider-icon"
+                            data-testid="location-provider-glyph"
+                            viewBox={PHOSPHOR_VIEWBOX}
+                            fill="currentColor"
+                            aria-hidden="true"
                           >
-                            {(location) => <MountedLocationDetails location={location() as MountedLocationItem} />}
-                          </Show>
-                          <Show when={"availability" in item && item.availability !== "Available"}>
-                            <span class="locations-menu__row-availability">
-                              {"availabilityCopy" in item ? item.availabilityCopy : ""}
-                            </span>
-                          </Show>
-                          <span class="locations-menu__row-action">{item.actionCopy}</span>
+                            <For each={providerGlyph(row.glyph).paths}>
+                              {(path) => <path d={path} />}
+                            </For>
+                          </svg>
+                          <span class="locations-menu__row-main">
+                            <span class="locations-menu__row-title">{row.label}</span>
+                            <span class="locations-menu__row-id">{row.detail}</span>
+                            {/* Cached capacity only, and only when the platform
+                                actually measured it — never an invented 0 B. */}
+                            <Show when={row.capacityCopy}>
+                              {(copy) => <span class="locations-menu__capacity">{copy()}</span>}
+                            </Show>
+                            <Show when={row.usedRatio != null}>
+                              <span
+                                class="locations-menu__space-track"
+                                data-testid="location-space-track"
+                                aria-hidden="true"
+                              >
+                                <span
+                                  class="locations-menu__space-fill"
+                                  data-testid="location-space-fill"
+                                  style={{ width: `${(row.usedRatio ?? 0) * 100}%` }}
+                                />
+                              </span>
+                            </Show>
+                          </span>
+                          <span class="locations-menu__row-availability">{row.state}</span>
+                          <span class="locations-menu__row-action">{row.actionCopy}</span>
                         </li>
                       );
                     }}
@@ -357,89 +340,47 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
               )}
             </For>
           </ul>
-
-        </Show>
-        </Show>
-        <NetworkPlaces pane={props.pane} locationsRevision={props.locationsRevision} filter={needle()} mounted={entries() ?? []}
-          disabled={busy()} onBusyChange={setNetworkBusy}
-          onDrillChange={setServerView} onSnapshot={(snapshot) => { baseSnapshotRequested = true; void baseRefresh.refresh(snapshot); }}
-          onSetup={(draft) => { confirmed = { kind: "network-location", draft }; requestClose(); }}
-          onOpen={(commandId) => { confirmed = { kind: "command", commandId }; requestClose(); }}
-          onChanged={() => { void baseRefresh.refresh(); props.onLoaded(); props.onMutation("locations.disconnect"); }} />
-        <Show when={!serverView()}>
-          <section class="locations-menu__discovered" aria-label="Discovered locations">
-            <h3 class="locations-menu__section">Discovered</h3>
-            <Show when={discoveryState() === "loading"}>
-              <p class="locations-menu__status" role="status">Loading cached network services…</p>
-            </Show>
-            <Show when={discoveryError()}>
-              {(text) => <p class="locations-menu__error" role="alert">Discovery failed: {text()}</p>}
-            </Show>
-            <For each={discovery().errors}>
-              {(partial) => (
-                <p class="locations-menu__error" role="alert">
-                  Could not browse {partial.service_type}: {partial.reason}
-                </p>
-              )}
-            </For>
-            <Show when={discoveredList().length > 0} fallback={
-              <Show when={discoveryState() === "complete" && discovery().errors.length === 0}>
-                <p class="locations-menu__status" role="status">
-                  {discovery().candidates.length > 0
-                    ? "No discovered services match."
-                    : "No discovered services found."}
-                </p>
-              </Show>
-            }>
-              <ul class="locations-menu__list" aria-label="Discovered services">
-                <For each={discoveredList()}>
-                  {(item) => {
-                    const index = () => list().indexOf(item);
-                    return (
-                      <li
-                        class="locations-menu__row"
-                        classList={{
-                          "locations-menu__row--active": index() === highlight(),
-                          "locations-menu__row--inert": isInertDiscoveredLocationItem(item),
-                        }}
-                        role="button"
-                        tabIndex={isInertDiscoveredLocationItem(item) ? -1 : 0}
-                        data-location-focus
-                        onFocus={() => setSelected(index())}
-                        aria-disabled={isInertDiscoveredLocationItem(item)}
-                        aria-label={locationMenuItemAriaLabel(item)}
-                        onClick={() => {
-                          setSelected(index());
-                          void pick(item);
-                        }}
-                      >
-                        <span class="locations-menu__row-main">
-                          <span class="locations-menu__row-title">{item.label}</span>
-                          <span class="locations-menu__row-id">{item.host}:{item.port}</span>
-                        </span>
-                        <span class="locations-menu__row-action">{item.actionCopy}</span>
-                      </li>
-                    );
-                  }}
-                </For>
-              </ul>
-            </Show>
-          </section>
+          <Show when={rows().length === 0}>
+            <p class="locations-menu__status" role="status">No known location matches.</p>
+          </Show>
+          <Show when={switcherBoundsCopy(bounds(), needle())}>
+            {(copy) => <p class="locations-menu__status" role="status">{copy()}</p>}
+          </Show>
         </Show>
       </div>
-      <div class="locations-menu__footer" hidden={serverView()}>
+      <div class="locations-menu__footer">
         <button
           type="button"
           class="shell-overlay__btn"
-          disabled={busy() || networkBusy()}
+          disabled={busy()}
+          data-testid="switcher-browse-network"
+          data-location-focus
+          onKeyDown={(event) => handleManualNetworkLocationKey(event, browseNetwork)}
+          onClick={browseNetwork}
+        >
+          Browse network
+        </button>
+        <button
+          type="button"
+          class="shell-overlay__btn"
+          disabled={busy()}
           data-testid="add-network-location-action"
           data-location-focus
-          onKeyDown={(event) =>
-            handleManualNetworkLocationKey(event, addNetworkLocation)
-          }
+          onKeyDown={(event) => handleManualNetworkLocationKey(event, addNetworkLocation)}
           onClick={addNetworkLocation}
         >
           Connect to server
+        </button>
+        <button
+          type="button"
+          class="shell-overlay__btn"
+          disabled={busy()}
+          data-testid="switcher-manage-saved"
+          data-location-focus
+          onKeyDown={(event) => handleManualNetworkLocationKey(event, manageSaved)}
+          onClick={manageSaved}
+        >
+          Manage saved
         </button>
       </div>
       <Show when={busy()}>

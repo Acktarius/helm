@@ -48,7 +48,11 @@ export function isInertDiscoveredLocationItem(item: DiscoveredLocationMenuItem):
 export type LocationActivation =
   | {
       kind: "command";
-      commandId: "locations.open" | "connections.connect" | "locations.open_smb_assist";
+      commandId:
+        | "locations.open"
+        | "connections.connect"
+        | "locations.open_smb_assist"
+        | "locations.browse_network";
     }
   | {
       kind: "network-location";
@@ -58,7 +62,13 @@ export type LocationActivation =
 
 export interface LocationActivationHandlers {
   onCancel: () => void;
-  onCommand: (commandId: "locations.open" | "connections.connect" | "locations.open_smb_assist") => void;
+  onCommand: (
+    commandId:
+      | "locations.open"
+      | "connections.connect"
+      | "locations.open_smb_assist"
+      | "locations.browse_network",
+  ) => void;
   onNetworkLocation: (draft: NetworkLocationDraft) => void;
 }
 

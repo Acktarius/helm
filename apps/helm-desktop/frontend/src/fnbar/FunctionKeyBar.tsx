@@ -32,6 +32,12 @@ export interface FunctionKeyBarProps {
   commands: readonly CommandInfo[];
   /** Dispatch a command id through the shell's one gateway + routing. */
   onActivate: (id: string) => void;
+  /**
+   * Ids the active pane's route makes unavailable, with the reason to show.
+   * Core refuses them anyway; the bar must not offer them as enabled.
+   */
+  unavailableIds?: readonly string[];
+  unavailableReason?: string;
 }
 
 export function FunctionKeyBar(props: FunctionKeyBarProps) {
@@ -54,8 +60,14 @@ export function FunctionKeyBar(props: FunctionKeyBarProps) {
               button.keyCap ? `${button.fullTitle} (${button.keyCap})` : button.fullTitle
             }
             title={
-              button.keyCap ? `${button.fullTitle} · ${button.keyCap}` : button.fullTitle
+              props.unavailableIds?.includes(button.id) && props.unavailableReason
+                ? `${button.fullTitle} · ${props.unavailableReason}`
+                : button.keyCap
+                  ? `${button.fullTitle} · ${button.keyCap}`
+                  : button.fullTitle
             }
+            disabled={props.unavailableIds?.includes(button.id)}
+            aria-disabled={props.unavailableIds?.includes(button.id) ? "true" : undefined}
             onClick={() => props.onActivate(button.id)}
           >
             <span

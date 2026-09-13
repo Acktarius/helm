@@ -256,12 +256,14 @@ export async function openSmbMountAssistance(
   execute: SmbMountExecute,
   pane?: "left" | "right",
   readOutcomes?: SmbOpenOutcomeRead,
+  /** Poll delay between outcome reads; a test collapses it. */
+  wait?: (ms: number) => Promise<void>,
 ): Promise<void> {
   await execute(
     "locations.open_smb_assist",
     pane == null ? { host, share } : { host, share, pane },
   );
-  if (readOutcomes) await awaitSmbOpenOutcome(host, share, readOutcomes, undefined, { pane });
+  if (readOutcomes) await awaitSmbOpenOutcome(host, share, readOutcomes, wait, { pane });
 }
 
 export function createSmbMountAssistanceController(

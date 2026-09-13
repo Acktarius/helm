@@ -22,6 +22,15 @@ export default defineConfig({
     // against a simulated browser instead, which is a slower and much weaker
     // check than the one these tests make.
     environment: "node",
+    // One narrow exception, added with the catalogue pane: the files named
+    // `*.dom.test.ts` opt into jsdom with their own
+    // `@vitest-environment jsdom` docblock. The rule above still stands for
+    // everything else — a simulated browser is a weaker check than arithmetic
+    // on the real contract. What it buys here is the handful of claims that
+    // cannot be made any other way: that a rendered row actually activates,
+    // that a refused open actually puts its reason on screen, and that the
+    // narrow layout leaves as many header cells as body cells. Source-text
+    // greps let all three pass while broken.
     include: ["src/**/*.test.ts", "e2e/**/*.test.ts"],
   },
 });

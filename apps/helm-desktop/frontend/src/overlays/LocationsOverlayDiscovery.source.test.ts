@@ -1,83 +1,104 @@
+/**
+ * LocationsOverlay production wiring — the compact known-place switcher.
+ *
+ * Rewritten for workspace-network-browser task 5.1. The expanded in-menu server
+ * browser, the Discovered section and the menu's own discovery reads are gone:
+ * exploration is the pane's Network route (`CataloguePanel`), and this menu is
+ * a switcher over facts core already holds.
+ */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const overlay = readFileSync(new URL("./LocationsOverlay.tsx", import.meta.url), "utf8");
-const locations = readFileSync(new URL("./locations.ts", import.meta.url), "utf8");
+const model = readFileSync(new URL("./locationsSwitcher.ts", import.meta.url), "utf8");
 const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
 
-describe("LocationsOverlay discovery production wiring", () => {
-  it("reads cached discovery on mount and refreshes the still-open menu by revision", () => {
-    expect(overlay).toContain("loadLocationMenuFlow");
-    expect(overlay).toContain("createDiscoverySnapshotRefresh");
+describe("the switcher is a switcher", () => {
+  it("shows This device, Saved and only a needed Other connected group", () => {
+    expect(overlay).toContain("composeSwitcherGroups");
+    expect(model).toContain('"This device"');
+    expect(model).toContain('"Saved"');
+    expect(model).toContain('"Other connected"');
+    expect(overlay).toContain("section.title");
+  });
+
+  it("no longer hosts the expanded server browser or a Discovered section", () => {
+    expect(overlay).not.toContain("NetworkPlaces");
+    expect(overlay).not.toContain("setServerView");
+    expect(overlay).not.toContain('aria-label="Discovered locations"');
+    expect(overlay).not.toContain("createDiscoverySnapshotRefresh");
+    expect(overlay).not.toContain("toDiscoveredLocationItems");
+  });
+
+  it("re-reads by revision and never probes, refreshes or reads capacity on open", () => {
     expect(overlay).toContain("props.locationsRevision");
-    expect(main).toContain("onLocationsChanged");
     expect(main).toContain("locationsRevision={locationsRevision()}");
     expect(main).toContain("unlistenLocations");
-    expect(locations).not.toContain('execute("locations.discover"');
-    expect(overlay).not.toContain("Browsing for network services");
-    expect(overlay).toContain('aria-label="Discovered locations"');
+    expect(main).toContain("onLocationsChanged");
+    // The one loader, and it is queries only.
+    expect(overlay).toContain("loadSwitcherSnapshot");
+    expect(model).not.toContain('execute("locations.discover"');
+    expect(model).not.toContain('execute("locations.list"');
+    // Only the doc comment may mention the refresh this loader does not do.
+    expect(model.replace(/\/\*[\s\S]*?\*\//g, "")).not.toContain("refresh: true");
+    expect(model).not.toContain("hydratePaneCapacity");
+  });
+
+  it("keeps status and error regions and the arrow/Enter keyboard model", () => {
     expect(overlay).toContain('role="status"');
     expect(overlay).toContain('role="alert"');
-    expect(overlay).toContain("discovery().errors");
-    expect(overlay.indexOf("groupLocationItems(list())")).toBeLessThan(
-      overlay.indexOf('aria-label="Discovered locations"'),
-    );
+    expect(overlay).toContain('event.key === "Escape"');
+    expect(overlay).toContain('event.key === "ArrowDown" || event.key === "ArrowUp"');
+    expect(overlay).toContain("clampLocationsIndex");
+    expect(overlay).toContain("data-location-focus");
   });
 
-  it("renders discovered rows with accessible copy and exact inert advisory handling", () => {
-    expect(overlay).toContain("locationMenuItemAriaLabel(item)");
-    expect(overlay).toContain('"locations-menu__row--inert": isInertDiscoveredLocationItem(item)');
-    expect(overlay).toContain("aria-disabled={isInertDiscoveredLocationItem(item)}");
-    expect(overlay).toContain(
-      "if (isDiscoveredLocationItem(item) && isInertDiscoveredLocationItem(item)) return;",
-    );
-    expect(overlay).toContain("item.actionCopy");
-  });
-
-  it("keeps discovered row identity stable for highlight and selection lookup", () => {
-    expect(overlay).toContain("const discoveredItems = createMemo");
-    expect(overlay).toContain("...discoveredItems()");
+  it("discloses the retained bounds a search actually covered", () => {
+    expect(overlay).toContain("switcherBoundsCopy");
+    expect(model).toContain("retained locations. ");
+    expect(model).toContain('"Browse network to search beyond them."');
   });
 });
 
-describe("unified network-location handoff", () => {
-  it("routes manual and discovered setup through the one close callback", () => {
+describe("pinned footer actions", () => {
+  it("renders exactly Browse network, Connect to server and Manage saved, after the lists", () => {
+    const footer = overlay.indexOf('<div class="locations-menu__footer">');
+    expect(footer).toBeGreaterThan(overlay.indexOf('aria-label="Known locations"'));
+    const tail = overlay.slice(footer);
+    expect(tail).toContain('data-testid="switcher-browse-network"');
+    expect(tail).toContain('data-testid="add-network-location-action"');
+    expect(tail).toContain('data-testid="switcher-manage-saved"');
+    expect(tail).toContain("Browse network");
+    expect(tail).toContain("Connect to server");
+    expect(tail).toContain("Manage saved");
+    expect(tail).toContain("handleManualNetworkLocationKey(event, addNetworkLocation)");
+    expect(tail).not.toContain('role="listbox"');
+  });
+
+  it("sends Browse network to the invoking pane through the registered command", () => {
+    expect(overlay).toContain("browseNetworkInPane(props.pane");
+    expect(model).toContain('execute("locations.browse_network", { pane })');
+  });
+});
+
+describe("shell ownership of the handoffs", () => {
+  it("keeps one typed-draft owner and adds the Manage saved handoff", () => {
     expect(overlay).toContain("onNetworkLocation: (draft: NetworkLocationDraft) => void");
     expect(overlay).toContain("confirmed = manualNetworkLocationActivation()");
-    expect(overlay).toContain("requestClose()");
     expect(overlay).toContain("routeLocationActivation(outcome");
     expect(overlay).toContain("onNetworkLocation: props.onNetworkLocation");
-    expect(overlay).not.toContain("props.onNetworkLocation(manualNetworkLocationActivation().draft)");
-  });
-
-  it("renders the native manual action after scrollable content and outside the location lists", () => {
-    const bodyEnd = overlay.indexOf('</div>\n      <div class="locations-menu__footer" hidden={serverView()}>');
-    const addButton = overlay.indexOf("<button", bodyEnd);
-    expect(bodyEnd).toBeGreaterThan(overlay.indexOf('aria-label="Discovered services"'));
-    expect(addButton).toBeGreaterThan(bodyEnd);
-    expect(overlay.slice(addButton)).toContain("Connect to server");
-    expect(overlay.slice(addButton)).toContain("onClick={addNetworkLocation}");
-    expect(overlay.slice(addButton)).toContain(
-      "handleManualNetworkLocationKey(event, addNetworkLocation)",
-    );
-    expect(overlay.slice(addButton)).not.toContain('role="listbox"');
-  });
-
-  it("uses main.tsx as the one production owner and caller of the typed draft", () => {
+    expect(overlay).toContain("props.onManageSaved");
     expect(main).toContain('import { AddNetworkLocationOverlay } from "./overlays/AddNetworkLocationOverlay"');
-    expect(main).toContain("type NetworkLocationDraft");
-    expect(main).toContain(
-      "createSignal<NetworkLocationDraft | null>(null)",
-    );
-    expect(main).toContain("onNetworkLocation={(draft) =>");
-    expect(main).toContain("setNetworkLocationDraft(draft)");
+    expect(main).toContain("createSignal<NetworkLocationDraft | null>(null)");
     expect(main.match(/<AddNetworkLocationOverlay/g)).toHaveLength(1);
-    expect(main).toContain("initialDraft={draft()}");
-    expect(main).toContain("onClose={() => setNetworkLocationDraft(null)}");
-    expect(main).toContain(
-      'handleExecutedCommand(id, undefined, { refresh: false })',
-    );
+    expect(main).toContain("onManageSaved={");
+    expect(main).toContain("setConnectionsOpen(true)");
     expect(main).not.toContain("connectionPrefill");
     expect(main).not.toContain("smbMountHost");
+  });
+
+  it("routes a doubly-mounted endpoint into the one shared mount chooser", () => {
+    expect(overlay).toContain("props.onChooseMount");
+    expect(main.match(/<MountChoiceOverlay/g)).toHaveLength(1);
   });
 });

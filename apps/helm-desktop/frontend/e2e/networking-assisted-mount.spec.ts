@@ -100,9 +100,16 @@ test.describe("add network location", () => {
       'window.__TAURI_INTERNALS__.invoke("release_networking_discovery")',
     );
 
-    await expect.poll(() => page.evaluate(`document.querySelector('[data-server-host="assist-nas.local"]') !== null`), { timeout: 20_000 }).toBe(true);
-    await page.evaluate(`document.querySelector('[data-server-host="assist-nas.local"]').click()`);
-    await page.evaluate(`document.querySelector('[data-testid="network-manual-share"]').click()`);
+    // Discovery and share entry moved to the pane's Network/Server routes;
+    // the switcher's Browse network is the way in.
+    await page.evaluate(`document.querySelector('[data-testid="switcher-browse-network"]').click()`);
+    await expect.poll(() => page.evaluate(`document.querySelector('[data-testid="catalogue-left"]') !== null`), { timeout: 20_000 }).toBe(true);
+    await page.evaluate(`document.querySelector('[data-testid="catalogue-left"] [data-testid="catalogue-view-nearby"]').click()`);
+    const assistRow = '[data-testid="catalogue-left"] [data-row-id^="ep:smb:assist-nas.local"]';
+    await expect.poll(() => page.evaluate(`document.querySelector('${assistRow}') !== null`), { timeout: 20_000 }).toBe(true);
+    await page.evaluate(`document.querySelector('${assistRow}').dispatchEvent(new MouseEvent('dblclick', {bubbles:true}))`);
+    await expect.poll(() => page.evaluate(`document.querySelector('[data-testid="catalogue-left"][data-route-kind="server"]') !== null`), { timeout: 20_000 }).toBe(true);
+    await page.evaluate(`document.querySelector('[data-testid="catalogue-manual-share"]').click()`);
     await expect.poll(() => page.evaluate(`document.querySelector('[data-testid="network-location-address"]')?.value`)).toContain(ASSISTED_HOST);
     await page.evaluate(`(() => { const share = document.querySelector('[data-testid="network-location-share"]'); share.value = ${JSON.stringify(SHARE)}; share.dispatchEvent(new InputEvent('input', {bubbles:true})); document.querySelector('[data-testid="add-network-location-overlay"] summary').click(); })()`);
     await expect.poll(() => page.evaluate(`document.querySelector('[data-testid="network-location-smb-url"]')?.textContent`)).toBe(EXPECTED_URL);

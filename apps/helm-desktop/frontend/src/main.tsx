@@ -95,6 +95,10 @@ import { initialHelpFilters, type HelpFilters } from "./overlays/help";
 import { HelpKeymapHandoff } from "./overlays/helpHandoff";
 import { FunctionKeyBar } from "./fnbar/FunctionKeyBar";
 import { fnBarHiddenFromSettings } from "./fnbar/fnBar";
+import {
+  CATALOGUE_UNAVAILABLE_COMMAND_IDS,
+  catalogueRouteUnavailableReason,
+} from "./fnbar/shortcutRoster";
 import { Toolbar } from "./toolbar/Toolbar";
 import { createActivateAtResolvedPane } from "./toolbar/toolbarPaneDispatch";
 import { toolbarMenuItems } from "./toolbar/toolbarMenu";
@@ -159,6 +163,9 @@ import {
 } from "./networking-autorun";
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { FilePanel, type RowActivateTarget } from "./panel/FilePanel";
+import { CataloguePanel, type OpenTarget } from "./panel/CataloguePanel";
+import { MountChoiceOverlay } from "./overlays/MountChoiceOverlay";
+import { ambiguousMountCandidates } from "./overlays/mountChoice";
 import { inlineRenameTestId, isRenameRow, type RenameTarget } from "./panel/inlineRename";
 import {
   applyPaneRenameKey,
@@ -186,7 +193,7 @@ import {
   type DragFeedback,
 } from "./panel/dragDropOrchestrator";
 import { PaneSplitter } from "./panel/PaneSplitter";
-import { paneRowsTestId, paneTestId } from "./panel/paneTestIds";
+import { paneDriveMenuTestId, paneRowsTestId, paneTestId } from "./panel/paneTestIds";
 import {
   completePaneSplit as completePaneSplitPersistence,
   createPaneSplitPersistence,
@@ -278,6 +285,7 @@ import {
   reportMultiRenameResult,
 } from "./multirename-autorun";
 import type {
+  CatalogueMount,
   PaneSnapshot,
   PaneSide,
   QueryResult,
@@ -389,6 +397,15 @@ function Pane(props: {
   capacityPending: boolean;
   /** Drive-menu button in the pane chrome — opens this pane's locations dropdown. */
   onDriveMenu: () => void;
+  /** Everything a Network/Server route body needs from the shell. */
+  catalogue: {
+    revision: number;
+    onBack: () => void;
+    onNetworkLocation: (draft: NetworkLocationDraft) => void;
+    onChooseMount: (pane: PaneSide, target: OpenTarget, candidates: CatalogueMount[]) => void;
+    onOpened: () => void;
+    onOpenFailure: (pane: PaneSide, target: OpenTarget, error: unknown) => void;
+  };
   /** Ctrl+Q: replace listing with quick-view in the inactive pane. */
   showQuickView: boolean;
   quickViewRevision: number;
@@ -572,10 +589,17 @@ function Pane(props: {
       >
         {(tab) => (
           <Show when={fileTabSnapshot(tab())} fallback={
-            <div class="pane__body empty-state" data-route-kind={tab().route.kind}>
-              <p class="empty-state__title">{paneRouteLabel(tab().route)}</p>
-              <p class="empty-state__hint">Network catalogue</p>
-            </div>
+            <CataloguePanel
+              route={tab().route}
+              side={props.pane.side}
+              revision={props.catalogue.revision}
+              commandGateway={coreCommands}
+              onBack={props.catalogue.onBack}
+              onNetworkLocation={props.catalogue.onNetworkLocation}
+              onChooseMount={props.catalogue.onChooseMount}
+              onOpened={props.catalogue.onOpened}
+              onOpenFailure={props.catalogue.onOpenFailure}
+            />
           }>
             {(fileTab) => (
           <Show
@@ -826,6 +850,78 @@ function App(props: AppProps) {
   const [networkingClipboard, setNetworkingClipboard] = createSignal<string | null>(null);
   const [locationsRevision, setLocationsRevision] = createSignal(0);
   const [locationsEventGeneration, setLocationsEventGeneration] = createSignal(0);
+  /** A catalogue row, addressed inside one pane's body — never globally. */
+  const catalogueRowSelector = (pane: PaneSide, id: string): string =>
+    `[data-testid="catalogue-${pane}"] [data-row-id="${CSS.escape(id)}"]`;
+  /**
+   * The one open mount chooser (N19), raised either by a row that already
+   * lists several mounts or by core's own `AmbiguousMount` refusal.
+   */
+  const [mountChoice, setMountChoice] = createSignal<{
+    title: string;
+    address: string;
+    candidates: CatalogueMount[];
+    pane: PaneSide;
+    /** Where focus goes back to — scoped to the pane that asked. */
+    focusSelector: string;
+  } | null>(null);
+  /**
+   * What a Network/Server pane body reaches the shell through.
+   *
+   * A getter, not a snapshot: `revision` must stay reactive so a
+   * `LocationsChanged` invalidation re-reads the catalogue in place.
+   */
+  /**
+   * The active pane's route kind when it is a catalogue, else null — the one
+   * place the shell asks "are file commands available here?".
+   */
+  const activeCatalogueRouteKind = (): "network" | "server" | null => {
+    const ws = workspace.error != null ? null : workspace();
+    if (ws == null) return null;
+    const pane = ws.active_side === "left" ? ws.left : ws.right;
+    const route = pane.tabs.find((tab) => tab.tab === pane.active_tab)?.route;
+    return route == null || route.kind === "file" ? null : route.kind;
+  };
+
+  const catalogueShell = {
+    get revision() {
+      return locationsRevision();
+    },
+    onBack: () => void activateShellCommand("nav.history_back"),
+    onNetworkLocation: (draft: NetworkLocationDraft) => setNetworkLocationDraft(draft),
+    onChooseMount: (pane: PaneSide, target: OpenTarget, candidates: CatalogueMount[]) =>
+      setMountChoice({
+        title: target.label,
+        address: target.address,
+        candidates,
+        // The pane that asked, not whichever pane is active by the time the
+        // modal opens.
+        pane,
+        focusSelector: catalogueRowSelector(pane, target.id),
+      }),
+    onOpened: () => {
+      handleExecutedCommand("locations.open");
+    },
+    /**
+     * A refused open. When core refused because the endpoint is mounted more
+     * than once, the refusal *is* the question — raise the chooser with the
+     * candidates core named rather than reporting a dead end.
+     */
+    onOpenFailure: (pane: PaneSide, target: OpenTarget, error: unknown) => {
+      const candidates = ambiguousMountCandidates(error);
+      if (candidates == null) {
+        setMessage(error instanceof Error ? error.message : String(error));
+        return;
+      }
+      setMountChoice({
+        title: target.label,
+        address: target.address,
+        candidates,
+        pane,
+        focusSelector: catalogueRowSelector(pane, target.id),
+      });
+    },
+  };
   const [locationsListenerReady, setLocationsListenerReady] = createSignal(false);
   const [paneCapacityPending, setPaneCapacityPending] = createSignal(true);
   const [paneCapacityRevision, setPaneCapacityRevision] = createSignal(0);
@@ -4727,6 +4823,7 @@ function App(props: AppProps) {
                   capacityRevision={paneCapacityRevision()}
                   capacityPending={paneCapacityPending()}
                   onDriveMenu={() => void driveMenuFor("left")}
+                  catalogue={catalogueShell}
                   refreshWorkspace={refreshWorkspaceForChrome}
                   showQuickView={paneShowsQuickView(
                     quickViewEnabled(),
@@ -4774,6 +4871,7 @@ function App(props: AppProps) {
                   capacityRevision={paneCapacityRevision()}
                   capacityPending={paneCapacityPending()}
                   onDriveMenu={() => void driveMenuFor("right")}
+                  catalogue={catalogueShell}
                   refreshWorkspace={refreshWorkspaceForChrome}
                   showQuickView={paneShowsQuickView(
                     quickViewEnabled(),
@@ -4938,8 +5036,6 @@ function App(props: AppProps) {
         <LocationsOverlay
           pane={locationsPane()}
           locationsRevision={locationsRevision()}
-          onLoaded={() => setPaneCapacityRevision((revision) => revision + 1)}
-          onMutation={(commandId) => handleExecutedCommand(commandId)}
           onConfirm={(commandId) => {
             setLocationsOpen(false);
             handleExecutedCommand(commandId);
@@ -4947,6 +5043,23 @@ function App(props: AppProps) {
           onNetworkLocation={(draft) => {
             setLocationsOpen(false);
             setNetworkLocationDraft(draft);
+          }}
+          onManageSaved={() => {
+            setLocationsOpen(false);
+            setConnectionsOpen(true);
+          }}
+          onChooseMount={(row, candidates) => {
+            const pane = locationsPane();
+            setLocationsOpen(false);
+            setMountChoice({
+              title: row.label,
+              address: row.detail,
+              candidates,
+              pane,
+              // The menu is gone by then; focus returns to the button that
+              // opened it, in the pane that invoked it.
+              focusSelector: `[data-testid="${paneDriveMenuTestId(pane)}"]`,
+            });
           }}
           onCancel={() => setLocationsOpen(false)}
         />
@@ -5023,6 +5136,20 @@ function App(props: AppProps) {
             source={() => renderedFileSource(resolveActiveSide())}
             folder={() => fileToolFolder()}
             onClose={() => closeFileToolOverlay()}
+          />
+        )}
+      </Show>
+      <Show when={mountChoice()}>
+        {(request) => (
+          <MountChoiceOverlay
+            title={request().title}
+            address={request().address}
+            candidates={request().candidates}
+            pane={request().pane}
+            returnFocus={() =>
+              document.querySelector<HTMLElement>(request().focusSelector)?.focus()}
+            onOpened={() => handleExecutedCommand("locations.open")}
+            onClose={() => setMountChoice(null)}
           />
         )}
       </Show>
@@ -5147,6 +5274,11 @@ function App(props: AppProps) {
       <Show when={!fnBarHidden()}>
         <FunctionKeyBar
           commands={fnBarCommands() ?? []}
+          unavailableIds={activeCatalogueRouteKind() == null ? undefined : CATALOGUE_UNAVAILABLE_COMMAND_IDS}
+          unavailableReason={(() => {
+            const kind = activeCatalogueRouteKind();
+            return kind == null ? undefined : catalogueRouteUnavailableReason(kind);
+          })()}
           onActivate={(id) => void activateShellCommand(id)}
         />
       </Show>

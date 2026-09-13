@@ -36,10 +36,10 @@ unchanged.
 
 ## 5. Build the desktop browsing surfaces
 
-- [ ] 5.1 Replace the expanded Locations network browser with a compact This device/Saved/Other connected switcher and pinned Browse network/Connect/Manage actions, preserving Alt+F1/F2 targets.
-- [ ] 5.2 Render Network and Server in pane tabs with compact columns, stable focus, context menu, filter, Back and Refresh; remove row-expanded actions and catalogue capacity tracks.
-- [ ] 5.3 Implement empty/partial/error/unsupported views, known-share retention and exact mount choice; wire every action through the existing gateway and platform capability results.
-- [ ] 5.4 Adapt 25/50/75 percent splits, 1024×768 and 1280×800, long names, themes, density/icon settings, enlarged text and reduced motion; prove keyboard focus and screen-reader state labels.
+- [x] 5.1 Replace the expanded Locations network browser with a compact This device/Saved/Other connected switcher and pinned Browse network/Connect/Manage actions, preserving Alt+F1/F2 targets.
+- [x] 5.2 Render Network and Server in pane tabs with compact columns, stable focus, context menu, filter, Back and Refresh; remove row-expanded actions and catalogue capacity tracks.
+- [x] 5.3 Implement empty/partial/error/unsupported views, known-share retention and exact mount choice; wire every action through the existing gateway and platform capability results.
+- [x] 5.4 Adapt 25/50/75 percent splits, 1024×768 and 1280×800, long names, themes, density/icon settings, enlarged text and reduced motion; prove keyboard focus and screen-reader state labels.
 
 ## 6. Verify, document and finish
 

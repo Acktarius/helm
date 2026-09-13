@@ -6,7 +6,7 @@ const panel = readFileSync(new URL("./FilePanel.tsx", import.meta.url), "utf8");
 const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
 const api = readFileSync(new URL("../api.ts", import.meta.url), "utf8");
 const overlay = readFileSync(new URL("../overlays/LocationsOverlay.tsx", import.meta.url), "utf8");
-const locationsFlow = readFileSync(new URL("../overlays/locations.ts", import.meta.url), "utf8");
+const switcher = readFileSync(new URL("../overlays/locationsSwitcher.ts", import.meta.url), "utf8");
 const orchestrator = readFileSync(new URL("./filePanelSortOrchestrator.ts", import.meta.url), "utf8");
 const styles = readFileSync(new URL("../styles/base.css", import.meta.url), "utf8");
 const webkit = readFileSync(new URL("../../e2e/pane-capacity.spec.ts", import.meta.url), "utf8");
@@ -115,22 +115,32 @@ describe("FilePanel capacity production wiring", () => {
     expect(hydrationBlock.match(/setPaneCapacityRevision\(/g) ?? []).toHaveLength(1);
     expect(hydrationBlock).toContain('console.error("could not hydrate pane capacity", error)');
     expect(main).toContain("const [workspace, { refetch }] = createResource(loadWorkspace)");
-    const menuFlow = overlay.indexOf("void loadLocationMenuFlow({");
-    const onBase = overlay.indexOf("onBase: (loaded) => {", menuFlow);
-    const onLoaded = overlay.indexOf("props.onLoaded()", onBase);
-    const cachedRefresh = overlay.indexOf("}, discoveryRefresh, loadLocationMenu)", onLoaded);
-    expect(menuFlow).toBeGreaterThan(-1);
-    expect(onBase).toBeGreaterThan(menuFlow);
-    expect(onLoaded).toBeGreaterThan(onBase);
-    expect(cachedRefresh).toBeGreaterThan(onLoaded);
-    expect(locationsFlow.indexOf("sink.onBase(base)")).toBeLessThan(
-      locationsFlow.indexOf("await discovery.refresh()"),
-    );
+    // The Locations menu used to be a second capacity trigger: it ran
+    // `locations.list { refresh: true }`, which re-measured drives, and then
+    // told the shell to re-read through `onLoaded`. Task 5.1 removed that
+    // refresh (the switcher must cost nothing to open), so the announcement
+    // went with it — there is no longer anything newer to pick up.
+    expect(switcher).not.toContain('execute("locations.list"');
+    expect(switcher).not.toContain("hydratePaneCapacity");
+    expect(switcher.match(/gateway\.execute\("([^"]+)"/g) ?? []).toEqual([
+      'gateway.execute("locations.open"',
+      'gateway.execute("connections.connect"',
+      'gateway.execute("locations.browse_network"',
+    ]);
+    expect(overlay).toContain("loadSwitcherSnapshot");
+    expect(overlay).not.toContain("onLoaded");
+    // What still drives pane capacity, and it is the path FilePanel uses
+    // today: one startup hydration bumps `capacityRevision`, and the panel's
+    // own effect answers it with `sortOrchestrator.refreshChrome()` — the
+    // same `Query::PaneChrome` read every navigation, sort and filter makes,
+    // so the footer keeps tracking its tab's location with no menu involved.
+    expect(main).toContain("void runPaneCapacityHydration({");
+    expect(panel).toContain("createEffect(on(capacityRevision, async (revision) => {");
+    expect(panel).toContain("await sortOrchestrator.refreshChrome();");
     expect(main).toContain("const [paneCapacityPending, setPaneCapacityPending] = createSignal(true)");
     expect(main).toContain("const [paneCapacityRevision, setPaneCapacityRevision] = createSignal(0)");
     expect(main.match(/capacityRevision=\{paneCapacityRevision\(\)\}/g) ?? []).toHaveLength(2);
     expect(main.match(/capacityPending=\{paneCapacityPending\(\)\}/g) ?? []).toHaveLength(2);
-    expect(main).toContain("onLoaded={() => setPaneCapacityRevision((revision) => revision + 1)}");
     expect(panel).toContain("paneCapacityPresentation(chrome()?.capacity, capacityPending())");
     expect(panel).toContain("const [settledCapacityRevision, setSettledCapacityRevision] = createSignal(capacityRevision())");
     expect(panel).toContain("props.capacityPending || capacityRevision() !== settledCapacityRevision()");

@@ -93,3 +93,27 @@ export function shortcutRosterButtons(
     };
   });
 }
+
+/**
+ * The roster ids core refuses on a Network or Server route.
+ *
+ * Core is the authority — `CoreError::NotFileRoute` is what actually stops
+ * these — but a shortcut bar that still draws them as enabled teaches the
+ * wrong thing and costs a round trip to find out. These are the file-mutation
+ * and file-content commands; navigation, search and the palette stay live.
+ */
+export const CATALOGUE_UNAVAILABLE_COMMAND_IDS: readonly ShortcutRosterCommandId[] = [
+  "view.open",
+  "file.edit",
+  "file.copy",
+  "file.move",
+  "file.mkdir",
+  "file.trash",
+];
+
+/** Why the bar shows them disabled, in the words the route justifies. */
+export function catalogueRouteUnavailableReason(routeKind: "network" | "server"): string {
+  return routeKind === "server"
+    ? "Not available on a server's share list"
+    : "Not available on a network location list";
+}
