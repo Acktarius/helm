@@ -266,6 +266,8 @@ impl Workspace {
             &mut next_tab_id,
         )?;
 
+        let (share_browse_tx, share_browse_rx) = std::sync::mpsc::channel();
+        let (open_tx, open_rx) = std::sync::mpsc::channel();
         let mut ws = Self {
             file_tools: super::file_tools::FileTools::default(),
             left,
@@ -286,6 +288,15 @@ impl Workspace {
             discovery: Arc::new(helm_platform::discovery::LanDiscoveryProbe::new()),
             smb_network: Arc::new(helm_platform::smb_network::OsSmbNetwork::new()),
             share_browses: Default::default(),
+            share_browse_pending: Default::default(),
+            share_browse_tx,
+            share_browse_rx,
+            share_browse_outstanding: 0,
+            open_tx,
+            open_rx,
+            open_outstanding: 0,
+            reported_opens: Vec::new(),
+            open_abandoned: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             discovered_locations: super::locations::DiscoveryState::default(),
             continuous_discovery: None,
             connection_store: None,
@@ -475,6 +486,7 @@ impl Workspace {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
+        self.abandon_bounded_operations();
         self.stop_continuous_discovery();
         self.flush_session_on_drop();
     }

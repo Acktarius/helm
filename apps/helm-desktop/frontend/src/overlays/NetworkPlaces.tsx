@@ -4,7 +4,7 @@ import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import type { LocationStripItem } from "../panel/paneLocations";
 import type { ExecutedPane } from "../keys/resolver";
 import type { NetworkLocationDraft } from "./addNetworkLocation";
-import { createNetworkBrowser, filterNetworkShares, restoreNetworkShareFocus, shareSetupDraft, type NetworkBrowserState, type ShareAction } from "./networkShares";
+import { createNetworkBrowser, filterNetworkShares, isServerBrowsing, restoreNetworkShareFocus, shareSetupDraft, type NetworkBrowserState, type ShareAction } from "./networkShares";
 
 interface NetworkPlacesProps {
   pane: ExecutedPane;
@@ -194,13 +194,13 @@ export function NetworkPlaces(props: NetworkPlacesProps) {
         {(current) => {
           const server = current;
           return <>
-            <Show when={state().browsing === server.host}><p class="locations-menu__status" role="status">Loading shares… Known shares remain available.</p></Show>
+            <Show when={state().browsing === server.host || isServerBrowsing(state().snapshot, server.host)}><p class="locations-menu__status" role="status">Loading shares… Known shares remain available.</p></Show>
             <Show when={server.browse?.error}><p class="locations-menu__error" role="alert">{server.browse?.error} Retry with Refresh or enter a share name.</p></Show>
             <Show when={server.truncated || server.browse?.truncated}><p class="locations-menu__status">Only some shares are shown. Filter these results or enter a known share name.</p></Show>
             <ul class="locations-menu__list" aria-label={`${server.host} shares`}>
               <For each={filterNetworkShares(server, filter())}>{(share) => <ShareRow share={share} />}</For>
             </ul>
-            <Show when={filterNetworkShares(server, filter()).length === 0 && !state().browsing}>
+            <Show when={filterNetworkShares(server, filter()).length === 0 && !state().browsing && !isServerBrowsing(state().snapshot, server.host)}>
               <p class="locations-menu__status">{filter() ? "No shares match this filter." : server.browse?.error ? "No known shares. Enter a share name to connect." : "No shares listed. Enter a share name to connect."}</p>
             </Show>
           </>;
@@ -210,7 +210,7 @@ export function NetworkPlaces(props: NetworkPlacesProps) {
         <button type="button" class="shell-overlay__btn" data-location-focus data-testid="network-manual-share" disabled={state().busyShare != null || props.disabled}
           onClick={() => props.onSetup({ type: "smb", host: host()!, share: "", intent: "connect", focusField: "share" })}>Enter share name</button>
         <button type="button" class="shell-overlay__btn" data-location-focus data-testid="network-refresh"
-          disabled={state().browsing != null || !state().snapshot?.browse_supported || !server()}
+          disabled={state().browsing != null || (host() != null && isServerBrowsing(state().snapshot, host()!)) || !state().snapshot?.browse_supported || !server()}
           onClick={() => { const current = server(); if (current) void browser.browse(current); }}>Refresh</button>
       </div>
       <Show when={state().snapshot && !state().snapshot!.browse_supported}>

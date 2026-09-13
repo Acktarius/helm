@@ -95,11 +95,13 @@ pub use viewer::{
 pub use workspace::{
     commands::build_registry, merge_pending_executable_launch, normalize_discovered_result,
     AutoReconnectOptions, AutoReconnectReport, ContinuousDiscoveryOptions, CursorReconciliation,
-    DiscoverServicesResult, EventBus, EventSubscription, History, Hotlist, HotlistEntry,
+    DiscoverServicesResult, DiscoveryCompletion, DiscoveryObservations, DiscoveryRoundStatus,
+    EventBus, EventSubscription, History, Hotlist, HotlistEntry, OpenIntent, OpenOutcome,
     OperationReconciliation, PaneColumn, PendingExecutableLaunch, ReconciliationOutcome,
-    SessionTabRestoreFailure, Tab, TabId, TaggedEvent, Workspace, WorkspaceEvent,
-    WorkspaceRestoreReport, MAX_CAPTURED_OPERATIONS, MAX_CAPTURED_SOURCES,
-    MAX_DISCOVERED_LOCATIONS, MAX_DISCOVERY_ERRORS,
+    RetainedObservation, SessionTabRestoreFailure, SubscriberId, Tab, TabId, TaggedEvent,
+    Workspace, WorkspaceEvent, WorkspaceRestoreReport, MAX_CAPTURED_OPERATIONS,
+    MAX_CAPTURED_SOURCES, MAX_DISCOVERED_LOCATIONS, MAX_DISCOVERY_ERRORS,
+    MAX_DISCOVERY_SUBSCRIBERS, MAX_OPEN_SETTLE, MAX_REPORTED_OPENS, MAX_SHARE_BROWSE_SETTLE,
 };
 
 #[cfg(test)]

@@ -11,6 +11,7 @@
 //! invalidations for desktop consumers. Both paths return connect/mount
 //! *candidates* without registering Locations; CLI discovery remains one-shot.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -20,6 +21,7 @@ use helm_platform::discovery::DiscoveryError;
 use helm_platform::drives::{DriveAccess, DriveCache};
 use helm_vfs::{SftpConnectOptions, SftpProvider, VPath, VfsProvider};
 
+use crate::clock::Clock;
 use crate::command::PaneSide;
 use crate::error::{CoreError, Result};
 use crate::locations::{
@@ -84,10 +86,124 @@ impl ContinuousDiscoveryOptions {
     }
 }
 
+/// One endpoint discovery has observed, with the rounds that bracket it.
+///
+/// Retained across rounds so a vanished advertisement becomes "previously
+/// seen" rather than silently disappearing. Keyed by canonical endpoint
+/// (kind, host, port) so a changed friendly label never forks an entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetainedObservation {
+    /// Latest candidate mapping for this endpoint.
+    pub candidate: DiscoveredLocationCandidate,
+    /// Round this endpoint was first observed in.
+    pub first_seen_round: u64,
+    /// Latest round this endpoint was observed in.
+    pub last_seen_round: u64,
+    /// Workspace-clock milliseconds at the first observation.
+    pub first_seen_ms: u64,
+    /// Workspace-clock milliseconds at the latest observation.
+    pub last_seen_ms: u64,
+}
+
+/// Identifies one view holding refresh interest in the shared worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SubscriberId(pub u64);
+
+/// Maximum number of views that may hold refresh interest at once.
+pub const MAX_DISCOVERY_SUBSCRIBERS: usize = 64;
+
+/// Bounded browse budget for one explicit refresh round.
+const REFRESH_BROWSE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// What the shared discovery worker is doing, and how the last round ended.
+///
+/// These are distinct on purpose: an empty success is not a failure, a partial
+/// failure is not an outage, and a missing helper is not an empty network.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum DiscoveryRoundStatus {
+    /// Discovery has not run yet in this workspace.
+    #[default]
+    Idle,
+    /// A bounded round is in flight.
+    Looking {
+        /// Workspace-clock milliseconds the round started at.
+        since_ms: u64,
+    },
+    /// The round finished with no failures.
+    Complete {
+        /// Workspace-clock milliseconds the round finished at.
+        at_ms: u64,
+        /// True when the round observed nothing — a success, not an outage.
+        empty: bool,
+    },
+    /// Some service types failed; the rest succeeded and are retained.
+    Partial {
+        /// Workspace-clock milliseconds the round finished at.
+        at_ms: u64,
+        /// The typed failures, bounded by [`MAX_DISCOVERY_ERRORS`].
+        errors: Vec<DiscoveryError>,
+    },
+    /// Nothing could be browsed and nothing is retained — a missing helper.
+    Unavailable {
+        /// Workspace-clock milliseconds the round finished at.
+        at_ms: u64,
+        /// Short actionable explanation.
+        reason: String,
+    },
+}
+
+/// One finished round delivered to a subscriber that still wants it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveryCompletion {
+    /// The round this completion describes.
+    pub round: u64,
+    /// How that round ended.
+    pub status: DiscoveryRoundStatus,
+}
+
+/// Bounded retained discovery observations plus the round they were taken in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiscoveryObservations {
+    /// Number of completed rounds; zero means discovery has never run.
+    pub round: u64,
+    /// Retained endpoints, bounded by [`MAX_DISCOVERED_LOCATIONS`].
+    pub retained: Vec<RetainedObservation>,
+    /// What the worker is doing, and how the last round ended.
+    pub status: DiscoveryRoundStatus,
+    /// True only when endpoints were actually dropped by a bound — a source
+    /// that fills a cap exactly has lost nothing and must not claim otherwise.
+    pub truncated: bool,
+}
+
 #[derive(Debug, Default)]
 struct DiscoveryStateInner {
     result: DiscoverServicesResult,
     generation: u64,
+    observations: DiscoveryObservations,
+    /// Views waiting on the one in-flight explicit round, if any.
+    pending: Option<BTreeSet<SubscriberId>>,
+    /// Finished rounds a subscriber has not collected yet (at most one each).
+    completions: BTreeMap<SubscriberId, DiscoveryCompletion>,
+    /// Reference point for the monotonic millisecond readings above.
+    origin: Option<Instant>,
+}
+
+/// Who asked for a round. Explicit rounds own the subscriber bookkeeping;
+/// background rounds only contribute observations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RoundSource {
+    /// One coalesced round a view asked for through `request_discovery_refresh`.
+    Explicit,
+    /// The shared continuous worker, or a producer publishing candidates.
+    Background,
+}
+
+fn observation_key(candidate: &DiscoveredLocationCandidate) -> (u8, String, u16) {
+    (
+        discovered_kind_order(candidate.kind),
+        normalized_discovery_host(&candidate.host),
+        candidate.port,
+    )
 }
 
 #[derive(Debug, Clone, Default)]
@@ -100,8 +216,73 @@ impl DiscoveryState {
         lock_or_recover(&self.inner).result.clone()
     }
 
-    fn replace_if_changed(&self, result: DiscoverServicesResult) -> Option<u64> {
+    fn observations(&self) -> DiscoveryObservations {
+        lock_or_recover(&self.inner).observations.clone()
+    }
+
+    /// Merge one completed round into the bounded retained observations.
+    ///
+    /// Every round is observed, including one that changed nothing: that is
+    /// what keeps `last_seen_round` honest for an endpoint still advertising.
+    fn observe(
+        state: &mut DiscoveryStateInner,
+        result: &DiscoverServicesResult,
+        now_ms: u64,
+        round_truncated: bool,
+    ) {
+        let round = state.observations.round.saturating_add(1);
+        state.observations.round = round;
+        for candidate in &result.candidates {
+            let key = observation_key(candidate);
+            match state
+                .observations
+                .retained
+                .iter_mut()
+                .find(|seen| observation_key(&seen.candidate) == key)
+            {
+                Some(seen) => {
+                    seen.candidate = candidate.clone();
+                    seen.last_seen_round = round;
+                    seen.last_seen_ms = now_ms;
+                }
+                None => state.observations.retained.push(RetainedObservation {
+                    candidate: candidate.clone(),
+                    first_seen_round: round,
+                    last_seen_round: round,
+                    first_seen_ms: now_ms,
+                    last_seen_ms: now_ms,
+                }),
+            }
+        }
+        // Oldest observations lose first when the bound is reached.
+        state.observations.truncated = round_truncated;
+        if state.observations.retained.len() > MAX_DISCOVERED_LOCATIONS {
+            state.observations.truncated = true;
+            state
+                .observations
+                .retained
+                .sort_by(|left, right| right.last_seen_round.cmp(&left.last_seen_round));
+            state
+                .observations
+                .retained
+                .truncate(MAX_DISCOVERED_LOCATIONS);
+        }
+        state.observations.retained.sort_by(|left, right| {
+            observation_key(&left.candidate).cmp(&observation_key(&right.candidate))
+        });
+    }
+
+    fn record_round(
+        &self,
+        result: DiscoverServicesResult,
+        truncated: bool,
+        clock: &dyn Clock,
+        source: RoundSource,
+    ) -> Option<u64> {
         let mut state = lock_or_recover(&self.inner);
+        let now_ms = Self::now_ms(&mut state, clock);
+        Self::observe(&mut state, &result, now_ms, truncated);
+        Self::settle(&mut state, &result, now_ms, source);
         if state.result == result {
             return None;
         }
@@ -110,16 +291,141 @@ impl DiscoveryState {
         Some(state.generation)
     }
 
-    fn replace_and_publish(
+    fn record_round_and_publish(
         &self,
         result: DiscoverServicesResult,
+        truncated: bool,
+        clock: &dyn Clock,
+        source: RoundSource,
         events: &Sender<crate::workspace::TaggedEvent>,
     ) {
         let mut state = lock_or_recover(&self.inner);
+        let now_ms = Self::now_ms(&mut state, clock);
+        Self::observe(&mut state, &result, now_ms, truncated);
+        Self::settle(&mut state, &result, now_ms, source);
         if state.result == result {
             return;
         }
         state.result = result;
+        state.generation = state.generation.saturating_add(1);
+        let _ = events.send(crate::workspace::TaggedEvent::LocationsChanged {
+            generation: state.generation,
+        });
+    }
+
+    /// Monotonic milliseconds from a workspace-owned origin, so snapshots
+    /// carry a comparable reading instead of a process-local `Instant`.
+    fn now_ms(state: &mut DiscoveryStateInner, clock: &dyn Clock) -> u64 {
+        let now = clock.now();
+        let origin = *state.origin.get_or_insert(now);
+        u64::try_from(now.saturating_duration_since(origin).as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Classify a finished round.
+    ///
+    /// An explicit round owns the status and hands itself to every subscriber
+    /// still waiting. A background round contributes observations and may
+    /// describe the status only when no explicit round is in flight — it must
+    /// never complete, reset, or steal the subscribers of one that is.
+    fn settle(
+        state: &mut DiscoveryStateInner,
+        result: &DiscoverServicesResult,
+        now_ms: u64,
+        source: RoundSource,
+    ) {
+        let status = if result.errors.is_empty() {
+            DiscoveryRoundStatus::Complete {
+                at_ms: now_ms,
+                empty: result.candidates.is_empty(),
+            }
+        } else if result.candidates.is_empty() {
+            // Every browse failed in THIS round. Rows retained from earlier
+            // rounds stay, as previously seen — they are not evidence that
+            // this round partly succeeded.
+            let reason = result
+                .errors
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ");
+            DiscoveryRoundStatus::Unavailable {
+                at_ms: now_ms,
+                reason,
+            }
+        } else {
+            DiscoveryRoundStatus::Partial {
+                at_ms: now_ms,
+                errors: result.errors.clone(),
+            }
+        };
+        if source == RoundSource::Background {
+            if state.pending.is_none() {
+                state.observations.status = status;
+            }
+            return;
+        }
+        state.observations.status = status.clone();
+        let completion = DiscoveryCompletion {
+            round: state.observations.round,
+            status,
+        };
+        for subscriber in state.pending.take().unwrap_or_default() {
+            state.completions.insert(subscriber, completion.clone());
+        }
+    }
+
+    /// Join the in-flight round, or claim the right to start one.
+    ///
+    /// `Ok(true)` means this caller must run the probe; `Ok(false)` means an
+    /// existing round already covers it, so no second probe is made.
+    fn join_or_begin(&self, subscriber: SubscriberId, clock: &dyn Clock) -> Result<bool> {
+        let mut state = lock_or_recover(&self.inner);
+        if let Some(pending) = state.pending.as_ref() {
+            if pending.len() >= MAX_DISCOVERY_SUBSCRIBERS && !pending.contains(&subscriber) {
+                return Err(CoreError::Ops(
+                    "too many views are waiting on discovery; close one and retry".to_owned(),
+                ));
+            }
+            if let Some(pending) = state.pending.as_mut() {
+                pending.insert(subscriber);
+            }
+            return Ok(false);
+        }
+        let since_ms = Self::now_ms(&mut state, clock);
+        state.pending = Some(BTreeSet::from([subscriber]));
+        state.observations.status = DiscoveryRoundStatus::Looking { since_ms };
+        Ok(true)
+    }
+
+    /// Give up the claim when the round could not actually be started.
+    fn abandon_round(&self) {
+        let mut state = lock_or_recover(&self.inner);
+        state.pending = None;
+        state.observations.status = DiscoveryRoundStatus::Idle;
+    }
+
+    /// Detach one view: the round continues, but its result is no longer this
+    /// view's to act on.
+    fn detach(&self, subscriber: SubscriberId) {
+        let mut state = lock_or_recover(&self.inner);
+        if let Some(pending) = state.pending.as_mut() {
+            pending.remove(&subscriber);
+        }
+        state.completions.remove(&subscriber);
+    }
+
+    fn take_completion(&self, subscriber: SubscriberId) -> Option<DiscoveryCompletion> {
+        lock_or_recover(&self.inner).completions.remove(&subscriber)
+    }
+
+    /// Bump the shared locations generation and publish one invalidation.
+    ///
+    /// Used by producers that change *locations-shaped* facts without running
+    /// a discovery round (a finished share browse). Consumers treat
+    /// `LocationsChanged` as "re-query", so one monotonic generation stream
+    /// keeps them from having to reconcile two counters.
+    pub(super) fn publish_invalidation(&self, events: &Sender<crate::workspace::TaggedEvent>) {
+        let mut state = lock_or_recover(&self.inner);
         state.generation = state.generation.saturating_add(1);
         let _ = events.send(crate::workspace::TaggedEvent::LocationsChanged {
             generation: state.generation,
@@ -387,8 +693,8 @@ impl Workspace {
     /// secret-free connect target; unsupported providers remain advisory.
     pub fn discover_services(&mut self, timeout_ms: u64) -> DiscoverServicesResult {
         let snapshot = self.discovery.browse(Duration::from_millis(timeout_ms));
-        let result = normalize_discovery(snapshot, &self.drives);
-        self.publish_discovered_locations(result.clone());
+        let (result, truncated) = normalize_discovery(snapshot, &self.drives);
+        self.publish_round(result.clone(), truncated);
         result
     }
 
@@ -397,14 +703,88 @@ impl Workspace {
     /// The workspace still owns ordering, deduplication, bounds, and change
     /// notification, just as it does for [`Self::discover_services`].
     pub fn publish_discovered_locations(&mut self, result: DiscoverServicesResult) {
-        let result = normalize_discovered_result(result);
-        self.discovered_locations
-            .replace_and_publish(result, &self.global_event_sender());
+        let (result, truncated) = normalize_counted(result);
+        self.publish_round(result, truncated);
+    }
+
+    /// Record one already-normalized round, carrying its measured truncation.
+    fn publish_round(&mut self, result: DiscoverServicesResult, truncated: bool) {
+        let clock = Arc::clone(&self.clock);
+        self.discovered_locations.record_round_and_publish(
+            result,
+            truncated,
+            clock.as_ref(),
+            RoundSource::Background,
+            &self.global_event_sender(),
+        );
     }
 
     /// Read the latest discovery result without calling the probe.
     pub fn discovered_locations(&self) -> DiscoverServicesResult {
         self.discovered_locations.snapshot()
+    }
+
+    /// Read the bounded retained discovery observations without probing.
+    pub fn discovery_observations(&self) -> DiscoveryObservations {
+        self.discovered_locations.observations()
+    }
+
+    /// Ask for one bounded discovery round on behalf of `subscriber`.
+    ///
+    /// While a round is in flight, further requests join it instead of
+    /// starting a second probe. Discovery only observes: it never
+    /// authenticates, mounts, or enumerates shares.
+    ///
+    /// # Errors
+    /// [`CoreError::Ops`] when too many views already wait on a round, or
+    /// when the operating system refuses the worker thread.
+    pub fn request_discovery_refresh(&mut self, subscriber: SubscriberId) -> Result<()> {
+        let state = self.discovered_locations.clone();
+        if !state.join_or_begin(subscriber, self.clock.as_ref())? {
+            return Ok(());
+        }
+        let probe = Arc::clone(&self.discovery);
+        let drives = self.drives.clone();
+        let clock = Arc::clone(&self.clock);
+        let events = self.global_event_sender();
+        let spawned = thread::Builder::new()
+            .name("helm-discovery-refresh".to_owned())
+            .spawn(move || {
+                let snapshot = probe.browse(REFRESH_BROWSE_TIMEOUT);
+                let (result, truncated) = normalize_discovery(snapshot, &drives);
+                state.record_round_and_publish(
+                    result,
+                    truncated,
+                    clock.as_ref(),
+                    RoundSource::Explicit,
+                    &events,
+                );
+            });
+        match spawned {
+            Ok(_join) => Ok(()),
+            Err(err) => {
+                self.discovered_locations.abandon_round();
+                Err(CoreError::Ops(format!(
+                    "could not start a discovery round: {err}"
+                )))
+            }
+        }
+    }
+
+    /// Drop `subscriber`'s interest in the pending round.
+    ///
+    /// The round itself continues for every other view; this one simply can no
+    /// longer collect it, so a cancelled search cannot drive navigation.
+    pub fn stop_discovery_interest(&mut self, subscriber: SubscriberId) {
+        self.discovered_locations.detach(subscriber);
+    }
+
+    /// Collect `subscriber`'s finished round exactly once, if it still owns one.
+    pub fn take_discovery_completion(
+        &mut self,
+        subscriber: SubscriberId,
+    ) -> Option<DiscoveryCompletion> {
+        self.discovered_locations.take_completion(subscriber)
     }
 
     /// Start the opt-in continuous discovery worker once for this workspace.
@@ -425,12 +805,13 @@ impl Workspace {
         let probe = Arc::clone(&self.discovery);
         let drives = self.drives.clone();
         let state = self.discovered_locations.clone();
+        let clock = Arc::clone(&self.clock);
         let events = self.global_event_sender();
         let options = options.bounded();
         let join = thread::Builder::new()
             .name("helm-discovery".to_owned())
             .spawn(move || {
-                run_continuous_discovery(probe, drives, state, events, stop_rx, options)
+                run_continuous_discovery(probe, drives, state, clock, events, stop_rx, options)
             })?;
         self.continuous_discovery = Some(ContinuousDiscoveryWorker {
             stop,
@@ -449,7 +830,7 @@ impl Workspace {
 fn normalize_discovery(
     snapshot: helm_platform::discovery::DiscoverySnapshot,
     drives: &DriveCache,
-) -> DiscoverServicesResult {
+) -> (DiscoverServicesResult, bool) {
     // Classification reads the existing snapshot only. Probing here would
     // warm the workspace drive cache as a side effect of discovery and
     // skip the desktop's e2e capacity-hydration gate.
@@ -462,10 +843,24 @@ fn normalize_discovery(
         .collect();
     let candidates = candidates_from_services(&snapshot.services, &network);
 
-    normalize_discovered_result(DiscoverServicesResult {
+    normalize_counted(DiscoverServicesResult {
         candidates,
         errors: snapshot.errors,
     })
+}
+
+/// Normalize, and report whether the candidate cap actually dropped anything.
+///
+/// Sorting and deduplication are idempotent, so running them here first lets
+/// the count be compared against the bound honestly: a result that fills the
+/// cap exactly has lost nothing.
+fn normalize_counted(mut result: DiscoverServicesResult) -> (DiscoverServicesResult, bool) {
+    result.candidates.sort_by(candidate_order);
+    result
+        .candidates
+        .dedup_by(|left, right| candidate_key(left) == candidate_key(right));
+    let truncated = result.candidates.len() > MAX_DISCOVERED_LOCATIONS;
+    (normalize_discovered_result(result), truncated)
 }
 
 /// Apply the shared deterministic ordering, identity dedupe, and result caps
@@ -491,6 +886,7 @@ fn run_continuous_discovery(
     probe: Arc<dyn helm_platform::discovery::DiscoveryProbe>,
     drives: DriveCache,
     state: DiscoveryState,
+    clock: Arc<dyn Clock>,
     events: Sender<crate::workspace::TaggedEvent>,
     stop: Receiver<()>,
     options: ContinuousDiscoveryOptions,
@@ -503,8 +899,13 @@ fn run_continuous_discovery(
         }
 
         let snapshot = probe.browse(options.browse_timeout);
-        let normalized = normalize_discovery(snapshot, &drives);
-        if let Some(generation) = state.replace_if_changed(normalized) {
+        let (normalized, truncated) = normalize_discovery(snapshot, &drives);
+        if let Some(generation) = state.record_round(
+            normalized,
+            truncated,
+            clock.as_ref(),
+            RoundSource::Background,
+        ) {
             pending_event = Some((generation, Instant::now() + options.event_debounce));
         }
 

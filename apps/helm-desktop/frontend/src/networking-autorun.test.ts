@@ -80,12 +80,26 @@ describe("networking autorun verdict", () => {
       left: {
         side: "left",
         active_tab: 1,
-        tabs: [{ tab: 1, path: "/left", sort_key: "Name", sort_direction: "Asc", total: 1 }],
+        tabs: [{
+          tab: 1,
+          route: { kind: "file", path: "/left" },
+          path: "/left",
+          sort_key: "Name",
+          sort_direction: "Asc",
+          total: 1,
+        }],
       },
       right: {
         side: "right",
         active_tab: 2,
-        tabs: [{ tab: 2, path: "/right", sort_key: "Name", sort_direction: "Asc", total: 1 }],
+        tabs: [{
+          tab: 2,
+          route: { kind: "file", path: "/right" },
+          path: "/right",
+          sort_key: "Name",
+          sort_direction: "Asc",
+          total: 1,
+        }],
       },
     } as WorkspaceSnapshot;
     const connections = [{
@@ -115,7 +129,14 @@ describe("networking autorun verdict", () => {
       7,
       {
         ...workspace,
-        left: { ...workspace.left, tabs: [{ ...workspace.left.tabs[0]!, path: "/changed" }] },
+        left: {
+          ...workspace.left,
+          tabs: [{
+            ...workspace.left.tabs[0]!,
+            route: { kind: "file", path: "/changed" },
+            path: "/changed",
+          }],
+        },
       },
       connections,
     ))).toBe(false);

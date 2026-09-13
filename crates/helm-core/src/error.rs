@@ -146,6 +146,21 @@ pub enum CoreError {
     /// registry (drive cache mapping). The pane path is left unchanged.
     #[error("no location is registered under id `{0}`")]
     UnknownLocation(String),
+    /// An open addressed by host/share resolved to more than one mounted
+    /// instance. Core never picks one: the caller must open a concrete
+    /// `location_id` from `candidates`.
+    #[error(
+        "share `{share}` on `{host}` is mounted {} times; choose one mount and open it by location id",
+        candidates.len()
+    )]
+    AmbiguousMount {
+        /// Requested SMB server.
+        host: String,
+        /// Requested share name.
+        share: String,
+        /// Every listed mount instance, with the details a chooser needs.
+        candidates: Vec<helm_api::CatalogueMount>,
+    },
     /// `locations.connect` had no explicit password and no keychain entry.
     #[error("no credential found for SFTP account `{0}`")]
     CredentialMissing(String),
@@ -859,6 +874,13 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::UnknownLocation,
             Some(id.clone()),
             Some("re-run locations.list and pick a current id"),
+        ),
+        CoreError::AmbiguousMount { candidates, .. } => (
+            Kind::AmbiguousMount {
+                candidates: candidates.clone(),
+            },
+            None,
+            Some("open one of the listed mounts by its location id"),
         ),
         CoreError::CredentialMissing(account) => (
             Kind::CredentialMissing,

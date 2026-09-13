@@ -10,7 +10,12 @@
 //! no process-local references (ADR-0004) — see the
 //! `public_api_surface_round_trips_through_json` test.
 
+mod catalogue;
 mod routes;
+pub use catalogue::{
+    CatalogueCapabilities, CatalogueMount, CatalogueProtocol, CatalogueQuery, CatalogueResult,
+    CatalogueRow, CatalogueWindow, ObservationState, CATALOGUE_DEFAULT_LEN, CATALOGUE_MAX_LEN,
+};
 pub use routes::{NetworkRouteView, PaneRoute, RemoteRouteIdentity};
 
 use schemars::JsonSchema;
@@ -796,6 +801,9 @@ pub enum Query {
     Locations,
     /// Cached SMB servers, shares, and explicit browse outcomes.
     NetworkShares,
+    /// Finished asynchronous opens (`locations.open_smb_assist`) that have not
+    /// been reported yet. Reading reports each attempt exactly once.
+    OpenOutcomes,
     /// The latest bounded LAN discovery snapshot published by the registered
     /// `locations.discover` command. Reading this query never starts a browse
     /// and never registers a Location.
@@ -1013,6 +1021,7 @@ pub enum QueryResult {
     /// Answers [`Query::Locations`].
     Locations(Vec<LocationInfo>),
     NetworkShares(NetworkShares),
+    OpenOutcomes(Vec<OpenAttempt>),
     /// Answers [`Query::DiscoveredLocations`].
     DiscoveredLocations(DiscoveredLocations),
     /// Answers [`Query::SmbMountAssistance`].
@@ -3026,6 +3035,12 @@ pub enum ApiErrorKind {
     HotlistIo,
     /// `locations.open` named an id not in the current locations registry.
     UnknownLocation,
+    /// An open by host/share resolved to more than one mount instance, so the
+    /// caller must choose one by `location_id` instead of core guessing.
+    AmbiguousMount {
+        /// Every listed mount instance of the requested endpoint.
+        candidates: Vec<CatalogueMount>,
+    },
     /// `locations.connect` had no password and no keychain entry.
     CredentialMissing,
     /// `cursor.to` named a row index outside the active view.
@@ -3317,12 +3332,49 @@ pub struct NetworkShareMount {
     pub disconnect_supported: bool,
     pub disconnect_reason: Option<String>,
 }
-/// A completed bounded request. UI abandonment is safe; match host/request_id.
+/// One finished asynchronous open, reported exactly once.
+///
+/// The OS mount wait runs off the workspace lock, so the command that started
+/// it returns before the operating system answers. This is how that answer —
+/// including a refusal the user must see — reaches a frontend: an address
+/// (`pane`/`tab`/`host`/`share`) plus the outcome, read through
+/// [`Query::OpenOutcomes`] after a `LocationsChanged` invalidation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OpenAttempt {
+    /// SMB server the open addressed.
+    pub host: String,
+    /// Share name the open addressed.
+    pub share: String,
+    /// Pane the open was requested from, when it was asked to navigate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<PaneSide>,
+    /// Tab the open was requested from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<TabId>,
+    /// Location the endpoint resolved to, when it mounted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_id: Option<String>,
+    /// Whether the captured tab still matched and was navigated.
+    pub navigated: bool,
+    /// Why the open failed, in the same words the synchronous path used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// The newest bounded request for a server, finished or still running.
+///
+/// UI abandonment is safe; match host/request_id. `pending` is true while the
+/// bounded worker is still running, so a frontend can show the server as
+/// browsing without inventing an empty successful listing — the shares and
+/// `truncated` beside it remain the last **known** ones until it settles.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ShareBrowseState {
     pub request_id: u64,
     pub error: Option<String>,
     pub truncated: bool,
+    /// The bounded browse worker for `request_id` has not reported yet.
+    #[serde(default)]
+    pub pending: bool,
 }
 
 #[cfg(test)]
@@ -3793,7 +3845,10 @@ mod tests {
             value.pointer("/TabHistory/back"),
             Some(&json!([{"kind":"file", "path":"/a"}, {"kind":"file", "path":"/b"}]))
         );
-        assert_eq!(value.pointer("/TabHistory/forward"), Some(&json!([{"kind":"file", "path":"/c"}])));
+        assert_eq!(
+            value.pointer("/TabHistory/forward"),
+            Some(&json!([{"kind":"file", "path":"/c"}]))
+        );
         let round_tripped: QueryResult =
             serde_json::from_value(value).expect("QueryResult::TabHistory deserializes");
         assert_eq!(round_tripped, QueryResult::TabHistory(history));

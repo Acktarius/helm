@@ -2,8 +2,8 @@
 //! mount argv (`gio mount` on Linux) so the OS can authenticate.
 
 use std::sync::Arc;
-
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use helm_platform::opener::{
     OpenerError, OsSystemOpener, SystemOpener, SMB_INTERACTIVE_MOUNT_WAIT,
@@ -13,9 +13,55 @@ use helm_vfs::{VPath, VfsError};
 
 use crate::command::PaneSide;
 use crate::error::{CoreError, Result};
-use crate::locations::matching_smb_network_location;
+use crate::locations::matching_smb_network_locations;
 
+use super::tab::TabId;
 use super::Workspace;
+
+/// Ceiling on any single [`Workspace::settle_pending_opens`] wait.
+pub const MAX_OPEN_SETTLE: Duration = Duration::from_secs(60);
+
+/// How many finished opens are retained for reporting before the oldest is
+/// dropped. A frontend reads them on every locations invalidation; this bound
+/// exists so a host that never reads cannot grow the workspace.
+pub const MAX_REPORTED_OPENS: usize = 32;
+
+/// Where an open was asked from, captured at request time.
+///
+/// An open that waits on the operating system can finish long after the user
+/// has moved on. Navigating "the pane's active tab" at that point would
+/// replace whatever route the user chose in the meantime, so the pane, the
+/// exact tab and that tab's [`super::tab::Tab::route_generation`] are recorded
+/// up front and re-checked before anything navigates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenIntent {
+    /// Pane the open was requested from.
+    pub pane: PaneSide,
+    /// Tab that asked — not "whichever tab is active later".
+    pub tab: TabId,
+    /// That tab's route generation when the open was requested.
+    pub route_generation: u64,
+}
+
+/// What one finished open did.
+#[derive(Debug)]
+pub struct OpenOutcome {
+    /// The intent this open captured, when it was asked to navigate at all.
+    pub intent: Option<OpenIntent>,
+    /// The resolved location id, or why the endpoint never appeared.
+    pub result: Result<String>,
+    /// Whether the captured tab still matched and was navigated.
+    pub navigated: bool,
+}
+
+/// One off-lock mount wait, reported back to the workspace.
+pub(super) struct OpenCompletion {
+    intent: Option<OpenIntent>,
+    host: String,
+    share: String,
+    command_id: String,
+    opener: std::result::Result<(), OpenerError>,
+}
 
 impl Workspace {
     /// Replace the system opener (tests inject [`helm_platform::opener::FakeOpener`]).
@@ -61,25 +107,280 @@ impl Workspace {
             .map_err(map_open_system_launch)
     }
 
-    /// Open sequence: rebuild the plan from host/share, skip spawn when a
-    /// matching network Location is already listed, otherwise invoke the
-    /// planner mount argv with the interactive wait bound, refresh Locations,
-    /// and open the pane when provided. A matching Location after invoke wins
-    /// even if the child failed. A typed opener error or a missing Location
-    /// leaves the pane unchanged.
+    /// Open sequence: rebuild the plan from host/share, skip the OS round trip
+    /// when a matching network Location is already listed, otherwise invoke
+    /// the planner mount argv with the interactive wait bound, refresh
+    /// Locations, and open the requested pane. A matching Location after
+    /// invoke wins even if the child failed. A typed opener error or a missing
+    /// Location leaves the pane unchanged.
+    ///
+    /// With a `pane`, the OS wait runs on a worker **without** the workspace
+    /// and the dispatch returns immediately: the pane, tab and route
+    /// generation are captured here, and [`Self::take_open_completions`]
+    /// navigates that exact tab later only if it still exists on the same
+    /// route. Without a `pane` there is nothing that can go stale, so the
+    /// wait and its typed result stay inline.
+    ///
+    /// # Errors
+    /// [`CoreError::AmbiguousMount`] when the endpoint already has several
+    /// mount instances; [`CoreError::InvalidArguments`] for an unplannable
+    /// host/share; the inline no-pane form also returns the opener/miss
+    /// errors described above.
     pub fn open_smb_assist(
         &mut self,
         host: &str,
         share: &str,
         pane: Option<PaneSide>,
     ) -> Result<()> {
-        let id = self.ensure_smb_network_location(
+        let command_id = "locations.open_smb_assist";
+        let plan = plan_smb_mount(host, share).map_err(|err| CoreError::InvalidArguments {
+            id: command_id.to_owned(),
+            message: err.to_string(),
+        })?;
+        // An endpoint that is already mounted needs no OS round trip — and if
+        // it is mounted more than once, the caller chooses which instance.
+        if let Some(id) = self.resolve_listed_smb_location(host, share)? {
+            let intent = pane.map(|pane| self.capture_open_intent(pane));
+            let navigated = match intent {
+                Some(intent) => self.navigate_captured_open(intent, &id)?,
+                None => false,
+            };
+            // Reported even though it finished inline, so a frontend awaiting
+            // this open always has exactly one attempt to read.
+            let outcome = OpenOutcome {
+                intent,
+                result: Ok(id),
+                navigated,
+            };
+            self.report_open_outcome(host, share, &outcome);
+            return Ok(());
+        }
+        let Some(pane) = pane else {
+            // Nothing to navigate and nothing that can go stale: the caller
+            // asked only whether the endpoint mounts, so it gets the typed
+            // answer directly — and the same reportable attempt.
+            let outcome = OpenOutcome {
+                intent: None,
+                result: self.ensure_smb_network_location(
+                    host,
+                    share,
+                    SMB_INTERACTIVE_MOUNT_WAIT,
+                    command_id,
+                ),
+                navigated: false,
+            };
+            self.report_open_outcome(host, share, &outcome);
+            outcome.result?;
+            return Ok(());
+        };
+        let intent = self.capture_open_intent(pane);
+        self.spawn_mount_wait(
+            Some(intent),
             host,
             share,
+            plan.invoke,
             SMB_INTERACTIVE_MOUNT_WAIT,
-            "locations.open_smb_assist",
+            command_id,
+        )
+    }
+
+    /// Record where an open was asked from, so a late answer can prove it is
+    /// still talking about the same route.
+    #[must_use]
+    pub fn capture_open_intent(&self, pane: PaneSide) -> OpenIntent {
+        let tab = self.column(pane).active();
+        OpenIntent {
+            pane,
+            tab: tab.id(),
+            route_generation: tab.route_generation(),
+        }
+    }
+
+    /// Navigate the captured tab to `id`, but only if that exact tab is still
+    /// open in its pane on the route it was captured on.
+    ///
+    /// Returns whether it navigated. A closed or moved-on tab is not an
+    /// error: the location is still known, and no other tab is touched.
+    ///
+    /// # Errors
+    /// [`CoreError::UnknownLocation`] when `id` is no longer listed, or a path
+    /// error for a root that cannot map into the VFS.
+    pub fn navigate_captured_open(&mut self, intent: OpenIntent, id: &str) -> Result<bool> {
+        let location = self
+            .list_locations(false)
+            .into_iter()
+            .find(|candidate| candidate.id == id)
+            .ok_or_else(|| CoreError::UnknownLocation(id.to_owned()))?;
+        let Some(index) = self
+            .column(intent.pane)
+            .tabs()
+            .iter()
+            .position(|tab| tab.id() == intent.tab)
+        else {
+            return Ok(false);
+        };
+        let current = self
+            .column(intent.pane)
+            .tab(index)
+            .map(super::tab::Tab::route_generation);
+        if current != Some(intent.route_generation) {
+            return Ok(false);
+        }
+        let target = VPath::from_os_path(&location.root).map_err(CoreError::Path)?;
+        self.navigate_tab(
+            intent.pane,
+            index,
+            target,
+            super::history::HistoryMode::Push,
         )?;
-        self.open_smb_location_in_pane(&id, pane)
+        Ok(true)
+    }
+
+    /// Run the bounded OS mount helper on a worker, without the workspace.
+    fn spawn_mount_wait(
+        &mut self,
+        intent: Option<OpenIntent>,
+        host: &str,
+        share: &str,
+        invoke: Vec<String>,
+        budget: Duration,
+        command_id: &str,
+    ) -> Result<()> {
+        let opener = Arc::clone(&self.system_opener);
+        let completions = self.open_tx.clone();
+        let events = self.global_event_sender();
+        let state = self.discovered_locations.clone();
+        let completion_host = host.to_owned();
+        let completion_share = share.to_owned();
+        let completion_command = command_id.to_owned();
+        let abandoned = Arc::clone(&self.open_abandoned);
+        let spawned = thread::Builder::new()
+            .name("helm-smb-mount".to_owned())
+            .spawn(move || {
+                // A workspace dropped before this worker reached the OS must
+                // not leave an interactive mount dialog behind it.
+                if abandoned.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
+                }
+                let opener_result = opener.invoke_wait(&invoke, budget);
+                // Queue before publishing, so a consumer reacting to the
+                // invalidation finds the completion already waiting.
+                let _ = completions.send(OpenCompletion {
+                    intent,
+                    host: completion_host,
+                    share: completion_share,
+                    command_id: completion_command,
+                    opener: opener_result,
+                });
+                state.publish_invalidation(&events);
+            });
+        match spawned {
+            Ok(_join) => {
+                self.open_outstanding = self.open_outstanding.saturating_add(1);
+                Ok(())
+            }
+            Err(err) => Err(CoreError::Ops(format!(
+                "could not start the OS mount helper: {err}"
+            ))),
+        }
+    }
+
+    /// Apply every finished mount wait that has arrived, without blocking.
+    ///
+    /// The under-the-lock half of an off-lock open: the drive cache is
+    /// refreshed here, the mount becomes a known location here, and only a
+    /// still-matching captured tab is navigated here.
+    pub fn take_open_completions(&mut self) -> Vec<OpenOutcome> {
+        let mut outcomes = Vec::new();
+        while let Ok(completion) = self.open_rx.try_recv() {
+            self.open_outstanding = self.open_outstanding.saturating_sub(1);
+            outcomes.push(self.apply_open_completion(completion));
+        }
+        outcomes
+    }
+
+    /// Wait up to `budget` for outstanding mount waits, applying each.
+    ///
+    /// For hosts that run scripts rather than an event loop. Returns as soon
+    /// as nothing is outstanding, and never waits past [`MAX_OPEN_SETTLE`].
+    pub fn settle_pending_opens(&mut self, budget: Duration) -> Vec<OpenOutcome> {
+        let deadline = Instant::now() + budget.min(MAX_OPEN_SETTLE);
+        let mut outcomes = self.take_open_completions();
+        while self.open_outstanding > 0 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let Ok(completion) = self.open_rx.recv_timeout(remaining) else {
+                break;
+            };
+            self.open_outstanding = self.open_outstanding.saturating_sub(1);
+            outcomes.push(self.apply_open_completion(completion));
+        }
+        outcomes
+    }
+
+    fn apply_open_completion(&mut self, completion: OpenCompletion) -> OpenOutcome {
+        let resolved = self
+            .matching_smb_locations_after_refresh(&completion.host, &completion.share)
+            .and_then(|ids| choose_single_mount(&completion.host, &completion.share, ids, self));
+        let result = match resolved {
+            Ok(Some(id)) => Ok(id),
+            Ok(None) => Err(completion.opener.map_or_else(map_open_system_launch, |()| {
+                smb_share_did_not_appear(
+                    &completion.command_id,
+                    &completion.host,
+                    &completion.share,
+                )
+            })),
+            Err(err) => Err(err),
+        };
+        let mut navigated = false;
+        let result = match (result, completion.intent) {
+            (Ok(id), Some(intent)) => match self.navigate_captured_open(intent, &id) {
+                Ok(moved) => {
+                    navigated = moved;
+                    Ok(id)
+                }
+                Err(err) => Err(err),
+            },
+            (result, _) => result,
+        };
+        let outcome = OpenOutcome {
+            intent: completion.intent,
+            result,
+            navigated,
+        };
+        self.report_open_outcome(&completion.host, &completion.share, &outcome);
+        outcome
+    }
+
+    /// Retain one finished open so any host can read it through
+    /// [`helm_api::Query::OpenOutcomes`], not only the caller that happens to
+    /// hold the returned [`OpenOutcome`].
+    fn report_open_outcome(&mut self, host: &str, share: &str, outcome: &OpenOutcome) {
+        if self.reported_opens.len() >= MAX_REPORTED_OPENS {
+            self.reported_opens.remove(0);
+        }
+        self.reported_opens.push(helm_api::OpenAttempt {
+            host: host.to_owned(),
+            share: share.to_owned(),
+            pane: outcome.intent.map(|intent| intent.pane),
+            tab: outcome.intent.map(|intent| intent.tab),
+            location_id: outcome.result.as_ref().ok().cloned(),
+            navigated: outcome.navigated,
+            error: outcome.result.as_ref().err().map(ToString::to_string),
+        });
+    }
+
+    /// Drain finished off-lock opens and take everything not reported yet.
+    ///
+    /// Report-once, like [`Workspace::take_discovery_completion`]: a frontend
+    /// reads this after a `LocationsChanged` invalidation and surfaces any
+    /// `error` exactly where the synchronous open used to raise it.
+    pub fn take_open_attempts(&mut self) -> Vec<helm_api::OpenAttempt> {
+        self.take_open_completions();
+        std::mem::take(&mut self.reported_opens)
     }
 
     /// Shared Open sequence for interactive assist, saved connect, and
@@ -96,35 +397,61 @@ impl Workspace {
             id: command_id.to_owned(),
             message: err.to_string(),
         })?;
-        if let Some(id) = self.matching_listed_smb_location(host, share) {
+        if let Some(id) = self.resolve_listed_smb_location(host, share)? {
             return Ok(id);
         }
         let opener_result = self.system_opener.invoke_wait(&plan.invoke, budget);
-        if let Some(id) = self.matching_smb_location_after_refresh(host, share) {
+        let refreshed = self.matching_smb_locations_after_refresh(host, share)?;
+        if let Some(id) = choose_single_mount(host, share, refreshed, self)? {
             return Ok(id);
         }
         opener_result.map_err(map_open_system_launch)?;
         Err(smb_share_did_not_appear(command_id, host, share))
     }
 
-    /// Network Location already listed for this host/share, if any.
-    fn matching_listed_smb_location(&self, host: &str, share: &str) -> Option<String> {
-        matching_smb_among(&self.list_locations(false), host, share)
-    }
-
-    pub(super) fn matching_smb_location_after_refresh(
+    /// The one listed mount of this endpoint, if there is exactly one.
+    ///
+    /// # Errors
+    /// [`CoreError::AmbiguousMount`] when the endpoint has several mount
+    /// instances — core never picks one for the caller.
+    pub(super) fn resolve_listed_smb_location(
         &self,
         host: &str,
         share: &str,
-    ) -> Option<String> {
-        matching_smb_among(&self.list_locations(true), host, share)
+    ) -> Result<Option<String>> {
+        let ids = matching_smb_among(&self.list_locations(false), host, share);
+        choose_single_mount(host, share, ids, self)
     }
 
-    fn open_smb_location_in_pane(&mut self, id: &str, pane: Option<PaneSide>) -> Result<()> {
-        if let Some(pane) = pane {
-            self.open_location(id, pane)?;
-        }
-        Ok(())
+    fn matching_smb_locations_after_refresh(&self, host: &str, share: &str) -> Result<Vec<String>> {
+        Ok(matching_smb_among(&self.list_locations(true), host, share))
+    }
+
+    /// Mount instances of `ids`, with the details a chooser needs.
+    pub(super) fn mount_choices(&self, ids: &[String]) -> Vec<helm_api::CatalogueMount> {
+        self.list_locations(false)
+            .into_iter()
+            .filter(|location| ids.contains(&location.id))
+            .map(|location| {
+                let capability = location.smb_identity.clone().map(|identity| {
+                    self.smb_network.disconnect_capability(
+                        &helm_platform::smb_network::SmbMountTarget {
+                            root: location.root.clone(),
+                            identity,
+                        },
+                    )
+                });
+                helm_api::CatalogueMount {
+                    location_id: location.id,
+                    root: location.root.to_string_lossy().into_owned(),
+                    label: location.label,
+                    disconnect_supported: capability
+                        .as_ref()
+                        .is_some_and(|capability| capability.supported),
+                    disconnect_reason: capability.and_then(|capability| capability.reason),
+                }
+            })
+            .collect()
     }
 }
 
@@ -132,8 +459,29 @@ fn matching_smb_among(
     locations: &[crate::locations::Location],
     host: &str,
     share: &str,
-) -> Option<String> {
-    matching_smb_network_location(host, Some(share), locations).map(|location| location.id.clone())
+) -> Vec<String> {
+    matching_smb_network_locations(host, Some(share), locations)
+        .into_iter()
+        .map(|location| location.id.clone())
+        .collect()
+}
+
+/// Exactly one mount is an answer; several are a question for the caller.
+fn choose_single_mount(
+    host: &str,
+    share: &str,
+    ids: Vec<String>,
+    workspace: &Workspace,
+) -> Result<Option<String>> {
+    match ids.len() {
+        0 => Ok(None),
+        1 => Ok(ids.into_iter().next()),
+        _ => Err(CoreError::AmbiguousMount {
+            host: host.to_owned(),
+            share: share.to_owned(),
+            candidates: workspace.mount_choices(&ids),
+        }),
+    }
 }
 
 fn smb_share_did_not_appear(command_id: &str, host: &str, share: &str) -> CoreError {
@@ -238,6 +586,26 @@ mod tests {
         fn probe(&self) -> DriveSnapshot {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.snapshot.lock().expect("probe lock").clone()
+        }
+    }
+
+    /// Dispatch `locations.open_smb_assist` and settle the off-lock OS mount
+    /// wait it may have started, so these tests keep asserting one assist's
+    /// typed outcome rather than the acceptance of the request.
+    fn assist(
+        ws: &mut Workspace,
+        registry: &crate::Registry<Workspace>,
+        host: &str,
+        share: &str,
+    ) -> Result<()> {
+        registry.dispatch(
+            ws,
+            "locations.open_smb_assist",
+            json!({"host": host, "share": share, "pane": "left"}),
+        )?;
+        match ws.settle_pending_opens(Duration::from_secs(10)).pop() {
+            Some(outcome) => outcome.result.map(|_| ()),
+            None => Ok(()),
         }
     }
 
@@ -702,17 +1070,7 @@ mod tests {
         ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
         let registry = build_registry().expect("registry");
 
-        registry
-            .dispatch(
-                &mut ws,
-                "locations.open_smb_assist",
-                json!({
-                    "host": host,
-                    "share": share,
-                    "pane": "left"
-                }),
-            )
-            .expect("already-mounted assist must succeed");
+        assist(&mut ws, &registry, host, share).expect("already-mounted assist must succeed");
 
         let matching = ws
             .list_locations(false)
@@ -810,16 +1168,7 @@ mod tests {
         ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
         let registry = build_registry().expect("registry");
 
-        registry
-            .dispatch(
-                &mut ws,
-                "locations.open_smb_assist",
-                json!({
-                    "host": host,
-                    "share": share,
-                    "pane": "left"
-                }),
-            )
+        assist(&mut ws, &registry, host, share)
             .expect("already-mounted GVfs share must open without remounting");
 
         assert_eq!(
@@ -876,16 +1225,7 @@ mod tests {
         ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
         let registry = build_registry().expect("registry");
 
-        let err = registry
-            .dispatch(
-                &mut ws,
-                "locations.open_smb_assist",
-                json!({
-                    "host": host,
-                    "share": share,
-                    "pane": "left"
-                }),
-            )
+        let err = assist(&mut ws, &registry, host, share)
             .expect_err("missing Location after wait must fail");
         let rendered = err.to_string();
         assert!(
@@ -961,17 +1301,8 @@ mod tests {
         ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
         let registry = build_registry().expect("registry");
 
-        let err = registry
-            .dispatch(
-                &mut ws,
-                "locations.open_smb_assist",
-                json!({
-                    "host": host,
-                    "share": share,
-                    "pane": "left"
-                }),
-            )
-            .expect_err("opener failure must fail assist");
+        let err =
+            assist(&mut ws, &registry, host, share).expect_err("opener failure must fail assist");
         let rendered = err.to_string();
         assert!(
             matches!(err, CoreError::SystemOpenLaunch { .. }),
@@ -1062,16 +1393,7 @@ mod tests {
         ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
         let registry = build_registry().expect("registry");
 
-        registry
-            .dispatch(
-                &mut ws,
-                "locations.open_smb_assist",
-                json!({
-                    "host": host,
-                    "share": share,
-                    "pane": "left"
-                }),
-            )
+        assist(&mut ws, &registry, host, share)
             .expect("successful handoff must open the matching Location");
 
         let matching = ws
@@ -1160,16 +1482,7 @@ mod tests {
         ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
         let registry = build_registry().expect("registry");
 
-        registry
-            .dispatch(
-                &mut ws,
-                "locations.open_smb_assist",
-                json!({
-                    "host": host,
-                    "share": share,
-                    "pane": "left"
-                }),
-            )
+        assist(&mut ws, &registry, host, share)
             .expect("matching Location after a failed child must still succeed");
 
         assert_eq!(

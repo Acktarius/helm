@@ -4,15 +4,45 @@ use crate::{ConnectionKind, CoreError, LocationKind, PaneSide, Result};
 use helm_api::{NetworkServer, NetworkShare, NetworkShareMount, NetworkShares, ShareBrowseState};
 use helm_platform::{
     drives::SmbIdentity,
-    smb_network::{SmbMountTarget, SmbRequest},
+    smb_network::{SmbBrowseResult, SmbMountTarget, SmbNetworkError, SmbRequest},
 };
 use helm_vfs::VPath;
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
 
-const MAX_SERVERS: usize = 128;
+pub(super) const MAX_SERVERS: usize = 128;
+pub(super) const MAX_SHARES_PER_SERVER: usize = 256;
+/// Ceiling on any single [`Workspace::settle_share_browses`] wait, so a host
+/// that asks to settle can never block longer than one browse budget.
+pub const MAX_SHARE_BROWSE_SETTLE: Duration = Duration::from_secs(30);
+
 pub(super) struct CachedBrowse {
     state: ShareBrowseState,
     shares: Vec<SmbIdentity>,
+}
+impl CachedBrowse {
+    pub(super) fn is_truncated(&self) -> bool {
+        self.state.truncated
+    }
+}
+
+/// The newest request recorded for one canonical host — its server
+/// generation. Holding the [`SmbRequest`] is what lets a newer request cancel
+/// the bounded OS operation it supersedes.
+pub(super) struct PendingBrowse {
+    request_id: u64,
+    request: SmbRequest,
+}
+
+/// What one off-lock browse worker reports back.
+pub(super) struct BrowseCompletion {
+    host: String,
+    request_id: u64,
+    result: std::result::Result<SmbBrowseResult, SmbNetworkError>,
 }
 fn error(message: impl Into<String>) -> CoreError {
     CoreError::InvalidArguments {
@@ -62,7 +92,19 @@ fn share<'a>(
     Ok(&mut server.shares[index])
 }
 impl Workspace {
-    /// Explicit request. Completion is keyed by canonical host and monotonic request id.
+    /// Explicit request. Completion is keyed by canonical host and monotonic
+    /// request id (the server generation).
+    ///
+    /// Validation, the stale-request refusal and the in-flight marker happen
+    /// here, under the workspace lock. The bounded OS enumeration itself runs
+    /// on a worker **without** the workspace, so local pane commands stay
+    /// usable while a server is slow; the result is applied later by
+    /// [`Self::take_share_browse_completions`].
+    ///
+    /// # Errors
+    /// [`CoreError::InvalidArguments`] for an invalid host, a request id that
+    /// is not newer than this host's newest one, or the server cap;
+    /// [`CoreError::Ops`] when the operating system refuses the worker thread.
     pub fn browse_network_shares(
         &mut self,
         args: crate::command::LocationsBrowseSharesArgs,
@@ -84,29 +126,169 @@ impl Workspace {
         }
         let request = SmbRequest::new(
             Duration::from_millis(args.timeout_ms.unwrap_or(15_000)),
-            args.max_results.unwrap_or(256),
+            args.max_results.unwrap_or(MAX_SHARES_PER_SERVER),
         );
-        let result = self.smb_network.browse(&host, &request);
-        let old = self.share_browses.remove(&host);
-        let old_truncated = old.as_ref().is_some_and(|b| b.state.truncated);
-        let old_shares = old.map(|b| b.shares).unwrap_or_default();
-        let (shares, truncated, error) = match result {
-            Ok(result) => (result.shares, result.truncated, None),
-            Err(err) => (old_shares, old_truncated, Some(err.to_string())),
-        };
+        // A newer request supersedes the older one for this host: the OS
+        // operation it replaces is cancelled, and its late answer will be
+        // discarded by request id even if cancellation is ignored.
+        if let Some(previous) = self.share_browse_pending.remove(&host) {
+            previous.request.cancel();
+        }
+        // Known shares and their truncation carry into the pending marker, so
+        // a browsing server keeps showing what is already known.
+        let known = self.share_browses.remove(&host);
+        let truncated = known.as_ref().is_some_and(|b| b.state.truncated);
+        let shares = known.map(|b| b.shares).unwrap_or_default();
         self.share_browses.insert(
-            host,
+            host.clone(),
             CachedBrowse {
                 shares,
                 state: ShareBrowseState {
                     request_id: args.request_id,
-                    error,
+                    error: None,
                     truncated,
+                    pending: true,
                 },
             },
         );
-        Ok(())
+        self.share_browse_pending.insert(
+            host.clone(),
+            PendingBrowse {
+                request_id: args.request_id,
+                request: request.clone(),
+            },
+        );
+
+        let service = Arc::clone(&self.smb_network);
+        let completions = self.share_browse_tx.clone();
+        let events = self.global_event_sender();
+        let state = self.discovered_locations.clone();
+        let request_id = args.request_id;
+        let worker_host = host.clone();
+        let spawned = thread::Builder::new()
+            .name("helm-share-browse".to_owned())
+            .spawn(move || {
+                let result = service.browse(&worker_host, &request);
+                // Queue the completion before publishing, so a consumer that
+                // reacts to the invalidation finds it already waiting. A
+                // worker cannot tell whether it is stale without the
+                // workspace, so it always reports and always publishes.
+                let _ = completions.send(BrowseCompletion {
+                    host: worker_host,
+                    request_id,
+                    result,
+                });
+                state.publish_invalidation(&events);
+            });
+        match spawned {
+            Ok(_join) => {
+                self.share_browse_outstanding = self.share_browse_outstanding.saturating_add(1);
+                Ok(())
+            }
+            Err(err) => {
+                self.share_browse_pending.remove(&host);
+                if let Some(cached) = self.share_browses.get_mut(&host) {
+                    cached.state.pending = false;
+                }
+                Err(CoreError::Ops(format!(
+                    "could not start a share browse: {err}"
+                )))
+            }
+        }
     }
+
+    /// Apply every browse completion that has arrived, without blocking.
+    ///
+    /// This is the explicit under-the-lock half of the off-lock browse, the
+    /// counterpart of [`Workspace::take_discovery_completion`]. Returns how
+    /// many completions were applied; a completion whose request id is not
+    /// the newest one recorded for its host is discarded.
+    pub fn take_share_browse_completions(&mut self) -> usize {
+        let mut applied = 0;
+        while let Ok(completion) = self.share_browse_rx.try_recv() {
+            self.share_browse_outstanding = self.share_browse_outstanding.saturating_sub(1);
+            if self.apply_browse_completion(completion) {
+                applied += 1;
+            }
+        }
+        applied
+    }
+
+    /// Wait up to `budget` for outstanding browse workers, applying each.
+    ///
+    /// For hosts that must answer a share query with settled truth (the CLI
+    /// script runner). Returns immediately once nothing is outstanding, and
+    /// never waits longer than [`MAX_SHARE_BROWSE_SETTLE`].
+    pub fn settle_share_browses(&mut self, budget: Duration) -> usize {
+        let deadline = Instant::now() + budget.min(MAX_SHARE_BROWSE_SETTLE);
+        let mut applied = self.take_share_browse_completions();
+        while self.share_browse_outstanding > 0 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let Ok(completion) = self.share_browse_rx.recv_timeout(remaining) else {
+                break;
+            };
+            self.share_browse_outstanding = self.share_browse_outstanding.saturating_sub(1);
+            if self.apply_browse_completion(completion) {
+                applied += 1;
+            }
+        }
+        applied
+    }
+
+    /// Abandon every bounded operation this workspace started.
+    ///
+    /// Called from `Drop`: a pending browse's [`SmbRequest`] is cancelled so
+    /// the platform service stops waiting on behalf of a workspace that no
+    /// longer exists, and open workers are marked abandoned so one that has
+    /// not reached the operating system yet never starts a 300 s interactive
+    /// mount for a dead workspace. An `invoke_wait` already inside the OS
+    /// cannot be recalled — [`helm_platform::opener::SystemOpener`] has no
+    /// cancellation — so that one runs its bounded course, unobserved.
+    pub(super) fn abandon_bounded_operations(&mut self) {
+        for pending in self.share_browse_pending.values() {
+            pending.request.cancel();
+        }
+        self.share_browse_pending.clear();
+        self.open_abandoned
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// True when this completion was the newest request for its host and its
+    /// result was taken into the cache.
+    fn apply_browse_completion(&mut self, completion: BrowseCompletion) -> bool {
+        let current = self
+            .share_browse_pending
+            .get(&completion.host)
+            .map(|pending| pending.request_id);
+        if current != Some(completion.request_id) {
+            return false;
+        }
+        self.share_browse_pending.remove(&completion.host);
+        let known = self.share_browses.remove(&completion.host);
+        let old_truncated = known.as_ref().is_some_and(|b| b.state.truncated);
+        let old_shares = known.map(|b| b.shares).unwrap_or_default();
+        let (shares, truncated, error) = match completion.result {
+            Ok(result) => (result.shares, result.truncated, None),
+            Err(err) => (old_shares, old_truncated, Some(err.to_string())),
+        };
+        self.share_browses.insert(
+            completion.host,
+            CachedBrowse {
+                shares,
+                state: ShareBrowseState {
+                    request_id: completion.request_id,
+                    error,
+                    truncated,
+                    pending: false,
+                },
+            },
+        );
+        true
+    }
+
     /// Merge known mounts, local saved shortcuts and cached discovery; no OS probes.
     pub fn network_shares(&self) -> Result<NetworkShares> {
         let mut servers = BTreeMap::new();
@@ -183,10 +365,10 @@ impl Workspace {
                     s.share.to_ascii_lowercase(),
                 )
             });
-            row.truncated =
-                row.shares.len() > 256 || row.browse.as_ref().is_some_and(|b| b.truncated);
+            row.truncated = row.shares.len() > MAX_SHARES_PER_SERVER
+                || row.browse.as_ref().is_some_and(|b| b.truncated);
             truncated |= row.truncated;
-            row.shares.truncate(256);
+            row.shares.truncate(MAX_SHARES_PER_SERVER);
         }
         let capability = self.smb_network.capabilities();
         Ok(NetworkShares {
@@ -335,13 +517,24 @@ mod tests {
         );
         Workspace::new(mounts, VPath::root(), VPath::root()).expect("workspace")
     }
+    /// Request a browse and, when it was accepted, settle the off-lock
+    /// worker so these cache assertions read finished truth. The duration is
+    /// a deadlock escape: a scripted `FakeSmbNetwork` answers immediately.
     fn browse(ws: &mut Workspace, host: &str, id: u64, max: usize) -> Result<()> {
-        ws.browse_network_shares(crate::command::LocationsBrowseSharesArgs {
+        let accepted = ws.browse_network_shares(crate::command::LocationsBrowseSharesArgs {
             host: host.into(),
             request_id: id,
             timeout_ms: None,
             max_results: Some(max),
-        })
+        });
+        if accepted.is_ok() {
+            assert_eq!(
+                ws.settle_share_browses(Duration::from_secs(10)),
+                1,
+                "an accepted browse settles exactly one completion"
+            );
+        }
+        accepted
     }
     #[test]
     fn share_browse_cache_rejects_stale_ids_and_preserves_truncation_on_failure() {

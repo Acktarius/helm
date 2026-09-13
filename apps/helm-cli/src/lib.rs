@@ -7865,11 +7865,38 @@ pub fn execute_workspace_command(
     let registry = build_registry()?;
     let result = handle_command(workspace, &registry, command);
     let pending = workspace.take_pending_executable_launch();
-    helm_core::merge_pending_executable_launch(result, pending)
-        .map_err(|e| CliError::Msg(describe_api_error(&e)))
+    let outcome = helm_core::merge_pending_executable_launch(result, pending)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)));
+    // The CLI runs scripts, not an event loop. A command that started an
+    // off-lock OS mount settles it here, so the next line of the script sees
+    // the location and the navigation it asked for — and its failure.
+    let mut failure = None;
+    for finished in workspace.settle_pending_opens(OPEN_SETTLE) {
+        if let Err(err) = finished.result {
+            failure.get_or_insert_with(|| CliError::Msg(err.to_string()));
+        }
+    }
+    match (outcome, failure) {
+        (Ok(value), None) => Ok(value),
+        (Ok(_), Some(failure)) => Err(failure),
+        (Err(err), _) => Err(err),
+    }
 }
 /// Read cached shared state through the CLI workspace gateway.
+/// How long a scripted share query waits for outstanding browse workers.
+///
+/// The CLI runs scripts, not an event loop: a `query network-shares` that
+/// returned before the browse it was asked about finished would report a
+/// pending server forever. Bounded, and a no-op when nothing is outstanding.
+const SHARE_BROWSE_SETTLE: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// How long a scripted command waits for an off-lock OS mount it started.
+const OPEN_SETTLE: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub fn query_workspace(workspace: &mut Workspace, query: Query) -> Result<QueryResult, CliError> {
+    if matches!(query, Query::NetworkShares) {
+        workspace.settle_share_browses(SHARE_BROWSE_SETTLE);
+    }
     let ctx = DispatchContext::new()?;
     handle_query(Some(workspace), &ctx.registry, &ctx.keymap, query)
         .map_err(|e| CliError::Msg(describe_api_error(&e)))

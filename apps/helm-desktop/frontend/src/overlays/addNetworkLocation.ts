@@ -15,6 +15,7 @@ import {
   type SmbMountAssistanceController,
   type SmbMountAssistanceStatus,
   type SmbMountExecute,
+  type SmbOpenOutcomeRead,
 } from "./smbMount";
 
 export type NetworkLocationType = "sftp" | "smb";
@@ -206,6 +207,8 @@ export interface AddNetworkLocationDialogDependencies {
   onMutation?: (commandId: "connections.save") => void;
   onOpened?: () => void;
   readShares?: () => Promise<NetworkShares>;
+  /// Reads finished opens so a refused OS mount is still surfaced as an error.
+  readOpenOutcomes?: SmbOpenOutcomeRead;
   pane?: "left" | "right";
 }
 
@@ -634,6 +637,7 @@ export function createAddNetworkLocationDialogController(
             draft.share,
             deps.executeCommand,
             deps.pane,
+            deps.readOpenOutcomes,
           );
           if (alive) deps.onOpened?.();
         },

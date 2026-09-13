@@ -528,6 +528,9 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("locations.connect"),
         |ws, args: LocationsConnectArgs| {
             let store_password = args.store_password;
+            // Captured before the connect: this path is synchronous today,
+            // but the navigation guard is the same one an off-lock open uses.
+            let intent = args.pane.map(|pane| ws.capture_open_intent(pane));
             let id = ws.connect_sftp_with(
                 SftpConnectOptions {
                     host: args.host,
@@ -541,8 +544,8 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                 },
                 store_password,
             )?;
-            if let Some(pane) = args.pane {
-                ws.open_location(&id, pane)?;
+            if let Some(intent) = intent {
+                ws.navigate_captured_open(intent, &id)?;
             }
             Ok(())
         },

@@ -61,7 +61,7 @@ describe("Pane tab controls", () => {
     expect(label).toMatch(/^<button\b/);
     expect(label).toContain('type="button"');
     expect(label).toContain("data-tab-id={tab.tab}");
-    expect(label).toContain("aria-label={tab.path}");
+    expect(label).toContain("aria-label={paneRouteLabel(tab.route)}");
     expect(label).toContain("aria-current={");
     expect(label).toContain("onClick={() => props.onActivateTab(tab.tab)}");
   });
@@ -73,7 +73,7 @@ describe("Pane tab controls", () => {
     const closeStart = paneSource.indexOf(close);
     expect(close).toMatch(/^<button\b/);
     expect(close).toContain('type="button"');
-    expect(close).toContain("aria-label={`Close tab ${tab.path}`}");
+    expect(close).toContain("aria-label={`Close tab ${paneRouteLabel(tab.route)}`}");
     expect(closeStart).toBeGreaterThan(labelEnd);
     expect(close).toContain("stopPropagation()");
     expect(close).toContain("props.onCloseTab(tab.tab)");

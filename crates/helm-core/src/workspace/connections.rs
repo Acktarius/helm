@@ -98,6 +98,9 @@ impl Workspace {
         };
         match saved.kind {
             ConnectionKind::Sftp => {
+                // Captured before the connect, so a route the user changes
+                // during it is never replaced (this path stays synchronous).
+                let intent = pane.map(|pane| self.capture_open_intent(pane));
                 let id = self.connect_sftp_labelled(
                     SftpConnectOptions {
                         host: saved.host,
@@ -112,8 +115,8 @@ impl Workspace {
                     false,
                     Some(saved.nickname),
                 )?;
-                if let Some(pane) = pane {
-                    self.open_location(&id, pane)?;
+                if let Some(intent) = intent {
+                    self.navigate_captured_open(intent, &id)?;
                 }
                 Ok(id)
             }
@@ -141,10 +144,15 @@ impl Workspace {
         pane: Option<PaneSide>,
     ) -> Result<String> {
         let share = require_smb_share(&saved)?;
-        let id = self.ensure_smb_network_location(&saved.host, share, budget, command_id)?;
-        if open_pane {
+        // Captured before the OS wait even though this path stays
+        // synchronous, so the guard is the same one the assist path uses.
+        let intent = open_pane.then(|| {
             let pane = pane.unwrap_or_else(|| self.active_side());
-            self.open_location(&id, pane)?;
+            self.capture_open_intent(pane)
+        });
+        let id = self.ensure_smb_network_location(&saved.host, share, budget, command_id)?;
+        if let Some(intent) = intent {
+            self.navigate_captured_open(intent, &id)?;
         }
         Ok(id)
     }

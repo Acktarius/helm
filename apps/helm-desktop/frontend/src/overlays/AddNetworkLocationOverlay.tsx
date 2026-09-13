@@ -17,7 +17,7 @@ import {
   type ConnectionsController,
 } from "./connections";
 import { closeShellDialog } from "./dialog";
-import { loadNetworkShares } from "./networkShares";
+import { loadNetworkShares, readOpenOutcomes } from "./networkShares";
 import {
   createSmbMountActionGate,
   createSmbMountAssistanceController,
@@ -58,6 +58,7 @@ export function AddNetworkLocationOverlay(
         createSmbMountAssistanceController(host, query),
       executeCommand: props.executeCommand ?? execute,
       readShares: loadNetworkShares,
+      readOpenOutcomes,
       onMutation: props.onMutation,
       onOpened: () => {
         props.onOpened?.();

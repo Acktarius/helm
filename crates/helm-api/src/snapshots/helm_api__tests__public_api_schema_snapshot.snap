@@ -414,6 +414,31 @@ expression: rendered
           ]
         },
         {
+          "description": "An open by host/share resolved to more than one mount instance, so the caller must choose one by `location_id` instead of core guessing.",
+          "type": "object",
+          "required": [
+            "AmbiguousMount"
+          ],
+          "properties": {
+            "AmbiguousMount": {
+              "type": "object",
+              "required": [
+                "candidates"
+              ],
+              "properties": {
+                "candidates": {
+                  "description": "Every listed mount instance of the requested endpoint.",
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/CatalogueMount"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "`locations.connect` had no password and no keychain entry.",
           "type": "string",
           "enum": [
@@ -907,6 +932,41 @@ expression: rendered
           "type": "string"
         },
         "target": {
+          "type": "string"
+        }
+      }
+    },
+    "CatalogueMount": {
+      "description": "One concrete mount of a share, so a chooser can offer an explicit choice.",
+      "type": "object",
+      "required": [
+        "disconnect_supported",
+        "label",
+        "location_id",
+        "root"
+      ],
+      "properties": {
+        "disconnect_reason": {
+          "description": "Why disconnect is unavailable, when it is.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "disconnect_supported": {
+          "description": "Whether Helm can ask the OS to disconnect this exact mount.",
+          "type": "boolean"
+        },
+        "label": {
+          "description": "Human-facing mount label (never an id-only placeholder).",
+          "type": "string"
+        },
+        "location_id": {
+          "description": "Location id this mount opens as.",
+          "type": "string"
+        },
+        "root": {
+          "description": "Mount root as the OS reports it.",
           "type": "string"
         }
       }
@@ -3724,6 +3784,63 @@ expression: rendered
         }
       }
     },
+    "OpenAttempt": {
+      "description": "One finished asynchronous open, reported exactly once.\n\nThe OS mount wait runs off the workspace lock, so the command that started it returns before the operating system answers. This is how that answer — including a refusal the user must see — reaches a frontend: an address (`pane`/`tab`/`host`/`share`) plus the outcome, read through [`Query::OpenOutcomes`] after a `LocationsChanged` invalidation.",
+      "type": "object",
+      "required": [
+        "host",
+        "navigated",
+        "share"
+      ],
+      "properties": {
+        "error": {
+          "description": "Why the open failed, in the same words the synchronous path used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "description": "SMB server the open addressed.",
+          "type": "string"
+        },
+        "location_id": {
+          "description": "Location the endpoint resolved to, when it mounted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "navigated": {
+          "description": "Whether the captured tab still matched and was navigated.",
+          "type": "boolean"
+        },
+        "pane": {
+          "description": "Pane the open was requested from, when it was asked to navigate.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PaneSide"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "share": {
+          "description": "Share name the open addressed.",
+          "type": "string"
+        },
+        "tab": {
+          "description": "Tab the open was requested from.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "PaneCapacity": {
       "description": "Complete raw capacity for the mounted location serving a pane path.",
       "type": "object",
@@ -4322,6 +4439,13 @@ expression: rendered
           ]
         },
         {
+          "description": "Finished asynchronous opens (`locations.open_smb_assist`) that have not been reported yet. Reading reports each attempt exactly once.",
+          "type": "string",
+          "enum": [
+            "OpenOutcomes"
+          ]
+        },
+        {
           "description": "The latest bounded LAN discovery snapshot published by the registered `locations.discover` command. Reading this query never starts a browse and never registers a Location.\n\nRequires a live workspace and answers with [`ApiErrorKind::NoWorkspace`] when dispatched with none.",
           "type": "string",
           "enum": [
@@ -4902,6 +5026,21 @@ expression: rendered
           "properties": {
             "NetworkShares": {
               "$ref": "#/definitions/NetworkShares"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "OpenOutcomes"
+          ],
+          "properties": {
+            "OpenOutcomes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/OpenAttempt"
+              }
             }
           },
           "additionalProperties": false
@@ -5873,7 +6012,7 @@ expression: rendered
       }
     },
     "ShareBrowseState": {
-      "description": "A completed bounded request. UI abandonment is safe; match host/request_id.",
+      "description": "The newest bounded request for a server, finished or still running.\n\nUI abandonment is safe; match host/request_id. `pending` is true while the bounded worker is still running, so a frontend can show the server as browsing without inventing an empty successful listing — the shares and `truncated` beside it remain the last **known** ones until it settles.",
       "type": "object",
       "required": [
         "request_id",
@@ -5885,6 +6024,11 @@ expression: rendered
             "string",
             "null"
           ]
+        },
+        "pending": {
+          "description": "The bounded browse worker for `request_id` has not reported yet.",
+          "default": false,
+          "type": "boolean"
         },
         "request_id": {
           "type": "integer",

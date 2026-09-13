@@ -938,6 +938,9 @@ fn handle_query_core(
         Query::Workspace => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             workspace.reconcile_completed_operations();
+            // A finished off-lock mount lands here too: the location becomes
+            // known and the tab that asked for it navigates, if it still can.
+            workspace.take_open_completions();
             Ok(QueryResult::Workspace(workspace_snapshot(workspace)))
         }
         Query::Jobs => {
@@ -1055,11 +1058,21 @@ fn handle_query_core(
         }
         Query::Locations => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            workspace.take_open_completions();
             Ok(QueryResult::Locations(locations_snapshot(workspace)))
         }
-        Query::NetworkShares => Ok(QueryResult::NetworkShares(
-            workspace.ok_or(CoreError::NoWorkspace)?.network_shares()?,
-        )),
+        Query::NetworkShares => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            // Apply whatever the off-lock browse workers have already
+            // reported, so a read never shows a finished request as pending.
+            workspace.take_share_browse_completions();
+            workspace.take_open_completions();
+            Ok(QueryResult::NetworkShares(workspace.network_shares()?))
+        }
+        Query::OpenOutcomes => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::OpenOutcomes(workspace.take_open_attempts()))
+        }
         Query::DiscoveredLocations => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::DiscoveredLocations(

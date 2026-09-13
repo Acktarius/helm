@@ -1,6 +1,7 @@
 import { query } from "../api";
 import { execute } from "../coreCommandGateway";
-import type { NetworkServer, NetworkShare, NetworkShares } from "../generated/api";
+import type { NetworkServer, NetworkShare, NetworkShares, OpenAttempt } from "../generated/api";
+import { openSmbMountAssistance } from "./smbMount";
 import type { ExecutedPane } from "../keys/resolver";
 import type { SmbNetworkLocationDraft } from "./addNetworkLocation";
 
@@ -10,6 +11,18 @@ export function nextShareBrowseRequestId(server: NetworkServer): number {
   const next = Math.max(browseIds.get(server.host) ?? 0, server.browse?.request_id ?? 0) + 1;
   browseIds.set(server.host, next);
   return next;
+}
+/**
+ * Finished asynchronous opens, reported once by core.
+ *
+ * `locations.open_smb_assist` returns as soon as core accepts it — the OS
+ * mount helper runs off the workspace lock — so this is where a refusal (a
+ * dismissed authentication dialog) becomes visible again.
+ */
+export async function readOpenOutcomes(): Promise<OpenAttempt[]> {
+  const result = await query("OpenOutcomes");
+  if (!("OpenOutcomes" in result)) throw new Error("Could not read the result of the open.");
+  return result.OpenOutcomes;
 }
 export async function loadNetworkShares(): Promise<NetworkShares> {
   const result = await query("NetworkShares");
@@ -28,6 +41,17 @@ export function shareSetupDraft(share: NetworkShare, intent: "save" | "edit", ni
   return { type: "smb", host: share.host, share: share.share, intent,
     ...(intent === "edit" ? { nickname, savedNickname: nickname } : {}) };
 }
+/**
+ * Is this server browsing right now, according to core?
+ *
+ * Derived from `ShareBrowseState.pending` rather than from "the command call
+ * resolved": the browse runs on a worker outside the workspace lock, so
+ * `locations.browse_shares` returns while the server is still enumerating.
+ * Reading the flag also shows a browse another view started.
+ */
+export function isServerBrowsing(snapshot: NetworkShares | null, host: string): boolean {
+  return snapshot?.servers.find((server) => server.host === host)?.browse?.pending === true;
+}
 export interface NetworkBrowserState {
   snapshot: NetworkShares | null;
   browsing: string | null;
@@ -36,7 +60,29 @@ export interface NetworkBrowserState {
 }
 export type ShareAction = "open" | "connect" | "disconnect";
 /** Own asynchronous work for one mounted Places view. Abandoning never cancels OS work. */
-export function createNetworkBrowser(publish: (state: NetworkBrowserState) => void) {
+/** How often a browse is re-read while core still reports it pending. */
+export const BROWSE_SETTLE_MS = 200;
+/** Bounded budget core is asked to enumerate within. */
+export const BROWSE_TIMEOUT_MS = 5000;
+/** Slack over the request's own timeout, so the last answer still lands. */
+export const BROWSE_SETTLE_MARGIN_MS = 3000;
+
+/**
+ * How many re-reads follow a browse of this timeout to its settled state.
+ *
+ * Derived from the request's own `timeout_ms` rather than a fixed count: a
+ * browse allowed more time than the poll bound would otherwise leave
+ * "Loading shares…" on screen until something else refreshed.
+ */
+export function browseSettleReads(timeoutMs: number): number {
+  return Math.ceil((timeoutMs + BROWSE_SETTLE_MARGIN_MS) / BROWSE_SETTLE_MS);
+}
+
+export function createNetworkBrowser(
+  publish: (state: NetworkBrowserState) => void,
+  wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
+  timeoutMs: number = BROWSE_TIMEOUT_MS,
+) {
   let state: NetworkBrowserState = { snapshot: null, browsing: null, busyShare: null, error: null };
   let alive = true;
   let view = 0;
@@ -69,11 +115,23 @@ export function createNetworkBrowser(publish: (state: NetworkBrowserState) => vo
       try {
         let pending = browsing.get(server.host);
         if (!pending) {
-          pending = execute("locations.browse_shares", { host: server.host, request_id: nextShareBrowseRequestId(server), timeout_ms: 5000, max_results: 128 });
+          pending = execute("locations.browse_shares", { host: server.host, request_id: nextShareBrowseRequestId(server), timeout_ms: timeoutMs, max_results: 128 });
           browsing.set(server.host, pending);
         }
         await pending;
-        if (alive && requestedView === view) await refresh();
+        // The command returns when core accepts the request, so follow the
+        // pending flag rather than clearing the marker on that acceptance.
+        if (alive && requestedView === view) {
+          await refresh();
+          const reads = browseSettleReads(timeoutMs);
+          for (let read = 0; read < reads; read += 1) {
+            if (!alive || requestedView !== view) break;
+            if (!isServerBrowsing(state.snapshot, server.host)) break;
+            await wait(BROWSE_SETTLE_MS);
+            if (!alive || requestedView !== view) break;
+            await refresh();
+          }
+        }
       } catch (error) {
         if (alive && requestedView === view) update({ error: String(error) });
       } finally {
@@ -92,7 +150,8 @@ export function createNetworkBrowser(publish: (state: NetworkBrowserState) => vo
       acting = true;
       update({ busyShare: share.address, error: null });
       try {
-        if (action === "connect") await execute("locations.open_smb_assist", { host: share.host, share: share.share, pane });
+        // Awaits the off-lock OS mount, so a refused sign-in still throws here.
+        if (action === "connect") await openSmbMountAssistance(share.host, share.share, execute, pane, readOpenOutcomes);
         else if (action === "open") await execute("locations.open", { id: mount!.location_id, pane });
         else await execute("locations.disconnect", { id: mount!.location_id });
         if (!alive || requestedView !== view) return false;

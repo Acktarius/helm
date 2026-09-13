@@ -369,14 +369,35 @@ pub(crate) fn matching_smb_network_location<'a>(
     share: Option<&str>,
     locations: &'a [Location],
 ) -> Option<&'a Location> {
-    let share = share?;
-    locations.iter().find(|location| {
-        location.kind == LocationKind::Network
-            && location
-                .smb_identity
-                .as_ref()
-                .is_some_and(|identity| identity.matches_endpoint(host, share))
-    })
+    matching_smb_network_locations(host, share, locations)
+        .into_iter()
+        .next()
+}
+
+/// **Every** listed mount of one exact endpoint, in listing order.
+///
+/// One share can be mounted more than once (a desktop-session mount and a
+/// system mount, say). Callers that address an endpoint by host/share must
+/// see all of them so they can ask which one, instead of silently opening
+/// whichever the platform happened to report first.
+pub(crate) fn matching_smb_network_locations<'a>(
+    host: &str,
+    share: Option<&str>,
+    locations: &'a [Location],
+) -> Vec<&'a Location> {
+    let Some(share) = share else {
+        return Vec::new();
+    };
+    locations
+        .iter()
+        .filter(|location| {
+            location.kind == LocationKind::Network
+                && location
+                    .smb_identity
+                    .as_ref()
+                    .is_some_and(|identity| identity.matches_endpoint(host, share))
+        })
+        .collect()
 }
 
 /// Discovery is server-level correlation, never evidence for a requested share.

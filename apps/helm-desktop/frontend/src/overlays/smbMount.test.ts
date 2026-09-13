@@ -1,12 +1,30 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { Query, QueryResult, SmbMountAssistance } from "../generated/api";
+import type { OpenAttempt, Query, QueryResult, SmbMountAssistance } from "../generated/api";
 import {
+  awaitSmbOpenOutcome,
+  clearUnclaimedSmbOpens,
   copySmbMountCommand,
   createSmbMountActionGate,
   createSmbMountAssistanceController,
   openSmbMountAssistance,
+  unclaimedSmbOpenCount,
+  MAX_UNCLAIMED_OPENS,
+  OPEN_POLL_FAST_MS,
+  OPEN_POLL_FAST_WINDOW_MS,
+  OPEN_POLL_SLOW_MS,
+  UNCLAIMED_OPEN_TTL_MS,
 } from "./smbMount";
+
+function attempt(
+  host: string,
+  share: string,
+  pane: "left" | "right",
+  tab: number,
+  error?: string,
+): OpenAttempt {
+  return { host, share, pane, tab, navigated: error == null, ...(error == null ? {} : { error }) };
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -174,5 +192,99 @@ describe("SMB mount assistance actions", () => {
       error: "current open refused",
       share: "Current",
     });
+  });
+});
+
+describe("awaiting an off-lock SMB open", () => {
+  it("claims only the attempt from the pane that asked", async () => {
+    clearUnclaimedSmbOpens();
+    const other = attempt("nas.local", "Public", "right", 7, "an older refusal");
+    const mine = attempt("nas.local", "Public", "left", 9);
+    const read = vi.fn<() => Promise<OpenAttempt[]>>().mockResolvedValue([other, mine]);
+
+    const claimed = await awaitSmbOpenOutcome("nas.local", "Public", read, async () => {}, {
+      pane: "left",
+    });
+
+    expect(claimed).toEqual(mine);
+    expect(unclaimedSmbOpenCount()).toBe(1);
+    clearUnclaimedSmbOpens();
+  });
+
+  it("drops an unclaimed attempt that has aged out instead of reporting it later", async () => {
+    clearUnclaimedSmbOpens();
+    let clock = 0;
+    const now = () => clock;
+    const wait = async (ms: number) => {
+      clock += ms;
+    };
+    const stale = attempt("nas.local", "Public", "left", 1, "a refusal nobody claimed");
+    // A waiter for a different share buffers the refusal and then gives up.
+    await expect(
+      awaitSmbOpenOutcome(
+        "nas.local",
+        "Other",
+        vi.fn<() => Promise<OpenAttempt[]>>()
+          .mockResolvedValueOnce([stale])
+          .mockResolvedValue([]),
+        wait,
+        { budgetMs: OPEN_POLL_FAST_MS * 4, now },
+      ),
+    ).rejects.toThrow("did not answer");
+    expect(unclaimedSmbOpenCount()).toBe(1);
+
+    clock += UNCLAIMED_OPEN_TTL_MS + 1;
+    const fresh = attempt("nas.local", "Public", "left", 2);
+    const claimed = await awaitSmbOpenOutcome(
+      "nas.local",
+      "Public",
+      vi.fn<() => Promise<OpenAttempt[]>>().mockResolvedValue([fresh]),
+      wait,
+      { pane: "left", now },
+    );
+
+    expect(claimed).toEqual(fresh);
+    clearUnclaimedSmbOpens();
+  });
+
+  it("bounds the unclaimed buffer by count", async () => {
+    clearUnclaimedSmbOpens();
+    const overflow = Array.from({ length: MAX_UNCLAIMED_OPENS + 5 }, (_, index) =>
+      attempt("nas.local", `Share${index}`, "left", index, "unclaimed"),
+    );
+    const wanted = attempt("nas.local", "Wanted", "left", 99);
+    const read = vi.fn<() => Promise<OpenAttempt[]>>().mockResolvedValue([...overflow, wanted]);
+
+    await awaitSmbOpenOutcome("nas.local", "Wanted", read, async () => {}, { pane: "left" });
+
+    expect(unclaimedSmbOpenCount()).toBeLessThanOrEqual(MAX_UNCLAIMED_OPENS);
+    clearUnclaimedSmbOpens();
+  });
+
+  it("backs off after the first seconds and still honours the total budget", async () => {
+    clearUnclaimedSmbOpens();
+    const delays: number[] = [];
+    let clock = 0;
+    const wait = async (ms: number) => {
+      delays.push(ms);
+      clock += ms;
+    };
+    const budgetMs = 30_000;
+
+    await expect(
+      awaitSmbOpenOutcome(
+        "nas.local",
+        "Public",
+        vi.fn<() => Promise<OpenAttempt[]>>().mockResolvedValue([]),
+        wait,
+        { budgetMs, now: () => clock },
+      ),
+    ).rejects.toThrow("did not answer");
+
+    const fast = delays.filter((ms) => ms === OPEN_POLL_FAST_MS).length;
+    expect(fast).toBe(OPEN_POLL_FAST_WINDOW_MS / OPEN_POLL_FAST_MS);
+    expect(delays.at(-1)).toBe(OPEN_POLL_SLOW_MS);
+    expect(delays.reduce((total, ms) => total + ms, 0)).toBeLessThanOrEqual(budgetMs);
+    clearUnclaimedSmbOpens();
   });
 });

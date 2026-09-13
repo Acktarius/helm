@@ -58,6 +58,7 @@
 //! `Query::Locations`).
 
 mod activate;
+mod catalogue;
 mod chrome;
 mod connections;
 mod cursor;
@@ -95,8 +96,11 @@ pub use hotlist::{Hotlist, HotlistEntry};
 pub(crate) use interchange::{clipboard_offer_for, ClipboardOffer};
 pub use locations::{
     normalize_discovered_result, ContinuousDiscoveryOptions, DiscoverServicesResult,
-    MAX_DISCOVERED_LOCATIONS, MAX_DISCOVERY_ERRORS,
+    DiscoveryCompletion, DiscoveryObservations, DiscoveryRoundStatus, RetainedObservation,
+    SubscriberId, MAX_DISCOVERED_LOCATIONS, MAX_DISCOVERY_ERRORS, MAX_DISCOVERY_SUBSCRIBERS,
 };
+pub use network_shares::MAX_SHARE_BROWSE_SETTLE;
+pub use open_system::{OpenIntent, OpenOutcome, MAX_OPEN_SETTLE, MAX_REPORTED_OPENS};
 pub use pane::PaneColumn;
 pub use reconcile::{
     CursorReconciliation, OperationReconciliation, ReconciliationOutcome, MAX_CAPTURED_OPERATIONS,
@@ -320,6 +324,28 @@ pub struct Workspace {
     /// Explicit bounded OS share browse/disconnect service.
     smb_network: Arc<dyn helm_platform::smb_network::SmbNetwork>,
     share_browses: std::collections::BTreeMap<String, network_shares::CachedBrowse>,
+    /// The newest in-flight browse per canonical host — the "server
+    /// generation" a completion is reconciled against. A newer request
+    /// cancels and replaces the entry it finds here.
+    share_browse_pending: std::collections::BTreeMap<String, network_shares::PendingBrowse>,
+    /// Off-lock browse workers report here; the workspace applies them under
+    /// its own lock via [`Workspace::take_share_browse_completions`].
+    share_browse_tx: std::sync::mpsc::Sender<network_shares::BrowseCompletion>,
+    share_browse_rx: std::sync::mpsc::Receiver<network_shares::BrowseCompletion>,
+    /// Browse workers that have not reported yet, including superseded ones.
+    share_browse_outstanding: usize,
+    /// Off-lock OS mount waits report here; applied under the lock by
+    /// [`Workspace::take_open_completions`].
+    open_tx: std::sync::mpsc::Sender<open_system::OpenCompletion>,
+    open_rx: std::sync::mpsc::Receiver<open_system::OpenCompletion>,
+    /// Mount waits that have not reported yet.
+    open_outstanding: usize,
+    /// Finished opens no host has read yet, bounded by
+    /// [`open_system::MAX_REPORTED_OPENS`].
+    reported_opens: Vec<helm_api::OpenAttempt>,
+    /// Set on drop: an open worker that has not reached the operating system
+    /// yet must not start an interactive mount for a dead workspace.
+    open_abandoned: Arc<std::sync::atomic::AtomicBool>,
     /// Shared bounded snapshot published by one-shot or continuous discovery.
     discovered_locations: locations::DiscoveryState,
     /// The one opt-in continuous discovery worker owned by this workspace.
@@ -645,6 +671,8 @@ impl Workspace {
 
         let left_tab = open_tab(PaneSide::Left, left_path)?;
         let right_tab = open_tab(PaneSide::Right, right_path)?;
+        let (share_browse_tx, share_browse_rx) = std::sync::mpsc::channel();
+        let (open_tx, open_rx) = std::sync::mpsc::channel();
 
         Ok(Self {
             file_tools: file_tools::FileTools::default(),
@@ -666,6 +694,15 @@ impl Workspace {
             discovery: Arc::new(helm_platform::discovery::LanDiscoveryProbe::new()),
             smb_network: Arc::new(helm_platform::smb_network::OsSmbNetwork::new()),
             share_browses: Default::default(),
+            share_browse_pending: Default::default(),
+            share_browse_tx,
+            share_browse_rx,
+            share_browse_outstanding: 0,
+            open_tx,
+            open_rx,
+            open_outstanding: 0,
+            reported_opens: Vec::new(),
+            open_abandoned: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             discovered_locations: locations::DiscoveryState::default(),
             continuous_discovery: None,
             connection_store: None,

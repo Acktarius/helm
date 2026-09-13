@@ -23,11 +23,11 @@ unchanged.
 
 ## 3. Build bounded catalogue and browse work
 
-- [ ] 3.1 Project saved/connected endpoints and nearby observations from existing canonical identities; prove alias handling, stable row IDs, exact shares and explicit multiple-mount choices.
-- [ ] 3.2 Implement default-64/max-256/count-only catalogue windows, retained-cache filtering, truncation and generation-aware paging; test caps and no query-time network/capacity I/O.
-- [ ] 3.3 Expose shared discovery status/timestamps and coalesced Refresh/view-scoped Stop; test successful empty, no filter matches, partial error and unavailable helper independently.
-- [ ] 3.4 Move bounded explicit share browse outside the workspace lock; preserve known shares on failure and discard stale server generations while local commands complete against a held fixture.
-- [ ] 3.5 Capture pane/tab/route intent in reused connect/open paths; prove late mounts update catalogue truth without replacing a moved or closed target, including multiple mount selection.
+- [x] 3.1 Project saved/connected endpoints and nearby observations from existing canonical identities; prove alias handling, stable row IDs, exact shares and explicit multiple-mount choices.
+- [x] 3.2 Implement default-64/max-256/count-only catalogue windows, retained-cache filtering, truncation and generation-aware paging; test caps and no query-time network/capacity I/O.
+- [x] 3.3 Expose shared discovery status/timestamps and coalesced Refresh/view-scoped Stop; test successful empty, no filter matches, partial error and unavailable helper independently.
+- [x] 3.4 Move bounded explicit share browse outside the workspace lock; preserve known shares on failure and discard stale server generations while local commands complete against a held fixture.
+- [x] 3.5 Capture pane/tab/route intent in reused connect/open paths; prove late mounts update catalogue truth without replacing a moved or closed target, including multiple mount selection.
 
 ## 4. Expose and prove the shared interface
 
