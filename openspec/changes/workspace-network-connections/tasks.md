@@ -12,12 +12,12 @@
 
 ## 3. Coordinate connection work in core
 
-- [ ] 3.1 Implement one attempt lifecycle with typed stages, stable IDs and generation; admit at most 32 pending attempts/32 subscribers each and retain at most 128 terminal outcomes with bounded queries.
-- [ ] 3.2 Run provider/OS work outside the workspace lock and reconcile short state updates; retain existing SFTP and SMB timeout policies and prove a held remote leaves local commands usable.
-- [ ] 3.3 Coalesce only matching endpoint/account/auth/action work, serialize incompatible endpoint mutations and retain separate subscriber pane intent, save intent and secret-storage consent.
-- [ ] 3.4 Implement addressed cancellation and OS Stop waiting, last-subscriber cleanup and deadline outcomes; test cancelled/closed/navigated targets and late mount catalogue reconciliation without navigation theft.
-- [ ] 3.5 Separate connect, open, shortcut save and optional keychain outcomes; test retrying only the failed step, denied folder without reauthentication, and network-free Save only.
-- [ ] 3.6 Route legacy synchronous connect/open commands through the same coordinator; test exact SMB share/mount choice, skip-if-listed, Location-wins after child failure and active-job disconnect refusal.
+- [x] 3.1 Implement one attempt lifecycle with typed stages, stable IDs and generation; admit at most 32 pending attempts/32 subscribers each and retain at most 128 terminal outcomes with bounded queries.
+- [x] 3.2 Run provider/OS work outside the workspace lock and reconcile short state updates; retain existing SFTP and SMB timeout policies and prove a held remote leaves local commands usable.
+- [x] 3.3 Coalesce only matching endpoint/account/auth/action work, serialize incompatible endpoint mutations and retain separate subscriber pane intent, save intent and secret-storage consent.
+- [x] 3.4 Implement addressed cancellation and OS Stop waiting, last-subscriber cleanup and deadline outcomes; test cancelled/closed/navigated targets and late mount catalogue reconciliation without navigation theft.
+- [x] 3.5 Separate connect, open, shortcut save and optional keychain outcomes; test retrying only the failed step, denied folder without reauthentication, and network-free Save only.
+- [x] 3.6 Route legacy synchronous connect/open commands through the same coordinator; test exact SMB share/mount choice, skip-if-listed, Location-wins after child failure and active-job disconnect refusal.
 
 ## 4. Expose contracts and prove product effects
 

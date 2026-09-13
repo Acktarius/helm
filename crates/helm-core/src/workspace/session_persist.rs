@@ -267,7 +267,6 @@ impl Workspace {
         )?;
 
         let (share_browse_tx, share_browse_rx) = std::sync::mpsc::channel();
-        let (open_tx, open_rx) = std::sync::mpsc::channel();
         let mut ws = Self {
             file_tools: super::file_tools::FileTools::default(),
             left,
@@ -285,6 +284,9 @@ impl Workspace {
             remote_locations: std::collections::HashMap::new(),
             remote_route_identities: std::collections::HashMap::new(),
             credentials: Arc::new(helm_platform::credentials::OsKeychain),
+            sftp_connector: Arc::new(super::connection_attempts::StubSftpConnector::new(
+                super::connection_attempts::StubSftpConnector::connect,
+            )),
             discovery: Arc::new(helm_platform::discovery::LanDiscoveryProbe::new()),
             smb_network: Arc::new(helm_platform::smb_network::OsSmbNetwork::new()),
             share_browses: Default::default(),
@@ -292,11 +294,10 @@ impl Workspace {
             share_browse_tx,
             share_browse_rx,
             share_browse_outstanding: 0,
-            open_tx,
-            open_rx,
-            open_outstanding: 0,
+            connection_attempts: super::connection_attempts::ConnectionAttempts::new(),
+            next_routed_attempt: super::connection_attempts::ROUTED_ATTEMPT_BASE,
             reported_opens: Vec::new(),
-            open_abandoned: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            pending_open_outcomes: Vec::new(),
             discovered_locations: super::locations::DiscoveryState::default(),
             continuous_discovery: None,
             connection_store: None,

@@ -4,6 +4,343 @@ expression: rendered
 ---
 [
   {
+    "id": "connections.attempt.begin",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ConnectionAttemptSaveIntent": {
+          "description": "The shortcut one subscriber asked to persist once the endpoint connected.",
+          "properties": {
+            "auto_reconnect": {
+              "default": false,
+              "description": "Startup choice for the persisted record.",
+              "type": "boolean"
+            },
+            "host": {
+              "description": "Hostname or IP.",
+              "type": "string"
+            },
+            "kind": {
+              "default": null,
+              "description": "`\"sftp\"` or `\"smb\"`; defaults to the attempt's own kind.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "nickname": {
+              "description": "Nickname to claim.",
+              "type": "string"
+            },
+            "port": {
+              "default": null,
+              "description": "TCP port.",
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "remote_root": {
+              "default": null,
+              "description": "SFTP start folder.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "share": {
+              "default": null,
+              "description": "SMB share name.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "username": {
+              "default": null,
+              "description": "SFTP username.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "host",
+            "nickname"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "The wire-local argument for `connections.attempt.begin`.\n\n`attempt` is caller-named (the `locations.browse_shares request_id` idiom). `password` is a secret-bearing command field only: it never appears in a snapshot, a log line or an error — [`Debug`] renders it redacted, the same convention [`crate::command::LocationsConnectArgs`] and [`helm_vfs::SftpConnectOptions`] use.",
+      "properties": {
+        "accept_new_host_key": {
+          "default": false,
+          "description": "Learn an unknown host key (OpenSSH accept-new).",
+          "type": "boolean"
+        },
+        "action": {
+          "default": null,
+          "description": "`\"connect_and_open\"` (default) or `\"save_only\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "attempt": {
+          "description": "Caller-named attempt id.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "host": {
+          "description": "Hostname or IP.",
+          "type": "string"
+        },
+        "insecure_accept_any_host_key": {
+          "default": false,
+          "description": "Accept any server host key (fixture / e2e only).",
+          "type": "boolean"
+        },
+        "kind": {
+          "description": "`\"sftp\"` or `\"smb\"`.",
+          "type": "string"
+        },
+        "pane": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PaneSide"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Pane whose tab should be opened once the endpoint connects."
+        },
+        "password": {
+          "default": null,
+          "description": "Session password. Secret; never echoed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "default": null,
+          "description": "TCP port (SFTP; defaults to 22).",
+          "format": "uint16",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "remote_root": {
+          "default": null,
+          "description": "SFTP start folder (defaults to `/`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "save": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ConnectionAttemptSaveIntent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Shortcut to persist once the endpoint connected."
+        },
+        "share": {
+          "default": null,
+          "description": "SMB share name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "store_secret": {
+          "default": false,
+          "description": "Explicit consent to write the password to the keychain, only after a successful authentication.",
+          "type": "boolean"
+        },
+        "username": {
+          "default": null,
+          "description": "SFTP username.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "attempt",
+        "host",
+        "kind"
+      ],
+      "title": "ConnectionAttemptBeginArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "connections.attempt.cancel",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "The wire-local argument for `connections.attempt.cancel`.",
+      "properties": {
+        "attempt": {
+          "description": "Attempt id to stop.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "attempt"
+      ],
+      "title": "ConnectionAttemptCancelArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "connections.attempt.open",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "The wire-local argument for `connections.attempt.open`.",
+      "properties": {
+        "attempt": {
+          "description": "Attempt id whose connected location should be opened.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "attempt"
+      ],
+      "title": "ConnectionAttemptOpenArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "connections.attempt.retry_keychain",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "The wire-local argument for `connections.attempt.retry_keychain`. The consent is explicit on every retry; a retry never inherits it.",
+      "properties": {
+        "attempt": {
+          "description": "Attempt whose successful sign-in should be stored.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "store_secret": {
+          "description": "Explicit consent to write the credential.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "attempt",
+        "store_secret"
+      ],
+      "title": "ConnectionAttemptKeychainArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "connections.attempt.retry_listing",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "The wire-local argument for `connections.attempt.retry_save`, `connections.attempt.retry_open` and `connections.attempt.retry_listing`.",
+      "properties": {
+        "attempt": {
+          "description": "Attempt whose failed half should be retried.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "attempt"
+      ],
+      "title": "ConnectionAttemptRetryArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "connections.attempt.retry_open",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "The wire-local argument for `connections.attempt.retry_save`, `connections.attempt.retry_open` and `connections.attempt.retry_listing`.",
+      "properties": {
+        "attempt": {
+          "description": "Attempt whose failed half should be retried.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "attempt"
+      ],
+      "title": "ConnectionAttemptRetryArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "connections.attempt.retry_save",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "The wire-local argument for `connections.attempt.retry_save`, `connections.attempt.retry_open` and `connections.attempt.retry_listing`.",
+      "properties": {
+        "attempt": {
+          "description": "Attempt whose failed half should be retried.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "attempt"
+      ],
+      "title": "ConnectionAttemptRetryArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
     "id": "connections.connect",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",

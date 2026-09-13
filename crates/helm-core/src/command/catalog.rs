@@ -60,6 +60,10 @@ use super::args::{
     ViewSearchNavigateArgs, ViewSetModeArgs, ViewTargetArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
+use crate::workspace::{
+    ConnectionAttemptBeginArgs, ConnectionAttemptCancelArgs, ConnectionAttemptKeychainArgs,
+    ConnectionAttemptOpenArgs, ConnectionAttemptRetryArgs,
+};
 
 /// Every command this phase registers. Order here is presentation-only —
 /// [`crate::Registry::enumerate`] sorts by id regardless.
@@ -758,6 +762,51 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         CommandMeta::new::<ConnectionsForgetArgs>(
             CommandId::new("connections.forget"),
             "Forget Saved Connection",
+            Category::Navigation,
+            None,
+        ),
+        // --- Observable connection attempts (workspace-network-connections
+        // 3.1/3.2): the caller names the attempt; core owns its typed stage,
+        // generation, deadline and retained outcome.
+        CommandMeta::new::<ConnectionAttemptBeginArgs>(
+            CommandId::new("connections.attempt.begin"),
+            "Begin Connection Attempt",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<ConnectionAttemptCancelArgs>(
+            CommandId::new("connections.attempt.cancel"),
+            "Cancel Connection Attempt",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<ConnectionAttemptOpenArgs>(
+            CommandId::new("connections.attempt.open"),
+            "Open Connected Attempt",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<ConnectionAttemptRetryArgs>(
+            CommandId::new("connections.attempt.retry_save"),
+            "Retry Shortcut Save",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<ConnectionAttemptKeychainArgs>(
+            CommandId::new("connections.attempt.retry_keychain"),
+            "Retry Password Storage",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<ConnectionAttemptRetryArgs>(
+            CommandId::new("connections.attempt.retry_listing"),
+            "Retry Folder Listing",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<ConnectionAttemptRetryArgs>(
+            CommandId::new("connections.attempt.retry_open"),
+            "Retry Open Connected Location",
             Category::Navigation,
             None,
         ),

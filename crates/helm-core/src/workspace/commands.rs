@@ -104,7 +104,7 @@
 //! no-ops, `cursor.to`'s reject-not-clamp) is pinned in
 //! [`super::cursor`]'s module docs, not repeated here.
 
-use helm_vfs::{SftpConnectOptions, VPath, VfsError, VfsName};
+use helm_vfs::{VPath, VfsError, VfsName};
 
 use crate::command::{
     phase2a_commands, ClipboardCaptureArgs, ClipboardOfferLostArgs, CommandId,
@@ -123,6 +123,10 @@ use crate::connections::{ConnectionKind, SavedConnection};
 use crate::error::{ConfirmationSubject, CoreError, Result};
 use crate::viewer::{ResolvedMode, SearchCriteria, ViewerMode};
 use crate::workspace::AutoReconnectOptions;
+use crate::workspace::{
+    ConnectionAttemptBeginArgs, ConnectionAttemptCancelArgs, ConnectionAttemptKeychainArgs,
+    ConnectionAttemptOpenArgs, ConnectionAttemptRetryArgs,
+};
 
 use super::Workspace;
 
@@ -532,26 +536,38 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<LocationsConnectArgs, _>(
         CommandId::new("locations.connect"),
         |ws, args: LocationsConnectArgs| {
-            let store_password = args.store_password;
-            // Captured before the connect: this path is synchronous today,
-            // but the navigation guard is the same one an off-lock open uses.
-            let intent = args.pane.map(|pane| ws.capture_open_intent(pane));
-            let id = ws.connect_sftp_with(
-                SftpConnectOptions {
+            // The parameterized legacy connect runs as a coordinator attempt:
+            // the same registry `connections.attempt.*` addresses, the same
+            // typed stages and the same terminal record — never a second
+            // connect lifecycle. The captured pane opens with the attempt
+            // result, and the attempt's `known_hosts_path` preserves the
+            // provider's unknown-vs-changed host-key mapping.
+            let attempt = ws.next_routed_attempt();
+            ws.begin_routed_attempt(
+                ConnectionAttemptBeginArgs {
+                    attempt,
+                    action: None,
+                    kind: "sftp".to_owned(),
                     host: args.host,
-                    port: args.port,
-                    username: args.username,
-                    password: args.password,
-                    remote_root: args.remote_root,
-                    insecure_accept_any_host_key: args.insecure_accept_any_host_key,
+                    port: Some(args.port),
+                    username: Some(args.username),
+                    password: Some(args.password),
+                    remote_root: Some(args.remote_root),
+                    share: None,
+                    pane: args.pane,
+                    store_secret: args.store_password,
                     accept_new_host_key: args.accept_new_host_key,
+                    insecure_accept_any_host_key: args.insecure_accept_any_host_key,
+                    save: None,
+                    reuse_listed: false,
+                    command_id: Some("locations.connect".to_owned()),
                     known_hosts_path: args.known_hosts_path.map(std::path::PathBuf::from),
+                    report_open: false,
+                    label: None,
                 },
-                store_password,
+                false,
+                true,
             )?;
-            if let Some(intent) = intent {
-                ws.navigate_captured_open(intent, &id)?;
-            }
             Ok(())
         },
     )?;
@@ -688,6 +704,52 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<ConnectionsForgetArgs, _>(
         CommandId::new("connections.forget"),
         |ws, args: ConnectionsForgetArgs| ws.forget_saved_connection(&args.id),
+    )?;
+    // Observable connection attempts (workspace-network-connections 3.1/3.2):
+    // the caller names the attempt; core owns its typed stage, generation,
+    // deadline and retained terminal outcome, and the provider/OS work runs
+    // on a worker without this workspace (see `connection_attempts`).
+    registry.attach_handler::<ConnectionAttemptBeginArgs, _>(
+        CommandId::new("connections.attempt.begin"),
+        |ws, args: ConnectionAttemptBeginArgs| {
+            ws.begin_connection_attempt(args).map(|_generation| ())
+        },
+    )?;
+    registry.attach_handler::<ConnectionAttemptCancelArgs, _>(
+        CommandId::new("connections.attempt.cancel"),
+        |ws, args: ConnectionAttemptCancelArgs| ws.cancel_connection_attempt(args.attempt),
+    )?;
+    registry.attach_handler::<ConnectionAttemptOpenArgs, _>(
+        CommandId::new("connections.attempt.open"),
+        |ws, args: ConnectionAttemptOpenArgs| ws.open_connection_attempt(args.attempt),
+    )?;
+    // Retry only the failed half (`connection-attempts` spec: "Retry
+    // save/keychain/open SHALL retry only that failed operation"). Each id
+    // performs its own step and nothing else: Retry save does no network
+    // work, Retry keychain does not reconnect, Retry open does not remount.
+    //
+    // No production caller yet: the desktop editor's "Connected but not
+    // saved" / "Remember password" / "Open" actions and the CLI automation
+    // surface that dispatch these land in tasks 4.1–4.3 and 5.x. Until then
+    // they are catalogued, handler-attached and dispatchable, but no UI or
+    // script drives them.
+    registry.attach_handler::<ConnectionAttemptRetryArgs, _>(
+        CommandId::new("connections.attempt.retry_save"),
+        |ws, args: ConnectionAttemptRetryArgs| ws.retry_connection_attempt_save(args.attempt),
+    )?;
+    registry.attach_handler::<ConnectionAttemptKeychainArgs, _>(
+        CommandId::new("connections.attempt.retry_keychain"),
+        |ws, args: ConnectionAttemptKeychainArgs| {
+            ws.retry_connection_attempt_keychain(args.attempt, args.store_secret)
+        },
+    )?;
+    registry.attach_handler::<ConnectionAttemptRetryArgs, _>(
+        CommandId::new("connections.attempt.retry_listing"),
+        |ws, args: ConnectionAttemptRetryArgs| ws.retry_connection_attempt_listing(args.attempt),
+    )?;
+    registry.attach_handler::<ConnectionAttemptRetryArgs, _>(
+        CommandId::new("connections.attempt.retry_open"),
+        |ws, args: ConnectionAttemptRetryArgs| ws.retry_connection_attempt_open(args.attempt),
     )?;
 
     registry.attach_handler::<FindStartArgs, _>(

@@ -242,18 +242,20 @@ impl Workspace {
     ///
     /// Called from `Drop`: a pending browse's [`SmbRequest`] is cancelled so
     /// the platform service stops waiting on behalf of a workspace that no
-    /// longer exists, and open workers are marked abandoned so one that has
-    /// not reached the operating system yet never starts a 300 s interactive
-    /// mount for a dead workspace. An `invoke_wait` already inside the OS
-    /// cannot be recalled — [`helm_platform::opener::SystemOpener`] has no
-    /// cancellation — so that one runs its bounded course, unobserved.
+    /// longer exists, and connection-attempt workers are marked abandoned so
+    /// one that has not reached the operating system yet never starts a 300 s
+    /// interactive mount for a dead workspace. An `invoke_wait` already inside
+    /// the OS cannot be recalled — [`helm_platform::opener::SystemOpener`] has
+    /// no cancellation — so that one runs its bounded course, unobserved.
     pub(super) fn abandon_bounded_operations(&mut self) {
         for pending in self.share_browse_pending.values() {
             pending.request.cancel();
         }
         self.share_browse_pending.clear();
-        self.open_abandoned
-            .store(true, std::sync::atomic::Ordering::Release);
+        // Connection-attempt workers hold no workspace reference; marking
+        // them abandoned is what stops a queued SMB mount dialog from
+        // appearing on behalf of a workspace that no longer exists.
+        self.connection_attempts.abandon_all();
     }
 
     /// True when this completion was the newest request for its host and its
@@ -406,12 +408,35 @@ impl Workspace {
             }
             Some(target)
         };
+        let uses = |path: &VPath| path.segments().starts_with(root.segments());
+        // An active job outranks the unmount: Helm never force-unmounts or
+        // cancels work to satisfy a disconnect. The refusal names the job, the
+        // tabs it would disturb and the existing queue panel, so the user has
+        // somewhere to go (`design.md` decision 4: "rejects active jobs with
+        // links to existing queue").
         if let Some(job) = self.engine.as_ref().and_then(|e| e.job_using_path(&root)) {
+            let affected: Vec<&'static str> = [PaneSide::Left, PaneSide::Right]
+                .into_iter()
+                .filter(|side| {
+                    self.column(*side)
+                        .tabs()
+                        .iter()
+                        .any(|tab| tab.file().is_ok_and(|file| uses(file.path())))
+                })
+                .map(|side| match side {
+                    PaneSide::Left => "left",
+                    PaneSide::Right => "right",
+                })
+                .collect();
+            let tabs = if affected.is_empty() {
+                "no open tab".to_owned()
+            } else {
+                format!("{} pane tab(s)", affected.join(" and "))
+            };
             return Err(CoreError::Ops(format!(
-                "Job {job} uses this share; finish or cancel it before disconnecting"
+                "Job {job} uses this share; finish or cancel it in the queue panel (`queue.panel_open`) before disconnecting ({tabs} would be disturbed)"
             )));
         }
-        let uses = |path: &VPath| path.segments().starts_with(root.segments());
         if self
             .find_session
             .as_ref()

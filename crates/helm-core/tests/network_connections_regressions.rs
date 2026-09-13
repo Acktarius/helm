@@ -66,6 +66,23 @@ fn wait_complete(ws: &Workspace, side: PaneSide) {
     assert!(session.is_complete(), "fixture listing never completed");
 }
 
+/// Every mount-argv invoke a [`FakeOpener`] recorded, successful or failed.
+fn opener_invokes(fake: &FakeOpener) -> usize {
+    fake.mounted_invokes().len() + fake.failed_invokes().len()
+}
+
+/// Bounded wait for the fake opener to have been invoked `count` times.
+fn wait_for_invokes(fake: &FakeOpener, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while opener_invokes(fake) < count && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert!(
+        opener_invokes(fake) >= count,
+        "fixture: the OS helper was never invoked"
+    );
+}
+
 fn entry(root: &str, label: &str, kind: VolumeKind) -> DriveEntry {
     DriveEntry {
         root: PathBuf::from(root),
@@ -180,6 +197,10 @@ fn smb_workspace(
         .dir(&matching_root)
         .build();
     let mut ws = workspace_with_drives(vfs, "/home", "/home", DriveCache::new(Box::new(probe)));
+    // One listing pass happens before any attempt: the catalogue a user sees
+    // when they ask to connect. The mount this fixture installs is the change
+    // the attempt's own refresh must then observe.
+    let _ = ws.list_locations(true);
     let fake = Arc::new(FakeOpener::new());
     fake.fail_url_with(
         plan_smb_mount(host, share).expect("fixture plan").url,
@@ -303,6 +324,129 @@ fn cancelled_attempt_does_not_steal_a_moved_tab() {
     );
 }
 
+/// Task 3.4: an attempt captured on a tab that closes while the work is
+/// pending still lands in the catalogue, but no sibling tab is substituted.
+#[test]
+fn closed_tab_attempt_lists_the_mount_without_substituting_a_sibling() {
+    let host = "nas.local";
+    let share = "Public";
+    let (_dir, mut ws, _fake, matching_root) = smb_workspace(host, share);
+    let registry = build_registry().expect("registry");
+
+    registry
+        .dispatch(&mut ws, "tab.new", serde_json::Value::Null)
+        .expect("a second left tab is the captured target");
+    let doomed = ws.column(PaneSide::Left).active().id();
+
+    registry
+        .dispatch(
+            &mut ws,
+            "connections.attempt.begin",
+            json!({ "attempt": 1, "kind": "smb", "host": host, "share": share, "pane": "left" }),
+        )
+        .expect("connections.attempt.begin must be wired");
+    registry
+        .dispatch(&mut ws, "tab.close", json!({ "tab": doomed.get() }))
+        .expect("the captured tab closes while the OS wait is pending");
+
+    let sibling = ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file fixture")
+        .path()
+        .clone();
+    assert_eq!(
+        sibling,
+        vp("/home"),
+        "fixture: closing the captured tab falls back to the original route"
+    );
+
+    let _ = ws.settle_pending_opens(Duration::from_secs(5));
+
+    assert!(
+        ws.list_locations(false)
+            .iter()
+            .any(|location| location.root == Path::new(&matching_root)),
+        "a connection whose captured tab closed still enters the catalogue"
+    );
+    assert_eq!(
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
+        &sibling,
+        "no sibling tab is chosen as a substitute for the closed target"
+    );
+}
+
+/// Task 3.3/3.4: two panes opening one endpoint share a single OS wait, and
+/// cancelling one pane's prompt leaves the other subscriber's navigation
+/// valid.
+#[test]
+fn two_pane_attempt_survives_one_cancelled_subscriber() {
+    let host = "nas.local";
+    let share = "Public";
+    let (_dir, mut ws, fake, matching_root) = smb_workspace(host, share);
+    let registry = build_registry().expect("registry");
+
+    registry
+        .dispatch(
+            &mut ws,
+            "connections.attempt.begin",
+            json!({ "attempt": 1, "kind": "smb", "host": host, "share": share, "pane": "left" }),
+        )
+        .expect("left begin must be wired");
+    wait_for_invokes(&fake, 1);
+    registry
+        .dispatch(
+            &mut ws,
+            "connections.attempt.begin",
+            json!({ "attempt": 2, "kind": "smb", "host": host, "share": share, "pane": "right" }),
+        )
+        .expect("a compatible right begin must join the shared transport");
+    assert_eq!(
+        opener_invokes(&fake),
+        1,
+        "compatible opens must share one OS wait"
+    );
+
+    registry
+        .dispatch(
+            &mut ws,
+            "connections.attempt.cancel",
+            json!({ "attempt": 1 }),
+        )
+        .expect("cancel must address the left subscriber alone");
+    let _ = ws.settle_pending_opens(Duration::from_secs(5));
+
+    assert!(
+        ws.list_locations(false)
+            .iter()
+            .any(|location| location.root == Path::new(&matching_root)),
+        "the surviving subscriber's mount is listed"
+    );
+    assert_eq!(
+        ws.column(PaneSide::Right)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
+        &vp(&matching_root),
+        "only the surviving subscriber's pane opens the connected location"
+    );
+    assert_eq!(
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path(),
+        &vp("/home"),
+        "the cancelled subscriber's pane is never navigated by the shared work"
+    );
+}
+
 /// Task 3.5: an explicit attempt connects with a session-only password while
 /// writing nothing to the keychain.
 #[test]
@@ -339,6 +483,11 @@ fn declining_keychain_storage_still_connects() {
             }),
         )
         .expect("a parameterized attempt must connect without keychain consent");
+    // `connections.attempt.begin` returns at admission (C3 fix); the host
+    // settles the attempt before reading its keychain and catalogue halves.
+    // The test's meaning is unchanged: session-only password, no keychain
+    // write, and a usable connection.
+    let _ = ws.settle_pending_attempts(std::time::Duration::from_secs(10));
 
     let account = sftp_account(FIXTURE_USER, &host, port);
     assert!(

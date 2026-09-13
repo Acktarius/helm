@@ -61,6 +61,7 @@
 mod activate;
 mod catalogue;
 mod chrome;
+mod connection_attempts;
 mod connections;
 mod cursor;
 mod edit;
@@ -90,6 +91,15 @@ mod view;
 pub mod commands;
 
 pub use activate::{merge_pending_executable_launch, PendingExecutableLaunch};
+pub use connection_attempts::{
+    ConnectionAttemptAction, ConnectionAttemptBeginArgs, ConnectionAttemptCancelArgs,
+    ConnectionAttemptError, ConnectionAttemptFailure, ConnectionAttemptFolder,
+    ConnectionAttemptKeychainArgs, ConnectionAttemptKind, ConnectionAttemptOpen,
+    ConnectionAttemptOpenArgs, ConnectionAttemptRetryArgs, ConnectionAttemptSaveIntent,
+    ConnectionAttemptStage, ConnectionAttempts, ConnectionEndpoint, PendingConnectionAttempt,
+    TerminalConnectionAttempt, DEFAULT_ATTEMPT_WINDOW, MAX_ATTEMPT_SETTLE, MAX_ATTEMPT_SUBSCRIBERS,
+    MAX_ATTEMPT_WINDOW, MAX_PENDING_ATTEMPTS, MAX_RETAINED_ATTEMPTS, ROUTED_ATTEMPT_BASE,
+};
 pub use connections::{AutoReconnectOptions, AutoReconnectReport};
 pub use events::{EventBus, EventSubscription, TaggedEvent, WorkspaceEvent};
 pub use history::History;
@@ -318,6 +328,11 @@ pub struct Workspace {
     remote_route_identities: HashMap<String, helm_api::RemoteRouteIdentity>,
     /// Credential store for remote passwords (OS keychain in production).
     credentials: Arc<dyn helm_platform::credentials::CredentialStore>,
+    /// The SFTP provider connect an attempt worker runs. Production runs
+    /// [`helm_vfs::SftpProvider::connect`]; tests inject a counting or
+    /// delayed connector through [`Self::set_sftp_connector`] so an
+    /// off-lock connect is observable without a live server.
+    sftp_connector: Arc<connection_attempts::StubSftpConnector>,
     /// LAN discovery probe behind `locations.discover`.
     /// Production uses [`helm_platform::discovery::LanDiscoveryProbe`];
     /// tests inject [`helm_platform::discovery::FakeDiscovery`].
@@ -335,18 +350,27 @@ pub struct Workspace {
     share_browse_rx: std::sync::mpsc::Receiver<network_shares::BrowseCompletion>,
     /// Browse workers that have not reported yet, including superseded ones.
     share_browse_outstanding: usize,
-    /// Off-lock OS mount waits report here; applied under the lock by
-    /// [`Workspace::take_open_completions`].
-    open_tx: std::sync::mpsc::Sender<open_system::OpenCompletion>,
-    open_rx: std::sync::mpsc::Receiver<open_system::OpenCompletion>,
-    /// Mount waits that have not reported yet.
-    open_outstanding: usize,
+    /// Bounded, observable connection attempts (`connections.attempt.*`):
+    /// caller-named ids, typed stages, generations and retained terminal
+    /// outcomes. Provider/OS work runs on a worker without this workspace
+    /// (see [`connection_attempts`]), so a held remote leaves local commands
+    /// usable; [`Workspace::take_attempt_completions`] applies the results
+    /// under the workspace lock.
+    connection_attempts: connection_attempts::ConnectionAttempts,
+    /// Ids for the legacy coordinator routes, which cannot ask a caller for
+    /// one: the assist and saved-connect commands name no attempt, so core
+    /// mints one from the namespace reserved for routed attempts
+    /// ([`connection_attempts::ROUTED_ATTEMPT_BASE`]), out of reach of a
+    /// caller-named wire id.
+    next_routed_attempt: u64,
     /// Finished opens no host has read yet, bounded by
     /// [`open_system::MAX_REPORTED_OPENS`].
     reported_opens: Vec<helm_api::OpenAttempt>,
-    /// Set on drop: an open worker that has not reached the operating system
-    /// yet must not start an interactive mount for a dead workspace.
-    open_abandoned: Arc<std::sync::atomic::AtomicBool>,
+    /// Finished assist opens not returned to a caller yet, drained by
+    /// [`Workspace::take_open_completions`] /
+    /// [`Workspace::settle_pending_opens`]. Each entry is the projection of a
+    /// coordinator attempt result, never a second worker's report.
+    pending_open_outcomes: Vec<open_system::OpenOutcome>,
     /// Shared bounded snapshot published by one-shot or continuous discovery.
     discovered_locations: locations::DiscoveryState,
     /// The one opt-in continuous discovery worker owned by this workspace.
@@ -673,7 +697,6 @@ impl Workspace {
         let left_tab = open_tab(PaneSide::Left, left_path)?;
         let right_tab = open_tab(PaneSide::Right, right_path)?;
         let (share_browse_tx, share_browse_rx) = std::sync::mpsc::channel();
-        let (open_tx, open_rx) = std::sync::mpsc::channel();
 
         Ok(Self {
             file_tools: file_tools::FileTools::default(),
@@ -692,6 +715,9 @@ impl Workspace {
             remote_locations: HashMap::new(),
             remote_route_identities: HashMap::new(),
             credentials: Arc::new(helm_platform::credentials::OsKeychain),
+            sftp_connector: Arc::new(connection_attempts::StubSftpConnector::new(
+                connection_attempts::StubSftpConnector::connect,
+            )),
             discovery: Arc::new(helm_platform::discovery::LanDiscoveryProbe::new()),
             smb_network: Arc::new(helm_platform::smb_network::OsSmbNetwork::new()),
             share_browses: Default::default(),
@@ -699,11 +725,10 @@ impl Workspace {
             share_browse_tx,
             share_browse_rx,
             share_browse_outstanding: 0,
-            open_tx,
-            open_rx,
-            open_outstanding: 0,
+            connection_attempts: connection_attempts::ConnectionAttempts::new(),
+            next_routed_attempt: connection_attempts::ROUTED_ATTEMPT_BASE,
             reported_opens: Vec::new(),
-            open_abandoned: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            pending_open_outcomes: Vec::new(),
             discovered_locations: locations::DiscoveryState::default(),
             continuous_discovery: None,
             connection_store: None,
@@ -741,6 +766,19 @@ impl Workspace {
         store: Arc<dyn helm_platform::credentials::CredentialStore>,
     ) {
         self.credentials = store;
+    }
+
+    /// Replace the SFTP provider connect an attempt worker runs.
+    ///
+    /// Production runs [`helm_vfs::SftpProvider::connect`]; a test injects a
+    /// connector of the same shape to count or delay the off-lock connect
+    /// (see [`connection_attempts::StubSftpConnector`]).
+    #[cfg(test)]
+    pub(crate) fn set_sftp_connector(
+        &mut self,
+        connector: Arc<connection_attempts::StubSftpConnector>,
+    ) {
+        self.sftp_connector = connector;
     }
 
     /// Inject the user-settings store (`Query::Settings` /

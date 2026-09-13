@@ -7,15 +7,15 @@
 //! `auto_reconnect` (call explicitly — construction does not hit the data dir).
 
 use std::path::PathBuf;
+use std::time::Duration;
 
-use helm_platform::opener::{SMB_INTERACTIVE_MOUNT_WAIT, SMB_URL_WAIT_BUDGET};
-use helm_vfs::SftpConnectOptions;
+use helm_platform::opener::SMB_URL_WAIT_BUDGET;
 
 use crate::command::PaneSide;
 use crate::connections::{ConnectionKind, ConnectionStore, SavedConnection};
 use crate::error::{CoreError, Result};
 
-use super::Workspace;
+use super::{ConnectionAttemptBeginArgs, ConnectionAttemptFailure, Workspace};
 
 /// Host-key / known_hosts options shared by connect-by-nickname and
 /// auto-reconnect (fixture e2e needs `insecure_accept_any_host_key`).
@@ -130,69 +130,127 @@ impl Workspace {
         };
         match saved.kind {
             ConnectionKind::Sftp => {
-                // Captured before the connect, so a route the user changes
-                // during it is never replaced (this path stays synchronous).
-                let intent = pane.map(|pane| self.capture_open_intent(pane));
-                let id = self.connect_sftp_labelled(
-                    SftpConnectOptions {
-                        host: saved.host,
-                        port: saved.port,
-                        username: saved.username,
-                        password: String::new(),
-                        remote_root: saved.remote_root.unwrap_or_else(|| "/".to_owned()),
-                        insecure_accept_any_host_key: opts.insecure_accept_any_host_key,
-                        accept_new_host_key: opts.accept_new_host_key,
-                        known_hosts_path: opts.known_hosts_path.clone(),
-                    },
-                    false,
-                    Some(saved.nickname),
-                )?;
-                if let Some(intent) = intent {
-                    self.navigate_captured_open(intent, &id)?;
-                }
-                Ok(id)
+                // A saved record connects through the same attempt coordinator
+                // every other connect uses: the empty password resolves in the
+                // credential store, the host-key options ride the attempt, the
+                // recorded nickname labels the registered Location, and the
+                // coordinator's own captured-intent guard honors `pane` (or
+                // leaves the panes alone when none was named).
+                let attempt = self.next_routed_attempt();
+                let args = ConnectionAttemptBeginArgs {
+                    attempt,
+                    action: None,
+                    kind: "sftp".to_owned(),
+                    host: saved.host,
+                    port: Some(saved.port),
+                    username: Some(saved.username),
+                    password: None,
+                    remote_root: Some(saved.remote_root.unwrap_or_else(|| "/".to_owned())),
+                    share: None,
+                    pane,
+                    store_secret: false,
+                    accept_new_host_key: opts.accept_new_host_key,
+                    insecure_accept_any_host_key: opts.insecure_accept_any_host_key,
+                    save: None,
+                    reuse_listed: false,
+                    command_id: Some("connections.connect".to_owned()),
+                    known_hosts_path: opts.known_hosts_path.clone(),
+                    report_open: false,
+                    label: Some(saved.nickname),
+                };
+                self.routed_connect_id(args, None)
             }
-            ConnectionKind::Smb => self.connect_saved_smb(
-                saved,
-                SMB_INTERACTIVE_MOUNT_WAIT,
-                true,
-                "connections.connect",
-                pane,
-            ),
+            ConnectionKind::Smb => {
+                self.connect_saved_smb(saved, true, "connections.connect", pane, None)
+            }
         }
     }
 
-    /// Open sequence for a saved SMB row. Password is never read.
+    /// Open sequence for a saved SMB row, through the shared attempt
+    /// coordinator. Password is never read.
     ///
     /// `open_pane` opens a matching network Location. `pane` overrides the
     /// workspace active side when the drive menu named one. Auto-reconnect
-    /// passes `open_pane = false` and the short wait bound.
+    /// passes `open_pane = false` and `Some(SMB_URL_WAIT_BUDGET)`: it runs
+    /// inside `Workspace::restore`, so the opener must stay silent instead of
+    /// inheriting stdio for an interactive credential prompt. Every interactive
+    /// route passes `None` and keeps the five-minute bound. A location whose
+    /// exact mount is already listed is opened without starting the OS round
+    /// trip (see [`ConnectionAttemptBeginArgs::reuse_listed`]).
     fn connect_saved_smb(
         &mut self,
         saved: SavedConnection,
-        budget: std::time::Duration,
         open_pane: bool,
         command_id: &str,
         pane: Option<PaneSide>,
+        handoff_budget: Option<Duration>,
     ) -> Result<String> {
-        let share = require_smb_share(&saved)?;
-        // Captured before the OS wait even though this path stays
-        // synchronous, so the guard is the same one the assist path uses.
-        let intent = open_pane.then(|| {
-            let pane = pane.unwrap_or_else(|| self.active_side());
-            self.capture_open_intent(pane)
-        });
-        let id = self.ensure_smb_network_location(&saved.host, share, budget, command_id)?;
-        if let Some(intent) = intent {
-            self.navigate_captured_open(intent, &id)?;
-        }
+        let share = require_smb_share(&saved)?.to_owned();
+        let attempt = self.next_routed_attempt();
+        let args = ConnectionAttemptBeginArgs {
+            attempt,
+            action: None,
+            kind: "smb".to_owned(),
+            host: saved.host.clone(),
+            port: None,
+            username: None,
+            password: None,
+            remote_root: None,
+            share: Some(share.clone()),
+            pane: open_pane.then(|| pane.unwrap_or_else(|| self.active_side())),
+            store_secret: false,
+            accept_new_host_key: false,
+            insecure_accept_any_host_key: false,
+            save: None,
+            reuse_listed: true,
+            command_id: Some(command_id.to_owned()),
+            known_hosts_path: None,
+            report_open: false,
+            label: None,
+        };
+        let id = self.routed_connect_id(args, handoff_budget)?;
+        // The saved nickname is deliberately *not* copied onto the platform
+        // Location: `retry-*` and every other consumer must keep addressing
+        // the mount by its exact SMB identity, and the manager already shows
+        // the saved name beside the mount (see `NetworkShareMount`).
         Ok(id)
+    }
+
+    /// Admit one coordinator attempt on behalf of a legacy route, await **that
+    /// attempt's own** bounded completion, and answer the connected location id.
+    ///
+    /// The wait is addressed, never the workspace-wide settle: an unrelated
+    /// older pending attempt's earlier deadline must not truncate this route's
+    /// window and report "no outcome" for an endpoint that is still connecting.
+    /// `handoff_budget` is the route's silent handoff bound; `None` keeps the
+    /// kind's interactive budget.
+    ///
+    /// # Errors
+    /// The same typed failure a `connections.attempt.begin` caller sees; the
+    /// route's own `command_id` labels its plan and miss errors.
+    fn routed_connect_id(
+        &mut self,
+        args: ConnectionAttemptBeginArgs,
+        handoff_budget: Option<Duration>,
+    ) -> Result<String> {
+        let attempt = args.attempt;
+        match handoff_budget {
+            Some(budget) => self.begin_routed_attempt_with_handoff(args, true, false, budget)?,
+            None => self.begin_routed_attempt(args, true, false)?,
+        };
+        let terminal = self.wait_routed_attempt(attempt).ok_or_else(|| {
+            CoreError::Ops("the routed connection reported no outcome".to_owned())
+        })?;
+        terminal
+            .connection
+            .map_err(|failure| routed_attempt_error(&failure))
     }
 
     /// Best-effort connect for every saved entry with `auto_reconnect = true`.
     ///
     /// Failures are collected in the report; this never returns `Err` so
-    /// workspace open can stay usable. No store → empty success report.
+    /// workspace open can stay usable. No store → empty success report. SMB
+    /// entries route through the same coordinator every other connect uses.
     pub fn run_auto_reconnect(&mut self, opts: &AutoReconnectOptions) -> AutoReconnectReport {
         let flagged: Vec<SavedConnection> = match &self.connection_store {
             Some(store) => match store.list() {
@@ -214,10 +272,10 @@ impl Workspace {
                 ConnectionKind::Sftp => self.connect_saved(&nickname, opts),
                 ConnectionKind::Smb => self.connect_saved_smb(
                     saved,
-                    SMB_URL_WAIT_BUDGET,
                     false,
                     "connections.connect",
                     None,
+                    Some(SMB_URL_WAIT_BUDGET),
                 ),
             };
             match result {
@@ -226,6 +284,55 @@ impl Workspace {
             }
         }
         report
+    }
+}
+
+/// The typed error a legacy route reports for a coordinator failure. The
+/// coordinator's own variants keep their identity: an ambiguity is the
+/// caller's to answer, and a miss or refusal keeps its typed form.
+fn routed_attempt_error(failure: &ConnectionAttemptFailure) -> CoreError {
+    match failure {
+        ConnectionAttemptFailure::AmbiguousMount {
+            host,
+            share,
+            candidates,
+        } => CoreError::AmbiguousMount {
+            host: host.clone(),
+            share: share.clone(),
+            candidates: candidates.clone(),
+        },
+        ConnectionAttemptFailure::CredentialsRequired { account } => {
+            CoreError::CredentialMissing(account.clone())
+        }
+        ConnectionAttemptFailure::OsMount(reason) | ConnectionAttemptFailure::Provider(reason) => {
+            CoreError::Vfs(helm_vfs::VfsError::Other {
+                message: reason.clone(),
+            })
+        }
+        // A typed provider refusal keeps its identity: an unknown vs changed
+        // SSH host key is the caller's to answer, not a flattened message.
+        ConnectionAttemptFailure::ProviderTyped(err) => CoreError::Vfs(err.clone()),
+        ConnectionAttemptFailure::OsMountMissing {
+            host,
+            share,
+            command,
+        } => CoreError::InvalidArguments {
+            id: command
+                .clone()
+                .unwrap_or_else(|| "connections.connect".to_owned()),
+            message: format!(
+                "SMB share `{share}` on `{host}` did not appear as a network Location"
+            ),
+        },
+        ConnectionAttemptFailure::NotConnected => {
+            CoreError::Ops("the connection attempt never tried to connect".to_owned())
+        }
+        ConnectionAttemptFailure::Cancelled => {
+            CoreError::Ops("the connection attempt was cancelled before it finished".to_owned())
+        }
+        ConnectionAttemptFailure::Deadline => {
+            CoreError::Ops("the connection attempt did not finish within its deadline".to_owned())
+        }
     }
 }
 
@@ -252,19 +359,22 @@ mod tests {
     use crate::error::CoreError;
     use crate::locations::LocationKind;
     use crate::workspace::commands::build_registry;
+    use crate::workspace::ConnectionAttemptOpen;
     use helm_platform::credentials::{
         sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
     };
     use helm_platform::drives::{
         DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
     };
-    use helm_platform::opener::{FakeOpener, SystemOpener};
+    use helm_platform::opener::{
+        FakeOpener, OpenerError, SystemOpener, SMB_INTERACTIVE_MOUNT_WAIT, SMB_URL_WAIT_BUDGET,
+    };
     use helm_platform::smb_mount::plan_smb_mount;
     use helm_testkit::FakeVfs;
     use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
     use helm_vfs::{MountTable, VPath};
     use serde_json::json;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
@@ -309,6 +419,16 @@ mod tests {
     struct FixedProbe {
         snapshot: Mutex<DriveSnapshot>,
         calls: AtomicUsize,
+    }
+
+    /// A probe the test can mutate: the disconnect handler removes the mount
+    /// from the same snapshot the workspace's `refresh()` reads.
+    struct SharedProbe(Arc<Mutex<DriveSnapshot>>);
+
+    impl DriveProbe for SharedProbe {
+        fn probe(&self) -> DriveSnapshot {
+            self.0.lock().expect("probe").clone()
+        }
     }
 
     impl DriveProbe for FixedProbe {
@@ -1196,6 +1316,129 @@ mod tests {
         assert!(id.starts_with("loc:"));
     }
 
+    /// An opener that records the budget every `invoke_wait` was handed, so the
+    /// silent SMB handoff bound can be asserted as work rather than elapsed
+    /// time (R3-1).
+    #[derive(Default)]
+    struct BudgetRecordingOpener {
+        invokes: Mutex<Vec<(Vec<String>, Duration)>>,
+    }
+
+    impl BudgetRecordingOpener {
+        fn budgets(&self) -> Vec<Duration> {
+            self.invokes
+                .lock()
+                .expect("opener lock")
+                .iter()
+                .map(|(_, budget)| *budget)
+                .collect()
+        }
+    }
+
+    impl SystemOpener for BudgetRecordingOpener {
+        fn open(&self, _path: &Path) -> std::result::Result<(), OpenerError> {
+            Ok(())
+        }
+
+        fn open_url(&self, _url: &str) -> std::result::Result<(), OpenerError> {
+            Ok(())
+        }
+
+        fn invoke_wait(
+            &self,
+            argv: &[String],
+            budget: Duration,
+        ) -> std::result::Result<(), OpenerError> {
+            self.invokes
+                .lock()
+                .expect("opener lock")
+                .push((argv.to_vec(), budget));
+            Ok(())
+        }
+    }
+
+    /// A workspace whose drive probe grows the matching SMB mount after the
+    /// first refresh, so a routed SMB connect really reaches the opener. The
+    /// store's single entry carries `auto_reconnect`, selecting the route.
+    fn smb_budget_workspace(
+        host: &str,
+        share: &str,
+        auto_reconnect: bool,
+        opener: Arc<dyn SystemOpener>,
+    ) -> (tempfile::TempDir, Workspace) {
+        let (matching_root, other_root) = smb_network_roots(host, share);
+        let probe = AppearOnRefreshProbe {
+            matching: entry(&matching_root, host, VolumeKind::Network),
+            base: DriveSnapshot {
+                entries: vec![
+                    entry("/", "/", VolumeKind::System),
+                    entry(&other_root, "fileserver.lan", VolumeKind::Network),
+                ],
+                errors: Vec::new(),
+            },
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/home")
+            .dir("/mnt")
+            .dir("/mnt/fileserver.lan")
+            .dir(&other_root)
+            .dir(&format!("/mnt/{host}"))
+            .dir(&matching_root)
+            .build();
+        let mut ws = workspace_with_drives(vfs, "/home", "/home", DriveCache::new(Box::new(probe)));
+        ws.set_system_opener(opener);
+        let (dir, store) = temp_connection_store();
+        store
+            .save(sample_smb("media", host, share, auto_reconnect))
+            .expect("save smb");
+        ws.set_connection_store(store);
+        (dir, ws)
+    }
+
+    /// R3-1: the short silent SMB handoff bound must survive on the
+    /// auto-reconnect route (it runs inside `Workspace::restore` and must never
+    /// show an OS credential dialog), while an explicit saved connect keeps the
+    /// interactive bound. Asserted on the budget the opener was handed, not on
+    /// elapsed time.
+    #[test]
+    fn connection_attempt_smb_handoff_budget_is_silent_on_auto_reconnect_and_interactive_when_saved(
+    ) {
+        let host = "nas.local";
+        let share = "Public";
+
+        let reconnect = Arc::new(BudgetRecordingOpener::default());
+        let (_reconnect_dir, mut ws) = smb_budget_workspace(
+            host,
+            share,
+            true,
+            Arc::clone(&reconnect) as Arc<dyn SystemOpener>,
+        );
+        let report = ws.run_auto_reconnect(&AutoReconnectOptions::default());
+        assert!(report.failures.is_empty(), "failures={:?}", report.failures);
+        assert_eq!(
+            reconnect.budgets(),
+            vec![SMB_URL_WAIT_BUDGET],
+            "auto-reconnect must hand the opener the short silent SMB handoff bound"
+        );
+
+        let saved = Arc::new(BudgetRecordingOpener::default());
+        let (_saved_dir, mut ws) = smb_budget_workspace(
+            host,
+            share,
+            false,
+            Arc::clone(&saved) as Arc<dyn SystemOpener>,
+        );
+        ws.connect_saved("media", &AutoReconnectOptions::default())
+            .expect("explicit saved smb connect");
+        assert_eq!(
+            saved.budgets(),
+            vec![SMB_INTERACTIVE_MOUNT_WAIT],
+            "an explicit saved SMB connect keeps the interactive bound"
+        );
+    }
+
     #[test]
     fn connect_saved_smb_failed_child_with_matching_location_still_succeeds() {
         let host = "nas.local";
@@ -1714,5 +1957,305 @@ mod tests {
                 "{command} on an unknown id: expected ConnectionsIdNotFound, got {err:?}"
             );
         }
+    }
+
+    // --- 3.6: legacy routes run through the same coordinator --------------
+
+    /// The saved SMB connect is no longer a second lifecycle: it admits and
+    /// settles one coordinator attempt, and an already-listed exact mount is
+    /// opened without starting the OS round trip.
+    #[test]
+    fn saved_smb_connect_routes_through_the_attempt_coordinator() {
+        let host = "atheneum";
+        let share = "multimedia";
+        let (matching_root, other_root) = smb_network_roots(host, share);
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![
+                    entry("/", "/", VolumeKind::System),
+                    entry(&other_root, "fileserver.lan", VolumeKind::Network),
+                    entry(&matching_root, host, VolumeKind::Network),
+                ],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/home")
+            .dir("/mnt")
+            .dir("/mnt/fileserver.lan")
+            .dir(&other_root)
+            .dir("/mnt/atheneum")
+            .dir(&matching_root)
+            .build();
+        let mut ws = workspace_with_drives(vfs, "/home", "/home", DriveCache::new(Box::new(probe)));
+        let fake = Arc::new(FakeOpener::new());
+        ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
+        let (_dir, store) = temp_connection_store();
+        store
+            .save(sample_smb("media", host, share, false))
+            .expect("save smb");
+        ws.set_connection_store(store);
+
+        let id = ws
+            .connect_saved("media", &AutoReconnectOptions::default())
+            .expect("saved smb connect");
+
+        assert!(
+            fake.mounted_invokes().is_empty() && fake.opened_urls().is_empty(),
+            "an already-listed exact mount must not start the OS round trip"
+        );
+        let retained = ws
+            .connection_attempts()
+            .terminal()
+            .into_iter()
+            .find(|attempt| attempt.connection.as_deref() == Ok(id.as_str()))
+            .expect("the routed legacy connect must leave one retained attempt");
+        assert_eq!(
+            retained.endpoint.host, host,
+            "the attempt names the endpoint"
+        );
+        assert_eq!(retained.endpoint.share, share);
+        assert_eq!(
+            retained.open,
+            ConnectionAttemptOpen::Navigated,
+            "the routed attempt captures and honors the caller's pane"
+        );
+        assert_eq!(
+            retained.folder, None,
+            "reusing a listed mount performs no provider read"
+        );
+        assert_eq!(
+            ws.column(ws.active_side())
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp(&matching_root),
+            "connect opens the matching Location"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp("/home"),
+            "the other pane stays put"
+        );
+
+        // A wire begin with the same endpoint is a real attempt: it does not
+        // inherit the legacy route's reuse and must report its own outcome.
+        let mut fresh = crate::workspace::ConnectionAttemptBeginArgs {
+            attempt: 41,
+            action: None,
+            kind: "smb".to_owned(),
+            host: host.to_owned(),
+            port: None,
+            username: None,
+            password: None,
+            remote_root: None,
+            share: Some(share.to_owned()),
+            pane: Some(PaneSide::Left),
+            store_secret: false,
+            accept_new_host_key: false,
+            insecure_accept_any_host_key: false,
+            save: None,
+            reuse_listed: false,
+            command_id: None,
+            known_hosts_path: None,
+            report_open: false,
+            label: None,
+        };
+        fresh.pane = None;
+        ws.begin_connection_attempt(fresh)
+            .expect("a wire begin still runs its own attempt");
+        ws.settle_pending_attempts(Duration::from_secs(5));
+        let wire = ws
+            .connection_attempts()
+            .terminal_attempt(41)
+            .expect("the wire begin settles its own terminal outcome");
+        assert_eq!(
+            wire.connection,
+            Ok(id.clone()),
+            "the wire attempt resolves the same exact mount"
+        );
+        assert_ne!(
+            wire.attempt, retained.attempt,
+            "the routed route and the wire begin keep separate attempt identities"
+        );
+    }
+
+    /// Task 3.6: disconnecting a mount an active job is using is refused with
+    /// the affected tabs and a link to the existing queue; the mount is left
+    /// exactly as it was. Once the job finishes, the same disconnect works.
+    #[test]
+    fn disconnect_refuses_while_an_active_job_uses_the_mount() {
+        let host = "atheneum";
+        let share = "multimedia";
+        let (matching_root, other_root) = smb_network_roots(host, share);
+        let source_root = "/work";
+        let source = VPath::parse("/work/big.bin").expect("source path");
+        let destination = VPath::parse(&matching_root).expect("dest path");
+        let mount_root = VPath::parse(&matching_root).expect("mount root");
+
+        let probe_drives = Arc::new(Mutex::new(DriveSnapshot {
+            entries: vec![
+                entry("/", "/", VolumeKind::System),
+                entry(&other_root, "fileserver.lan", VolumeKind::Network),
+                entry(&matching_root, host, VolumeKind::Network),
+            ],
+            errors: Vec::new(),
+        }));
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/home")
+            .dir("/mnt")
+            .dir("/mnt/fileserver.lan")
+            .dir(&other_root)
+            .dir("/mnt/atheneum")
+            .dir(&matching_root)
+            .dir(source_root)
+            .file_with_content("/work/big.bin", "payload")
+            .build();
+        let files = Arc::new(vfs);
+        let mut ws = workspace_with_drives(
+            FakeVfs::builder().dir("/").dir("/home").build(),
+            "/home",
+            "/home",
+            DriveCache::new(Box::new(SharedProbe(Arc::clone(&probe_drives)))),
+        );
+        let matching = ws
+            .list_locations(false)
+            .into_iter()
+            .find(|location| location.root == std::path::Path::new(&matching_root))
+            .expect("fixture: the mount is listed before the connect");
+
+        let fake = Arc::new(FakeOpener::new());
+        ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
+        let (_dir, store) = temp_connection_store();
+        store
+            .save(sample_smb("media", host, share, false))
+            .expect("save smb");
+        ws.set_connection_store(store);
+        ws.connect_saved("media", &AutoReconnectOptions::default())
+            .expect("connect the saved mount");
+        assert_eq!(
+            ws.connection_attempts()
+                .terminal()
+                .into_iter()
+                .filter(|attempt| attempt.open == ConnectionAttemptOpen::Navigated)
+                .count(),
+            1,
+            "fixture: the routed connect really happened"
+        );
+
+        // Park a real copy on the mount: the gate holds the first read so the
+        // job is provably running when the user asks to disconnect.
+        let (rule, gate) = helm_testkit::FaultRule::hang(helm_testkit::OpKind::Read);
+        files.schedule(rule.on_path(&source));
+        let mut ws = ws;
+        ws.attach_engine(Arc::new(
+            helm_ops::Engine::new(
+                Arc::clone(&files) as Arc<dyn helm_vfs::VfsProvider + Send + Sync>,
+                ws.job_event_sink(),
+            )
+            .with_max_concurrent(1),
+        ));
+        let job = ws
+            .submit_job_returning_id(
+                helm_ops::JobRequest::Copy {
+                    sources: vec![source.clone()],
+                    destination: destination.clone(),
+                },
+                helm_ops::ConflictPolicy::Skip,
+            )
+            .expect("queue the copy");
+        assert_eq!(
+            ws.engine().expect("engine").job_using_path(&mount_root),
+            Some(job),
+            "the queued job uses the mount"
+        );
+        assert!(
+            gate.wait_until_entered(Duration::from_secs(10)),
+            "fixture: the copy must be parked mid-read"
+        );
+
+        // The OS refuses kernel mounts: install the same fake the second half
+        // uses, so the *only* remaining reason to refuse is the active job.
+        let service = Arc::new(helm_platform::smb_network::FakeSmbNetwork::new());
+        let probe_for_disconnect = Arc::clone(&probe_drives);
+        service.set_disconnect_handler(move |target| {
+            let mut snapshot = probe_for_disconnect.lock().expect("probe");
+            let before = snapshot.entries.len();
+            snapshot.entries.retain(|entry| entry.root != target.root);
+            if snapshot.entries.len() == before {
+                return Err(helm_platform::smb_network::SmbNetworkError::MountChanged);
+            }
+            Ok(())
+        });
+        ws.set_smb_network(service);
+
+        let err = ws
+            .disconnect_location(&matching.id)
+            .expect_err("an active job must refuse the disconnect");
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains(&job.to_string()),
+            "the refusal must name the job: {rendered}"
+        );
+        assert!(
+            rendered.contains("queue"),
+            "the refusal must link the existing queue: {rendered}"
+        );
+        assert!(
+            rendered.contains("pane"),
+            "the refusal must name the tabs it would disturb: {rendered}"
+        );
+        assert!(
+            ws.list_locations(false)
+                .iter()
+                .any(|location| location.root == std::path::Path::new(&matching_root)),
+            "a refused disconnect leaves the mount exactly as it was"
+        );
+
+        gate.release();
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while ws
+            .engine()
+            .expect("engine")
+            .job_using_path(&mount_root)
+            .is_some()
+            && std::time::Instant::now() < until
+        {
+            std::thread::yield_now();
+        }
+        assert!(
+            ws.engine()
+                .expect("engine")
+                .job_using_path(&mount_root)
+                .is_none(),
+            "the job must finish before the disconnect can succeed"
+        );
+        assert!(
+            helm_vfs::VfsProvider::metadata(files.as_ref(), &destination).is_ok(),
+            "the parked copy really ran to completion"
+        );
+
+        ws.disconnect_location(&matching.id)
+            .expect("once the job is done the same disconnect succeeds");
+        assert!(
+            ws.list_locations(false)
+                .iter()
+                .all(|location| location.root != std::path::Path::new(&matching_root)),
+            "the disconnect really removed the chosen mount"
+        );
+        assert!(
+            ws.list_locations(false)
+                .iter()
+                .any(|location| location.root == std::path::Path::new(&other_root)),
+            "the sibling mount is untouched"
+        );
     }
 }
