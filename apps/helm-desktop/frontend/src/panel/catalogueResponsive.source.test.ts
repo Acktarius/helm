@@ -114,7 +114,7 @@ describe("themes, density, icon size, enlarged text and motion", () => {
   });
 
   it("sizes its icons from the shared icon token and keeps rows from growing with text", () => {
-    expect(styles).toMatch(/\.catalogue__state svg\s*\{[^}]*width:\s*var\(--chrome-icon\)/s);
+    expect(styles).toMatch(/\.catalogue__status-dot\s*\{[^}]*width:\s*var\(--space-2\)/s);
     expect(styles).toMatch(/\.catalogue__row\s*\{[^}]*min-height:\s*var\(--catalogue-row-height\)/s);
     expect(styles).toMatch(/\.catalogue__row\s*\{[^}]*height:\s*auto/s);
   });

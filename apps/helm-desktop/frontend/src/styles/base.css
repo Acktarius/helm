@@ -7704,6 +7704,7 @@ img.row__icon {
   --catalogue-row-height: 44px;
   display: flex;
   flex-direction: column;
+  padding: 0;
   min-width: 0;
   min-height: 0;
   overflow: auto;
@@ -7742,8 +7743,8 @@ img.row__icon {
 }
 
 .catalogue__breadcrumb-icon {
-  width: var(--chrome-icon);
-  height: var(--chrome-icon);
+  width: var(--space-6);
+  height: var(--space-6);
   flex: none;
   color: var(--text-secondary);
 }
@@ -7809,12 +7810,24 @@ img.row__icon {
 
 .catalogue__view[aria-selected="true"] {
   color: var(--text-primary);
-  border-bottom-color: var(--accent-edge);
+  border-bottom-color: var(--action);
   font-weight: 600;
 }
 
 .catalogue__filter {
-  padding: var(--space-2) var(--space-3);
+  position: relative;
+  padding: 0;
+}
+
+.catalogue__filter-icon {
+  position: absolute;
+  inset-inline-end: var(--space-2);
+  top: 50%;
+  transform: translateY(-50%);
+  width: var(--chrome-icon);
+  height: var(--chrome-icon);
+  color: var(--text-secondary);
+  pointer-events: none;
 }
 
 .catalogue__filter input {
@@ -7823,15 +7836,29 @@ img.row__icon {
   padding: 0 var(--space-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  background: var(--surface-sunken);
+  padding-inline-end: var(--space-6);
+  background: var(--surface-base);
   color: var(--text-primary);
   font: inherit;
+}
+
+.catalogue__filter input::placeholder {
+  color: var(--text-secondary);
+  opacity: 1;
 }
 
 .catalogue__table {
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
+}
+
+.catalogue__table:not(.catalogue__table--shares) .catalogue__type {
+  width: 18%;
+}
+
+.catalogue__table:not(.catalogue__table--shares) .catalogue__state {
+  width: 29%;
 }
 
 .catalogue__table th {
@@ -7844,8 +7871,8 @@ img.row__icon {
 }
 
 .catalogue__row {
-  /* `min-height`, not `height`: enlarged text and a wrapped two-line name grow
-     the row instead of being clipped by it. */
+  /* The name stack enforces the minimum: table rows ignore min-height.
+     Keep height automatic so enlarged text can grow the row. */
   min-height: var(--catalogue-row-height);
   height: auto;
   border-bottom: 1px solid var(--row-divider);
@@ -7886,15 +7913,24 @@ td.catalogue__name-cell {
 
 .catalogue__name-cell .catalogue__row-glyph {
   float: inline-start;
-  margin-block-start: var(--space-1);
-  color: var(--text-secondary);
+  width: var(--space-6);
+  height: var(--space-6);
+  margin-block-start: calc((var(--catalogue-row-height) - var(--space-6)) / 2);
+  color: var(--action);
 }
 
 .catalogue__name-stack {
   display: flex;
   flex-direction: column;
   justify-content: center;
+  min-height: var(--catalogue-row-height);
+  gap: var(--space-1);
   min-width: 0;
+}
+
+.catalogue__name,
+.catalogue__share-name {
+  font-weight: 600;
 }
 
 .catalogue__share-name {
@@ -7940,25 +7976,29 @@ td.catalogue__name-cell {
 .catalogue__state-inner {
   display: flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-2);
+  color: var(--text-primary);
 }
 
-.catalogue__state svg {
-  width: var(--chrome-icon);
-  height: var(--chrome-icon);
+/* Labels carry meaning; the same solid circle supports every state. */
+.catalogue__status-dot {
+  width: var(--space-2);
+  height: var(--space-2);
   flex: none;
+  border-radius: 50%;
+  background: var(--network-status-idle);
 }
 
-.catalogue__state[data-tone="connected"] {
-  color: var(--accent);
+.catalogue__state[data-tone="connected"] .catalogue__status-dot {
+  background: var(--network-status-connected);
 }
 
-.catalogue__state[data-tone="nearby"] {
-  color: var(--action);
+.catalogue__state[data-tone="nearby"] .catalogue__status-dot {
+  background: var(--action);
 }
 
-.catalogue__state[data-tone="attention"] {
-  color: var(--attention);
+.catalogue__state[data-tone="attention"] .catalogue__status-dot {
+  background: var(--network-status-attention);
 }
 
 /* A server's share list is a compact fixed-height table, not the two-line
@@ -8047,6 +8087,17 @@ td.catalogue__name-cell {
   margin: 0;
   padding: var(--space-1) var(--space-3);
   color: var(--text-secondary);
+}
+
+.catalogue__footer {
+  margin-block-start: auto;
+  flex: none;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-raised);
+}
+
+.catalogue > :not(.catalogue__empty) {
+  flex-shrink: 0;
 }
 
 .catalogue__error {
@@ -8290,6 +8341,10 @@ td.catalogue__name-cell {
     display: none;
   }
 
+  .catalogue__table:not(.catalogue__table--shares) .catalogue__state {
+    width: 10rem;
+  }
+
   .catalogue__secondary--protocol {
     display: block;
   }
@@ -8472,7 +8527,7 @@ td.catalogue__name-cell {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  margin: var(--space-2) var(--space-3);
+  margin: var(--space-4) var(--space-3);
   padding: 0;
   border: 0;
   background: none;

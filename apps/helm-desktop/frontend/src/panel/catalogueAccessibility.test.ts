@@ -41,7 +41,7 @@ function snapshot(status: DiscoveryStatusSnapshot["status"]): DiscoveryStatusSna
 }
 
 describe("state is readable without colour", () => {
-  it("gives every distinct state its own words and its own icon", () => {
+  it("gives every distinct state its own words beside the shared dot", () => {
     const states = [
       catalogueRowState(row({ mounts: [{ label: "m", location_id: "l", root: "/r", disconnect_supported: true, disconnect_reason: null }] })),
       catalogueRowState(row({ observation: "found_nearby" })),
@@ -52,7 +52,6 @@ describe("state is readable without colour", () => {
     expect(new Set(states.map((state) => state.text)).size).toBe(4);
     for (const state of states) {
       expect(state.text.trim().length).toBeGreaterThan(0);
-      expect(state.glyph.length).toBeGreaterThan(0);
     }
     // Tone is support only: two states may share a tone, never a blank text.
     expect(states.every((state) => state.tone.length > 0)).toBe(true);

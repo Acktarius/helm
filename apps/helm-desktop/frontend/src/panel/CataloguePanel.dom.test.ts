@@ -676,3 +676,14 @@ describe("primary actions are filled and carry their glyph", () => {
     expect(copy.querySelector("svg")).not.toBeNull();
   });
 });
+
+describe("network list visual parity", () => {
+  it("pairs each status label with a decorative dot", async () => {
+    const panel = mountPanel({ route: networkRoute });
+    await settle();
+    const state = panel.host.querySelector("td.catalogue__state");
+    expect(state?.textContent).toContain("Found nearby");
+    expect(state?.querySelector(".catalogue__status-dot")?.getAttribute("aria-hidden")).toBe("true");
+    expect(state?.querySelector("svg")).toBeNull();
+  });
+});

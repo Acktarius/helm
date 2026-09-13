@@ -150,8 +150,8 @@ describe("catalogue row presentation", () => {
     expect(catalogueRowState(stale).text).toBe("Previously seen");
     for (const value of [connected, savedIdle, nearby, stale]) {
       expect(catalogueRowState(value).text).not.toBe("Online");
-      // Text/icon support, never colour alone.
-      expect(catalogueRowState(value).glyph.length).toBeGreaterThan(0);
+      // The dot always has a text label; state never depends on colour alone.
+      expect(catalogueRowState(value).text.length).toBeGreaterThan(0);
     }
   });
 
@@ -507,9 +507,10 @@ describe("Browse server stays reachable from a mounted share", () => {
 });
 
 describe("endpoint rows use the shared provider glyph vocabulary", () => {
-  it("maps each protocol onto the kind the switcher and the file pane already draw", () => {
-    expect(catalogueRowGlyph(row())).toBe("Network");
-    expect(catalogueRowGlyph(row({ protocol: "sftp" }))).toBe("Sftp");
+  it("distinguishes storage, servers and computers with shared artwork", () => {
+    expect(catalogueRowGlyph(row({ share: null }))).toBe("Network");
+    expect(catalogueRowGlyph(row({ share: "storage" }))).toBe("Sftp");
+    expect(catalogueRowGlyph(row({ protocol: "sftp" }))).toBe("System");
     expect(catalogueRowGlyph(row({ protocol: "os_mount" }))).toBe("Network");
     // Helm does not speak this one, and the vocabulary has a kind for that.
     expect(catalogueRowGlyph(row({ protocol: "external" }))).toBe("Unknown");

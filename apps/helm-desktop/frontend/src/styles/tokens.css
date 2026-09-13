@@ -183,6 +183,12 @@
      change the row's height box (see `base.css` `.row`). */
   --row-divider: oklch(0.26 0.009 255);
 
+  /* Network status dots stay distinct from the brass active-pane accent.
+     Labels supply the meaning; these colours are for the small markers only. */
+  --network-status-connected: oklch(0.68 0.19 145);
+  --network-status-idle: oklch(0.65 0.025 255);
+  --network-status-attention: oklch(0.76 0.16 75);
+
   --text-primary: oklch(0.93 0.005 255);
   --text-secondary: oklch(0.7 0.012 255);
   --text-inverse: oklch(0.17 0.01 255);

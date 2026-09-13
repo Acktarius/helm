@@ -76,3 +76,8 @@ Desktop SHALL render Saved & connected and Nearby using one shared two-tab contr
 #### Scenario: Stable keyboard focus
 - **WHEN** refresh changes state or a row menu closes
 - **THEN** focus returns by stable row ID and an in-progress pointer action cannot activate another endpoint
+
+#### Scenario: Network list visual hierarchy across themes
+- **WHEN** a Network or Server route is displayed in a light or dark theme
+- **THEN** place names are bold, endpoint icons use the shared blue artwork, and each status label has a solid dot (green connected, gray idle or previously seen, blue found nearby, amber attention)
+- **AND** endpoint rows provide room for the name and address, columns stay aligned, and the location count rests at the pane bottom when the list fits

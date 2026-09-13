@@ -626,6 +626,24 @@ test.describe("network browser — native product loop", () => {
     record.columns = headers;
     record.typeCells = await driver.texts('[data-testid="catalogue-left"] td.catalogue__type');
     expect(headers.slice(0, 3)).toEqual(["Name", "Type", "Status"]);
+    // Network list visual parity: table-row min-height alone used to leave
+    // the names cramped, and pane padding stranded the count below the rows.
+    const visual = await driver.dom(`(() => {
+      const panel = document.querySelector('[data-testid="catalogue-left"]');
+      return {
+        bold: [...panel.querySelectorAll('.catalogue__name')].every(el => Number(getComputedStyle(el).fontWeight) >= 600),
+        dots: panel.querySelectorAll('.catalogue__status-dot').length,
+        rows: panel.querySelectorAll('tbody tr').length,
+        rowHeight: panel.querySelector('tbody tr').getBoundingClientRect().height,
+        footerGap: panel.getBoundingClientRect().bottom - panel.querySelector('.catalogue__footer').getBoundingClientRect().bottom,
+      };
+    })()`) as { bold: boolean; dots: number; rows: number; rowHeight: number; footerGap: number };
+    expect(visual.rows).toBeGreaterThan(0);
+    expect(visual.bold).toBe(true);
+    expect(visual.dots).toBe(visual.rows);
+    expect(visual.rowHeight).toBeGreaterThanOrEqual(44);
+    expect(Math.abs(visual.footerGap)).toBeLessThanOrEqual(1);
+
 
     // The two-tab control is the pane's own route change, and it must be
     // visible without any other command: core's route and the rendered rows

@@ -272,6 +272,11 @@ export function CataloguePanel(props: CataloguePanelProps) {
   function filterField() {
     return (
       <div class="catalogue__filter">
+        <Show when={!filterText()}>
+          <svg class="catalogue__filter-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+            <path d={phosphorPaths.magnifyingGlass} />
+          </svg>
+        </Show>
         <input
           type="search"
           data-testid={props.route.kind === "server" ? "catalogue-share-filter" : "catalogue-filter"}
@@ -752,7 +757,7 @@ export function CataloguePanel(props: CataloguePanelProps) {
                         </td>
                         <td class="catalogue__state" data-tone={shareRowState(share).tone}>
                           <span class="catalogue__state-inner">
-                            <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true"><path d={shareRowState(share).glyph} /></svg>
+                            <span class="catalogue__status-dot" aria-hidden="true" />
                             {shareRowState(share).text}
                           </span>
                         </td>
@@ -830,7 +835,7 @@ export function CataloguePanel(props: CataloguePanelProps) {
                   <td class="catalogue__type" title={catalogueTypeScheme(row)}>{catalogueTypeLabel(row)}</td>
                   <td class="catalogue__state" data-tone={catalogueRowState(row).tone}>
                     <span class="catalogue__state-inner">
-                      <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true"><path d={catalogueRowState(row).glyph} /></svg>
+                      <span class="catalogue__status-dot" aria-hidden="true" />
                       {catalogueRowState(row).text}
                     </span>
                   </td>
@@ -851,7 +856,8 @@ export function CataloguePanel(props: CataloguePanelProps) {
             onClick={() => void controller.selectView("nearby", props.route).then(routeChanged).catch(fail)}
           >
             <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-              <path d={phosphorPaths.plus} />
+              <circle cx="128" cy="128" r="104" fill="none" stroke="currentColor" stroke-width="16" />
+              <path d={phosphorPaths.plus} transform="translate(51.2 51.2) scale(.6)" />
             </svg>
             Browse nearby servers
           </button>

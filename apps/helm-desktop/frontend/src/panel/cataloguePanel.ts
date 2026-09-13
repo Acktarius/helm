@@ -34,7 +34,6 @@ import {
   readOpenOutcomes,
 } from "../overlays/networkShares";
 import { openSmbMountAssistance, type SmbOpenOutcomeRead } from "../overlays/smbMount";
-import { phosphorPaths } from "../icons/phosphor";
 import type { ProviderKind } from "../generated/api";
 
 /** Bounded browse budget reused from the existing Places browser contract. */
@@ -45,8 +44,6 @@ export type CatalogueTone = "connected" | "idle" | "nearby" | "seen" | "attentio
 export interface CatalogueRowState {
   text: string;
   tone: CatalogueTone;
-  /** Icon support so state never depends on colour alone. */
-  glyph: string;
 }
 
 /**
@@ -58,15 +55,15 @@ export interface CatalogueRowState {
  */
 export function catalogueRowState(row: CatalogueRow): CatalogueRowState {
   if (row.mounts.length > 0) {
-    return { text: "Connected", tone: "connected", glyph: phosphorPaths.checkCircle };
+    return { text: "Connected", tone: "connected" };
   }
   if (row.observation === "found_nearby") {
-    return { text: "Found nearby", tone: "nearby", glyph: phosphorPaths.provNetwork };
+    return { text: "Found nearby", tone: "nearby" };
   }
   if (row.observation === "previously_seen") {
-    return { text: "Previously seen", tone: "seen", glyph: phosphorPaths.info };
+    return { text: "Previously seen", tone: "seen" };
   }
-  return { text: "Not connected", tone: "idle", glyph: phosphorPaths.info };
+  return { text: "Not connected", tone: "idle" };
 }
 
 /** Display spellings for the schemes core builds catalogue addresses from. */
@@ -110,13 +107,14 @@ export function catalogueTypeLabel(row: CatalogueRow): string {
 }
 
 /**
- * The row's glyph, in the vocabulary the switcher and the file pane already
- * use — so one endpoint looks the same wherever it appears. `Unknown` is the
- * honest kind for a service Helm does not speak.
+ * Use the shared Phosphor artwork: a computer for SFTP, storage for SMB
+ * endpoints, and a network tree for browsable servers. These are visual
+ * glyph keys, not changes to the endpoint's provider kind.
  */
 export function catalogueRowGlyph(row: CatalogueRow): ProviderKind {
-  if (row.protocol === "sftp") return "Sftp";
+  if (row.protocol === "sftp") return "System";
   if (row.protocol === "external") return "Unknown";
+  if (row.protocol === "smb" && row.share != null) return "Sftp";
   return "Network";
 }
 
@@ -495,15 +493,14 @@ export function createCatalogueController(deps: CatalogueControllerDeps) {
 export interface ShareRowState {
   text: string;
   tone: CatalogueTone;
-  glyph: string;
 }
 
 /** One Status column for a share: mounted first, then the saved fact. */
 export function shareRowState(share: NetworkShare): ShareRowState {
   const saved = share.saved_nicknames.length > 0 ? " · Saved" : "";
   return share.mounts.length > 0
-    ? { text: `Connected${saved}`, tone: "connected", glyph: phosphorPaths.checkCircle }
-    : { text: `Not connected${saved}`, tone: "idle", glyph: phosphorPaths.info };
+    ? { text: `Connected${saved}`, tone: "connected" }
+    : { text: `Not connected${saved}`, tone: "idle" };
 }
 
 /** Accessible name for a share row; the canonical address stays in details. */
