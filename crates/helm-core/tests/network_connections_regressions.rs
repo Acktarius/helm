@@ -17,10 +17,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use helm_core::{
-    build_registry, ConnectionStore, LocationKind, PaneSide, Workspace,
+use helm_core::{build_registry, ConnectionStore, LocationKind, PaneSide, Workspace};
+use helm_platform::credentials::{
+    sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
 };
-use helm_platform::credentials::{sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE};
 use helm_platform::drives::{
     DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
 };
@@ -74,12 +74,13 @@ fn entry(root: &str, label: &str, kind: VolumeKind) -> DriveEntry {
         access: DriveAccess::Unknown,
         total_bytes: None,
         available_bytes: None,
-        smb_identity: helm_platform::drives::SmbIdentity::from_gvfs_root(Path::new(root))
-            .or_else(|| {
+        smb_identity: helm_platform::drives::SmbIdentity::from_gvfs_root(Path::new(root)).or_else(
+            || {
                 root.strip_prefix("/mnt/").and_then(|source| {
                     helm_platform::drives::SmbIdentity::from_unc(&format!("//{source}"))
                 })
-            }),
+            },
+        ),
     }
 }
 
@@ -153,7 +154,10 @@ fn smb_roots(host: &str, share: &str) -> (String, String) {
     (matching, other)
 }
 
-fn smb_workspace(host: &str, share: &str) -> (tempfile::TempDir, Workspace, Arc<FakeOpener>, String) {
+fn smb_workspace(
+    host: &str,
+    share: &str,
+) -> (tempfile::TempDir, Workspace, Arc<FakeOpener>, String) {
     let (matching_root, other_root) = smb_roots(host, share);
     let probe = AppearOnRefreshProbe {
         matching: entry(&matching_root, host, VolumeKind::Network),
@@ -195,7 +199,9 @@ fn migration_and_rename_keep_a_stable_record_id() {
     std::fs::write(&path, LEGACY_STORE).expect("seed legacy store");
 
     let store = ConnectionStore::at(&path);
-    let _ = store.list().expect("reading a legacy store must migrate, not fail");
+    let _ = store
+        .list()
+        .expect("reading a legacy store must migrate, not fail");
     let migrated = std::fs::read_to_string(&path).expect("store readable");
     let ids = record_ids(&migrated);
     assert_eq!(
@@ -205,12 +211,7 @@ fn migration_and_rename_keep_a_stable_record_id() {
     );
 
     let vfs = FakeVfs::builder().dir("/").build();
-    let mut ws = workspace_with_drives(
-        vfs,
-        "/",
-        "/",
-        DriveCache::new(Box::new(system_probe())),
-    );
+    let mut ws = workspace_with_drives(vfs, "/", "/", DriveCache::new(Box::new(system_probe())));
     ws.set_connection_store(ConnectionStore::at(&path));
     let registry = build_registry().expect("registry");
 
@@ -277,7 +278,11 @@ fn cancelled_attempt_does_not_steal_a_moved_tab() {
     assert_eq!(moved, vp("/"), "fixture: the left tab moved to /");
 
     registry
-        .dispatch(&mut ws, "connections.attempt.cancel", json!({ "attempt": 1 }))
+        .dispatch(
+            &mut ws,
+            "connections.attempt.cancel",
+            json!({ "attempt": 1 }),
+        )
         .expect("connections.attempt.cancel must address a pending attempt");
     let _ = ws.settle_pending_opens(Duration::from_secs(5));
 

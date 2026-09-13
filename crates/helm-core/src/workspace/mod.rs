@@ -32,7 +32,8 @@
 //!   [`helm_platform::drives::DriveCache`] plus in-process remote mounts and
 //!   an injectable [`helm_platform::discovery::DiscoveryProbe`].
 //! - [`connections`] — saved-connection TOML store wiring
-//!   (`connections.list` / `save` / `delete` / `connect`) and best-effort
+//!   (`connections.list` / `save` / `delete` / `connect` plus the stable-ID
+//!   `create` / `update` / `rename` / `forget` mutations) and best-effort
 //!   [`Workspace::run_auto_reconnect`].
 //! - [`find`] — active [`crate::FindSession`] (`find.start` / `cancel` /
 //!   `jump` / `feed_to_listbox`).

@@ -5375,6 +5375,7 @@ pub fn run_connections(action: ConnectionsAction) -> Result<(), CliError> {
                         CliError::Msg("--user is required for --kind sftp".to_owned())
                     })?;
                     SavedConnection {
+                        id: String::new(),
                         nickname: nickname.clone(),
                         kind: ConnectionKind::Sftp,
                         host,
@@ -5390,6 +5391,7 @@ pub fn run_connections(action: ConnectionsAction) -> Result<(), CliError> {
                         CliError::Msg("--share is required for --kind smb".to_owned())
                     })?;
                     SavedConnection {
+                        id: String::new(),
                         nickname: nickname.clone(),
                         kind: ConnectionKind::Smb,
                         host,
@@ -9091,6 +9093,7 @@ mod tests {
         let connections_path = stores.path().join("connections.toml");
         ConnectionStore::at(&connections_path)
             .save(SavedConnection {
+                id: String::new(),
                 nickname: "CLI Vault".to_owned(),
                 kind: ConnectionKind::Sftp,
                 host: server.addr().ip().to_string(),

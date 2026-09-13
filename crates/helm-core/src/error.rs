@@ -315,6 +315,20 @@ pub enum CoreError {
     /// A connections store nickname was not found (delete/get/connect).
     #[error("no saved connection named `{0}`")]
     ConnectionsNotFound(String),
+    /// A connections record id was not found (`connections.update` /
+    /// `connections.rename` / `connections.forget`). Distinct from
+    /// [`Self::ConnectionsNotFound`], which names the legacy nickname key:
+    /// the mutating commands address the stable opaque record id, so their
+    /// not-found message must say so and must not send the caller looking for
+    /// a nickname that may never have existed.
+    #[error("no saved connection with id `{0}`")]
+    ConnectionsIdNotFound(String),
+    /// A create/update/rename would install a nickname that another record
+    /// already owns. Distinct from [`Self::ConnectionsSyntax`] — which is a
+    /// parse failure — so callers can tell a user-visible naming conflict
+    /// from a damaged store.
+    #[error("saved connection nickname `{0}` is already used by another record")]
+    ConnectionsNicknameTaken(String),
     /// A saved connection used a kind other than the supported set (`sftp`, `smb`).
     #[error("unsupported connection kind `{kind}` (supported kinds are `sftp` and `smb`)")]
     ConnectionsKind {
@@ -964,6 +978,21 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::ConnectionsNotFound,
             Some(nickname.clone()),
             Some("save the connection first, or pick an existing nickname"),
+        ),
+        // Same kind as the nickname lookup miss: to a frontend both are "the
+        // connections store has no such record".
+        CoreError::ConnectionsIdNotFound(id) => (
+            Kind::ConnectionsNotFound,
+            Some(id.clone()),
+            Some("list saved connections and use a current record id"),
+        ),
+        // A naming conflict, not a damaged file: the store's own validation
+        // would refuse it too, so `ConnectionsSyntax` is the closest existing
+        // kind (helm-api stays frozen this phase).
+        CoreError::ConnectionsNicknameTaken(nickname) => (
+            Kind::ConnectionsSyntax,
+            Some(nickname.clone()),
+            Some("rename the other record first, or pick a different nickname"),
         ),
         CoreError::ConnectionsKind { kind } => (
             Kind::ConnectionsKind,

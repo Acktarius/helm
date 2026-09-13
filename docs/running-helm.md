@@ -996,8 +996,14 @@ store described below.
 `helm-cli workspace`. Missing file → empty list (not an error). Schema and
 comments: [`crates/helm-core/examples/connections.example.toml`](../crates/helm-core/examples/connections.example.toml).
 
+Every store this build writes carries a schema `version` and a stable, opaque
+`id` per record:
+
 ```toml
+version = 1
+
 [[connection]]
+id = "c1f0a5d3e9b74286"
 nickname = "nas-media"
 kind = "sftp"
 host = "nas.local"
@@ -1007,12 +1013,30 @@ remote_root = "/media"
 auto_reconnect = true
 
 [[connection]]
+id = "c7b3e21d48a95f60"
 nickname = "media"
 kind = "smb"
 host = "atheneum"
 share = "multimedia"
 auto_reconnect = true
 ```
+
+A file **without** `version` (and without per-record `id`) is a legacy store and
+stays readable: the first read migrates it in place, allocating an `id` per
+record and preserving every other field, and publishes the exact original bytes
+as `connections.toml.v1.bak` beside it. The replacement is atomic — a failed
+migration leaves the legacy file byte-identical and installs no partial store —
+and a pre-existing backup with different bytes is refused rather than
+overwritten. A malformed document, an unknown `kind`, a duplicate `id` or a
+`version` this build does not know each fail with a typed error and are never
+rewritten.
+
+**Downgrade limit:** an older Helm build cannot read the migrated file (it
+rejects the unknown `id` field). Going back means restoring
+`connections.toml.v1.bak` over `connections.toml`, which loses every edit made
+after the upgrade — including the record ids, renames and records saved since.
+Helm never silently drops newer data for an older build; the migrated file stays
+in place and the older build reports an error.
 
 `kind` is `sftp` or `smb`. There is **no** password field — SFTP secrets stay in the
 keychain (`--sftp-store-password` after a successful connect, or resolve on

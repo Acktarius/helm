@@ -158,6 +158,7 @@ fn no_filter_matches_is_distinct_from_a_complete_empty_round() {
     let store = ConnectionStore::at(dir.path().join("connections.toml"));
     store
         .save(SavedConnection {
+            id: String::new(),
             nickname: "Media".to_owned(),
             kind: ConnectionKind::Smb,
             host: "nas.example".to_owned(),

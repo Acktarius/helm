@@ -33,6 +33,10 @@
 //! (drive-menu + remote connect + LAN discovery product path) and
 //! `connections.list` / `connections.save` / `connections.delete` /
 //! `connections.connect` (saved-connection manager).
+//! `workspace-network-connections` task 2.2 adds the stable-ID mutations
+//! `connections.create` / `connections.update` / `connections.rename` /
+//! `connections.forget`, which address a record by its opaque id while the
+//! legacy nickname commands above keep their upsert/lookup behaviour.
 //! Phase 6 adds `find.start` / `find.cancel` / `find.jump` /
 //! `find.feed_to_listbox` (recursive find session on the workspace) and
 //! `view.open` / `view.close` / `view.set_mode` / `view.goto` (internal
@@ -104,7 +108,8 @@ use helm_vfs::{SftpConnectOptions, VPath, VfsError, VfsName};
 
 use crate::command::{
     phase2a_commands, ClipboardCaptureArgs, ClipboardOfferLostArgs, CommandId,
-    ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs,
+    ConnectionsConnectArgs, ConnectionsCreateArgs, ConnectionsDeleteArgs, ConnectionsForgetArgs,
+    ConnectionsRenameArgs, ConnectionsSaveArgs, ConnectionsUpdateArgs, CursorToArgs,
     DeletePermanentArgs, FileActivateArgs, FileEditArgs, FileOpenSystemArgs, FindJumpArgs,
     FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
@@ -598,6 +603,7 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         |ws, args: ConnectionsSaveArgs| {
             let kind = ConnectionKind::parse(&args.kind)?;
             ws.save_connection(SavedConnection {
+                id: String::new(),
                 nickname: args.nickname,
                 kind,
                 host: args.host,
@@ -627,6 +633,61 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             )?;
             Ok(())
         },
+    )?;
+    registry.attach_handler::<ConnectionsCreateArgs, _>(
+        CommandId::new("connections.create"),
+        |ws, args: ConnectionsCreateArgs| {
+            let kind = ConnectionKind::parse(&args.kind)?;
+            let _created = ws.create_saved_connection(SavedConnection {
+                id: String::new(),
+                nickname: args.nickname,
+                kind,
+                host: args.host,
+                port: args.port,
+                username: args.username,
+                remote_root: args.remote_root,
+                share: args.share,
+                auto_reconnect: args.auto_reconnect,
+            })?;
+            Ok(())
+        },
+    )?;
+    registry.attach_handler::<ConnectionsUpdateArgs, _>(
+        CommandId::new("connections.update"),
+        |ws, args: ConnectionsUpdateArgs| {
+            // Read-modify-write against the stored record, so an omitted field
+            // keeps its value instead of being reset to a default.
+            let existing = ws
+                .connection_store()
+                .ok_or_else(|| CoreError::ConnectionsIo("no connection store configured".into()))?
+                .get_by_id(&args.id)?;
+            let kind = match args.kind {
+                Some(raw) => ConnectionKind::parse(&raw)?,
+                None => existing.kind,
+            };
+            ws.update_saved_connection(
+                &args.id,
+                SavedConnection {
+                    id: existing.id,
+                    nickname: args.nickname.unwrap_or(existing.nickname),
+                    kind,
+                    host: args.host.unwrap_or(existing.host),
+                    port: args.port.unwrap_or(existing.port),
+                    username: args.username.unwrap_or(existing.username),
+                    remote_root: args.remote_root.or(existing.remote_root),
+                    share: args.share.or(existing.share),
+                    auto_reconnect: args.auto_reconnect.unwrap_or(existing.auto_reconnect),
+                },
+            )
+        },
+    )?;
+    registry.attach_handler::<ConnectionsRenameArgs, _>(
+        CommandId::new("connections.rename"),
+        |ws, args: ConnectionsRenameArgs| ws.rename_saved_connection(&args.id, &args.name),
+    )?;
+    registry.attach_handler::<ConnectionsForgetArgs, _>(
+        CommandId::new("connections.forget"),
+        |ws, args: ConnectionsForgetArgs| ws.forget_saved_connection(&args.id),
     )?;
 
     registry.attach_handler::<FindStartArgs, _>(

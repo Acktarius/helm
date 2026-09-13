@@ -6,9 +6,9 @@
 
 ## 2. Give saved records stable identity
 
-- [ ] 2.1 Add opaque persisted record IDs and versioned store reads/writes; preserve legacy fields, endpoint/account identity, credential keys and startup preferences through atomic migration and pre-migration backup.
-- [ ] 2.2 Add explicit create/update/rename/delete by ID with unique-name collision refusal; retain legacy nickname upsert/lookup semantics without changing IDs and test deliberate endpoint aliases.
-- [ ] 2.3 Prove legacy and new store restart, interrupted migration, malformed/unknown schemas and duplicate IDs; update examples and document backup-based downgrade without silent data loss.
+- [x] 2.1 Add opaque persisted record IDs and versioned store reads/writes; preserve legacy fields, endpoint/account identity, credential keys and startup preferences through atomic migration and pre-migration backup.
+- [x] 2.2 Add explicit create/update/rename/delete by ID with unique-name collision refusal; retain legacy nickname upsert/lookup semantics without changing IDs and test deliberate endpoint aliases.
+- [x] 2.3 Prove legacy and new store restart, interrupted migration, malformed/unknown schemas and duplicate IDs; update examples and document backup-based downgrade without silent data loss.
 
 ## 3. Coordinate connection work in core
 

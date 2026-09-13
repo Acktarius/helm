@@ -1089,6 +1089,95 @@ pub struct ConnectionsConnectArgs {
     pub pane: Option<PaneSide>,
 }
 
+/// Create a saved record under a fresh stable id (`connections.create`).
+///
+/// The stable-ID counterpart of [`ConnectionsSaveArgs`]: an existing nickname
+/// is a typed collision error instead of the legacy upsert. No password field —
+/// credentials stay in the OS keychain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectionsCreateArgs {
+    /// Nickname to claim. Must not already belong to another record.
+    pub nickname: String,
+    /// Connection kind wire form (`"sftp"` or `"smb"`).
+    #[serde(default = "default_connection_kind")]
+    pub kind: String,
+    /// Hostname or IP.
+    pub host: String,
+    /// Login username. Optional on the wire for SMB (defaults empty).
+    #[serde(default)]
+    pub username: String,
+    /// TCP port (defaults to 22).
+    #[serde(default = "default_sftp_port")]
+    pub port: u16,
+    /// Optional remote start path after connect.
+    #[serde(default)]
+    pub remote_root: Option<String>,
+    /// SMB share name. Required for `kind=smb`; omitted for SFTP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share: Option<String>,
+    /// When true, workspace open may attempt a best-effort reconnect.
+    #[serde(default)]
+    pub auto_reconnect: bool,
+}
+
+/// Update the record a stable id addresses (`connections.update`).
+///
+/// Every field but the address is optional: an omitted field keeps its stored
+/// value. A field is never reset to a default implicitly — send the record's
+/// full values when a replace is intended. A nickname owned by a *different*
+/// record is a typed collision error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectionsUpdateArgs {
+    /// Stable record id from `connections.create` / `Query::Connections`.
+    pub id: String,
+    /// Replacement nickname. Omitted → keep the current label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nickname: Option<String>,
+    /// Replacement kind wire form. Omitted → keep the current kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Replacement hostname or IP. Omitted → keep the current host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// Replacement TCP port. Omitted → keep the current port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// Replacement username. Omitted → keep the current username.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// Replacement remote start path. Omitted → keep the current value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_root: Option<String>,
+    /// Replacement SMB share. Omitted → keep the current value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share: Option<String>,
+    /// Replacement startup choice. Omitted → keep the current flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_reconnect: Option<bool>,
+}
+
+/// Rename the record a stable id addresses (`connections.rename`).
+///
+/// The label field is `name` — the argument name the CLI and desktop row
+/// action pin — and it changes nothing else on the record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectionsRenameArgs {
+    /// Stable record id from `connections.create` / `Query::Connections`.
+    pub id: String,
+    /// New unique nickname for that record.
+    pub name: String,
+}
+
+/// Forget the record a stable id addresses (`connections.forget`).
+///
+/// Removes the record and its startup preference only. Keychain credentials
+/// and live mounts are not the store's to remove and survive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectionsForgetArgs {
+    /// Stable record id from `connections.create` / `Query::Connections`.
+    pub id: String,
+}
+
 /// Start a recursive find (`find.start`).
 ///
 /// `name` is the name pattern: substring or `*`/`?` glob (empty + `content`

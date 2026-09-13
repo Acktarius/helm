@@ -51,6 +51,7 @@ fn mount(root: &str, label: &str, host: &str, share: &str) -> DriveEntry {
 
 fn smb_saved(nickname: &str, host: &str, share: &str) -> SavedConnection {
     SavedConnection {
+        id: String::new(),
         nickname: nickname.to_owned(),
         kind: ConnectionKind::Smb,
         host: host.to_owned(),

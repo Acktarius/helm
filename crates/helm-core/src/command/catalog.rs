@@ -47,8 +47,9 @@
 //! inside that popup rather than via its own top-level chord.
 
 use super::args::{
-    ClipboardCaptureArgs, ClipboardOfferLostArgs, ConnectionsConnectArgs, ConnectionsDeleteArgs,
-    ConnectionsSaveArgs, CursorToArgs, DeletePermanentArgs, DiscoverySubscriberArgs,
+    ClipboardCaptureArgs, ClipboardOfferLostArgs, ConnectionsConnectArgs, ConnectionsCreateArgs,
+    ConnectionsDeleteArgs, ConnectionsForgetArgs, ConnectionsRenameArgs, ConnectionsSaveArgs,
+    ConnectionsUpdateArgs, CursorToArgs, DeletePermanentArgs, DiscoverySubscriberArgs,
     FileActivateArgs, FileEditArgs, FileOpenSystemArgs, FindJumpArgs, FindStartArgs,
     HotlistTargetArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
     LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
@@ -731,6 +732,32 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         CommandMeta::new::<ConnectionsConnectArgs>(
             CommandId::new("connections.connect"),
             "Connect Saved Location",
+            Category::Navigation,
+            None,
+        ),
+        // --- Stable-ID record mutations (workspace-network-connections 2.2):
+        // the mutation identity is the opaque record id, not the nickname.
+        CommandMeta::new::<ConnectionsCreateArgs>(
+            CommandId::new("connections.create"),
+            "Create Saved Connection",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<ConnectionsUpdateArgs>(
+            CommandId::new("connections.update"),
+            "Update Saved Connection",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<ConnectionsRenameArgs>(
+            CommandId::new("connections.rename"),
+            "Rename Saved Connection",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<ConnectionsForgetArgs>(
+            CommandId::new("connections.forget"),
+            "Forget Saved Connection",
             Category::Navigation,
             None,
         ),
@@ -1556,6 +1583,60 @@ mod tests {
                 && save_rendered.contains("\"share\"")
                 && !save_rendered.contains("\"password\""),
             "connections.save must name nickname/host/share and omit password, got {save_rendered}"
+        );
+    }
+
+    /// workspace-network-connections 2.2: the stable-ID mutations are
+    /// catalogued like every other command, take the record id as their
+    /// address, and never carry a password.
+    #[test]
+    fn stable_id_connection_mutations_are_enumerable_with_expected_schemas() {
+        let registry = build_registry();
+        let enumerated = registry.enumerate();
+
+        for (id, title) in [
+            ("connections.create", "Create Saved Connection"),
+            ("connections.update", "Update Saved Connection"),
+            ("connections.rename", "Rename Saved Connection"),
+            ("connections.forget", "Forget Saved Connection"),
+        ] {
+            let meta = enumerated
+                .iter()
+                .find(|meta| meta.id.as_str() == id)
+                .unwrap_or_else(|| panic!("missing `{id}`"));
+            assert_eq!(meta.title, title);
+            assert_eq!(meta.category, Category::Navigation);
+            assert_eq!(meta.default_binding, None);
+            let rendered = serde_json::to_string(&meta.args_schema).expect("schema serializes");
+            assert!(
+                !rendered.contains("\"password\""),
+                "{id} must not take a password, got {rendered}"
+            );
+        }
+
+        let update = enumerated
+            .iter()
+            .find(|meta| meta.id.as_str() == "connections.update")
+            .expect("connections.update");
+        let update_schema = schemars::gen::SchemaGenerator::default()
+            .into_root_schema_for::<ConnectionsUpdateArgs>();
+        assert_eq!(update.args_schema, update_schema);
+        let update_rendered =
+            serde_json::to_string(&update.args_schema).expect("schema serializes");
+        assert!(
+            update_rendered.contains("\"id\"") && update_rendered.contains("\"nickname\""),
+            "connections.update must address a record id and accept a nickname, got {update_rendered}"
+        );
+
+        let rename = enumerated
+            .iter()
+            .find(|meta| meta.id.as_str() == "connections.rename")
+            .expect("connections.rename");
+        let rename_rendered =
+            serde_json::to_string(&rename.args_schema).expect("schema serializes");
+        assert!(
+            rename_rendered.contains("\"name\""),
+            "connections.rename's label argument must be named `name`, got {rename_rendered}"
         );
     }
 

@@ -3847,6 +3847,7 @@ mod dispatch_tests {
         let conn_store = ConnectionStore::at(dir.path().join("connections.toml"));
         conn_store
             .save(SavedConnection {
+                id: String::new(),
                 nickname: "live".to_owned(),
                 kind: ConnectionKind::Sftp,
                 host: host.clone(),
@@ -3859,6 +3860,7 @@ mod dispatch_tests {
             .expect("save live");
         conn_store
             .save(SavedConnection {
+                id: String::new(),
                 nickname: "cold".to_owned(),
                 kind: ConnectionKind::Sftp,
                 host: "cold.example".to_owned(),
@@ -4142,6 +4144,7 @@ mod dispatch_tests {
         let conn_store = ConnectionStore::at(dir.path().join("connections.toml"));
         conn_store
             .save(SavedConnection {
+                id: String::new(),
                 nickname: connected_nick.to_owned(),
                 kind: ConnectionKind::Smb,
                 host: host.to_owned(),
@@ -4154,6 +4157,7 @@ mod dispatch_tests {
             .expect("save connected smb");
         conn_store
             .save(SavedConnection {
+                id: String::new(),
                 nickname: cold_nick.to_owned(),
                 kind: ConnectionKind::Smb,
                 host: cold_host.to_owned(),

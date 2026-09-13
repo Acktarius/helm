@@ -34,6 +34,7 @@ fn saved_connection(
     auto_reconnect: bool,
 ) -> SavedConnection {
     SavedConnection {
+        id: String::new(),
         nickname: nickname.to_owned(),
         kind: ConnectionKind::Sftp,
         host: server.addr().ip().to_string(),

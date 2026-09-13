@@ -1,9 +1,10 @@
 //! Saved-connection store wiring on [`Workspace`] (Phase 5 connection manager).
 //!
 //! Inject a [`ConnectionStore`] via [`Workspace::set_connection_store`], then
-//! list/save/delete/connect-by-nickname. [`Workspace::run_auto_reconnect`]
-//! best-effort mounts entries flagged `auto_reconnect` (call explicitly —
-//! construction does not hit the data dir).
+//! list/save/delete/connect-by-nickname — the legacy nickname key — or mutate
+//! one record by its stable id (`create` / `update` / `rename` / `forget`).
+//! [`Workspace::run_auto_reconnect`] best-effort mounts entries flagged
+//! `auto_reconnect` (call explicitly — construction does not hit the data dir).
 
 use std::path::PathBuf;
 
@@ -72,6 +73,37 @@ impl Workspace {
             .as_ref()
             .ok_or_else(|| CoreError::ConnectionsIo("no connection store configured".into()))?;
         store.delete(nickname)
+    }
+
+    /// Create a saved connection under an unclaimed nickname, assigning a
+    /// fresh stable id. Requires an injected store.
+    pub fn create_saved_connection(&self, connection: SavedConnection) -> Result<SavedConnection> {
+        self.require_connection_store()?.create(connection)
+    }
+
+    /// Replace the record the stable id addresses. Requires an injected store.
+    pub fn update_saved_connection(&self, id: &str, connection: SavedConnection) -> Result<()> {
+        self.require_connection_store()?.update(id, connection)
+    }
+
+    /// Change only the addressed record's label. Requires an injected store.
+    pub fn rename_saved_connection(&self, id: &str, name: &str) -> Result<()> {
+        self.require_connection_store()?.rename(id, name)
+    }
+
+    /// Forget the addressed record (and its startup preference). Credentials
+    /// and live mounts are untouched — see [`ConnectionStore::forget`].
+    /// Requires an injected store.
+    pub fn forget_saved_connection(&self, id: &str) -> Result<()> {
+        self.require_connection_store()?.forget(id)
+    }
+
+    /// The injected store, or the same typed error every mutation reports when
+    /// no store is configured.
+    fn require_connection_store(&self) -> Result<&ConnectionStore> {
+        self.connection_store
+            .as_ref()
+            .ok_or_else(|| CoreError::ConnectionsIo("no connection store configured".into()))
     }
 
     /// Resolve `nickname` → saved params and mount with that nickname as the
@@ -319,6 +351,7 @@ mod tests {
 
     fn sample(nickname: &str, host: &str, auto_reconnect: bool) -> SavedConnection {
         SavedConnection {
+            id: String::new(),
             nickname: nickname.to_owned(),
             kind: ConnectionKind::Sftp,
             host: host.to_owned(),
@@ -480,6 +513,7 @@ mod tests {
         let port = server.addr().port();
         conn_store
             .save(SavedConnection {
+                id: String::new(),
                 nickname: "fixture".to_owned(),
                 kind: ConnectionKind::Sftp,
                 host: host.clone(),
@@ -569,6 +603,7 @@ mod tests {
         let port = server.addr().port();
         conn_store
             .save(SavedConnection {
+                id: String::new(),
                 nickname: "fixture".to_owned(),
                 kind: ConnectionKind::Sftp,
                 host: host.clone(),
@@ -661,6 +696,7 @@ mod tests {
         let port = server.addr().port();
         conn_store
             .save(SavedConnection {
+                id: String::new(),
                 nickname: "auto".to_owned(),
                 kind: ConnectionKind::Sftp,
                 host: host.clone(),
@@ -673,6 +709,7 @@ mod tests {
             .expect("save auto");
         conn_store
             .save(SavedConnection {
+                id: String::new(),
                 nickname: "manual".to_owned(),
                 kind: ConnectionKind::Sftp,
                 host: "127.0.0.1".to_owned(),
@@ -750,6 +787,7 @@ mod tests {
         let mut ws = workspace_with_drives(vfs, "/", "/", DriveCache::new(Box::new(probe)));
         conn_store
             .save(SavedConnection {
+                id: String::new(),
                 nickname: "dead".to_owned(),
                 kind: ConnectionKind::Sftp,
                 host: "127.0.0.1".to_owned(),
@@ -781,6 +819,7 @@ mod tests {
         auto_reconnect: bool,
     ) -> SavedConnection {
         SavedConnection {
+            id: String::new(),
             nickname: nickname.to_owned(),
             kind: ConnectionKind::Smb,
             host: host.to_owned(),
@@ -1305,5 +1344,375 @@ mod tests {
                 .path(),
             &vp("/")
         );
+    }
+
+    // --- Stable-ID mutation API and its registry wiring (task 2.2) ---------
+
+    fn system_only_workspace() -> Workspace {
+        system_only_workspace_with(FakeVfs::builder().dir("/").build())
+    }
+
+    fn system_only_workspace_with(vfs: FakeVfs) -> Workspace {
+        let probe = FixedProbe {
+            snapshot: Mutex::new(DriveSnapshot {
+                entries: vec![entry("/", "/", VolumeKind::System)],
+                errors: Vec::new(),
+            }),
+            calls: AtomicUsize::new(0),
+        };
+        workspace_with_drives(vfs, "/", "/", DriveCache::new(Box::new(probe)))
+    }
+
+    /// The stable id of a nickname the fixture already seeded.
+    fn record_id_at(store: &ConnectionStore, nickname: &str) -> String {
+        store.get(nickname).expect("seeded record").id
+    }
+
+    fn reloaded_record(store: &ConnectionStore, id: &str) -> SavedConnection {
+        ConnectionStore::at(store.path())
+            .list()
+            .expect("re-read the persisted store")
+            .into_iter()
+            .find(|record| record.id == id)
+            .unwrap_or_else(|| panic!("record `{id}` missing from the persisted store"))
+    }
+
+    #[test]
+    fn explicit_mutation_methods_require_a_store() {
+        let ws = system_only_workspace();
+        assert!(
+            ws.connection_store().is_none(),
+            "fixture: no store injected yet"
+        );
+
+        let create = ws
+            .create_saved_connection(sample("nas", "nas.local", false))
+            .expect_err("create needs a store");
+        assert!(
+            matches!(create, CoreError::ConnectionsIo(_)),
+            "got {create:?}"
+        );
+
+        let update = ws
+            .update_saved_connection("c1", sample("nas", "nas.local", false))
+            .expect_err("update needs a store");
+        assert!(
+            matches!(update, CoreError::ConnectionsIo(_)),
+            "got {update:?}"
+        );
+
+        let rename = ws
+            .rename_saved_connection("c1", "renamed")
+            .expect_err("rename needs a store");
+        assert!(
+            matches!(rename, CoreError::ConnectionsIo(_)),
+            "got {rename:?}"
+        );
+
+        let forget = ws
+            .forget_saved_connection("c1")
+            .expect_err("forget needs a store");
+        assert!(
+            matches!(forget, CoreError::ConnectionsIo(_)),
+            "got {forget:?}"
+        );
+    }
+
+    /// `forget` removes exactly the addressed record and its startup
+    /// preference; the keychain entry and the live mount survive. Two SFTP
+    /// aliases name the same endpoint, so the credential account is the one
+    /// the fixture actually connects with.
+    #[test]
+    fn forget_keeps_credentials_and_live_mounts() {
+        let server = FixtureServer::start(&[("forget-marker.txt", FixtureNode::File(b"ok"))]);
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        let vfs = FakeVfs::builder().dir("/").dir("/home").build();
+        let mut ws = system_only_workspace_with(vfs);
+
+        let (_dir, store) = temp_connection_store();
+        let mut alias_a = sample("alias-a", &host, true);
+        alias_a.port = port;
+        alias_a.username = FIXTURE_USER.to_owned();
+        let mut alias_b = sample("alias-b", &host, true);
+        alias_b.port = port;
+        alias_b.username = FIXTURE_USER.to_owned();
+        store.save(alias_a).expect("seed alias a");
+        store.save(alias_b).expect("seed alias b");
+        let a_id = record_id_at(&store, "alias-a");
+        let b_id = record_id_at(&store, "alias-b");
+        ws.set_connection_store(store);
+
+        let creds = Arc::new(FakeCredentialStore::new());
+        let account = sftp_account(FIXTURE_USER, &host, port);
+        creds
+            .set(SFTP_SERVICE, &account, FIXTURE_PASS)
+            .expect("seed keychain entry");
+        ws.set_credential_store(Arc::clone(&creds) as Arc<dyn CredentialStore>);
+
+        let mounted_id = ws
+            .connect_saved(
+                "alias-a",
+                &AutoReconnectOptions {
+                    insecure_accept_any_host_key: true,
+                    ..AutoReconnectOptions::default()
+                },
+            )
+            .expect("mount the alias");
+        let mounts_before: Vec<_> = ws
+            .list_locations(false)
+            .into_iter()
+            .map(|location| (location.id, location.root))
+            .collect();
+        assert!(
+            mounts_before.iter().any(|(id, _)| id == &mounted_id),
+            "fixture: the alias's mount must be live before forget"
+        );
+
+        ws.forget_saved_connection(&a_id).expect("forget alias a");
+
+        // Credentials and mounts first: they must hold no matter what the
+        // record list looks like, so a broken `forget` cannot hide behind
+        // the record assertions below.
+        assert!(
+            creds.has(SFTP_SERVICE, &account).expect("has"),
+            "forget must not delete the keychain credential"
+        );
+        assert_eq!(
+            ws.list_locations(false)
+                .into_iter()
+                .map(|location| (location.id, location.root))
+                .collect::<Vec<_>>(),
+            mounts_before,
+            "forget must not unmount or re-list anything"
+        );
+
+        let remaining: Vec<_> = ws
+            .list_saved_connections()
+            .expect("list")
+            .into_iter()
+            .map(|record| record.nickname)
+            .collect();
+        assert_eq!(remaining, vec!["alias-b".to_owned()]);
+        assert_eq!(
+            record_id_at(ws.connection_store().expect("store"), "alias-b"),
+            b_id,
+            "the surviving alias must keep its own id"
+        );
+    }
+
+    #[test]
+    fn explicit_connection_commands_are_wired_through_the_registry() {
+        let mut ws = system_only_workspace();
+        let (_dir, store) = temp_connection_store();
+        ws.set_connection_store(store);
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(
+                &mut ws,
+                "connections.create",
+                json!({
+                    "nickname": "lab",
+                    "kind": "sftp",
+                    "host": "127.0.0.1",
+                    "port": 2222,
+                    "username": "helm",
+                    "auto_reconnect": false,
+                }),
+            )
+            .expect("connections.create");
+
+        let listed = ws.list_saved_connections().expect("list after create");
+        assert_eq!(listed.len(), 1);
+        let id = listed[0].id.clone();
+        assert!(!id.is_empty(), "create must persist a stable id");
+
+        registry
+            .dispatch(
+                &mut ws,
+                "connections.update",
+                json!({ "id": id, "host": "lab.example", "port": 2022, "auto_reconnect": true }),
+            )
+            .expect("connections.update");
+        let updated = reloaded_record(ws.connection_store().expect("store"), &id);
+        assert_eq!(updated.host, "lab.example");
+        assert_eq!(updated.port, 2022);
+        assert!(updated.auto_reconnect);
+        assert_eq!(
+            updated.username, "helm",
+            "an omitted update field must keep its stored value"
+        );
+        assert_eq!(updated.id, id, "update must not churn the id");
+
+        registry
+            .dispatch(
+                &mut ws,
+                "connections.rename",
+                json!({ "id": id, "name": "renamed-lab" }),
+            )
+            .expect("connections.rename");
+        let renamed = reloaded_record(ws.connection_store().expect("store"), &id);
+        assert_eq!(renamed.nickname, "renamed-lab");
+        assert_eq!(renamed.id, id, "rename must retain the stable id");
+        assert_eq!(renamed.host, "lab.example");
+
+        registry
+            .dispatch(&mut ws, "connections.forget", json!({ "id": id }))
+            .expect("connections.forget");
+        assert!(
+            ws.list_saved_connections().expect("list").is_empty(),
+            "forget must remove the addressed record"
+        );
+    }
+
+    #[test]
+    fn update_by_id_refuses_a_collision_and_keeps_omitted_fields() {
+        let mut ws = system_only_workspace();
+        let (_dir, store) = temp_connection_store();
+        store
+            .save(sample("one", "one.example", false))
+            .expect("seed one");
+        store
+            .save(sample("two", "two.example", false))
+            .expect("seed two");
+        let one_id = record_id_at(&store, "one");
+        let two_id = record_id_at(&store, "two");
+        let before = reloaded_record(&store, &one_id);
+        ws.set_connection_store(store);
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(
+                &mut ws,
+                "connections.update",
+                json!({ "id": one_id, "host": "moved.example" }),
+            )
+            .expect("connections.update patching one field");
+        let patched = reloaded_record(ws.connection_store().expect("store"), &one_id);
+        assert_eq!(patched.host, "moved.example");
+        assert_eq!(
+            patched,
+            SavedConnection {
+                host: "moved.example".to_owned(),
+                ..before
+            },
+            "an omitted field must keep its stored value"
+        );
+
+        let collision = registry
+            .dispatch(
+                &mut ws,
+                "connections.update",
+                json!({ "id": one_id, "nickname": "two" }),
+            )
+            .expect_err("taking another record's nickname must be refused");
+        assert!(
+            matches!(collision, CoreError::ConnectionsNicknameTaken(ref nickname) if nickname == "two"),
+            "expected ConnectionsNicknameTaken(two), got {collision:?}"
+        );
+        assert_eq!(
+            reloaded_record(ws.connection_store().expect("store"), &one_id).nickname,
+            "one",
+            "a refused update must not rewrite the addressed record"
+        );
+        assert_eq!(
+            reloaded_record(ws.connection_store().expect("store"), &two_id).nickname,
+            "two"
+        );
+    }
+
+    #[test]
+    fn create_refuses_a_collision_and_leaves_the_store_alone() {
+        let mut ws = system_only_workspace();
+        let (_dir, store) = temp_connection_store();
+        store
+            .save(sample("taken", "old.example", false))
+            .expect("seed");
+        let taken_id = record_id_at(&store, "taken");
+        ws.set_connection_store(store);
+        let registry = build_registry().expect("registry");
+
+        let err = registry
+            .dispatch(
+                &mut ws,
+                "connections.create",
+                json!({
+                    "nickname": "taken",
+                    "kind": "sftp",
+                    "host": "new.example",
+                    "port": 22,
+                    "username": "user",
+                }),
+            )
+            .expect_err("a nickname collision must be refused, not upserted");
+        assert!(
+            matches!(err, CoreError::ConnectionsNicknameTaken(ref nickname) if nickname == "taken"),
+            "expected ConnectionsNicknameTaken, got {err:?}"
+        );
+
+        let listed = ws.list_saved_connections().expect("list");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            reloaded_record(ws.connection_store().expect("store"), &taken_id).host,
+            "old.example",
+            "a refused create must not rewrite the existing record"
+        );
+    }
+
+    #[test]
+    fn rename_collision_and_unknown_ids_are_typed_refusals() {
+        let mut ws = system_only_workspace();
+        let (_dir, store) = temp_connection_store();
+        store
+            .save(sample("one", "one.example", false))
+            .expect("seed one");
+        store
+            .save(sample("two", "two.example", false))
+            .expect("seed two");
+        let one_id = record_id_at(&store, "one");
+        let two_id = record_id_at(&store, "two");
+        ws.set_connection_store(store);
+        let registry = build_registry().expect("registry");
+
+        let collision = registry
+            .dispatch(
+                &mut ws,
+                "connections.rename",
+                json!({ "id": one_id, "name": "two" }),
+            )
+            .expect_err("renaming onto another record's nickname must be refused");
+        assert!(
+            matches!(collision, CoreError::ConnectionsNicknameTaken(ref nickname) if nickname == "two"),
+            "expected ConnectionsNicknameTaken(two), got {collision:?}"
+        );
+        assert_eq!(
+            reloaded_record(ws.connection_store().expect("store"), &one_id).nickname,
+            "one"
+        );
+        assert_eq!(
+            reloaded_record(ws.connection_store().expect("store"), &two_id).nickname,
+            "two"
+        );
+
+        for (command, args) in [
+            (
+                "connections.update",
+                json!({ "id": "c-missing", "host": "h.example" }),
+            ),
+            (
+                "connections.rename",
+                json!({ "id": "c-missing", "name": "renamed" }),
+            ),
+            ("connections.forget", json!({ "id": "c-missing" })),
+        ] {
+            let err = registry
+                .dispatch(&mut ws, command, args)
+                .expect_err("an unknown id must be a typed not-found");
+            assert!(
+                matches!(err, CoreError::ConnectionsIdNotFound(ref id) if id == "c-missing"),
+                "{command} on an unknown id: expected ConnectionsIdNotFound, got {err:?}"
+            );
+        }
     }
 }
