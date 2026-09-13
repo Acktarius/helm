@@ -608,6 +608,38 @@ let provider = LocalProvider::new(dir.path().to_path_buf()).with_stat_workers(4)
 Creating 100 000 files takes real wall-clock time — build the tree once,
 outside anything you are timing.
 
+### Network catalogue, routes and discovery
+
+A pane tab owns a typed `PaneRoute` (`file`, `network`, or `server`) instead of
+always a directory path. `Workspace::network_catalogue(view, &CatalogueQuery)`
+projects saved records, mounted instances and discovery observations into a
+bounded `CatalogueResult` (default 64 rows / max 256 / `len: 0` for count-only);
+it does no network or capacity I/O — proven with a panicking `DiscoveryProbe` and
+`SmbNetwork` fake that would fail the test if either were called. File-only
+commands and queries (copy/move/delete, the viewer, `ListWindow`, …) are refused
+on `network`/`server` routes with a typed `CoreError`/`ApiErrorKind::NotFileRoute`
+rather than acting on stale hidden file state.
+
+Share browsing (`locations.browse_shares`) and the assisted SMB open
+(`locations.open_smb_assist`) run on a worker outside the workspace lock and
+capture `{pane, tab id, route generation}` before navigating, so a late
+completion for a tab the user has since left or closed cannot clobber the new
+route; two mount instances of the same share come back as
+`CoreError::AmbiguousMount { candidates }` instead of picking one.
+
+Test seams (all fakes, no real network): `FakeDiscovery::scripted(vec![snapshot])`
+for discovery rounds (empty/partial/unavailable), `FakeSmbNetwork::push_browse(Ok(..)
+| Err(..))` for one queued SMB browse result, and the existing
+`--smb-fixture`/`--discovery-fixture` CLI JSON files for product-loop tests. See
+`crates/helm-core/tests/network_catalogue.rs`, `discovery_observations.rs`,
+`share_browse_generations.rs` and `open_intent_guards.rs` for worked examples.
+
+Session v2 stores the typed route and history; the loader keeps the exact legacy
+v1 bytes in `session.toml.v1.bak` on first conversion and refuses to overwrite the
+store on a malformed or unknown version. See
+[running-helm.md](running-helm.md) "The workspace session" for the CLI-driven
+walkthrough and downgrade steps.
+
 ### Writing regression guards that don't flake
 
 The hard-won lesson of Phase 1: **count work, don't time it.**
@@ -639,3 +671,4 @@ vacuously; `helm-vfs`'s `skip_unless_ci` helper is the pattern.
 | Mutation-testing baseline and survivor triage | [mutation-testing.md](mutation-testing.md) |
 | Everyday commands, CI gates, coverage floors | [monorepo.md](monorepo.md) §2 |
 | Testing philosophy and the regression contract | [ARCHITECTURE.md](ARCHITECTURE.md) §8 |
+| Workspace session/route CLI grammar, fixture flags, migration/downgrade | [running-helm.md](running-helm.md) "The workspace session" |

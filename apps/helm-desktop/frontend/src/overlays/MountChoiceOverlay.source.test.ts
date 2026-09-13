@@ -42,10 +42,23 @@ describe("mount chooser content", () => {
     expect(overlay).toContain("This share is mounted more than once.");
   });
 
-  it("opens or disconnects only the selected mount, through the shared gateway", () => {
+  it("matches the reference's dialog composition", () => {
+    // Close ✕ and a drive glyph in the header; the disconnect capability is a
+    // per-option note, not a dialog-level action on the selection.
+    expect(overlay).toContain('data-testid="mount-choice-close"');
+    expect(overlay).toContain("phosphorPaths.close");
+    expect(overlay).toContain("phosphorPaths.provLocal");
+    expect(overlay).toContain("mount-choice__option-note");
+    expect(overlay).not.toContain('data-testid="mount-choice-disconnect"');
+    expect(overlay).not.toContain("choice.disconnect(");
+    // Two footer actions, in reference order.
+    const actions = overlay.slice(overlay.indexOf('class="mount-choice__actions"'));
+    expect(actions.indexOf("Cancel")).toBeLessThan(actions.indexOf("Open in"));
+  });
+
+  it("opens only the selected mount, through the shared gateway", () => {
     expect(overlay).toContain("createMountChoice(");
     expect(overlay).toContain("choice.open(");
-    expect(overlay).toContain("choice.disconnect(");
     expect(overlay).toContain("selected()");
     // The first candidate may pre-select the radio, but never be acted on.
     expect(overlay).not.toMatch(/choice\.(open|disconnect)\(props\.candidates\[0\]/);

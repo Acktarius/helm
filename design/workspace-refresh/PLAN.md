@@ -14,7 +14,7 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 4a | [workspace-settings-menu-redesign](../../openspec/changes/archive/2026-09-08-workspace-settings-menu-redesign/proposal.md) | Grouped Settings popover, four explicit themes and read/write recovery; S01–S07 — **archived 2026-09-08** | 4 completed and synced |
 | 4b | [workspace-keyboard-help-redesign](../../openspec/changes/archive/2026-09-08-workspace-keyboard-help-redesign/proposal.md) | Category/search shortcut reference, details, recovery and exact Keymap round trip; K01–K12 — **archived 2026-09-08** | 4a completed and synced |
 | 5 | [workspace-operations-redesign](../../openspec/changes/archive/2026-09-09-workspace-operations-redesign/proposal.md) | Individual operation bands, active-first queue/history, core-backed transfer details and four-view acceptance — **archived 2026-09-09** | 4 completed and synced |
-| 6 | [workspace-network-browser](../../openspec/changes/workspace-network-browser/proposal.md) | Compact Locations, typed Network/server tabs, bounded discovery/share browsing and session route migration — **started 2026-09-12; preflight and regressions in progress** | 5 completed and synced |
+| 6 | [workspace-network-browser](../../openspec/changes/workspace-network-browser/proposal.md) | Compact Locations, typed Network/server tabs, bounded discovery/share browsing and session route migration — **implementation complete, archive pending (2026-09-13)** | 5 completed and synced |
 | 7 | [workspace-network-connections](../../openspec/changes/workspace-network-connections/proposal.md) | Stable saved IDs, shared connection attempts, unified editor, trust/sign-in and saved management — **planned; artifacts complete** | 6 completed and synced |
 | 8 | [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | Retained unavailable remote tabs, prompt local restore, SFTP retry observation and truthful job recovery — **planned; artifacts complete** | 7 completed and synced |
 | 8a | [workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md) | Tabbed Find workspace, everyday depth control, reusable criteria, scoped/excluded/content search, bounded result refinement/preview and Close results — **planned; artifacts complete** | 8 completed and synced |
@@ -163,11 +163,14 @@ records and shared attempts. Recovery consumes both and the operations detail
 contract. This split keeps each change independently verifiable without splitting
 core logic from its user-facing result. Native SFTP and OS-assisted SMB remain.
 
-Artifacts are complete. Browser implementation started September 12, 2026;
-connections and recovery remain pending. The 22 images
-remain proposed references awaiting visual review and do not replace the original
-approved shell/settings targets. No existing task is reopened or marked complete.
-Planning e2e is notApplicable because no runtime behavior changed.
+Artifacts are complete. Browser's implementation (core/API/CLI/desktop, tasks
+1–5) finished 2026-09-13; archive is still pending (task 6.6). Linux native
+N01–N05/N17/N19/N22 capture and e2e (task 6.2) ran green (11 passed, 0 failed,
+captured 2026-09-13T14:15:52.425Z). Accepted goldens are N01, N17, N19, and N22
+only; N02–N05 and scoped variants stay diagnostic. Windows/macOS runtime is not
+claimed. Connections and recovery remain pending. The 22 images remain proposed
+references awaiting visual review and do not replace the original approved
+shell/settings targets. No existing task is reopened or marked complete.
 
 ## Visual authority
 

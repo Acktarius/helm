@@ -594,6 +594,7 @@ function Pane(props: {
               side={props.pane.side}
               revision={props.catalogue.revision}
               commandGateway={coreCommands}
+              refreshWorkspace={props.refreshWorkspace}
               onBack={props.catalogue.onBack}
               onNetworkLocation={props.catalogue.onNetworkLocation}
               onChooseMount={props.catalogue.onChooseMount}
@@ -852,7 +853,7 @@ function App(props: AppProps) {
   const [locationsEventGeneration, setLocationsEventGeneration] = createSignal(0);
   /** A catalogue row, addressed inside one pane's body — never globally. */
   const catalogueRowSelector = (pane: PaneSide, id: string): string =>
-    `[data-testid="catalogue-${pane}"] [data-row-id="${CSS.escape(id)}"]`;
+    `[data-testid="catalogue-${pane}"] [data-row-id=${JSON.stringify(id)}]`;
   /**
    * The one open mount chooser (N19), raised either by a row that already
    * lists several mounts or by core's own `AmbiguousMount` refusal.

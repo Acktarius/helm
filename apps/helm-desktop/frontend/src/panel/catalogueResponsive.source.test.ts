@@ -37,8 +37,10 @@ describe("narrow pane splits", () => {
     expect(rules).toMatch(/\.catalogue__type\s*\{[^}]*display:\s*none/s);
     // The header cell must carry the column class too, or hiding the column
     // leaves four header cells over three body cells.
-    expect(panel).toContain('<th scope="col" class="catalogue__type">Type</th>');
-    expect(panel).toContain('<td class="catalogue__type">');
+    // The header cell keeps the column class; only its wording follows the view.
+    expect(panel).toContain('<th scope="col" class="catalogue__type">');
+    expect(panel).toContain("catalogueTypeHeading(");
+    expect(panel).toContain('<td class="catalogue__type" title={catalogueTypeScheme(row)}>');
     // `display: block` on a table cell would break the grid the column needs,
     // so the truncation group must not claim this class.
     expect(styles).not.toMatch(/\.catalogue__share-name,\s*\.catalogue__type\s*\{[^}]*display:\s*block/s);
@@ -51,6 +53,11 @@ describe("narrow pane splits", () => {
 
   it("gives search its own row and folds the secondary tools into one overflow", () => {
     const rules = narrowRules();
+    // The filter now shares the header line (N02) and the host line (N03);
+    // both must still hand it a full row of its own when the pane is narrow.
+    expect(rules).toMatch(/\.catalogue__host\s*\{[^}]*flex-wrap:\s*wrap/s);
+    expect(rules).toMatch(/\.catalogue__host-tools\s*\{[^}]*flex-wrap:\s*wrap/s);
+    expect(panel).toContain("{filterField()}");
     expect(rules).toMatch(/\.catalogue__filter\s*\{[^}]*order:\s*1/s);
     expect(rules).toMatch(/\.catalogue__filter\s*\{[^}]*flex:\s*1\s*0\s*100%/s);
     // Wide: the group dissolves into the toolbar. Narrow: one trigger owns it,
@@ -101,8 +108,9 @@ describe("themes, density, icon size, enlarged text and motion", () => {
     expect(styles).toMatch(/:root\[data-density="compact"\] \.catalogue\s*\{[^}]*--catalogue-row-height/s);
     expect(styles).toMatch(/:root\[data-density="comfortable"\] \.catalogue\s*\{[^}]*--catalogue-row-height/s);
     expect(tokens).not.toContain("--catalogue-row-height");
-    // The file-row density contract (22/27/33) is not touched by this pane.
-    expect(styles).not.toMatch(/\.catalogue__row\s*\{[^}]*height:\s*var\(--row-height\)/s);
+    // The endpoint rows keep their own pitch; only the compact share table
+    // borrows the file-row height, and it says so in its own selector.
+    expect(styles).not.toMatch(/(^|\n)\.catalogue__row\s*\{[^}]*height:\s*var\(--row-height\)/s);
   });
 
   it("sizes its icons from the shared icon token and keeps rows from growing with text", () => {
@@ -126,5 +134,40 @@ describe("the variant matrix handed to the native spec", () => {
     for (const variant of ["25%", "1024×768", "1280×800", "Daylight", "Night", "Dark", "System"]) {
       expect(evidence).toContain(variant);
     }
+  });
+});
+
+describe("server share rows stay compact and fixed height", () => {
+  it("keeps Status in its own column on the same line as the share name", () => {
+    // Measured in the native run at a ~507px pane: Status wrapped below the
+    // share name and the row grew to 47px. NETWORKING: share rows remain
+    // compact and fixed height.
+    expect(panel).toContain('class="catalogue__table catalogue__table--shares"');
+    expect(styles).toMatch(/\.catalogue__table--shares\s+\.catalogue__row\s*\{[^}]*height:\s*var\(--row-height\)/s);
+    expect(styles).toMatch(/\.catalogue__table--shares\s+\.catalogue__row\s*\{[^}]*min-height:\s*0/s);
+    // A table row's `height` is a minimum, so the cells' own vertical padding
+    // would push the measured row past `--row-height`.
+    expect(styles).toMatch(/\.catalogue__table--shares\s+\.catalogue__row\s+td\s*\{[^}]*padding-block:\s*0/s);
+    expect(styles).toMatch(/\.catalogue__state\s*\{[^}]*white-space:\s*nowrap/s);
+    // No table cell may carry a block or flex display: that takes it out of
+    // the table's column grid, which is how Status came to sit under the name.
+    for (const cell of [
+      "catalogue__name-cell",
+      "catalogue__share-name",
+      "catalogue__state",
+      "catalogue__type",
+      "catalogue__actions",
+    ]) {
+      const rule = styles.match(new RegExp(`(^|\\n)\\.${cell}\\s*\\{[^}]*\\}`, "s"))?.[0] ?? "";
+      expect(rule, cell).not.toMatch(/display:\s*(block|flex|grid|inline-flex)/);
+    }
+    expect(styles).toMatch(/\.catalogue__name-stack\s*\{[^}]*display:\s*flex/s);
+    expect(styles).toMatch(/\.catalogue__state-inner\s*\{[^}]*display:\s*flex/s);
+    // Fixed columns: the name takes the slack and truncates; Status and the
+    // overflow trigger keep their width.
+    expect(styles).toMatch(/\.catalogue__table--shares\s+th:nth-child\(2\)\s*\{[^}]*width:/s);
+    expect(styles).toMatch(/\.catalogue__table--shares\s+th:nth-child\(3\)\s*\{[^}]*width:/s);
+    // The truncated share name still carries its full accessible name.
+    expect(panel).toContain("aria-label={shareRowAriaLabel(share)}");
   });
 });

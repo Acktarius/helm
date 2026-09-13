@@ -608,6 +608,8 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `query cursor <pane>` | Print `cursor: <name>`, or `cursor: (none)` |
 | `query path <pane>` | Print `path: <vpath>` for the pane's active tab |
 | `query locations` | Print one `location: <json>` `LocationInfo` DTO per Location |
+| `query network-catalogue <saved\|nearby> [--filter S] [--offset N] [--len N] [--generation G]` | Print `network-catalogue: <json>` — a bounded `CatalogueResult` window (default 64 rows, max 256, `--len 0` for count-only) or a `ReAnchor` on a stale `--generation` |
+| `query discovery-status [--subscriber N]` | Print `discovery-status: <json>` — the authoritative `DiscoveryStatusSnapshot` (round, state, observation timestamps, `truncated`); naming `--subscriber` also drains that view's finished discovery round once |
 | `query connections` | Print one non-secret `connection: <json>` `ConnectionInfo` DTO per saved connection |
 | `query hotlist` | Print one exact `hotlist: <json>` name/path record per saved entry, in stored order |
 | `query find` | Print the active find-session hit window (full VPath per line); errors if no session |
@@ -636,6 +638,37 @@ version actually displayed, does not clear failures or history, and does not
 resolve a conflict. Existing `Jobs` / `Job` / `JobErrors` queries and
 pause / resume / cancel / conflict / recovery / Undo commands remain.
 
+The network catalogue and route-navigation surface uses the same `query <name>` /
+`command <JSON Command>` grammar — no new stdin verb:
+
+```text
+query network-catalogue saved --offset 0 --len 64
+query discovery-status
+command {"NavigateRoute":{"pane":"left","route":{"kind":"server","host":"nas.example"}}}
+exec locations.browse_shares {"host":"nas.example","request_id":1}
+query network-shares
+command {"SetCatalogueCursor":{"pane":"left","cursor":"ep:smb:nas.example/Storage"}}
+exec locations.refresh_discovery {"subscriber":1}
+exec locations.stop_discovery {"subscriber":1}
+```
+
+`exec locations.browse_network {"pane":"left"}` creates or focuses that pane's
+Network-origin tab. `exec locations.open_smb_assist {"host":"nas.example","share":"Storage","pane":"left"}`
+resolves one mount, asks the OS when there is none, and refuses with the typed
+`AmbiguousMount { candidates }` error (each candidate's location id, root and label)
+when a share has more than one mount instance instead of guessing; `query-api
+{"OpenOutcomes":{"pane":"left"}}` drains that pane's finished off-lock opens once.
+File-only directives (`query path`, `query window`, `file.*` commands, …) against a
+Network or Server route are refused with a typed not-file-route error rather than an
+empty or invented listing (verified: `query path left` on a Network route prints
+`this query requires a file route`).
+
+`workspace` takes two fixture flags for this surface, both inert when omitted so a
+production run is unaffected: `--smb-fixture <FILE>` (JSON `{"host": ["Share", …]}`,
+the same map `locations.browse_shares` reads instead of the OS SMB service) and
+`--discovery-fixture <FILE>` (the same `FakeDiscovery` JSON `helm-cli discover
+--discovery-fixture` takes, injected as the workspace discovery probe).
+
 `<pane>` is `left` or `right`. For the five structured prefixes, parse the
 entire text after the fixed prefix as JSON; do not split it on whitespace.
 Free-form strings (including breadcrumb labels/targets) therefore use normal
@@ -656,8 +689,10 @@ remote Location; otherwise it falls back to `--root` with a secret-free stderr
 reason, never through a same-shaped local directory (ADR-0091).
 
 The session data contract now uses `route` (`file`, `network`, or `server`)
-and typed history in `Query::Session`; consumers must match the route kind
-instead of reading a tab-level `path`. File paths live in `route.path`.
+and typed history in `Query::Session` and `Query::TabHistory`; consumers must
+match the route kind instead of reading a tab-level `path`. File paths live in
+`route.path`; `TabSnapshot.path`/`total` are `Option` and come back `null` on a
+Network or Server tab (there is no fake file listing to report).
 The store reads legacy v1 and typed v2 and writes v2 on every successful flush.
 On the first conversion, it preserves the exact legacy bytes (including comments)
 in the sibling `session.toml.v1.bak` before atomically replacing `session.toml`.

@@ -42,7 +42,7 @@ connect SHALL be confirmed by a fresh query showing the connection as connected.
 - **WHEN** the user connects a saved connection whose credential badge shows on-file
 - **THEN** the keychain-based connect command is dispatched with no password in its arguments and the list refreshes to show it connected
 
-#### Scenario: Explicit consent stores successful first-time credentials
+#### Scenario: First-time connect stores to keychain
 - **WHEN** the user connects a saved connection with no credential on file and enters a password with Remember password selected
 - **THEN** the parameterized attempt is dispatched with store-password enabled only by that consent, the password appears nowhere in persisted configuration, and the credential badge shows on-file afterward
 

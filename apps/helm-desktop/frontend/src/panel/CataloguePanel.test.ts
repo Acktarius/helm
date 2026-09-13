@@ -25,6 +25,8 @@ import type {
 import type { OpenAttempt } from "../generated/api";
 import {
   catalogueRowAriaLabel,
+  catalogueRowGlyph,
+  catalogueTypeHeading,
   catalogueRowSecondary,
   catalogueRowState,
   catalogueTypeLabel,
@@ -486,5 +488,37 @@ describe("the controller survives destructuring", () => {
     expect(seen.commands).toEqual([
       { Execute: { id: "locations.open", args: { id: "loc:only", pane: "right" } } },
     ]);
+  });
+});
+
+describe("Browse server stays reachable from a mounted share", () => {
+  it("navigates to the server route even when the endpoint is already mounted", async () => {
+    const seen = harness({});
+    const mounted = row({ mounts: [mount({ location_id: "loc:mounted" })], saved_nicknames: ["Storage"] });
+
+    await seen.controller.browseServer(mounted.host);
+
+    // NETWORKING: an SMB server remains reachable through a share's Browse
+    // server action even while its shares are mounted.
+    expect(seen.commands).toEqual([
+      { NavigateRoute: { pane: "right", route: { kind: "server", host: "atheneum.local", filter: "", cursor: null } } },
+    ]);
+  });
+});
+
+describe("endpoint rows use the shared provider glyph vocabulary", () => {
+  it("maps each protocol onto the kind the switcher and the file pane already draw", () => {
+    expect(catalogueRowGlyph(row())).toBe("Network");
+    expect(catalogueRowGlyph(row({ protocol: "sftp" }))).toBe("Sftp");
+    expect(catalogueRowGlyph(row({ protocol: "os_mount" }))).toBe("Network");
+    // Helm does not speak this one, and the vocabulary has a kind for that.
+    expect(catalogueRowGlyph(row({ protocol: "external" }))).toBe("Unknown");
+  });
+});
+
+describe("the Nearby column header names the protocol", () => {
+  it("says Type on Saved & connected and Protocol on Nearby", () => {
+    expect(catalogueTypeHeading("saved_connected")).toBe("Type");
+    expect(catalogueTypeHeading("nearby")).toBe("Protocol");
   });
 });

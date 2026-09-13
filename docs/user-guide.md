@@ -445,7 +445,39 @@ item.
 
 ## Connections and network locations
 
-Open **Locations** with **Alt+F1** or **Alt+F2**, then choose **Connect to server**.
+Open **Locations** with **Alt+F1** or **Alt+F2** (each key always targets its own
+pane). It is a compact switcher: **This device**, **Saved** and — only when there
+is one — **Other connected**, one row per known place, deduplicated by endpoint,
+plus a pinned footer of **Browse network**, **Connect to server** and
+**Manage saved**. Opening the switcher runs no network probe; it only reads what
+is already known (mounted drives, saved records, the last discovery snapshot).
+Enter on a mounted row opens it in the pane that opened the switcher; Enter on a
+row with several mounts opens the mount chooser instead of guessing one.
+
+**Browse network** creates or focuses that pane's own **Network** tab — a normal
+pane-sized view, not a popup — with **Saved & connected** and **Nearby** tabs,
+compact Name/Type/Status rows, a filter and a row overflow menu. Selecting a
+browsable SMB server drills into its **Server** route: Share/Status rows with
+filter, Back, Refresh and manual share entry. Opening a share connects and opens
+it in that same pane; other tabs and the opposite pane are never touched. On a
+Network or Server tab, file actions (copy/move/delete, rename, drag/drop, the
+viewer, F5 refresh-as-listing, etc.) are unavailable — the shortcut bar shows
+them disabled with the reason, because these tabs hold catalogue rows, not files.
+Back, Enter, arrow-key navigation, the row menu and tab close/duplicate still
+work normally.
+
+If a server exposes an endpoint with more than one mount instance (for example a
+per-session and a system-wide mount of the same share), Enter opens a bounded
+**mount choice** dialog naming each candidate's root and label instead of picking
+one — only the chosen mount is opened or disconnected; siblings are untouched.
+Protocols Helm cannot browse or connect directly (NFS, WebDAV, AFP, …) show their
+own capability reason and a **Copy address** action, never a **Connect** button
+that would silently fail.
+
+**Connect to server** and **Manage saved** still open the existing dialogs below —
+they are the temporary setup/manage path until the connections slice replaces
+them; nothing about them changed in this release.
+
 The dialog starts at **Server or address**, with an explicit **SFTP** or **SMB** selector.
 Paste `sftp://user@host:2222/path`, `smb://host/share`, or `\\host\share` to fill the
 editable fields automatically, or enter a bare host and choose the protocol.
@@ -467,11 +499,11 @@ Passwords are never saved in the connection file. The connection manager
 and deletes saved records. Once connected, browse and copy with the same panes and
 queue as local disks.
 
-**NAS / SMB:** choose a server to open its share browser, even when one of its shares
-is already mounted. Connected share rows open on click or Enter; unconnected shares
-have **Connect**, and **Actions** contains the other operations. You can browse shares
-or enter a share manually in setup. Each share connects independently: opening Public
-cannot reuse Storage on the same server. Back returns from the share browser to Places.
+**NAS / SMB:** browse a server through its Network/Server route (above), even when
+one of its shares is already mounted, or enter a share manually from setup. Each
+share connects independently: opening Public
+cannot reuse Storage on the same server. Back returns from the Server route to
+the Network route.
 
 Helm matches the complete server and share from OS mount metadata. Friendly labels,
 local mount-folder names, and similar hostnames do not prove a match. A mount with
@@ -495,13 +527,16 @@ selected SMB mount but cannot enumerate shares safely; use known shares or manua
 Known mounted and saved shares stay usable when browsing is unsupported or fails.
 
 Locations shows mounted and saved entries immediately and reads cached discoveries.
-Opening the menu starts no network browse. Late arrivals and removals update the open
-menu; partial discovery errors do not hide useful rows. SFTP discoveries prefill setup
-without saving or connecting, while SMB discoveries open the server share browser.
-AFP, NFS, and Windows Publication Services computer rows give OS-mount advice.
-WebDAV, secure WebDAV, and FTP say **Use external client** without launching one.
-Device-info may improve a label but never adds its own row. Discovery never mounts,
-logs in, saves, or reconnects automatically.
+Opening the switcher starts no network browse. Late arrivals and removals update the
+open switcher and the Network route's Nearby tab; partial discovery errors do not hide
+useful rows — a completed-empty round, a filter with no matches, and an unavailable
+helper each show their own message rather than collapsing into one "nothing found".
+SFTP discoveries prefill setup without saving or connecting; SMB discoveries appear as
+Nearby rows you drill into via Browse network. AFP, NFS, and Windows Publication
+Services computer rows give OS-mount advice. WebDAV, secure WebDAV, and FTP say
+**Use external client** without launching one. Device-info may improve a label but
+never adds its own row. Discovery never mounts, logs in, saves, or reconnects
+automatically.
 
 Location reachability and action are separate. **Available** means the cached drive
 inspection succeeded, **Unavailable** means it deterministically could not access

@@ -23,7 +23,11 @@ is now planned as [workspace-network-browser](../openspec/changes/workspace-netw
 [workspace-network-connections](../openspec/changes/workspace-network-connections/proposal.md)
 and [workspace-network-recovery](../openspec/changes/workspace-network-recovery/proposal.md),
 in that order after shell and operations. All three have proposal/design/specs/tasks;
-implementation is pending. The [delivery plan](../design/workspace-refresh/PLAN.md)
+**workspace-network-browser's implementation is complete as of 2026-09-13 (Linux
+native loop green 11 passed / 0 failed, captured 2026-09-13T14:15:52.425Z;
+goldens N01, N17, N19, N22; N02–N05 and scoped variants remain diagnostic;
+Windows/macOS runtime not claimed; archive pending)**, connections/recovery implementation is
+pending. The [delivery plan](../design/workspace-refresh/PLAN.md)
 and [22-state walkthrough](../design/workspace-refresh/NETWORK-MOCKUPS.md) track
 the new navigation, setup and recovery experience. The recovery change explicitly
 proposes local readiness before remote completion and unavailable remote tabs;

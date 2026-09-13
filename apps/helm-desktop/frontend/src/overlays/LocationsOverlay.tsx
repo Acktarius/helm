@@ -17,7 +17,7 @@
 import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
 import type { CatalogueMount } from "../generated/api";
-import { PHOSPHOR_VIEWBOX } from "../icons/phosphor";
+import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import type { ExecutedPane } from "../keys/resolver";
 import { providerGlyph } from "../panel/paneLocations";
 import { paneDriveMenuTestId } from "../panel/paneTestIds";
@@ -339,6 +339,26 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
                 </>
               )}
             </For>
+            <li
+              class="locations-menu__row locations-menu__row--action"
+              role="button"
+              tabIndex={0}
+              data-location-focus
+              data-testid="switcher-browse-network"
+              aria-label="Browse network"
+              onKeyDown={(event) => handleManualNetworkLocationKey(event, browseNetwork)}
+              onClick={browseNetwork}
+            >
+              <svg class="locations-menu__provider-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                <path d={phosphorPaths.provNetwork} />
+              </svg>
+              <span class="locations-menu__row-main">
+                <span class="locations-menu__row-title">Browse network</span>
+              </span>
+              <svg class="locations-menu__chevron" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                <path d={phosphorPaths.caretRight} />
+              </svg>
+            </li>
           </ul>
           <Show when={rows().length === 0}>
             <p class="locations-menu__status" role="status">No known location matches.</p>
@@ -351,38 +371,35 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
       <div class="locations-menu__footer">
         <button
           type="button"
-          class="shell-overlay__btn"
-          disabled={busy()}
-          data-testid="switcher-browse-network"
-          data-location-focus
-          onKeyDown={(event) => handleManualNetworkLocationKey(event, browseNetwork)}
-          onClick={browseNetwork}
-        >
-          Browse network
-        </button>
-        <button
-          type="button"
-          class="shell-overlay__btn"
+          class="locations-menu__link"
           disabled={busy()}
           data-testid="add-network-location-action"
           data-location-focus
           onKeyDown={(event) => handleManualNetworkLocationKey(event, addNetworkLocation)}
           onClick={addNetworkLocation}
         >
-          Connect to server
+          Connect to server…
         </button>
         <button
           type="button"
-          class="shell-overlay__btn"
+          class="locations-menu__link"
           disabled={busy()}
           data-testid="switcher-manage-saved"
           data-location-focus
           onKeyDown={(event) => handleManualNetworkLocationKey(event, manageSaved)}
           onClick={manageSaved}
         >
-          Manage saved
+          Manage saved…
         </button>
       </div>
+      {/* The reference closes the menu with its keyboard legend. It names the
+          keys this dialog actually handles; it is decoration for the reader,
+          so it is hidden from assistive tech, which already hears the roles. */}
+      <p class="locations-menu__hints" aria-hidden="true">
+        <span><span class="locations-menu__key">↑↓</span> Choose</span>
+        <span><span class="locations-menu__key">Enter</span> Open</span>
+        <span><span class="locations-menu__key">Esc</span> Close</span>
+      </p>
       <Show when={busy()}>
         <p class="locations-menu__busy" role="status">Working…</p>
       </Show>

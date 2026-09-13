@@ -1,7 +1,7 @@
 ## 1. Confirm predecessors and protect route behavior
 
 - [x] 1.1 Confirm workspace-shell-redesign and workspace-operations-redesign are completed and synced; reconcile their final workspace-session/frontend/queue contracts and any landed pane-parent-entry changes before applying these deltas.
-- [ ] 1.2 Inventory file-only commands, tab/history consumers, discovery bounds and existing native fixture controls; add failing regressions for catalogue command refusal, stale browse navigation and remote work holding local commands.
+- [x] 1.2 Inventory file-only commands, tab/history consumers, discovery bounds and existing native fixture controls; add failing regressions for catalogue command refusal, stale browse navigation and remote work holding local commands.
 - [x] 1.3 Record N01–N05/N17/N19/N22 acceptance regions against NETWORKING and the latest visual contract; retain the current editor as the explicit intermediate setup path.
 
 ## 2. Implement typed routes and session migration
@@ -43,9 +43,9 @@ unchanged.
 
 ## 6. Verify, document and finish
 
-- [ ] 6.1 Run affected core/platform/API/CLI/TUI and frontend checks, scoped Clippy and formatting; use stepped/fake work assertions, not wall-clock tests or unrequested soak targets.
-- [ ] 6.2 Drive N01–N05/N17/N19/N22 through the existing native harness with real bridge/core effects; capture Daylight/Night and scoped variant evidence, documenting unavailable Windows/macOS runtime coverage.
-- [ ] 6.3 Compare captures with reviewed references and enumerated generated-image corrections; record actual e2e outcome and unresolved differences under design/workspace-refresh/evidence/workspace-network-browser/ before accepting goldens.
-- [ ] 6.4 Update user-guide, running-helm, core-guide, session examples/schema and CLI/API compatibility notes for routes, bounds, migration and downgrade; document the temporary existing-editor/recovery behavior.
-- [ ] 6.5 Update PLAN/NETWORKING/mockup coverage and AGENT-INDEX with actual status and dependency/archive links; reconcile the connections slice against the landed route contract.
+- [x] 6.1 Run affected core/platform/API/CLI/TUI and frontend checks, scoped Clippy and formatting; use stepped/fake work assertions, not wall-clock tests or unrequested soak targets.
+- [x] 6.2 Drive N01–N05/N17/N19/N22 through the existing native harness with real bridge/core effects; capture Daylight/Night and scoped variant evidence, documenting unavailable Windows/macOS runtime coverage.
+- [x] 6.3 Compare captures with reviewed references and enumerated generated-image corrections; record actual e2e outcome and unresolved differences under design/workspace-refresh/evidence/workspace-network-browser/ before accepting goldens.
+- [x] 6.4 Update user-guide, running-helm, core-guide, session examples/schema and CLI/API compatibility notes for routes, bounds, migration and downgrade; document the temporary existing-editor/recovery behavior.
+- [x] 6.5 Update PLAN/NETWORKING/mockup coverage and AGENT-INDEX with actual status and dependency/archive links; reconcile the connections slice against the landed route contract.
 - [ ] 6.6 Review and resolve findings, commit, then archive only after implementation checks and product loops pass; run archive-to-adr judgment for typed route/session boundaries and commit the archive.

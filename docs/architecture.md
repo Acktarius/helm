@@ -153,6 +153,13 @@ Rules: versioned; no unbounded listings; transport-agnostic; **definition of don
 exercisable via `helm-cli` with tests. Schema snapshots guard breaking changes
 (ADR-0002).
 
+**API compatibility note (2026-09-13, workspace-network-browser):** a pane tab's
+route became a typed union (`file` | `network` | `server`) instead of always a
+directory path. This was additive on the wire — no existing variant was removed
+or renamed — but file-only queries/commands now typed-refuse on the new routes.
+See the `helm-api` crate doc "Route union compatibility (workspace-network-browser)"
+(`crates/helm-api/src/lib.rs`) for the full consumer-facing narrative.
+
 **Topologies:** in-process today; **remote core over SSH stdio** (`helm serve --stdio`)
 is a committed post-MVP topology ([ADR-0004](adr/0004-remote-core-topology-ssh-stdio.md))
 — distinct from remote VFS providers, which mount a remote filesystem into a *local*

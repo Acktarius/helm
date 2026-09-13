@@ -182,7 +182,9 @@ test.describe("network location identity", () => {
       await page.keyboard.press("Alt+F1");
       const locations = page.getByTestId("locations-overlay");
       await expect(locations).toBeVisible();
-      expect(await page.evaluate(`document.querySelectorAll('[data-row-key="ep:smb:atheneum.local/storage"]').length`)).toBe(1);
+      await expect
+        .poll(() => page.evaluate(`document.querySelectorAll('[data-row-key="ep:smb:atheneum.local/storage"]').length`))
+        .toBe(1);
       await page.getByTestId("switcher-browse-network").click();
       await expect(locations).toHaveCount(0);
 
@@ -202,7 +204,10 @@ test.describe("network location identity", () => {
       expect(await page.evaluate(`document.querySelectorAll('[data-testid="catalogue-left"] [data-row-id^="ep:smb:atheneum.local"]').length`)).toBe(1);
       await page.keyboard.press("Alt+F1");
       await expect(locations).toBeVisible();
-      expect(await page.evaluate(`document.querySelectorAll('[data-row-key="ep:smb:atheneum.local/storage"]').length`)).toBe(1);
+      // The switcher reads its snapshot asynchronously; poll rather than race it.
+      await expect
+        .poll(() => page.evaluate(`document.querySelectorAll('[data-row-key="ep:smb:atheneum.local/storage"]').length`))
+        .toBe(1);
       await page.keyboard.press("Escape");
     });
   });

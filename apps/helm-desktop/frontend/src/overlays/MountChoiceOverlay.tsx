@@ -10,6 +10,7 @@
 import { createSignal, For, onMount, Show } from "solid-js";
 
 import type { CatalogueMount, PaneSide } from "../generated/api";
+import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { coreCommands } from "../coreCommandGateway";
 import { closeShellDialog } from "./dialog";
 import { createMountChoice, mountChoiceOptions } from "./mountChoice";
@@ -33,6 +34,8 @@ export function MountChoiceOverlay(props: MountChoiceOverlayProps) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   let dialogRef: HTMLDialogElement | undefined;
+  // Open only. Disconnecting a specific mount is the row menu's job (it names
+  // each mount); this step exists to answer "which one do you mean?".
   const choice = createMountChoice({ pane: props.pane, commandGateway: coreCommands });
 
   const chosen = () => props.candidates.find((mount) => mount.location_id === selected()) ?? null;
@@ -98,8 +101,26 @@ export function MountChoiceOverlay(props: MountChoiceOverlayProps) {
       onKeyDown={onKeyDown}
       onClose={() => { props.returnFocus(); props.onClose(); }}
     >
-      <h2 class="mount-choice__title">Choose a mounted location</h2>
-      <p class="mount-choice__address">{props.address}</p>
+      <header class="mount-choice__header">
+        <svg class="mount-choice__glyph" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+          <path d={phosphorPaths.provLocal} />
+        </svg>
+        <span class="mount-choice__heading">
+          <h2 class="mount-choice__title">Choose a mounted location</h2>
+          <p class="mount-choice__address">{props.address}</p>
+        </span>
+        <button
+          type="button"
+          class="mount-choice__close"
+          data-testid="mount-choice-close"
+          aria-label="Close"
+          onClick={requestClose}
+        >
+          <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+            <path d={phosphorPaths.close} />
+          </svg>
+        </button>
+      </header>
       <p class="mount-choice__hint">This share is mounted more than once. Choose where to open it.</p>
       <ul class="mount-choice__list" aria-label={`${props.title} mounts`}>
         <For each={options()}>
@@ -130,16 +151,6 @@ export function MountChoiceOverlay(props: MountChoiceOverlayProps) {
       <Show when={error()}>{(text) => <p class="mount-choice__error" role="alert">{text()}</p>}</Show>
       <div class="mount-choice__actions">
         <button type="button" class="shell-overlay__btn" onClick={requestClose}>Cancel</button>
-        <button
-          type="button"
-          class="shell-overlay__btn"
-          data-testid="mount-choice-disconnect"
-          disabled={busy() || !(chosen()?.disconnect_supported ?? false)}
-          title={chosen()?.disconnect_reason ?? undefined}
-          onClick={() => act((mount) => choice.disconnect(mount), () => props.onOpened())}
-        >
-          Disconnect
-        </button>
         <button
           type="button"
           class="shell-overlay__btn shell-overlay__btn--primary"

@@ -343,6 +343,25 @@ listing uses N14 without offline/reconnect language. Empty saved manager uses
 N15 with Add location; persistence/keychain failure uses N20 with the correct
 failed action. These are copy/data variants, not additional approved screens.
 
+### Implementation status (workspace-network-browser, 2026-09-13)
+
+N01–N05, N17, N19 and N22 are this slice's mockup ownership (see
+[PLAN.md](PLAN.md)). Their underlying product paths are implemented and
+covered by core/CLI tests: the compact switcher (N01), the Saved &
+connected/Nearby catalogue (N02), Server share drill-in (N03), completed-empty
+vs. no-filter-match vs. unavailable discovery (N04), partial discovery with
+retained rows (N05), unsupported-protocol capability explanation (N17), the
+mount-choice modal (N19) and retained known shares after a failed/cancelled
+enumeration (N22) all exist in `apps/helm-desktop/frontend/src/panel/CataloguePanel.tsx`
+and pass their headless equivalents. **Linux native capture and Playwright ran
+green (11 passed, 0 failed, captured 2026-09-13T14:15:52.425Z).** Accepted goldens
+are N01, N17, N19, and N22 only; N02–N05 and the scoped variants stay diagnostic.
+Windows/macOS runtime is not claimed; archive is still pending (task 6.6). See
+the change's [evidence README](evidence/workspace-network-browser/README.md) and
+[comparison.md](evidence/workspace-network-browser/comparison.md) for the
+authoritative acceptance status.
+N06–N16, N18, N20–N21 remain out of this slice's scope (changes 7/8).
+
 ### Enumerated concept corrections
 
 These images are reviewable network compositions, not pixel specifications for

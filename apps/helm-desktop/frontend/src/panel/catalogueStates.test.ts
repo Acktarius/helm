@@ -12,6 +12,7 @@ import { describe, expect, it } from "vitest";
 import type { CatalogueRow, NetworkServer, NetworkShare, NetworkShares } from "../generated/api";
 import {
   catalogueEmptyState,
+  nearbyFooter,
   shareViewState,
   unsupportedRowDetail,
   type DiscoveryPresentation,
@@ -209,7 +210,7 @@ describe("the pane renders these states rather than re-deriving them", () => {
     expect(panel).toContain('data-empty-kind={state().kind}');
     // Retry and manual entry come from the capability answer, not a guess.
     expect(panel).toContain("disabled={!shareView().retryEnabled}");
-    expect(panel).toContain("title={shareView().retryReason ?? undefined}");
+    expect(panel).toContain('title={shareView().retryReason ?? "Refresh shares"}');
     expect(panel).toContain('data-testid="catalogue-share-retry"');
   });
 
@@ -255,5 +256,36 @@ describe("details panels are separate states", () => {
     expect(handler).toContain("setDetailId(null)");
     expect(handler).toContain('event.key === "Escape" && errorsOpen()');
     expect(handler).toContain("setErrorsOpen(false)");
+  });
+});
+
+
+describe("the Nearby footer counts what discovery observed", () => {
+  const nearby = (observation: CatalogueRow["observation"], id: string) => row({ id, observation });
+  const complete: DiscoveryPresentation = { kind: "complete", text: "Discovery complete", detail: "", errors: [] };
+  const empty: DiscoveryPresentation = {
+    kind: "empty", text: "No servers found nearby",
+    detail: "You can still connect using a server address.", errors: [],
+  };
+
+  it("splits found from previously seen, from the rows' own observation", () => {
+    expect(nearbyFooter(
+      [nearby("found_nearby", "a"), nearby("found_nearby", "b"), nearby("previously_seen", "c")],
+      complete,
+    )).toBe("2 found · 1 previously seen");
+  });
+
+  it("counts services plainly when discovery saw every one of them this round", () => {
+    expect(nearbyFooter([nearby("found_nearby", "a"), nearby("found_nearby", "b"), nearby("found_nearby", "c")], complete))
+      .toBe("3 services");
+  });
+
+  it("names the finished round when it found nothing at all", () => {
+    expect(nearbyFooter([], empty)).toBe("Discovery complete · 0 servers");
+  });
+
+  it("invents no number while a round is still running", () => {
+    const looking: DiscoveryPresentation = { kind: "looking", text: "Looking for servers…", detail: "", errors: [] };
+    expect(nearbyFooter([nearby("found_nearby", "a")], looking)).toBe("1 service");
   });
 });

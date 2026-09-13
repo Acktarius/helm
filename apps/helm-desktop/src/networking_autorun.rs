@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use helm_platform::discovery::{
     CompositeDiscoveryProbe, DiscoveredService, DiscoveryError, DiscoveryProbe, DiscoverySnapshot,
-    FakeDiscovery, SERVICE_TYPE_DEVICE_INFO, SERVICE_TYPE_SFTP_SSH, SERVICE_TYPE_SMB,
-    SERVICE_TYPE_WEBDAV, SERVICE_TYPE_WSD_COMPUTER,
+    FakeDiscovery, SERVICE_TYPE_DEVICE_INFO, SERVICE_TYPE_NFS, SERVICE_TYPE_SFTP_SSH,
+    SERVICE_TYPE_SMB, SERVICE_TYPE_WEBDAV, SERVICE_TYPE_WSD_COMPUTER,
 };
 use helm_platform::drives::{
     DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
@@ -42,6 +42,65 @@ const PARTIAL_ERROR_SERVICE: &str = "ws-discovery";
 const NETWORKING_BROADER_DISCOVERY_OK: &str = "NETWORKING_BROADER_DISCOVERY_OK";
 const NETWORKING_ASSISTED_MOUNT_OK: &str = "NETWORKING_ASSISTED_MOUNT_OK";
 const NETWORKING_ADD_LOCATION_OK: &str = "NETWORKING_ADD_LOCATION_OK";
+const SCENARIO_ENV: &str = "HELM_NETWORKING_SCENARIO";
+const SYSTEM_STORAGE_MOUNT_NAME: &str = "smb-share:server=atheneum.local,share=storage";
+const SYSTEM_STORAGE_LABEL: &str = "storage (system mount)";
+const NFS_INSTANCE: &str = "Archive-NFS";
+const NFS_HOST: &str = "nfs-nas.local.";
+const SHARE_ERROR_SHARES: [&str; 2] = ["Public", "Archive"];
+
+/// Which deterministic acceptance state the native browser spec asked for.
+///
+/// [`Scenario::Default`] is the pre-existing continuous-discovery fixture and
+/// must stay byte-for-byte what it was: the earlier networking specs drive it.
+/// Every other arm is only reachable under the autorun gate, because
+/// [`prepare_before_shell_open`] is the only caller and startup only calls it
+/// for `HELM_UI_AUTORUN=networking`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Scenario {
+    /// Saved + mounted SMB share, SFTP endpoint, WebDAV/WS-Discovery extras and
+    /// one WS-Discovery failure — a partial round with rows retained (N02/N03/N05).
+    Default,
+    /// A round that completes having observed nothing, with no failures (N04).
+    EmptyRound,
+    /// An NFS and a WebDAV candidate and no failures — services Helm cannot
+    /// reach, on a complete round (N17).
+    UnsupportedServices,
+    /// The same share mounted twice at different roots (N19).
+    TwoMounts,
+    /// One successful enumeration, then failures, with shares already known (N22).
+    ShareError,
+}
+
+/// Names the spec passes in `HELM_NETWORKING_SCENARIO`. An unknown or absent
+/// value is the default fixture, never a half-configured one.
+pub(crate) fn scenario_from_name(name: &str) -> Scenario {
+    match name.trim() {
+        "empty" => Scenario::EmptyRound,
+        "unsupported" => Scenario::UnsupportedServices,
+        "two-mounts" => Scenario::TwoMounts,
+        "share-error" => Scenario::ShareError,
+        _ => Scenario::Default,
+    }
+}
+
+fn scenario_from_env() -> Scenario {
+    std::env::var(SCENARIO_ENV)
+        .map(|value| scenario_from_name(&value))
+        .unwrap_or(Scenario::Default)
+}
+
+/// The name the spec reads back, so a run can prove which fixture it drove
+/// instead of assuming the environment reached the process.
+pub(crate) fn scenario_name(scenario: Scenario) -> &'static str {
+    match scenario {
+        Scenario::Default => "default",
+        Scenario::EmptyRound => "empty",
+        Scenario::UnsupportedServices => "unsupported",
+        Scenario::TwoMounts => "two-mounts",
+        Scenario::ShareError => "share-error",
+    }
+}
 
 #[derive(Clone)]
 struct FixedDriveProbe(Arc<Mutex<DriveSnapshot>>);
@@ -129,14 +188,30 @@ struct FixtureFacts {
     partial_error_service: String,
     expected_discovery_count: usize,
     drive_error_kind: String,
+    scenario: Scenario,
+    system_storage_root: String,
+    system_storage_label: String,
+    nfs_host: String,
     release: Arc<AtomicBool>,
     opener: Arc<FakeOpener>,
 }
 
 static FIXTURE: Mutex<Option<FixtureFacts>> = Mutex::new(None);
 
-/// Build drive and discovery fixtures before the workspace opens.
+/// Build drive and discovery fixtures before the workspace opens, for the
+/// scenario named in the environment.
 pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjection, String> {
+    prepare_scenario(root, scenario_from_env())
+}
+
+/// Build the fixtures for one explicit scenario.
+///
+/// Separate from the environment read so the tests below can drive each
+/// scenario without a process-global variable two parallel tests would share.
+pub(crate) fn prepare_scenario(
+    root: &Path,
+    scenario: Scenario,
+) -> Result<NetworkingInjection, String> {
     let reachable_root = root.join(REACHABLE_MOUNT_NAME);
     let unavailable_root = root.join("offline-nas");
     let reachable_child = reachable_root.join(REACHABLE_CHILD);
@@ -148,7 +223,7 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
     )
     .map_err(|error| format!("write networking reachable fixture: {error}"))?;
 
-    let entries = vec![
+    let mut entries = vec![
         DriveEntry {
             root: root.to_path_buf(),
             label: "Launch-root".to_owned(),
@@ -177,6 +252,29 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
             smb_identity: None,
         },
     ];
+    // N19: the same share mounted twice. Two different roots, one canonical
+    // identity, so the catalogue merges them into one row with two mounts and
+    // opening has to ask which. Each root carries its own marker file, so a
+    // test can tell which mount was actually opened.
+    let system_storage_root = root.join("gvfs-system").join(SYSTEM_STORAGE_MOUNT_NAME);
+    if scenario == Scenario::TwoMounts {
+        std::fs::create_dir_all(&system_storage_root)
+            .map_err(|error| format!("create second storage mount fixture: {error}"))?;
+        std::fs::write(
+            system_storage_root.join("system-storage-marker.txt"),
+            b"system storage mount only\n",
+        )
+        .map_err(|error| format!("write second storage mount fixture: {error}"))?;
+        entries.push(DriveEntry {
+            root: system_storage_root.clone(),
+            label: SYSTEM_STORAGE_LABEL.to_owned(),
+            kind: VolumeKind::Network,
+            access: DriveAccess::Reachable,
+            total_bytes: None,
+            available_bytes: None,
+            smb_identity: helm_platform::drives::SmbIdentity::from_gvfs_root(&system_storage_root),
+        });
+    }
     let errors = vec![PlatformError::DriveUnavailable {
         root: unavailable_root.display().to_string(),
         reason: "deterministic acceptance fixture: network share unavailable".to_owned(),
@@ -244,7 +342,42 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
             reason: "deterministic WS-Discovery partial failure".to_owned(),
         }],
     };
-    let expected_discovery_count = 5;
+    // Services Helm can name but cannot reach (N17). NFS classifies as
+    // `OsMount` and WebDAV as `External`; both arrive with the platform's own
+    // capability hint, which is what the row explains.
+    let unsupported_published = DiscoverySnapshot {
+        services: vec![
+            DiscoveredService {
+                instance_name: NFS_INSTANCE.to_owned(),
+                service_type: SERVICE_TYPE_NFS.to_owned(),
+                host: NFS_HOST.to_owned(),
+                port: 2049,
+                txt: HashMap::new(),
+            },
+            DiscoveredService {
+                instance_name: "archive-nas".to_owned(),
+                service_type: SERVICE_TYPE_WEBDAV.to_owned(),
+                host: EXTRA_HOST.to_owned(),
+                port: 80,
+                txt: HashMap::new(),
+            },
+        ],
+        errors: Vec::new(),
+    };
+    // A round that observed nothing and failed at nothing is a success, so the
+    // second probe must publish no error either — otherwise the round is
+    // Partial and N04 would be indistinguishable from N05.
+    let (mdns_published, wsd_published, expected_discovery_count) = match scenario {
+        Scenario::Default | Scenario::TwoMounts | Scenario::ShareError => {
+            (mdns_published, wsd_published, 5)
+        }
+        Scenario::EmptyRound => (
+            DiscoverySnapshot::default(),
+            DiscoverySnapshot::default(),
+            0,
+        ),
+        Scenario::UnsupportedServices => (unsupported_published, DiscoverySnapshot::default(), 2),
+    };
     let release = Arc::new(AtomicBool::new(false));
     let mdns = ReleaseGatedDiscovery {
         released: Arc::clone(&release),
@@ -264,14 +397,32 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
         .map_err(|e| e.to_string())?;
     let snapshot = Arc::new(Mutex::new(snapshot));
     let smb_network = Arc::new(FakeSmbNetwork::new());
-    for _ in 0..32 {
-        smb_network.push_browse(Ok(SmbBrowseResult {
-            shares: vec![
-                helm_platform::drives::SmbIdentity::new("atheneum.local", "Public")
+    if scenario == Scenario::ShareError {
+        // N22: one enumeration that succeeds, so shares become known, and
+        // nothing after it. `FakeSmbNetwork` answers an exhausted script with
+        // `SmbNetworkError::Failed`, which is the real failure path — the
+        // fixture never fabricates an empty success.
+        let mut shares = Vec::new();
+        for share in SHARE_ERROR_SHARES {
+            shares.push(
+                helm_platform::drives::SmbIdentity::new("atheneum.local", share)
                     .ok_or("invalid fixture identity")?,
-            ],
+            );
+        }
+        smb_network.push_browse(Ok(SmbBrowseResult {
+            shares,
             truncated: false,
         }));
+    } else {
+        for _ in 0..32 {
+            smb_network.push_browse(Ok(SmbBrowseResult {
+                shares: vec![
+                    helm_platform::drives::SmbIdentity::new("atheneum.local", "Public")
+                        .ok_or("invalid fixture identity")?,
+                ],
+                truncated: false,
+            }));
+        }
     }
     let changed = snapshot.clone();
     smb_network.set_disconnect_handler(move |target| {
@@ -317,6 +468,10 @@ pub(crate) fn prepare_before_shell_open(root: &Path) -> Result<NetworkingInjecti
         partial_error_service: PARTIAL_ERROR_SERVICE.to_owned(),
         expected_discovery_count,
         drive_error_kind: drive_error_kind.to_owned(),
+        scenario,
+        system_storage_root: system_storage_root.display().to_string(),
+        system_storage_label: SYSTEM_STORAGE_LABEL.to_owned(),
+        nfs_host: NFS_HOST.to_owned(),
         release: Arc::clone(&release),
         opener: Arc::clone(&opener),
     };
@@ -372,6 +527,12 @@ pub(crate) struct NetworkingAutorunFixtureInfo {
     wsd_host: String,
     partial_error_service: String,
     expected_discovery_count: usize,
+    /// Which scenario this process actually prepared.
+    scenario: String,
+    system_storage_root: String,
+    system_storage_label: String,
+    nfs_host: String,
+    share_error_shares: Vec<String>,
 }
 
 #[derive(Clone, serde::Deserialize)]
@@ -711,6 +872,14 @@ pub(crate) fn networking_autorun_fixture() -> Result<NetworkingAutorunFixtureInf
         wsd_host: fixture.wsd_host.clone(),
         partial_error_service: fixture.partial_error_service.clone(),
         expected_discovery_count: fixture.expected_discovery_count,
+        scenario: scenario_name(fixture.scenario).to_owned(),
+        system_storage_root: fixture.system_storage_root.clone(),
+        system_storage_label: fixture.system_storage_label.clone(),
+        nfs_host: fixture.nfs_host.clone(),
+        share_error_shares: SHARE_ERROR_SHARES
+            .iter()
+            .map(|share| (*share).to_owned())
+            .collect(),
     })
 }
 
@@ -979,6 +1148,10 @@ mod tests {
             partial_error_service: PARTIAL_ERROR_SERVICE.to_owned(),
             expected_discovery_count: 5,
             drive_error_kind: "DriveUnavailable".to_owned(),
+            scenario: Scenario::Default,
+            system_storage_root: format!("/root/gvfs-system/{SYSTEM_STORAGE_MOUNT_NAME}"),
+            system_storage_label: SYSTEM_STORAGE_LABEL.to_owned(),
+            nfs_host: NFS_HOST.to_owned(),
             release: Arc::new(AtomicBool::new(false)),
             opener,
         }
@@ -1146,6 +1319,152 @@ mod tests {
             [DiscoveryError::BrowseFailed { service_type, .. }]
                 if service_type == "ws-discovery"
         ));
+    }
+
+    /// Two browses after release: the script's first snapshot is empty, the
+    /// second is the scenario's published one.
+    fn published_after_release(injection: &NetworkingInjection) -> DiscoverySnapshot {
+        injection.release.store(true, Ordering::Release);
+        let _first = injection.discovery.browse(Duration::ZERO);
+        injection.discovery.browse(Duration::ZERO)
+    }
+
+    #[test]
+    fn scenario_names_map_to_states_and_unknown_values_stay_default() {
+        for (name, expected) in [
+            ("empty", Scenario::EmptyRound),
+            ("unsupported", Scenario::UnsupportedServices),
+            ("two-mounts", Scenario::TwoMounts),
+            ("share-error", Scenario::ShareError),
+            ("default", Scenario::Default),
+            ("", Scenario::Default),
+            ("nonsense", Scenario::Default),
+        ] {
+            assert_eq!(scenario_from_name(name), expected, "scenario {name}");
+        }
+        for scenario in [
+            Scenario::Default,
+            Scenario::EmptyRound,
+            Scenario::UnsupportedServices,
+            Scenario::TwoMounts,
+            Scenario::ShareError,
+        ] {
+            assert_eq!(
+                scenario_from_name(scenario_name(scenario)),
+                scenario,
+                "{scenario:?} must survive its own name"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_round_scenario_observes_nothing_and_fails_at_nothing() {
+        let root = tempfile::tempdir().expect("temp root");
+        let injection = prepare_scenario(root.path(), Scenario::EmptyRound).expect("fixture");
+        let published = published_after_release(&injection);
+        assert_eq!(published, DiscoverySnapshot::default());
+        // A failure here would make the round Partial, which is N05 — the one
+        // state N04 must stay distinguishable from.
+        assert!(published.errors.is_empty());
+    }
+
+    #[test]
+    fn unsupported_scenario_publishes_nfs_and_webdav_without_a_failure() {
+        let root = tempfile::tempdir().expect("temp root");
+        let injection =
+            prepare_scenario(root.path(), Scenario::UnsupportedServices).expect("fixture");
+        let published = published_after_release(&injection);
+        let types: Vec<&str> = published
+            .services
+            .iter()
+            .map(|service| service.service_type.as_str())
+            .collect();
+        assert_eq!(types, vec![SERVICE_TYPE_NFS, SERVICE_TYPE_WEBDAV]);
+        assert!(published
+            .services
+            .iter()
+            .any(|service| service.host == NFS_HOST));
+        assert!(published.errors.is_empty());
+        assert!(
+            !types.contains(&SERVICE_TYPE_SMB) && !types.contains(&SERVICE_TYPE_SFTP_SSH),
+            "N17 must not also offer a service Helm can reach"
+        );
+    }
+
+    #[test]
+    fn two_mounts_scenario_mounts_one_share_twice_at_distinct_roots() {
+        let root = tempfile::tempdir().expect("temp root");
+        let injection = prepare_scenario(root.path(), Scenario::TwoMounts).expect("fixture");
+        let snapshot = injection.drives.read();
+        let storage: Vec<_> = snapshot
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry
+                    .smb_identity
+                    .as_ref()
+                    .is_some_and(|id| id.share == "storage")
+            })
+            .collect();
+        assert_eq!(storage.len(), 2, "one share, two mount instances");
+        assert_ne!(storage[0].root, storage[1].root);
+        assert_ne!(storage[0].label, storage[1].label);
+        // Same canonical host, so the catalogue merges them into one row.
+        let hosts: Vec<String> = storage
+            .iter()
+            .filter_map(|entry| entry.smb_identity.as_ref().map(|id| id.host.clone()))
+            .collect();
+        assert_eq!(hosts[0], hosts[1]);
+        // Each root is a real directory with its own marker, so a test can
+        // tell which mount was opened rather than trusting the label.
+        let markers: Vec<bool> = storage
+            .iter()
+            .map(|entry| entry.root.join("system-storage-marker.txt").exists())
+            .collect();
+        assert_eq!(markers.iter().filter(|found| **found).count(), 1);
+        let default_snapshot = prepare_scenario(
+            &tempfile::tempdir().expect("temp root").keep(),
+            Scenario::Default,
+        )
+        .expect("fixture")
+        .drives
+        .read();
+        assert_eq!(
+            default_snapshot
+                .entries
+                .iter()
+                .filter(|entry| entry
+                    .smb_identity
+                    .as_ref()
+                    .is_some_and(|id| id.share == "storage"))
+                .count(),
+            1,
+            "the default fixture must keep exactly one storage mount"
+        );
+    }
+
+    #[test]
+    fn share_error_scenario_succeeds_once_then_fails_with_shares_already_known() {
+        use helm_platform::smb_network::{SmbNetwork, SmbRequest};
+        let root = tempfile::tempdir().expect("temp root");
+        let injection = prepare_scenario(root.path(), Scenario::ShareError).expect("fixture");
+        let first = injection
+            .smb_network
+            .browse("atheneum.local", &SmbRequest::default())
+            .expect("first enumeration succeeds");
+        let names: Vec<&str> = first
+            .shares
+            .iter()
+            .map(|identity| identity.share.as_str())
+            .collect();
+        assert_eq!(names, SHARE_ERROR_SHARES.to_vec());
+        assert!(!first.truncated);
+        let second = injection
+            .smb_network
+            .browse("atheneum.local", &SmbRequest::default());
+        // A failure, never an empty success: N22 exists because those two are
+        // not the same answer.
+        assert!(second.is_err(), "the second enumeration must fail");
     }
 
     #[test]

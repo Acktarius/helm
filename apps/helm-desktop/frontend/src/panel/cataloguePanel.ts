@@ -35,6 +35,7 @@ import {
 } from "../overlays/networkShares";
 import { openSmbMountAssistance, type SmbOpenOutcomeRead } from "../overlays/smbMount";
 import { phosphorPaths } from "../icons/phosphor";
+import type { ProviderKind } from "../generated/api";
 
 /** Bounded browse budget reused from the existing Places browser contract. */
 export const CATALOGUE_BROWSE_TIMEOUT_MS = 5000;
@@ -80,17 +81,54 @@ const SCHEME_LABELS: Record<string, string> = {
   webdavs: "WebDAV (secure)",
   http: "HTTP",
   https: "HTTPS",
+  // A WS-Discovery Publication Services machine: a known computer, with no
+  // browsable service advertised. `helm_platform::discovery::ws_discovery`
+  // spells the service type, and it is not a protocol a person types.
+  "ws-discovery:pub-computer": "Computer",
 };
+
+/** The scheme core built the canonical address from — raw, for details and titles. */
+export function catalogueTypeScheme(row: CatalogueRow): string {
+  if (row.protocol === "smb") return "smb";
+  if (row.protocol === "sftp") return "sftp";
+  return row.address.split("://")[0]?.toLowerCase() ?? "";
+}
 
 /**
  * The row's type, read from core's own protocol classification and the scheme
  * core put in the canonical address. Never guessed from a friendly label.
  */
 export function catalogueTypeLabel(row: CatalogueRow): string {
-  if (row.protocol === "smb") return SCHEME_LABELS.smb!;
-  if (row.protocol === "sftp") return SCHEME_LABELS.sftp!;
-  const scheme = row.address.split("://")[0]?.toLowerCase() ?? "";
-  return SCHEME_LABELS[scheme] ?? (scheme === "" ? "Service" : scheme.toUpperCase());
+  const scheme = catalogueTypeScheme(row);
+  const known = SCHEME_LABELS[scheme];
+  if (known != null) return known;
+  if (scheme === "") return "Service";
+  // An unmapped service type still reads as a name, never as the wire string:
+  // `foo:bar-baz` becomes "Foo", and the raw value stays in the row's title.
+  const head = scheme.split(":")[0] ?? scheme;
+  return head.length <= 5 ? head.toUpperCase() : head.charAt(0).toUpperCase() + head.slice(1);
+}
+
+/**
+ * The row's glyph, in the vocabulary the switcher and the file pane already
+ * use — so one endpoint looks the same wherever it appears. `Unknown` is the
+ * honest kind for a service Helm does not speak.
+ */
+export function catalogueRowGlyph(row: CatalogueRow): ProviderKind {
+  if (row.protocol === "sftp") return "Sftp";
+  if (row.protocol === "external") return "Unknown";
+  return "Network";
+}
+
+/**
+ * What the middle column is called.
+ *
+ * Saved & connected lists endpoints Helm has a relationship with, so the
+ * column is their Type; Nearby lists advertisements, where the only thing
+ * known is the protocol.
+ */
+export function catalogueTypeHeading(view: NetworkRouteView): string {
+  return view === "nearby" ? "Protocol" : "Type";
 }
 
 /** Second line of the name cell: host, and the exact share when there is one. */
@@ -268,6 +306,19 @@ export function createCatalogueController(deps: CatalogueControllerDeps) {
   }
 
   /**
+   * Drill into a server, whatever its shares are doing.
+   *
+   * NETWORKING: an SMB server stays reachable through a share's Browse server
+   * action even while its shares are mounted — so this is a route change, not
+   * the row's primary action.
+   */
+  async function browseServer(host: string): Promise<void> {
+    await deps.commandGateway.dispatch({
+      NavigateRoute: { pane: deps.pane, route: { kind: "server", host, filter: "", cursor: null } },
+    });
+  }
+
+  /**
    * Open one exact share, whatever state it is in.
    *
    * `locations.open_smb_assist` covers all three cases core distinguishes: no
@@ -404,6 +455,7 @@ export function createCatalogueController(deps: CatalogueControllerDeps) {
 
     openMount,
     openShare,
+    browseServer,
 
     /**
      * The row's typed primary action.
@@ -565,6 +617,27 @@ export function shareViewState(
     manualEntryEnabled: true,
     rowMenusEnabled: true,
   };
+}
+
+/**
+ * The Nearby footer.
+ *
+ * Every number here is counted from the rows' own `observation`; none is
+ * inferred. A finished round that found nothing names itself, a round whose
+ * rows are all current counts services, and a mix says which is which — so a
+ * stale row can never pass for a fresh one.
+ */
+export function nearbyFooter(
+  rows: readonly CatalogueRow[],
+  discovery: DiscoveryPresentation,
+): string {
+  const found = rows.filter((row) => row.observation === "found_nearby").length;
+  const seen = rows.filter((row) => row.observation === "previously_seen").length;
+  if (rows.length === 0 && (discovery.kind === "empty" || discovery.kind === "complete")) {
+    return "Discovery complete · 0 servers";
+  }
+  if (seen > 0) return `${found} found · ${seen} previously seen`;
+  return `${rows.length} ${rows.length === 1 ? "service" : "services"}`;
 }
 
 export interface UnsupportedRowDetail {

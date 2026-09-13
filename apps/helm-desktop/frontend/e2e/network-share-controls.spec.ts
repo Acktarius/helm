@@ -48,11 +48,20 @@ test.describe("network share controls", () => {
       // Nearby lists the fixture server. A catalogue row activates on Enter or
       // double-click, the same gesture a file row uses — a single click only
       // places the cursor, so it must not be what drills in here.
-      await click(`[data-testid="catalogue-${side}"] [data-testid="catalogue-view-nearby"]`);
-      const serverRow = `[data-testid="catalogue-${side}"] [data-row-id^="ep:smb:atheneum.local"]`;
-      await exists(serverRow);
-      await dom(`document.querySelector('${serverRow}').dispatchEvent(new MouseEvent('dblclick', {bubbles:true}))`);
+      // The saved share is in Saved & connected before discovery is released,
+      // and its Browse server action must reach the server even while the
+      // share is mounted (NETWORKING).
+      const savedRow = `[data-testid="catalogue-${side}"] [data-row-id="ep:smb:atheneum.local/storage"]`;
+      await exists(savedRow);
+      await click(`${savedRow} [data-testid="catalogue-row-menu-ep:smb:atheneum.local/storage"]`);
+      await dom(
+        `(() => { const b = [...document.querySelectorAll('${savedRow} [role="menu"] button')]` +
+          `.find(b => b.textContent.trim() === 'Browse server'); if (!b) throw Error('Browse server missing'); b.click(); })()`,
+      );
       await exists(`[data-testid="catalogue-${side}"][data-route-kind="server"]`);
+      // The Server route opens on the shares core already knows; Refresh is
+      // the explicit bounded enumeration that finds the rest.
+      await click(`[data-testid="catalogue-${side}"] [data-testid="catalogue-share-refresh"]`);
     };
     const paneMarker = async (side: string, marker: string) => {
       await expect.poll(() => dom(`document.querySelector('[data-testid="pane-${side}-rows"]')?.textContent ?? ''`)).toContain(marker);

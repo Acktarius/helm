@@ -95,8 +95,12 @@ describe("focus follows the endpoint, not the row number", () => {
 
   it("re-queries the row element by id rather than reusing a stale node", () => {
     expect(panel).toContain("function focusRowById");
-    expect(panel).toContain("`[data-row-id=\"${CSS.escape(id)}\"]`");
-    expect(panel).toContain("queueMicrotask(() => focusRowById(resolved))");
+    // Scanned by id, not built into a selector — the id is core's canonical
+    // endpoint string, not a CSS token.
+    expect(panel).toContain('root?.querySelectorAll<HTMLElement>("[data-row-id]")');
+    expect(panel).toContain("candidate.dataset.rowId === id");
+    expect(panel).toContain("function restoreLostRowFocus");
+    expect(panel).toContain("queueMicrotask(() => {");
   });
 
   it("returns focus to the invoking row when a row menu closes", () => {

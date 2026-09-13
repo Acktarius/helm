@@ -51,7 +51,13 @@ test.describe("add network location", () => {
     await page.keyboard.press("Alt+F1");
     const locations = page.locator('[data-testid="locations-overlay"]');
     await expect(locations).toBeVisible();
-    await expect(locations).toContainText("No discovered services found.");
+    // The switcher no longer lists discovered services at all — exploration is
+    // the pane's Network route. It shows known places only, under the known
+    // groups, and offers the three pinned actions.
+    await expect(locations.locator(".locations-menu__section")).not.toContainText("Discovered");
+    await expect(locations.locator('[data-row-key^="discovered:"]')).toHaveCount(0);
+    await expect(locations.locator('[data-testid="switcher-browse-network"]')).toBeVisible();
+    await expect(locations.locator('[data-testid="switcher-manage-saved"]')).toBeVisible();
 
     await page.locator('[data-testid="add-network-location-action"]').click();
     const manualDialog = page.locator('[data-testid="add-network-location-overlay"]');

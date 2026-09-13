@@ -10,11 +10,13 @@
  * all four while the pane is broken, which is how the first three shipped.
  */
 import { afterEach, describe, expect, it } from "vitest";
+import { createSignal } from "solid-js";
 import { render } from "solid-js/web";
 
 import { CoreCommandGateway } from "../coreCommandGateway";
 import type {
   CatalogueResult,
+  DiscoveryStatusSnapshot,
   CatalogueRow,
   Command,
   NetworkShares,
@@ -50,18 +52,18 @@ function row(overrides: Partial<CatalogueRow> = {}): CatalogueRow {
   };
 }
 
-const windowOf = (rows: CatalogueRow[]): CatalogueResult => ({
-  status: "window", view: "nearby", rows, offset: 0, generation: 1,
+const windowOf = (rows: CatalogueRow[], view: "saved_connected" | "nearby" = "nearby"): CatalogueResult => ({
+  status: "window", view, rows, offset: 0, generation: 1,
   retained_total: rows.length, matched_total: rows.length, truncated: false,
 });
 
-const shares = (): NetworkShares => ({
+const shares = (error?: string): NetworkShares => ({
   browse_supported: true,
   browse_reason: null,
   truncated: false,
   servers: [{
     host: "atheneum.local", label: "atheneum.local", address: "smb://atheneum.local", truncated: false,
-    browse: { request_id: 1, truncated: false, pending: false },
+    browse: { request_id: 1, truncated: false, pending: false, ...(error == null ? {} : { error }) },
     shares: [{ host: "atheneum.local", share: "storage", address: "smb://atheneum.local/storage", mounts: [], saved_nicknames: [] }],
   }],
 });
@@ -69,27 +71,50 @@ const shares = (): NetworkShares => ({
 interface Mounted {
   host: HTMLElement;
   commands: Command[];
+  /** How many times the pane asked the shell to re-read the workspace. */
+  refreshes: () => number;
+  /** Simulate the `LocationsChanged` re-read the shell drives. */
+  bumpRevision: () => void;
 }
 
 function mountPanel(options: {
   route: PaneRoute;
   side?: PaneSide;
   rows?: CatalogueRow[];
+  rowsByView?: Record<string, CatalogueRow[]>;
   outcomes?: OpenAttempt[];
+  discovery?: DiscoveryStatusSnapshot;
+  browseError?: string;
 }): Mounted {
   const commands: Command[] = [];
+  // The shell's own route, as core would report it back through `Workspace`.
+  const [route, setRoute] = createSignal<PaneRoute>(options.route);
+  let committed: PaneRoute = options.route;
+  let refreshes = 0;
+  const [revision, bump] = createSignal(0);
   const gateway = new CoreCommandGateway(async (command) => {
     commands.push(command);
+    if (typeof command !== "string" && "NavigateRoute" in command) {
+      committed = command.NavigateRoute.route;
+    }
     return null;
   });
   const queryCore = async (value: Query): Promise<QueryResult> => {
     if (typeof value !== "string" && "NetworkCatalogue" in value) {
-      return { NetworkCatalogue: windowOf(options.rows ?? [row()]) };
+      const view = value.NetworkCatalogue.view;
+      const byView = options.rowsByView?.[view];
+      // Fresh objects every read, like core's own projection: `<For>` keys by
+      // reference, so this is what actually rebuilds the row nodes.
+      const answer = (byView ?? options.rows ?? [row()]).map((item) => ({ ...item }));
+      return { NetworkCatalogue: windowOf(answer, view) };
     }
     if (typeof value !== "string" && "DiscoveryStatus" in value) {
-      return { DiscoveryStatus: { status: { state: "idle" }, observations: [], round: 0, truncated: false, completion: null } };
+      return {
+        DiscoveryStatus: options.discovery
+          ?? { status: { state: "idle" }, observations: [], round: 0, truncated: false, completion: null },
+      };
     }
-    if (value === "NetworkShares") return { NetworkShares: shares() };
+    if (value === "NetworkShares") return { NetworkShares: shares(options.browseError) };
     if (value === "OpenOutcomes") return { OpenOutcomes: options.outcomes ?? [] };
     throw new Error(`unexpected query ${JSON.stringify(value)}`);
   };
@@ -97,10 +122,12 @@ function mountPanel(options: {
   const host = document.createElement("div");
   document.body.append(host);
   dispose = render(() => CataloguePanel({
-    route: options.route,
+    get route() { return route(); },
     side: options.side ?? "right",
-    revision: 0,
+    get revision() { return revision(); },
     commandGateway: gateway,
+    // The shell's one path: re-read the workspace, which republishes the route.
+    refreshWorkspace: async () => { refreshes += 1; setRoute(committed); },
     queryCore,
     readOutcomes: async () => options.outcomes ?? [],
     wait: async () => undefined,
@@ -110,7 +137,7 @@ function mountPanel(options: {
     onOpened: () => undefined,
     onOpenFailure: () => undefined,
   }), host);
-  return { host, commands };
+  return { host, commands, refreshes: () => refreshes, bumpRevision: () => bump((value) => value + 1) };
 }
 
 /** Let the panel's queued reads and effects settle. */
@@ -212,5 +239,440 @@ describe("Escape closes what it opened", () => {
     panel.host.querySelector(".catalogue")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await settle();
     expect(panel.host.querySelector('[data-testid="catalogue-detail"]')).toBeNull();
+  });
+});
+
+
+describe("a catalogue-owned route change re-renders the pane by itself", () => {
+  const savedRow = row({ id: "ep:smb:saved", label: "Saved endpoint", saved_nicknames: ["Saved endpoint"] });
+  const nearbyRow = row({ id: "ep:smb:nearby", label: "Nearby endpoint" });
+
+  it("switches the two-tab control without waiting for an unrelated shell command", async () => {
+    const panel = mountPanel({
+      route: { kind: "network", view: "saved_connected", filter: "", cursor: null },
+      rowsByView: { saved_connected: [savedRow], nearby: [nearbyRow] },
+    });
+    await settle();
+    expect([...panel.host.querySelectorAll("[data-row-id]")].map((node) => node.getAttribute("data-row-id")))
+      .toEqual(["ep:smb:saved"]);
+
+    panel.host.querySelector<HTMLElement>('[data-testid="catalogue-view-nearby"]')!.click();
+    await settle();
+
+    // The only command issued is the pane's own route change — no panel.switch,
+    // no second navigation, nothing else nudging the shell into re-reading.
+    expect(panel.commands).toEqual([
+      { NavigateRoute: { pane: "right", route: { kind: "network", view: "nearby", filter: "", cursor: null } } },
+    ]);
+    expect(panel.refreshes()).toBeGreaterThan(0);
+    expect([...panel.host.querySelectorAll("[data-row-id]")].map((node) => node.getAttribute("data-row-id")))
+      .toEqual(["ep:smb:nearby"]);
+  });
+
+  it("does the same for a committed filter", async () => {
+    const panel = mountPanel({
+      route: { kind: "network", view: "nearby", filter: "", cursor: null },
+      rows: [nearbyRow],
+    });
+    await settle();
+
+    const input = panel.host.querySelector<HTMLInputElement>('[data-testid="catalogue-filter"]')!;
+    input.value = "near";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await settle();
+
+    expect(panel.commands).toEqual([
+      { NavigateRoute: { pane: "right", route: { kind: "network", view: "nearby", filter: "near", cursor: null } } },
+    ]);
+    expect(panel.refreshes()).toBeGreaterThan(0);
+  });
+
+  it("does the same for a server drill-in", async () => {
+    const panel = mountPanel({ route: networkRoute, side: "left" });
+    await settle();
+
+    panel.host.querySelector<HTMLElement>('[data-row-id="ep:smb:atheneum.local"]')!
+      .dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    await settle();
+
+    expect(panel.refreshes()).toBeGreaterThan(0);
+    expect(panel.host.querySelector('[data-testid="catalogue-left"]')?.getAttribute("data-route-kind"))
+      .toBe("server");
+  });
+});
+
+describe("focus returns by stable row id", () => {
+  async function focusedPanel() {
+    const panel = mountPanel({
+      route: networkRoute,
+      rows: [row({ id: "ep:smb:one", label: "One" }), row({ id: "ep:smb:two", label: "Two" })],
+    });
+    await settle();
+    const second = panel.host.querySelector<HTMLElement>('[data-row-id="ep:smb:two"]')!;
+    second.focus();
+    second.dispatchEvent(new FocusEvent("focus", { bubbles: true }));
+    expect(document.activeElement?.getAttribute("data-row-id")).toBe("ep:smb:two");
+    return panel;
+  }
+
+  it("puts focus back on the same endpoint when a re-read recreates the row nodes", async () => {
+    const panel = await focusedPanel();
+
+    // `<For>` rebuilds every row node, so the focused element leaves the
+    // document and the browser drops focus to <body> — the exact shape the
+    // native run measured.
+    panel.bumpRevision();
+    await settle();
+
+    expect(document.activeElement?.getAttribute("data-row-id")).toBe("ep:smb:two");
+  });
+
+  it("does not steal focus from the control the user is actually on", async () => {
+    const panel = await focusedPanel();
+
+    const refresh = panel.host.querySelector<HTMLElement>('[data-testid="catalogue-refresh"]')!;
+    refresh.focus();
+    refresh.click();
+    await settle();
+
+    expect(document.activeElement).toBe(refresh);
+  });
+});
+
+describe("a discovered computer reads as a type, not as a wire string", () => {
+  it("names the WS-Discovery row and keeps the raw scheme in its title", async () => {
+    const wsd = row({
+      id: "ep:os_mount:office-pc.local:445",
+      label: "office-pc",
+      host: "office-pc.local",
+      protocol: "os_mount",
+      address: "ws-discovery:pub-computer://office-pc.local:445",
+      capabilities: {
+        browsable_server: false, connect_supported: false, disconnect_supported: false,
+        reason: "Mount with OS; Helm does not mount or register this service",
+      },
+    });
+    const panel = mountPanel({ route: networkRoute, rows: [wsd] });
+    await settle();
+
+    const cell = panel.host.querySelector<HTMLElement>('[data-row-id="ep:os_mount:office-pc.local:445"] .catalogue__type')!;
+    expect(cell.textContent).toBe("Computer");
+    expect(cell.textContent).not.toContain(":");
+    expect(cell.getAttribute("title")).toBe("ws-discovery:pub-computer");
+  });
+});
+
+
+describe("catalogue rows sit in the table's own columns", () => {
+  /** Class names of a row's direct cells, in order. */
+  const cellClasses = (tr: Element) =>
+    [...tr.children].map((cell) => `${cell.tagName}.${cell.className.split(" ")[0]}`);
+
+  it("gives a share row exactly the three cells its header declares", async () => {
+    const panel = mountPanel({ route: { kind: "server", host: "atheneum.local", filter: "", cursor: null } });
+    await settle();
+
+    const table = panel.host.querySelector(".catalogue__table")!;
+    expect(table.className).toContain("catalogue__table--shares");
+    expect(cellClasses(table.querySelector("thead tr")!))
+      .toEqual(["TH.catalogue__share-name", "TH.catalogue__state", "TH.catalogue__actions"]);
+    const body = table.querySelector("tbody tr")!;
+    expect(cellClasses(body))
+      .toEqual(["TD.catalogue__share-name", "TD.catalogue__state", "TD.catalogue__actions"]);
+    // Status is a sibling cell, never nested inside the name cell.
+    expect(body.querySelector(".catalogue__share-name .catalogue__state")).toBeNull();
+  });
+
+  it("gives an endpoint row exactly the four cells its header declares", async () => {
+    const panel = mountPanel({ route: networkRoute });
+    await settle();
+
+    const table = panel.host.querySelector(".catalogue__table")!;
+    expect(cellClasses(table.querySelector("thead tr")!))
+      .toEqual(["TH.catalogue__name-cell", "TH.catalogue__type", "TH.catalogue__state", "TH.catalogue__actions"]);
+    expect(cellClasses(table.querySelector("tbody tr")!))
+      .toEqual(["TD.catalogue__name-cell", "TD.catalogue__type", "TD.catalogue__state", "TD.catalogue__actions"]);
+  });
+
+  it("keeps the flex and block boxes inside the cells, never on them", async () => {
+    const panel = mountPanel({ route: networkRoute });
+    await settle();
+
+    // A `display: flex` or `display: block` table cell leaves the table's
+    // column grid, which is exactly how Status ended up under the name.
+    expect(panel.host.querySelector("td.catalogue__name-cell > .catalogue__name-stack")).not.toBeNull();
+    expect(panel.host.querySelector("td.catalogue__state > .catalogue__state-inner")).not.toBeNull();
+  });
+});
+
+
+describe("N02 — the Network route's approved composition", () => {
+  it("puts Refresh, Connect to server and the filter on the header line", async () => {
+    const panel = mountPanel({ route: networkRoute });
+    await settle();
+
+    const header = panel.host.querySelector(".catalogue__header")!;
+    expect(header.querySelector('[data-testid="catalogue-refresh"]')).not.toBeNull();
+    expect(header.querySelector('[data-testid="catalogue-connect"]')).not.toBeNull();
+    // The filter shares the header line; only a narrow pane gives it a row.
+    expect(header.querySelector('[data-testid="catalogue-filter"]')).not.toBeNull();
+    // Refresh is icon-only, with its name carried accessibly.
+    const refresh = header.querySelector('[data-testid="catalogue-refresh"]')!;
+    expect(refresh.textContent?.trim()).toBe("");
+    expect(refresh.getAttribute("aria-label")).toBe("Refresh");
+    expect(refresh.querySelector("svg")).not.toBeNull();
+  });
+
+  it("offers Browse nearby servers under the list", async () => {
+    const panel = mountPanel({
+      route: { kind: "network", view: "saved_connected", filter: "", cursor: null },
+      rowsByView: { saved_connected: [row({ id: "ep:smb:saved" })], nearby: [row({ id: "ep:smb:nearby" })] },
+    });
+    await settle();
+
+    const browse = panel.host.querySelector<HTMLElement>('[data-testid="catalogue-browse-nearby"]')!;
+    expect(browse).not.toBeNull();
+    expect(browse.textContent).toContain("Browse nearby servers");
+    expect(panel.host.querySelector(".catalogue__table")!.compareDocumentPosition(browse))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    browse.click();
+    await settle();
+    expect(panel.commands).toContainEqual({
+      NavigateRoute: { pane: "right", route: { kind: "network", view: "nearby", filter: "", cursor: null } },
+    });
+  });
+
+  it("hides Browse nearby servers once Nearby is the view", async () => {
+    const panel = mountPanel({ route: networkRoute });
+    await settle();
+    expect(panel.host.querySelector('[data-testid="catalogue-browse-nearby"]')).toBeNull();
+  });
+});
+
+describe("N03 — the Server route's approved composition", () => {
+  const serverRoute: PaneRoute = { kind: "server", host: "atheneum.local", filter: "", cursor: null };
+
+  it("leads with the host header block", async () => {
+    const panel = mountPanel({ route: serverRoute });
+    await settle();
+
+    const host = panel.host.querySelector('[data-testid="catalogue-host"]')!;
+    expect(host.querySelector(".catalogue__host-name")?.textContent).toBe("atheneum.local");
+    expect(host.querySelector(".catalogue__host-tag")?.textContent).toBe("SMB");
+    // Refresh, Enter share… and the filter share that line.
+    expect(host.querySelector('[data-testid="catalogue-share-refresh"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="catalogue-manual-share"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="catalogue-share-filter"]')).not.toBeNull();
+    const refresh = host.querySelector('[data-testid="catalogue-share-refresh"]')!;
+    expect(refresh.textContent?.trim()).toBe("");
+    expect(refresh.getAttribute("aria-label")).toBe("Refresh shares");
+  });
+
+  it("gives every share row a folder glyph", async () => {
+    const panel = mountPanel({ route: serverRoute });
+    await settle();
+    const cell = panel.host.querySelector('td.catalogue__share-name')!;
+    expect(cell.querySelector("svg.catalogue__row-glyph")).not.toBeNull();
+    expect(cell.textContent).toContain("storage");
+  });
+
+  it("says N shares when the listing is complete", async () => {
+    const panel = mountPanel({ route: serverRoute });
+    await settle();
+    expect(panel.host.querySelector(".catalogue__footer")?.textContent?.trim()).toBe("1 share");
+  });
+});
+
+
+describe("N04 — the empty state's approved composition", () => {
+  function emptyPanel() {
+    return mountPanel({
+      route: networkRoute,
+      rows: [],
+      discovery: { status: { state: "complete", at_ms: 1, empty: true }, observations: [], round: 3, truncated: false, completion: null },
+    });
+  }
+
+  it("centres the state in the pane body around the three-node illustration", async () => {
+    const panel = emptyPanel();
+    await settle();
+
+    const empty = panel.host.querySelector('[data-testid="catalogue-empty"]')!;
+    expect(empty.getAttribute("data-empty-kind")).toBe("empty");
+    expect(empty.classList.contains("catalogue__empty--centred")).toBe(true);
+    const art = empty.querySelector("svg.catalogue__empty-art")!;
+    expect(art).not.toBeNull();
+    // Three nodes and the two links between them, drawn with tokens only.
+    expect(art.querySelectorAll("rect").length).toBe(3);
+    expect(art.getAttribute("aria-hidden")).toBe("true");
+    expect(art.outerHTML).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
+  });
+
+  it("counts servers in the footer once a round has completed", async () => {
+    const panel = emptyPanel();
+    await settle();
+    expect(panel.host.querySelector(".catalogue__footer")?.textContent?.trim())
+      .toBe("Discovery complete · 0 servers");
+  });
+});
+
+describe("N05 — the partial notice's approved composition", () => {
+  it("puts Details and Retry in one attention bar", async () => {
+    const panel = mountPanel({
+      route: networkRoute,
+      discovery: {
+        status: { state: "partial", at_ms: 2, errors: [{ service_type: "ws-discovery", reason: "probe refused" }] },
+        observations: [], round: 4, truncated: false, completion: null,
+      },
+    });
+    await settle();
+
+    const bars = panel.host.querySelectorAll(".catalogue__notice");
+    expect(bars).toHaveLength(1);
+    const bar = bars[0]!;
+    expect(bar.textContent).toContain("Some discovery methods are unavailable.");
+    expect(bar.querySelector('[data-testid="catalogue-partial-details"]')).not.toBeNull();
+    expect(bar.querySelector('[data-testid="catalogue-partial-retry"]')).not.toBeNull();
+
+    bar.querySelector<HTMLElement>('[data-testid="catalogue-partial-retry"]')!.click();
+    await settle();
+    expect(panel.commands).toContainEqual({
+      Execute: { id: "locations.refresh_discovery", args: { subscriber: expect.any(Number) } },
+    });
+  });
+});
+
+describe("N17 — an unsupported row explains itself where it stands", () => {
+  const webdav = row({
+    id: "ep:external:files.example.test:443",
+    label: "files.example.test",
+    protocol: "external",
+    address: "webdav://files.example.test:443",
+    capabilities: {
+      browsable_server: false, connect_supported: false, disconnect_supported: false,
+      reason: "Use external client; Helm does not open this service",
+    },
+  });
+
+  it("shows the capability panel as soon as the cursor lands on the row", async () => {
+    const panel = mountPanel({ route: networkRoute, rows: [webdav] });
+    await settle();
+
+    const target = panel.host.querySelector<HTMLElement>(`[data-row-id="${webdav.id}"]`)!;
+    target.dispatchEvent(new FocusEvent("focus", { bubbles: true }));
+    await settle();
+
+    const detail = panel.host.querySelector('[data-testid="catalogue-detail"]')!;
+    expect(detail).not.toBeNull();
+    expect(detail.querySelector(".catalogue__detail-title")?.textContent).toBe("WebDAV is not supported in Helm");
+    expect(detail.querySelector(".catalogue__detail-label")?.textContent).toBe("Endpoint");
+    expect(detail.textContent).toContain("Use external client; Helm does not open this service");
+    expect(detail.querySelector('[data-testid="catalogue-copy-address"]')).not.toBeNull();
+  });
+
+  it("stays quiet for a row Helm can actually reach", async () => {
+    const panel = mountPanel({ route: networkRoute });
+    await settle();
+    panel.host.querySelector<HTMLElement>('[data-row-id="ep:smb:atheneum.local"]')!
+      .dispatchEvent(new FocusEvent("focus", { bubbles: true }));
+    await settle();
+    expect(panel.host.querySelector('[data-testid="catalogue-detail"]')).toBeNull();
+  });
+});
+
+describe("N22 — a failed enumeration shows one attention bar", () => {
+  it("does not stack the Network route's discovery notice onto the Server route", async () => {
+    const panel = mountPanel({
+      route: { kind: "server", host: "atheneum.local", filter: "", cursor: null },
+      // A partial discovery round is a Network-route fact; the Server route
+      // must show only its own browse failure.
+      discovery: {
+        status: { state: "partial", at_ms: 2, errors: [{ service_type: "ws-discovery", reason: "probe refused" }] },
+        observations: [], round: 4, truncated: false, completion: null,
+      },
+      browseError: "Could not list all shares. Sign-in was cancelled.",
+    });
+    await settle();
+
+    const bars = panel.host.querySelectorAll(".catalogue__notice");
+    expect(bars).toHaveLength(1);
+    expect(bars[0]!.textContent).toContain("Could not list all shares. Sign-in was cancelled.");
+    expect(bars[0]!.querySelector('[data-testid="catalogue-share-retry"]')).not.toBeNull();
+    // Retry and manual entry sit together in the bar, as the reference draws.
+    expect(bars[0]!.querySelector('[data-testid="catalogue-error-manual-share"]')).not.toBeNull();
+    expect(panel.host.querySelector(".catalogue__known-heading")?.textContent).toBe("Known shares");
+    expect(panel.host.textContent).toContain("These are previously known locations, not a complete server listing.");
+  });
+});
+
+
+describe("the approved row and host composition", () => {
+  it("gives every endpoint row its provider glyph in the Name cell", async () => {
+    const panel = mountPanel({ route: networkRoute });
+    await settle();
+    const cell = panel.host.querySelector("td.catalogue__name-cell")!;
+    expect(cell.querySelector("svg.catalogue__row-glyph")).not.toBeNull();
+    expect(cell.textContent).toContain("atheneum.local");
+  });
+
+  it("renames the column header on Nearby without moving the column", async () => {
+    const panel = mountPanel({ route: networkRoute });
+    await settle();
+    expect(panel.host.querySelector("th.catalogue__type")?.textContent).toBe("Protocol");
+
+    const saved = mountPanel({ route: { kind: "network", view: "saved_connected", filter: "", cursor: null } });
+    await settle();
+    expect(saved.host.querySelector("th.catalogue__type")?.textContent).toBe("Type");
+  });
+
+  it("writes the host and its protocol on one line", async () => {
+    const panel = mountPanel({ route: { kind: "server", host: "atheneum.local", filter: "", cursor: null } });
+    await settle();
+    const host = panel.host.querySelector('[data-testid="catalogue-host"]')!;
+    expect(host.querySelector(".catalogue__host-name")?.textContent).toBe("atheneum.local");
+    expect(host.querySelector(".catalogue__host-tag")?.textContent).toBe("SMB");
+    expect(host.querySelector(".catalogue__host-kind")).toBeNull();
+  });
+});
+
+
+describe("primary actions are filled and carry their glyph", () => {
+  it("fills Connect to server… in the empty state", async () => {
+    const panel = mountPanel({
+      route: networkRoute,
+      rows: [],
+      discovery: { status: { state: "complete", at_ms: 1, empty: true }, observations: [], round: 3, truncated: false, completion: null },
+    });
+    await settle();
+
+    const connect = panel.host.querySelector('[data-testid="catalogue-empty-connect"]')!;
+    expect(connect.className).toContain("catalogue__tool--primary");
+    expect(connect.querySelector("svg")).not.toBeNull();
+    // Refresh stays plain beside it, as the reference draws.
+    const refresh = panel.host.querySelector('[data-testid="catalogue-empty-refresh"]')!;
+    expect(refresh.className).not.toContain("catalogue__tool--primary");
+  });
+
+  it("fills Copy address in the capability panel", async () => {
+    const webdav = row({
+      id: "ep:external:files.example.test:443",
+      protocol: "external",
+      address: "webdav://files.example.test:443",
+      capabilities: {
+        browsable_server: false, connect_supported: false, disconnect_supported: false,
+        reason: "Use external client; Helm does not open this service",
+      },
+    });
+    const panel = mountPanel({ route: networkRoute, rows: [webdav] });
+    await settle();
+    panel.host.querySelector<HTMLElement>(`[data-row-id="${webdav.id}"]`)!
+      .dispatchEvent(new FocusEvent("focus", { bubbles: true }));
+    await settle();
+
+    const copy = panel.host.querySelector('[data-testid="catalogue-copy-address"]')!;
+    expect(copy.className).toContain("catalogue__tool--primary");
+    expect(copy.querySelector("svg")).not.toBeNull();
   });
 });

@@ -14,6 +14,13 @@ Read [proposal](proposal.md), [NETWORKING](../../../design/workspace-refresh/NET
 
 ### 1. Separate record, endpoint, mount and attempt IDs
 
+This saved record ID is a distinct namespace from the browser slice's
+`CatalogueRow.id` (`ep:smb:{host}/{share}`, `ep:sftp:{user}@{host}:{port}`),
+which is a canonical-endpoint identity computed from host/share/account, not
+from any saved record. Migrating legacy nickname-keyed records to stable IDs
+MUST NOT change an endpoint's `CatalogueRow.id`; a saved record only carries
+an optional pointer to the endpoint it names.
+
 Introduce stable opaque saved record IDs with editable unique display names; deliberate aliases may point to the same endpoint under different names. Rename updates that ID atomically and does not rewrite credential accounts or mount identity. Legacy nickname save/upsert and connect/delete routes remain compatibility entry points resolved by unique name; the new editor uses explicit create/update-by-ID and treats collisions as errors, not implicit overwrite.
 
 Use existing identity generation facilities without adding a dependency. On migration allocate once and persist atomically; an interrupted migration leaves legacy data intact. Credentials stay keyed by the existing protocol/account identity, outside TOML.
