@@ -2,7 +2,7 @@
 
 Browser routes and catalogue identity come from the completed workspace-network-browser slice. Existing AddNetworkLocationOverlay and ConnectionsOverlay split setup/management, nicknames are persistence keys, and many operations report only final results. Core already owns exact SMB matching, SFTP host trust, keychain access and busy-disconnect safety.
 
-Read [proposal](proposal.md), [NETWORKING](../../../design/workspace-refresh/NETWORKING.md) and [browser design](../workspace-network-browser/design.md). Depend on the browser completing/syncing; do not implement overlapping workspace changes in parallel.
+Read [proposal](proposal.md), [NETWORKING](../../../design/workspace-refresh/NETWORKING.md) and [browser design](../archive/2026-09-13-workspace-network-browser/design.md). Depend on the browser completing/syncing; do not implement overlapping workspace changes in parallel.
 
 ## Goals / Non-Goals
 

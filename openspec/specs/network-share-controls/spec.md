@@ -15,7 +15,7 @@ The shared product model SHALL distinguish an SMB server, a share endpoint, an O
 - **THEN** those known shares and their server remain accessible without claiming the server is reachable
 
 ### Requirement: Explicit share browsing is bounded and recoverable
-An explicit product command SHALL enumerate SMB shares using supported OS facilities and expose a bounded result through the shared API and helm-cli. The desktop SHALL offer a server drill-in with filter, back, refresh, manual share entry, and connected/saved state. Browsing MUST be cancellable or safely abandoned with a bounded OS operation, and stale responses MUST NOT replace a newer server view. Normal discovery and cached queries MUST NOT initiate authentication or share enumeration.
+An explicit product command SHALL enumerate SMB shares using supported OS facilities and expose a bounded result through the shared API and helm-cli. The desktop SHALL offer a Server route in the invoking pane's Network-origin tab, with a server drill-in with filter, back, refresh, manual share entry, and connected/saved state. Browsing MUST be cancellable or safely abandoned with a bounded OS operation, and stale responses MUST NOT replace a newer server view. Normal discovery and cached queries MUST NOT initiate authentication or share enumeration.
 
 #### Scenario: Enumerate and open another share
 - **WHEN** the user browses Atheneum and selects Public while Storage is mounted
@@ -53,4 +53,15 @@ The implementation SHALL provide fixture-backed CLI acceptance through productio
 #### Scenario: Distinct share markers
 - **WHEN** a fixture server has Storage and Public with different marker files
 - **THEN** opening each through the product command returns its own marker and disconnecting one preserves the other's content
+
+### Requirement: Share view stays compact and mount-specific
+The server view SHALL show short share names with a single Status column and stable overflow actions; full canonical addresses and mount paths SHALL live in details/copy rather than repeated capacity blocks. Selecting an ambiguous endpoint SHALL require a concrete mount choice. Browse execution SHALL run outside the workspace lock and reconcile by request/server generation.
+
+#### Scenario: Known shares survive failure
+- **WHEN** authentication is cancelled during enumeration with two known shares
+- **THEN** both remain marked as known/incomplete with retry and manual share entry
+
+#### Scenario: Several instances
+- **WHEN** one share has multiple mounts
+- **THEN** the selected mount alone is opened or disconnected and sibling mounts remain unchanged
 

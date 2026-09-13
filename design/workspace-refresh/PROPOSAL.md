@@ -24,7 +24,7 @@ and [22-screen visual walkthrough](NETWORK-MOCKUPS.md). The proposal replaces
 the overloaded network popover with a compact switcher and pane-based browsing,
 unifies setup/editing, and defines explicit connection, trust and recovery states.
 It retains SFTP and OS-assisted SMB. Implementation is tracked by
-[browser](../../openspec/changes/workspace-network-browser/proposal.md),
+[browser](../../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md),
 [connections](../../openspec/changes/workspace-network-connections/proposal.md),
 then [recovery](../../openspec/changes/workspace-network-recovery/proposal.md)
 after operations. Artifacts are complete; implementation is pending and these

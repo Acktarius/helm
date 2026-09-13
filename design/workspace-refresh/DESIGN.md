@@ -66,7 +66,7 @@ Match the reference's rectangular panes, gently rounded compact controls, corner
   footers. Keep discovered services, saved shortcuts and concrete mounts distinct
   in core. [22 mockups](NETWORK-MOCKUPS.md) are proposed references, not runtime
   evidence or approval to replace the existing provider split. Implementation
-  follows operations in three changes: [browser](../../openspec/changes/workspace-network-browser/proposal.md),
+  follows operations in three changes: [browser](../../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md),
   [connections](../../openspec/changes/workspace-network-connections/proposal.md)
   and [recovery](../../openspec/changes/workspace-network-recovery/proposal.md).
   Their artifacts are complete; [PLAN.md](PLAN.md) owns sequencing and status.

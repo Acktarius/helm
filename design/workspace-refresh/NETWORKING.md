@@ -6,12 +6,12 @@ the approved shell and settings references. The user requested a better network
 model and mockups after supplying four screenshots of the running application.
 
 Implementation artifacts are complete in three sequential OpenSpec changes:
-[browser](../../openspec/changes/workspace-network-browser/proposal.md),
+[browser](../../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md),
 [connections](../../openspec/changes/workspace-network-connections/proposal.md)
 and [recovery](../../openspec/changes/workspace-network-recovery/proposal.md).
 See [delivery and verification](#delivery-and-verification) for tasks and screen
-ownership; shell and operations are archived and synced. Browser implementation is in progress;
-connections and recovery remain pending in delivery order.
+ownership; shell and operations are archived and synced. Browser implementation is
+archived 2026-09-13; connections and recovery remain pending in delivery order.
 
 ## Recommendation
 
@@ -356,7 +356,7 @@ enumeration (N22) all exist in `apps/helm-desktop/frontend/src/panel/CataloguePa
 and pass their headless equivalents. **Linux native capture and Playwright ran
 green (11 passed, 0 failed, captured 2026-09-13T14:15:52.425Z).** Accepted goldens
 are N01, N17, N19, and N22 only; N02–N05 and the scoped variants stay diagnostic.
-Windows/macOS runtime is not claimed; archive is still pending (task 6.6). See
+Windows/macOS runtime is not claimed; this slice is archived (ADR-0112). See
 the change's [evidence README](evidence/workspace-network-browser/README.md) and
 [comparison.md](evidence/workspace-network-browser/comparison.md) for the
 authoritative acceptance status.
@@ -415,14 +415,12 @@ captures; the Daylight concepts do not certify their contrast.
 ## Delivery and verification
 
 Implementation is tracked by three sequential OpenSpec changes after shell and
-operations, orders 6–8 in [PLAN.md](PLAN.md). Their artifacts are complete;
-implementation is pending. Planning e2e is **notApplicable — no runtime behavior
-changed**. Proposed deltas do not change the current shipped contracts or image
-approval status, and no completed shell task is reopened.
+operations, orders 6–8 in [PLAN.md](PLAN.md). Browser (order 6) is archived;
+connections and recovery artifacts are complete and implementation is pending.
 
 | Change | Design and implementation tracker | Acceptance |
 | --- | --- | --- |
-| [workspace-network-browser](../../openspec/changes/workspace-network-browser/proposal.md) | [Design](../../openspec/changes/workspace-network-browser/design.md) · [tasks](../../openspec/changes/workspace-network-browser/tasks.md) | N01–N05, N17, N19, N22; typed routes, session migration, exact share markers, bounded catalogue and nonblocking browse |
+| [workspace-network-browser](../../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md) | [Design](../../openspec/changes/archive/2026-09-13-workspace-network-browser/design.md) · [tasks](../../openspec/changes/archive/2026-09-13-workspace-network-browser/tasks.md) | N01–N05, N17, N19, N22; typed routes, session migration, exact share markers, bounded catalogue and nonblocking browse |
 | [workspace-network-connections](../../openspec/changes/workspace-network-connections/proposal.md) | [Design](../../openspec/changes/workspace-network-connections/design.md) · [tasks](../../openspec/changes/workspace-network-connections/tasks.md) | N06–N12, N15–N16, N18, N20–N21; N19 integration, stable IDs, one editor, shared attempts, trust, save failure and busy refusal |
 | [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | [Design](../../openspec/changes/workspace-network-recovery/design.md) · [tasks](../../openspec/changes/workspace-network-recovery/tasks.md) | N13–N14 and recovery variants; retained remote intent, local startup readiness, provider retry and byte-exact transfer outcome |
 

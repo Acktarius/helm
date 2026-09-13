@@ -30,8 +30,12 @@ Network exploration is squeezed into the Locations switcher, where servers, shar
 
 Touches core locations/workspace/session, platform discovery observation, API/generated bindings, CLI, desktop locations/panes and exhaustive TUI consumers. No new provider or dependency; SMB remains OS-assisted and SFTP native.
 
-Depends on workspace-shell-redesign and workspace-operations-redesign completing and syncing. It is order 6 in the [delivery plan](../../../design/workspace-refresh/PLAN.md), followed by [connection setup](../workspace-network-connections/proposal.md) then [recovery](../workspace-network-recovery/proposal.md). Read the [network design](../../../design/workspace-refresh/NETWORKING.md), [22-state walkthrough](../../../design/workspace-refresh/NETWORK-MOCKUPS.md) and [visual contract](../../../design/workspace-refresh/VISUAL-CONTRACT.md). Images remain proposed references, with their enumerated corrections; artifact readiness is not implementation completion or exact-image approval.
+Depends on workspace-shell-redesign and workspace-operations-redesign completing and syncing. It is order 6 in the [delivery plan](../../../design/workspace-refresh/PLAN.md), followed by [connection setup](../../workspace-network-connections/proposal.md) then [recovery](../../workspace-network-recovery/proposal.md). Read the [network design](../../../design/workspace-refresh/NETWORKING.md), [22-state walkthrough](../../../design/workspace-refresh/NETWORK-MOCKUPS.md) and [visual contract](../../../design/workspace-refresh/VISUAL-CONTRACT.md). Images remain proposed references, with their enumerated corrections; artifact readiness is not implementation completion or exact-image approval.
 
 ## Non-goals
 
 Unified connection editor, saved-record migration, new connection-attempt lifecycle, retained unavailable remote tabs, new protocols or native SMB replacement. Those lifecycle changes belong to the next two slices, not optional omissions from the overall redesign.
+
+## Decision record
+
+This change is recorded as ADR-0112 (docs/adr/0112-typed-pane-routes-and-session-v2.md).

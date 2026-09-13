@@ -4,7 +4,7 @@
 TBD - created by archiving change phase-2a-core-ui-state. Update Purpose after archive.
 ## Requirements
 ### Requirement: Workspace holds two pane columns with independent tab strips
-`helm-core` SHALL provide a `Workspace` owning exactly two pane columns (left and right), each owning its own ordered tab strip and an active tab index, plus a workspace-level active side. Each tab SHALL own a `ListingSession`, a cursor, a selection set, and a directory history, so switching tabs restores that tab's full state.
+`helm-core` SHALL provide a `Workspace` owning exactly two pane columns (left and right), each owning its own ordered tab strip and an active tab index, plus a workspace-level active side. Each tab SHALL own a typed route and bounded route history. A live File route SHALL own a `ListingSession`, cursor and selection; Network catalogue and Server routes SHALL own their catalogue cursor and query state without a fake file listing. Switching tabs SHALL restore the route's full state.
 
 #### Scenario: Each column tracks its own active tab
 - **WHEN** the left column's active tab is changed while the right column has two tabs open
@@ -78,7 +78,7 @@ Navigation SHALL place the cursor once the fresh listing settles: entering a dir
 - **THEN** left reports `/b` and right reports `/a`
 
 ### Requirement: Per-tab directory history
-Each tab SHALL maintain its own back/forward directory history. Navigating pushes the previous path onto the back stack and clears the forward stack; going back moves the current path to the forward stack. Each stack SHALL be bounded: when a push would exceed the bound, the oldest entry is dropped. The bound exists because an unbounded stack is a memory leak proportional to navigation count (finding F76, measured by the nav-leak soak scenario at ~6-7KB retained per navigation including session-persist amplification); it SHALL be large enough that no interactive back/forward workflow observes the truncation.
+Each tab SHALL maintain its own back/forward typed-route history, including File, Network and Server routes. Navigating pushes the previous route onto the back stack and clears the forward stack; going back moves the current route to the forward stack. Each stack SHALL be bounded: when a push would exceed the bound, the oldest entry is dropped. The bound exists because an unbounded stack is a memory leak proportional to navigation count (finding F76, measured by the nav-leak soak scenario at ~6-7KB retained per navigation including session-persist amplification); it SHALL be large enough that no interactive back/forward workflow observes the truncation.
 
 #### Scenario: Back returns to the previous directory
 - **WHEN** a tab navigates `/a` → `/b` → back
@@ -93,7 +93,7 @@ Each tab SHALL maintain its own back/forward directory history. Navigating pushe
 - **THEN** the back stack holds exactly the bound's most recent entries, the oldest having been dropped, and memory attributable to history does not grow further with continued navigation
 
 ### Requirement: Tab lifecycle
-The workspace SHALL support opening a new tab in a column (duplicating the active tab's path) and closing a tab. Closing the last remaining tab in a column MUST be refused with a typed error rather than leaving the column empty.
+The workspace SHALL support opening a new tab in a column (duplicating the active tab's typed route) and closing a tab. Closing the last remaining tab in a column MUST be refused with a typed error rather than leaving the column empty.
 
 The close command SHALL accept an optional explicit tab id: named, it closes that tab in whichever column holds it (active or not) and MUST refuse an unknown id with a typed error; omitted, it closes the active pane's active tab. The workspace SHALL also provide a close-others command that closes every tab in the active column except the active one; it MUST be infallible (the active tab is kept, so the never-empty invariant holds) and MUST NOT touch the other column.
 
@@ -113,8 +113,12 @@ The close command SHALL accept an optional explicit tab id: named, it closes tha
 - **WHEN** the close-others command executes on a column with three tabs
 - **THEN** only the active tab remains and the other column is untouched
 
+#### Scenario: Duplicate a catalogue tab
+- **WHEN** a new tab is opened while the active tab shows a Server route
+- **THEN** it inherits that route without creating a file listing or modifying the original tab
+
 ### Requirement: Cursor tracks a stable entry
-Each tab SHALL track a cursor identifying at most one entry by stable `EntryId`. The cursor MUST remain on the same entry across sort and filter changes when that entry is still in the active view, and MUST be reported as absent when the entry is filtered out.
+Each live File route SHALL track a cursor identifying at most one entry by stable `EntryId`. The cursor MUST remain on the same entry across sort and filter changes when that entry is still in the active view, and MUST be reported as absent when the entry is filtered out.
 
 #### Scenario: Cursor survives a re-sort
 - **WHEN** the cursor is on an entry and the sort key changes
@@ -485,4 +489,26 @@ Core SHALL capture the originating tab/listing, source scope, cursor position an
 #### Scenario: Removal empties a root
 - **WHEN** the last real item in a root without a parent row is deleted
 - **THEN** the pane retains keyboard focus with no current item
+
+### Requirement: Catalogue routes cannot operate on hidden file selections
+Core SHALL make file-only actions unavailable on Network/Server routes, including copy/move/delete, viewer/editor, file drag/drop and file-specific queries. Existing file behavior SHALL remain unchanged on File routes. Typed primary open, route Back/Forward, tab lifecycle, filtering and row menus SHALL remain available. Asynchronous browse/open SHALL capture pane, tab and route generation and refuse stale navigation.
+
+#### Scenario: No stale copy
+- **WHEN** a File route had selected files before the tab enters Network and F5 executes
+- **THEN** core refuses the file action and no job or file effect occurs
+
+#### Scenario: Browse then file then back
+- **WHEN** a user enters an SMB server, opens a share and goes Back
+- **THEN** the server route and its cursor are restored without corrupting sibling tabs
+
+#### Scenario: Late open
+- **WHEN** the user navigates away while an existing share-open command is pending
+- **THEN** a successful late mount updates known locations but does not replace the new route
+
+### Requirement: Network routes restore without filesystem resolution
+Versioned Network and Server routes SHALL restore their catalogue/query intent and bounded route history without opening a filesystem path, triggering authentication or automatically enumerating shares. Local File fallback rules SHALL remain intact; remote File restore SHALL follow the workspace restore requirement.
+
+#### Scenario: Network restart
+- **WHEN** a session is saved with Network on the right and a local File tab on the left
+- **THEN** restart restores both route types without a fake network directory or OS sign-in
 

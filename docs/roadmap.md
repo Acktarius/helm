@@ -201,7 +201,7 @@ details. That work is **implemented, finishing docs/evidence** (not archived;
 tasks 7.3 and 10.1 still open). It is not a release commitment.
 
 The same plan now schedules three networking changes after operations:
-[workspace-network-browser](../openspec/changes/workspace-network-browser/proposal.md)
+[workspace-network-browser](../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md)
 for compact Locations and Network/server routes,
 [workspace-network-connections](../openspec/changes/workspace-network-connections/proposal.md)
 for shared attempts, stable saved records and unified setup, then

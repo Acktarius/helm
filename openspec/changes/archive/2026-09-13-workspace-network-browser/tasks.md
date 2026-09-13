@@ -48,4 +48,4 @@ unchanged.
 - [x] 6.3 Compare captures with reviewed references and enumerated generated-image corrections; record actual e2e outcome and unresolved differences under design/workspace-refresh/evidence/workspace-network-browser/ before accepting goldens.
 - [x] 6.4 Update user-guide, running-helm, core-guide, session examples/schema and CLI/API compatibility notes for routes, bounds, migration and downgrade; document the temporary existing-editor/recovery behavior.
 - [x] 6.5 Update PLAN/NETWORKING/mockup coverage and AGENT-INDEX with actual status and dependency/archive links; reconcile the connections slice against the landed route contract.
-- [ ] 6.6 Review and resolve findings, commit, then archive only after implementation checks and product loops pass; run archive-to-adr judgment for typed route/session boundaries and commit the archive.
+- [x] 6.6 Review and resolve findings, commit, then archive only after implementation checks and product loops pass; run archive-to-adr judgment for typed route/session boundaries and commit the archive.
