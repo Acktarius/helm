@@ -8056,40 +8056,6 @@ td.catalogue__name-cell {
   color: var(--text-primary);
 }
 
-.catalogue__menu {
-  position: absolute;
-  inset-inline-end: 0;
-  z-index: 3;
-  display: flex;
-  flex-direction: column;
-  min-width: 12rem;
-  padding: var(--space-1);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--surface-raised);
-  box-shadow: var(--shadow-dialog);
-}
-
-.catalogue__menu-item {
-  text-align: start;
-  padding: var(--space-1) var(--space-2);
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: none;
-  color: var(--text-primary);
-  font: inherit;
-  cursor: pointer;
-}
-
-.catalogue__menu-item:hover:not(:disabled) {
-  background: var(--surface-hover);
-}
-
-.catalogue__menu-item:disabled {
-  color: var(--text-secondary);
-  cursor: default;
-}
-
 .catalogue__status,
 .catalogue__footer {
   margin: 0;

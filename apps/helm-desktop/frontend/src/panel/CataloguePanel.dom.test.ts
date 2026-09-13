@@ -687,3 +687,51 @@ describe("network list visual parity", () => {
     expect(state?.querySelector("svg")).toBeNull();
   });
 });
+
+describe("network and share action popup clipping", () => {
+  it.each([networkRoute, { kind: "server", host: "atheneum.local", filter: "", cursor: null } as PaneRoute])("opens outside the table and restores row focus on Escape (%s)", async (route) => {
+    const panel = mountPanel({ route });
+    await settle();
+    const trigger = panel.host.querySelector<HTMLButtonElement>(".catalogue__menu-trigger")!;
+    const row = trigger.closest("tr");
+    trigger.click();
+    await settle();
+    const menu = document.querySelector<HTMLElement>('[role="menu"]');
+    expect(menu).not.toBeNull();
+    expect(panel.host.contains(menu)).toBe(false);
+    menu!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    expect(document.activeElement).toBe(row);
+  });
+});
+
+describe("row menu keyboard ownership", () => {
+  it("uses arrows and Enter for the menu action without activating the endpoint", async () => {
+    const panel = mountPanel({ route: networkRoute });
+    await settle();
+    panel.host.querySelector<HTMLButtonElement>(".catalogue__menu-trigger")!.click();
+    await settle();
+    const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
+    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    await settle();
+    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await settle();
+    expect(panel.host.querySelector('[data-testid="catalogue-detail"]')).not.toBeNull();
+    expect(panel.commands).toEqual([]);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+  });
+});
+
+describe("keyboard activation of the Actions button", () => {
+  it("leaves Enter to the button instead of opening the endpoint", async () => {
+    const panel = mountPanel({ route: networkRoute });
+    await settle();
+    const trigger = panel.host.querySelector<HTMLButtonElement>(".catalogue__menu-trigger")!;
+    const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    trigger.dispatchEvent(event);
+    await settle();
+    expect(event.defaultPrevented).toBe(false);
+    expect(panel.commands).toEqual([]);
+  });
+});

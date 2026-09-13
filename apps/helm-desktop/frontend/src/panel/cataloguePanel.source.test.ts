@@ -57,7 +57,7 @@ describe("one browsing composition", () => {
   it("gives every row exactly one overflow trigger and no expanded action bar", () => {
     expect(panel.match(/data-testid=\{catalogueRowMenuTestId\(/g) ?? []).toHaveLength(1);
     expect(panel).toContain("aria-haspopup=\"menu\"");
-    expect(panel).toContain('role="menu"');
+    expect(panel).toContain("<ContextMenu");
     expect(panel).not.toContain("network-places__actions");
   });
 

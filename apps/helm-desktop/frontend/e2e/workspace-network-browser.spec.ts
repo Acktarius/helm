@@ -318,6 +318,19 @@ async function activateRouteRow(driver: Driver, selector: string): Promise<void>
   await activateRow(driver, selector);
 }
 
+/** A popup can have a full DOM rectangle yet be clipped by its table cell. */
+async function assertRowMenuUsable(driver: Driver): Promise<void> {
+  await expect.poll(() => driver.dom(`(() => {
+    const menu = document.querySelector('[data-testid="context-menu"]');
+    if (!menu || getComputedStyle(menu).visibility !== 'visible') return false;
+    const items = [...menu.querySelectorAll('button')];
+    return items.length > 0 && items.every(item => {
+      const r = item.getBoundingClientRect();
+      return item.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    });
+  })()`)).toBe(true);
+}
+
 // ---------------------------------------------------------------- captures ---
 
 /** Resize the real window through the WM. False when it refuses — recorded. */
@@ -810,6 +823,10 @@ test.describe("network browser — native product loop", () => {
     await driver.exists(storageRow);
     await driver.exists(publicRow);
     record.shareRows = await driver.texts('[data-testid="catalogue-left"] td.catalogue__share-name');
+    await driver.click(`${storageRow} .catalogue__menu-trigger`);
+    await assertRowMenuUsable(driver);
+    await driver.page.keyboard.press("Escape");
+    await driver.gone('[data-testid="context-menu"]');
     // Measured geometry for the comparison record: how the Share/Status/menu
     // columns actually lay out in this pane, in this run.
     record.shareTableGeometry = await driver.dom(`(() => {
@@ -927,12 +944,13 @@ test.describe("network browser — native product loop", () => {
 
     // Shift+F10 opens the row menu and moves real DOM focus into it.
     await driver.page.keyboard.press("Shift+F10");
-    await driver.exists('[data-testid="catalogue-left"] [role="menu"]');
+    await driver.exists('[data-testid="context-menu"]');
+    await assertRowMenuUsable(driver);
     expect(await driver.dom(`document.activeElement?.closest('[role="menu"]') !== null`)).toBe(true);
-    record.menuItems = await driver.texts('[data-testid="catalogue-left"] [role="menu"] button');
+    record.menuItems = await driver.texts('[data-testid="context-menu"] button');
     await driver.page.keyboard.press("Escape");
-    await driver.gone('[data-testid="catalogue-left"] [role="menu"]');
-    expect(await driver.dom(`document.activeElement?.getAttribute('data-row-id')`)).toBe(ids[0]);
+    await driver.gone('[data-testid="context-menu"]');
+    await expect.poll(() => driver.dom(`document.activeElement?.getAttribute('data-row-id')`)).toBe(ids[0]);
     record.focusReturnsAfterMenu = ids[0];
 
     // After a Refresh the cursor must stay on its endpoint, not on its index,
@@ -1282,13 +1300,13 @@ test.describe("network browser — native product loop", () => {
     const nfsRow = nearby.rows.find((row: any) => row.protocol === "os_mount");
     const rowSelector = `[data-testid="catalogue-left"] [data-row-id="${nfsRow.id}"]`;
     await driver.click(`${rowSelector} .catalogue__menu-trigger`);
-    const items = await driver.texts(`${rowSelector} [role="menu"] button`);
+    const items = await driver.texts(`[data-testid="context-menu"] button`);
     record.rowMenu = items;
     expect(items.some((label) => /^connect/i.test(label))).toBe(false);
     expect(items).toContain("Details");
     expect(items).toContain("Copy address");
     await driver.dom(
-      `(() => { const b = [...document.querySelectorAll('${rowSelector} [role="menu"] button')]` +
+      `(() => { const b = [...document.querySelectorAll('[data-testid="context-menu"] button')]` +
         `.find((el) => el.textContent.trim() === 'Details');` +
         ` if (!b) throw Error('Details missing from the row menu'); b.click(); })()`,
     );
@@ -1427,14 +1445,14 @@ test.describe("network browser — native product loop", () => {
     await selectView(driver, "left", "saved_connected");
     await driver.exists(rowSelector);
     await driver.click(`${rowSelector} .catalogue__menu-trigger`);
-    const menu = await driver.texts(`${rowSelector} [role="menu"] button`);
+    const menu = await driver.texts(`[data-testid="context-menu"] button`);
     record.rowMenu = menu;
     const disconnectLabel = menu.find(
       (label) => label.startsWith("Disconnect") && label.includes(systemMount.label),
     );
     expect(disconnectLabel, "each mount gets its own named Disconnect").toBeTruthy();
     await driver.dom(
-      `(() => { const b = [...document.querySelectorAll('${rowSelector} [role="menu"] button')]` +
+      `(() => { const b = [...document.querySelectorAll('[data-testid="context-menu"] button')]` +
         `.find((el) => el.textContent.trim() === ${JSON.stringify(disconnectLabel)});` +
         ` if (!b || b.disabled) throw Error('Disconnect unavailable'); b.click(); })()`,
     );

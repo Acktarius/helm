@@ -14,6 +14,7 @@
  */
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
 
+import { ContextMenu } from "../context-menu/ContextMenu";
 import type { CoreCommandGateway } from "../coreCommandGateway";
 import type {
   CatalogueMount,
@@ -325,7 +326,6 @@ export function CataloguePanel(props: CataloguePanelProps) {
   function openMenu(id: string): void {
     returnFocusId = id;
     setMenuId(id);
-    queueMicrotask(() => root?.querySelector<HTMLButtonElement>('[role="menu"] button:not(:disabled)')?.focus());
   }
 
   async function runActivation(outcome: CatalogueActivation, row: CatalogueRow): Promise<void> {
@@ -442,6 +442,13 @@ export function CataloguePanel(props: CataloguePanelProps) {
 
   function onKeyDown(event: KeyboardEvent): void {
     if (event.target instanceof HTMLInputElement) return;
+    if (event.target instanceof HTMLButtonElement
+      && event.target.classList.contains("catalogue__menu-trigger")
+      && (event.key === "Enter" || event.key === " ")) {
+      // Preserve the button's native click without forwarding a row action.
+      event.stopPropagation();
+      return;
+    }
     if (event.key === "Escape" && menuId() != null) {
       event.preventDefault(); event.stopPropagation(); closeMenu(); return;
     }
@@ -473,11 +480,13 @@ export function CataloguePanel(props: CataloguePanelProps) {
   }
 
   function RowMenu(menuProps: { id: string; label: string; items: MenuItem[] }) {
+    let trigger!: HTMLButtonElement;
     return (
       <>
         <button
           type="button"
           class="catalogue__menu-trigger"
+          ref={trigger}
           data-testid={catalogueRowMenuTestId(menuProps.id)}
           aria-label={`Actions for ${menuProps.label}`}
           aria-haspopup="menu"
@@ -487,23 +496,22 @@ export function CataloguePanel(props: CataloguePanelProps) {
           <span aria-hidden="true">⋯</span>
         </button>
         <Show when={menuId() === menuProps.id}>
-          <div class="catalogue__menu" role="menu" aria-label={`${menuProps.label} actions`}>
-            <For each={menuProps.items}>
-              {(item) => (
-                <button
-                  type="button"
-                  role="menuitem"
-                  class="catalogue__menu-item"
-                  disabled={item.disabled}
-                  aria-disabled={item.disabled ? "true" : undefined}
-                  title={item.reason}
-                  onClick={item.run}
-                >
-                  {item.label}
-                </button>
-              )}
-            </For>
-          </div>
+          <ContextMenu
+            anchor={{ x: trigger.getBoundingClientRect().left, y: trigger.getBoundingClientRect().bottom }}
+            origin={trigger.closest<HTMLElement>("tr") ?? trigger}
+            scope={{ name: menuProps.label, count: 1 }}
+            scopeCaption={menuProps.label}
+            entries={menuProps.items.map((item) => ({
+              kind: "command" as const,
+              id: item.id,
+              title: item.label,
+              shortcut: "",
+              testId: `${catalogueRowMenuTestId(menuProps.id)}-${item.id}`,
+              ...(item.disabled ? { disabledReason: item.reason ?? "Unavailable" } : {}),
+            }))}
+            onActivate={(id) => menuProps.items.find((item) => item.id === id)?.run()}
+            onDismiss={() => setMenuId(null)}
+          />
         </Show>
       </>
     );

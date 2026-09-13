@@ -81,3 +81,8 @@ Desktop SHALL render Saved & connected and Nearby using one shared two-tab contr
 - **WHEN** a Network or Server route is displayed in a light or dark theme
 - **THEN** place names are bold, endpoint icons use the shared blue artwork, and each status label has a solid dot (green connected, gray idle or previously seen, blue found nearby, amber attention)
 - **AND** endpoint rows provide room for the name and address, columns stay aligned, and the location count rests at the pane bottom when the list fits
+
+#### Scenario: Row actions escape table clipping
+- **WHEN** Actions is opened for a network endpoint or server share
+- **THEN** its popup renders outside the table’s clipping area, stays within the window, and every item remains visible and clickable
+- **AND** arrow keys navigate menu actions, disabled actions explain their reason, Escape returns focus to the originating row, and scrolling or clicking elsewhere dismisses the popup
