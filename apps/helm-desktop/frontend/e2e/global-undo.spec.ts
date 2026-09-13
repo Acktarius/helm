@@ -64,7 +64,8 @@ test.describe("workspace-global undo in packaged WebKit", () => {
     })()`);
     expect(placement.rowParent).toBe("app");
     expect(placement.insidePane).toBe(false);
-    expect(Math.abs(placement.rowRight - placement.undoRight)).toBeLessThanOrEqual(1);
+    // The trailing control keeps the same 12px inset as the status copy.
+    expect(placement.rowRight - placement.undoRight).toBe(12);
 
     await expect(undo).toHaveAttribute("aria-disabled", "true");
     await expect(undo).toHaveAttribute("aria-label", /nothing to undo/i);

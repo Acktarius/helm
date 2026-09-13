@@ -2,8 +2,8 @@
  * The expanded queue drawer — task 4.2, OPERATIONS.md "Expanded queue".
  *
  * Sticky `Active N` / `History N` tabs, an attention summary and a collapse
- * control sit above two independently paginated lists. Opens at the top of
- * Active every time (the whole subtree unmounts on close via the outer
+ * control sit above two independently paginated lists. Opens on Active for
+ * unfinished work, or History when idle (the whole subtree unmounts on close via the outer
  * `<Show when={props.open}>`, same as before this task — see this module's
  * previous doc comment/`base.css`'s `.job-panel` comment — so no local signal
  * needs an explicit reset): task 4.2 exists because the old flat list let 100
@@ -485,7 +485,12 @@ function JobPanelOpen(props: JobPanelProps) {
     props.onLoadWindow("Active", 0, ACTIVE_PAGE_SIZE);
     props.onLoadWindow("History", 0, HISTORY_PAGE_SIZE);
     const incoming = props.focusJobId;
-    if (incoming === undefined) return;
+    if (incoming === undefined) {
+      // The idle band's disclosure is labelled History; open that view.
+      // Choose once on entry, never switch tabs during progress updates.
+      if (props.queueSummary?.active_total === 0) setTab("History");
+      return;
+    }
     const found =
       findJob(props.jobs, incoming) ??
       findJob(props.activeWindow?.jobs, incoming) ??

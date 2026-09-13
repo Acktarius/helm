@@ -78,7 +78,8 @@ Label the compact band's track “Overall”, especially when the current filena
 sits beside it. File-specific progress belongs to the separately labelled
 Current file track in Details.
 
-Suggested geometry at 1280×800: 28–32px idle band, 76–88px single band, and
+Current idle geometry (September 13 refinement): 39px with 30px controls and
+4px vertical padding. Suggested working geometry at 1280×800: 76–88px single band, and
 120–136px for two rows including the shared header. Labels are 13–14px, metadata
 12–13px and tracks 5–6px high with percentages outside. Use 28–32px-high controls
 on consistent baselines; keep Cancel separated from Pause and Details. These are
@@ -86,7 +87,9 @@ design targets to verify, not a change to listing density.
 
 ## Expanded queue
 
-Open at the top of **Active**, never at the oldest retained operation. Use a
+Open at the top of **Active** while work remains; the idle History button opens
+**History** directly. Choose the tab only when opening, preserving the user’s
+selection during updates. Use a
 sticky header with `Active N`, `History N`, an attention count, and Collapse.
 Opening from an attention summary reveals the first relevant job. Show useful
 file panes above a resizable drawer; default to roughly 40% of the client height

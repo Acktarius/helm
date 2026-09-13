@@ -1,28 +1,6 @@
-/**
- * The idle activity strip's recorded height — measured in the real webview.
- *
- * `design/workspace-refresh/VISUAL-CONTRACT.md` ("Idle activity strip 33px →
- * 25px") records a user decision taken on 2026-09-08 after the trade was
- * measured: while the queue is idle the strip is 25px, which is a 24px control
- * plus `.activity-row`'s 1px `border-top`, and Undo is 36×24 there — exactly
- * WCAG 2.2 SC 2.5.8's minimum target size and deliberately not below it.
- * OPERATIONS.md's "28–32px idle band" is a suggested design target; the
- * recorded decision outranks it.
- *
- * That decision has now been undone twice by rules written for the WORKING
- * band: the first attempt left Undo out of the halved padding and the strip
- * stayed at 33px, and task 8.4's `min-height: var(--control-height)` — correct
- * for single/two/many, where Undo shares the action buttons' line — silently
- * made the idle padding rule inert again. Neither was visible to a source
- * assertion, because both rules were present and both read correctly; only
- * the laid-out box shows which one won. Hence this spec.
- *
- * It guards BOTH halves of the decision in one run: the idle strip at its
- * recorded height, and Undo back at control height the moment a job starts.
- *
- * Runtime caller: Playwright → packaged helm-desktop → queue store → engine.
- */
-import { resolve } from "node:path";
+/** Native geometry and History routing for the roomier operations bar. */
+import { join, resolve } from "node:path";
+import { chmod } from "node:fs/promises";
 
 import type { Page } from "@playwright/test";
 
@@ -30,11 +8,13 @@ import { expect, test } from "./fixtures.ts";
 import { startDesktopWithFixture, stopDesktop, type RunningDesktop } from "./helpers/app.ts";
 import {
   ATTACH_TIMEOUT_MS,
-  BULK_DIR_NAME,
   CHILD_ENV,
   COPY_TIMEOUT_MS,
   createOperationsFixture,
   openSourceAndDest,
+  parkCopyOnCollision,
+  dismissConflict,
+  activateControl,
   selectNames,
   startCopy,
   waitForActivity,
@@ -43,15 +23,6 @@ import {
   type OperationsFixture,
 } from "./helpers/operations.ts";
 import { verifyBinaryFrontendAssets } from "./helpers/visualCapture.ts";
-
-/**
- * The recorded decision, cited rather than derived: these two numbers are the
- * contract this spec exists to hold, and the relation below proves the strip's
- * height really is that control plus that border, not a coincidence.
- */
-const RECORDED_IDLE_BAND_PX = 25;
-const RECORDED_IDLE_UNDO_HEIGHT_PX = 24;
-const RECORDED_IDLE_UNDO_MIN_WIDTH_PX = 36;
 
 interface Measured {
   error?: string;
@@ -111,7 +82,7 @@ test.beforeAll(async () => {
   test.setTimeout(180_000);
   const selectedBinary = process.env.HELM_DESKTOP_BIN;
   if (!selectedBinary) throw new Error("HELM_DESKTOP_BIN must select the exact release binary");
-  fixture = await createOperationsFixture({ withBulk: true });
+  fixture = await createOperationsFixture();
   desktop = await startDesktopWithFixture(fixture, ATTACH_TIMEOUT_MS, CHILD_ENV);
   expect(resolve(desktop.binary)).toBe(resolve(selectedBinary));
   const assets = await verifyBinaryFrontendAssets(desktop.binary);
@@ -125,73 +96,59 @@ test.afterAll(async () => {
   if (desktop) await stopDesktop(desktop.process);
 });
 
-test.describe("idle activity strip — the recorded 25px band", () => {
-  test.describe.configure({ mode: "serial" });
+test.describe("operations bar spacing and feedback", () => {
   test.use({ mode: "tauri" });
-
-  test("idle keeps its 25px strip with a 36×24 Undo, and the working band gets control height back", async ({
-    tauriPage,
-  }) => {
+  test("keeps padded controls, opens History directly, and preserves working controls", async ({ tauriPage }) => {
     test.setTimeout(300_000);
     if (!desktop || !fixture) throw new Error("operations fixture did not start");
     const page = await waitForMainWindow(tauriPage);
-    // Panes first: navigating them starts no job, so the strip is still idle
-    // when it is measured, and the copy below has somewhere to come from.
     await openSourceAndDest(page, fixture);
     await waitForIdleBand(page);
-
-    const idle = await measure(page);
-    expect(idle.mode, "the band must be idle to measure the idle strip").toBe("idle");
-    expect(idle.undo, "the idle strip keeps its global Undo").not.toBeNull();
-    expect(idle.queueToggle, "the idle strip keeps its History disclosure").not.toBeNull();
-
-    expect(
-      idle.undo!.h,
-      `Undo is ${idle.undo!.h}px tall in the idle strip; the recorded decision is ${RECORDED_IDLE_UNDO_HEIGHT_PX}px — WCAG 2.2 SC 2.5.8's minimum target, and not below it`,
-    ).toBe(RECORDED_IDLE_UNDO_HEIGHT_PX);
-    expect(
-      idle.undo!.w,
-      `Undo is ${idle.undo!.w}px wide in the idle strip; the recorded minimum is ${RECORDED_IDLE_UNDO_MIN_WIDTH_PX}px`,
-    ).toBeGreaterThanOrEqual(RECORDED_IDLE_UNDO_MIN_WIDTH_PX);
-
-    // Nothing else on the idle line may be taller than that control — the
-    // strip's height is whatever the tallest thing on it is, which is how
-    // the 25px decision was lost twice.
-    expect(
-      idle.tallestOnLine!.h,
-      `${idle.tallestOnLine!.name} is ${idle.tallestOnLine!.h}px tall and sets the idle strip's height`,
-    ).toBeLessThanOrEqual(RECORDED_IDLE_UNDO_HEIGHT_PX);
-
-    // The relation, so the number above is not a coincidence: the strip is
-    // that control plus `.activity-row`'s own border.
-    expect(
-      idle.bandHeight,
-      `the idle strip measured ${idle.bandHeight}px — ${JSON.stringify(idle)}`,
-    ).toBe(idle.tallestOnLine!.h + idle.borderTop);
-    expect(
-      idle.bandHeight,
-      `the idle strip measured ${idle.bandHeight}px; the recorded decision is ${RECORDED_IDLE_BAND_PX}px`,
-    ).toBe(RECORDED_IDLE_BAND_PX);
-
-    // The other half of the decision: the working band keeps Undo on the
-    // action buttons' line at control height (task 8.4). Idle is the
-    // exception, not a new global size.
-    await selectNames(page, [BULK_DIR_NAME]);
-    await startCopy(page);
+    for (const theme of ["light", "night-helm", "dark"]) {
+      await page.getByTestId("toolbar-menu").click();
+      await page.getByTestId(`toolbar-theme-${theme}`).click();
+      await page.keyboard.press("Escape");
+      const idle = await measure(page);
+      expect(idle.mode).toBe("idle");
+      expect(idle.undo!.h).toBe(30);
+      expect(idle.queueToggle!.h).toBe(30);
+      expect(idle.bandHeight).toBe(39);
+      expect(idle.undo!.w).toBeGreaterThanOrEqual(60);
+      await page.screenshot({ path: `/tmp/helm-operations-idle-${theme}.png` });
+    }
+    await page.locator(".activity-row__queue-toggle").click();
+    await expect(page.locator('.job-panel__tab[aria-selected="true"]')).toContainText("History");
+    await page.locator(".job-panel__collapse").click();
+    // Hold real work before introducing an unreviewed failure: the queue
+    // deliberately features that failure ahead of subsequent active work.
+    await parkCopyOnCollision(page, fixture);
+    await dismissConflict(page);
     await waitForActivity(page, "single");
-    await expect(page.locator('.activity-row__control[data-action="pause"]')).toBeVisible({
-      timeout: COPY_TIMEOUT_MS,
-    });
+    await expect(page.locator('.activity-row__control[data-action="cancel"]')).toBeVisible();
     const working = await measure(page);
-    const controlHeight = parseFloat(working.controlHeightToken);
-    expect(controlHeight, "--control-height must resolve to a length").toBeGreaterThan(0);
-    expect(
-      working.undo!.h,
-      `the working band's Undo is ${working.undo!.h}px, not the shared control height ${controlHeight}px`,
-    ).toBe(controlHeight);
-    expect(
-      working.undo!.h,
-      "the working band's Undo must be taller than the idle strip's",
-    ).toBeGreaterThan(idle.undo!.h);
+    expect(working.undo!.h).toBe(parseFloat(working.controlHeightToken));
+    await page.screenshot({ path: "/tmp/helm-operations-active.png" });
+    await activateControl(page, '.activity-row__control[data-action="cancel"]');
+    await waitForIdleBand(page);
+    // A real unreadable source produces the retained failure the bar reviews.
+    const unreadable = join(fixture.sourceDir, "alpha.txt");
+    await chmod(unreadable, 0);
+    try {
+      await selectNames(page, ["alpha.txt"]);
+      await startCopy(page);
+      const review = page.locator("button.activity-row__issue");
+      await expect(review).toBeVisible({ timeout: COPY_TIMEOUT_MS });
+      await expect(review).toContainText("Review");
+      await expect(review).toContainText(/Failed|Finished with/);
+      const failedJobs = await page.evaluate(`window.__TAURI_INTERNALS__.invoke("run_query", {query: "Jobs"}).then(result => result.Jobs.filter(job => job.failure_count > 0).length)`);
+      expect(failedJobs).toBeGreaterThan(0);
+      await page.screenshot({ path: "/tmp/helm-operations-error.png" });
+      await review.click();
+      await expect(page.locator(".transfer-details")).toBeVisible();
+      await page.keyboard.press("Escape");
+    } finally {
+      await chmod(unreadable, 0o600);
+    }
+
   });
 });

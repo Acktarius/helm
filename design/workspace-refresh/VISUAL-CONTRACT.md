@@ -126,7 +126,7 @@ Several band heights came down with the type, for reasons of their own:
   28px — not by a tab — which made the strip taller than the 32px toolbar above
   it for a control that draws one 14px glyph. The button is 24px now and the
   tabs stretch into what it leaves.
-- **Idle activity strip 33px → 25px.** Halved vertical padding while the queue
+- **Idle activity strip 33px → 25px (superseded September 13).** Halved vertical padding while the queue
   is idle, Undo included. Recorded as 26px when the decision was taken and
   corrected to 25px after measurement: the idle Undo box is 24px and
   `.activity-row` carries a 1px `border-top`, so 26 was never reachable as the
@@ -140,6 +140,11 @@ Several band heights came down with the type, for reasons of their own:
   consequential should not sit on the floor; that left the band at 33px while
   this document already claimed 26px, because Undo's 8+16+8 box was the floor.
   The user chose the smaller Undo on 2026-09-08 once the trade was measured.
+  On 2026-09-13 the user requested a roomier bar and clearer feedback. The
+  current idle band is 39px: 30px controls, 4px padding above and below, and
+  the 1px top border. History and Undo share a baseline and a 12px right inset;
+  retained errors offer an addressed Review action. History opens History
+  directly when idle. The prior 25px captures remain historical evidence.
 - **Toolbar band 58px → 32px.** The largest single-band departure in the
   change, and the last one without an approved number: the toolbar was rebuilt
   here and its height fell out of its padding and content rather than being

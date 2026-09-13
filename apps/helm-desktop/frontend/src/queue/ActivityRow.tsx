@@ -374,7 +374,7 @@ function BandTrailing(props: BandTrailingProps) {
       >
         <span>{props.label}</span>
         <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-          <path d={phosphorPaths.caretDown} />
+          <path d={phosphorPaths.caretUp} />
         </svg>
       </button>
 
@@ -444,24 +444,37 @@ function RowSlots(props: {
   );
 }
 
-function IdleRow(props: { selection: BandSelection; jobs: JobInfo[]; trailing: BandTrailingProps }) {
+function IdleRow(props: { selection: BandSelection; jobs: JobInfo[]; trailing: BandTrailingProps; onOpenDetails: (jobId: number) => void }) {
   const issueJob = () => {
     const sel = props.selection;
     return sel.kind === "idle" ? findJob(props.jobs, sel.issueJobId) : undefined;
   };
   return (
     <div class="activity-row__idle-line">
-      <span class="activity-row__summary">
+      <span class="activity-row__idle-status" role="status">
+        <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+          <path d={phosphorPaths.emptyQueue} />
+        </svg>
         No active operations
-        <Show when={issueJob()}>
-          {(job) => (
-            <span class="activity-row__state activity-row__issue">
-              {" · "}
-              {rowPresentation(job(), undefined).headline}
-            </span>
-          )}
-        </Show>
       </span>
+      <Show when={issueJob()}>
+        {(job) => (
+          <button
+            type="button"
+            class="activity-row__issue"
+            onClick={() => props.onOpenDetails(job().id)}
+            title={`Review ${job().verb} job ${job().id}: ${rowPresentation(job(), undefined).headline}`}
+          >
+            <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+              <path d={phosphorPaths.warning} />
+            </svg>
+            <span class="activity-row__issue-text">
+              {job().verb.charAt(0).toUpperCase() + job().verb.slice(1)} · {rowPresentation(job(), undefined).headline}
+            </span>
+            <span class="activity-row__issue-action">Review</span>
+          </button>
+        )}
+      </Show>
       <BandTrailing {...props.trailing} />
     </div>
   );
@@ -757,7 +770,7 @@ export function ActivityRow(props: ActivityRowProps) {
           classList={{ "activity-row__progress--idle": selection().kind === "idle" }}
         >
           <Show when={selection().kind === "idle"}>
-            <IdleRow selection={selection()} jobs={props.jobs} trailing={trailing} />
+            <IdleRow selection={selection()} jobs={props.jobs} trailing={trailing} onOpenDetails={props.onOpenDetails} />
           </Show>
 
           <Show when={selection().kind === "single"}>

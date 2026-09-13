@@ -176,6 +176,8 @@ The activity strip SHALL present one detailed operation row for one unfinished j
 #### Scenario: Idle state retains global access
 - **WHEN** no unfinished jobs remain
 - **THEN** the compact idle strip retains Queue/History access, an unreviewed-issue indicator when needed, and focusable availability-honest Undo
+- **AND** full-height controls have vertical breathing room, History opens the History tab, and the unreviewed issue names the operation and provides a Review action for that job
+- **AND** disabled Undo retains its explanation, enabled Undo is visually distinct, and these states remain readable in light and dark themes
 
 #### Scenario: Recovery is not cosmetic success
 - **WHEN** a recovered or errored job exists
