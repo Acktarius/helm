@@ -1,8 +1,8 @@
 ## 1. Confirm the browser base and acceptance map
 
-- [ ] 1.1 Confirm workspace-network-browser is completed and synced, including shell/operations predecessors; reconcile endpoint identity, routes, file guards and session schema before applying these deltas.
-- [ ] 1.2 Inventory existing provider cancellation, credential/trust ordering, OS helper bounds and saved TOML examples; add failing regressions for rename identity, stale completion, keychain consent and post-connect save failure.
-- [ ] 1.3 Map N06–N12/N15–N16/N18/N20–N21 plus N19 integration to command-backed acceptance; identify existing fixture controls and keep any missing new infrastructure explicit.
+- [x] 1.1 Confirm workspace-network-browser is completed and synced, including shell/operations predecessors; reconcile endpoint identity, routes, file guards and session schema before applying these deltas.
+- [x] 1.2 Inventory existing provider cancellation, credential/trust ordering, OS helper bounds and saved TOML examples; add failing regressions for rename identity, stale completion, keychain consent and post-connect save failure.
+- [x] 1.3 Map N06–N12/N15–N16/N18/N20–N21 plus N19 integration to command-backed acceptance; identify existing fixture controls and keep any missing new infrastructure explicit.
 
 ## 2. Give saved records stable identity
 

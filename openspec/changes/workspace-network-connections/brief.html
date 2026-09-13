@@ -1,0 +1,66 @@
+<!-- forge-brief-specs-hash:8d27e52295177220 -->
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Helm network connections — change brief</title>
+<style>body{max-width:48rem;margin:3rem auto;padding:0 1.5rem;font:17px/1.6 system-ui,sans-serif;color:#202631;background:#fafbfc}h1,h2{line-height:1.2}h2{margin-top:2rem}li{margin:.4rem 0}a{color:#254fa9}pre{padding:1rem;background:#edf0f5;white-space:pre-wrap;overflow-x:auto}code{background:#edf0f5;padding:.1rem .3rem;border-radius:3px}</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+<h1>Connecting to servers, the honest way</h1>
+
+<h2>TL;DR</h2>
+<p>Today, setting up a server connection, signing in and managing saved servers use three different forms that mix up connecting, opening a folder, saving a shortcut and storing a password. This change gives core one observable connection attempt, one shared address-first editor, and one saved-location manager that keep those four outcomes apart and tell you exactly which one failed.</p>
+
+<h2>What you'll get</h2>
+<ul>
+<li>A single editor for manual setup, discovered servers and editing a saved server. You type or paste an address first; SFTP Port and Starting folder are visible without opening an empty "Advanced" section.</li>
+<li>One honest progress path: validating, checking the server key, asking for a password, signing in, waiting for the operating system, finding the mount, opening the folder. Slow work never freezes the rest of the window.</li>
+<li>Stop waiting means "stop waiting" — the system sign-in window may stay open, and a mount that arrives later appears in the list without yanking you to a tab you already left.</li>
+<li>Distinct outcomes instead of one vague failure: connected, opened, saved as a shortcut, and password stored. If only saving failed, you can retry just the save while the connection stays usable.</li>
+<li>Remember password is off unless you tick it, is written only after a successful sign-in, and is cleared when you close the prompt. Saying no still connects for this session.</li>
+<li>A saved-location manager with a list, a detail pane, explicit Save changes/Cancel, protection against losing unsaved edits, safe rename and a confirmed Forget that keeps your files, mounts and saved passwords.</li>
+<li>Trust prompts that show the real host key: full algorithm and fingerprint to copy before you trust it; a changed key is refused with no "accept anyway" button.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Core owns each connection attempt: it records the endpoint, account, action and which pane asked, runs the slow network or operating-system work outside the workspace lock, and reports typed stages and a final result that separates connecting from opening, saving and password storage. Requests for the same endpoint and account share the expensive work, but each pane keeps its own navigation intent and its own choice about saving. The desktop, terminal and command-line clients all use these same core commands.</p>
+<pre class="mermaid">
+sequenceDiagram
+  participant You
+  participant Editor as Shared editor
+  participant Core as Core attempt
+  participant OS as OS / provider
+  You->>Editor: address, protocol, sign-in choice
+  Editor->>Core: begin attempt (pane, save intent, consent)
+  Core->>OS: verify key / authenticate / wait for mount
+  OS-->>Core: staged progress
+  Core-->>Editor: typed stage (waiting, credentials, OS)
+  Editor-->>You: one modal step at a time
+  Core-->>You: connected / opened / saved / stored, reported separately
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+<li>Saved servers stop being identified by nickname and get a stable internal ID. That is what makes rename safe and lets two differently named shortcuts point at the same server without one overwriting the other.</li>
+<li><code>connections.toml</code> gains a version and an ID per entry. Your existing file is read, converted in one atomic step and kept as a backup the first time. Older Helm builds cannot read the new file: going back means restoring that backup and losing anything saved after the upgrade.</li>
+<li>Nickname-based commands keep working for scripts and the command line; they now resolve to the same core lifecycle as the new ID-based ones.</li>
+<li>Connecting a saved SFTP server with a stored password sends no password at all — the keychain supplies it. A first-time password is sent only in the explicit secret field, and stored only when you tick Remember password and sign-in succeeds.</li>
+<li>Manual setup keeps SMB share browsing and manual entry; SMB passwords stay with the operating system system, never with Helm.</li>
+<li>Disconnecting a mount names the exact mount, lists the tabs it affects and refuses while a transfer is using it, pointing you at the existing operation queue instead of forcing an unmount.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<p>Connection attempts touch credentials, saved state and the operating system, so the review is deliberately strict: no password may appear in snapshots, logs, errors, saved files or addresses, and a failed sign-in must never store the password it just rejected. The attempt coordinator is new concurrency in core, so the tests must hold unrelated local work, cancelled targets and late mounts to their promises rather than trusting a race. Where an operating system truly cannot cancel a sign-in window, the change says so instead of pretending the work stopped. Native acceptance uses the existing Linux webview harness; Windows and macOS runtime proof remains separate and will be reported as such. The 22 network mockups stay proposed references, not approved screenshot goldens.</p>
+
+<h2>Out of scope</h2>
+<p>No new protocols or authentication methods, no SSH private-key UI, no native (non-OS) SMB, no forced unmount, no automatic mounting of discovered servers, no change to transfer retry policy, and no restoration of remote tabs that went unavailable — the recovery change that follows owns that. The next change also consumes these attempts for its retry behaviour.</p>
+
+<h2>Work overview</h2>
+<ol>
+<li>Confirm the completed browser base, inventory what exists and map the mockup states to acceptance (3 tasks).</li>
+<li>Give saved records stable IDs, a versioned atomic store with a backup, and safe create/update/rename/forget (3 tasks).</li>
+<li>Build the bounded core attempt coordinator: stages, coalescing, cancellation, late-mount safety and separate outcomes (6 tasks).</li>
+<li>Expose the API contracts and prove the effects through the command line (3 tasks).</li>
+<li>Unify setup, trust and saved management into one editor and one manager (7 tasks).</li>
+<li>Verify, document, review and archive the change (6 tasks).</li>
+</ol>
+</html>

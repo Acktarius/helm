@@ -1,0 +1,69 @@
+{
+  "change": "workspace-network-connections",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Bounded observable connection attempts (connection-attempts)",
+      "library": "crates/helm-core/src/workspace/connection_attempts.rs and workspace/connections.rs",
+      "runtimeOwner": "Workspace command/query dispatch: connections.attempt.begin/cancel/open and connections.connect routed through the coordinator",
+      "writes": "Attempt records (typed stage, generation, deadline, subscriber intents, bounded terminal outcomes) and guarded pane/tab completion",
+      "reads": "Saved records, keychain credentials, system opener/drive cache, captured pane/tab/route intent",
+      "uiConsumer": "Desktop setup/manager overlays (N06-N12, N15-N16, N18, N20-N21), CLI workspace session, TUI connection screens",
+      "evidence": "cargo test -p helm-core --test network_connections_regressions and -p helm-core connection attempt unit tests; CLI product loop cargo test -p helm-cli --test workspace_network_connections"
+    },
+    {
+      "capability": "Stable saved record identity, versioned atomic store and migration (connection-manager)",
+      "library": "crates/helm-core/src/connections.rs",
+      "runtimeOwner": "ConnectionStore through Workspace list/create/update/rename/forget and the legacy connections.list/save/delete/connect handlers",
+      "writes": "Versioned connections.toml carrying opaque ids; connections.toml.v1.bak published once before the first migration",
+      "reads": "Legacy and versioned connections.toml; injectable store path",
+      "uiConsumer": "Saved manager + shared editor overlays, CLI, TUI",
+      "evidence": "cargo test -p helm-core connections and --test network_connections_regressions (rename/restart/alias/migration-write-failure)"
+    },
+    {
+      "capability": "One address-first editor, host trust and saved management (desktop-connections)",
+      "library": "apps/helm-desktop/frontend/src/overlays/connections.ts, addNetworkLocation.ts, ConnectionsOverlay.tsx, AddNetworkLocationOverlay.tsx",
+      "runtimeOwner": "Overlays dispatching through the shared CoreCommandGateway",
+      "writes": "Local form/draft/modal state only; all persistence and navigation go through core commands",
+      "reads": "Query::Connections, attempt snapshots and typed ApiErrorKinds",
+      "uiConsumer": "N06-N12, N15-N16, N18, N20-N21 desktop surfaces",
+      "evidence": "vitest overlay suites (connections/addNetworkLocation) plus the native Playwright slice spec"
+    },
+    {
+      "capability": "Guarded OS handoff, mount choice and late-mount reconciliation (assisted-network-mount)",
+      "library": "crates/helm-core/src/workspace/open_system.rs and locations.rs",
+      "runtimeOwner": "locations.open_smb_assist and saved/direct Open routed through the attempt coordinator",
+      "writes": "Refreshed OS network Locations and guarded pane navigation; never navigation theft",
+      "reads": "Drive cache, captured OpenIntent, planner mount argv and bounded OS wait",
+      "uiConsumer": "Pane plus MountChoiceOverlay (N19 integration)",
+      "evidence": "cargo test -p helm-core open_smb_assist / attempt completion regressions"
+    },
+    {
+      "capability": "Record and attempt commands/queries/events on the shared API (frontend-api)",
+      "library": "crates/helm-api/src/lib.rs (Command/Query/QueryResult + wire types)",
+      "runtimeOwner": "helm-core command registry and shared query dispatch",
+      "writes": "Schema-versioned wire types; insta public API schema snapshot",
+      "reads": "N/A",
+      "uiConsumer": "Desktop generated bindings, CLI, TUI exhaustive consumers",
+      "evidence": "cargo test -p helm-api (schema snapshot) and cargo test -p helm-cli --test commands_list"
+    },
+    {
+      "capability": "CLI product loops for record and attempt lifecycles (helm-cli-ls)",
+      "library": "apps/helm-cli (workspace scripted grammar) and apps/helm-cli/tests/workspace_network_connections.rs",
+      "runtimeOwner": "helm-cli workspace entry point against a headless core",
+      "writes": "connections.toml record contents and mounted Location state; asserts fixture markers",
+      "reads": "Query results: records, attempts, listing window",
+      "uiConsumer": "CLI",
+      "evidence": "cargo test -p helm-cli --test workspace_network_connections (real binary, domain side effects)"
+    },
+    {
+      "capability": "Native desktop acceptance of unified setup and management (desktop-playwright)",
+      "library": "apps/helm-desktop/frontend/e2e/workspace-network-connections.spec.ts",
+      "runtimeOwner": "Existing instrumented Tauri/WebKitGTK Playwright harness",
+      "writes": "Native captures + real core/fixture side effects",
+      "reads": "Running app over the existing e2e-testing build",
+      "uiConsumer": "N06-N12, N15-N16, N18, N20-N21 at both desktop sizes and semantic themes",
+      "evidence": "forge e2e run (native playwright slice) recorded under design/workspace-refresh/evidence/workspace-network-connections/"
+    }
+  ]
+}
