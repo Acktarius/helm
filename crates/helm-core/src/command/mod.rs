@@ -40,15 +40,15 @@ mod registry;
 pub use args::{
     CaseArg, ClipboardCaptureArgs, ClipboardOfferLostArgs, ConnectionsConnectArgs,
     ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, DeletePermanentArgs,
-    FileActivateArgs, FileEditArgs, FileOpenSystemArgs, FindJumpArgs, FindStartArgs, FindTargetArg,
-    HotlistTargetArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
-    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
-    LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PaneSide,
-    PatternArgs, RenameArgs, SelectContextPrepareArgs, SelectContextValidateArgs,
-    SelectRangeMoveArgs, SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs,
-    TabActivateArgs, TabCloseArgs, TransferArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs,
-    ViewModeArg, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget,
-    ViewTargetArgs,
+    DiscoverySubscriberArgs, FileActivateArgs, FileEditArgs, FileOpenSystemArgs, FindJumpArgs,
+    FindStartArgs, FindTargetArg, HotlistTargetArgs, JobIdArgs, LocationsBrowseSharesArgs,
+    LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
+    LocationsOpenArgs, LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs,
+    PaneArgs, PaneSide, PatternArgs, RenameArgs, SelectContextPrepareArgs,
+    SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs, SelectRangeToArgs,
+    SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, TransferArgs, TrashArgs,
+    ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs,
+    ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 pub use catalog::phase2a_commands;
 pub use meta::{Category, CommandId, CommandMeta};

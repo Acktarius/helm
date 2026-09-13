@@ -31,8 +31,8 @@ unchanged.
 
 ## 4. Expose and prove the shared interface
 
-- [ ] 4.1 Add route/catalogue API commands and queries with typed not-file-route/bounds errors; update schema snapshots, generated bindings and all existing frontend/CLI/TUI consumers together.
-- [ ] 4.2 Extend CLI workspace-session grammar to browse and open catalogue routes; use actual entry-point tests to read distinct SMB fixture markers and assert target identity, sibling preservation, history and command refusal.
+- [x] 4.1 Add route/catalogue API commands and queries with typed not-file-route/bounds errors; update schema snapshots, generated bindings and all existing frontend/CLI/TUI consumers together.
+- [x] 4.2 Extend CLI workspace-session grammar to browse and open catalogue routes; use actual entry-point tests to read distinct SMB fixture markers and assert target identity, sibling preservation, history and command refusal.
 
 ## 5. Build the desktop browsing surfaces
 

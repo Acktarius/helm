@@ -9,12 +9,44 @@
 //! type here is plain serializable data, safe to send across a socket with
 //! no process-local references (ADR-0004) — see the
 //! `public_api_surface_round_trips_through_json` test.
+//!
+//! # Route union compatibility (workspace-network-browser)
+//!
+//! A pane tab used to be a directory path. It is now a [`PaneRoute`] union —
+//! `file` (the previous meaning, plus optional authoritative `remote`
+//! identity), `network` (a catalogue view) and `server` (one SMB host). What
+//! that means for an existing caller:
+//!
+//! - **Existing File commands and queries keep their meanings.** Nothing that
+//!   worked on a directory changed shape or behaviour on a `file` route.
+//! - **File-only queries refuse the new routes with a typed error** rather
+//!   than answering an empty or invented listing:
+//!   [`ApiErrorKind::NotFileRoute`] from `ListWindow`, `PaneChrome`,
+//!   `SelectionSummary`, `ExportFiles`, `PropertiesRoute` and the file
+//!   commands. A caller that used to assume "every tab lists files" must
+//!   branch on the tab's `route` (or handle that error), and
+//!   [`TabSnapshot::path`] is `null` on a catalogue route.
+//! - **Additive on the wire.** `Query::NetworkCatalogue` /
+//!   `Query::DiscoveryStatus`, `Command::NavigateRoute` /
+//!   `Command::SetCatalogueCursor`, and the `locations.*` catalogue commands
+//!   are new variants; no existing variant was removed or renamed, so an
+//!   older frontend keeps working against a newer core for everything it
+//!   already asked for. The reverse is not true: a newer frontend asking for
+//!   a catalogue is refused by an older core as an unknown variant.
+//! - **Events are unchanged and stay invalidation-shaped.**
+//!   `Event::LocationsChanged` carries a generation, not a payload; the
+//!   snapshot queries above are authoritative on re-read.
+//!
+//! Schema snapshot (`src/snapshots/`), the generated TypeScript bindings and
+//! every exhaustive desktop/CLI/TUI match move together with this union —
+//! that is the P2 regression contract, not an inconvenience.
 
 mod catalogue;
 mod routes;
 pub use catalogue::{
     CatalogueCapabilities, CatalogueMount, CatalogueProtocol, CatalogueQuery, CatalogueResult,
-    CatalogueRow, CatalogueWindow, ObservationState, CATALOGUE_DEFAULT_LEN, CATALOGUE_MAX_LEN,
+    CatalogueRow, CatalogueWindow, DiscoveryCompletion, DiscoveryObservation, DiscoveryStatus,
+    DiscoveryStatusSnapshot, ObservationState, CATALOGUE_DEFAULT_LEN, CATALOGUE_MAX_LEN,
 };
 pub use routes::{NetworkRouteView, PaneRoute, RemoteRouteIdentity};
 
@@ -958,6 +990,36 @@ pub enum Query {
     /// data, not an error. Requires a live workspace
     /// ([`ApiErrorKind::NoWorkspace`] otherwise).
     Connections,
+    /// One bounded page of the network catalogue for `view` — see
+    /// [`CatalogueQuery`] / [`CatalogueResult`]. Default 64 rows, maximum
+    /// [`CATALOGUE_MAX_LEN`], `len: 0` is a count-only read, and an oversize
+    /// request is refused with [`ApiErrorKind::WindowLenExceeded`] before any
+    /// source is read. A `generation` the workspace no longer shares answers
+    /// [`CatalogueResult::ReAnchor`] — data, not an error, because the caller
+    /// still needs a generation to page against.
+    ///
+    /// Performs no network or capacity I/O: it reads already-cached facts.
+    /// Requires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).
+    NetworkCatalogue {
+        view: NetworkRouteView,
+        #[serde(default)]
+        query: CatalogueQuery,
+    },
+    /// The authoritative bounded discovery snapshot — status, round,
+    /// observation timestamps and truncation (see
+    /// [`DiscoveryStatusSnapshot`]).
+    ///
+    /// `subscriber` names the view asking, and is how a finished round reaches
+    /// its caller: answering this query collects that subscriber's completion
+    /// exactly once into `completion` (the drain path for
+    /// `locations.refresh_discovery`, mirroring how `Query::NetworkShares`
+    /// drains finished share browses). Omit it for a plain read.
+    ///
+    /// Requires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).
+    DiscoveryStatus {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subscriber: Option<u64>,
+    },
     /// Re-derive the object-identity token for the row at `index` in `tab`
     /// under the claimed listing `generation`/`source_id`, and answer whether
     /// it is still the SAME OBJECT the caller's `entry_token` was minted for.
@@ -1024,6 +1086,10 @@ pub enum QueryResult {
     OpenOutcomes(Vec<OpenAttempt>),
     /// Answers [`Query::DiscoveredLocations`].
     DiscoveredLocations(DiscoveredLocations),
+    /// Answers [`Query::NetworkCatalogue`].
+    NetworkCatalogue(CatalogueResult),
+    /// Answers [`Query::DiscoveryStatus`].
+    DiscoveryStatus(DiscoveryStatusSnapshot),
     /// Answers [`Query::SmbMountAssistance`].
     SmbMountAssistance(SmbMountAssistance),
     /// Answers [`Query::TabHistory`].

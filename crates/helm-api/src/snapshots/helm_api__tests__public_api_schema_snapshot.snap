@@ -936,6 +936,36 @@ expression: rendered
         }
       }
     },
+    "CatalogueCapabilities": {
+      "description": "What Helm may offer for a row, with a reason whenever it may not.",
+      "type": "object",
+      "required": [
+        "browsable_server",
+        "connect_supported",
+        "disconnect_supported"
+      ],
+      "properties": {
+        "browsable_server": {
+          "description": "The endpoint's server can be browsed for shares.",
+          "type": "boolean"
+        },
+        "connect_supported": {
+          "description": "Helm itself can connect to this endpoint.",
+          "type": "boolean"
+        },
+        "disconnect_supported": {
+          "description": "At least one listed mount can be disconnected through the OS.",
+          "type": "boolean"
+        },
+        "reason": {
+          "description": "Short actionable explanation when a capability is missing.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
     "CatalogueMount": {
       "description": "One concrete mount of a share, so a chooser can offer an explicit choice.",
       "type": "object",
@@ -968,6 +998,254 @@ expression: rendered
         "root": {
           "description": "Mount root as the OS reports it.",
           "type": "string"
+        }
+      }
+    },
+    "CatalogueProtocol": {
+      "description": "What a catalogue row speaks, and therefore what Helm may offer for it.",
+      "oneOf": [
+        {
+          "description": "SMB endpoint (server or exact share).",
+          "type": "string",
+          "enum": [
+            "smb"
+          ]
+        },
+        {
+          "description": "SFTP endpoint Helm can connect to itself.",
+          "type": "string",
+          "enum": [
+            "sftp"
+          ]
+        },
+        {
+          "description": "Advisory service the operating system must mount.",
+          "type": "string",
+          "enum": [
+            "os_mount"
+          ]
+        },
+        {
+          "description": "Advisory service that needs an external client.",
+          "type": "string",
+          "enum": [
+            "external"
+          ]
+        }
+      ]
+    },
+    "CatalogueQuery": {
+      "description": "One bounded catalogue page request.",
+      "type": "object",
+      "properties": {
+        "filter": {
+          "description": "Case-insensitive filter over label/host/share, applied before paging.",
+          "default": "",
+          "type": "string"
+        },
+        "generation": {
+          "description": "Generation the caller paged against, when re-anchoring matters.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "len": {
+          "description": "Rows requested; absent means [`CATALOGUE_DEFAULT_LEN`], zero means counts only.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "offset": {
+          "description": "First matched row to return.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "CatalogueResult": {
+      "description": "A page, or a refusal to mix pages from incompatible snapshots.",
+      "oneOf": [
+        {
+          "description": "The requested page.",
+          "type": "object",
+          "required": [
+            "generation",
+            "matched_total",
+            "offset",
+            "retained_total",
+            "rows",
+            "status",
+            "truncated",
+            "view"
+          ],
+          "properties": {
+            "generation": {
+              "description": "Membership/order generation; changes whenever the retained rows change.",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "matched_total": {
+              "description": "Rows matching the filter within retained data.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "offset": {
+              "description": "Offset this page starts at.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "retained_total": {
+              "description": "Rows retained for this view before filtering.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "rows": {
+              "description": "The page itself; empty when `len` was zero.",
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/CatalogueRow"
+              }
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "window"
+              ]
+            },
+            "truncated": {
+              "description": "Source caches were capped, so matches may exist outside retained data.",
+              "type": "boolean"
+            },
+            "view": {
+              "description": "Which retained group this page came from.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/NetworkRouteView"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "description": "The caller's generation is stale; re-anchor against `generation`.",
+          "type": "object",
+          "required": [
+            "generation",
+            "status"
+          ],
+          "properties": {
+            "generation": {
+              "description": "Current generation to page against.",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "re_anchor"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "CatalogueRow": {
+      "description": "One justified endpoint, with its independent facts kept separate.",
+      "type": "object",
+      "required": [
+        "address",
+        "capabilities",
+        "host",
+        "id",
+        "label",
+        "mounts",
+        "observation",
+        "protocol",
+        "saved_nicknames"
+      ],
+      "properties": {
+        "address": {
+          "description": "Full canonical address for details and copy.",
+          "type": "string"
+        },
+        "capabilities": {
+          "description": "What Helm may offer for this row.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/CatalogueCapabilities"
+            }
+          ]
+        },
+        "host": {
+          "description": "Canonical host spelling.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Stable id derived from canonical identity — never from position or label.",
+          "type": "string"
+        },
+        "label": {
+          "description": "Display label only; identity never joins on it.",
+          "type": "string"
+        },
+        "mounts": {
+          "description": "Every current mount instance of this endpoint.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CatalogueMount"
+          }
+        },
+        "observation": {
+          "description": "Discovery observation state.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ObservationState"
+            }
+          ]
+        },
+        "observed_at_ms": {
+          "description": "Monotonic workspace clock reading (ms) of the last observation.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "protocol": {
+          "description": "Protocol classification.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/CatalogueProtocol"
+            }
+          ]
+        },
+        "saved_nicknames": {
+          "description": "Every saved nickname that names this exact endpoint.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "share": {
+          "description": "Exact share name, for share-level rows.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -2152,6 +2430,30 @@ expression: rendered
         }
       }
     },
+    "DiscoveryCompletion": {
+      "description": "One finished round handed to the subscriber that asked for it.",
+      "type": "object",
+      "required": [
+        "round",
+        "status"
+      ],
+      "properties": {
+        "round": {
+          "description": "The round this completion describes.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "status": {
+          "description": "How that round ended.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/DiscoveryStatus"
+            }
+          ]
+        }
+      }
+    },
     "DiscoveryError": {
       "description": "One typed partial browse failure. Successful candidates remain available beside these errors in the same [`DiscoveredLocations`] snapshot.",
       "type": "object",
@@ -2165,6 +2467,225 @@ expression: rendered
         },
         "service_type": {
           "type": "string"
+        }
+      }
+    },
+    "DiscoveryObservation": {
+      "description": "One retained endpoint observation, with the rounds and clock readings that bracket it. Never an inferred \"online\".",
+      "type": "object",
+      "required": [
+        "candidate",
+        "first_seen_ms",
+        "first_seen_round",
+        "last_seen_ms",
+        "last_seen_round"
+      ],
+      "properties": {
+        "candidate": {
+          "description": "Latest candidate mapping for this endpoint.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/DiscoveredLocationCandidate"
+            }
+          ]
+        },
+        "first_seen_ms": {
+          "description": "Workspace-clock milliseconds at the first observation.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "first_seen_round": {
+          "description": "Round this endpoint was first observed in.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "last_seen_ms": {
+          "description": "Workspace-clock milliseconds at the latest observation.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "last_seen_round": {
+          "description": "Latest round this endpoint was observed in.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "DiscoveryStatus": {
+      "description": "What the shared discovery worker is doing, and how the last round ended.\n\nThese stay distinct on the wire for the same reason core keeps them apart: an empty success is not a failure, a partial failure is not an outage, and a missing helper is not an empty network.",
+      "oneOf": [
+        {
+          "description": "Discovery has not run yet in this workspace.",
+          "type": "object",
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "idle"
+              ]
+            }
+          }
+        },
+        {
+          "description": "A bounded round is in flight.",
+          "type": "object",
+          "required": [
+            "since_ms",
+            "state"
+          ],
+          "properties": {
+            "since_ms": {
+              "description": "Workspace-clock milliseconds the round started at.",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "looking"
+              ]
+            }
+          }
+        },
+        {
+          "description": "The round finished with no failures.",
+          "type": "object",
+          "required": [
+            "at_ms",
+            "empty",
+            "state"
+          ],
+          "properties": {
+            "at_ms": {
+              "description": "Workspace-clock milliseconds the round finished at.",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "empty": {
+              "description": "True when the round observed nothing — a success, not an outage.",
+              "type": "boolean"
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "complete"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Some service types failed; the rest succeeded and are retained.",
+          "type": "object",
+          "required": [
+            "at_ms",
+            "errors",
+            "state"
+          ],
+          "properties": {
+            "at_ms": {
+              "description": "Workspace-clock milliseconds the round finished at.",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "errors": {
+              "description": "The typed failures that round reported.",
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/DiscoveryError"
+              }
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "partial"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Nothing could be browsed and nothing is retained — a missing helper.",
+          "type": "object",
+          "required": [
+            "at_ms",
+            "reason",
+            "state"
+          ],
+          "properties": {
+            "at_ms": {
+              "description": "Workspace-clock milliseconds the round finished at.",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "reason": {
+              "description": "Short actionable explanation.",
+              "type": "string"
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "unavailable"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "DiscoveryStatusSnapshot": {
+      "description": "The authoritative bounded discovery snapshot — answers [`crate::Query::DiscoveryStatus`].\n\nEvents stay invalidation-shaped (`Event::LocationsChanged` carries only a generation): a client that missed one re-reads this snapshot and recovers the current facts with no replay.",
+      "type": "object",
+      "required": [
+        "observations",
+        "round",
+        "status",
+        "truncated"
+      ],
+      "properties": {
+        "completion": {
+          "description": "The asking subscriber's finished round, delivered exactly once. Absent when the caller named no subscriber, abandoned its interest, or has already collected the round.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DiscoveryCompletion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observations": {
+          "description": "Retained observations, bounded by the workspace's discovery cap.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DiscoveryObservation"
+          }
+        },
+        "round": {
+          "description": "Number of completed rounds; zero means discovery has never run.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "status": {
+          "description": "What the worker is doing, and how the last round ended.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/DiscoveryStatus"
+            }
+          ]
+        },
+        "truncated": {
+          "description": "True only when endpoints were actually dropped by that cap.",
+          "type": "boolean"
         }
       }
     },
@@ -3784,6 +4305,32 @@ expression: rendered
         }
       }
     },
+    "ObservationState": {
+      "description": "How discovery has observed this endpoint. Never an inferred \"online\".",
+      "oneOf": [
+        {
+          "description": "Present in the latest completed discovery round.",
+          "type": "string",
+          "enum": [
+            "found_nearby"
+          ]
+        },
+        {
+          "description": "Retained from an earlier round; not in the latest one.",
+          "type": "string",
+          "enum": [
+            "previously_seen"
+          ]
+        },
+        {
+          "description": "Discovery has never observed this endpoint.",
+          "type": "string",
+          "enum": [
+            "not_observed"
+          ]
+        }
+      ]
+    },
     "OpenAttempt": {
       "description": "One finished asynchronous open, reported exactly once.\n\nThe OS mount wait runs off the workspace lock, so the command that started it returns before the operating system answers. This is how that answer — including a refusal the user must see — reaches a frontend: an address (`pane`/`tab`/`host`/`share`) plus the outcome, read through [`Query::OpenOutcomes`] after a `LocationsChanged` invalidation.",
       "type": "object",
@@ -4789,6 +5336,61 @@ expression: rendered
           ]
         },
         {
+          "description": "One bounded page of the network catalogue for `view` — see [`CatalogueQuery`] / [`CatalogueResult`]. Default 64 rows, maximum [`CATALOGUE_MAX_LEN`], `len: 0` is a count-only read, and an oversize request is refused with [`ApiErrorKind::WindowLenExceeded`] before any source is read. A `generation` the workspace no longer shares answers [`CatalogueResult::ReAnchor`] — data, not an error, because the caller still needs a generation to page against.\n\nPerforms no network or capacity I/O: it reads already-cached facts. Requires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).",
+          "type": "object",
+          "required": [
+            "NetworkCatalogue"
+          ],
+          "properties": {
+            "NetworkCatalogue": {
+              "type": "object",
+              "required": [
+                "view"
+              ],
+              "properties": {
+                "query": {
+                  "default": {
+                    "filter": "",
+                    "offset": 0
+                  },
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/CatalogueQuery"
+                    }
+                  ]
+                },
+                "view": {
+                  "$ref": "#/definitions/NetworkRouteView"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The authoritative bounded discovery snapshot — status, round, observation timestamps and truncation (see [`DiscoveryStatusSnapshot`]).\n\n`subscriber` names the view asking, and is how a finished round reaches its caller: answering this query collects that subscriber's completion exactly once into `completion` (the drain path for `locations.refresh_discovery`, mirroring how `Query::NetworkShares` drains finished share browses). Omit it for a plain read.\n\nRequires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).",
+          "type": "object",
+          "required": [
+            "DiscoveryStatus"
+          ],
+          "properties": {
+            "DiscoveryStatus": {
+              "type": "object",
+              "properties": {
+                "subscriber": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Re-derive the object-identity token for the row at `index` in `tab` under the claimed listing `generation`/`source_id`, and answer whether it is still the SAME OBJECT the caller's `entry_token` was minted for.\n\nThis is the read-only \"is this captured row still the same object\" question. A matching basename, a matching index, or even a matching `EntryId` is never enough on its own: a freed slot is recycled by the next insert and the object that lands in it can wear the same name at the same position. The token carries the provider's `object_identity` when one exists and the slot's insert stamp otherwise, so a replacement mints a different token and this answers `same_object: false`.\n\nA stale `generation`/`source_id` answers `false` rather than resolving a superseded slot.\n\nA `&self` read: it places no cursor, writes no selection and does not reset the keyboard-range session — unlike `select.context_prepare`, the mutating command this replaced on the refresh reconciliation path.\n\nRequires a live workspace; an unknown `tab` is [`ApiErrorKind::UnknownTab`].",
           "type": "object",
           "required": [
@@ -5054,6 +5656,32 @@ expression: rendered
           "properties": {
             "DiscoveredLocations": {
               "$ref": "#/definitions/DiscoveredLocations"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::NetworkCatalogue`].",
+          "type": "object",
+          "required": [
+            "NetworkCatalogue"
+          ],
+          "properties": {
+            "NetworkCatalogue": {
+              "$ref": "#/definitions/CatalogueResult"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::DiscoveryStatus`].",
+          "type": "object",
+          "required": [
+            "DiscoveryStatus"
+          ],
+          "properties": {
+            "DiscoveryStatus": {
+              "$ref": "#/definitions/DiscoveryStatusSnapshot"
             }
           },
           "additionalProperties": false

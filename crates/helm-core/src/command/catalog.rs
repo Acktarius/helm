@@ -48,15 +48,15 @@
 
 use super::args::{
     ClipboardCaptureArgs, ClipboardOfferLostArgs, ConnectionsConnectArgs, ConnectionsDeleteArgs,
-    ConnectionsSaveArgs, CursorToArgs, DeletePermanentArgs, FileActivateArgs, FileEditArgs,
-    FileOpenSystemArgs, FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs,
-    LocationsBrowseSharesArgs, LocationsConnectArgs, LocationsDisconnectArgs,
-    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
-    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, RenameArgs,
-    SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs,
-    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, TrashArgs,
-    ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs,
-    ViewSetModeArgs, ViewTargetArgs,
+    ConnectionsSaveArgs, CursorToArgs, DeletePermanentArgs, DiscoverySubscriberArgs,
+    FileActivateArgs, FileEditArgs, FileOpenSystemArgs, FindJumpArgs, FindStartArgs,
+    HotlistTargetArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
+    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
+    LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
+    RenameArgs, SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs,
+    SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs,
+    TabCloseArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs,
+    ViewSearchNavigateArgs, ViewSetModeArgs, ViewTargetArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 
@@ -691,6 +691,21 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         CommandMeta::new::<LocationsDiscoverArgs>(
             CommandId::new("locations.discover"),
             "Discover LAN Services",
+            Category::Navigation,
+            None,
+        ),
+        // Explicit Refresh / Stop search for one view of the Nearby
+        // catalogue. Refreshes coalesce into the one in-flight round; a stop
+        // detaches only the naming view's interest.
+        CommandMeta::new::<DiscoverySubscriberArgs>(
+            CommandId::new("locations.refresh_discovery"),
+            "Refresh Nearby Discovery",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<DiscoverySubscriberArgs>(
+            CommandId::new("locations.stop_discovery"),
+            "Stop Nearby Discovery Search",
             Category::Navigation,
             None,
         ),

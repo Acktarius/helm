@@ -1079,6 +1079,30 @@ fn handle_query_core(
                 discovered_locations_snapshot(workspace),
             ))
         }
+        // Reads already-cached facts only: no probe, no drive refresh, no SMB
+        // browse — so opening a switcher can never cost network or capacity
+        // I/O. The bound is checked inside `Workspace::network_catalogue`,
+        // before any source is materialised.
+        Query::NetworkCatalogue { view, query } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::NetworkCatalogue(
+                workspace.network_catalogue(view, &query)?,
+            ))
+        }
+        // The authoritative discovery snapshot, and the runtime drain for
+        // `locations.refresh_discovery`: naming a subscriber collects that
+        // view's finished round exactly once, exactly as this function's
+        // `Query::NetworkShares` arm drains finished share browses before
+        // answering. Events stay invalidation-shaped; this read recovers the
+        // current facts for a client that missed one.
+        Query::DiscoveryStatus { subscriber } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            let completion = subscriber
+                .and_then(|id| workspace.take_discovery_completion(crate::SubscriberId(id)));
+            Ok(QueryResult::DiscoveryStatus(discovery_status_snapshot(
+                workspace, completion,
+            )))
+        }
         Query::SmbMountAssistance(request) => {
             let plan = helm_platform::smb_mount::plan_smb_mount(&request.host, &request.share)
                 .map_err(|err| CoreError::InvalidArguments {
@@ -1807,34 +1831,100 @@ fn discovered_locations_snapshot(workspace: &Workspace) -> DiscoveredLocations {
         candidates: snapshot
             .candidates
             .iter()
-            .map(|candidate| ApiDiscoveredLocationCandidate {
-                instance_name: candidate.instance_name.clone(),
-                service_type: candidate.service_type.clone(),
-                host: candidate.host.clone(),
-                port: candidate.port,
-                kind: match candidate.kind {
-                    crate::DiscoveredKind::Smb => ApiDiscoveredKind::Smb,
-                    crate::DiscoveredKind::Sftp => ApiDiscoveredKind::Sftp,
-                    crate::DiscoveredKind::OsMount => ApiDiscoveredKind::OsMount,
-                    crate::DiscoveredKind::External => ApiDiscoveredKind::External,
-                },
-                location_id: candidate.location_id.clone(),
-                hint: candidate.hint.clone(),
-            })
+            .map(to_api_discovered_candidate)
             .collect(),
-        errors: snapshot
-            .errors
+        errors: snapshot.errors.iter().map(to_api_discovery_error).collect(),
+    }
+}
+
+/// One core discovery candidate as its wire twin — shared by
+/// [`Query::DiscoveredLocations`] and [`Query::DiscoveryStatus`], so the two
+/// reads can never describe the same endpoint differently.
+fn to_api_discovered_candidate(
+    candidate: &crate::locations::DiscoveredLocationCandidate,
+) -> ApiDiscoveredLocationCandidate {
+    ApiDiscoveredLocationCandidate {
+        instance_name: candidate.instance_name.clone(),
+        service_type: candidate.service_type.clone(),
+        host: candidate.host.clone(),
+        port: candidate.port,
+        kind: match candidate.kind {
+            crate::DiscoveredKind::Smb => ApiDiscoveredKind::Smb,
+            crate::DiscoveredKind::Sftp => ApiDiscoveredKind::Sftp,
+            crate::DiscoveredKind::OsMount => ApiDiscoveredKind::OsMount,
+            crate::DiscoveredKind::External => ApiDiscoveredKind::External,
+        },
+        location_id: candidate.location_id.clone(),
+        hint: candidate.hint.clone(),
+    }
+}
+
+/// Map one core discovery round status onto its wire twin.
+fn to_api_discovery_status(status: &crate::DiscoveryRoundStatus) -> helm_api::DiscoveryStatus {
+    match status {
+        crate::DiscoveryRoundStatus::Idle => helm_api::DiscoveryStatus::Idle,
+        crate::DiscoveryRoundStatus::Looking { since_ms } => helm_api::DiscoveryStatus::Looking {
+            since_ms: *since_ms,
+        },
+        crate::DiscoveryRoundStatus::Complete { at_ms, empty } => {
+            helm_api::DiscoveryStatus::Complete {
+                at_ms: *at_ms,
+                empty: *empty,
+            }
+        }
+        crate::DiscoveryRoundStatus::Partial { at_ms, errors } => {
+            helm_api::DiscoveryStatus::Partial {
+                at_ms: *at_ms,
+                errors: errors.iter().map(to_api_discovery_error).collect(),
+            }
+        }
+        crate::DiscoveryRoundStatus::Unavailable { at_ms, reason } => {
+            helm_api::DiscoveryStatus::Unavailable {
+                at_ms: *at_ms,
+                reason: reason.clone(),
+            }
+        }
+    }
+}
+
+fn to_api_discovery_error(error: &helm_platform::discovery::DiscoveryError) -> ApiDiscoveryError {
+    match error {
+        helm_platform::discovery::DiscoveryError::BrowseFailed {
+            service_type,
+            reason,
+        } => ApiDiscoveryError {
+            service_type: service_type.clone(),
+            reason: reason.clone(),
+        },
+    }
+}
+
+/// The bounded discovery snapshot answering [`Query::DiscoveryStatus`], with
+/// the asking subscriber's already-collected `completion` attached.
+fn discovery_status_snapshot(
+    workspace: &Workspace,
+    completion: Option<crate::DiscoveryCompletion>,
+) -> helm_api::DiscoveryStatusSnapshot {
+    let observations = workspace.discovery_observations();
+    helm_api::DiscoveryStatusSnapshot {
+        round: observations.round,
+        status: to_api_discovery_status(&observations.status),
+        observations: observations
+            .retained
             .iter()
-            .map(|error| match error {
-                helm_platform::discovery::DiscoveryError::BrowseFailed {
-                    service_type,
-                    reason,
-                } => ApiDiscoveryError {
-                    service_type: service_type.clone(),
-                    reason: reason.clone(),
-                },
+            .map(|seen| helm_api::DiscoveryObservation {
+                candidate: to_api_discovered_candidate(&seen.candidate),
+                first_seen_round: seen.first_seen_round,
+                last_seen_round: seen.last_seen_round,
+                first_seen_ms: seen.first_seen_ms,
+                last_seen_ms: seen.last_seen_ms,
             })
             .collect(),
+        truncated: observations.truncated,
+        completion: completion.map(|completion| helm_api::DiscoveryCompletion {
+            round: completion.round,
+            status: to_api_discovery_status(&completion.status),
+        }),
     }
 }
 

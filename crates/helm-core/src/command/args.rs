@@ -1018,6 +1018,18 @@ fn default_discover_timeout_ms() -> u64 {
     2000
 }
 
+/// Which view holds (or drops) refresh interest in the shared discovery
+/// worker — `locations.refresh_discovery` / `locations.stop_discovery`.
+///
+/// The id identifies one *view*, not a user: two panes watching Nearby hold
+/// two subscriptions, so one pressing Stop search cannot cancel the other's
+/// round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DiscoverySubscriberArgs {
+    /// Caller-chosen, workspace-local view id.
+    pub subscriber: u64,
+}
+
 fn default_connection_kind() -> String {
     "sftp".to_owned()
 }

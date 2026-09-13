@@ -9,7 +9,7 @@
       "writes": "Tab route, catalogue cursor, bounded back/forward history and route generation",
       "reads": "Invoking pane/tab identity and current file state",
       "uiConsumer": "Desktop pane, CLI workspace session and TUI route presentation",
-      "evidence": "Planned: route regression tests and CLI workspace_network_browser product test; not yet executed"
+      "evidence": "cargo test -p helm-core --test network_browser_regressions and apps/helm-cli/tests/workspace_network_browser.rs (route identity, sibling preservation, typed file-command refusal) — executed, exit 0"
     },
     {
       "capability": "Version-2 session migration and reversible atomic persistence",
@@ -27,7 +27,7 @@
       "writes": "Bounded endpoint observations, generation, status and timestamps",
       "reads": "Saved endpoints, exact mounted instances and discovery observations",
       "uiConsumer": "Locations switcher, Network/Server panes and CLI catalogue windows",
-      "evidence": "Planned: catalogue bounds/identity fixtures and CLI product test; not yet executed"
+      "evidence": "cargo test -p helm-core --test network_catalogue, --test discovery_observations, --test network_api_surface and apps/helm-cli/tests/workspace_network_browser.rs (bounds, count-only, filter, generation, discovery status) — executed, exit 0"
     },
     {
       "capability": "Off-lock share browse and stale navigation protection",
@@ -36,7 +36,7 @@
       "writes": "Known share cache and guarded target-tab navigation",
       "reads": "Canonical host/request generation and captured pane/tab/route intent",
       "uiConsumer": "Server share rows, exact mount chooser and CLI commands",
-      "evidence": "Planned: held-browse regression, distinct marker CLI/native product tests; not yet executed"
+      "evidence": "cargo test -p helm-core --test share_browse_generations, --test open_intent_guards and apps/helm-cli/tests/workspace_network_browser.rs (distinct Storage/Public markers, ambiguous mount choice) — executed, exit 0"
     },
     {
       "capability": "Compact desktop switcher and network browsing acceptance",
@@ -44,7 +44,7 @@
       "runtimeOwner": "Locations command, pane route renderer and existing Tauri command/query bridge",
       "writes": "Core routes through shared commands and local focus/menu state",
       "reads": "Authoritative catalogue windows, route capabilities and existing editor handoffs",
-      "uiConsumer": "N01\u2013N05, N17, N19, N22 in Daylight/Night and narrow variants",
+      "uiConsumer": "N01–N05, N17, N19, N22 in Daylight/Night and narrow variants",
       "evidence": "design/workspace-refresh/evidence/workspace-network-browser/README.md: planned acceptance only; native run pending"
     }
   ]

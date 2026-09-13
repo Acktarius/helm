@@ -147,3 +147,90 @@ pub enum CatalogueResult {
         generation: u64,
     },
 }
+
+/// What the shared discovery worker is doing, and how the last round ended.
+///
+/// These stay distinct on the wire for the same reason core keeps them apart:
+/// an empty success is not a failure, a partial failure is not an outage, and
+/// a missing helper is not an empty network.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DiscoveryStatus {
+    /// Discovery has not run yet in this workspace.
+    #[default]
+    Idle,
+    /// A bounded round is in flight.
+    Looking {
+        /// Workspace-clock milliseconds the round started at.
+        since_ms: u64,
+    },
+    /// The round finished with no failures.
+    Complete {
+        /// Workspace-clock milliseconds the round finished at.
+        at_ms: u64,
+        /// True when the round observed nothing — a success, not an outage.
+        empty: bool,
+    },
+    /// Some service types failed; the rest succeeded and are retained.
+    Partial {
+        /// Workspace-clock milliseconds the round finished at.
+        at_ms: u64,
+        /// The typed failures that round reported.
+        errors: Vec<crate::DiscoveryError>,
+    },
+    /// Nothing could be browsed and nothing is retained — a missing helper.
+    Unavailable {
+        /// Workspace-clock milliseconds the round finished at.
+        at_ms: u64,
+        /// Short actionable explanation.
+        reason: String,
+    },
+}
+
+/// One retained endpoint observation, with the rounds and clock readings that
+/// bracket it. Never an inferred "online".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DiscoveryObservation {
+    /// Latest candidate mapping for this endpoint.
+    pub candidate: crate::DiscoveredLocationCandidate,
+    /// Round this endpoint was first observed in.
+    pub first_seen_round: u64,
+    /// Latest round this endpoint was observed in.
+    pub last_seen_round: u64,
+    /// Workspace-clock milliseconds at the first observation.
+    pub first_seen_ms: u64,
+    /// Workspace-clock milliseconds at the latest observation.
+    pub last_seen_ms: u64,
+}
+
+/// One finished round handed to the subscriber that asked for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DiscoveryCompletion {
+    /// The round this completion describes.
+    pub round: u64,
+    /// How that round ended.
+    pub status: DiscoveryStatus,
+}
+
+/// The authoritative bounded discovery snapshot — answers
+/// [`crate::Query::DiscoveryStatus`].
+///
+/// Events stay invalidation-shaped (`Event::LocationsChanged` carries only a
+/// generation): a client that missed one re-reads this snapshot and recovers
+/// the current facts with no replay.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DiscoveryStatusSnapshot {
+    /// Number of completed rounds; zero means discovery has never run.
+    pub round: u64,
+    /// What the worker is doing, and how the last round ended.
+    pub status: DiscoveryStatus,
+    /// Retained observations, bounded by the workspace's discovery cap.
+    pub observations: Vec<DiscoveryObservation>,
+    /// True only when endpoints were actually dropped by that cap.
+    pub truncated: bool,
+    /// The asking subscriber's finished round, delivered exactly once.
+    /// Absent when the caller named no subscriber, abandoned its interest, or
+    /// has already collected the round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion: Option<DiscoveryCompletion>,
+}

@@ -569,6 +569,25 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             Ok(())
         },
     )?;
+    // Explicit Refresh: one coalesced bounded round for this view. The
+    // finished round is collected by `Query::DiscoveryStatus { subscriber }`
+    // — the named host drain path, the same arrangement
+    // `Query::NetworkShares` uses for finished share browses.
+    registry.attach_handler::<crate::command::DiscoverySubscriberArgs, _>(
+        CommandId::new("locations.refresh_discovery"),
+        |ws, args: crate::command::DiscoverySubscriberArgs| {
+            ws.request_discovery_refresh(crate::SubscriberId(args.subscriber))
+        },
+    )?;
+    // Stop search: drops only this view's interest. Every other subscriber
+    // still receives the round, and workspace discovery keeps running.
+    registry.attach_handler::<crate::command::DiscoverySubscriberArgs, _>(
+        CommandId::new("locations.stop_discovery"),
+        |ws, args: crate::command::DiscoverySubscriberArgs| {
+            ws.stop_discovery_interest(crate::SubscriberId(args.subscriber));
+            Ok(())
+        },
+    )?;
 
     registry.attach_handler::<NoArgs, _>(CommandId::new("connections.list"), |ws, NoArgs| {
         let _ = ws.list_saved_connections()?;

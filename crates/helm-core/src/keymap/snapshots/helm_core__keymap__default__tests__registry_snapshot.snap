@@ -1718,6 +1718,48 @@ expression: rendered
     "bindings": []
   },
   {
+    "id": "locations.refresh_discovery",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Which view holds (or drops) refresh interest in the shared discovery worker — `locations.refresh_discovery` / `locations.stop_discovery`.\n\nThe id identifies one *view*, not a user: two panes watching Nearby hold two subscriptions, so one pressing Stop search cannot cancel the other's round.",
+      "properties": {
+        "subscriber": {
+          "description": "Caller-chosen, workspace-local view id.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "subscriber"
+      ],
+      "title": "DiscoverySubscriberArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "locations.stop_discovery",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Which view holds (or drops) refresh interest in the shared discovery worker — `locations.refresh_discovery` / `locations.stop_discovery`.\n\nThe id identifies one *view*, not a user: two panes watching Nearby hold two subscriptions, so one pressing Stop search cannot cancel the other's round.",
+      "properties": {
+        "subscriber": {
+          "description": "Caller-chosen, workspace-local view id.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "subscriber"
+      ],
+      "title": "DiscoverySubscriberArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
     "id": "nav.enter",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",

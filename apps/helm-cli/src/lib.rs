@@ -951,6 +951,8 @@ Stdin grammar:
   query selection|cursor|path|listing-status <left|right>
   query locations
   query network-shares
+  query network-catalogue <saved|nearby> [--filter S] [--offset N] [--len N] [--generation G]
+  query discovery-status [--subscriber N]
   query connections
   query hotlist|find|view|quick-view|tab-history|session
 
@@ -972,6 +974,11 @@ Pane directives require the literal side `left` or `right`."
         /// enumeration. See [`load_drives_fixture`].
         #[arg(long, value_name = "FILE")]
         drives_fixture: Option<PathBuf>,
+        /// Injectable network seams — see [`WorkspaceFixtures`]. Boxed so two
+        /// more optional paths do not push this already-wide variant past
+        /// Clippy's enum-size budget.
+        #[command(flatten)]
+        fixtures: Box<WorkspaceFixtures>,
         /// `dev-fixtures` only: open a FakeVfs workspace whose subdirectory
         /// `NAME` hangs forever inside `list` (models a dead NAS mount). Parent
         /// listing stays fast; entering `NAME` trips listing deadlines.
@@ -1680,6 +1687,7 @@ fn run_main_inner() -> Result<(), CliError> {
             root,
             queue,
             drives_fixture,
+            fixtures,
             hang_list,
             sftp_host,
             sftp_port,
@@ -1721,6 +1729,7 @@ fn run_main_inner() -> Result<(), CliError> {
                 &root,
                 queue.as_deref(),
                 drives_fixture.as_deref(),
+                &fixtures,
                 hang_list.as_deref(),
                 &sftp,
                 &connections,
@@ -2407,6 +2416,79 @@ impl DriveProbe for FixtureDriveProbe {
 /// requires `access_error`; `unknown` may include one to represent an
 /// inconclusive inspection. Used by `helm-cli workspace --drives-fixture`
 /// so product-loop / CI never needs a real NAS mount.
+/// SMB service backed by a fixture map, for the headless product loop.
+///
+/// Deterministic rather than scripted one-shot answers: a product test browses
+/// the same host more than once, and a queue that empties would turn the second
+/// browse into a failure that has nothing to do with the behaviour under test.
+/// An unknown host still fails closed, exactly as the real service does when a
+/// server cannot be reached.
+struct FixtureSmbNetwork {
+    /// Canonical host → the shares that host advertises.
+    hosts: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+impl helm_platform::smb_network::SmbNetwork for FixtureSmbNetwork {
+    fn capabilities(&self) -> helm_platform::smb_network::SmbCapabilities {
+        helm_platform::smb_network::SmbCapabilities {
+            browse: true,
+            disconnect: false,
+            reason: Some("fixture SMB service does not unmount".to_owned()),
+        }
+    }
+
+    fn browse(
+        &self,
+        host: &str,
+        _request: &helm_platform::smb_network::SmbRequest,
+    ) -> Result<
+        helm_platform::smb_network::SmbBrowseResult,
+        helm_platform::smb_network::SmbNetworkError,
+    > {
+        let key = host.trim_end_matches('.').to_ascii_lowercase();
+        let shares = self
+            .hosts
+            .get(&key)
+            .ok_or(helm_platform::smb_network::SmbNetworkError::Failed)?;
+        Ok(helm_platform::smb_network::SmbBrowseResult {
+            shares: shares
+                .iter()
+                .filter_map(|share| helm_platform::drives::SmbIdentity::new(host, share))
+                .collect(),
+            truncated: false,
+        })
+    }
+
+    fn disconnect(
+        &self,
+        _target: &helm_platform::smb_network::SmbMountTarget,
+        _request: &helm_platform::smb_network::SmbRequest,
+    ) -> Result<(), helm_platform::smb_network::SmbNetworkError> {
+        Err(helm_platform::smb_network::SmbNetworkError::Unsupported {
+            reason: "fixture SMB service does not unmount".to_owned(),
+        })
+    }
+}
+
+/// Load `{ "host": ["Share", …] }` into a [`FixtureSmbNetwork`].
+fn load_smb_fixture(path: &Path) -> Result<FixtureSmbNetwork, CliError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| CliError::Msg(format!("cannot read SMB fixture {}: {e}", path.display())))?;
+    let raw: std::collections::BTreeMap<String, Vec<String>> = serde_json::from_str(&text)
+        .map_err(|e| {
+            CliError::Msg(format!(
+                "invalid SMB fixture {} (expected {{\"host\": [\"Share\", …]}}): {e}",
+                path.display()
+            ))
+        })?;
+    Ok(FixtureSmbNetwork {
+        hosts: raw
+            .into_iter()
+            .map(|(host, shares)| (host.trim_end_matches('.').to_ascii_lowercase(), shares))
+            .collect(),
+    })
+}
+
 fn load_drives_fixture(path: &Path) -> Result<DriveCache, CliError> {
     let text = std::fs::read_to_string(path).map_err(|e| {
         CliError::Msg(format!(
@@ -3643,6 +3725,17 @@ enum Directive {
     /// typed partial errors via [`Query::DiscoveredLocations`]. This read
     /// never starts another discovery browse.
     QueryDiscoveredLocations,
+    /// `query network-catalogue <saved|nearby> [--filter S] [--offset N]
+    /// [--len N] [--generation G]`: print one bounded catalogue page (or the
+    /// re-anchor answer) from [`Query::NetworkCatalogue`] as one JSON line.
+    QueryNetworkCatalogue {
+        view: helm_api::NetworkRouteView,
+        query: helm_api::CatalogueQuery,
+    },
+    /// `query discovery-status [--subscriber N]`: print the authoritative
+    /// discovery snapshot from [`Query::DiscoveryStatus`] as one JSON line.
+    /// Naming a subscriber also collects that view's finished round.
+    QueryDiscoveryStatus { subscriber: Option<u64> },
     /// `query network-shares`: print cached SMB server/share controls as JSON.
     QueryNetworkShares,
     /// `query pane-chrome <pane>`: resolve the pane's opaque active tab and
@@ -3685,6 +3778,89 @@ fn parse_pane(text: &str) -> Result<PaneSide, CliError> {
             "unknown pane `{other}` (expected `left` or `right`)"
         ))),
     }
+}
+
+/// `<saved|nearby> [--filter S] [--offset N] [--len N] [--generation G]`.
+///
+/// `len` stays optional on purpose: omitting it asks for the API's own default
+/// window, which is a different request from naming that number here.
+fn parse_network_catalogue(rest: &str) -> Result<Directive, CliError> {
+    let mut tokens = rest.split_whitespace();
+    let view = match tokens.next() {
+        Some("saved") => helm_api::NetworkRouteView::SavedConnected,
+        Some("nearby") => helm_api::NetworkRouteView::Nearby,
+        other => {
+            return Err(CliError::Msg(format!(
+                "query network-catalogue needs a view `saved` or `nearby` (got {other:?})"
+            )))
+        }
+    };
+    let mut query = helm_api::CatalogueQuery::default();
+    while let Some(flag) = tokens.next() {
+        let value = tokens.next().ok_or_else(|| {
+            CliError::Msg(format!("query network-catalogue: `{flag}` needs a value"))
+        })?;
+        let number = |what: &str| -> Result<u64, CliError> {
+            value.parse::<u64>().map_err(|_| {
+                CliError::Msg(format!(
+                    "query network-catalogue: `{what}` needs a number (got `{value}`)"
+                ))
+            })
+        };
+        // Parsed at the width the API actually carries. Casting a `u64` here
+        // would wrap an oversize `--len` into an in-bounds one and quietly
+        // defeat the very bound `Query::NetworkCatalogue` refuses on.
+        let window = |what: &str| -> Result<u32, CliError> {
+            value.parse::<u32>().map_err(|_| {
+                CliError::Msg(format!(
+                    "query network-catalogue: `{what}` needs a number that fits a \
+                     32-bit window (got `{value}`)"
+                ))
+            })
+        };
+        match flag {
+            "--filter" => query.filter = value.to_owned(),
+            "--offset" => query.offset = window("--offset")?,
+            "--len" => query.len = Some(window("--len")?),
+            "--generation" => query.generation = Some(number("--generation")?),
+            other => {
+                return Err(CliError::Msg(format!(
+                    "query network-catalogue: unknown flag `{other}` (expected \
+                     `--filter`, `--offset`, `--len` or `--generation`)"
+                )))
+            }
+        }
+    }
+    Ok(Directive::QueryNetworkCatalogue { view, query })
+}
+
+/// `[--subscriber N]`.
+fn parse_discovery_status(rest: &str) -> Result<Directive, CliError> {
+    let mut tokens = rest.split_whitespace();
+    let subscriber = match tokens.next() {
+        None => None,
+        Some("--subscriber") => {
+            let value = tokens.next().ok_or_else(|| {
+                CliError::Msg("query discovery-status: `--subscriber` needs a number".into())
+            })?;
+            Some(value.parse::<u64>().map_err(|_| {
+                CliError::Msg(format!(
+                    "query discovery-status: `--subscriber` needs a number (got `{value}`)"
+                ))
+            })?)
+        }
+        Some(other) => {
+            return Err(CliError::Msg(format!(
+                "query discovery-status: unknown flag `{other}` (expected `--subscriber`)"
+            )))
+        }
+    };
+    if let Some(extra) = tokens.next() {
+        return Err(CliError::Msg(format!(
+            "query discovery-status: unexpected trailing token `{extra}`"
+        )));
+    }
+    Ok(Directive::QueryDiscoveryStatus { subscriber })
 }
 
 /// Parse one non-empty, already-trimmed stdin line of a `helm-cli workspace`
@@ -3773,6 +3949,10 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                         _ => unreachable!("matched a no-pane query"),
                     })
                 }
+                "network-catalogue" => parse_network_catalogue(it.next().unwrap_or("").trim()),
+                "discovery-status" => {
+                    parse_discovery_status(it.next().unwrap_or("").trim())
+                }
                 "find" => {
                     if !it.next().unwrap_or("").trim().is_empty() {
                         return Err(CliError::Msg(
@@ -3843,7 +4023,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `pane-chrome`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `discovered-locations`, `connections`, `hotlist`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
+                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `pane-chrome`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `hotlist`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
@@ -4464,6 +4644,7 @@ pub fn run_workspace(
         root,
         None,
         drives_fixture,
+        &WorkspaceFixtures::default(),
         hang_list,
         sftp,
         connections,
@@ -4471,11 +4652,33 @@ pub fn run_workspace(
     )
 }
 
+/// Injectable network seams for a scripted workspace session.
+///
+/// Both are fixture-only: omitting them leaves the native OS SMB service and
+/// the native multicast discovery probe in place, so a production run is
+/// unchanged by their existence.
+#[derive(Debug, Clone, Default, Args)]
+pub struct WorkspaceFixtures {
+    /// JSON SMB browse fixture (`{"host": ["Share", …]}`) injected as the
+    /// workspace SMB service, so `locations.browse_shares` can be proven
+    /// without a real server. Omitted → the native OS service. See
+    /// [`load_smb_fixture`].
+    #[arg(long = "smb-fixture", value_name = "FILE")]
+    pub smb: Option<PathBuf>,
+    /// JSON discovery fixture (`FakeDiscovery`, the same file
+    /// `locations discover --discovery-fixture` takes) injected as the
+    /// workspace discovery probe. Omitted → native multicast.
+    #[arg(long = "discovery-fixture", value_name = "FILE")]
+    pub discovery: Option<PathBuf>,
+}
+
 /// [`run_workspace`] with an optional durable operation queue.
+#[allow(clippy::too_many_arguments)]
 pub fn run_workspace_with_queue(
     root: &Path,
     queue: Option<&Path>,
     drives_fixture: Option<&Path>,
+    fixtures: &WorkspaceFixtures,
     hang_list: Option<&str>,
     sftp: &SftpConnectDefaults,
     connections: &WorkspaceConnectionsOptions,
@@ -4543,6 +4746,21 @@ pub fn run_workspace_with_queue(
         )?,
     };
     report_workspace_restore(&restore_report);
+    // Fixture seams, injected before any directive runs so the very first
+    // browse/discover a script dispatches already reaches them.
+    if let Some(path) = fixtures.smb.as_deref() {
+        ws.set_smb_network(Arc::new(load_smb_fixture(path)?));
+    }
+    if let Some(path) = fixtures.discovery.as_deref() {
+        ws.set_discovery_probe(Arc::new(FakeDiscovery::from_json_path(path).map_err(
+            |error| {
+                CliError::Msg(format!(
+                    "cannot load discovery fixture {}: {error}",
+                    path.display()
+                ))
+            },
+        )?));
+    }
     let hotlist_store = hotlist_store_from_flag(connections.hotlist_store.clone())?;
     ws.attach_hotlist_store(hotlist_store)
         .map_err(hotlist_cli_error)?;
@@ -4889,6 +5107,20 @@ pub fn run_workspace_with_queue(
                     serde_json::to_string(&query_workspace(&mut ws, Query::NetworkShares)?)
                         .map_err(|e| CliError::Msg(e.to_string()))?
                 );
+            }
+            Directive::QueryNetworkCatalogue { view, query } => {
+                let result = query_workspace(&mut ws, Query::NetworkCatalogue { view, query })?;
+                let QueryResult::NetworkCatalogue(catalogue) = result else {
+                    unreachable!("Query::NetworkCatalogue answers NetworkCatalogue")
+                };
+                print!("{}", json_record("network-catalogue", &catalogue)?);
+            }
+            Directive::QueryDiscoveryStatus { subscriber } => {
+                let result = query_workspace(&mut ws, Query::DiscoveryStatus { subscriber })?;
+                let QueryResult::DiscoveryStatus(status) = result else {
+                    unreachable!("Query::DiscoveryStatus answers DiscoveryStatus")
+                };
+                print!("{}", json_record("discovery-status", &status)?);
             }
             Directive::QueryDiscoveredLocations => {
                 print!("{}", format_discovered_locations(&mut ws, &ctx)?);
