@@ -283,8 +283,20 @@ pub(crate) struct HostKeyHandler {
 
 #[derive(Debug, Clone)]
 enum HostKeyRefusal {
-    Untrusted { fingerprint: String },
-    Mismatch { fingerprint: String },
+    Untrusted {
+        algorithm: String,
+        fingerprint: String,
+    },
+    Mismatch {
+        algorithm: String,
+        fingerprint: String,
+    },
+}
+
+/// OpenSSH key-type name of the presented key (`ssh-ed25519`, `ssh-rsa`, …), so
+/// a trust prompt can show what the administrator should compare, not just a hash.
+fn host_key_algorithm(key: &PublicKey) -> String {
+    key.algorithm().as_str().to_owned()
 }
 
 fn host_key_fingerprint(key: &PublicKey) -> String {
@@ -303,6 +315,7 @@ impl russh::client::Handler for HostKeyHandler {
             return Ok(true);
         }
 
+        let algorithm = host_key_algorithm(server_public_key);
         let fingerprint = host_key_fingerprint(server_public_key);
         let verified = match &self.known_hosts_path {
             Some(path) => {
@@ -332,24 +345,36 @@ impl russh::client::Handler for HostKeyHandler {
                         Ok(()) => Ok(true),
                         Err(_) => {
                             let mut guard = self.refusal.lock().unwrap_or_else(|e| e.into_inner());
-                            *guard = Some(HostKeyRefusal::Untrusted { fingerprint });
+                            *guard = Some(HostKeyRefusal::Untrusted {
+                                algorithm,
+                                fingerprint,
+                            });
                             Ok(false)
                         }
                     }
                 } else {
                     let mut guard = self.refusal.lock().unwrap_or_else(|e| e.into_inner());
-                    *guard = Some(HostKeyRefusal::Untrusted { fingerprint });
+                    *guard = Some(HostKeyRefusal::Untrusted {
+                        algorithm,
+                        fingerprint,
+                    });
                     Ok(false)
                 }
             }
             Err(russh::keys::Error::KeyChanged { .. }) => {
                 let mut guard = self.refusal.lock().unwrap_or_else(|e| e.into_inner());
-                *guard = Some(HostKeyRefusal::Mismatch { fingerprint });
+                *guard = Some(HostKeyRefusal::Mismatch {
+                    algorithm,
+                    fingerprint,
+                });
                 Ok(false)
             }
             Err(_) => {
                 let mut guard = self.refusal.lock().unwrap_or_else(|e| e.into_inner());
-                *guard = Some(HostKeyRefusal::Untrusted { fingerprint });
+                *guard = Some(HostKeyRefusal::Untrusted {
+                    algorithm,
+                    fingerprint,
+                });
                 Ok(false)
             }
         }
@@ -420,23 +445,34 @@ fn map_ssh_connect_err(
     refusal: Option<HostKeyRefusal>,
 ) -> VfsError {
     match (err, refusal) {
-        (russh::Error::UnknownKey, Some(HostKeyRefusal::Mismatch { fingerprint })) => {
-            VfsError::HostKeyMismatch {
-                host: host.to_owned(),
-                port,
+        (
+            russh::Error::UnknownKey,
+            Some(HostKeyRefusal::Mismatch {
+                algorithm,
                 fingerprint,
-            }
-        }
-        (russh::Error::UnknownKey, Some(HostKeyRefusal::Untrusted { fingerprint })) => {
-            VfsError::HostKeyUntrusted {
-                host: host.to_owned(),
-                port,
+            }),
+        ) => VfsError::HostKeyMismatch {
+            host: host.to_owned(),
+            port,
+            algorithm,
+            fingerprint,
+        },
+        (
+            russh::Error::UnknownKey,
+            Some(HostKeyRefusal::Untrusted {
+                algorithm,
                 fingerprint,
-            }
-        }
+            }),
+        ) => VfsError::HostKeyUntrusted {
+            host: host.to_owned(),
+            port,
+            algorithm,
+            fingerprint,
+        },
         (russh::Error::UnknownKey, None) => VfsError::HostKeyUntrusted {
             host: host.to_owned(),
             port,
+            algorithm: String::new(),
             fingerprint: String::new(),
         },
         (other, _) => VfsError::Other {
@@ -604,6 +640,7 @@ mod tests {
                 VfsError::HostKeyUntrusted {
                     host: "127.0.0.1".to_owned(),
                     port: 22,
+                    algorithm: "ssh-ed25519".to_owned(),
                     fingerprint: "SHA256:test".to_owned(),
                 },
                 false,

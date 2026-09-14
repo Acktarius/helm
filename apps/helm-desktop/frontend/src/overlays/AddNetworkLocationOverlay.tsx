@@ -5,7 +5,6 @@ import {
   createAddNetworkLocationDialogController,
   defaultSftpNetworkLocationDraft,
   deriveSftpNickname,
-  validateNetworkLocationDraft,
   type AddNetworkLocationDialogController,
   type NetworkLocationDraft,
   type NetworkLocationType,
@@ -16,7 +15,13 @@ import {
   createConnectionsController,
   type ConnectionsController,
 } from "./connections";
+import {
+  createConnectionAttemptController,
+  type ConnectionAttemptController,
+} from "./connectionAttempt";
+import { MountChoiceOverlay } from "./MountChoiceOverlay";
 import { closeShellDialog } from "./dialog";
+import { trapTabFocus } from "./focusTrap";
 import { loadNetworkShares, readOpenOutcomes } from "./networkShares";
 import {
   createSmbMountActionGate,
@@ -29,10 +34,14 @@ import {
 
 export interface AddNetworkLocationOverlayProps {
   onClose: () => void;
-  onMutation?: (commandId: "connections.save") => void;
+  onMutation?: (
+    commandId: "connections.save" | "connections.create" | "connections.update",
+  ) => void;
   onOpened?: () => void;
   initialDraft?: NetworkLocationDraft;
   controller?: ConnectionsController;
+  /** Observable attempt coordinator; one is created when absent. */
+  attempts?: ConnectionAttemptController;
   dialogController?: AddNetworkLocationDialogController;
   createSmbController?: (host: string) => SmbMountAssistanceController;
   createSmbActionGate?: () => SmbMountActionGate;
@@ -46,10 +55,13 @@ export function AddNetworkLocationOverlay(
 ) {
   const connectionsController =
     props.controller ?? createConnectionsController({ query, dispatch });
+  const attemptsController =
+    props.attempts ?? createConnectionAttemptController({ dispatch, query });
   const initialDraft = props.initialDraft ?? defaultSftpNetworkLocationDraft();
   const dialogController =
     props.dialogController ??
     createAddNetworkLocationDialogController(initialDraft, {
+      attempts: attemptsController,
       connections: connectionsController,
       createSmbActionGate: () =>
         props.createSmbActionGate?.() ?? createSmbMountActionGate(),
@@ -70,19 +82,24 @@ export function AddNetworkLocationOverlay(
   const [tick, setTick] = createSignal(0);
   const [password, setPassword] = createSignal("");
   const [storePassword, setStorePassword] = createSignal(false);
-  const [advanced, setAdvanced] = createSignal(false);
   let dialogRef: HTMLDialogElement | undefined;
   let addressInputRef: HTMLInputElement | undefined;
   let shareInputRef: HTMLInputElement | undefined;
   let usernameInputRef: HTMLInputElement | undefined;
   let portInputRef: HTMLInputElement | undefined;
   let passwordInputRef: HTMLInputElement | undefined;
+  // Primary action of the active trust step: Trust and connect (untrusted) or
+  // Close (mismatch). Focus belongs to whichever decision owns the step.
   let trustButtonRef: HTMLButtonElement | undefined;
+  // The editor's primary action, i.e. the invoker a trust/sign-in step returns to.
+  let connectButtonRef: HTMLButtonElement | undefined;
   const bump = () => setTick((value) => value + 1);
   const snap = () => {
     tick();
     return dialogController.snapshot();
   };
+  const step = () => snap().step;
+  const surface = () => snap().attempt?.surfaces ?? null;
   const draft = () => snap().draft;
   const sftp = () => draft() as SftpNetworkLocationDraft;
   const smb = () => draft() as SmbNetworkLocationDraft;
@@ -90,20 +107,48 @@ export function AddNetworkLocationOverlay(
   const authenticating = () =>
     snap().passwordPrompt != null || snap().hostKeyPrompt != null;
   const locked = () => busy() || authenticating();
+  const title = () =>
+    step() === "host_key"
+      ? snap().hostKeyPrompt?.kind === "mismatch"
+        ? "Server identity changed"
+        : "Verify this server"
+      : step() === "password"
+        ? "Sign in"
+        : step() === "connecting"
+          ? "Connecting"
+          : "Connect to server";
   const name = () =>
     draft().nickname?.trim() ||
     (draft().type === "smb"
       ? `${draft().host}/${smb().share}`
       : deriveSftpNickname(sftp()).nickname);
-  const invalid = () =>
-    validateNetworkLocationDraft({ ...draft(), nickname: name() });
-  const fieldError = (field: string) =>
-    snap().error != null && invalid()?.field === field
-      ? invalid()?.message
-      : null;
+  const invalid = () => snap().validation;
+  const fieldError = (field: string) => {
+    const reported = invalid();
+    if (reported?.field !== field) return null;
+    // The port input always holds a value, so an out-of-range one is marked at once.
+    return snap().error != null || field === "port" ? reported.message : null;
+  };
 
   onMount(() => {
     dialogRef?.showModal();
+    // The attempt registry publishes `ConnectionAttemptsChanged`; until the
+    // shell routes that into this mounted editor, the connecting step re-reads
+    // the typed stage and terminal halves on a short poll. The query is
+    // authoritative either way.
+    const poll = setInterval(() => {
+      if (step() !== "connecting") return;
+      void dialogController.observeAttempt().then(() => {
+        bump();
+        // A poll-driven trust or sign-in step is a new step: focus belongs to
+        // its primary decision, exactly as the dispatch-driven path does.
+        queueMicrotask(() => {
+          if (snap().hostKeyPrompt) trustButtonRef?.focus();
+          else if (snap().passwordPrompt) passwordInputRef?.focus();
+        });
+      }, bump);
+    }, 200);
+    onCleanup(() => clearInterval(poll));
     run(async () => {
       await dialogController.loadSaved();
       await dialogController.refreshShares();
@@ -146,10 +191,8 @@ export function AddNetworkLocationOverlay(
         if (snap().hostKeyPrompt) trustButtonRef?.focus();
         else if (snap().passwordPrompt) passwordInputRef?.focus();
         else if (snap().error && invalid()) {
-          if (invalid()?.field === "port") {
-            setAdvanced(true);
-            queueMicrotask(() => portInputRef?.focus());
-          } else if (invalid()?.field === "share") shareInputRef?.focus();
+          if (invalid()?.field === "port") portInputRef?.focus();
+          else if (invalid()?.field === "share") shareInputRef?.focus();
           else if (invalid()?.field === "username") usernameInputRef?.focus();
           else addressInputRef?.focus();
         }
@@ -160,24 +203,46 @@ export function AddNetworkLocationOverlay(
     setPassword("");
     dialogController.abortAuth();
     bump();
-    addressInputRef?.focus();
+    // Escape closes the innermost step and hands focus back to its invoker.
+    connectButtonRef?.focus();
   }
 
   return (
+    <>
     <dialog
       ref={dialogRef}
       class="shell-overlay add-network-location-overlay"
       data-testid="add-network-location-overlay"
       aria-labelledby="add-network-location-title"
       onClose={props.onClose}
-      onKeyDown={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        // The one modal has one focus model: Tab stays inside the active step
+        // and hands back to the invoker when the step closes.
+        event.stopPropagation();
+        trapTabFocus(dialogRef, event);
+      }}
+      onCancel={(event) => {
+        // Escape closes the innermost step. Only the editor step may let the
+        // native dialog dismiss; a trust, sign-in or mount-choice step returns
+        // to the editor inside the same dialog.
+        if (step() === "editor") return;
+        event.preventDefault();
+        if (step() === "mount_choice") {
+          dialogController.dismissMountChoice();
+          bump();
+          connectButtonRef?.focus();
+          return;
+        }
+        abortAuth();
+      }}
     >
       <header class="shell-overlay__header">
         <h2 id="add-network-location-title" class="shell-overlay__title">
-          Connect to server
+          {title()}
         </h2>
       </header>
       <div class="shell-overlay__body add-network-location-overlay__body">
+        <Show when={step() === "editor"}>
         <form
           id="network-location-form"
           onSubmit={(event) => {
@@ -233,6 +298,18 @@ export function AddNetworkLocationOverlay(
                 <option value="smb">SMB</option>
               </select>
             </div>
+            <Show when={snap().pane != null}>
+              <div class="add-network-location-overlay__type-field">
+                <label for="network-location-pane">Target pane</label>
+                <output
+                  id="network-location-pane"
+                  data-testid="network-location-pane"
+                  class="add-network-location-overlay__select"
+                >
+                  {snap().pane}
+                </output>
+              </div>
+            </Show>
             <Show when={draft().type === "smb"}>
               <div class="add-network-location-overlay__fields">
                 <label for="network-location-share">Share</label>
@@ -315,55 +392,61 @@ export function AddNetworkLocationOverlay(
                     required
                     aria-required="true"
                     aria-invalid={Boolean(fieldError("username"))}
+                    aria-describedby="network-location-username-error"
                     onInput={(event) =>
                       update({ username: event.currentTarget.value })
                     }
                   />
                   <Show when={fieldError("username")}>
-                    <p class="shell-overlay__error">{fieldError("username")}</p>
+                    <p
+                      id="network-location-username-error"
+                      class="shell-overlay__error"
+                    >
+                      {fieldError("username")}
+                    </p>
                   </Show>
                 </div>
               </div>
-              <details
-                open={advanced()}
-                onToggle={(event) => setAdvanced(event.currentTarget.open)}
-              >
-                <summary>Advanced</summary>
-                <div class="add-network-location-overlay__fields">
-                  <label for="network-location-port">Port</label>
-                  <div>
-                    <input
-                      ref={portInputRef}
-                      id="network-location-port"
-                      data-testid="network-location-port"
-                      class="shell-overlay__filter"
-                      type="number"
-                      min="1"
-                      max="65535"
-                      value={sftp().port}
-                      aria-invalid={Boolean(fieldError("port"))}
-                      onInput={(event) =>
-                        update({ port: event.currentTarget.valueAsNumber })
-                      }
-                    />
-                    <Show when={fieldError("port")}>
-                      <p class="shell-overlay__error">{fieldError("port")}</p>
-                    </Show>
-                  </div>
-                  <label for="network-location-remote-root">
-                    Starting folder
-                  </label>
+              <div class="add-network-location-overlay__fields">
+                <label for="network-location-port">Port</label>
+                <div>
                   <input
-                    id="network-location-remote-root"
-                    data-testid="network-location-remote-root"
+                    ref={portInputRef}
+                    id="network-location-port"
+                    data-testid="network-location-port"
                     class="shell-overlay__filter"
-                    value={sftp().remote_root}
+                    type="number"
+                    min="1"
+                    max="65535"
+                    value={sftp().port}
+                    aria-invalid={Boolean(fieldError("port"))}
+                    aria-describedby="network-location-port-error"
                     onInput={(event) =>
-                      update({ remote_root: event.currentTarget.value })
+                      update({ port: event.currentTarget.valueAsNumber })
                     }
                   />
+                  <Show when={fieldError("port")}>
+                    <p
+                      id="network-location-port-error"
+                      class="shell-overlay__error"
+                    >
+                      {fieldError("port")}
+                    </p>
+                  </Show>
                 </div>
-              </details>
+              </div>
+              <div class="add-network-location-overlay__fields">
+                <label for="network-location-remote-root">Starting folder</label>
+                <input
+                  id="network-location-remote-root"
+                  data-testid="network-location-remote-root"
+                  class="shell-overlay__filter"
+                  value={sftp().remote_root}
+                  onInput={(event) =>
+                    update({ remote_root: event.currentTarget.value })
+                  }
+                />
+              </div>
             </Show>
             <label
               for="network-location-save-location"
@@ -417,112 +500,6 @@ export function AddNetworkLocationOverlay(
             </label>
           </fieldset>
         </form>
-        <Show when={snap().passwordPrompt && !snap().hostKeyPrompt}>
-          <form
-            class="connections-password"
-            data-testid="network-location-password-prompt"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const secret = password();
-              setPassword("");
-              run(() =>
-                dialogController.submitPassword(secret, storePassword()),
-              );
-            }}
-          >
-            <p class="shell-overlay__hint">
-              Password for {snap().passwordPrompt?.username}@
-              {snap().passwordPrompt?.host}
-            </p>
-            <label for="network-location-password">Password</label>
-            <input
-              ref={passwordInputRef}
-              id="network-location-password"
-              data-testid="network-location-password"
-              class="shell-overlay__filter"
-              type="password"
-              autocomplete="off"
-              value={password()}
-              disabled={busy()}
-              onInput={(event) => setPassword(event.currentTarget.value)}
-            />
-            <label
-              for="network-location-store-password"
-              class="add-network-location-overlay__checkbox"
-            >
-              <input
-                id="network-location-store-password"
-                data-testid="network-location-store-password"
-                type="checkbox"
-                checked={storePassword()}
-                disabled={busy()}
-                onChange={(event) =>
-                  setStorePassword(event.currentTarget.checked)
-                }
-              />
-              Save password in keychain
-            </label>
-            <div class="shell-overlay__actions">
-              <button
-                type="button"
-                class="shell-overlay__btn"
-                disabled={busy()}
-                onClick={abortAuth}
-              >
-                Back
-              </button>
-              <button
-                type="submit"
-                class="shell-overlay__btn shell-overlay__btn--primary"
-                data-testid="network-location-password-submit"
-                disabled={busy() || !password()}
-              >
-                Connect and open
-              </button>
-            </div>
-          </form>
-        </Show>
-        <Show when={snap().hostKeyPrompt}>
-          <div
-            class="connections-prompt"
-            role="alert"
-            data-testid="network-location-host-key"
-          >
-            <Show
-              when={snap().hostKeyPrompt?.kind === "untrusted"}
-              fallback={
-                <p class="shell-overlay__error">
-                  Host key changed for {snap().hostKeyPrompt?.host}. Connection
-                  refused. Verify the server before trying again.
-                </p>
-              }
-            >
-              <p class="shell-overlay__hint">
-                This is the first connection to {snap().hostKeyPrompt?.host}:
-                {snap().hostKeyPrompt?.port}. Accept this server's key and
-                retry?
-              </p>
-              <button
-                type="button"
-                class="shell-overlay__btn shell-overlay__btn--primary"
-                data-testid="network-location-host-key-accept"
-                disabled={busy()}
-                onClick={() => run(() => dialogController.acceptHostKey())}
-              >
-                Accept and retry
-              </button>
-            </Show>
-            <button
-              ref={trustButtonRef}
-              type="button"
-              class="shell-overlay__btn"
-              disabled={busy()}
-              onClick={abortAuth}
-            >
-              Back
-            </button>
-          </div>
-        </Show>
         <Show when={draft().type === "smb"}>
           <details
             onToggle={(event) => {
@@ -573,6 +550,370 @@ export function AddNetworkLocationOverlay(
             </button>
           </details>
         </Show>
+        </Show>
+        <Show when={step() === "connecting"}>
+          <div
+            class="connections-prompt add-network-location-overlay__connecting"
+            data-testid="network-location-connecting"
+          >
+            <Show when={snap().attempt?.stage}>
+              {(stage) => (
+                <p
+                  class="shell-overlay__hint"
+                  role="status"
+                  aria-live="polite"
+                  data-testid="network-location-stage"
+                >
+                  {stage().label}
+                </p>
+              )}
+            </Show>
+            <Show when={snap().attempt?.canStopWaiting}>
+              <p class="shell-overlay__hint">
+                The system sign-in or mount window may stay open; Helm will stop
+                waiting on it and will not open a late mount in this pane.
+              </p>
+              <button
+                type="button"
+                class="shell-overlay__btn"
+                data-testid="network-location-stop-waiting"
+                onClick={() => run(() => dialogController.stopWaiting())}
+              >
+                Stop waiting
+              </button>
+            </Show>
+            <Show when={surface()?.connectionFailure}>
+              {(failure) => (
+                <p
+                  class="shell-overlay__error"
+                  role="alert"
+                  data-testid="network-location-connect-failure"
+                >
+                  {failure().reason}
+                </p>
+              )}
+            </Show>
+            <Show when={surface()?.folderDenied}>
+              {(denied) => (
+                <>
+                  <p
+                    class="shell-overlay__error"
+                    role="alert"
+                    data-testid="network-location-folder-denied"
+                  >
+                    The server is reachable, but {denied().root} is not
+                    available: {denied().reason}.
+                  </p>
+                  <div class="shell-overlay__actions">
+                    <button
+                      type="button"
+                      class="shell-overlay__btn shell-overlay__btn--primary"
+                      data-testid="network-location-retry-listing"
+                      onClick={() =>
+                        run(() => dialogController.retryAttemptListing())
+                      }
+                    >
+                      Retry listing
+                    </button>
+                    <button
+                      type="button"
+                      class="shell-overlay__btn"
+                      data-testid="network-location-choose-folder"
+                      onClick={() => {
+                        dialogController.chooseFolder();
+                        bump();
+                      }}
+                    >
+                      Choose folder
+                    </button>
+                  </div>
+                </>
+              )}
+            </Show>
+            <Show
+              when={
+                surface()?.connectedButNotSaved ? surface()?.saveFailure : null
+              }
+            >
+              {(failure) => (
+                <>
+                  <p
+                    class="shell-overlay__error"
+                    role="alert"
+                    data-testid="network-location-save-failed"
+                  >
+                    Connected but not saved: {failure().reason}. The mount stays
+                    connected.
+                  </p>
+                  <div class="shell-overlay__actions">
+                    <button
+                      type="button"
+                      class="shell-overlay__btn shell-overlay__btn--primary"
+                      data-testid="network-location-retry-save"
+                      onClick={() => run(() => dialogController.retryAttemptSave())}
+                    >
+                      Retry save
+                    </button>
+                    <button
+                      type="button"
+                      class="shell-overlay__btn"
+                      data-testid="network-location-continue-without-saving"
+                      onClick={() => {
+                        dialogController.continueWithoutSaving();
+                        bump();
+                      }}
+                    >
+                      Continue without saving
+                    </button>
+                  </div>
+                </>
+              )}
+            </Show>
+            <Show when={surface()?.keychainFailure}>
+              {(failure) => (
+                <>
+                  <p
+                    class="shell-overlay__hint"
+                    role="status"
+                    data-testid="network-location-keychain-failed"
+                  >
+                    The connection works, but the password was not saved:{" "}
+                    {failure().reason}
+                  </p>
+                  <div class="shell-overlay__actions">
+                    <button
+                      type="button"
+                      class="shell-overlay__btn"
+                      data-testid="network-location-retry-keychain"
+                      onClick={() =>
+                        run(() => dialogController.retryAttemptKeychain(true))
+                      }
+                    >
+                      Try saving the password again
+                    </button>
+                    <button
+                      type="button"
+                      class="shell-overlay__btn"
+                      data-testid="network-location-continue-without-storing"
+                      onClick={() => dialogController.continueWithoutStoring()}
+                    >
+                      Continue without saving
+                    </button>
+                  </div>
+                </>
+              )}
+            </Show>
+            <Show when={surface()?.canOpen}>
+              <button
+                type="button"
+                class="shell-overlay__btn shell-overlay__btn--primary"
+                data-testid="network-location-open"
+                onClick={() => run(() => dialogController.openAttempt())}
+              >
+                Open
+              </button>
+            </Show>
+          </div>
+        </Show>
+        <Show when={step() === "password" && snap().passwordPrompt}>
+          <form
+            class="connections-password"
+            data-testid="network-location-password-prompt"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const secret = password();
+              setPassword("");
+              run(() =>
+                dialogController.submitPassword(secret, storePassword()),
+              );
+            }}
+          >
+            <p class="shell-overlay__hint">
+              Password for {snap().passwordPrompt?.username}@
+              {snap().passwordPrompt?.host}
+            </p>
+            <Show when={snap().credentialRejected}>
+              <p
+                class="shell-overlay__error"
+                role="alert"
+                data-testid="network-location-password-rejected"
+              >
+                That password was not accepted and was not saved. Try again, or
+                go back to change the address.
+              </p>
+            </Show>
+            <label for="network-location-password">Password</label>
+            <input
+              ref={passwordInputRef}
+              id="network-location-password"
+              data-testid="network-location-password"
+              class="shell-overlay__filter"
+              type="password"
+              autocomplete="off"
+              value={password()}
+              disabled={busy()}
+              onInput={(event) => setPassword(event.currentTarget.value)}
+            />
+            <label
+              for="network-location-store-password"
+              class="add-network-location-overlay__checkbox"
+            >
+              <input
+                id="network-location-store-password"
+                data-testid="network-location-store-password"
+                type="checkbox"
+                checked={storePassword()}
+                disabled={busy()}
+                onChange={(event) =>
+                  setStorePassword(event.currentTarget.checked)
+                }
+              />
+              Save password in keychain
+            </label>
+            <div class="shell-overlay__actions">
+              <button
+                type="button"
+                class="shell-overlay__btn"
+                disabled={busy()}
+                onClick={abortAuth}
+              >
+                Back
+              </button>
+              <button
+                type="submit"
+                class="shell-overlay__btn shell-overlay__btn--primary"
+                data-testid="network-location-password-submit"
+                disabled={busy() || !password()}
+              >
+                Connect and open
+              </button>
+            </div>
+          </form>
+        </Show>
+        <Show when={step() === "host_key" && snap().hostKeyPrompt}>
+          <div
+            class="connections-prompt"
+            role="group"
+            aria-label="Server identity"
+            data-testid="network-location-host-key"
+          >
+            <Show
+              when={snap().hostKeyPrompt?.kind === "untrusted"}
+              fallback={
+                <>
+                  <p class="shell-overlay__error" role="alert">
+                    Connection refused. This server's key does not match the key
+                    Helm recorded earlier for {snap().hostKeyPrompt?.host}:
+                    {snap().hostKeyPrompt?.port}, so the server may be
+                    impersonated. Verify the change with your administrator before
+                    trying again.
+                  </p>
+                  <dl class="add-network-location-overlay__host-key">
+                    <div>
+                      <dt>Received key</dt>
+                      <dd data-testid="network-location-host-key-algorithm">
+                        {snap().hostKeyPrompt?.algorithm}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Received fingerprint</dt>
+                      <dd data-testid="network-location-host-key-fingerprint">
+                        {snap().hostKeyPrompt?.fingerprint}
+                      </dd>
+                    </div>
+                  </dl>
+                  <div class="shell-overlay__actions">
+                    <button
+                      ref={trustButtonRef}
+                      type="button"
+                      class="shell-overlay__btn shell-overlay__btn--primary"
+                      data-testid="network-location-host-key-close"
+                      onClick={abortAuth}
+                    >
+                      Close
+                    </button>
+                  </div>
+                </>
+              }
+            >
+              <p class="shell-overlay__hint">
+                First connection to {snap().hostKeyPrompt?.host}:
+                {snap().hostKeyPrompt?.port}. Compare this fingerprint with one
+                supplied by your server administrator.
+              </p>
+              <dl class="add-network-location-overlay__host-key">
+                <div>
+                  <dt>Server key</dt>
+                  <dd data-testid="network-location-host-key-algorithm">
+                    {snap().hostKeyPrompt?.algorithm}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Fingerprint</dt>
+                  <dd data-testid="network-location-host-key-fingerprint">
+                    {snap().hostKeyPrompt?.fingerprint}
+                  </dd>
+                </div>
+              </dl>
+              <div class="shell-overlay__actions">
+                <button
+                  ref={trustButtonRef}
+                  type="button"
+                  class="shell-overlay__btn shell-overlay__btn--primary"
+                  data-testid="network-location-host-key-accept"
+                  disabled={busy()}
+                  onClick={() => run(() => dialogController.acceptHostKey())}
+                >
+                  Trust and connect
+                </button>
+                <button
+                  type="button"
+                  class="shell-overlay__btn"
+                  disabled={busy()}
+                  onClick={abortAuth}
+                >
+                  Cancel
+                </button>
+              </div>
+            </Show>
+            <button
+              type="button"
+              class="shell-overlay__btn"
+              data-testid="network-location-host-key-copy"
+              disabled={busy()}
+              onClick={() => run(() => dialogController.copyHostKeyFingerprint())}
+            >
+              {snap().hostKeyPrompt?.kind === "untrusted"
+                ? "Copy fingerprint"
+                : "Copy details"}
+            </button>
+          </div>
+        </Show>
+        <Show when={step() === "mount_choice" && snap().mountChoice}>
+          {(candidates) => (
+            <MountChoiceOverlay
+              inline
+              title={name()}
+              address={
+                draft().type === "smb"
+                  ? `smb://${draft().host}/${smb().share}`
+                  : `sftp://${sftp().username}@${sftp().host}:${sftp().port}`
+              }
+              candidates={candidates()}
+              pane={props.pane ?? "left"}
+              returnFocus={() => connectButtonRef?.focus()}
+              onOpened={() => {
+                dialogController.dismissMountChoice();
+                props.onOpened?.();
+                closeShellDialog(dialogRef);
+              }}
+              onClose={() => {
+                dialogController.dismissMountChoice();
+                bump();
+              }}
+            />
+          )}
+        </Show>
         <Show when={snap().error}>
           <p class="shell-overlay__error" role="alert">
             {snap().error}
@@ -586,33 +927,37 @@ export function AddNetworkLocationOverlay(
         </p>
       </div>
       <div class="shell-overlay__actions add-network-location-overlay__actions">
-        <button
-          type="button"
-          class="shell-overlay__btn"
-          data-testid="network-location-close"
-          onClick={() => closeShellDialog(dialogRef)}
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          class="shell-overlay__btn"
-          data-testid="network-location-save-only"
-          disabled={locked() || !snap().saveLocation}
-          onClick={() => run(() => dialogController.saveOnly())}
-        >
-          Save only
-        </button>
-        <button
-          type="button"
-          class="shell-overlay__btn shell-overlay__btn--primary"
-          data-testid="network-location-connect"
-          disabled={locked()}
-          onClick={() => run(() => dialogController.connectOpen())}
-        >
-          {busy() ? "Connecting…" : "Connect and open"}
-        </button>
+        <Show when={step() === "editor"}>
+          <button
+            type="button"
+            class="shell-overlay__btn"
+            data-testid="network-location-close"
+            onClick={() => closeShellDialog(dialogRef)}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            class="shell-overlay__btn"
+            data-testid="network-location-save-only"
+            disabled={locked() || !snap().saveLocation}
+            onClick={() => run(() => dialogController.saveOnly())}
+          >
+            Save only
+          </button>
+          <button
+            ref={connectButtonRef}
+            type="button"
+            class="shell-overlay__btn shell-overlay__btn--primary"
+            data-testid="network-location-connect"
+            disabled={locked() || snap().validation != null}
+            onClick={() => run(() => dialogController.connectOpen())}
+          >
+            {busy() ? "Connecting…" : "Connect and open"}
+          </button>
+        </Show>
       </div>
     </dialog>
+    </>
   );
 }

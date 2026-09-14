@@ -114,22 +114,26 @@ describe("network location address parsing", () => {
   });
 
   it.each([
-    ["ftp://files.example/share", "Only sftp://, smb://, and UNC addresses are supported."],
-    ["sftp:///srv/data", "The address must include a host."],
-    ["smb:///Team", "The address must include a host."],
-    ["sftp://files.example:abc/root", "The SFTP port must be a number from 1 to 65535."],
-    ["sftp://files.example:0/root", "The SFTP port must be a number from 1 to 65535."],
-    ["sftp://files.example:65536/root", "The SFTP port must be a number from 1 to 65535."],
-    ["sftp://alice@files.example/%ZZ", "The address contains invalid percent encoding."],
-    ["smb://nas.local/Team%ZZ", "The address contains invalid percent encoding."],
+    ["ftp://files.example/share", "Only sftp://, smb://, and UNC addresses are supported.", "host"],
+    ["sftp:///srv/data", "The address must include a host.", "host"],
+    ["smb:///Team", "The address must include a host.", "host"],
+    ["sftp://files.example:abc/root", "Enter a port from 1 to 65535", "port"],
+    ["sftp://files.example:0/root", "Enter a port from 1 to 65535", "port"],
+    ["sftp://files.example:65536/root", "Enter a port from 1 to 65535", "port"],
+    ["sftp://alice@files.example/%ZZ", "The address contains invalid percent encoding.", "host"],
+    ["smb://nas.local/Team%ZZ", "The address contains invalid percent encoding.", "share"],
 
-    ["smb://nas.local:1445/Team", "SMB addresses cannot include a port."],
-    ["smb://nas.local/Team/Archive", "An SMB address must contain exactly one share name."],
-    [String.raw`\\nas.local\Team\Archive`, "An SMB address must contain exactly one share name."],
-    [String.raw`\\nas.local\Team%2FArchive`, "An SMB address must contain exactly one share name."],
-    [String.raw`\\nas.local\Team%5CArchive`, "An SMB address must contain exactly one share name."],
-  ])("refuses %s", (address, error) => {
-    expect(parseNetworkLocationAddress(address)).toEqual({ error, ok: false });
+    ["smb://nas.local:1445/Team", "SMB addresses cannot include a port.", "host"],
+    ["smb://nas.local/Team/Archive", "An SMB address must contain exactly one share name.", "share"],
+    [String.raw`\\nas.local\Team\Archive`, "An SMB address must contain exactly one share name.", "share"],
+    [String.raw`\\nas.local\Team%2FArchive`, "An SMB address must contain exactly one share name.", "share"],
+    [String.raw`\\nas.local\Team%5CArchive`, "An SMB address must contain exactly one share name.", "share"],
+  ])("refuses %s on the responsible field", (address, error, field) => {
+    expect(parseNetworkLocationAddress(address)).toEqual({
+      error,
+      field,
+      ok: false,
+    });
   });
 
   it("refuses a URL password before it can enter draft state", () => {
@@ -137,6 +141,8 @@ describe("network location address parsing", () => {
       parseNetworkLocationAddress("sftp://alice:secret@files.example/root"),
     ).toEqual({
       error: "Passwords are not accepted in network addresses.",
+      field: "host",
+      carriesCredential: true,
       ok: false,
     });
   });
@@ -164,7 +170,7 @@ describe("network location action helpers", () => {
       validateNetworkLocationDraft({ ...sftpDraft, port: 65_536 }),
     ).toEqual({
       field: "port",
-      message: "The SFTP port must be a number from 1 to 65535.",
+      message: "Enter a port from 1 to 65535",
     });
     expect(
       validateNetworkLocationDraft({ ...sftpDraft, username: "" }),
@@ -508,6 +514,162 @@ describe("add network location dialog controller", () => {
     await vi.waitFor(() => {
       expect(controller.snapshot().plan?.command).toBe("current");
     });
+  });
+});
+
+describe("address-first editor drafts and pre-dispatch validation", () => {
+  // Derived here so the fixture, not the brief, decides what "out of range" is.
+  const outOfRangePort = 65_535 + 1;
+
+  function editorHarness(
+    initial: NetworkLocationDraft = defaultSftpNetworkLocationDraft(),
+    pane?: "left" | "right",
+  ) {
+    const executeCommand = vi.fn<
+      (id: string, args?: Record<string, unknown>) => Promise<unknown>
+    >(async () => null);
+    const onOpened = vi.fn();
+    const connections = {
+      clearForm: vi.fn(),
+      setForm: vi.fn(),
+      save: vi.fn(async () => undefined),
+    };
+    const controller = createAddNetworkLocationDialogController(initial, {
+      connections,
+      createSmbActionGate: createSmbMountActionGate,
+      createSmbController: (host) =>
+        createSmbMountAssistanceController(host, vi.fn()),
+      executeCommand,
+      onOpened,
+      pane,
+    });
+    return { connections, controller, executeCommand, onOpened };
+  }
+
+  const sftpDraft: SftpNetworkLocationDraft = {
+    auto_reconnect: false,
+    host: "files.example",
+    nickname: "Work",
+    port: 2222,
+    remote_root: "/srv/data",
+    type: "sftp",
+    username: "alice",
+  };
+
+  it("marks Port for an out-of-range address port and refuses dispatch without erasing input", async () => {
+    const test = editorHarness(sftpDraft);
+    const address = `sftp://alice@files.example:${outOfRangePort}/srv/data`;
+
+    test.controller.setAddress(address);
+
+    expect(test.controller.snapshot()).toMatchObject({
+      address,
+      draft: sftpDraft,
+      validation: { field: "port", message: "Enter a port from 1 to 65535" },
+    });
+
+    await test.controller.connectOpen();
+
+    expect(test.onOpened).not.toHaveBeenCalled();
+    expect(test.executeCommand).not.toHaveBeenCalled();
+    expect(test.connections.save).not.toHaveBeenCalled();
+  });
+
+  it("keeps the entered draft when a later address cannot be parsed", () => {
+    const test = editorHarness(sftpDraft);
+    const address = "ftp://files.example/srv";
+
+    test.controller.setAddress(address);
+
+    expect(test.controller.snapshot()).toMatchObject({
+      address,
+      draft: sftpDraft,
+      validation: {
+        field: "host",
+        message: "Only sftp://, smb://, and UNC addresses are supported.",
+      },
+    });
+  });
+
+  it("restores each protocol draft across a switch without crossing credentials", () => {
+    const test = editorHarness({ host: "", share: "", type: "smb" });
+
+    test.controller.setSmb({ host: "nas.local", share: "Team Files" });
+    test.controller.switchType("sftp");
+    test.controller.setSftp({
+      host: "files.example",
+      port: 2222,
+      remote_root: "/srv",
+      username: "alice",
+    });
+    test.controller.switchType("smb");
+
+    expect(test.controller.snapshot().draft).toEqual({
+      host: "nas.local",
+      share: "Team Files",
+      type: "smb",
+    });
+
+    test.controller.switchType("sftp");
+
+    expect(test.controller.snapshot().draft).toMatchObject({
+      host: "files.example",
+      port: 2222,
+      remote_root: "/srv",
+      type: "sftp",
+      username: "alice",
+    });
+    expect(JSON.stringify(test.controller.snapshot().draft)).not.toMatch(
+      /secret|password/i,
+    );
+  });
+
+  it("keeps a bare host under the explicitly selected protocol", () => {
+    const test = editorHarness({ host: "", share: "", type: "smb" });
+
+    test.controller.setAddress("files.example");
+
+    expect(test.controller.snapshot().draft).toEqual({
+      host: "files.example",
+      share: "",
+      type: "smb",
+    });
+  });
+
+  it("rejects a credential-bearing address before dispatch without echoing the secret", async () => {
+    const secret = "correct-horse-battery-staple";
+
+    for (const address of [
+      `sftp://alice:${secret}@files.example/srv`,
+      `smb://alice:${secret}@nas.local/Team`,
+    ]) {
+      const test = editorHarness({ host: "old.local", share: "Old", type: "smb" });
+
+      test.controller.setAddress(address);
+      const snapshot = test.controller.snapshot();
+
+      expect(snapshot.error).toBe(
+        "Passwords are not accepted in network addresses.",
+      );
+      expect(snapshot.error).not.toContain(secret);
+      expect(snapshot.address).not.toContain(secret);
+      expect(snapshot.validation).toEqual({
+        field: "host",
+        message: "Passwords are not accepted in network addresses.",
+      });
+
+      await test.controller.connectOpen();
+
+      expect(test.executeCommand).not.toHaveBeenCalled();
+      expect(test.onOpened).not.toHaveBeenCalled();
+    }
+  });
+
+  it("reports the invoking pane for the visible target choice", () => {
+    expect(editorHarness(undefined, "right").controller.snapshot().pane).toBe(
+      "right",
+    );
+    expect(editorHarness().controller.snapshot().pane).toBeNull();
   });
 });
 

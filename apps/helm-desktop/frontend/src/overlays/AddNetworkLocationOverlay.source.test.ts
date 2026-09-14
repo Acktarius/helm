@@ -12,16 +12,35 @@ describe("Connect to server production structure", () => {
     expect(component).toContain('id="network-location-type"');
     expect(component).toContain('onInput={(event) =>');
   });
-  it("labels fields, keeps advanced options and exposes explicit independent save choices", () => {
+  it("shows SFTP port and starting folder directly and omits the empty Advanced disclosure", () => {
     for (const id of ["network-location-address", "network-location-type", "network-location-share", "network-location-username", "network-location-port", "network-location-remote-root", "network-location-nickname", "network-location-save-location", "network-location-auto-reconnect", "network-location-password", "network-location-store-password"]) {
       expect(component).toContain(`id="${id}"`);
       expect(component).toContain(`for="${id}"`);
     }
-    expect(component).toContain("<summary>Advanced</summary>");
+    expect(component).not.toContain("<summary>Advanced</summary>");
+    expect(component).not.toContain("Advanced");
+    const sftpFields = component.slice(
+      component.indexOf('data-testid="network-location-username"'),
+      component.indexOf('data-testid="network-location-save-location"'),
+    );
+    expect(sftpFields).toContain('id="network-location-port"');
+    expect(sftpFields).toContain('id="network-location-remote-root"');
+    expect(sftpFields).not.toContain("<details");
     expect(component).toContain("Save this location");
     expect(component).toContain("Save password in keychain");
     expect(component).toContain("!snap().saveLocation");
     expect(component).toContain("browseShares()");
+  });
+  it("shows the target pane and keeps Connect and open unavailable while the draft is invalid", () => {
+    expect(component).toContain('id="network-location-pane"');
+    expect(component).toContain('data-testid="network-location-pane"');
+    expect(component).toContain("snap().pane");
+    const connect = component.slice(
+      component.indexOf('data-testid="network-location-connect"'),
+    );
+    expect(connect.slice(0, connect.indexOf("onClick="))).toContain(
+      "snap().validation",
+    );
   });
   it("preserves native dismissal, address/share/auth focus and live errors", () => {
     for (const text of ["dialogRef?.showModal()", "addressInputRef?.focus()", 'initialDraft.focusField === "share"', "shareInputRef?.focus()", "passwordInputRef?.focus()", "closeShellDialog(dialogRef)", "onClose={props.onClose}", "event.stopPropagation()", 'role="alert"', 'aria-live="polite"']) expect(component).toContain(text);

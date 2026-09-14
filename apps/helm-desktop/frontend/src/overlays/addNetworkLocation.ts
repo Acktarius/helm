@@ -1,4 +1,4 @@
-import type { NetworkServer, NetworkShares } from "../generated/api";
+import type { CatalogueMount, NetworkServer, NetworkShares } from "../generated/api";
 import { nextShareBrowseRequestId } from "./networkShares";
 import type {
   ConnectionFormState,
@@ -6,6 +6,12 @@ import type {
   HostKeyPrompt,
   ConnectionsController,
 } from "./connections";
+import { isCredentialRejection } from "./connections";
+import type {
+  AttemptBeginRequest,
+  ConnectionAttemptController,
+  ConnectionAttemptObservation,
+} from "./connectionAttempt";
 import {
   copySmbMountCommand,
   openSmbMountAssistance,
@@ -22,6 +28,11 @@ export type NetworkLocationType = "sftp" | "smb";
 
 export interface SftpNetworkLocationDraft {
   type: "sftp";
+  intent?: "connect" | "save" | "edit";
+  /** Stable record id this draft edits; absent for a new record. */
+  savedId?: string;
+  /** Saved record's label, kept when the address is replaced. */
+  savedNickname?: string;
   nickname: string;
   host: string;
   port: number;
@@ -32,6 +43,8 @@ export interface SftpNetworkLocationDraft {
 
 export interface SmbNetworkLocationDraft {
   intent?: "connect" | "save" | "edit";
+  /** Stable record id this draft edits; absent for a new record. */
+  savedId?: string;
   savedNickname?: string;
   focusField?: "share";
   type: "smb";
@@ -45,10 +58,31 @@ export type NetworkLocationDraft =
   SftpNetworkLocationDraft | SmbNetworkLocationDraft;
 
 export type NetworkLocationParseResult =
-  { ok: true; draft: NetworkLocationDraft } | { ok: false; error: string };
+  | { ok: true; draft: NetworkLocationDraft }
+  | {
+      ok: false;
+      error: string;
+      /** Field the editor marks; the refusal says where the address went wrong. */
+      field: NetworkLocationField;
+      /** Set when the rejected text itself carried a credential to drop. */
+      carriesCredential?: boolean;
+    };
 
 export type NetworkLocationField =
   "nickname" | "host" | "port" | "username" | "share";
+
+/**
+ * Which of the one modal's steps owns the interaction right now. Exactly one is
+ * ever rendered, so a trust or sign-in step never sits behind the editor and no
+ * second dialog exists to steal focus. `connecting` is the observable attempt:
+ * its typed stage, its OS wait and its distinct outcome halves.
+ */
+export type NetworkLocationStep =
+  | "editor"
+  | "host_key"
+  | "password"
+  | "connecting"
+  | "mount_choice";
 
 export interface NetworkLocationValidationError {
   field: NetworkLocationField;
@@ -61,7 +95,7 @@ export type SftpSaveController = Pick<
 >;
 
 const INVALID_ENCODING = "The address contains invalid percent encoding.";
-const INVALID_PORT = "The SFTP port must be a number from 1 to 65535.";
+const INVALID_PORT = "Enter a port from 1 to 65535";
 const MISSING_HOST = "The address must include a host.";
 const INVALID_SMB_PATH = "An SMB address must contain exactly one share name.";
 
@@ -89,6 +123,21 @@ export function deriveSftpNickname(
     ...draft,
     nickname: draft.username ? `${draft.username}@${draft.host}` : draft.host,
   };
+}
+
+/** Non-secret display name: saved record name, explicit name, then a derived one. */
+export function networkLocationNickname(
+  draft: NetworkLocationDraft,
+  savedNickname?: string,
+): string {
+  if (savedNickname) return savedNickname;
+  const explicit = (draft.nickname ?? "").trim();
+  if (explicit !== "") return explicit;
+  return draft.type === "smb"
+    ? `${draft.host}/${draft.share}`
+    : draft.username
+      ? `${draft.username}@${draft.host}`
+      : draft.host;
 }
 
 export function switchNetworkLocationType(
@@ -158,6 +207,14 @@ export async function saveSftpNetworkLocation(
 export interface AddNetworkLocationDialogSnapshot {
   address: string;
   addressError: string | null;
+  /** Field responsible for an address parse refusal; null once the address parses. */
+  addressField: NetworkLocationField | null;
+  /** Pre-dispatch validation for the named draft; the editor marks this field. */
+  validation: NetworkLocationValidationError | null;
+  /** Invoking pane this setup will open into; null when the caller gave none. */
+  pane: "left" | "right" | null;
+  /** Single active step of the one modal: editor, host-key trust or sign-in. */
+  step: NetworkLocationStep;
   announcement: string;
   busyAction: SmbMountAction | null;
   draft: NetworkLocationDraft;
@@ -172,6 +229,18 @@ export interface AddNetworkLocationDialogSnapshot {
   sharesTruncated: boolean;
   passwordPrompt: PasswordPrompt | null;
   hostKeyPrompt: HostKeyPrompt | null;
+  /**
+   * A submitted password was refused. The sign-in step stays open with a
+   * retry; nothing was stored.
+   */
+  credentialRejected: boolean;
+  /**
+   * The observed connection attempt: typed stage, distinct connection / open /
+   * save / keychain halves, retries and Stop waiting. Null before any attempt.
+   */
+  attempt: ConnectionAttemptObservation | null;
+  /** AmbiguousMount candidates for the existing mount-choice overlay. */
+  mountChoice: CatalogueMount[] | null;
   smbStatus: SmbMountAssistanceStatus;
 }
 
@@ -190,11 +259,32 @@ export interface AddNetworkLocationDialogController {
   connectOpen: () => Promise<void>;
   submitPassword: (password: string, storePassword: boolean) => Promise<void>;
   acceptHostKey: () => Promise<void>;
+  /** Copies the complete presented fingerprint from the active trust step. */
+  copyHostKeyFingerprint: () => Promise<void>;
   abortAuth: () => void;
   saveSftp: () => Promise<void>;
   previewSmb: () => Promise<void>;
   copySmbCommand: () => Promise<void>;
   openSmb: () => Promise<void>;
+  /** Re-read the observed attempt after a `ConnectionAttemptsChanged`. */
+  observeAttempt: () => Promise<void>;
+  /** Stop waiting: abandon this caller's intent, never claim the OS stopped. */
+  stopWaiting: () => Promise<void>;
+  /** Retry only the refused shortcut half; the connection is not repeated. */
+  retryAttemptSave: () => Promise<void>;
+  /** Store the credential of an already-successful sign-in, with consent. */
+  retryAttemptKeychain: (storeSecret: boolean) => Promise<void>;
+  /** Retry the denied starting folder without reauthenticating. */
+  retryAttemptListing: () => Promise<void>;
+  /** Explicit Open for a usable connection whose navigation is gone. */
+  openAttempt: () => Promise<void>;
+  /** Accept the usable connection without its refused shortcut. */
+  continueWithoutSaving: () => void;
+  /** Accept the usable connection whose keychain write failed. */
+  continueWithoutStoring: () => void;
+  /** Return to the editor to pick a different starting folder. */
+  chooseFolder: () => void;
+  dismissMountChoice: () => void;
   dispose: () => void;
 }
 
@@ -204,12 +294,21 @@ export interface AddNetworkLocationDialogDependencies {
   createSmbActionGate: () => SmbMountActionGate;
   writeClipboard?: ClipboardWrite;
   executeCommand: SmbMountExecute;
-  onMutation?: (commandId: "connections.save") => void;
+  onMutation?: (
+    commandId: "connections.save" | "connections.create" | "connections.update",
+  ) => void;
   onOpened?: () => void;
   readShares?: () => Promise<NetworkShares>;
   /// Reads finished opens so a refused OS mount is still surfaced as an error.
   readOpenOutcomes?: SmbOpenOutcomeRead;
   pane?: "left" | "right";
+  /**
+   * Observable attempt coordinator. When present, connecting and Save only go
+   * through `connections.attempt.begin` so the editor can render the typed
+   * stage and the distinct outcome halves; when absent the legacy synchronous
+   * route is kept (it is removed once every consumer is on the attempt).
+   */
+  attempts?: ConnectionAttemptController;
 }
 
 export function createAddNetworkLocationDialogController(
@@ -229,20 +328,131 @@ export function createAddNetworkLocationDialogController(
     [initialDraft.type]: Boolean(initialDraft.nickname?.trim()),
   };
   let saveLocation =
-    initialDraft.type === "smb" &&
-    (initialDraft.intent === "save" || initialDraft.intent === "edit");
+    initialDraft.intent === "save" || initialDraft.intent === "edit";
   let announcement = "";
   const savedNickname =
-    initialDraft.type === "smb" && initialDraft.intent === "edit"
-      ? initialDraft.savedNickname
-      : undefined;
+    initialDraft.intent === "edit" ? initialDraft.savedNickname : undefined;
+  /** Stable record id an edit draft addresses; null for a new record. */
+  const savedId =
+    initialDraft.intent === "edit" ? initialDraft.savedId : undefined;
   let formError: string | null = null;
   let addressError: string | null = null;
+  let addressField: NetworkLocationField | null = null;
   let saving = false;
   let smbController = deps.createSmbController(
     draft.type === "smb" ? draft.host : "",
   );
   let smbActionGate = deps.createSmbActionGate();
+  const attempts = deps.attempts ?? null;
+  /**
+   * The editor set the observed attempt's outcome aside (Choose folder, or
+   * Continue without saving). The attempt itself is untouched; the next
+   * `begin` clears this.
+   */
+  let attemptDismissed = false;
+  /**
+   * A password has been submitted through the observed attempt, so a provider
+   * refusal now names the sign-in as rejected rather than a stage to retry.
+   */
+  let attemptPasswordTried = false;
+  /** The last SFTP attempt request, so trusting its key can re-begin it. */
+  let lastSftpRequest: AttemptBeginRequest | null = null;
+  /**
+   * The person dismissed the attempt's own trust/sign-in step (Back or
+   * Escape). The terminal record is untouched; a new `begin` clears this.
+   */
+  let attemptAuthDismissed = false;
+
+  function attemptObservation(): ConnectionAttemptObservation | null {
+    return attempts?.snapshot() ?? null;
+  }
+
+  /** The trust step the observed attempt asks for, if any (RG-6). */
+  function attemptHostKeyPrompt(): HostKeyPrompt | null {
+    if (attemptAuthDismissed) return null;
+    return attemptObservation()?.surfaces?.hostKeyPrompt ?? null;
+  }
+
+  /** The attempt's terminal says a credential must be supplied first. */
+  function attemptNeedsPassword(): boolean {
+    if (attemptAuthDismissed) return false;
+    return (
+      attemptObservation()?.surfaces?.connectionFailure?.kind ===
+      "credentials_required"
+    );
+  }
+
+  /** A submitted password was refused by the provider (never a trust refusal). */
+  function attemptPasswordRejected(): boolean {
+    if (attemptAuthDismissed || !attemptPasswordTried) return false;
+    return (
+      attemptObservation()?.surfaces?.connectionFailure?.kind === "provider"
+    );
+  }
+
+  /** The sign-in step's non-secret setup, off the attempt's own endpoint. */
+  function attemptPasswordPrompt(): PasswordPrompt | null {
+    if (!attemptNeedsPassword() && !attemptPasswordRejected()) return null;
+    const endpoint = attemptObservation()?.endpoint;
+    const host = endpoint?.host || (draft.type === "sftp" ? draft.host : "");
+    const username =
+      endpoint?.username || (draft.type === "sftp" ? draft.username : "");
+    return {
+      host,
+      nickname: networkLocationNickname(draft, savedNickname),
+      port: endpoint?.port ?? (draft.type === "sftp" ? draft.port : 22),
+      remote_root:
+        endpoint?.remote_root ??
+        (draft.type === "sftp" ? draft.remote_root : "/"),
+      username,
+    };
+  }
+
+  /** Secret-free shortcut the attempt should persist when saving was chosen. */
+  function attemptSaveIntent(named: NetworkLocationDraft) {
+    return named.type === "smb"
+      ? {
+          auto_reconnect: named.auto_reconnect ?? false,
+          host: named.host,
+          kind: "smb" as const,
+          nickname: named.nickname ?? "",
+          share: named.share,
+        }
+      : {
+          auto_reconnect: named.auto_reconnect,
+          host: named.host,
+          kind: "sftp" as const,
+          nickname: named.nickname ?? "",
+          port: named.port,
+          remote_root: named.remote_root,
+          username: named.username,
+        };
+  }
+
+  /** The attempt wire's non-secret request for this named draft. */
+  function attemptRequest(
+    named: NetworkLocationDraft,
+    options: { pane?: "left" | "right"; save?: boolean } = {},
+  ): AttemptBeginRequest {
+    const saved = options.save === true ? attemptSaveIntent(named) : null;
+    return named.type === "smb"
+      ? {
+          host: named.host,
+          kind: "smb",
+          share: named.share,
+          ...(saved ? { save: saved } : {}),
+          ...(options.pane ? { pane: options.pane } : {}),
+        }
+      : {
+          host: named.host,
+          kind: "sftp",
+          port: named.port,
+          remote_root: named.remote_root,
+          username: named.username,
+          ...(saved ? { save: saved } : {}),
+          ...(options.pane ? { pane: options.pane } : {}),
+        };
+  }
 
   function seedSmbShare(next: NetworkLocationDraft) {
     if (next.type !== "smb") return;
@@ -270,10 +480,27 @@ export function createAddNetworkLocationDialogController(
     seedSmbShare(next);
   }
 
+  function namedDraft(): NetworkLocationDraft {
+    return { ...draft, nickname: networkLocationNickname(draft, savedNickname) };
+  }
+
+  /** The current draft as the SFTP shape the SFTP attempt needs. */
+  function namedSftpDraft(): SftpNetworkLocationDraft {
+    const sftp =
+      draft.type === "sftp" ? draft : defaultSftpNetworkLocationDraft();
+    return deriveSftpNickname(sftp);
+  }
+
+  /** Single pre-dispatch validation: address refusal first, then the named draft. */
+  function currentValidation(): NetworkLocationValidationError | null {
+    if (addressError != null) {
+      return { field: addressField ?? "host", message: addressError };
+    }
+    return validateNetworkLocationDraft(namedDraft());
+  }
+
   function validationError(): NetworkLocationValidationError | null {
-    const invalid = addressError
-      ? { field: "host" as const, message: addressError }
-      : validateNetworkLocationDraft(draft);
+    const invalid = currentValidation();
     formError = invalid?.message ?? null;
     return invalid;
   }
@@ -290,11 +517,13 @@ export function createAddNetworkLocationDialogController(
     const parsed = parseNetworkLocationAddress(address);
     if (!parsed.ok) {
       addressError = parsed.error;
+      addressField = parsed.field;
       formError = parsed.error;
-      if (parsed.error.includes("Passwords")) address = "";
+      if (parsed.carriesCredential) address = "";
       return;
     }
     addressError = null;
+    addressField = null;
     const parsedDraft = parsed.draft;
     const previous =
       draft.type === parsedDraft.type ? draft : drafts[parsedDraft.type];
@@ -307,9 +536,7 @@ export function createAddNetworkLocationDialogController(
       ...(customNames[parsedDraft.type] && previous?.nickname
         ? { nickname: previous.nickname }
         : {}),
-      ...(parsedDraft.type === "smb" && savedNickname
-        ? { nickname: savedNickname }
-        : {}),
+      ...(savedNickname ? { nickname: savedNickname } : {}),
     };
     drafts[draft.type] = { ...draft };
     draft = nextDraft;
@@ -320,17 +547,31 @@ export function createAddNetworkLocationDialogController(
   async function saveDraft() {
     if (addressError) throw new Error(addressError);
     formError = null;
-    const nickname =
-      savedNickname ??
-      ((draft.nickname ?? "").trim() ||
-        (draft.type === "smb"
-          ? `${draft.host}/${draft.share}`
-          : draft.username
-            ? `${draft.username}@${draft.host}`
-            : draft.host));
+    const nickname = networkLocationNickname(draft, savedNickname);
     const named = { ...draft, nickname };
     const invalid = validateNetworkLocationDraft(named);
     if (invalid) throw new Error(invalid.message);
+    if (savedId != null) {
+      // Editing an existing record addresses its stable id: `connections.update`
+      // never forks a second record, and a nickname owned by another record is
+      // the store's typed collision rather than a silent overwrite (RG-3).
+      await deps.executeCommand("connections.update", {
+        id: savedId,
+        kind: named.type,
+        host: named.host,
+        nickname,
+        auto_reconnect: named.auto_reconnect ?? false,
+        ...(named.type === "smb"
+          ? { share: named.share }
+          : {
+              port: named.port,
+              username: named.username,
+              remote_root: named.remote_root,
+            }),
+      });
+      deps.onMutation?.("connections.update");
+      return;
+    }
     if (named.type === "sftp") {
       await saveSftpNetworkLocation(named, deps.connections, () =>
         deps.onMutation?.("connections.save"),
@@ -345,6 +586,54 @@ export function createAddNetworkLocationDialogController(
       });
       deps.onMutation?.("connections.save");
     }
+  }
+
+  /**
+   * Begin one observed SFTP attempt from the named draft. The initial connect
+   * omits the password (core resolves the keychain, or asks for one); a
+   * submitted password and its consent ride the same request, and trusting a
+   * first-seen key re-begins with accept-new.
+   */
+  async function beginSftpAttempt(
+    named: NetworkLocationDraft,
+    options: {
+      password?: string;
+      storeSecret?: boolean;
+      base?: AttemptBeginRequest;
+    } = {},
+  ): Promise<void> {
+    if (attempts == null || named.type !== "sftp") return;
+    attemptDismissed = false;
+    attemptAuthDismissed = false;
+    attemptPasswordTried =
+      options.password !== undefined || options.storeSecret !== undefined;
+    // An existing record's save is an id-addressed update dispatched before the
+    // connect; only a new record rides the attempt's save intent (RG-3).
+    if (saveLocation && savedId != null) await saveDraft();
+    const saved = saveLocation && savedId == null ? attemptSaveIntent(named) : null;
+    const request: AttemptBeginRequest =
+      options.base != null
+        ? { ...options.base, ...(saved ? { save: saved } : {}) }
+        : {
+            host: named.host,
+            kind: "sftp",
+            port: named.port,
+            remote_root: named.remote_root,
+            username: named.username,
+            ...(options.password !== undefined
+              ? { password: options.password }
+              : {}),
+            ...(options.storeSecret !== undefined
+              ? { store_secret: options.storeSecret }
+              : {}),
+            ...(saved ? { save: saved } : {}),
+            ...(deps.pane ? { pane: deps.pane } : {}),
+          };
+    lastSftpRequest = request;
+    await attempts.begin(request);
+    if (!alive) return;
+    const observation = attempts.snapshot();
+    if (observation.error != null) throw new Error(observation.error);
   }
 
   async function refreshShares() {
@@ -374,11 +663,44 @@ export function createAddNetworkLocationDialogController(
       if (alive && deps.connections.snapshot?.().connectSucceeded)
         deps.onOpened?.();
     } catch (reason) {
-      if (alive)
-        formError = reason instanceof Error ? reason.message : String(reason);
+      if (alive) {
+        // A refused sign-in owns the sign-in step's own message; the reason
+        // text of every other failure stays the generic form error.
+        formError = isCredentialRejection(reason)
+          ? null
+          : reason instanceof Error
+            ? reason.message
+            : String(reason);
+      }
     } finally {
       saving = false;
     }
+  }
+  /** Trust outranks sign-in; both replace the editor for as long as they are open. */
+  function currentStep(): NetworkLocationStep {
+    const snapshot = deps.connections.snapshot?.();
+    if (attemptHostKeyPrompt() ?? snapshot?.hostKeyPrompt) return "host_key";
+    if (
+      snapshot?.passwordPrompt ||
+      attemptNeedsPassword() ||
+      attemptPasswordRejected()
+    ) {
+      return "password";
+    }
+    const attempt = attemptObservation();
+    // An ambiguous mount is a step of the one editor dialog, never a second
+    // dialog stacked behind it (group-5 review RG-5).
+    if (!attemptDismissed && attempt?.mountChoice != null) return "mount_choice";
+    if (
+      !attemptDismissed &&
+      attempt != null &&
+      attempt.attempt != null &&
+      attempt.action === "connect_and_open" &&
+      attempt.error == null
+    ) {
+      return "connecting";
+    }
+    return "editor";
   }
   const controller: AddNetworkLocationDialogController = {
     snapshot: () => {
@@ -387,6 +709,10 @@ export function createAddNetworkLocationDialogController(
       return {
         address,
         addressError,
+        addressField,
+        validation: currentValidation(),
+        pane: deps.pane ?? null,
+        step: currentStep(),
         announcement: announcement || action.announcement,
         busyAction: action.busyAction,
         draft: { ...draft },
@@ -407,14 +733,25 @@ export function createAddNetworkLocationDialogController(
           currentServer()?.truncated ||
           currentServer()?.browse?.truncated,
         ),
-        passwordPrompt: deps.connections.snapshot?.().passwordPrompt ?? null,
-        hostKeyPrompt: deps.connections.snapshot?.().hostKeyPrompt ?? null,
+        passwordPrompt:
+          deps.connections.snapshot?.().passwordPrompt ??
+          attemptPasswordPrompt(),
+        hostKeyPrompt:
+          attemptHostKeyPrompt() ??
+          deps.connections.snapshot?.().hostKeyPrompt ??
+          null,
+        credentialRejected:
+          (deps.connections.snapshot?.().credentialRejected ?? false) ||
+          attemptPasswordRejected(),
+        attempt: attemptObservation(),
+        mountChoice: attemptObservation()?.mountChoice ?? null,
         smbStatus: smb.status,
       };
     },
     setAddress: (nextAddress) => {
       address = nextAddress;
       addressError = null;
+      addressField = null;
       formError = null;
       if (
         !/^[a-z][a-z\d+.-]*:\/\//i.test(address) &&
@@ -435,16 +772,23 @@ export function createAddNetworkLocationDialogController(
       if (!save) draft = { ...draft, auto_reconnect: false };
     },
     loadSaved: async () => {
-      if (!savedNickname || !deps.connections.refresh) return;
+      if ((!savedId && !savedNickname) || !deps.connections.refresh) return;
       saving = true;
       try {
         await deps.connections.refresh();
         if (!alive) return;
         const snapshot = deps.connections.snapshot?.();
         if (snapshot?.error) throw new Error(snapshot.error);
-        const saved = snapshot?.connections.find(
-          (entry) => entry.nickname === savedNickname && entry.kind === "smb",
-        );
+        // Address the saved record by its stable id when the draft has one
+        // (both protocols); the nickname fallback keeps legacy prefill working.
+        // The lookup must NOT filter by kind: an SFTP edit draft is a real saved
+        // record too, and filtering it out produced a false "no longer exists"
+        // error on every SFTP Edit.
+        const saved = savedId
+          ? snapshot?.connections.find((entry) => entry.id === savedId)
+          : snapshot?.connections.find(
+              (entry) => entry.nickname === savedNickname,
+            );
         if (!saved)
           throw new Error(
             "This saved location no longer exists. Close and choose it again.",
@@ -507,18 +851,17 @@ export function createAddNetworkLocationDialogController(
       }
     },
     connectOpen: async () => {
-      if (addressError) {
-        formError = addressError;
-        return;
-      }
       if (draft.type === "smb") return controller.openSmb();
+      if (validationError() != null) return;
       const named = deriveSftpNickname(draft);
-      const invalid = validateNetworkLocationDraft(named);
-      if (invalid) {
-        formError = invalid.message;
-        return;
-      }
       await authAction(async () => {
+        if (attempts != null) {
+          // SFTP connects through the same observed attempt as SMB, so typed
+          // stages, Stop waiting and the outcome halves apply to both
+          // protocols (group-5 review RG-6).
+          await beginSftpAttempt(named, {});
+          return;
+        }
         if (!deps.connections.connectEndpoint)
           throw new Error("SFTP connection is unavailable.");
         if (saveLocation) await saveDraft();
@@ -530,17 +873,49 @@ export function createAddNetworkLocationDialogController(
     },
     submitPassword: (password, storePassword) =>
       authAction(async () => {
+        if (attempts != null) {
+          await beginSftpAttempt(namedSftpDraft(), {
+            password,
+            storeSecret: storePassword,
+          });
+          return;
+        }
         if (!deps.connections.submitPassword)
           throw new Error("Password entry is unavailable.");
         await deps.connections.submitPassword(password, storePassword);
       }),
     acceptHostKey: () =>
       authAction(async () => {
+        const request = lastSftpRequest;
+        if (attempts != null && request != null && attemptHostKeyPrompt() != null) {
+          // Trusting the key re-dispatches the same attempt with accept-new; a
+          // mismatch never reaches this branch (no accept affordance).
+          await beginSftpAttempt(namedSftpDraft(), {
+            base: { ...request, accept_new_host_key: true },
+          });
+          return;
+        }
         if (!deps.connections.acceptHostKey)
           throw new Error("Host key confirmation is unavailable.");
         await deps.connections.acceptHostKey();
       }),
+    copyHostKeyFingerprint: async () => {
+      const prompt =
+        attemptHostKeyPrompt() ??
+        deps.connections.snapshot?.().hostKeyPrompt ??
+        null;
+      if (prompt == null) return;
+      const write =
+        deps.writeClipboard ??
+        ((text: string) => navigator.clipboard.writeText(text));
+      await write(prompt.fingerprint);
+      announcement = "Fingerprint copied.";
+    },
     abortAuth: () => {
+      // The attempt terminal keeps its outcome; dismissing only closes this
+      // step so the poll cannot immediately re-open it.
+      attemptAuthDismissed = true;
+      attemptPasswordTried = false;
       deps.connections.abortHostKey?.();
       deps.connections.abortPassword?.();
       formError = null;
@@ -552,8 +927,36 @@ export function createAddNetworkLocationDialogController(
       }
       saving = true;
       announcement = "";
+      formError = null;
       try {
-        await saveDraft();
+        // An edit addresses its stable id: the update-by-id save path, never
+        // the attempt's nickname upsert (RG-3).
+        if (savedId != null) {
+          await saveDraft();
+          announcement = "Saved. Not connected.";
+          return;
+        }
+        if (attempts == null) {
+          await saveDraft();
+          announcement = "Saved. Not connected.";
+          return;
+        }
+        if (validationError() != null) return;
+        const named = {
+          ...draft,
+          nickname: networkLocationNickname(draft, savedNickname),
+        };
+        attemptDismissed = false;
+        // Save only persists the shortcut and never connects: one `save_only`
+        // begin, no pane, no network worker.
+        await attempts.saveOnly(attemptRequest(named, { save: true }));
+        const observation = attempts.snapshot();
+        if (observation.error != null) throw new Error(observation.error);
+        if (observation.surfaces?.saveFailure != null) {
+          formError = observation.surfaces.saveFailure.reason;
+          return;
+        }
+        deps.onMutation?.("connections.save");
         announcement = "Saved. Not connected.";
       } catch (reason) {
         formError = reason instanceof Error ? reason.message : String(reason);
@@ -567,6 +970,7 @@ export function createAddNetworkLocationDialogController(
       draft = drafts[type] ?? switchNetworkLocationType(draft, type);
       address = draft.host;
       addressError = null;
+      addressField = null;
       formError = null;
       resetSmbRuntime(draft);
     },
@@ -627,6 +1031,37 @@ export function createAddNetworkLocationDialogController(
     },
     openSmb: async () => {
       if (draft.type !== "smb" || validationError() != null) return;
+      if (attempts != null) {
+        await runSmbAction(
+          "open",
+          async () => {
+            if (draft.type !== "smb") return;
+            const named = {
+              ...draft,
+              nickname: networkLocationNickname(draft, savedNickname),
+            };
+            attemptDismissed = false;
+            // An existing record's save is an id-addressed update dispatched
+            // before the connect; only a new record rides the attempt's save
+            // intent (RG-3).
+            if (saveLocation && savedId != null) await saveDraft();
+            await attempts.begin(
+              attemptRequest(named, {
+                pane: deps.pane,
+                save: saveLocation && savedId == null,
+              }),
+            );
+            if (!alive) return;
+            const observation = attempts.snapshot();
+            if (observation.error != null) throw new Error(observation.error);
+            // The OS worker is still running, and an ambiguous mount is the
+            // existing choice overlay's question: `observeAttempt` closes the
+            // editor once a usable connection lands.
+          },
+          "",
+        );
+        return;
+      }
       await runSmbAction(
         "open",
         async () => {
@@ -643,6 +1078,90 @@ export function createAddNetworkLocationDialogController(
         },
         "",
       );
+    },
+    observeAttempt: async () => {
+      if (attempts == null) return;
+      await attempts.observe();
+      if (!alive) return;
+      const observation = attempts.snapshot();
+      if (observation.error != null) {
+        formError = observation.error;
+        return;
+      }
+      const surfaces = observation.surfaces;
+      if (surfaces == null) return;
+      if (surfaces.connectionFailure != null) {
+        const kind = surfaces.connectionFailure.kind;
+        // A sign-in request or a host-key decision owns its own step; neither
+        // is the generic failure line.
+        if (
+          kind === "credentials_required" ||
+          kind === "host_key_untrusted" ||
+          kind === "host_key_mismatch"
+        ) {
+          return;
+        }
+        formError = surfaces.connectionFailure.reason;
+        return;
+      }
+      // A refused shortcut, a denied folder or a failed keychain write has its
+      // own choice to offer, so the outcome stays on screen instead of closing
+      // over it. The mount is already usable in the keychain case.
+      if (surfaces.connectedButNotSaved || surfaces.folderDenied != null) return;
+      if (surfaces.keychainFailure != null) return;
+      if (surfaces.connected || surfaces.savedNotConnected) {
+        deps.onOpened?.();
+      }
+    },
+    stopWaiting: async () => {
+      if (attempts == null) return;
+      await attempts.stopWaiting();
+    },
+    retryAttemptSave: async () => {
+      if (attempts == null) return;
+      await attempts.retrySave();
+      await controller.observeAttempt();
+    },
+    retryAttemptKeychain: async (storeSecret) => {
+      if (attempts == null) return;
+      await attempts.retryKeychain(storeSecret);
+      await controller.observeAttempt();
+    },
+    retryAttemptListing: async () => {
+      if (attempts == null) return;
+      await attempts.retryListing();
+      await controller.observeAttempt();
+    },
+    openAttempt: async () => {
+      if (attempts == null) return;
+      await attempts.open();
+    },
+    continueWithoutSaving: () => {
+      if (attempts == null) return;
+      attemptDismissed = true;
+      attempts.continueWithoutSaving();
+      deps.onOpened?.();
+    },
+    continueWithoutStoring: () => {
+      // The connection is usable; the keychain write is the only half that
+      // failed. Accept the mount and close without pretending it was stored.
+      if (attempts == null) return;
+      attemptDismissed = true;
+      deps.onOpened?.();
+    },
+    chooseFolder: () => {
+      if (attempts == null) return;
+      // The location connected; the person wants a different starting folder,
+      // so the editor comes back with the endpoint and no reauthentication.
+      attemptDismissed = true;
+      formError = null;
+      announcement = "Choose a different starting folder and connect again.";
+    },
+    dismissMountChoice: () => {
+      // The choice came from an ambiguous mount: return to the editor step of
+      // the same dialog instead of leaving the connecting step stranded.
+      attemptDismissed = true;
+      attempts?.dismissMountChoice();
     },
     dispose: () => {
       alive = false;
@@ -666,18 +1185,22 @@ function decoded(value: string): string | null {
 function parseUncAddress(address: string): NetworkLocationParseResult {
   const [rawHost, rawShare, ...extra] = address.slice(2).split("\\");
   if (rawHost == null || rawHost === "") {
-    return { error: MISSING_HOST, ok: false };
+    return { error: MISSING_HOST, field: "host", ok: false };
   }
   if (extra.length > 0) {
-    return { error: INVALID_SMB_PATH, ok: false };
+    return { error: INVALID_SMB_PATH, field: "share", ok: false };
   }
   const host = decoded(rawHost);
   const share = decoded(rawShare ?? "");
   if (host == null || share == null) {
-    return { error: INVALID_ENCODING, ok: false };
+    return {
+      error: INVALID_ENCODING,
+      field: host == null ? "host" : "share",
+      ok: false,
+    };
   }
   if (share.includes("/") || share.includes("\\")) {
-    return { error: INVALID_SMB_PATH, ok: false };
+    return { error: INVALID_SMB_PATH, field: "share", ok: false };
   }
   return { draft: { host, share, type: "smb" }, ok: true };
 }
@@ -695,10 +1218,6 @@ function hasExplicitInvalidSftpPort(address: string): boolean {
 }
 
 function parseUrlAddress(address: string): NetworkLocationParseResult {
-  if (decoded(address) == null) {
-    return { error: INVALID_ENCODING, ok: false };
-  }
-
   let url: URL;
   try {
     url = new URL(address);
@@ -707,27 +1226,33 @@ function parseUrlAddress(address: string): NetworkLocationParseResult {
       address.toLowerCase().startsWith("sftp://") &&
       hasExplicitInvalidSftpPort(address)
     ) {
-      return { error: INVALID_PORT, ok: false };
+      return { error: INVALID_PORT, field: "port", ok: false };
     }
-    return { error: MISSING_HOST, ok: false };
+    return { error: MISSING_HOST, field: "host", ok: false };
   }
 
   if (url.protocol !== "sftp:" && url.protocol !== "smb:") {
     return {
       error: "Only sftp://, smb://, and UNC addresses are supported.",
+      field: "host",
       ok: false,
     };
   }
-  if (url.hostname === "") return { error: MISSING_HOST, ok: false };
+  if (url.hostname === "") {
+    return { error: MISSING_HOST, field: "host", ok: false };
+  }
   if (url.password !== "") {
     return {
       error: "Passwords are not accepted in network addresses.",
+      field: "host",
+      carriesCredential: true,
       ok: false,
     };
   }
   if (url.search !== "" || url.hash !== "") {
     return {
       error: "Network addresses cannot include a query or fragment.",
+      field: "host",
       ok: false,
     };
   }
@@ -735,12 +1260,15 @@ function parseUrlAddress(address: string): NetworkLocationParseResult {
   if (url.protocol === "sftp:") {
     const port = url.port === "" ? 22 : Number(url.port);
     if (!Number.isInteger(port) || port < 1 || port > 65_535) {
-      return { error: INVALID_PORT, ok: false };
+      return { error: INVALID_PORT, field: "port", ok: false };
     }
     const username = decoded(url.username);
+    if (username == null) {
+      return { error: INVALID_ENCODING, field: "username", ok: false };
+    }
     const remoteRoot = decoded(url.pathname);
-    if (username == null || remoteRoot == null) {
-      return { error: INVALID_ENCODING, ok: false };
+    if (remoteRoot == null) {
+      return { error: INVALID_ENCODING, field: "host", ok: false };
     }
     return {
       draft: deriveSftpNickname({
@@ -755,19 +1283,25 @@ function parseUrlAddress(address: string): NetworkLocationParseResult {
   }
 
   if (url.username !== "") {
-    return { error: "SMB addresses cannot include a username.", ok: false };
+    return {
+      error: "SMB addresses cannot include a username.",
+      field: "host",
+      ok: false,
+    };
   }
   if (url.port !== "") {
-    return { error: "SMB addresses cannot include a port.", ok: false };
+    return { error: "SMB addresses cannot include a port.", field: "host", ok: false };
   }
   const [rawShare, ...extra] = url.pathname.slice(1).split("/");
   if (extra.length > 0) {
-    return { error: INVALID_SMB_PATH, ok: false };
+    return { error: INVALID_SMB_PATH, field: "share", ok: false };
   }
   const share = decoded(rawShare ?? "");
-  if (share == null) return { error: INVALID_ENCODING, ok: false };
+  if (share == null) {
+    return { error: INVALID_ENCODING, field: "share", ok: false };
+  }
   if (share.includes("/") || share.includes("\\")) {
-    return { error: INVALID_SMB_PATH, ok: false };
+    return { error: INVALID_SMB_PATH, field: "share", ok: false };
   }
   return {
     draft: { host: url.hostname, share, type: "smb" },
@@ -783,6 +1317,7 @@ export function parseNetworkLocationAddress(
   if (!/^[a-z][a-z\d+.-]*:\/\//i.test(address)) {
     return {
       error: "Only sftp://, smb://, and UNC addresses are supported.",
+      field: "host",
       ok: false,
     };
   }

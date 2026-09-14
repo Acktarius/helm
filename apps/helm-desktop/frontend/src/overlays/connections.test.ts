@@ -95,6 +95,52 @@ function harness(initial: ConnectionInfo[] = []) {
       if (idx >= 0) list[idx] = { ...list[idx]!, ...next, credential_present: list[idx]!.credential_present, connected: list[idx]!.connected };
       else list.push(next);
     }
+    // Task 5.5 replaced the nickname-addressed upsert with explicit
+    // create/update-by-id; adopt the record shape the real store returns.
+    if (id === "connections.create" && args) {
+      const nickname = String(args.nickname);
+      list.push(
+        conn({
+          id: `c-created-${nickname}`,
+          nickname,
+          host: String(args.host ?? "127.0.0.1"),
+          port: Number(args.port ?? 22),
+          username: String(args.username ?? "helm"),
+          remote_root: (args.remote_root as string | null | undefined) ?? "/",
+          auto_reconnect: Boolean(args.auto_reconnect),
+          kind: args.kind === "smb" ? "smb" : "sftp",
+        }),
+      );
+    }
+    if (id === "connections.update" && args) {
+      const target = String(args.id);
+      list = list.map((e) =>
+        e.id === target
+          ? {
+              ...e,
+              nickname: (args.nickname as string | undefined) ?? e.nickname,
+              host: (args.host as string | undefined) ?? e.host,
+              port: (args.port as number | undefined) ?? e.port,
+              username: (args.username as string | undefined) ?? e.username,
+              remote_root:
+                args.remote_root === undefined
+                  ? e.remote_root
+                  : (args.remote_root as string | null),
+              auto_reconnect:
+                (args.auto_reconnect as boolean | undefined) ?? e.auto_reconnect,
+            }
+          : e,
+      );
+    }
+    if (id === "connections.rename" && args) {
+      const target = String(args.id);
+      list = list.map((e) =>
+        e.id === target ? { ...e, nickname: String(args.name) } : e,
+      );
+    }
+    if (id === "connections.forget" && args) {
+      list = list.filter((e) => e.id !== String(args.id));
+    }
     if (id === "connections.delete" && args) {
       list = list.filter((e) => e.nickname !== String(args.nickname));
     }
@@ -192,35 +238,57 @@ describe("defaultConnectionForm / formFromConnection", () => {
 describe("host-key typed error helpers", () => {
   it("recognises HostKeyUntrusted structurally, not by message text", () => {
     const err = apiError(
-      { HostKeyUntrusted: { host: "fixture.example", port: 2222 } },
+      {
+        HostKeyUntrusted: {
+          host: "fixture.example",
+          port: 2222,
+          algorithm: "ssh-ed25519",
+          fingerprint: "SHA256:fixture-untrusted",
+        },
+      },
       "totally unrelated prose",
     );
     expect(isHostKeyUntrusted(err)).toEqual({
       host: "fixture.example",
       port: 2222,
+      algorithm: "ssh-ed25519",
+      fingerprint: "SHA256:fixture-untrusted",
     });
     expect(isHostKeyMismatch(err)).toBeNull();
     expect(hostKeyPromptFromError(err)).toEqual({
       kind: "untrusted",
       host: "fixture.example",
       port: 2222,
+      algorithm: "ssh-ed25519",
+      fingerprint: "SHA256:fixture-untrusted",
     });
   });
 
   it("recognises HostKeyMismatch structurally", () => {
     const err = apiError(
-      { HostKeyMismatch: { host: "tampered.example", port: 22 } },
+      {
+        HostKeyMismatch: {
+          host: "tampered.example",
+          port: 22,
+          algorithm: "rsa-sha2-512",
+          fingerprint: "SHA256:fixture-changed",
+        },
+      },
       "key looks fine actually",
     );
     expect(isHostKeyMismatch(err)).toEqual({
       host: "tampered.example",
       port: 22,
+      algorithm: "rsa-sha2-512",
+      fingerprint: "SHA256:fixture-changed",
     });
     expect(isHostKeyUntrusted(err)).toBeNull();
     expect(hostKeyPromptFromError(err)).toEqual({
       kind: "mismatch",
       host: "tampered.example",
       port: 22,
+      algorithm: "rsa-sha2-512",
+      fingerprint: "SHA256:fixture-changed",
     });
   });
 
@@ -232,12 +300,14 @@ describe("host-key typed error helpers", () => {
   });
 
   it("mismatch is never acceptable; untrusted is", () => {
-    expect(
-      canAcceptHostKey({ kind: "mismatch", host: "h", port: 22 }),
-    ).toBe(false);
-    expect(
-      canAcceptHostKey({ kind: "untrusted", host: "h", port: 22 }),
-    ).toBe(true);
+    const key = {
+      host: "h",
+      port: 22,
+      algorithm: "ssh-ed25519",
+      fingerprint: "SHA256:fixture",
+    };
+    expect(canAcceptHostKey({ kind: "mismatch", ...key })).toBe(false);
+    expect(canAcceptHostKey({ kind: "untrusted", ...key })).toBe(true);
   });
 });
 
@@ -297,7 +367,7 @@ describe("createConnectionsController", () => {
     expect(snap.error).not.toBeNull();
   });
 
-  it("save dispatches connections.save without password then refreshes", async () => {
+  it("save dispatches connections.create without password then refreshes", async () => {
     c.setForm({
       nickname: "lab",
       host: "nas.local",
@@ -308,12 +378,12 @@ describe("createConnectionsController", () => {
       kind: "sftp",
     });
     await c.save();
-    const saveCmd = h.commands.find(
-      (cmd) => typeof cmd === "object" && cmd !== null && "Execute" in cmd && cmd.Execute.id === "connections.save",
+    const createCmd = h.commands.find(
+      (cmd) => typeof cmd === "object" && cmd !== null && "Execute" in cmd && cmd.Execute.id === "connections.create",
     );
-    expect(saveCmd).toEqual({
+    expect(createCmd).toEqual({
       Execute: {
-        id: "connections.save",
+        id: "connections.create",
         args: {
           nickname: "lab",
           host: "nas.local",
@@ -325,17 +395,18 @@ describe("createConnectionsController", () => {
         },
       },
     });
-    expect(JSON.stringify(saveCmd)).not.toMatch(/password/i);
+    expect(JSON.stringify(createCmd)).not.toMatch(/password/i);
     expect(c.snapshot().connections.some((e) => e.nickname === "lab")).toBe(
       true,
     );
   });
 
-  it("delete dispatches connections.delete then refreshes", async () => {
+  it("forget addresses the stable record id rather than the nickname", async () => {
     await c.refresh();
-    await c.delete("cold");
+    c.requestForget("c-fixture-cold");
+    await c.confirmForget();
     expect(h.commands).toEqual(expect.arrayContaining([{
-      Execute: { id: "connections.delete", args: { nickname: "cold" } },
+      Execute: { id: "connections.forget", args: { id: "c-fixture-cold" } },
     }]));
     expect(c.snapshot().connections.map((e) => e.nickname)).toEqual(["warm"]);
   });
@@ -382,7 +453,7 @@ describe("createConnectionsController", () => {
       ),
     ).toBe(false);
 
-    await c.submitPassword("secret-once");
+    await c.submitPassword("secret-once", true);
     const loc = h.commands.find(
       (cmd) => typeof cmd === "object" && cmd !== null && "Execute" in cmd && cmd.Execute.id === "locations.connect",
     );
@@ -426,7 +497,14 @@ describe("createConnectionsController", () => {
       const args = cmd.Execute.args ?? {};
       if (!args.accept_new_host_key) {
         throw apiError(
-          { HostKeyUntrusted: { host: "warm.example", port: 2222 } },
+          {
+            HostKeyUntrusted: {
+              host: "warm.example",
+              port: 2222,
+              algorithm: "ssh-ed25519",
+              fingerprint: "SHA256:fixture-warm",
+            },
+          },
           "unknown host key",
         );
       }
@@ -476,6 +554,8 @@ describe("createConnectionsController", () => {
       kind: "untrusted",
       host: "warm.example",
       port: 2222,
+      algorithm: "ssh-ed25519",
+      fingerprint: "SHA256:fixture-warm",
     });
     expect(canAcceptHostKey(c.snapshot().hostKeyPrompt!)).toBe(true);
 
@@ -508,7 +588,14 @@ describe("createConnectionsController", () => {
         return null;
       }
       throw apiError(
-        { HostKeyMismatch: { host: "warm.example", port: 2222 } },
+        {
+          HostKeyMismatch: {
+            host: "warm.example",
+            port: 2222,
+            algorithm: "ssh-ed25519",
+            fingerprint: "SHA256:fixture-changed",
+          },
+        },
         "REMOTE HOST IDENTIFICATION HAS CHANGED",
       );
     });
@@ -518,6 +605,8 @@ describe("createConnectionsController", () => {
       kind: "mismatch",
       host: "warm.example",
       port: 2222,
+      algorithm: "ssh-ed25519",
+      fingerprint: "SHA256:fixture-changed",
     });
     expect(canAcceptHostKey(prompt!)).toBe(false);
     await expect(c.acceptHostKey()).rejects.toThrow(/mismatch|cannot accept|refus/i);
@@ -610,7 +699,7 @@ describe("Connect to server one-time authentication", () => {
   });
   it("retains the invoking pane and independent password choice through first-seen-key retry", async () => {
     const dispatch = vi.fn().mockRejectedValueOnce(apiError("CredentialMissing"))
-      .mockRejectedValueOnce(apiError({ HostKeyUntrusted: { host: endpoint.host, port: endpoint.port } }))
+      .mockRejectedValueOnce(apiError({ HostKeyUntrusted: { host: endpoint.host, port: endpoint.port, algorithm: "ssh-ed25519", fingerprint: "SHA256:fixture-endpoint" } }))
       .mockResolvedValue(null);
     const controller = createConnectionsController({ query: async () => ({ Connections: [] }), dispatch });
     await controller.connectEndpoint(endpoint, "right");

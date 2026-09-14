@@ -6,6 +6,10 @@
  * per NETWORKING's enumerated correction for the modal screens. Only the
  * selected instance is opened or disconnected; the sibling mount is left
  * exactly as it was.
+ *
+ * As a shell overlay it owns its own `<dialog>`; rendered `inline` it is a step
+ * **inside** a caller's already-open dialog, so a caller never stacks a second
+ * modal and a second focus trap on top of its own (group-5 review RG-5).
  */
 import { createSignal, For, onMount, Show } from "solid-js";
 
@@ -26,6 +30,12 @@ export interface MountChoiceOverlayProps {
   returnFocus: () => void;
   onOpened: () => void;
   onClose: () => void;
+  /**
+   * Render as a step inside an already-open caller dialog instead of opening a
+   * second modal. The host owns the one focus trap; this layer renders no
+   * `<dialog>` of its own (group-5 review RG-5).
+   */
+  inline?: boolean;
 }
 
 export function MountChoiceOverlay(props: MountChoiceOverlayProps) {
@@ -33,7 +43,7 @@ export function MountChoiceOverlay(props: MountChoiceOverlayProps) {
   const [selected, setSelected] = createSignal<string | null>(props.candidates[0]?.location_id ?? null);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
-  let dialogRef: HTMLDialogElement | undefined;
+  let rootRef: HTMLDivElement | HTMLDialogElement | undefined;
   // Open only. Disconnecting a specific mount is the row menu's job (it names
   // each mount); this step exists to answer "which one do you mean?".
   const choice = createMountChoice({ pane: props.pane, commandGateway: coreCommands });
@@ -41,12 +51,16 @@ export function MountChoiceOverlay(props: MountChoiceOverlayProps) {
   const chosen = () => props.candidates.find((mount) => mount.location_id === selected()) ?? null;
 
   function requestClose(): void {
-    closeShellDialog(dialogRef);
+    if (props.inline) {
+      props.onClose();
+      return;
+    }
+    closeShellDialog(rootRef as HTMLDialogElement | undefined);
   }
 
   function focusables(): HTMLElement[] {
     return Array.from(
-      dialogRef?.querySelectorAll<HTMLElement>(
+      (rootRef as HTMLElement | undefined)?.querySelectorAll<HTMLElement>(
         'button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])',
       ) ?? [],
     ).filter((element) => element.getClientRects().length > 0);
@@ -60,7 +74,8 @@ export function MountChoiceOverlay(props: MountChoiceOverlayProps) {
       return;
     }
     // A native modal already blocks the page behind it; this keeps Tab from
-    // escaping the dialog's own ends.
+    // escaping the layer's own ends. Inline, the host dialog owns the trap.
+    if (props.inline) return;
     if (event.key === "Tab") {
       const targets = focusables();
       if (targets.length === 0) return;
@@ -88,19 +103,16 @@ export function MountChoiceOverlay(props: MountChoiceOverlayProps) {
   }
 
   onMount(() => {
-    dialogRef?.showModal();
-    dialogRef?.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.focus();
+    if (!props.inline) (rootRef as HTMLDialogElement | undefined)?.showModal();
+    (rootRef as HTMLElement | undefined)
+      ?.querySelector<HTMLInputElement>('input[type="radio"]:checked')
+      ?.focus();
   });
 
-  return (
-    <dialog
-      ref={dialogRef}
-      class="mount-choice"
-      data-testid="mount-choice-overlay"
-      aria-label="Choose a mounted location"
-      onKeyDown={onKeyDown}
-      onClose={() => { props.returnFocus(); props.onClose(); }}
-    >
+  /** The step's own content; the wrapper is a dialog or an inline layer. */
+  function content() {
+    return (
+      <>
       <header class="mount-choice__header">
         <svg class="mount-choice__glyph" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
           <path d={phosphorPaths.provLocal} />
@@ -161,6 +173,35 @@ export function MountChoiceOverlay(props: MountChoiceOverlayProps) {
           Open in {props.pane} pane
         </button>
       </div>
-    </dialog>
+      </>
+    );
+  }
+
+  return (
+    <Show
+      when={props.inline}
+      fallback={
+        <dialog
+          ref={(element) => { rootRef = element; }}
+          class="mount-choice"
+          data-testid="mount-choice-overlay"
+          aria-label="Choose a mounted location"
+          onKeyDown={onKeyDown}
+          onClose={() => { props.returnFocus(); props.onClose(); }}
+        >
+          {content()}
+        </dialog>
+      }
+    >
+      <div
+        ref={(element) => { rootRef = element; }}
+        class="mount-choice"
+        data-testid="mount-choice-overlay"
+        aria-label="Choose a mounted location"
+        onKeyDown={onKeyDown}
+      >
+        {content()}
+      </div>
+    </Show>
   );
 }

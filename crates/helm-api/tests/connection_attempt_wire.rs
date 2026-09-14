@@ -377,6 +377,14 @@ fn attempt_failure_kinds_cover_every_core_failure_as_its_own_typed_state() {
             "credentials_required",
         ),
         (ConnectionAttemptFailureKind::Provider, "provider"),
+        (
+            ConnectionAttemptFailureKind::HostKeyUntrusted,
+            "host_key_untrusted",
+        ),
+        (
+            ConnectionAttemptFailureKind::HostKeyMismatch,
+            "host_key_mismatch",
+        ),
         (ConnectionAttemptFailureKind::OsMount, "os_mount"),
         (
             ConnectionAttemptFailureKind::OsMountMissing,

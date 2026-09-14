@@ -1,17 +1,25 @@
 /**
- * Pure connection-manager controller — Query::Connections list, save/edit/
- * delete, connect routing (keychain vs first-time password → locations.connect
- * + store_password), TOFU / mismatch prompts keyed off typed ApiErrorKind.
- * No DOM; overlay chrome is ConnectionsOverlay.tsx (task 6.2).
+ * Pure connection-manager controller — Query::Connections list with a
+ * selected-record detail (stable record id is the mutation identity),
+ * create/update-by-id, addresed rename and Forget, connect routing (keychain vs
+ * first-time password → locations.connect + store_password), TOFU / mismatch
+ * prompts keyed off typed ApiErrorKind. No DOM; overlay chrome is
+ * ConnectionsOverlay.tsx (task 6.2).
  */
 import { CoreError } from "../api";
 import type {
   ApiErrorKind,
   Command,
+  ConnectionAttemptsResult,
+  ConnectionAttemptSnapshot,
   ConnectionInfo,
   Query,
   QueryResult,
 } from "../generated/api";
+import {
+  mountDisconnectRefusal,
+  type MountDisconnectRefusal,
+} from "./mountDisconnect";
 
 export interface ConnectionFormState {
   nickname: string;
@@ -32,16 +40,89 @@ export interface PasswordPrompt {
   remote_root: string;
 }
 
+/**
+ * Non-secret evidence of the key a server actually presented, straight off the
+ * typed `ApiErrorKind` payload. `fingerprint` is the complete SHA256 string and
+ * `algorithm` the OpenSSH key type — a prompt shows these instead of inventing
+ * or shortening anything.
+ */
+export interface HostKeyEvidence {
+  host: string;
+  port: number;
+  /** OpenSSH key-type name of the presented key (`ssh-ed25519`, `ssh-rsa`, …). */
+  algorithm: string;
+  /** Complete SHA256 fingerprint of the presented key (`SHA256:…`). */
+  fingerprint: string;
+}
+
 export type HostKeyPrompt =
-  | { kind: "untrusted"; host: string; port: number }
-  | { kind: "mismatch"; host: string; port: number };
+  | ({ kind: "untrusted" } & HostKeyEvidence)
+  | ({ kind: "mismatch" } & HostKeyEvidence);
+
+/**
+ * The credential half of one authenticated attempt, read off the attempt's
+ * terminal snapshot — never off `locations.connect`, which reports only whether
+ * the connection succeeded. `stored: false` is a usable connection whose
+ * credential was declined or refused, never a failed connect.
+ */
+export type CredentialStorage =
+  | { stored: true }
+  | {
+      stored: false;
+      reason: string;
+      /**
+       * The settled attempt the failed write belongs to, when there was one.
+       * `null` when the keychain was never asked (declined consent), so a Retry
+       * can address exactly that attempt.
+       */
+      attempt: number | null;
+    };
+
+/**
+ * Terminal attempts the keychain half is read from. Core retains a bounded,
+ * oldest-first vector, so the read pages a small window from its newest end
+ * rather than asking for the first rows.
+ */
+const CREDENTIAL_ATTEMPT_WINDOW = 8;
+
+/**
+ * What a pending dirty-edit confirmation would do once the edit is resolved:
+ * switch the editor to another record, or leave the manager.
+ */
+export type DiscardAction =
+  | { kind: "select"; id: string }
+  | { kind: "close" };
 
 export interface ConnectionsSnapshot {
   connectSucceeded: boolean;
   connections: ConnectionInfo[];
   form: ConnectionFormState;
+  /** Selected-record detail: the stable id of the shown record, or null. */
+  selectedId: string | null;
+  /** Record the detail form belongs to; null while the detail is a create. */
+  editingId: string | null;
   /** Nickname being edited, or null when the form is for create. */
   editingNickname: string | null;
+  /**
+   * The detail form differs from the stored record. Every save/rename path
+   * compares against the wire record, so a value typed and then undone is
+   * clean again.
+   */
+  dirty: boolean;
+  /** Open dirty-edit confirmation — discard vs continue editing. */
+  discard: DiscardAction | null;
+  /** Record awaiting confirmed Forget, or null when no confirmation is open. */
+  pendingForgetId: string | null;
+  /**
+   * Stable id DOM focus belongs to after the next render. It survives a
+   * refresh/row change and only falls to a neighbour when the record is gone.
+   */
+  focusId: string | null;
+  /**
+   * The person asked for this focus move (selected a row, saved a create), so
+   * the overlay claims the row even if focus was on a form control.
+   */
+  focusIntent: boolean;
   loading: boolean;
   /** Load/mutation failure reason — never silently empty on malformed store. */
   error: string | null;
@@ -49,6 +130,16 @@ export interface ConnectionsSnapshot {
   passwordPrompt: PasswordPrompt | null;
   hostKeyPrompt: HostKeyPrompt | null;
   deleteConfirmNickname: string | null;
+  /** Credential half of the last authenticated attempt; null when none ran. */
+  credential: CredentialStorage | null;
+  /** A submitted password was refused; the prompt stays open for another try. */
+  credentialRejected: boolean;
+  /**
+   * A refused Disconnect. The workspace is authoritative: while this is set the
+   * mount stays exactly as core last reported it, and the surface offers the
+   * queue link instead of a force option.
+   */
+  disconnectRefusal: MountDisconnectRefusal | null;
 }
 
 export type ConnectionsQueryFn = (q: Query) => Promise<QueryResult>;
@@ -58,38 +149,60 @@ export type ConnectionsDispatchFn = (
 
 export interface ConnectionsController {
   snapshot: () => ConnectionsSnapshot;
+  /**
+   * Observe state changes (used by the overlay to re-render a controller it
+   * did not dispatch through). Returns the unsubscribe function.
+   */
+  subscribe: (listener: () => void) => () => void;
   setOpen: (open: boolean) => void;
   setForm: (partial: Partial<ConnectionFormState>) => void;
-  editConnection: (nickname: string) => void;
+  /** Load the detail for a stable record id (dirty edit prompts first). */
+  selectConnection: (id: string) => Promise<void>;
+  /** Start a create detail, discarding nothing — callers confirm dirty first. */
+  newConnection: () => void;
+  /** Cancel: revert the detail form to the stored record. */
+  cancelEdit: () => void;
+  /** Save changes — `connections.update` by id, or `connections.create`. */
+  save: () => Promise<void>;
+  /** Rename the addressed record's label only (id and endpoint survive). */
+  renameRecord: (id: string, name: string) => Promise<void>;
+  /** Ask for Forget confirmation for the stable id. */
+  requestForget: (id: string) => void;
+  cancelForget: () => void;
+  /** Confirmed Forget — `connections.forget { id }`; files/mounts/creds stay. */
+  confirmForget: () => Promise<void>;
+  /** Resolve an open dirty-edit prompt by discarding the edit. */
+  confirmDiscard: () => Promise<boolean>;
+  /** Resolve an open dirty-edit prompt by keeping the edit. */
+  continueEditing: () => void;
+  /**
+   * Ask to leave the manager. Returns true when nothing was dirty (the caller
+   * may close); false opens the discard/continue-editing confirmation instead.
+   */
+  requestClose: () => boolean;
+  /** True while the detail form differs from its stored record. */
+  hasUnsavedChanges: () => boolean;
   clearForm: () => void;
-  setDeleteConfirm: (nickname: string | null) => void;
   /**
    * Optional OpenSSH known_hosts path for connect/TOFU (autorun / tests).
    * Omitted → core default (`~/.ssh/known_hosts`).
    */
   setKnownHostsPath: (path: string | null) => void;
   refresh: () => Promise<void>;
-  save: () => Promise<void>;
-  delete: (nickname: string) => Promise<void>;
   connect: (nickname: string) => Promise<void>;
   connectEndpoint: (endpoint: ConnectionFormState, pane?: "left" | "right") => Promise<void>;
   submitPassword: (password: string, storePassword?: boolean) => Promise<void>;
+  /**
+   * Retry only the keychain half of the failed write the last connect reported.
+   * It carries explicit consent and never repeats the connect.
+   */
+  retryCredentialStorage: () => Promise<void>;
   abortPassword: () => void;
   acceptHostKey: () => Promise<void>;
   abortHostKey: () => void;
   disconnect: (nickname: string) => Promise<void>;
-}
-
-/** Secret-free values handed from a discovered SFTP service to a new form. */
-export type ConnectionFormPrefill = ConnectionFormState;
-
-/** Start from the create defaults so an older edit cannot leak into a discovery handoff. */
-export function applyConnectionPrefill(
-  controller: ConnectionsController,
-  prefill: ConnectionFormPrefill,
-): void {
-  controller.clearForm();
-  controller.setForm(prefill);
+  /** Dismiss a refused-Disconnect surface without touching the mount. */
+  dismissDisconnectRefusal: () => void;
 }
 
 export function defaultConnectionForm(): ConnectionFormState {
@@ -114,6 +227,33 @@ export function formFromConnection(c: ConnectionInfo): ConnectionFormState {
     auto_reconnect: c.auto_reconnect,
     kind: "sftp",
   };
+}
+
+/**
+ * Does the detail form still describe this stored record exactly? Dirty is a
+ * comparison against the wire record — not a write latch — so a field edited
+ * and then restored reads clean again.
+ */
+export function formMatchesConnection(
+  form: ConnectionFormState,
+  c: ConnectionInfo,
+): boolean {
+  return formStatesEqual(form, formFromConnection(c));
+}
+
+function formStatesEqual(
+  a: ConnectionFormState,
+  b: ConnectionFormState,
+): boolean {
+  return (
+    a.nickname === b.nickname &&
+    a.host === b.host &&
+    a.port === b.port &&
+    a.username === b.username &&
+    a.remote_root === b.remote_root &&
+    a.auto_reconnect === b.auto_reconnect &&
+    a.kind === b.kind
+  );
 }
 
 /** Mirror of `helm_core::sftp_location_id` for disconnect args. */
@@ -157,43 +297,58 @@ export function connectNeedsPassword(c: ConnectionInfo): boolean {
   return c.kind !== "smb" && !c.credential_present;
 }
 
-function kindObject(
-  kind: ApiErrorKind,
-): Record<string, { host: string; port: number }> | null {
+function kindObject(kind: ApiErrorKind): Record<string, unknown> | null {
   if (kind == null || typeof kind !== "object") return null;
-  return kind as Record<string, { host: string; port: number }>;
+  return kind as Record<string, unknown>;
 }
 
-export function isHostKeyUntrusted(
-  err: unknown,
-): { host: string; port: number } | null {
+/**
+ * Read the presented-key evidence off a typed host-key payload. Only values the
+ * wire actually sent are used: a missing field stays empty rather than being
+ * filled with a plausible-looking guess.
+ */
+function hostKeyEvidence(body: unknown): HostKeyEvidence | null {
+  if (body == null || typeof body !== "object") return null;
+  const record = body as Record<string, unknown>;
+  if (typeof record.host !== "string") return null;
+  // A prompt asks a person to compare real key evidence. An absent or blank
+  // algorithm/fingerprint is not evidence, so it refuses the step rather than
+  // rendering a blank fingerprint beside an enabled accept action (RI-4).
+  const algorithm =
+    typeof record.algorithm === "string" ? record.algorithm.trim() : "";
+  const fingerprint =
+    typeof record.fingerprint === "string" ? record.fingerprint.trim() : "";
+  if (algorithm === "" || fingerprint === "") return null;
+  return {
+    host: record.host,
+    port: typeof record.port === "number" ? record.port : 0,
+    algorithm,
+    fingerprint,
+  };
+}
+
+export function isHostKeyUntrusted(err: unknown): HostKeyEvidence | null {
   if (!(err instanceof CoreError)) return null;
   const obj = kindObject(err.api.kind);
   if (obj == null || !("HostKeyUntrusted" in obj)) return null;
-  const body = obj.HostKeyUntrusted;
-  if (body == null || typeof body.host !== "string") return null;
-  return { host: body.host, port: body.port };
+  return hostKeyEvidence(obj.HostKeyUntrusted);
 }
 
-export function isHostKeyMismatch(
-  err: unknown,
-): { host: string; port: number } | null {
+export function isHostKeyMismatch(err: unknown): HostKeyEvidence | null {
   if (!(err instanceof CoreError)) return null;
   const obj = kindObject(err.api.kind);
   if (obj == null || !("HostKeyMismatch" in obj)) return null;
-  const body = obj.HostKeyMismatch;
-  if (body == null || typeof body.host !== "string") return null;
-  return { host: body.host, port: body.port };
+  return hostKeyEvidence(obj.HostKeyMismatch);
 }
 
 export function hostKeyPromptFromError(err: unknown): HostKeyPrompt | null {
   const untrusted = isHostKeyUntrusted(err);
   if (untrusted) {
-    return { kind: "untrusted", host: untrusted.host, port: untrusted.port };
+    return { kind: "untrusted", ...untrusted };
   }
   const mismatch = isHostKeyMismatch(err);
   if (mismatch) {
-    return { kind: "mismatch", host: mismatch.host, port: mismatch.port };
+    return { kind: "mismatch", ...mismatch };
   }
   return null;
 }
@@ -208,18 +363,79 @@ function errorMessage(err: unknown): string {
   return String(err);
 }
 
+/**
+ * A submitted password core refused. A non-empty password can only be refused
+ * by the provider itself, the operation engine, or the argument checker — a
+ * trust question, a missing credential, a busy endpoint or an unknown record
+ * all own a different answer and are never sign-in refusals.
+ */
+export function isCredentialRejection(err: unknown): boolean {
+  if (!(err instanceof CoreError)) return false;
+  const kind = err.api.kind;
+  // A typed host-key or mount-choice payload keeps its own step or surface;
+  // only the provider/engine/argument refusals are the sign-in being refused.
+  return kind === "Vfs" || kind === "Ops" || kind === "InvalidArguments";
+}
+
+/**
+ * The keychain half of the newest settled attempt for one endpoint: the only
+ * place a "connection works, credential was not written" state is reported.
+ * A declined store is answered locally — nothing was ever asked of the
+ * keychain, so there is no write to inspect.
+ */
+export function credentialStorageFromAttempts(
+  result: ConnectionAttemptsResult,
+  endpoint: { host: string; port: number; username: string },
+): CredentialStorage | null {
+  if (result.status !== "window") return null;
+  for (const attempt of [...result.terminal].reverse()) {
+    const terminal = attempt.terminal;
+    if (terminal == null || terminal.connection.outcome !== "connected")
+      continue;
+    if (!attemptsEndpoint(attempt, endpoint)) continue;
+    const keychain = terminal.keychain;
+    if (keychain == null) return null;
+    return keychain.outcome === "stored"
+      ? { stored: true }
+      : { stored: false, reason: keychain.reason, attempt: attempt.attempt };
+  }
+  return null;
+}
+
+/** Match on non-secret endpoint identity only; a port-less SMB attempt never matches SFTP. */
+function attemptsEndpoint(
+  attempt: ConnectionAttemptSnapshot,
+  endpoint: { host: string; port: number; username: string },
+): boolean {
+  return (
+    attempt.endpoint.host === endpoint.host &&
+    attempt.endpoint.port === endpoint.port &&
+    attempt.endpoint.username === endpoint.username
+  );
+}
+
 function emptySnapshot(): ConnectionsSnapshot {
   return {
     connectSucceeded: false,
     connections: [],
     form: defaultConnectionForm(),
+    selectedId: null,
+    editingId: null,
     editingNickname: null,
+    dirty: false,
+    discard: null,
+    pendingForgetId: null,
+    focusId: null,
+    focusIntent: false,
     loading: false,
     error: null,
     open: false,
     passwordPrompt: null,
     hostKeyPrompt: null,
     deleteConfirmNickname: null,
+    credential: null,
+    credentialRejected: false,
+    disconnectRefusal: null,
   };
 }
 
@@ -246,10 +462,83 @@ export function createConnectionsController(deps: {
   dispatch: ConnectionsDispatchFn;
 }): ConnectionsController {
   let state = emptySnapshot();
+  const listeners = new Set<() => void>();
   let fetchGeneration = 0;
   let pendingConnect: PendingConnect | null = null;
   let endpointContext: { pane?: "left" | "right" } | null = null;
   let knownHostsPath: string | null = null;
+  /** Endpoint the last keychain read belonged to, for its own Retry. */
+  let credentialEndpoint: { host: string; port: number; username: string } | null =
+    null;
+
+  /** The single state write: every mutation reaches subscribers through here. */
+  function set(next: ConnectionsSnapshot): void {
+    state = next;
+    for (const listener of listeners) listener();
+  }
+
+  /**
+   * Read this endpoint's keychain half off the attempt registry. It never
+   * carries the secret, so a failed write is reported separately from the
+   * connect it followed instead of being mixed into one message.
+   */
+  async function refreshCredentialStorage(endpoint: {
+    host: string;
+    port: number;
+    username: string;
+  }): Promise<void> {
+    let credential: CredentialStorage | null = null;
+    try {
+      // The retained terminal vector is oldest-first and bounded by
+      // `CONNECTION_ATTEMPT_MAX_WINDOW`, so an offset-less read can only ever
+      // see the oldest attempts once more than a window has settled. Ask for
+      // the counts, then page the **newest** window (RI-1) — otherwise a
+      // just-failed write is invisible or, worse, an older matching attempt's
+      // `stored` outcome is reported for it.
+      const counts = await deps.query({
+        ConnectionAttempts: { query: { len: 0 } },
+      });
+      const total =
+        "ConnectionAttempts" in counts &&
+        counts.ConnectionAttempts.status === "window"
+          ? counts.ConnectionAttempts.terminal_total
+          : 0;
+      const offset = Math.max(0, total - CREDENTIAL_ATTEMPT_WINDOW);
+      const result = await deps.query({
+        ConnectionAttempts: {
+          query: { len: CREDENTIAL_ATTEMPT_WINDOW, offset },
+        },
+      });
+      if (!("ConnectionAttempts" in result)) return;
+      credential = credentialStorageFromAttempts(result.ConnectionAttempts, endpoint);
+      credentialEndpoint = endpoint;
+    } catch {
+      // A registry read must never turn a usable connection into a failure.
+      credential = null;
+    }
+    set({ ...state, credential });
+  }
+
+  /**
+   * Retry only the keychain half of a failed write (`connection-attempts`:
+   * "Retry keychain does not reconnect"). The attempt id and the consent ride
+   * the command; a declined consent has no attempt and nothing to retry.
+   */
+  async function retryCredentialStorage(): Promise<void> {
+    const credential = state.credential;
+    if (credential == null || credential.stored || credential.attempt == null) {
+      return;
+    }
+    await deps.dispatch({
+      Execute: {
+        id: "connections.attempt.retry_keychain",
+        args: { attempt: credential.attempt, store_secret: true },
+      },
+    });
+    if (credentialEndpoint != null) {
+      await refreshCredentialStorage(credentialEndpoint);
+    }
+  }
 
   function hostKeyArgs(acceptNew: boolean): Record<string, unknown> {
     const args: Record<string, unknown> = {
@@ -261,10 +550,120 @@ export function createConnectionsController(deps: {
     return args;
   }
 
+  function findById(id: string): ConnectionInfo | undefined {
+    return state.connections.find((entry) => entry.id === id);
+  }
+
+  function findEntry(nickname: string): ConnectionInfo | undefined {
+    return state.connections.find((e) => e.nickname === nickname);
+  }
+
+  function nicknameIn(list: ConnectionInfo[], id: string | null): string | null {
+    if (id == null) return null;
+    return list.find((entry) => entry.id === id)?.nickname ?? null;
+  }
+
+  /**
+   * Dirty is always a comparison against a baseline, never a write latch: the
+   * stored record for an edit detail, the create defaults for a new one.
+   */
+  function dirtyFor(
+    form: ConnectionFormState,
+    editingId: string | null,
+    list: ConnectionInfo[] = state.connections,
+  ): boolean {
+    const record =
+      editingId != null ? list.find((entry) => entry.id === editingId) : undefined;
+    return record != null
+      ? !formMatchesConnection(form, record)
+      : !formStatesEqual(form, defaultConnectionForm());
+  }
+
+  /** Reshape the current list against the fetched one: selection, dirty and focus. */
+  function withConnections(fetched: ConnectionInfo[]): ConnectionsSnapshot {
+    const selectedId =
+      state.selectedId != null && fetched.some((e) => e.id === state.selectedId)
+        ? state.selectedId
+        : null;
+    const editingId =
+      state.editingId != null && fetched.some((e) => e.id === state.editingId)
+        ? state.editingId
+        : null;
+    const pendingForgetId =
+      state.pendingForgetId != null &&
+      fetched.some((e) => e.id === state.pendingForgetId)
+        ? state.pendingForgetId
+        : null;
+    const focusId = resolveFocusId(fetched);
+    return {
+      ...state,
+      connections: fetched,
+      selectedId,
+      editingId,
+      editingNickname: nicknameIn(fetched, editingId),
+      dirty: dirtyFor(state.form, editingId, fetched),
+      pendingForgetId,
+      focusId,
+      focusIntent: state.focusIntent && focusId != null,
+      deleteConfirmNickname:
+        pendingForgetId != null
+          ? nicknameIn(fetched, pendingForgetId)
+          : state.deleteConfirmNickname,
+    };
+  }
+
+  /**
+   * Keep DOM focus on the stable record id. A record that is still listed keeps
+   * the focus it had even when rows moved around it; only a vanished record
+   * (forgotten) hands focus to its nearest surviving neighbour, so focus never
+   * lands on a different record than the one the keyboard was on.
+   */
+  function resolveFocusId(fetched: ConnectionInfo[]): string | null {
+    const current = state.focusId;
+    if (current != null && fetched.some((entry) => entry.id === current)) {
+      return current;
+    }
+    if (fetched.length === 0) return null;
+    if (current == null) return fetched[0]!.id;
+    const previous = state.connections;
+    const oldIndex = previous.findIndex((entry) => entry.id === current);
+    if (oldIndex < 0) return fetched[0]!.id;
+    for (let i = oldIndex - 1; i >= 0; i -= 1) {
+      const candidate = previous[i]!;
+      if (fetched.some((entry) => entry.id === candidate.id)) return candidate.id;
+    }
+    return fetched[0]!.id;
+  }
+
+  /**
+   * Load a stored record into the detail. Unsaved edits prompt first instead of
+   * being thrown away silently; both the prompt and this load are no-ops when
+   * the target is already the record the editor owns.
+   */
+  async function selectRecord(id: string): Promise<void> {
+    if (state.dirty && state.editingId != null && state.editingId !== id) {
+      set({ ...state, discard: { kind: "select", id } });
+      return;
+    }
+    const entry = findById(id);
+    if (entry == null) return;
+    set({
+      ...state,
+      selectedId: id,
+      editingId: id,
+      editingNickname: entry.nickname,
+      focusId: id,
+      focusIntent: true,
+      form: formFromConnection(entry),
+      dirty: false,
+      discard: null,
+    });
+  }
+
   async function fetchList(opts: { loading: boolean }): Promise<void> {
     const gen = ++fetchGeneration;
     if (opts.loading) {
-      state = { ...state, loading: true, error: null };
+      set({ ...state, loading: true, error: null });
     }
     try {
       const result = await deps.query("Connections");
@@ -274,81 +673,213 @@ export function createConnectionsController(deps: {
           `expected a Connections result, got ${Object.keys(result)[0]}`,
         );
       }
-      state = {
-        ...state,
-        connections: [...result.Connections],
-        loading: false,
-        error: null,
-      };
+      set({ ...withConnections([...result.Connections]), loading: false, error: null });
+      if (state.editingId == null && state.editingNickname != null) {
+        // The record this edit detail came from is gone: fall back to a fresh
+        // create form instead of a half-stale detail.
+        set({
+          ...state,
+          form: defaultConnectionForm(),
+          editingNickname: null,
+          dirty: false,
+        });
+      }
     } catch (err) {
       if (gen !== fetchGeneration) return;
-      state = {
-        ...state,
-        connections: [],
-        loading: false,
-        error: errorMessage(err),
-      };
+      set({ ...state, loading: false, error: errorMessage(err) });
     }
   }
 
   async function refresh(): Promise<void> {
-    state = { ...state, open: true };
+    set({ ...state, open: true, disconnectRefusal: null });
     await fetchList({ loading: true });
   }
 
+  /** Add — a fresh create detail; nothing to discard. */
+  function newConnection(): void {
+    set({
+      ...state,
+      selectedId: null,
+      editingId: null,
+      editingNickname: null,
+      form: defaultConnectionForm(),
+      dirty: false,
+      discard: null,
+    });
+  }
+
+  /** Cancel — revert the detail to the record it came from. */
+  function cancelEdit(): void {
+    const id = state.editingId;
+    const entry = id != null ? findById(id) : undefined;
+    if (entry == null) {
+      newConnection();
+      return;
+    }
+    set({
+      ...state,
+      selectedId: id,
+      editingNickname: entry.nickname,
+      form: formFromConnection(entry),
+      dirty: false,
+      discard: null,
+      error: null,
+    });
+  }
+
+  /** Save changes — update by stable id, or create when the detail is new. */
   async function save(): Promise<void> {
     const form = state.form;
-    state = { ...state, loading: true, error: null };
+    const editingId = state.editingId;
+    // The ids already on screen, so a create is identified by the record that
+    // appeared, not by the nickname it claimed: a store that normalizes or
+    // aliases the answer still hands back an id the detail can follow.
+    const knownIds = new Set(state.connections.map((entry) => entry.id));
+    const command: Command =
+      editingId != null
+        ? {
+            Execute: {
+              id: "connections.update",
+              args: {
+                id: editingId,
+                nickname: form.nickname,
+                host: form.host,
+                port: form.port,
+                username: form.username,
+                remote_root: form.remote_root,
+                auto_reconnect: form.auto_reconnect,
+              },
+            },
+          }
+        : {
+            Execute: {
+              id: "connections.create",
+              args: {
+                nickname: form.nickname,
+                host: form.host,
+                port: form.port,
+                username: form.username,
+                remote_root: form.remote_root,
+                auto_reconnect: form.auto_reconnect,
+                kind: form.kind,
+              },
+            },
+          };
+    set({ ...state, loading: true, error: null });
     try {
-      await deps.dispatch({
-        Execute: {
-          id: "connections.save",
-          args: {
-            nickname: form.nickname,
-            host: form.host,
-            port: form.port,
-            username: form.username,
-            remote_root: form.remote_root,
-            auto_reconnect: form.auto_reconnect,
-            kind: form.kind,
-          },
-        },
-      });
-      state = {
-        ...state,
-        form: defaultConnectionForm(),
-        editingNickname: null,
-      };
+      await deps.dispatch(command);
       await fetchList({ loading: false });
+      if (editingId == null) {
+        // A create has no id before the answer: the record the refreshed list
+        // did not carry before is the one this create minted.
+        const created = state.connections.find((entry) => !knownIds.has(entry.id));
+        if (created != null) {
+          set({
+            ...state,
+            selectedId: created.id,
+            editingId: created.id,
+            editingNickname: created.nickname,
+            focusId: created.id,
+            focusIntent: true,
+          });
+        }
+      } else {
+        set({ ...state, selectedId: editingId, editingId });
+      }
+      set({ ...state, dirty: false });
     } catch (err) {
-      state = { ...state, loading: false, error: errorMessage(err) };
+      set({ ...state, loading: false, error: errorMessage(err) });
       throw err;
     }
   }
 
-  async function deleteConnection(nickname: string): Promise<void> {
-    state = {
+  /** Rename addresses the id and changes the label only. */
+  async function renameRecord(id: string, name: string): Promise<void> {
+    set({ ...state, loading: true, error: null });
+    try {
+      await deps.dispatch({
+        Execute: { id: "connections.rename", args: { id, name } },
+      });
+      await fetchList({ loading: false });
+      if (state.editingId === id) {
+        set({ ...state, form: { ...state.form, nickname: name }, dirty: false });
+      }
+    } catch (err) {
+      // A nickname owned by another record is a typed collision: the error
+      // surfaces as-is and nothing is overwritten.
+      set({ ...state, loading: false, error: errorMessage(err) });
+      throw err;
+    }
+  }
+
+  function requestForget(id: string): void {
+    set({
       ...state,
-      loading: true,
-      error: null,
-      deleteConfirmNickname: null,
-    };
+      pendingForgetId: id,
+      deleteConfirmNickname:
+        nicknameIn(state.connections, id) ?? state.deleteConfirmNickname,
+    });
+  }
+
+  function cancelForget(): void {
+    set({ ...state, pendingForgetId: null, deleteConfirmNickname: null });
+  }
+
+  async function confirmForget(): Promise<void> {
+    const id = state.pendingForgetId;
+    if (id == null) {
+      throw new Error("no Forget confirmation open");
+    }
+    set({ ...state, loading: true, error: null });
     try {
       await deps.dispatch({
-        Execute: {
-          id: "connections.delete",
-          args: { nickname },
-        },
+        Execute: { id: "connections.forget", args: { id } },
       });
+      // Only the record went; the store's files, mounts and keychain entries
+      // are not this command's to touch. Re-read the list from the wire.
+      set({ ...state, pendingForgetId: null, deleteConfirmNickname: null });
       await fetchList({ loading: false });
     } catch (err) {
-      state = { ...state, loading: false, error: errorMessage(err) };
+      set({ ...state, loading: false, error: errorMessage(err) });
       throw err;
     }
   }
 
-  function findEntry(nickname: string): ConnectionInfo | undefined {
-    return state.connections.find((e) => e.nickname === nickname);
+  /** Resolve a pending switch: true when the caller should also close. */
+  async function resolveDiscard(): Promise<boolean> {
+    const prompt = state.discard;
+    if (prompt == null) return false;
+    // The edit is discarded on purpose, so the pending action runs against a
+    // reverted detail; the prompt cannot re-open from a stale dirty flag.
+    set({ ...state, discard: null, dirty: false });
+    if (prompt.kind === "close") {
+      set({
+        ...state,
+        open: false,
+        selectedId: null,
+        editingId: null,
+        editingNickname: null,
+        form: defaultConnectionForm(),
+        dirty: false,
+      });
+      return true;
+    }
+    const current = state.editingId != null ? findById(state.editingId) : undefined;
+    if (current != null && current.id !== prompt.id) {
+      // Revert the discarded record before loading the requested one.
+      set({ ...state, form: formFromConnection(current), dirty: false });
+    }
+    await selectRecord(prompt.id);
+    return false;
+  }
+
+  /** Close with unsaved edits asks first; only a clean detail returns true. */
+  function requestClose(): boolean {
+    if (state.dirty) {
+      set({ ...state, discard: { kind: "close" } });
+      return false;
+    }
+    return true;
   }
 
   async function dispatchKeychainConnect(
@@ -367,16 +898,16 @@ export function createConnectionsController(deps: {
         },
       });
       pendingConnect = null;
-      state = { ...state, connectSucceeded: true, hostKeyPrompt: null, passwordPrompt: null };
+      set({ ...state, connectSucceeded: true, hostKeyPrompt: null, passwordPrompt: null });
       await fetchList({ loading: false });
     } catch (err) {
       const prompt = hostKeyPromptFromError(err);
       if (prompt) {
-        state = { ...state, loading: false, hostKeyPrompt: prompt, error: null };
+        set({ ...state, loading: false, hostKeyPrompt: prompt, passwordPrompt: null, error: null });
         return;
       }
       pendingConnect = null;
-      state = { ...state, loading: false, error: errorMessage(err) };
+      set({ ...state, loading: false, error: errorMessage(err) });
       throw err;
     }
   }
@@ -396,7 +927,7 @@ export function createConnectionsController(deps: {
             username: pending.username,
             password: pending.password,
             remote_root: pending.remote_root,
-            store_password: pending.storePassword ?? true,
+            store_password: pending.storePassword ?? false,
             ...(pending.pane ? { pane: pending.pane } : {}),
             ...hostKeyArgs(acceptNew),
           },
@@ -407,41 +938,103 @@ export function createConnectionsController(deps: {
       // succeeds so core replaces the deterministic mount with the saved
       // nickname as its Location label; otherwise PaneChrome falls back to
       // `user@host` for every first-time saved connection.
-      if (!pending.direct) await deps.dispatch({
-        Execute: {
-          id: "connections.connect",
-          args: {
-            nickname: pending.nickname,
-            ...hostKeyArgs(acceptNew),
-          },
-        },
-      });
+      //
+      // Declining storage performs **one** connect: nothing was written, so a
+      // follow-up saved-connect could only fail `CredentialMissing` for a mount
+      // that is already live and turn success into a reported failure (RI-2).
+      if (!pending.direct && pending.storePassword === true) {
+        try {
+          await deps.dispatch({
+            Execute: {
+              id: "connections.connect",
+              args: {
+                nickname: pending.nickname,
+                ...hostKeyArgs(acceptNew),
+              },
+            },
+          });
+        } catch (err) {
+          // The re-label dispatch is cosmetic: the mount connected through
+          // `locations.connect`. A missing stored credential (a declined or
+          // failed keychain write) must never reclassify that live mount as a
+          // failure.
+          if (!(err instanceof CoreError && err.api.kind === "CredentialMissing")) {
+            throw err;
+          }
+        }
+      }
       pendingConnect = null;
-      state = { ...state, connectSucceeded: true, hostKeyPrompt: null, passwordPrompt: null };
+      set({ ...state, connectSucceeded: true, hostKeyPrompt: null, passwordPrompt: null, credentialRejected: false });
       await fetchList({ loading: false });
+      // Consent asks the keychain for a write; the connection half cannot say
+      // whether it landed, so the attempt's terminal record is read instead.
+      if (pending.storePassword === true) {
+        await refreshCredentialStorage(pending);
+      } else {
+        set({
+          ...state,
+          credential: {
+            stored: false,
+            reason: "Helm was not asked to save this password.",
+            attempt: null,
+          },
+        });
+      }
     } catch (err) {
       if (pending.direct && pending.password === "" && err instanceof CoreError && err.api.kind === "CredentialMissing") {
         pendingConnect = null;
-        state = { ...state, loading: false, error: null, passwordPrompt: {
+        // Verification is behind us: only the sign-in step may remain active.
+        set({ ...state, loading: false, error: null, hostKeyPrompt: null, credentialRejected: false, passwordPrompt: {
           nickname: pending.nickname, host: pending.host, port: pending.port,
           username: pending.username, remote_root: pending.remote_root,
-        } };
+        } });
         return;
       }
       const prompt = hostKeyPromptFromError(err);
       if (prompt) {
-        state = { ...state, loading: false, hostKeyPrompt: prompt, error: null };
+        set({ ...state, loading: false, hostKeyPrompt: prompt, passwordPrompt: null, error: null });
         return;
       }
+      // Any other refusal of a non-empty password names the sign-in as
+      // rejected. The prompt stays open with its non-secret setup, the refusal
+      // is a separate state, and nothing reached the keychain.
+      if (pending.password !== "" && isCredentialRejection(err)) {
+        set({
+          ...state,
+          loading: false,
+          connectSucceeded: false,
+          credential: null,
+          credentialRejected: true,
+          error: null,
+          hostKeyPrompt: null,
+          passwordPrompt: {
+            nickname: pending.nickname,
+            host: pending.host,
+            port: pending.port,
+            username: pending.username,
+            remote_root: pending.remote_root,
+          },
+        });
+        throw err;
+      }
       pendingConnect = null;
-      state = { ...state, loading: false, error: errorMessage(err) };
+      set({ ...state, loading: false, error: errorMessage(err) });
       throw err;
     }
   }
 
   async function connectEndpoint(endpoint: ConnectionFormState, pane?: "left" | "right"): Promise<void> {
     endpointContext = { pane };
-    state = { ...state, connectSucceeded: false, loading: true, error: null, hostKeyPrompt: null, passwordPrompt: null };
+    set({
+      ...state,
+      connectSucceeded: false,
+      loading: true,
+      error: null,
+      hostKeyPrompt: null,
+      passwordPrompt: null,
+      credential: null,
+      credentialRejected: false,
+    });
     await dispatchPasswordConnect({ ...endpoint, mode: "password", password: "", direct: true, pane, storePassword: false }, false);
   }
 
@@ -451,15 +1044,17 @@ export function createConnectionsController(deps: {
     if (entry == null) {
       throw new Error(`unknown connection: ${nickname}`);
     }
-    state = {
+    set({
       ...state,
       loading: true,
       error: null,
       hostKeyPrompt: null,
       passwordPrompt: null,
-    };
+      credential: null,
+      credentialRejected: false,
+    });
     if (connectNeedsPassword(entry)) {
-      state = {
+      set({
         ...state,
         loading: false,
         passwordPrompt: {
@@ -469,18 +1064,24 @@ export function createConnectionsController(deps: {
           username: entry.username,
           remote_root: entry.remote_root ?? "/",
         },
-      };
+      });
       return;
     }
     await dispatchKeychainConnect(nickname, false);
   }
 
-  async function submitPassword(password: string, storePassword = true): Promise<void> {
+  async function submitPassword(password: string, storePassword = false): Promise<void> {
     const prompt = state.passwordPrompt;
     if (prompt == null) {
       throw new Error("no password prompt open");
     }
-    state = { ...state, loading: true, error: null };
+    set({
+      ...state,
+      loading: true,
+      error: null,
+      credential: null,
+      credentialRejected: false,
+    });
     await dispatchPasswordConnect(
       {
         mode: "password",
@@ -511,7 +1112,7 @@ export function createConnectionsController(deps: {
     if (pending == null) {
       throw new Error("no pending connect to retry");
     }
-    state = { ...state, loading: true, error: null };
+    set({ ...state, loading: true, error: null });
     if (pending.mode === "keychain") {
       await dispatchKeychainConnect(pending.nickname, true);
     } else {
@@ -524,8 +1125,10 @@ export function createConnectionsController(deps: {
     if (entry == null) {
       throw new Error(`unknown connection: ${nickname}`);
     }
+    // Identity is the exact location id core reported; a nickname never
+    // addresses a mount instance.
     const id = entry.location_id;
-    state = { ...state, loading: true, error: null };
+    set({ ...state, loading: true, error: null, disconnectRefusal: null });
     try {
       await deps.dispatch({
         Execute: {
@@ -535,7 +1138,19 @@ export function createConnectionsController(deps: {
       });
       await fetchList({ loading: false });
     } catch (err) {
-      state = { ...state, loading: false, error: errorMessage(err) };
+      // The workspace refused — an active job still uses the mount, or the OS
+      // owns it. Keep the connection state core last reported (never a false
+      // disconnected state) and hand the typed refusal to the surface. Nothing
+      // is unmounted or cancelled from here.
+      const refusal = mountDisconnectRefusal(err);
+      set({
+        ...state,
+        loading: false,
+        disconnectRefusal: refusal,
+        // A refusal carries the workspace's own words; only an unclassifiable
+        // failure falls back to the generic error line.
+        error: refusal == null ? errorMessage(err) : null,
+      });
       throw err;
     }
   }
@@ -550,50 +1165,63 @@ export function createConnectionsController(deps: {
         : null,
       hostKeyPrompt: state.hostKeyPrompt ? { ...state.hostKeyPrompt } : null,
     }),
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
     setOpen: (open) => {
-      state = { ...state, open };
+      set({ ...state, open });
     },
     setForm: (partial) => {
-      state = { ...state, form: { ...state.form, ...partial } };
-    },
-    editConnection: (nickname) => {
-      const entry = findEntry(nickname);
-      if (entry == null) return;
-      state = {
+      const form = { ...state.form, ...partial };
+      set({
         ...state,
-        editingNickname: nickname,
-        form: formFromConnection(entry),
-      };
+        form,
+        // Dirty is recomputed against the stored record (or the create
+        // defaults) so a field edited and then restored reads clean again.
+        dirty: dirtyFor(form, state.editingId),
+      });
     },
-    clearForm: () => {
-      state = {
-        ...state,
-        form: defaultConnectionForm(),
-        editingNickname: null,
-      };
+    /** Select a record's detail; a dirty edit asks before the record changes. */
+    selectConnection: selectRecord,
+    newConnection,
+    cancelEdit,
+    renameRecord,
+    requestForget,
+    cancelForget,
+    confirmForget,
+    confirmDiscard: resolveDiscard,
+    continueEditing: () => {
+      set({ ...state, discard: null });
     },
-    setDeleteConfirm: (nickname) => {
-      state = { ...state, deleteConfirmNickname: nickname };
-    },
+    requestClose,
+    hasUnsavedChanges: () => state.dirty,
+    clearForm: newConnection,
     setKnownHostsPath: (path) => {
       knownHostsPath = path;
     },
     refresh,
     save,
-    delete: deleteConnection,
     connect,
     connectEndpoint,
     submitPassword,
+    retryCredentialStorage,
     abortPassword: () => {
-      state = { ...state, passwordPrompt: null };
+      set({ ...state, passwordPrompt: null });
       pendingConnect = null;
     },
     acceptHostKey,
     abortHostKey: () => {
-      state = { ...state, hostKeyPrompt: null };
+      set({ ...state, hostKeyPrompt: null });
       pendingConnect = null;
     },
     disconnect,
+    dismissDisconnectRefusal: () => {
+      if (state.disconnectRefusal == null) return;
+      set({ ...state, disconnectRefusal: null });
+    },
   };
 }
 

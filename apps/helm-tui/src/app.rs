@@ -1676,18 +1676,19 @@ impl App {
     fn record_connection_failure(&mut self, error: ApiError) -> FeedOutcome {
         let message = format_typed_api_error(&error);
         match &error.kind {
-            helm_api::ApiErrorKind::HostKeyUntrusted { host, port } => {
+            helm_api::ApiErrorKind::HostKeyUntrusted(presented) => {
+                let (host, port) = (&presented.host, presented.port);
                 let pending_matches = self
                     .connections
                     .as_ref()
                     .and_then(ConnectionManagerState::pending_connect)
-                    .map(|pending| pending.matches_endpoint(host, *port));
+                    .map(|pending| pending.matches_endpoint(host, port));
                 if pending_matches == Some(true) {
                     if let Some(connections) = self.connections.as_mut() {
                         connections.prompt =
                             Some(crate::connections::NestedPrompt::HostKeyUntrusted {
                                 host: host.clone(),
-                                port: *port,
+                                port,
                             });
                     }
                     return self.record_outcome(FeedOutcome::Failed { message });
@@ -1706,12 +1707,12 @@ impl App {
                     });
                 }
             }
-            helm_api::ApiErrorKind::HostKeyMismatch { host, port } => {
+            helm_api::ApiErrorKind::HostKeyMismatch(presented) => {
                 self.clear_pending_connect();
                 if let Some(connections) = self.connections.as_mut() {
                     connections.prompt = Some(crate::connections::NestedPrompt::HostKeyMismatch {
-                        host: host.clone(),
-                        port: *port,
+                        host: presented.host.clone(),
+                        port: presented.port,
                     });
                     connections.apply_action_error(message.clone());
                 }
@@ -6388,10 +6389,12 @@ mod tests {
             .is_none());
 
         for kind in [
-            helm_api::ApiErrorKind::HostKeyMismatch {
+            helm_api::ApiErrorKind::HostKeyMismatch(Box::new(helm_api::PresentedHostKey {
                 host: "pending.example".into(),
                 port: 22,
-            },
+                algorithm: "ssh-ed25519".into(),
+                fingerprint: "SHA256:fixture-changed".into(),
+            })),
             helm_api::ApiErrorKind::Vfs,
         ] {
             let (_fixture, mut failed_app) = task_4_2_app_with_pending(secret);
@@ -7690,10 +7693,12 @@ id = "c{id:016x}"
         app.mode = UiMode::Connections;
 
         let outcome = app.record_connection_failure(ApiError {
-            kind: helm_api::ApiErrorKind::HostKeyUntrusted {
+            kind: helm_api::ApiErrorKind::HostKeyUntrusted(Box::new(helm_api::PresentedHostKey {
                 host: "different.example".into(),
                 port: retained.port.saturating_add(1),
-            },
+                algorithm: "ssh-ed25519".into(),
+                fingerprint: "SHA256:fixture-untrusted".into(),
+            })),
             target: Some("different.example".into()),
             reason: "typed endpoint differs".into(),
             action: None,

@@ -130,12 +130,15 @@ pub enum VfsError {
     /// `insecure_accept_any_host_key` is false, `accept_new_host_key` is
     /// false, and the server key is not present in the OpenSSH-format
     /// known_hosts file. Use `accept_new_host_key` to record it (TOFU).
-    #[error("SSH host key not trusted for {host}:{port} (fingerprint {fingerprint})")]
+    #[error("SSH host key not trusted for {host}:{port} ({algorithm} fingerprint {fingerprint})")]
     HostKeyUntrusted {
         /// Hostname or IP that presented the key.
         host: String,
         /// TCP port of the SSH connection.
         port: u16,
+        /// SSH public-key algorithm of the presented key (`ssh-ed25519`, …), as
+        /// OpenSSH names it in the known_hosts key-type column.
+        algorithm: String,
         /// SHA256 fingerprint of the presented key (for prompts / CLI).
         fingerprint: String,
     },
@@ -144,12 +147,14 @@ pub enum VfsError {
     ///
     /// Raised when the server presents a different key for the same host:port.
     /// `accept_new_host_key` MUST NOT overwrite a changed key.
-    #[error("SSH host key mismatch for {host}:{port} (fingerprint {fingerprint})")]
+    #[error("SSH host key mismatch for {host}:{port} ({algorithm} fingerprint {fingerprint})")]
     HostKeyMismatch {
         /// Hostname or IP that presented the key.
         host: String,
         /// TCP port of the SSH connection.
         port: u16,
+        /// SSH public-key algorithm of the presented (new) key.
+        algorithm: String,
         /// SHA256 fingerprint of the presented (new) key.
         fingerprint: String,
     },

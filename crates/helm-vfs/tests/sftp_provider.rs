@@ -637,6 +637,7 @@ fn sftp_unknown_host_key_is_refused_without_insecure_flag() {
         Err(VfsError::HostKeyUntrusted {
             host,
             port,
+            algorithm,
             fingerprint,
         }) => {
             assert_eq!(host, server.addr().ip().to_string());
@@ -644,6 +645,13 @@ fn sftp_unknown_host_key_is_refused_without_insecure_flag() {
             assert!(
                 !fingerprint.is_empty(),
                 "untrusted error must carry a fingerprint"
+            );
+            // Task 5.2: the prompt needs the real key algorithm from the actual
+            // key exchange, not a guess — compare it to the fixture's own key.
+            assert_eq!(
+                algorithm,
+                server.host_public_key().algorithm().as_str(),
+                "untrusted error must carry the presented key's algorithm"
             );
         }
         Err(other) => panic!("expected HostKeyUntrusted, got {other:?}"),
@@ -750,11 +758,17 @@ fn sftp_host_key_mismatch_refuses_even_with_accept_new() {
         Err(VfsError::HostKeyMismatch {
             host: err_host,
             port: err_port,
+            algorithm,
             fingerprint,
         }) => {
             assert_eq!(err_host, server_b.addr().ip().to_string());
             assert_eq!(err_port, server_b.addr().port());
             assert!(!fingerprint.is_empty());
+            assert_eq!(
+                algorithm,
+                server_b.host_public_key().algorithm().as_str(),
+                "mismatch must describe the received key, not the recorded one"
+            );
         }
         Err(other) => panic!("expected HostKeyMismatch, got {other:?}"),
     }

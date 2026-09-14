@@ -27,13 +27,13 @@
 
 ## 5. Unify setup, trust and saved management
 
-- [ ] 5.1 Build one address-first SMB/SFTP editor with protocol drafts, visible SFTP Port/Start folder, explicit target pane and validation before dispatch; remove empty Advanced and reject credential-bearing addresses.
-- [ ] 5.2 Wire unknown-host verification with the full real algorithm/fingerprint before credential use, changed-key refusal and one active modal step; test Escape/close and focus return without stacked traps.
-- [ ] 5.3 Add missing/rejected credential entry with unchecked Remember password, store only after successful authentication and clear drafts on close; prove declining storage still connects.
-- [ ] 5.4 Present connecting/OS-wait/mount-choice and distinct connection/open/save failures; implement Save only confirmation, Retry save and Continue without saving without duplicate network work.
-- [ ] 5.5 Replace the saved manager with list/detail, explicit Save changes/Cancel, dirty-edit protection, stable-ID rename and confirmed Forget; verify Forget leaves files, mounts and credentials intact.
-- [ ] 5.6 Wire exact-mount Disconnect and busy refusal to affected tabs/jobs and the existing queue; keep keyboard action focus stable after row changes and route all entry points through the shared editor.
-- [ ] 5.7 Apply semantic themes, narrow layouts, long names, enlarged text and reduced motion; remove superseded setup controllers only after all menu/palette/startup consumers have been checked.
+- [x] 5.1 Build one address-first SMB/SFTP editor with protocol drafts, visible SFTP Port/Start folder, explicit target pane and validation before dispatch; remove empty Advanced and reject credential-bearing addresses.
+- [x] 5.2 Wire unknown-host verification with the full real algorithm/fingerprint before credential use, changed-key refusal and one active modal step; test Escape/close and focus return without stacked traps.
+- [x] 5.3 Add missing/rejected credential entry with unchecked Remember password, store only after successful authentication and clear drafts on close; prove declining storage still connects.
+- [x] 5.4 Present connecting/OS-wait/mount-choice and distinct connection/open/save failures; implement Save only confirmation, Retry save and Continue without saving without duplicate network work.
+- [x] 5.5 Replace the saved manager with list/detail, explicit Save changes/Cancel, dirty-edit protection, stable-ID rename and confirmed Forget; verify Forget leaves files, mounts and credentials intact.
+- [x] 5.6 Wire exact-mount Disconnect and busy refusal to affected tabs/jobs and the existing queue; keep keyboard action focus stable after row changes and route all entry points through the shared editor.
+- [x] 5.7 Apply semantic themes, narrow layouts, long names, enlarged text and reduced motion; remove superseded setup controllers only after all menu/palette/startup consumers have been checked.
 
 ## 6. Verify, document and finish
 

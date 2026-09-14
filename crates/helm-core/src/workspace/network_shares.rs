@@ -91,6 +91,17 @@ fn share<'a>(
         });
     Ok(&mut server.shares[index])
 }
+/// The workspace's refusal when a running job still uses a share.
+///
+/// The job id is rendered as its number, not through [`helm_api::JobId`]'s own
+/// `Display` (`job 3`), so the sentence reads "Job 3 …" once instead of the
+/// shipped "Job job 3 …".
+fn busy_share_refusal(job: helm_api::JobId, tabs: &str) -> CoreError {
+    CoreError::Ops(format!(
+        "Job {} uses this share; finish or cancel it in the queue panel (`queue.panel_open`) before disconnecting ({tabs} would be disturbed)",
+        job.get()
+    ))
+}
 impl Workspace {
     /// Explicit request. Completion is keyed by canonical host and monotonic
     /// request id (the server generation).
@@ -433,9 +444,7 @@ impl Workspace {
             } else {
                 format!("{} pane tab(s)", affected.join(" and "))
             };
-            return Err(CoreError::Ops(format!(
-                "Job {job} uses this share; finish or cancel it in the queue panel (`queue.panel_open`) before disconnecting ({tabs} would be disturbed)"
-            )));
+            return Err(busy_share_refusal(job, &tabs));
         }
         if self
             .find_session
@@ -561,6 +570,24 @@ mod tests {
         }
         accepted
     }
+    #[test]
+    fn busy_share_refusal_names_the_job_number_once() {
+        let error = busy_share_refusal(helm_api::JobId::new(3), "left and right pane tab(s)");
+        let text = error.to_string();
+        assert!(
+            text.contains("Job 3 uses this share"),
+            "the job number is rendered once: {text}"
+        );
+        assert!(
+            !text.contains("Job job"),
+            "JobId's own Display must not double the word: {text}"
+        );
+        assert!(
+            text.contains("(left and right pane tab(s) would be disturbed)"),
+            "the tabs the workspace named ride the refusal: {text}"
+        );
+    }
+
     #[test]
     fn share_browse_cache_rejects_stale_ids_and_preserves_truncation_on_failure() {
         let mut ws = workspace();

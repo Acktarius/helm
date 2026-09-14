@@ -99,19 +99,4 @@ describe("acting on exactly the chosen mount", () => {
       { Execute: { id: "locations.open", args: { id: "loc:smb:system", pane: "right" } } },
     ]);
   });
-
-  it("disconnects only the picked mount", async () => {
-    const seen = harness();
-    await seen.choice.disconnect(session);
-
-    expect(seen.commands).toEqual([
-      { Execute: { id: "locations.disconnect", args: { id: "loc:smb:session" } } },
-    ]);
-  });
-
-  it("refuses a disconnect the platform does not support, with its own reason", async () => {
-    const seen = harness();
-    await expect(seen.choice.disconnect(system)).rejects.toThrow("Disconnect managed by system");
-    expect(seen.commands).toEqual([]);
-  });
 });

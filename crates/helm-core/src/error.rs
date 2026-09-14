@@ -1008,19 +1008,35 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
     use helm_api::ApiErrorKind as Kind;
     match err {
         CoreError::NotFileRoute => (Kind::NotFileRoute, None, None),
-        CoreError::Vfs(VfsError::HostKeyUntrusted { host, port, .. }) => (
-            Kind::HostKeyUntrusted {
+        CoreError::Vfs(VfsError::HostKeyUntrusted {
+            host,
+            port,
+            algorithm,
+            fingerprint,
+        }) => (
+            Kind::HostKeyUntrusted(Box::new(helm_api::PresentedHostKey {
                 host: host.clone(),
                 port: *port,
-            },
+                // Public key material, but still provider-supplied text shown in a
+                // prompt: sanitize it like every other display string.
+                algorithm: sanitize_display_text(algorithm),
+                fingerprint: sanitize_display_text(fingerprint),
+            })),
             Some(format!("{host}:{port}")),
             Some("prompt to accept the new host key, then reconnect with accept-new"),
         ),
-        CoreError::Vfs(VfsError::HostKeyMismatch { host, port, .. }) => (
-            Kind::HostKeyMismatch {
+        CoreError::Vfs(VfsError::HostKeyMismatch {
+            host,
+            port,
+            algorithm,
+            fingerprint,
+        }) => (
+            Kind::HostKeyMismatch(Box::new(helm_api::PresentedHostKey {
                 host: host.clone(),
                 port: *port,
-            },
+                algorithm: sanitize_display_text(algorithm),
+                fingerprint: sanitize_display_text(fingerprint),
+            })),
             Some(format!("{host}:{port}")),
             Some("verify the server identity; do not overwrite a changed host key"),
         ),
@@ -1679,6 +1695,8 @@ mod tests {
 
     /// Task 1.6: first-seen SSH host key must surface as a dedicated wire
     /// kind carrying host+port — not the generic `ApiErrorKind::Vfs` bucket.
+    /// Task 5.2: it must also carry the presented key's algorithm and complete
+    /// fingerprint, the only real trust evidence a TOFU prompt can show.
     #[test]
     fn host_key_untrusted_vfs_error_classifies_to_host_key_untrusted_kind() {
         let host = "sftp.example".to_owned();
@@ -1686,15 +1704,18 @@ mod tests {
         let err = CoreError::Vfs(VfsError::HostKeyUntrusted {
             host: host.clone(),
             port,
+            algorithm: "ssh-ed25519".to_owned(),
             fingerprint: "SHA256:fixture".to_owned(),
         });
         let api_err: helm_api::ApiError = err.into();
         assert_eq!(
             api_err.kind,
-            helm_api::ApiErrorKind::HostKeyUntrusted {
+            helm_api::ApiErrorKind::HostKeyUntrusted(Box::new(helm_api::PresentedHostKey {
                 host: host.clone(),
                 port,
-            }
+                algorithm: "ssh-ed25519".to_owned(),
+                fingerprint: "SHA256:fixture".to_owned(),
+            }))
         );
         assert_ne!(
             api_err.kind,
@@ -1705,6 +1726,8 @@ mod tests {
 
     /// Task 1.6: changed SSH host key is a distinct refusal kind from
     /// first-seen untrusted (and from generic Vfs).
+    /// Task 5.2: the refusal carries the received key's algorithm/fingerprint;
+    /// no accept path is implied by the payload.
     #[test]
     fn host_key_mismatch_vfs_error_classifies_to_host_key_mismatch_kind() {
         let host = "nas.local".to_owned();
@@ -1712,15 +1735,18 @@ mod tests {
         let err = CoreError::Vfs(VfsError::HostKeyMismatch {
             host: host.clone(),
             port,
+            algorithm: "rsa-sha2-512".to_owned(),
             fingerprint: "SHA256:changed".to_owned(),
         });
         let api_err: helm_api::ApiError = err.into();
         assert_eq!(
             api_err.kind,
-            helm_api::ApiErrorKind::HostKeyMismatch {
+            helm_api::ApiErrorKind::HostKeyMismatch(Box::new(helm_api::PresentedHostKey {
                 host: host.clone(),
                 port,
-            }
+                algorithm: "rsa-sha2-512".to_owned(),
+                fingerprint: "SHA256:changed".to_owned(),
+            }))
         );
         assert_ne!(
             api_err.kind,
@@ -1729,10 +1755,12 @@ mod tests {
         );
         assert_ne!(
             api_err.kind,
-            helm_api::ApiErrorKind::HostKeyUntrusted {
+            helm_api::ApiErrorKind::HostKeyUntrusted(Box::new(helm_api::PresentedHostKey {
                 host: host.clone(),
                 port,
-            },
+                algorithm: "rsa-sha2-512".to_owned(),
+                fingerprint: "SHA256:changed".to_owned(),
+            })),
             "mismatch and untrusted must be distinct kinds"
         );
     }

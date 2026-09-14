@@ -966,6 +966,7 @@ mod tests {
                 VfsError::HostKeyUntrusted {
                     host: "127.0.0.1".to_owned(),
                     port: 22,
+                    algorithm: "ssh-ed25519".to_owned(),
                     fingerprint: "SHA256:test".to_owned(),
                 },
                 FailureClass::Terminal,

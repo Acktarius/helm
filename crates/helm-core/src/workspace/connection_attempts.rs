@@ -4917,6 +4917,65 @@ mod tests {
     }
 
     #[test]
+    fn connection_attempt_host_key_refusals_keep_their_typed_wire_evidence() {
+        // RG-6: SFTP connects through the observed attempt, so a first-seen or
+        // changed host key must reach the subscriber as a typed failure with
+        // the algorithm and complete fingerprint — never as prose to parse.
+        for (failure, expected_kind, expected_algorithm) in [
+            (
+                helm_vfs::VfsError::HostKeyUntrusted {
+                    host: "devbox.local".to_owned(),
+                    port: 2222,
+                    algorithm: "ssh-ed25519".to_owned(),
+                    fingerprint: "SHA256:first-seen".to_owned(),
+                },
+                helm_api::ConnectionAttemptFailureKind::HostKeyUntrusted,
+                "ssh-ed25519",
+            ),
+            (
+                helm_vfs::VfsError::HostKeyMismatch {
+                    host: "devbox.local".to_owned(),
+                    port: 2222,
+                    algorithm: "rsa-sha2-512".to_owned(),
+                    fingerprint: "SHA256:changed".to_owned(),
+                },
+                helm_api::ConnectionAttemptFailureKind::HostKeyMismatch,
+                "rsa-sha2-512",
+            ),
+        ] {
+            let mut ws = empty_workspace();
+            let stub = failure.clone();
+            ws.set_sftp_connector(Arc::new(StubSftpConnector::new(move |_options| {
+                Err(stub.clone())
+            })));
+            ws.begin_connection_attempt(sftp_args(41, "devbox.local", 2222, "irena", "pw"))
+                .expect("begin");
+            ws.settle_pending_attempts(Duration::from_secs(5));
+            let terminal = ws
+                .connection_attempts()
+                .terminal_attempt(41)
+                .expect("terminal");
+            let wire = crate::dispatch::to_api_connection_outcome(terminal.connection.clone());
+            match wire {
+                helm_api::ConnectionOutcome::Failed {
+                    failure, host_key, ..
+                } => {
+                    assert_eq!(failure, expected_kind);
+                    let evidence = host_key.expect("the presented key must ride the failure");
+                    assert_eq!(evidence.host, "devbox.local");
+                    assert_eq!(evidence.port, 2222);
+                    assert_eq!(evidence.algorithm, expected_algorithm);
+                    assert!(
+                        !evidence.fingerprint.is_empty(),
+                        "a prompt must never render a blank fingerprint"
+                    );
+                }
+                other => panic!("expected a typed host-key failure, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn connection_attempt_connect_never_writes_the_keychain_without_consent() {
         let server = helm_vfs::sftp_fixture::FixtureServer::start(&[(
             "consent.txt",

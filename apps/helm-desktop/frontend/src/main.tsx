@@ -135,6 +135,10 @@ import {
   sftpLocationId,
 } from "./overlays/connections";
 import { ConnectionsOverlay } from "./overlays/ConnectionsOverlay";
+import {
+  addLocationDraft,
+  editLocationDraft,
+} from "./overlays/savedLocationDrafts";
 import { FileToolsOverlay } from "./overlays/FileToolsOverlay";
 import { ReconnectNotice } from "./overlays/ReconnectNotice";
 import {
@@ -3565,7 +3569,9 @@ function App(props: AppProps) {
       return;
     }
     try {
-      await controller.submitPassword(fixture.password);
+      // The autorun fixture drives the legacy stored-credential path, so its
+      // consent is explicit rather than the controller's unchecked default.
+      await controller.submitPassword(fixture.password, true);
     } catch (err) {
       console.error("connections autorun: submitPassword failed", err);
       await fail();
@@ -3677,7 +3683,17 @@ function App(props: AppProps) {
     observed.disconnected = true;
 
     try {
-      await controller.delete(fixture.nickname);
+      // Forget is addressed by the stable record id; the legacy nickname
+      // adapter is gone, so the autorun resolves the id the same way the
+      // manager's own Forget row does.
+      const toForget = controller
+        .snapshot()
+        .connections.find((c) => c.nickname === fixture.nickname);
+      if (toForget == null) {
+        throw new Error(`unknown connection: ${fixture.nickname}`);
+      }
+      controller.requestForget(toForget.id);
+      await controller.confirmForget();
     } catch (err) {
       console.error("connections autorun: delete failed", err);
       await fail();
@@ -5160,6 +5176,33 @@ function App(props: AppProps) {
           onMutation={(id) =>
             handleExecutedCommand(id, undefined, { refresh: false })
           }
+          // Add/Edit route into the one shared editor instead of a second
+          // address form (task 5.6); the manager closes so the two modal steps
+          // never stack.
+          onAddLocation={() => {
+            closeConnectionsOverlay();
+            // The invoking pane is the active side the manager was opened
+            // from; without this the editor reads a stale/default pane and the
+            // attempt targets a read-only half (RI-3).
+            setLocationsPane(resolveLocationsPane());
+            setNetworkLocationDraft(addLocationDraft());
+          }}
+          onEditLocation={(entry) => {
+            closeConnectionsOverlay();
+            setLocationsPane(resolveLocationsPane());
+            setNetworkLocationDraft(editLocationDraft(entry));
+          }}
+          // A refused Disconnect points at the existing queue. Nothing is
+          // force-unmounted and no job is cancelled.
+          onOpenQueue={(jobId) => {
+            closeConnectionsOverlay();
+            queue.openPanel(jobId);
+          }}
+          onViewOperation={(jobId) => {
+            closeConnectionsOverlay();
+            queue.openPanel(jobId);
+            void queue.openDetails(jobId);
+          }}
           onClose={() => closeConnectionsOverlay()}
         />
       </Show>

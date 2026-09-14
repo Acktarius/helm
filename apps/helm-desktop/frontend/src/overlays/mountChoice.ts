@@ -58,12 +58,5 @@ export function createMountChoice(deps: MountChoiceDeps) {
     async open(mount: CatalogueMount): Promise<void> {
       await deps.commandGateway.execute("locations.open", { id: mount.location_id, pane: deps.pane });
     },
-    async disconnect(mount: CatalogueMount): Promise<void> {
-      // The capability answer is the platform's, not a guess from the label.
-      if (!mount.disconnect_supported) {
-        throw new Error(mount.disconnect_reason ?? "This mount cannot be disconnected by Helm.");
-      }
-      await deps.commandGateway.execute("locations.disconnect", { id: mount.location_id });
-    },
   };
 }

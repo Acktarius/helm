@@ -260,23 +260,7 @@ expression: rendered
           ],
           "properties": {
             "HostKeyUntrusted": {
-              "type": "object",
-              "required": [
-                "host",
-                "port"
-              ],
-              "properties": {
-                "host": {
-                  "description": "Hostname or IP that presented the key.",
-                  "type": "string"
-                },
-                "port": {
-                  "description": "TCP port of the SSH connection.",
-                  "type": "integer",
-                  "format": "uint16",
-                  "minimum": 0.0
-                }
-              }
+              "$ref": "#/definitions/PresentedHostKey"
             }
           },
           "additionalProperties": false
@@ -289,23 +273,7 @@ expression: rendered
           ],
           "properties": {
             "HostKeyMismatch": {
-              "type": "object",
-              "required": [
-                "host",
-                "port"
-              ],
-              "properties": {
-                "host": {
-                  "description": "Hostname or IP that presented the key.",
-                  "type": "string"
-                },
-                "port": {
-                  "description": "TCP port of the SSH connection.",
-                  "type": "integer",
-                  "format": "uint16",
-                  "minimum": 0.0
-                }
-              }
+              "$ref": "#/definitions/PresentedHostKey"
             }
           },
           "additionalProperties": false
@@ -2279,6 +2247,20 @@ expression: rendered
           ]
         },
         {
+          "description": "SSH presented a first-seen host key: the trust prompt's decision point. Its evidence rides [`ConnectionOutcome::Failed::host_key`].",
+          "type": "string",
+          "enum": [
+            "host_key_untrusted"
+          ]
+        },
+        {
+          "description": "SSH presented a key that changed relative to known_hosts — a hard refusal with no accept action. Its evidence rides [`ConnectionOutcome::Failed::host_key`].",
+          "type": "string",
+          "enum": [
+            "host_key_mismatch"
+          ]
+        },
+        {
           "description": "The bounded OS mount failed and no matching location appeared.",
           "type": "string",
           "enum": [
@@ -2847,6 +2829,17 @@ expression: rendered
               "allOf": [
                 {
                   "$ref": "#/definitions/ConnectionAttemptFailureKind"
+                }
+              ]
+            },
+            "host_key": {
+              "description": "The presented SSH host key, when the refusal was a trust decision.\n\nA first-seen or changed key is a typed failure a frontend answers with a prompt, so the same complete evidence the `ApiErrorKind` carries rides here too (group-5 review RG-6). Absent for every other failure class.",
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/PresentedHostKey"
+                },
+                {
+                  "type": "null"
                 }
               ]
             },
@@ -5387,6 +5380,36 @@ expression: rendered
         "Finalizing",
         "Settled"
       ]
+    },
+    "PresentedHostKey": {
+      "description": "The SSH host key a server actually presented, exactly as a trust prompt needs it: endpoint, key algorithm, and the complete fingerprint.\n\nBoxed inside the [`ApiErrorKind`] host-key variants so `ApiError` stays small enough to return by value (clippy's `result_large_err`). Serde's externally-tagged enums flatten a newtype variant around a struct, so the wire/schema shape is still `{\"HostKeyUntrusted\":{\"host\":…,\"port\":…, \"algorithm\":…,\"fingerprint\":…}}`.",
+      "type": "object",
+      "required": [
+        "algorithm",
+        "fingerprint",
+        "host",
+        "port"
+      ],
+      "properties": {
+        "algorithm": {
+          "description": "SSH public-key algorithm of the presented key (`ssh-ed25519`, …), the key-type column a TOFU prompt shows beside the fingerprint.",
+          "type": "string"
+        },
+        "fingerprint": {
+          "description": "Complete SHA256 fingerprint of the presented key — real trust evidence, never a shortened or synthetic substitute.",
+          "type": "string"
+        },
+        "host": {
+          "description": "Hostname or IP that presented the key.",
+          "type": "string"
+        },
+        "port": {
+          "description": "TCP port of the SSH connection.",
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0.0
+        }
+      }
     },
     "PropertiesRoute": {
       "description": "The decided Properties route for one chosen set — see [`Query::PropertiesRoute`], which computes it without opening anything.\n\nAll-or-nothing by construction: [`Self::paths`] is either every entry's exact OS path or empty. A caller can neither split one request across both dialogs nor drop an entry to make the system route apply, because it is never handed a partial list.",

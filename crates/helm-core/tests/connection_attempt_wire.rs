@@ -408,7 +408,9 @@ fn pending_and_settled_attempts_are_observable_through_the_wire_query() {
                 "the connect half must name a location the workspace really registered"
             );
         }
-        helm_api::ConnectionOutcome::Failed { failure, reason } => {
+        helm_api::ConnectionOutcome::Failed {
+            failure, reason, ..
+        } => {
             assert!(
                 !reason.is_empty(),
                 "a typed failure ({failure:?}) still explains itself in sanitized text"

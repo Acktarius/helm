@@ -4612,8 +4612,13 @@ img.row__icon {
 }
 
 /* ---- Add network location ---- */
+/* One viewport-bounded modal at every pane split: the setup sheet is never a
+   wide form squeezed into a narrow pane. `min(44rem, …)` lands inside the
+   design's 620–720px band at 1024×768, and `max-height` keeps enlarged text
+   scrolling inside the body instead of clipping the actions. */
 .shell-overlay.add-network-location-overlay {
-  width: min(40rem, 92vw);
+  width: min(44rem, calc(100vw - 2rem));
+  max-height: min(44rem, calc(100vh - 2rem));
 }
 
 .add-network-location-overlay__body {
@@ -4705,6 +4710,40 @@ img.row__icon {
 }
 
 .add-network-location-overlay__plan-value {
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  user-select: text;
+}
+
+/* Full host names, IPv6 literals and SHA256 fingerprints are long by nature;
+   they wrap in details and stay selectable rather than overflowing the modal. */
+.add-network-location-overlay__host-key {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+}
+
+.add-network-location-overlay__host-key > div {
+  display: grid;
+  grid-template-columns: minmax(6rem, auto) minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+.add-network-location-overlay__host-key dt {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.add-network-location-overlay__host-key dd {
+  margin: 0;
+  min-width: 0;
   overflow-wrap: anywhere;
   color: var(--text-primary);
   font-family: var(--font-mono);
@@ -7118,6 +7157,113 @@ img.row__icon {
   border: 1px solid var(--border-subtle);
 }
 
+/* Trust evidence in the manager: the real algorithm and the complete
+   fingerprint, wrapped rather than clipped, with Copy beside the decision. */
+.connections-hostkey {
+  display: grid;
+  gap: var(--space-1);
+  margin: var(--space-2) 0;
+  overflow-wrap: anywhere;
+}
+
+.connections-hostkey dt {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.connections-hostkey dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ---- connection manager list/detail (task 5.5) ----
+   Saved list on the left, the selected record's detail — and only its — on the
+   right. A narrow shell stacks them so neither pane squeezes the row actions,
+   and collapses further to list-then-detail with Back (task 5.7) rather than
+   showing two unusably narrow panes at once. */
+.connections-manager {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: start;
+}
+
+.connections-manager__list-pane,
+.connections-manager__detail-pane {
+  min-width: 0;
+}
+
+.connections-manager__list-pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.connections-manager__list-tools {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-1);
+}
+
+.connections-manager__detail-pane {
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--border-subtle);
+}
+
+.connections-manager__detail-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.connections-manager__detail-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.connections-manager__announcement {
+  min-height: 1.25rem;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+/* Long canonical addresses wrap in the detail instead of widening the pane. */
+.connections-detail-summary {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* The Back control is the narrow layout's only way between the two steps; it
+   is hidden while both panes fit side by side. */
+.connections-manager__back {
+  display: none;
+}
+
+.connections-manager__list-pane--hidden,
+.connections-manager__detail-pane--hidden {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  .connections-manager {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .connections-manager__detail-pane {
+    padding-left: 0;
+    border-left: none;
+  }
+
+  .connections-manager__back {
+    display: inline-flex;
+  }
+}
+
 /* ---- reduced motion ----
    State motion degrades to instant; the pulsing streaming dot and the
    indeterminate bar freeze into static indicators that still say "busy". */
@@ -7131,6 +7277,11 @@ img.row__icon {
   }
 
   .panel__listing-spinner {
+    animation: none;
+  }
+
+  /* The dialog entrance is chrome motion, not state: freeze it entirely. */
+  .shell-overlay {
     animation: none;
   }
 

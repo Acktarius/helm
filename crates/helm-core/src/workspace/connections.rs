@@ -2202,7 +2202,9 @@ mod tests {
             .expect_err("an active job must refuse the disconnect");
         let rendered = err.to_string();
         assert!(
-            rendered.contains(&job.to_string()),
+            // The job is named by its number once ("Job 1"), not through
+            // `JobId`'s own lowercase `Display` ("Job job 1").
+            rendered.contains(&format!("Job {}", job.get())),
             "the refusal must name the job: {rendered}"
         );
         assert!(

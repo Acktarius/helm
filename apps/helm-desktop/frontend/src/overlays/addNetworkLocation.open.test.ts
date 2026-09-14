@@ -237,7 +237,7 @@ describe("Connect dialog runtime ownership", () => {
   it("keeps draft and dialog through password and mismatch refusal", async () => {
     const test = harness();
     test.dispatch.mockRejectedValueOnce(new CoreError({ kind: "CredentialMissing", reason: "Password required", action: null, target: null }))
-      .mockRejectedValueOnce(new CoreError({ kind: { HostKeyMismatch: { host: draft.host, port: draft.port } }, reason: "Changed key", action: null, target: null }));
+      .mockRejectedValueOnce(new CoreError({ kind: { HostKeyMismatch: { host: draft.host, port: draft.port, algorithm: "ssh-ed25519", fingerprint: "SHA256:fixture-changed" } }, reason: "Changed key", action: null, target: null }));
     await test.controller.connectOpen();
     expect(test.controller.snapshot().passwordPrompt).not.toBeNull();
     await test.controller.submitPassword("one-shot", false);
@@ -277,12 +277,14 @@ describe("Connect dialog SMB share browser", () => {
   });
 });
 
-it("edits the exact saved nickname and hydrates startup without creating a second row", async () => {
+it("edits the exact saved record by id and hydrates startup without creating a second row", async () => {
   const saved = { id: "c-fixture-team", nickname: "Team shortcut", kind: "smb" as const, host: "nas", share: "Team", auto_reconnect: true, username: "", port: 22, remote_root: "/", location_id: "loc:mounted-team", connected: false, credential_present: false, availability: "Unknown" as const };
   const dispatch = vi.fn(async () => null);
-  const executeCommand = vi.fn(async () => null);
+  const executeCommand = vi.fn(
+    async (_id: string, _args?: Record<string, unknown>) => null,
+  );
   const connections = createConnectionsController({ query: async () => ({ Connections: [saved] }), dispatch });
-  const controller = createAddNetworkLocationDialogController({ type: "smb", intent: "edit", savedNickname: saved.nickname, nickname: saved.nickname, host: saved.host, share: saved.share }, {
+  const controller = createAddNetworkLocationDialogController({ type: "smb", intent: "edit", savedId: saved.id, savedNickname: saved.nickname, nickname: saved.nickname, host: saved.host, share: saved.share }, {
     connections, executeCommand, createSmbActionGate: createSmbMountActionGate,
     createSmbController: (host) => createSmbMountAssistanceController(host, vi.fn()),
   });
@@ -294,7 +296,8 @@ it("edits the exact saved nickname and hydrates startup without creating a secon
   expect(controller.snapshot().draft.nickname).toBe(saved.nickname);
   expect(controller.snapshot().draft.auto_reconnect).toBe(saved.auto_reconnect);
   await controller.saveOnly();
-  expect(executeCommand.mock.calls).toEqual([["connections.save", { kind: "smb", host: saved.host, share: replacementShare, nickname: saved.nickname, auto_reconnect: saved.auto_reconnect }]]);
+  expect(executeCommand.mock.calls).toEqual([["connections.update", { id: saved.id, kind: "smb", host: saved.host, share: replacementShare, nickname: saved.nickname, auto_reconnect: saved.auto_reconnect }]]);
+  expect(executeCommand.mock.calls.map(([id]) => id)).not.toContain("connections.save");
 });
 
 it("never connects the previous endpoint after an invalid password-bearing address", async () => {

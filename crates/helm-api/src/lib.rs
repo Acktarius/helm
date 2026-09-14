@@ -1626,6 +1626,14 @@ pub enum ConnectionOutcome {
         failure: ConnectionAttemptFailureKind,
         /// Sanitized, human-readable detail.
         reason: String,
+        /// The presented SSH host key, when the refusal was a trust decision.
+        ///
+        /// A first-seen or changed key is a typed failure a frontend answers
+        /// with a prompt, so the same complete evidence the `ApiErrorKind`
+        /// carries rides here too (group-5 review RG-6). Absent for every other
+        /// failure class.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_key: Option<PresentedHostKey>,
     },
 }
 
@@ -1637,6 +1645,13 @@ pub enum ConnectionAttemptFailureKind {
     CredentialsRequired,
     /// The provider refused the connection.
     Provider,
+    /// SSH presented a first-seen host key: the trust prompt's decision point.
+    /// Its evidence rides [`ConnectionOutcome::Failed::host_key`].
+    HostKeyUntrusted,
+    /// SSH presented a key that changed relative to known_hosts — a hard
+    /// refusal with no accept action. Its evidence rides
+    /// [`ConnectionOutcome::Failed::host_key`].
+    HostKeyMismatch,
     /// The bounded OS mount failed and no matching location appeared.
     OsMount,
     /// The mount finished but no matching location is listed.
@@ -3579,6 +3594,28 @@ pub struct CursorToArgs {
     pub generation: Option<u64>,
 }
 
+/// The SSH host key a server actually presented, exactly as a trust prompt
+/// needs it: endpoint, key algorithm, and the complete fingerprint.
+///
+/// Boxed inside the [`ApiErrorKind`] host-key variants so `ApiError` stays small
+/// enough to return by value (clippy's `result_large_err`). Serde's
+/// externally-tagged enums flatten a newtype variant around a struct, so the
+/// wire/schema shape is still `{"HostKeyUntrusted":{"host":…,"port":…,
+/// "algorithm":…,"fingerprint":…}}`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct PresentedHostKey {
+    /// Hostname or IP that presented the key.
+    pub host: String,
+    /// TCP port of the SSH connection.
+    pub port: u16,
+    /// SSH public-key algorithm of the presented key (`ssh-ed25519`, …), the
+    /// key-type column a TOFU prompt shows beside the fingerprint.
+    pub algorithm: String,
+    /// Complete SHA256 fingerprint of the presented key — real trust evidence,
+    /// never a shortened or synthetic substitute.
+    pub fingerprint: String,
+}
+
 /// Machine-readable classification of an [`ApiError`].
 ///
 /// Maps 1:1 onto `helm_core::CoreError`'s variants (see that crate's
@@ -3594,20 +3631,10 @@ pub enum ApiErrorKind {
     /// SSH host key is unknown (first-seen / TOFU decision point) — distinct
     /// from [`Self::Vfs`] so a frontend can prompt and re-dispatch with
     /// accept-new rather than treating it as a generic provider failure.
-    HostKeyUntrusted {
-        /// Hostname or IP that presented the key.
-        host: String,
-        /// TCP port of the SSH connection.
-        port: u16,
-    },
+    HostKeyUntrusted(Box<PresentedHostKey>),
     /// SSH host key changed relative to known_hosts — a hard refusal, not a
     /// TOFU prompt ([`Self::HostKeyUntrusted`]).
-    HostKeyMismatch {
-        /// Hostname or IP that presented the key.
-        host: String,
-        /// TCP port of the SSH connection.
-        port: u16,
-    },
+    HostKeyMismatch(Box<PresentedHostKey>),
     /// A wire-level path failed to parse.
     InvalidPath,
     /// A `Query`/`Command`'s `TabId` names no tab currently open.
@@ -5287,6 +5314,7 @@ mod tests {
                         connection: ConnectionOutcome::Failed {
                             failure: ConnectionAttemptFailureKind::Cancelled,
                             reason: "the connection attempt was cancelled".into(),
+                            host_key: None,
                         },
                         open: ConnectionAttemptOpen::NotConnected,
                         save: None,

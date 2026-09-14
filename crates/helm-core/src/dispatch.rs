@@ -2293,7 +2293,7 @@ fn to_api_attempt_endpoint(endpoint: &ConnectionEndpoint) -> helm_api::Connectio
     }
 }
 
-fn to_api_connection_outcome(
+pub(crate) fn to_api_connection_outcome(
     connection: std::result::Result<String, ConnectionAttemptFailure>,
 ) -> helm_api::ConnectionOutcome {
     match connection {
@@ -2302,6 +2302,7 @@ fn to_api_connection_outcome(
         },
         Err(failure) => helm_api::ConnectionOutcome::Failed {
             failure: to_api_attempt_failure_kind(&failure),
+            host_key: to_api_attempt_host_key(&failure),
             reason: safe_display_text(&attempt_failure_reason(&failure)),
         },
     }
@@ -2313,9 +2314,12 @@ fn to_api_attempt_failure_kind(
     use helm_api::ConnectionAttemptFailureKind as Wire;
     match failure {
         ConnectionAttemptFailure::CredentialsRequired { .. } => Wire::CredentialsRequired,
-        ConnectionAttemptFailure::Provider(_) | ConnectionAttemptFailure::ProviderTyped(_) => {
-            Wire::Provider
-        }
+        ConnectionAttemptFailure::Provider(_) => Wire::Provider,
+        ConnectionAttemptFailure::ProviderTyped(err) => match err {
+            helm_vfs::VfsError::HostKeyUntrusted { .. } => Wire::HostKeyUntrusted,
+            helm_vfs::VfsError::HostKeyMismatch { .. } => Wire::HostKeyMismatch,
+            _ => Wire::Provider,
+        },
         ConnectionAttemptFailure::OsMount(_) => Wire::OsMount,
         ConnectionAttemptFailure::OsMountMissing { .. } => Wire::OsMountMissing,
         ConnectionAttemptFailure::AmbiguousMount { .. } => Wire::AmbiguousMount,
@@ -2323,6 +2327,37 @@ fn to_api_attempt_failure_kind(
         ConnectionAttemptFailure::Deadline => Wire::Deadline,
         ConnectionAttemptFailure::Cancelled => Wire::Cancelled,
     }
+}
+
+/// The presented host key a trust refusal carries, sanitized like every other
+/// display string. `None` for every failure that is not a host-key decision.
+fn to_api_attempt_host_key(
+    failure: &ConnectionAttemptFailure,
+) -> Option<helm_api::PresentedHostKey> {
+    let ConnectionAttemptFailure::ProviderTyped(err) = failure else {
+        return None;
+    };
+    let (host, port, algorithm, fingerprint) = match err {
+        helm_vfs::VfsError::HostKeyUntrusted {
+            host,
+            port,
+            algorithm,
+            fingerprint,
+        }
+        | helm_vfs::VfsError::HostKeyMismatch {
+            host,
+            port,
+            algorithm,
+            fingerprint,
+        } => (host, port, algorithm, fingerprint),
+        _ => return None,
+    };
+    Some(helm_api::PresentedHostKey {
+        host: safe_display_text(host),
+        port: *port,
+        algorithm: safe_display_text(algorithm),
+        fingerprint: safe_display_text(fingerprint),
+    })
 }
 
 /// The human-readable half of a typed connect failure.
@@ -2339,6 +2374,16 @@ fn attempt_failure_reason(failure: &ConnectionAttemptFailure) -> String {
             format!("no credential for {account}")
         }
         ConnectionAttemptFailure::Provider(message) => message.clone(),
+        ConnectionAttemptFailure::ProviderTyped(helm_vfs::VfsError::HostKeyUntrusted {
+            host,
+            port,
+            ..
+        }) => format!("the SSH host key for {host}:{port} is not trusted yet"),
+        ConnectionAttemptFailure::ProviderTyped(helm_vfs::VfsError::HostKeyMismatch {
+            host,
+            port,
+            ..
+        }) => format!("the SSH host key for {host}:{port} changed relative to known_hosts"),
         ConnectionAttemptFailure::ProviderTyped(err) => format!("{err:?}"),
         ConnectionAttemptFailure::OsMount(message) => message.clone(),
         ConnectionAttemptFailure::OsMountMissing { host, share, .. } => {
