@@ -52,6 +52,7 @@ describe("location capacity presentation", () => {
         location({ id: "loc:network:/share", label: "Share", root: "/share", kind: "Network" }),
       ],
       [{
+        id: "c-fixture-box",
         nickname: "box",
         host: "box.test",
         port: 22,

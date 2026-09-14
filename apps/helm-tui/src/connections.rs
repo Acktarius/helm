@@ -168,6 +168,13 @@ pub(crate) struct ConnectionManagerState {
     selected: Option<usize>,
     stale_error: Option<String>,
     action_error: Option<String>,
+    /// The last terminal attempt outcome that affects the selected record,
+    /// rendered as user-visible status — e.g. "Connected — password not saved"
+    /// for a usable mount whose keychain write failed. The frontend-api
+    /// requirement is that a frontend can distinguish a usable mount from an
+    /// unsaved record; the manager otherwise shows only `Query::Connections`,
+    /// which carries no save/keychain outcome.
+    attempt_notice: Option<String>,
     pub(crate) form: Option<ConnectionForm>,
     form_focus: Option<ConnectionField>,
     form_is_new: bool,
@@ -187,6 +194,7 @@ impl fmt::Debug for ConnectionManagerState {
             .field("selected", &self.selected)
             .field("stale_error", &self.stale_error)
             .field("action_error", &self.action_error)
+            .field("attempt_notice", &self.attempt_notice)
             .field("form", &self.form)
             .field("form_focus", &self.form_focus)
             .field("form_is_new", &self.form_is_new)
@@ -229,6 +237,16 @@ impl ConnectionManagerState {
 
     pub(crate) fn apply_action_error(&mut self, error: String) {
         self.action_error = Some(error);
+    }
+
+    /// Install the latest user-visible attempt status. Returns whether it
+    /// changed, so a caller can keep its redraw decision honest.
+    pub(crate) fn apply_attempt_notice(&mut self, notice: Option<String>) -> bool {
+        if self.attempt_notice == notice {
+            return false;
+        }
+        self.attempt_notice = notice;
+        true
     }
 
     pub(crate) fn connections(&self) -> &[ConnectionInfo] {
@@ -489,6 +507,10 @@ pub(crate) struct ConnectionProjection {
     pub(crate) rows: Vec<ConnectionRow>,
     pub(crate) stale: bool,
     pub(crate) error: Option<String>,
+    /// User-visible status for the selected record's connection attempt, when
+    /// it differs from "connected and saved" — e.g. a usable mount whose
+    /// keychain write failed. `None` when there is nothing to say.
+    pub(crate) notice: Option<String>,
     pub(crate) minimum_size: bool,
 }
 
@@ -512,6 +534,7 @@ pub(crate) fn project_connections(
             rows: Vec::new(),
             stale: state.stale_error.is_some(),
             error: visible_error(state),
+            notice: state.attempt_notice.clone(),
             minimum_size: true,
         };
     };
@@ -560,6 +583,7 @@ pub(crate) fn project_connections(
         rows,
         stale: state.stale_error.is_some(),
         error: visible_error(state),
+        notice: state.attempt_notice.clone(),
         minimum_size: false,
     }
 }
@@ -603,6 +627,7 @@ mod tests {
 
     fn connection(nickname: &str, host: &str, connected: bool) -> ConnectionInfo {
         ConnectionInfo {
+            id: format!("c-record-{nickname}"),
             nickname: nickname.into(),
             kind: ConnectionKind::Sftp,
             host: host.into(),
@@ -624,6 +649,7 @@ mod tests {
 
     fn smb_connection(nickname: &str, host: &str, share: &str, connected: bool) -> ConnectionInfo {
         ConnectionInfo {
+            id: format!("c-record-{nickname}"),
             nickname: nickname.into(),
             kind: ConnectionKind::Smb,
             host: host.into(),

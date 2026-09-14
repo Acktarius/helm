@@ -103,7 +103,7 @@ use helm_core::{
     EventSubscription, HotlistStore, Keymap, LocationKind, Registry, SavedConnection, Workspace,
 };
 use helm_platform::credentials::{
-    sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
+    sftp_account, CredentialError, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
 };
 use helm_platform::discovery::{DiscoveryProbe, FakeDiscovery, LanDiscoveryProbe};
 use helm_platform::drives::{
@@ -954,6 +954,10 @@ Stdin grammar:
   query network-catalogue <saved|nearby> [--filter S] [--offset N] [--len N] [--generation G]
   query discovery-status [--subscriber N]
   query connections
+  query connection-record <id>
+  query connection-attempt <attempt> [--generation G]
+  query connection-attempts [--offset N] [--len N] [--generation G]
+  query connection-attempt-subscribe <attempt>
   query hotlist|find|view|quick-view|tab-history|session
 
 Pane directives require the literal side `left` or `right`."
@@ -2309,6 +2313,7 @@ fn open_workspace_from_session(
     settings: Option<&helm_core::SettingsStore>,
     sftp: &SftpConnectDefaults,
     connections: &WorkspaceConnectionsOptions,
+    fixtures: &WorkspaceFixtures,
 ) -> Result<
     (
         Workspace,
@@ -2319,7 +2324,7 @@ fn open_workspace_from_session(
 > {
     let safe_root = canonicalize_to_vpath(os_path)?;
     let (mut ws, ctx) = open_workspace_pair_with_drives(os_path, drives, settings)?;
-    apply_workspace_connections(&mut ws, sftp, connections)?;
+    apply_workspace_connections(&mut ws, sftp, connections, fixtures)?;
     let reconnect_options =
         (!connections.no_auto_reconnect).then(|| auto_reconnect_opts_from_sftp(sftp));
     let report =
@@ -2669,6 +2674,240 @@ fn fixture_optional_u64(
             path.display()
         ))
     })
+}
+
+/// File names inside a `--opener-fixture <DIR>` directory.
+///
+/// `invoked` holds the most recent mount argv (one element per line);
+/// `invoked-log` is that same argv as one JSON array per line, appended once
+/// per call, so a loop can also read back *how many* mounts were attempted.
+const OPENER_INVOKED_FILE: &str = "invoked";
+const OPENER_INVOKED_LOG_FILE: &str = "invoked-log";
+const OPENER_RELEASE_FILE: &str = "release";
+
+/// Non-secret presence file inside a `--credential-fixture <DIR>` directory.
+const CREDENTIAL_FIXTURE_FILE: &str = "credentials.json";
+
+/// A scripted [`SystemOpener`] seam for product loops that need the OS mount
+/// to land *on demand* rather than immediately (`workspace-network-connections`
+/// task 4.3, "late mount after cancel").
+///
+/// `invoke_wait` records the argv it was handed in `<DIR>/invoked` — the
+/// observable "the mount was really attempted, for exactly this share" signal a
+/// caller polls — then, when `<DIR>/release` is absent, blocks until that file
+/// appears (bounded by the caller's own budget). The directory is created by
+/// [`load_scripted_opener`]. Path and URL opens are out of scope for these
+/// loops and are reported as not configured rather than silently succeeding.
+struct ScriptedOpener {
+    dir: PathBuf,
+}
+
+impl ScriptedOpener {
+    fn invoked_path(&self) -> PathBuf {
+        self.dir.join(OPENER_INVOKED_FILE)
+    }
+
+    fn invoked_log_path(&self) -> PathBuf {
+        self.dir.join(OPENER_INVOKED_LOG_FILE)
+    }
+
+    fn release_path(&self) -> PathBuf {
+        self.dir.join(OPENER_RELEASE_FILE)
+    }
+}
+
+impl SystemOpener for ScriptedOpener {
+    fn open(&self, _path: &Path) -> std::result::Result<(), OpenerError> {
+        Err(OpenerError::NotConfigured {
+            hint: "the scripted opener fixture performs SMB mounts only".to_owned(),
+        })
+    }
+
+    fn open_url(&self, url: &str) -> std::result::Result<(), OpenerError> {
+        Err(OpenerError::UrlNotConfigured {
+            url: url.to_owned(),
+            hint: "the scripted opener fixture performs SMB mounts only".to_owned(),
+        })
+    }
+
+    fn invoke_wait(
+        &self,
+        argv: &[String],
+        budget: Duration,
+    ) -> std::result::Result<(), OpenerError> {
+        let record = |path: PathBuf, line: String, append: bool| -> std::io::Result<()> {
+            let mut options = std::fs::OpenOptions::new();
+            options.create(true).write(true);
+            if append {
+                options.append(true);
+            } else {
+                options.truncate(true);
+            }
+            use std::io::Write as _;
+            options.open(path)?.write_all(line.as_bytes())
+        };
+        let failure = |error: std::io::Error| OpenerError::UrlFailed {
+            opener: "scripted-opener-fixture".to_owned(),
+            url: argv.last().cloned().unwrap_or_default(),
+            reason: format!("cannot record the mount invocation: {error}"),
+        };
+        let encoded = serde_json::to_string(argv).map_err(|error| OpenerError::UrlFailed {
+            opener: "scripted-opener-fixture".to_owned(),
+            url: argv.last().cloned().unwrap_or_default(),
+            reason: format!("cannot encode the mount invocation: {error}"),
+        })?;
+        record(self.invoked_path(), argv.join("\n"), false).map_err(failure)?;
+        record(self.invoked_log_path(), format!("{encoded}\n"), true).map_err(failure)?;
+        let deadline = std::time::Instant::now() + budget;
+        while !self.release_path().exists() {
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+}
+
+/// Build a [`ScriptedOpener`] rooted at `dir`, creating the directory.
+///
+/// The release file is deliberately absent: an invoke parks until the caller
+/// creates it, so a loop can cancel the intent while the mount is genuinely
+/// still in flight.
+fn load_scripted_opener(dir: &Path) -> Result<Arc<dyn SystemOpener>, CliError> {
+    std::fs::create_dir_all(dir).map_err(|e| {
+        CliError::Msg(format!(
+            "cannot create opener fixture {}: {e}",
+            dir.display()
+        ))
+    })?;
+    let _ = std::fs::remove_file(dir.join(OPENER_INVOKED_FILE));
+    let _ = std::fs::remove_file(dir.join(OPENER_INVOKED_LOG_FILE));
+    let _ = std::fs::remove_file(dir.join(OPENER_RELEASE_FILE));
+    Ok(Arc::new(ScriptedOpener {
+        dir: dir.to_path_buf(),
+    }) as Arc<dyn SystemOpener>)
+}
+
+/// A file-backed fake credential store — the observable keychain seam for
+/// `workspace-network-connections` task 4.3.
+///
+/// The file is a pretty JSON object
+/// (`{ "<service>": ["<account>", …] }`) naming every credential the workspace
+/// believes it holds. **No secret is ever written to it**: it exists so a
+/// product loop can assert the *keychain half* of an attempt (a consenting
+/// store wrote the account; a non-consenting one left it absent) without an OS
+/// keychain or a second process boundary.
+///
+/// A `path` naming an existing directory is the injected-failure shape: both
+/// reads and writes report a typed backend refusal, exactly like a locked OS
+/// keychain, so "successful sign-in, failed remember-password" is drivable.
+/// In that mode `-` is a value that cannot be any real secret, so the reason
+/// can never echo one.
+struct FixtureCredentialStore {
+    path: PathBuf,
+}
+
+impl FixtureCredentialStore {
+    fn read_pairs(
+        &self,
+    ) -> std::result::Result<std::collections::BTreeMap<String, Vec<String>>, CredentialError> {
+        let text = match std::fs::read_to_string(&self.path) {
+            // A fixture directory with no file yet is an empty store, not a
+            // failure: the first run of a consent loop starts from nothing.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(std::collections::BTreeMap::new())
+            }
+            Err(error) => return Err(self.backend(&error)),
+            Ok(text) => text,
+        };
+        serde_json::from_str(&text).map_err(|error| CredentialError::Backend {
+            service: SFTP_SERVICE.to_owned(),
+            account: "-".to_owned(),
+            reason: format!(
+                "cannot parse credential fixture {}: {error}",
+                self.path.display()
+            ),
+        })
+    }
+
+    fn write_pairs(
+        &self,
+        pairs: &std::collections::BTreeMap<String, Vec<String>>,
+    ) -> std::result::Result<(), CredentialError> {
+        let body = serde_json::to_vec_pretty(pairs).map_err(|error| CredentialError::Backend {
+            service: SFTP_SERVICE.to_owned(),
+            account: "-".to_owned(),
+            reason: error.to_string(),
+        })?;
+        std::fs::write(&self.path, body).map_err(|error| self.backend(&error))
+    }
+
+    fn backend(&self, error: &std::io::Error) -> CredentialError {
+        CredentialError::Backend {
+            service: SFTP_SERVICE.to_owned(),
+            account: "-".to_owned(),
+            reason: format!("{}: {error}", self.path.display()),
+        }
+    }
+}
+
+impl CredentialStore for FixtureCredentialStore {
+    fn get(&self, service: &str, account: &str) -> std::result::Result<String, CredentialError> {
+        let pairs = self.read_pairs()?;
+        let present = pairs
+            .get(service)
+            .is_some_and(|accounts| accounts.iter().any(|held| held == account));
+        if present {
+            // The fixture is non-secret by construction; a value that cannot be
+            // a real password keeps retrieval paths working without ever
+            // carrying one.
+            Ok("fixture-presence-only".to_owned())
+        } else {
+            Err(CredentialError::NotFound {
+                service: service.to_owned(),
+                account: account.to_owned(),
+            })
+        }
+    }
+
+    fn set(
+        &self,
+        service: &str,
+        account: &str,
+        _secret: &str,
+    ) -> std::result::Result<(), CredentialError> {
+        let mut pairs = self.read_pairs()?;
+        let accounts = pairs.entry(service.to_owned()).or_default();
+        if !accounts.iter().any(|held| held == account) {
+            accounts.push(account.to_owned());
+        }
+        self.write_pairs(&pairs)
+    }
+
+    fn delete(&self, service: &str, account: &str) -> std::result::Result<(), CredentialError> {
+        let mut pairs = self.read_pairs()?;
+        let removed = pairs.get_mut(service).is_some_and(|accounts| {
+            let before = accounts.len();
+            accounts.retain(|held| held != account);
+            accounts.len() != before
+        });
+        if removed {
+            self.write_pairs(&pairs)
+        } else {
+            Err(CredentialError::NotFound {
+                service: service.to_owned(),
+                account: account.to_owned(),
+            })
+        }
+    }
+
+    fn has(&self, service: &str, account: &str) -> std::result::Result<bool, CredentialError> {
+        let pairs = self.read_pairs()?;
+        Ok(pairs
+            .get(service)
+            .is_some_and(|accounts| accounts.iter().any(|held| held == account)))
+    }
 }
 
 /// Every currently open tab's window, addressed by [`TabId`] via
@@ -3639,6 +3878,11 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
                 io::stdout().flush()?;
                 printed += 1;
             }
+            Some(Event::ConnectionAttemptsChanged { generation }) => {
+                println!("ConnectionAttemptsChanged generation={generation}");
+                io::stdout().flush()?;
+                printed += 1;
+            }
             None => {
                 // `to_api_event` returns `None` for a `WorkspaceEvent` kind
                 // with no wire representation — currently none exist
@@ -3744,6 +3988,27 @@ enum Directive {
     /// `query connections`: print saved connection status and shared Location
     /// identity via [`Query::Connections`].
     QueryConnections,
+    /// `query connection-record <id>`: print the saved record the stable id
+    /// addresses — the read that makes `connections.create`'s store-assigned
+    /// id observable. `(none)` when nothing carries it, because absence is
+    /// data on this query, not a refusal.
+    QueryConnectionRecord { id: String },
+    /// `query connection-attempts [--offset N] [--len N] [--generation G]`:
+    /// print one bounded page over pending + retained attempt outcomes (or the
+    /// re-anchor answer) from [`Query::ConnectionAttempts`] as one JSON line.
+    QueryConnectionAttempts {
+        query: helm_api::ConnectionAttemptWindow,
+    },
+    /// `query connection-attempt <attempt> [--generation G]`: print one
+    /// attempt's typed stage or its separate terminal outcomes as one JSON
+    /// line, or `(none)` for an attempt that is neither pending nor retained.
+    QueryConnectionAttempt {
+        attempt: u64,
+        generation: Option<u64>,
+    },
+    /// `query connection-attempt-subscribe <attempt>`: join one more anonymous
+    /// observer to a pending attempt and print how many it now serves.
+    QueryConnectionAttemptSubscribe { attempt: u64 },
     /// `query hotlist`: print one exact JSON name/path record per persisted
     /// entry, in stored order, via [`Query::Hotlist`].
     QueryHotlist,
@@ -3863,6 +4128,127 @@ fn parse_discovery_status(rest: &str) -> Result<Directive, CliError> {
     Ok(Directive::QueryDiscoveryStatus { subscriber })
 }
 
+/// `<id>` — the stable saved-record id `connections.create`/`Query::Connections`
+/// reported. No default and no empty id: a script must name the record it
+/// means, the same discipline the stable-ID commands apply on the wire.
+fn parse_connection_record(rest: &str) -> Result<Directive, CliError> {
+    let mut tokens = rest.split_whitespace();
+    let id = tokens
+        .next()
+        .ok_or_else(|| CliError::Msg("query connection-record needs a stable record id".into()))?;
+    if let Some(extra) = tokens.next() {
+        return Err(CliError::Msg(format!(
+            "query connection-record: unexpected trailing token `{extra}`"
+        )));
+    }
+    Ok(Directive::QueryConnectionRecord { id: id.to_owned() })
+}
+
+/// `<attempt> [--generation G]`.
+fn parse_connection_attempt(rest: &str) -> Result<Directive, CliError> {
+    let mut tokens = rest.split_whitespace();
+    let attempt = tokens
+        .next()
+        .ok_or_else(|| CliError::Msg("query connection-attempt needs an attempt id".into()))?
+        .parse::<u64>()
+        .map_err(|_| {
+            CliError::Msg(
+                "query connection-attempt: the attempt id needs an unsigned number".into(),
+            )
+        })?;
+    let generation = match tokens.next() {
+        None => None,
+        Some("--generation") => {
+            let value = tokens.next().ok_or_else(|| {
+                CliError::Msg("query connection-attempt: `--generation` needs a number".into())
+            })?;
+            Some(value.parse::<u64>().map_err(|_| {
+                CliError::Msg(format!(
+                    "query connection-attempt: `--generation` needs a number (got `{value}`)"
+                ))
+            })?)
+        }
+        Some(other) => {
+            return Err(CliError::Msg(format!(
+                "query connection-attempt: unknown flag `{other}` (expected `--generation`)"
+            )))
+        }
+    };
+    if let Some(extra) = tokens.next() {
+        return Err(CliError::Msg(format!(
+            "query connection-attempt: unexpected trailing token `{extra}`"
+        )));
+    }
+    Ok(Directive::QueryConnectionAttempt {
+        attempt,
+        generation,
+    })
+}
+
+/// `[--offset N] [--len N] [--generation G]`.
+fn parse_connection_attempts(rest: &str) -> Result<Directive, CliError> {
+    let mut tokens = rest.split_whitespace();
+    let mut query = helm_api::ConnectionAttemptWindow::default();
+    while let Some(flag) = tokens.next() {
+        let value = tokens.next().ok_or_else(|| {
+            CliError::Msg(format!("query connection-attempts: `{flag}` needs a value"))
+        })?;
+        // Parsed at the width the wire carries. Casting a `u64` here would wrap
+        // an oversize `--len` into an in-bounds one and quietly defeat the very
+        // bound `Query::ConnectionAttempts` refuses on.
+        let window = |what: &str| -> Result<u32, CliError> {
+            value.parse::<u32>().map_err(|_| {
+                CliError::Msg(format!(
+                    "query connection-attempts: `{what}` needs a number that fits a \
+                     32-bit window (got `{value}`)"
+                ))
+            })
+        };
+        let generation = |what: &str| -> Result<u64, CliError> {
+            value.parse::<u64>().map_err(|_| {
+                CliError::Msg(format!(
+                    "query connection-attempts: `{what}` needs a number (got `{value}`)"
+                ))
+            })
+        };
+        match flag {
+            "--offset" => query.offset = window("--offset")?,
+            "--len" => query.len = Some(window("--len")?),
+            "--generation" => query.generation = Some(generation("--generation")?),
+            other => {
+                return Err(CliError::Msg(format!(
+                    "query connection-attempts: unknown flag `{other}` (expected `--offset`, \
+                     `--len` or `--generation`)"
+                )))
+            }
+        }
+    }
+    Ok(Directive::QueryConnectionAttempts { query })
+}
+
+/// `<attempt>`.
+fn parse_connection_attempt_subscribe(rest: &str) -> Result<Directive, CliError> {
+    let mut tokens = rest.split_whitespace();
+    let attempt = tokens
+        .next()
+        .ok_or_else(|| {
+            CliError::Msg("query connection-attempt-subscribe needs an attempt id".into())
+        })?
+        .parse::<u64>()
+        .map_err(|_| {
+            CliError::Msg(
+                "query connection-attempt-subscribe: the attempt id needs an unsigned number"
+                    .into(),
+            )
+        })?;
+    if let Some(extra) = tokens.next() {
+        return Err(CliError::Msg(format!(
+            "query connection-attempt-subscribe: unexpected trailing token `{extra}`"
+        )));
+    }
+    Ok(Directive::QueryConnectionAttemptSubscribe { attempt })
+}
+
 /// Parse one non-empty, already-trimmed stdin line of a `helm-cli workspace`
 /// session into a [`Directive`] — see [`run_workspace`] for the grammar.
 fn parse_directive(line: &str) -> Result<Directive, CliError> {
@@ -3950,6 +4336,12 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 "network-catalogue" => parse_network_catalogue(it.next().unwrap_or("").trim()),
+                "connection-record" => parse_connection_record(it.next().unwrap_or("").trim()),
+                "connection-attempt" => parse_connection_attempt(it.next().unwrap_or("").trim()),
+                "connection-attempts" => parse_connection_attempts(it.next().unwrap_or("").trim()),
+                "connection-attempt-subscribe" => {
+                    parse_connection_attempt_subscribe(it.next().unwrap_or("").trim())
+                }
                 "discovery-status" => {
                     parse_discovery_status(it.next().unwrap_or("").trim())
                 }
@@ -4023,7 +4415,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `pane-chrome`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `hotlist`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
+                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `pane-chrome`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `connection-record`, `connection-attempt`, `connection-attempts`, `connection-attempt-subscribe`, `hotlist`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
@@ -4435,6 +4827,21 @@ fn format_selection_summary(
     )
 }
 
+/// The result DTO a mutating `exec` answers with, when it answers one at all.
+///
+/// In this grammar that is only `ContextScope`. `connections.create` and
+/// `.update` answer with unit (`Ok(())`), not the persisted record — a store
+/// assigned id is read back with `query connection-record <id>` (see
+/// [`format_connection_record`]), so there is no `QueryResult::ConnectionRecord`
+/// arm to print here. `Exec`/`ExecNoWait` share the older `ContextScope`-only
+/// behaviour.
+fn format_exec_result(result: &QueryResult) -> Result<String, CliError> {
+    match result {
+        QueryResult::ContextScope(scope) => json_record("context-scope", scope),
+        _ => Ok(String::new()),
+    }
+}
+
 fn format_connections(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String, CliError> {
     let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Connections)
         .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
@@ -4449,6 +4856,121 @@ fn format_connections(ws: &mut Workspace, ctx: &DispatchContext) -> Result<Strin
         out.push_str(&json_record("connection", info)?);
     }
     Ok(out)
+}
+
+/// One saved record addressed by its stable id through
+/// [`Query::ConnectionRecord`].
+///
+/// `None` is a successful "no such record" (see that query's doc comment), so
+/// absence prints `(none)` rather than failing a script that asks about a
+/// record it just forgot — the same shape `query job` uses for an evicted job.
+fn format_connection_record(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    id: &str,
+) -> Result<String, CliError> {
+    let result = handle_query(
+        Some(ws),
+        &ctx.registry,
+        &ctx.keymap,
+        Query::ConnectionRecord { id: id.to_owned() },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let record = match result {
+        QueryResult::ConnectionRecord(record) => record,
+        other => unreachable!(
+            "Query::ConnectionRecord always answers with QueryResult::ConnectionRecord, got \
+             {other:?}"
+        ),
+    };
+    match record {
+        Some(info) => json_record("connection", &info),
+        None => Ok("connection: (none)\n".to_owned()),
+    }
+}
+
+/// One bounded attempt page — or the `ReAnchor` answer — as one JSON line.
+fn format_connection_attempts(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    query: helm_api::ConnectionAttemptWindow,
+) -> Result<String, CliError> {
+    let result = handle_query(
+        Some(ws),
+        &ctx.registry,
+        &ctx.keymap,
+        Query::ConnectionAttempts { query },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let attempts = match result {
+        QueryResult::ConnectionAttempts(attempts) => attempts,
+        other => unreachable!(
+            "Query::ConnectionAttempts always answers with QueryResult::ConnectionAttempts, got \
+             {other:?}"
+        ),
+    };
+    json_record("connection-attempts", &attempts)
+}
+
+/// One attempt by its caller-named id.
+///
+/// `(none)` is a normal polling outcome — settled and evicted, or never
+/// admitted — not a failed transport, exactly as [`Query::ConnectionAttempt`]
+/// documents.
+fn format_connection_attempt(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    attempt: u64,
+    generation: Option<u64>,
+) -> Result<String, CliError> {
+    let result = handle_query(
+        Some(ws),
+        &ctx.registry,
+        &ctx.keymap,
+        Query::ConnectionAttempt {
+            attempt,
+            generation,
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let snapshot = match result {
+        QueryResult::ConnectionAttempt(snapshot) => snapshot,
+        other => unreachable!(
+            "Query::ConnectionAttempt always answers with QueryResult::ConnectionAttempt, got \
+             {other:?}"
+        ),
+    };
+    match snapshot {
+        Some(snapshot) => json_record("connection-attempt", &snapshot),
+        None => Ok("connection-attempt: (none)\n".to_owned()),
+    }
+}
+
+/// Subscribe one more anonymous observer to a pending attempt's shared
+/// transport, answering how many subscribers it now serves.
+fn format_connection_attempt_subscribe(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    attempt: u64,
+) -> Result<String, CliError> {
+    let result = handle_query(
+        Some(ws),
+        &ctx.registry,
+        &ctx.keymap,
+        Query::ConnectionAttemptSubscribe { attempt },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let subscribers = match result {
+        QueryResult::ConnectionAttemptSubscribers { subscribers } => subscribers,
+        other => unreachable!(
+            "Query::ConnectionAttemptSubscribe always answers with \
+             QueryResult::ConnectionAttemptSubscribers, got {other:?}"
+        ),
+    };
+    json_record(
+        "connection-attempt-subscribers",
+        &serde_json::json!({ "attempt": attempt, "subscribers": subscribers }),
+    )
 }
 
 /// Persisted directory shortcuts through [`Query::Hotlist`]. JSON records
@@ -4670,6 +5192,21 @@ pub struct WorkspaceFixtures {
     /// workspace discovery probe. Omitted → native multicast.
     #[arg(long = "discovery-fixture", value_name = "FILE")]
     pub discovery: Option<PathBuf>,
+    /// Directory for the file-backed credential fixture. Its
+    /// `credentials.json` names every stored account (never a secret), so a
+    /// product loop can assert the keychain half of an attempt. Making that
+    /// `credentials.json` path a *directory* models a refused OS keychain
+    /// portably — a read-only directory would not, since Windows does not
+    /// enforce the read-only attribute on directory contents. Implies
+    /// `--fake-credentials`.
+    #[arg(long, value_name = "DIR")]
+    pub credential: Option<PathBuf>,
+    /// Directory for the scripted system-opener fixture. Its `invoked` file
+    /// records the exact mount argv each OS mount attempt was handed, and an
+    /// invoke parks until `<DIR>/release` exists — so a product loop can cancel
+    /// the intent while the mount is genuinely still in flight.
+    #[arg(long, value_name = "DIR")]
+    pub opener: Option<PathBuf>,
 }
 
 /// [`run_workspace`] with an optional durable operation queue.
@@ -4721,7 +5258,7 @@ pub fn run_workspace_with_queue(
             let (mut ws, ctx) =
                 open_workspace_pair_with_hang_list(name, drives, Some(&settings_store))?;
             ws.set_session_store(session_store);
-            apply_workspace_connections(&mut ws, sftp, connections)?;
+            apply_workspace_connections(&mut ws, sftp, connections, fixtures)?;
             let auto_reconnect = if connections.no_auto_reconnect {
                 Default::default()
             } else {
@@ -4743,6 +5280,7 @@ pub fn run_workspace_with_queue(
             Some(&settings_store),
             sftp,
             connections,
+            fixtures,
         )?,
     };
     report_workspace_restore(&restore_report);
@@ -4760,6 +5298,12 @@ pub fn run_workspace_with_queue(
                 ))
             },
         )?));
+    }
+    // The scripted opener must be installed before any attempt worker can run,
+    // because it is what holds an OS mount open for the "cancel while in
+    // flight" loop (task 4.3).
+    if let Some(dir) = fixtures.opener.as_deref() {
+        ws.set_system_opener(load_scripted_opener(dir)?);
     }
     let hotlist_store = hotlist_store_from_flag(connections.hotlist_store.clone())?;
     ws.attach_hotlist_store(hotlist_store)
@@ -4948,8 +5492,8 @@ pub fn run_workspace_with_queue(
                     None
                 };
                 let outcome = execute_workspace_command(&mut ws, Command::Execute { id, args })?;
-                if let Some(QueryResult::ContextScope(scope)) = outcome {
-                    print!("{}", json_record("context-scope", &scope)?);
+                if let Some(result) = outcome {
+                    print!("{}", format_exec_result(&result)?);
                 }
                 // A file operation returns once the job is *queued*; the next
                 // directive must see what it did, not race it.
@@ -4975,8 +5519,8 @@ pub fn run_workspace_with_queue(
                     args
                 };
                 let outcome = execute_workspace_command(&mut ws, Command::Execute { id, args })?;
-                if let Some(QueryResult::ContextScope(scope)) = outcome {
-                    print!("{}", json_record("context-scope", &scope)?);
+                if let Some(result) = outcome {
+                    print!("{}", format_exec_result(&result)?);
                 }
             }
             Directive::Navigate { path } => {
@@ -5128,6 +5672,27 @@ pub fn run_workspace_with_queue(
             Directive::QueryConnections => {
                 print!("{}", format_connections(&mut ws, &ctx)?);
             }
+            Directive::QueryConnectionRecord { id } => {
+                print!("{}", format_connection_record(&mut ws, &ctx, &id)?);
+            }
+            Directive::QueryConnectionAttempts { query } => {
+                print!("{}", format_connection_attempts(&mut ws, &ctx, query)?);
+            }
+            Directive::QueryConnectionAttempt {
+                attempt,
+                generation,
+            } => {
+                print!(
+                    "{}",
+                    format_connection_attempt(&mut ws, &ctx, attempt, generation)?
+                );
+            }
+            Directive::QueryConnectionAttemptSubscribe { attempt } => {
+                print!(
+                    "{}",
+                    format_connection_attempt_subscribe(&mut ws, &ctx, attempt)?
+                );
+            }
             Directive::QueryHotlist => {
                 print!("{}", format_hotlist(&mut ws, &ctx)?);
             }
@@ -5208,8 +5773,23 @@ fn apply_workspace_connections(
     ws: &mut Workspace,
     sftp: &SftpConnectDefaults,
     connections: &WorkspaceConnectionsOptions,
+    fixtures: &WorkspaceFixtures,
 ) -> Result<(), CliError> {
-    if connections.fake_credentials {
+    // The file-backed fixture replaces the keychain port entirely: a loop that
+    // asserts what was (or was not) stored must not also inherit the seeded
+    // in-memory store, or every account would read as present.
+    if let Some(dir) = fixtures.credential.as_deref() {
+        std::fs::create_dir_all(dir).map_err(|e| {
+            CliError::Msg(format!(
+                "cannot create credential fixture {}: {e}",
+                dir.display()
+            ))
+        })?;
+        let store = FixtureCredentialStore {
+            path: dir.join(CREDENTIAL_FIXTURE_FILE),
+        };
+        ws.set_credential_store(Arc::new(store) as Arc<dyn CredentialStore>);
+    } else if connections.fake_credentials {
         let fake = Arc::new(FakeCredentialStore::new());
         seed_fake_credentials_from_sftp(fake.as_ref(), sftp)?;
         ws.set_credential_store(fake as Arc<dyn CredentialStore>);
@@ -8140,6 +8720,160 @@ pub fn query_workspace(workspace: &mut Workspace, query: Query) -> Result<QueryR
 mod tests {
     use super::*;
 
+    /// The credential fixture is a *presence* store: it must report the account
+    /// it was given, refuse to hand back any real secret, and — the property
+    /// task 4.3's consent loop reads — keep the secret it was handed out of the
+    /// file entirely.
+    #[test]
+    fn credential_fixture_records_presence_without_ever_writing_the_secret() {
+        let dir = tempfile::tempdir().expect("fixture dir");
+        let store = FixtureCredentialStore {
+            path: dir.path().join(CREDENTIAL_FIXTURE_FILE),
+        };
+        let account = sftp_account("alice", "nas.local", 22);
+
+        assert!(!store.has(SFTP_SERVICE, &account).expect("empty fixture"));
+        store
+            .set(SFTP_SERVICE, &account, "super-secret-password")
+            .expect("set");
+        assert!(store.has(SFTP_SERVICE, &account).expect("has"));
+        assert_ne!(
+            store.get(SFTP_SERVICE, &account).expect("get"),
+            "super-secret-password",
+            "the fixture must never echo a caller's secret back"
+        );
+        let on_disk = std::fs::read_to_string(dir.path().join(CREDENTIAL_FIXTURE_FILE))
+            .expect("fixture readable");
+        assert!(
+            on_disk.contains(&account),
+            "the stored account must be observable, got {on_disk}"
+        );
+        assert!(
+            !on_disk.contains("super-secret-password"),
+            "no secret may reach the credential fixture, got {on_disk}"
+        );
+
+        store.delete(SFTP_SERVICE, &account).expect("delete");
+        assert!(!store.has(SFTP_SERVICE, &account).expect("deleted"));
+    }
+
+    /// A store path that is a directory models a refused OS keychain: writes
+    /// fail with a typed backend error whose reason names the path and never a
+    /// secret. That is the injected failure the "connected but not remembered"
+    /// outcome is read from.
+    #[test]
+    fn credential_fixture_refuses_writes_when_its_path_is_a_directory() {
+        let dir = tempfile::tempdir().expect("fixture dir");
+        let refused = dir.path().join("refused-credentials.json");
+        std::fs::create_dir(&refused).expect("directory in the store's place");
+        let store = FixtureCredentialStore {
+            path: refused.clone(),
+        };
+        let error = store
+            .set(SFTP_SERVICE, "alice@nas.local:22", "super-secret-password")
+            .expect_err("a directory path must refuse the write");
+        let rendered = format!("{error:?} {error}");
+        assert!(
+            !rendered.contains("super-secret-password"),
+            "the refusal must not echo the secret: {rendered}"
+        );
+        assert!(
+            rendered.contains(&refused.display().to_string()),
+            "the refusal should name the store path: {rendered}"
+        );
+    }
+
+    /// The published `connections.update` argument schema must describe the
+    /// same tri-state its deserializer implements: `remote_root`/`share` are
+    /// nullable strings (absent keeps, `null` clears, a bare string sets).
+    ///
+    /// The auto-derived `ConnectionFieldUpdate` enum schema — `"keep"`,
+    /// `"clear"`, `{"set":…}` — described a wire the command never accepted: a
+    /// schema-following client sending `"keep"` would store the literal start
+    /// folder `"keep"`, and `{"set":"x"}` hard-errors. The registry publishes
+    /// this schema as `CommandInfo.args_schema`, so the rendered value is what
+    /// a palette form generator branches on.
+    #[test]
+    fn workspace_connections_update_schema_matches_the_tri_state_wire() {
+        let registry = build_registry().expect("registry");
+        let update = registry
+            .enumerate()
+            .into_iter()
+            .find(|meta| meta.id.as_str() == "connections.update")
+            .expect("connections.update is registered");
+        for field in ["remote_root", "share"] {
+            let property = serde_json::to_value(&update.args_schema)
+                .expect("schema serializes")
+                .pointer(&format!("/properties/{field}"))
+                .map(serde_json::Value::to_owned)
+                .unwrap_or_else(|| panic!("`{field}` must be a published property"));
+            assert_eq!(
+                property.get("type"),
+                Some(&serde_json::json!(["string", "null"])),
+                "`{field}` must publish the nullable string the wire accepts, got {property}"
+            );
+        }
+
+        // And the deserializer agrees: the same nullable-string shape the
+        // schema publishes is what `deserialize_optional_field_update` reads,
+        // so a schema-following client cannot be silently corrupted. Core's
+        // own `connections.update` end-to-end test drives the stored result;
+        // this checks the public helper the argument field is annotated with.
+        let mut cleared = serde_json::Deserializer::from_str("null");
+        assert_eq!(
+            helm_api::deserialize_optional_field_update(&mut cleared)
+                .expect("a schema-published null must clear"),
+            helm_api::ConnectionFieldUpdate::Clear,
+        );
+        let mut set = serde_json::Deserializer::from_str("\"Docs\"");
+        assert_eq!(
+            helm_api::deserialize_optional_field_update(&mut set)
+                .expect("a schema-published string must set"),
+            helm_api::ConnectionFieldUpdate::Set("Docs".to_owned()),
+        );
+    }
+
+    /// The scripted opener parks an invoke until `release` appears, and always
+    /// publishes the exact argv it was handed — the signal the late-mount loop
+    /// polls before it cancels the intent.
+    #[test]
+    fn scripted_opener_parks_until_released_and_records_the_mount_argv() {
+        let dir = tempfile::tempdir().expect("opener dir");
+        let opener = load_scripted_opener(dir.path()).expect("opener");
+        let invoked = dir.path().join(OPENER_INVOKED_FILE);
+        let argv = vec![
+            "/usr/bin/gio".to_owned(),
+            "mount".to_owned(),
+            "smb://atheneum.local/Public".to_owned(),
+        ];
+
+        let worker = {
+            let opener = Arc::clone(&opener);
+            let argv = argv.clone();
+            std::thread::spawn(move || {
+                opener
+                    .invoke_wait(&argv, Duration::from_secs(5))
+                    .expect("invoke")
+            })
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !invoked.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            !worker.is_finished(),
+            "an unreleased mount must still be parked after it was invoked"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&invoked).expect("invoked"),
+            argv.join("\n"),
+            "the exact mount argv must be observable"
+        );
+
+        std::fs::write(dir.path().join(OPENER_RELEASE_FILE), b"go").expect("release");
+        worker.join().expect("worker");
+    }
+
     #[test]
     fn typed_drive_fixture_distinguishes_unavailable_and_unknown_location_rows() {
         use helm_api::{LocationAvailability, LocationInfo};
@@ -8256,6 +8990,58 @@ mod tests {
             parse_directive("query discovered-locations left").is_err(),
             "the workspace-scoped query must not accept a pane"
         );
+    }
+
+    /// Group-4 consumer sweep: the stable-ID and attempt reads are part of the
+    /// CLI's workspace grammar, so a script can drive the same wire surface a
+    /// frontend does. Asserted at the layer that decides it — a directive
+    /// string in, a typed `Query` out — because a script that silently parsed
+    /// to the wrong query would still "work".
+    #[test]
+    fn workspace_query_parses_connection_record_and_attempt_directives() {
+        assert_eq!(
+            parse_directive("query connection-record c0a1b2c3d4e5f607").expect("record query"),
+            Directive::QueryConnectionRecord {
+                id: "c0a1b2c3d4e5f607".into()
+            }
+        );
+        assert_eq!(
+            parse_directive("query connection-attempt 7").expect("attempt query"),
+            Directive::QueryConnectionAttempt {
+                attempt: 7,
+                generation: None
+            }
+        );
+        assert_eq!(
+            parse_directive("query connection-attempt 7 --generation 3").expect("attempt query"),
+            Directive::QueryConnectionAttempt {
+                attempt: 7,
+                generation: Some(3)
+            }
+        );
+        assert_eq!(
+            parse_directive("query connection-attempts --offset 2 --len 4 --generation 9")
+                .expect("attempts query"),
+            Directive::QueryConnectionAttempts {
+                query: helm_api::ConnectionAttemptWindow {
+                    offset: 2,
+                    len: Some(4),
+                    generation: Some(9),
+                }
+            }
+        );
+        assert_eq!(
+            parse_directive("query connection-attempt-subscribe 7").expect("subscribe query"),
+            Directive::QueryConnectionAttemptSubscribe { attempt: 7 }
+        );
+
+        // A missing id or a non-numeric attempt must be a parse refusal, never a
+        // silently different query.
+        assert!(parse_directive("query connection-record").is_err());
+        assert!(parse_directive("query connection-attempt").is_err());
+        assert!(parse_directive("query connection-attempt nope").is_err());
+        assert!(parse_directive("query connection-attempts --len 4294967296").is_err());
+        assert!(parse_directive("query connection-attempt-subscribe 0x7").is_err());
     }
 
     /// Task 10.7, asserted where the decision is actually made: at the parse
@@ -8709,6 +9495,7 @@ mod tests {
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
+            &WorkspaceFixtures::default(),
         )
         .expect("apply");
 
@@ -8739,6 +9526,7 @@ mod tests {
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
+            &WorkspaceFixtures::default(),
         )
         .expect("apply");
 
@@ -8771,6 +9559,7 @@ mod tests {
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
+            &WorkspaceFixtures::default(),
         )
         .expect("apply");
 
@@ -8801,6 +9590,7 @@ mod tests {
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
+            &WorkspaceFixtures::default(),
         )
         .expect("apply");
 
@@ -8890,6 +9680,7 @@ mod tests {
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
+            &WorkspaceFixtures::default(),
         )
         .expect("apply");
 
@@ -9053,6 +9844,7 @@ mod tests {
             None,
             &empty_sftp_defaults(),
             &no_auto_workspace_connections(),
+            &WorkspaceFixtures::default(),
         )
         .expect("open");
         let attached = ws
@@ -9077,6 +9869,7 @@ mod tests {
             None,
             &empty_sftp_defaults(),
             &no_auto_workspace_connections(),
+            &WorkspaceFixtures::default(),
         )
         .expect("open");
         let attached = ws.session_store().expect("session store attached");
@@ -9158,6 +9951,7 @@ mod tests {
             None,
             &sftp,
             &options,
+            &WorkspaceFixtures::default(),
         )
         .expect("staged CLI startup");
 
@@ -9359,6 +10153,7 @@ mod tests {
             None,
             &empty_sftp_defaults(),
             &no_auto_workspace_connections(),
+            &WorkspaceFixtures::default(),
         )
         .expect("reopen");
         wait_workspace_ready(&mut ws, &ctx).expect("ready after reopen");
@@ -10406,6 +11201,7 @@ mod tests {
     fn format_connection_info_matches_legacy_list_line() {
         use helm_api::{ConnectionInfo, ConnectionKind, LocationAvailability};
         let info = ConnectionInfo {
+            id: "c0a1b2c3d4e5f607".into(),
             nickname: "lab".into(),
             kind: ConnectionKind::Sftp,
             host: "sftp.example".into(),
@@ -10436,6 +11232,7 @@ mod tests {
     fn format_connection_info_defaults_remote_root_to_slash() {
         use helm_api::{ConnectionInfo, ConnectionKind, LocationAvailability};
         let info = ConnectionInfo {
+            id: "c0a1b2c3d4e5f608".into(),
             nickname: "n".into(),
             kind: ConnectionKind::Sftp,
             host: "h".into(),
@@ -10464,6 +11261,7 @@ mod tests {
         let host = "atheneum";
         let share = "multimedia";
         let info = ConnectionInfo {
+            id: "c0a1b2c3d4e5f609".into(),
             nickname: nickname.into(),
             kind: ConnectionKind::Smb,
             host: host.into(),
@@ -10596,6 +11394,103 @@ mod tests {
         assert!(
             !lower.contains("password") && !lower.contains("passwd"),
             "listed SMB row must not print a password field, got: {out}"
+        );
+    }
+
+    /// `query connection-record` answers with the stored record (stable id
+    /// included) and answers "absent" — as data, not a refusal — for an id
+    /// nothing carries, the same shape `Query::Job` uses for an evicted job.
+    #[test]
+    fn query_connection_record_reports_absent_as_data() {
+        let nickname = "record-query";
+        let host = "sftp.example";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = dir.path().join("connections.toml");
+        run_connections(ConnectionsAction::Save {
+            nickname: nickname.into(),
+            kind: CliConnectionKind::Sftp,
+            host: host.into(),
+            user: Some("helm".into()),
+            port: 22,
+            remote_root: Some("/srv".into()),
+            share: None,
+            auto_reconnect: false,
+            store: Some(store.clone()),
+        })
+        .expect("save sftp");
+        let (mut ws, ctx, _root) = open_connections_workspace(Some(store)).expect("open");
+
+        let listed = handle_query(
+            Some(&mut ws),
+            &ctx.registry,
+            &ctx.keymap,
+            Query::Connections,
+        )
+        .expect("query connections");
+        let QueryResult::Connections(infos) = listed else {
+            panic!("expected QueryResult::Connections, got {listed:?}");
+        };
+        let record = infos.first().expect("the saved record is listed").clone();
+        assert!(
+            !record.id.is_empty(),
+            "the store must mint a stable record id"
+        );
+
+        let out = format_connection_record(&mut ws, &ctx, &record.id).expect("record present");
+        let expected = json_record("connection", &record).expect("serialize expected record");
+        assert_eq!(
+            out, expected,
+            "the id-addressed read must answer the same row Query::Connections reports"
+        );
+
+        let absent = format_connection_record(&mut ws, &ctx, "c0000000000000000")
+            .expect("absence is data, not a refusal");
+        assert_eq!(absent, "connection: (none)\n");
+    }
+
+    /// The attempt reads answer truthfully on a live workspace with no work in
+    /// flight: an empty bounded window carrying a re-anchor generation, an
+    /// absent attempt as data, and the oversize-window refusal surfaced as the
+    /// typed bound instead of an unbounded page.
+    #[test]
+    fn query_connection_attempts_reports_empty_window_absence_and_the_bound() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = dir.path().join("connections.toml");
+        let (mut ws, ctx, _root) = open_connections_workspace(Some(store)).expect("open");
+
+        let window =
+            format_connection_attempts(&mut ws, &ctx, helm_api::ConnectionAttemptWindow::default())
+                .expect("empty attempt window");
+        let payload = window
+            .strip_prefix("connection-attempts: ")
+            .expect("window record prefix");
+        let value: serde_json::Value = serde_json::from_str(payload.trim()).expect("window json");
+        assert_eq!(value["status"], "window");
+        assert_eq!(value["pending"].as_array().map(Vec::len), Some(0));
+        assert_eq!(value["terminal"].as_array().map(Vec::len), Some(0));
+        assert!(
+            value["generation"].is_u64(),
+            "a read must carry the generation to re-anchor against, got {value}"
+        );
+
+        let absent = format_connection_attempt(&mut ws, &ctx, 0, None)
+            .expect("absence is data, not a refusal");
+        assert_eq!(absent, "connection-attempt: (none)\n");
+
+        let refused = format_connection_attempts(
+            &mut ws,
+            &ctx,
+            helm_api::ConnectionAttemptWindow {
+                offset: 0,
+                len: Some(helm_api::CONNECTION_ATTEMPT_MAX_WINDOW + 1),
+                generation: None,
+            },
+        )
+        .expect_err("a window above the bound must be refused");
+        let message = refused.to_string();
+        assert!(
+            message.contains("WindowLenExceeded") && message.contains("128"),
+            "the typed bound refusal must name the limit, got: {message}"
         );
     }
 

@@ -1,7 +1,9 @@
 # 0040. Connection manager: TOML under data_dir; secrets stay keychain; CLI/core before UI
 
 - **Status**: Accepted — **SMB saved kind and secret-free connect added by
-  ADR-0092**
+  ADR-0092**; **stable record IDs and the bounded attempt coordinator added by
+  `workspace-network-connections` (2026-09-14) — nickname commands remain
+  adapters**
 - **Date**: 2026-08-02
 - **Area**: helm-core / helm-cli / Phase 5 connection-manager
 - **Related**: openspec/changes/archive/2026-08-02-phase-5-connection-manager/, ADR-0034, ADR-0037,
@@ -72,6 +74,34 @@ params.
   follow-ups.
 - In-app SMB **provider** remains out of scope (ADR-0038). Saved `kind=smb`
   (host/share, no password) and argv remount are ADR-0092.
+
+## Later change: workspace-network-connections (2026-09-14)
+
+`openspec/changes/workspace-network-connections/` gives each saved record a
+stable opaque `id` beside its nickname and moves connect/open/save/keychain onto
+one bounded attempt coordinator. This note records the compatibility judgment;
+it does not supersede the decision above.
+
+- Persistence is unchanged in kind: still `data_dir()/connections.toml`, still
+  TOML, still secrets-free, still injectable with `--store` /
+  `--connections-store`. The document gains `version = 1` and a per-record `id`
+  (the migration this ADR's loader already documents).
+- `connections.list` / `.save` / `.delete` / `.connect` remain valid
+  nickname-addressed **adapters**: a nickname resolves to the current stable
+  record and runs the same core lifecycle. The new `connections.create` /
+  `.update` / `.rename` / `.forget` and `connections.attempt.*` ids are
+  additive.
+- **Wire compatibility: additive for field-ignoring readers, breaking for strict
+  out-of-tree consumers.** `ConnectionInfo.id` only adds a field, so a client
+  that ignores unknown fields keeps working. The new `Query` / `QueryResult` /
+  `Event` variants are a different case: these are externally-tagged serde
+  enums, which **error** on an unknown variant unless a catch-all exists, so an
+  out-of-tree consumer that deserializes strictly must learn the new variants
+  (in particular `Event::ConnectionAttemptsChanged`). Every consumer in this
+  repo (core dispatch, CLI, desktop, TUI) was updated in the same change, so no
+  in-tree break and no wire version narrative is required for Helm.
+- Rollback is still the documented one: an older build rejects the v1 document;
+  restore `connections.toml.v1.bak` and accept the loss of post-migration edits.
 
 ## References
 

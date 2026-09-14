@@ -44,6 +44,10 @@ fn connection_info_schema_has_optional_share_and_no_password() {
 #[test]
 fn smb_connection_info_round_trips_share_without_secrets() {
     let wire = json!({
+        // Every saved record carries its stable id: `connections.update` /
+        // `rename` / `forget` and `Query::ConnectionRecord` address it, and a
+        // payload without one is not a record this build produces.
+        "id": "c0a1b2c3d4e5f607",
         "nickname": "team",
         "kind": "smb",
         "host": "nas.local",

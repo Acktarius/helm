@@ -1665,14 +1665,18 @@ mod tests {
                 tab,
                 event: WorkspaceEvent::Listing(update),
             } => (*side, *tab) == expected && update.generation > after,
-            TaggedEvent::Job { .. } | TaggedEvent::LocationsChanged { .. } => false,
+            TaggedEvent::Job { .. }
+            | TaggedEvent::LocationsChanged { .. }
+            | TaggedEvent::ConnectionAttemptsChanged { .. } => false,
         };
         match poll_for_tagged_event(events, within, POLL_TICK, matches)? {
             TaggedEvent::Listing {
                 event: WorkspaceEvent::Listing(update),
                 ..
             } => Some(update),
-            TaggedEvent::Job { .. } | TaggedEvent::LocationsChanged { .. } => None,
+            TaggedEvent::Job { .. }
+            | TaggedEvent::LocationsChanged { .. }
+            | TaggedEvent::ConnectionAttemptsChanged { .. } => None,
         }
     }
 

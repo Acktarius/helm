@@ -74,6 +74,7 @@ function connection(overrides: Partial<ConnectionInfo> = {}): ConnectionInfo {
   return {
     nickname: "Work server",
     host: "devbox.local",
+    id: "c-fixture-work-server",
     port: 22,
     username: "irena",
     remote_root: "/",

@@ -47,6 +47,7 @@ const connection = (overrides: Partial<ConnectionInfo> = {}): ConnectionInfo => 
   connected: false,
   credential_present: false,
   host: "saved.test",
+  id: "c-fixture-saved-box",
   kind: "sftp",
   location_id: "saved-box",
   nickname: "Saved box",

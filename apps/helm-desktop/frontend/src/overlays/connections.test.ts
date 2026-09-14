@@ -26,6 +26,7 @@ import {
 
 function conn(partial: Partial<ConnectionInfo> & Pick<ConnectionInfo, "nickname">): ConnectionInfo {
   return {
+    id: partial.id ?? `c-fixture-${partial.nickname}`,
     nickname: partial.nickname,
     kind: partial.kind ?? "sftp",
     host: partial.host ?? "127.0.0.1",

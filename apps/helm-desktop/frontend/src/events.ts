@@ -84,6 +84,14 @@ export function routeCoreEvent(event: CoreEvent, handlers: CoreEventHandlers): v
     handlers.onLocations(event.LocationsChanged.generation);
     return;
   }
+  if ("ConnectionAttemptsChanged" in event) {
+    // Acknowledged, not routed: no desktop surface reads the attempt registry
+    // yet — the group-5 connection editor is where that lands — so this
+    // invalidation names an address nothing here holds. Kept explicit rather
+    // than swallowed by the `satisfies never` below, so the next consumer
+    // that *does* read attempts has to decide where this goes.
+    return;
+  }
   event satisfies never;
 }
 

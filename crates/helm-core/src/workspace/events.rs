@@ -85,6 +85,16 @@ pub enum TaggedEvent {
     /// Global and invalidation-only. A consumer that missed it recovers via
     /// `Query::DiscoveredLocations`.
     LocationsChanged { generation: u64 },
+    /// The connection-attempt registry advanced — an attempt was admitted, a
+    /// stage was retained, a terminal outcome landed, or a retry rewrote one
+    /// half.
+    ///
+    /// Global and invalidation-only, exactly like [`Self::LocationsChanged`]:
+    /// a generation and nothing else, so a consumer that missed it recovers by
+    /// reading `Query::ConnectionAttempts` (or `Query::ConnectionAttempt` for
+    /// the id it already holds). The event stream never becomes load-bearing
+    /// (ADR-0004).
+    ConnectionAttemptsChanged { generation: u64 },
 }
 
 impl TaggedEvent {
@@ -92,7 +102,9 @@ impl TaggedEvent {
     pub fn side(&self) -> Option<PaneSide> {
         match self {
             Self::Listing { side, .. } => Some(*side),
-            Self::Job { .. } | Self::LocationsChanged { .. } => None,
+            Self::Job { .. }
+            | Self::LocationsChanged { .. }
+            | Self::ConnectionAttemptsChanged { .. } => None,
         }
     }
 
@@ -100,7 +112,9 @@ impl TaggedEvent {
     pub fn tab(&self) -> Option<TabId> {
         match self {
             Self::Listing { tab, .. } => Some(*tab),
-            Self::Job { .. } | Self::LocationsChanged { .. } => None,
+            Self::Job { .. }
+            | Self::LocationsChanged { .. }
+            | Self::ConnectionAttemptsChanged { .. } => None,
         }
     }
 }
@@ -409,7 +423,8 @@ mod tests {
                 ..
             } => update.generation,
             TaggedEvent::Job { generation, .. } => *generation,
-            TaggedEvent::LocationsChanged { generation } => *generation,
+            TaggedEvent::LocationsChanged { generation }
+            | TaggedEvent::ConnectionAttemptsChanged { generation } => *generation,
         });
 
         assert_eq!(

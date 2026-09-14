@@ -611,6 +611,10 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `query network-catalogue <saved\|nearby> [--filter S] [--offset N] [--len N] [--generation G]` | Print `network-catalogue: <json>` — a bounded `CatalogueResult` window (default 64 rows, max 256, `--len 0` for count-only) or a `ReAnchor` on a stale `--generation` |
 | `query discovery-status [--subscriber N]` | Print `discovery-status: <json>` — the authoritative `DiscoveryStatusSnapshot` (round, state, observation timestamps, `truncated`); naming `--subscriber` also drains that view's finished discovery round once |
 | `query connections` | Print one non-secret `connection: <json>` `ConnectionInfo` DTO per saved connection |
+| `query connection-record <id>` | Print the `connection: <json>` `ConnectionInfo` the stable record `id` addresses, or `connection: (none)` when nothing carries it — absence is data on this read, not a refusal |
+| `query connection-attempt <attempt> [--generation G]` | Print `connection-attempt: <json>` — one attempt's typed stage while pending, or its separate connect/open/save/keychain/folder outcomes once settled — or `connection-attempt: (none)` for an id that is neither pending nor retained |
+| `query connection-attempts [--offset N] [--len N] [--generation G]` | Print `connection-attempts: <json>` — a bounded `ConnectionAttemptsResult` window (default 64 terminal outcomes, max 128, `--len 0` count-only) or a `ReAnchor` on a stale `--generation` |
+| `query connection-attempt-subscribe <attempt>` | Print `connection-attempt-subscribers: <json>` (`attempt`, `subscribers`) after joining one more anonymous observer; the 33rd subscriber is refused |
 | `query hotlist` | Print one exact `hotlist: <json>` name/path record per saved entry, in stored order |
 | `query find` | Print the active find-session hit window (full VPath per line); errors if no session |
 | `query view` | Print the active viewer window (text / hex / image meta); uses `view.goto` offset (default 0), length 50; text windows end with a `indexed_lines=… exhausted=… first_byte=…` meta line; errors if no session |
@@ -668,6 +672,17 @@ production run is unaffected: `--smb-fixture <FILE>` (JSON `{"host": ["Share", �
 the same map `locations.browse_shares` reads instead of the OS SMB service) and
 `--discovery-fixture <FILE>` (the same `FakeDiscovery` JSON `helm-cli discover
 --discovery-fixture` takes, injected as the workspace discovery probe).
+
+Two more fixture seams exist for the connection-attempt surface, also inert when
+omitted: `--opener <DIR>` injects the scripted system opener — its `invoked` file
+records the exact mount argv each OS mount attempt was handed, and an invoke parks
+until `<DIR>/release` exists, so a script can cancel an intent while the mount is
+genuinely in flight — and `--credential <DIR>` injects the file-backed credential
+fixture at `<DIR>/credentials.json` (names every stored account, never a secret;
+implies `--fake-credentials`). Pointing `--credential` at a directory whose
+`credentials.json` path is itself a directory models a refused OS keychain
+portably, which is how the "connected but not remembered" attempt outcome is
+driven without a real keychain.
 
 `<pane>` is `left` or `right`. For the five structured prefixes, parse the
 entire text after the fixed prefix as JSON; do not split it on whitespace.
@@ -1066,6 +1081,41 @@ Fixture / CI connect without Secret Service: pass `--password` on
 `--fake-credentials` with `--sftp-password`. Host-key flags match SFTP
 (`--insecure-accept-any-host-key` fixture-only; `--accept-new-host-key` /
 `--known-hosts` for TOFU).
+
+**Stable-ID commands and observable attempts** (`workspace-network-connections`;
+`helm-cli workspace` stdin grammar, plus the palette registry):
+
+```bash
+exec connections.create {"nickname":"nas-media","kind":"sftp","host":"nas.local","port":22,"username":"user"}
+query connections                                    # every row carries its stable `id`
+exec connections.rename {"id":"c1f0a5d3e9b74286","name":"nas-main"}
+exec connections.update {"id":"c1f0a5d3e9b74286","remote_root":null}   # null clears, omitted keeps
+exec connections.forget {"id":"c1f0a5d3e9b74286"}    # keeps files, mounts and credentials
+
+exec connections.attempt.begin {"attempt":1,"kind":"sftp","host":"nas.local","port":22,"username":"user","password":"…"}
+query connection-attempt 1                           # typed stage, then separate outcomes
+query connection-attempts --len 10                   # bounded page; --len 0 counts only
+query connection-attempt-subscribe 1                 # follow work this caller did not start
+exec connections.attempt.cancel {"attempt":1}        # cancels; does not claim an OS mount stopped
+```
+
+`connections.attempt.retry_save` / `.retry_keychain` / `.retry_listing` /
+`.retry_open` retry only the failed half — Retry save does no network work at
+all. `Event::ConnectionAttemptsChanged { generation }` invalidates these reads;
+the query is authoritative, so a missed event is recovered by re-reading (never
+by replaying the event). The nickname commands above are compatibility adapters
+resolved to the same stable record and the same core attempt lifecycle.
+
+**Wire compatibility:** `ConnectionInfo.id` is **additive** — a client that
+ignores unknown fields keeps deserializing the same rows, and the
+nickname-addressed commands stay valid, so no wire version bump is needed. The
+new `Query` / `QueryResult` / `Event` **variants** are not additive in that
+sense: these are externally-tagged serde enums, which error on an unknown
+variant unless the consumer has a catch-all, so a strict out-of-tree consumer
+must learn them (`Event::ConnectionAttemptsChanged` included). Every consumer in
+this repo added arms for them in the same change (core dispatch, CLI, desktop,
+TUI), so there is no in-tree break and no version narrative is required for
+Helm.
 
 **Workspace open:** attaches the store (flag or default data_dir path). Entries
 with `auto_reconnect = true` connect best-effort; failures print
@@ -1805,6 +1855,8 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `view.quick_search_open` | `Ctrl+Shift+F` | Validated desktop entry: succeeds only while Quick View has a searchable text session; Ctrl+F remains `ui.quick_filter_open` |
 | `view.quick_toggle` | `Ctrl+Q` | Toggle quick-view overlay (inactive-pane preview of active cursor); results via `query quick-view` |
 | `connections.list` / `.save` / `.delete` / `.connect` | — | Saved SFTP remotes (ADR-0040); see § Saved connections |
+| `connections.create` / `.update` / `.rename` / `.forget` | — | Stable-ID saved records (design decision 1); the nickname commands above stay adapters |
+| `connections.attempt.begin` / `.cancel` / `.open` / `.retry_save` / `.retry_keychain` / `.retry_listing` / `.retry_open` | — | One bounded attempt coordinator (design decision 2); observe via `query connection-attempts` |
 
 `palette.open`, `nav.history_list`, and `panel.drive_menu` are successful UI
 entry-point no-ops so the desktop can open overlays (and `helm-cli` can prove

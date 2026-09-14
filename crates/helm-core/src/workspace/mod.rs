@@ -91,6 +91,7 @@ mod view;
 pub mod commands;
 
 pub use activate::{merge_pending_executable_launch, PendingExecutableLaunch};
+pub(crate) use connection_attempts::attempt_core_error;
 pub use connection_attempts::{
     ConnectionAttemptAction, ConnectionAttemptBeginArgs, ConnectionAttemptCancelArgs,
     ConnectionAttemptError, ConnectionAttemptFailure, ConnectionAttemptFolder,

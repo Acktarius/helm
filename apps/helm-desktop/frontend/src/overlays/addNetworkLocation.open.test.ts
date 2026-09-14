@@ -278,7 +278,7 @@ describe("Connect dialog SMB share browser", () => {
 });
 
 it("edits the exact saved nickname and hydrates startup without creating a second row", async () => {
-  const saved = { nickname: "Team shortcut", kind: "smb" as const, host: "nas", share: "Team", auto_reconnect: true, username: "", port: 22, remote_root: "/", location_id: "loc:mounted-team", connected: false, credential_present: false, availability: "Unknown" as const };
+  const saved = { id: "c-fixture-team", nickname: "Team shortcut", kind: "smb" as const, host: "nas", share: "Team", auto_reconnect: true, username: "", port: 22, remote_root: "/", location_id: "loc:mounted-team", connected: false, credential_present: false, availability: "Unknown" as const };
   const dispatch = vi.fn(async () => null);
   const executeCommand = vi.fn(async () => null);
   const connections = createConnectionsController({ query: async () => ({ Connections: [saved] }), dispatch });

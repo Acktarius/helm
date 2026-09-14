@@ -1126,6 +1126,14 @@ pub struct ConnectionsCreateArgs {
 /// value. A field is never reset to a default implicitly — send the record's
 /// full values when a replace is intended. A nickname owned by a *different*
 /// record is a typed collision error.
+///
+/// `remote_root` and `share` are the exception that proves the rule: they are
+/// genuinely optional on the record, so "keep" and "clear" must be
+/// distinguishable. They use [`ConnectionFieldUpdate`] — a bare JSON value
+/// sets, a bare `null` clears, an absent field keeps — because a plain
+/// `Option<String>` maps both `null` and an omitted field to `None` and would
+/// make clearing a stored start folder or share impossible (group-2
+/// carry-over finding).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ConnectionsUpdateArgs {
     /// Stable record id from `connections.create` / `Query::Connections`.
@@ -1145,12 +1153,35 @@ pub struct ConnectionsUpdateArgs {
     /// Replacement username. Omitted → keep the current username.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
-    /// Replacement remote start path. Omitted → keep the current value.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remote_root: Option<String>,
-    /// Replacement SMB share. Omitted → keep the current value.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub share: Option<String>,
+    /// Replacement remote start path: absent keeps it, `null` clears it, a
+    /// string sets it.
+    ///
+    /// The schema is overridden to the wire shape itself (a nullable string)
+    /// rather than the auto-derived `ConnectionFieldUpdate` enum: the enum's
+    /// externally-tagged `keep`/`clear`/`{"set":…}` spelling is the Rust-level
+    /// intent type, not what this field accepts — a schema-following client
+    /// sending `"keep"` would store the literal start folder `"keep"`.
+    #[serde(
+        default,
+        skip_serializing_if = "helm_api::ConnectionFieldUpdate::is_keep",
+        deserialize_with = "helm_api::deserialize_optional_field_update",
+        serialize_with = "helm_api::serialize_optional_field_update"
+    )]
+    #[schemars(with = "Option<String>")]
+    pub remote_root: helm_api::ConnectionFieldUpdate<String>,
+    /// Replacement SMB share: absent keeps it, `null` clears it, a string sets
+    /// it.
+    ///
+    /// Schema override as for [`Self::remote_root`]: the published shape must
+    /// be the nullable string this field really deserializes.
+    #[serde(
+        default,
+        skip_serializing_if = "helm_api::ConnectionFieldUpdate::is_keep",
+        deserialize_with = "helm_api::deserialize_optional_field_update",
+        serialize_with = "helm_api::serialize_optional_field_update"
+    )]
+    #[schemars(with = "Option<String>")]
+    pub share: helm_api::ConnectionFieldUpdate<String>,
     /// Replacement startup choice. Omitted → keep the current flag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_reconnect: Option<bool>,

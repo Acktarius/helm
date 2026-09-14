@@ -142,6 +142,9 @@ fn opening_a_workspace_produces_listing_events() {
             Event::LocationsChanged { .. } => {
                 panic!("opening a workspace without discovery must not emit locations events")
             }
+            Event::ConnectionAttemptsChanged { .. } => {
+                panic!("opening a workspace must not emit connection-attempt events")
+            }
         }
     }
 }
@@ -166,7 +169,9 @@ fn a_directory_change_produces_an_event_for_that_tab() {
             Event::ListingUpdated { tab: t, .. } | Event::ListingInvalidated { tab: t, .. } => {
                 *t == tab
             }
-            Event::JobUpdated { .. } | Event::LocationsChanged { .. } => false,
+            Event::JobUpdated { .. }
+            | Event::LocationsChanged { .. }
+            | Event::ConnectionAttemptsChanged { .. } => false,
         })
     });
 
@@ -174,7 +179,9 @@ fn a_directory_change_produces_an_event_for_that_tab() {
         events.iter().any(|event| match event {
             Event::ListingUpdated { tab: t, .. } | Event::ListingInvalidated { tab: t, .. } =>
                 *t == tab,
-            Event::JobUpdated { .. } | Event::LocationsChanged { .. } => false,
+            Event::JobUpdated { .. }
+            | Event::LocationsChanged { .. }
+            | Event::ConnectionAttemptsChanged { .. } => false,
         }),
         "a change under the watched directory must invalidate that tab; saw {events:?}"
     );

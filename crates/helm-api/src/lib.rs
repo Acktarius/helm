@@ -990,6 +990,73 @@ pub enum Query {
     /// data, not an error. Requires a live workspace
     /// ([`ApiErrorKind::NoWorkspace`] otherwise).
     Connections,
+    /// One saved record, addressed by its stable id — the read that makes
+    /// `connections.create`'s result observable.
+    ///
+    /// A created record's id is store-assigned, so a caller that dispatched
+    /// `connections.create` cannot know what it minted; this answers with the
+    /// persisted record (id included) and the same derived status flags
+    /// [`Query::Connections`] reports. `None` when no record carries that id —
+    /// absence is data here, the same shape [`Query::Job`] documents, because
+    /// a frontend polling a record it just forgot must not read a refusal as a
+    /// transport failure. Requires a live workspace
+    /// ([`ApiErrorKind::NoWorkspace`] otherwise).
+    ConnectionRecord {
+        /// Stable record id from a create/update answer or
+        /// [`Query::Connections`].
+        id: String,
+    },
+    /// One bounded page over the observable connection attempts — pending
+    /// first, then a window over the retained terminal outcomes.
+    ///
+    /// `len` defaults to [`CONNECTION_ATTEMPT_DEFAULT_WINDOW`] and is refused
+    /// above [`CONNECTION_ATTEMPT_MAX_WINDOW`] with
+    /// [`ApiErrorKind::WindowLenExceeded`] **before** any result allocation
+    /// (the same discipline [`Query::NetworkCatalogue`] applies to
+    /// [`CATALOGUE_MAX_LEN`]). A `generation` the workspace no longer shares
+    /// answers [`ConnectionAttemptsResult::ReAnchor`] — data, not an error,
+    /// because the caller still needs a generation to read against.
+    ///
+    /// Every text field is sanitized and no payload carries a password,
+    /// keychain value or secret-bearing store error.
+    ///
+    /// Requires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).
+    ConnectionAttempts {
+        #[serde(default)]
+        query: ConnectionAttemptWindow,
+    },
+    /// One attempt, addressed by its caller-named id: its typed stage while
+    /// pending, or its separate connect/open/save/keychain/folder outcomes
+    /// once settled.
+    ///
+    /// `generation` is optional and advisory: unlike the windowed query, a
+    /// single-attempt read is never filtered by it. A value the workspace has
+    /// moved past *or* one from the future both answer with the current
+    /// snapshot — the answer carries `registry_generation`, which is always
+    /// current, so a frontend resynchronizes instead of failing. An id that is
+    /// neither pending nor retained answers with `attempt: None` — a settled
+    /// and forgotten attempt is a normal polling outcome, not a refusal.
+    ///
+    /// Requires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).
+    ConnectionAttempt {
+        attempt: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        generation: Option<u64>,
+    },
+    /// Subscribe one more anonymous observer to a pending attempt's shared
+    /// transport, so a second view can follow work it did not start.
+    ///
+    /// **Not idempotent** and there is no unsubscribe: each call consumes one
+    /// of [`MAX_CONNECTION_ATTEMPT_SUBSCRIBERS`] slots on that attempt, and
+    /// the slot is released only when the attempt settles. A frontend must
+    /// therefore not issue this on every render or poll tick — the 33rd
+    /// subscriber on one attempt is refused with
+    /// [`ApiErrorKind::ConnectionAttemptSubscriberLimit`] and can lock real
+    /// subscribers out. Subscribe once per view of the attempt. An attempt that
+    /// is not pending is [`ApiErrorKind::ConnectionAttemptNotFound`].
+    ///
+    /// Requires a live workspace.
+    ConnectionAttemptSubscribe { attempt: u64 },
     /// One bounded page of the network catalogue for `view` — see
     /// [`CatalogueQuery`] / [`CatalogueResult`]. Default 64 rows, maximum
     /// [`CATALOGUE_MAX_LEN`], `len: 0` is a count-only read, and an oversize
@@ -1160,6 +1227,26 @@ pub enum QueryResult {
     MultiRenamePreview(MultiRenamePreviewResult),
     /// Answers [`Query::Connections`] — saved connections with status flags.
     Connections(Vec<ConnectionInfo>),
+    /// Answers [`Query::ConnectionRecord`] — `None` when no record carries the
+    /// id (see that query's doc comment for why absence is data).
+    ConnectionRecord(Option<ConnectionInfo>),
+    /// Answers [`Query::ConnectionAttempts`] — a bounded window or a
+    /// re-anchoring generation.
+    ConnectionAttempts(ConnectionAttemptsResult),
+    /// Answers [`Query::ConnectionAttempt`] — the current registry generation
+    /// plus the attempt, when it exists.
+    ///
+    /// `None` is a successful answer naming absence: an id that is neither
+    /// pending nor retained (settled and evicted, or never admitted) is a
+    /// normal polling outcome, and the same shape [`Self::Job`] already uses
+    /// keeps a caller from mistaking "gone" for a failed transport.
+    ConnectionAttempt(Option<ConnectionAttemptSnapshot>),
+    /// Answers [`Query::ConnectionAttemptSubscribe`] — how many subscribers
+    /// the shared attempt now serves.
+    ConnectionAttemptSubscribers {
+        /// Subscribers this attempt serves after the subscribe.
+        subscribers: u64,
+    },
     /// Answers [`Query::RenameTargetValidate`] — the identity evidence behind
     /// one captured listing row.
     RenameTarget(RenameTargetIdentity),
@@ -1229,6 +1316,19 @@ pub enum ConnectionKind {
 /// appear here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ConnectionInfo {
+    /// Opaque, stable saved-record id — the address `connections.update` /
+    /// `connections.rename` / `connections.forget` and
+    /// [`Query::ConnectionRecord`] take.
+    ///
+    /// Persistence identity only, and deliberately **not**
+    /// [`Self::location_id`]: that one is derived from the endpoint
+    /// (`user@host:port#root` / `host/share`) and changes when the endpoint
+    /// does, while this one survives a rename or an endpoint edit
+    /// (`design.md` decision 1 — the saved-record namespace is distinct from
+    /// the derived endpoint identity). Additive on the wire: a legacy caller
+    /// that ignores it keeps working, and nickname-addressed commands remain
+    /// valid adapters.
+    pub id: String,
     pub nickname: String,
     pub kind: ConnectionKind,
     pub host: String,
@@ -1248,6 +1348,437 @@ pub struct ConnectionInfo {
     /// True when the keychain reports a credential for this account (no secret).
     pub credential_present: bool,
 }
+
+/// One explicit write intent for an optional record field.
+///
+/// # Why a tri-state and not `Option<String>`
+/// `connections.update` documents "an omitted field keeps its stored value",
+/// so a wire `Option` collapses two different intents into one: a caller that
+/// omits the field and a caller that sends JSON `null` both deserialize to
+/// `None`, and a field can therefore never be *cleared*. This type separates
+/// them:
+///
+/// | wire JSON | variant | stored result |
+/// |---|---|---|
+/// | field absent | [`Self::Keep`] | unchanged |
+/// | `null` | [`Self::Clear`] | `None` |
+/// | `"value"` | [`Self::Set`] | `Some("value")` |
+///
+/// The bare spellings are exactly what `connections.update`'s argument fields
+/// serialize to (`serialize_optional_field_update`), so a caller round-trips by
+/// echoing what it read. This type derives `Deserialize`/`Serialize` for its
+/// Rust-level use (and for `schemars` to see the closed set of intents), but the
+/// command argument carries it through the two helpers below — a `null` and an
+/// absent field are indistinguishable to `serde`'s own `Option` handling, which
+/// is the whole reason the helpers exist.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionFieldUpdate<T> {
+    /// Leave the stored value exactly as it is.
+    #[default]
+    Keep,
+    /// Drop the stored value (`None`).
+    Clear,
+    /// Replace the stored value.
+    Set(T),
+}
+
+impl<T> ConnectionFieldUpdate<T> {
+    /// True for [`Self::Keep`], the `skip_serializing_if` predicate that keeps
+    /// an unchanged field off the wire entirely.
+    #[must_use]
+    pub fn is_keep(&self) -> bool {
+        matches!(self, Self::Keep)
+    }
+
+    /// The value a write would store, given the current stored `Option`.
+    ///
+    /// The one place the tri-state is applied, so no caller can accidentally
+    /// treat `Clear` as "keep" or `Keep` as "clear".
+    #[must_use]
+    pub fn apply(self, current: Option<T>) -> Option<T> {
+        match self {
+            Self::Keep => current,
+            Self::Clear => None,
+            Self::Set(value) => Some(value),
+        }
+    }
+}
+
+/// Deserialize an optional record field from the three wire spellings above.
+///
+/// A missing field never reaches this function (`#[serde(default)]` supplies
+/// [`ConnectionFieldUpdate::Keep`]); JSON `null` is the explicit clear; a bare
+/// value is a set.
+fn deserialize_field_update<'de, D, T>(
+    deserializer: D,
+) -> std::result::Result<ConnectionFieldUpdate<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(|value| match value {
+        Some(value) => ConnectionFieldUpdate::Set(value),
+        None => ConnectionFieldUpdate::Clear,
+    })
+}
+
+/// The [`deserialize_field_update`] spelling a `#[serde(deserialize_with)]`
+/// attribute names (a generic function cannot be named there without its type
+/// parameters).
+///
+/// # Errors
+/// Propagates the underlying deserializer's error unchanged.
+pub fn deserialize_optional_field_update<'de, D>(
+    deserializer: D,
+) -> std::result::Result<ConnectionFieldUpdate<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_field_update(deserializer)
+}
+
+/// The [`serialize_field_update`] spelling a `#[serde(serialize_with)]`
+/// attribute names.
+///
+/// # Errors
+/// Propagates the underlying serializer's error unchanged.
+pub fn serialize_optional_field_update<S>(
+    value: &ConnectionFieldUpdate<String>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    match value {
+        ConnectionFieldUpdate::Set(inner) => inner.serialize(serializer),
+        ConnectionFieldUpdate::Keep | ConnectionFieldUpdate::Clear => serializer.serialize_none(),
+    }
+}
+
+/// Which protocol a connection attempt speaks. Wire mirror of
+/// `helm_core::ConnectionAttemptKind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ConnectionAttemptKind {
+    /// SSH/SFTP endpoint, authenticated by Helm with an explicit or stored
+    /// password.
+    Sftp,
+    /// SMB endpoint, authenticated by the operating system. Helm never passes
+    /// a password.
+    Smb,
+}
+
+/// The typed stage a pending attempt is in.
+///
+/// A frontend reads this value; it never parses a message or invents a
+/// percentage (`design.md` decision 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionAttemptStage {
+    /// Arguments and endpoint shape are being checked.
+    Validating,
+    /// The server's identity is being checked before any credential is used.
+    VerifyingHost,
+    /// A credential must be supplied before the attempt can continue.
+    CredentialsRequired,
+    /// Credentials are being presented to the endpoint.
+    Authenticating,
+    /// A bounded OS mount is running and is being waited on outside the lock.
+    AwaitingOs,
+    /// The OS work finished and the matching mount is being located.
+    LocatingMount,
+    /// The connected location is being registered and navigated to.
+    Opening,
+    /// The attempt has a terminal outcome.
+    Finished,
+}
+
+/// What an attempt was asked to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionAttemptAction {
+    /// Connect the endpoint and, when a still-valid captured intent exists,
+    /// open the resulting location in it.
+    ConnectAndOpen,
+    /// Persist one shortcut with **no** network work and no pane change — the
+    /// editor's "Save only" confirmation.
+    SaveOnly,
+}
+
+/// The navigation half of a settled attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionAttemptOpen {
+    /// No pane was named, so there was nothing to navigate.
+    NotRequested,
+    /// The captured tab was navigated to the connected location.
+    Navigated,
+    /// The connection succeeded but the captured tab had moved, closed or
+    /// been superseded — catalogue truth landed, navigation did not.
+    IntentStale,
+    /// The connection never produced a location to open.
+    NotConnected,
+}
+
+/// One connection attempt as a caller observes it, pending or settled.
+///
+/// `pending` and `terminal` are mutually exclusive halves: while the attempt is
+/// in flight only the pending half is present; once it has an outcome only the
+/// terminal half is. The typed [`Self::stage`] and the separate
+/// connect/open/save/keychain/folder halves are what let a frontend tell
+/// "connected but not saved" from "not connected" without parsing a message
+/// (frontend-api spec, "Attempt result").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectionAttemptSnapshot {
+    /// Caller-named attempt id this snapshot describes.
+    pub attempt: u64,
+    /// Monotonic generation the attempt carried when it was admitted.
+    pub generation: u64,
+    /// Current workspace attempt-registry generation — the value to page
+    /// against, always present so a stale read can re-anchor.
+    pub registry_generation: u64,
+    /// Typed stage, never text to parse.
+    pub stage: ConnectionAttemptStage,
+    /// Non-secret endpoint context (`kind`/`host`/`port`/`username`, plus
+    /// `remote_root` or `share`). A password is never part of this payload —
+    /// the only secret-bearing field on the whole contract is
+    /// `connections.attempt.begin`'s command argument.
+    pub endpoint: ConnectionEndpointInfo,
+    /// `"connect_and_open"` / `"save_only"` — what the attempt was asked to do.
+    pub action: ConnectionAttemptAction,
+    /// The pending half, while the attempt is in flight. `None` once it has a
+    /// terminal outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<PendingConnectionAttemptInfo>,
+    /// The terminal half, once the attempt settled. `None` while pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<TerminalConnectionAttemptInfo>,
+}
+
+/// Non-secret endpoint context of one attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectionEndpointInfo {
+    /// `"sftp"` / `"smb"`.
+    pub kind: ConnectionAttemptKind,
+    /// Hostname or IP.
+    pub host: String,
+    /// TCP port (SFTP; `0` for SMB).
+    pub port: u16,
+    /// SFTP username (empty for SMB).
+    pub username: String,
+    /// Sanitized SFTP start folder. `None` when the endpoint has none or the
+    /// value could not be displayed safely.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_root: Option<String>,
+    /// Sanitized SMB share name. `None` for SFTP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share: Option<String>,
+}
+
+/// The in-flight half of one attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PendingConnectionAttemptInfo {
+    /// How many subscribers this shared attempt currently serves.
+    pub subscribers: u64,
+}
+
+/// The settled half of one attempt: separate connect / open / save / keychain
+/// / folder outcomes, so a frontend can tell "connected but not saved" from
+/// "not connected" without parsing a message.
+///
+/// Every text field here is sanitized (`sanitize_display_text`): control
+/// characters are neutralized, URL user-info and credential assignments are
+/// redacted, and a secret-bearing store error is reported as an opaque
+/// refusal rather than echoed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalConnectionAttemptInfo {
+    /// Terminal stage — `Finished` for a completion, or the stage the attempt
+    /// had reached when it was cancelled or expired.
+    pub stage: ConnectionAttemptStage,
+    /// The connect half: the registered location id, or why there is none.
+    pub connection: ConnectionOutcome,
+    /// The navigation half.
+    pub open: ConnectionAttemptOpen,
+    /// The shortcut-persistence half, when a save was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save: Option<SaveOutcome>,
+    /// The keychain half, when consent was given. Never a secret value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keychain: Option<KeychainOutcome>,
+    /// The target-folder half, when a captured pane asked for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<ConnectionAttemptFolderInfo>,
+}
+
+/// The connect half of a settled attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", tag = "outcome")]
+pub enum ConnectionOutcome {
+    /// The endpoint connected and this location id was registered.
+    Connected {
+        /// Registered location id to open.
+        location: String,
+    },
+    /// No location: the typed reason, sanitized.
+    Failed {
+        /// Machine-readable reason class, never a message to parse.
+        failure: ConnectionAttemptFailureKind,
+        /// Sanitized, human-readable detail.
+        reason: String,
+    },
+}
+
+/// Machine-readable class of a connect refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionAttemptFailureKind {
+    /// A credential must be supplied before the attempt can continue.
+    CredentialsRequired,
+    /// The provider refused the connection.
+    Provider,
+    /// The bounded OS mount failed and no matching location appeared.
+    OsMount,
+    /// The mount finished but no matching location is listed.
+    OsMountMissing,
+    /// More than one mount matches, so the caller must choose one.
+    AmbiguousMount,
+    /// A Save only request never tried to connect.
+    NotConnected,
+    /// The attempt did not finish inside its own bounded wait.
+    Deadline,
+    /// The subscriber cancelled before the work finished.
+    Cancelled,
+}
+
+/// The shortcut-persistence half of a settled attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", tag = "outcome")]
+pub enum SaveOutcome {
+    /// The record was persisted.
+    Saved {
+        /// Stable record id the save minted or replaced. `None` when the save
+        /// succeeded but the store could not read the id back: a frontend must
+        /// treat that as "saved, address unknown", never poll
+        /// `Query::ConnectionRecord` with a fabricated empty id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// The save failed; the connection itself is unaffected.
+    Failed {
+        /// Sanitized reason.
+        reason: String,
+    },
+}
+
+/// The keychain half of a settled attempt. Never carries the secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", tag = "outcome")]
+pub enum KeychainOutcome {
+    /// The credential was written to the OS keychain.
+    Stored,
+    /// The write failed; sanitized reason, never the value.
+    Failed {
+        /// Sanitized reason.
+        reason: String,
+    },
+}
+
+/// The target-folder half of a settled attempt: a denied folder is a folder
+/// failure, never an offline endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectionAttemptFolderInfo {
+    /// Connected location the folder belongs to.
+    pub location: String,
+    /// The folder that was asked for.
+    pub root: String,
+    /// Sanitized reason the folder refuses, when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
+}
+
+/// The bounded attempt list answer to [`Query::ConnectionAttempts`].
+///
+/// `ReAnchor` is data, not an error: a caller whose `generation` is stale still
+/// needs a current value to page against, exactly as
+/// [`CatalogueResult::ReAnchor`] documents for the network catalogue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", tag = "status")]
+pub enum ConnectionAttemptsResult {
+    /// The requested window, plus the current registry generation.
+    Window(ConnectionAttemptsWindow),
+    /// The caller's generation is stale; re-anchor against this one.
+    ReAnchor {
+        /// Current generation to page against.
+        generation: u64,
+    },
+}
+
+/// One bounded page over the attempt registry.
+///
+/// Pending attempts are reported in full — they are capped at
+/// [`MAX_CONNECTION_ATTEMPT_PENDING`] [`ConnectionAttempts`] slots by core, so
+/// the list cannot grow with caller activity. Terminal attempts are the real
+/// unbounded-in-principle set and are the ones `offset`/`len` page over, with
+/// `len` refused above [`MAX_CONNECTION_ATTEMPT_WINDOW`] **before** any
+/// allocation.
+///
+/// [`ConnectionAttempts`]: crate::Query::ConnectionAttempts
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectionAttemptsWindow {
+    /// Registry generation this page was taken at.
+    pub generation: u64,
+    /// Every pending attempt, oldest first. Bounded by core's admission cap.
+    pub pending: Vec<ConnectionAttemptSnapshot>,
+    /// The requested page of retained terminal attempts, oldest first.
+    pub terminal: Vec<ConnectionAttemptSnapshot>,
+    /// Offset this page starts at within the retained terminal attempts.
+    pub offset: u32,
+    /// The `len` this page was taken with (the requested value, or
+    /// [`CONNECTION_ATTEMPT_DEFAULT_WINDOW`] when none was given).
+    pub len: u32,
+    /// Retained terminal attempts in total, before the window.
+    pub terminal_total: u32,
+    /// Pending attempts in total — equals `pending.len()`, reported so a caller
+    /// reads its bound instead of inferring one.
+    pub pending_total: u32,
+    /// Oldest retained terminal outcomes were dropped to stay within core's
+    /// retention cap, so `terminal_total` is a prefix of what happened.
+    pub truncated: bool,
+}
+
+/// One bounded attempt-window request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectionAttemptWindow {
+    /// First retained terminal attempt to return.
+    #[serde(default)]
+    pub offset: u32,
+    /// Terminal attempts requested; absent means
+    /// [`CONNECTION_ATTEMPT_DEFAULT_WINDOW`], zero means counts only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub len: Option<u32>,
+    /// Registry generation the caller last saw, when re-anchoring matters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+}
+
+/// Terminal attempt window returned when a caller omits `len`. Mirrors
+/// `helm_core::workspace::DEFAULT_ATTEMPT_WINDOW`.
+pub const CONNECTION_ATTEMPT_DEFAULT_WINDOW: u32 = 64;
+
+/// Largest terminal attempt window a caller may request. Mirrors
+/// `helm_core::workspace::MAX_ATTEMPT_WINDOW`; a request above it is refused
+/// with [`ApiErrorKind::WindowLenExceeded`] before anything is materialised.
+pub const CONNECTION_ATTEMPT_MAX_WINDOW: u32 = 128;
+
+/// Pending attempts core admits at once. Mirrors
+/// `helm_core::workspace::MAX_PENDING_ATTEMPTS`; the [`ApiErrorKind::Busy`]
+/// refusal names the reached cap.
+pub const MAX_CONNECTION_ATTEMPT_PENDING: u32 = 32;
+
+/// Subscribers one shared attempt serves. Mirrors
+/// `helm_core::workspace::MAX_ATTEMPT_SUBSCRIBERS`.
+pub const MAX_CONNECTION_ATTEMPT_SUBSCRIBERS: u32 = 32;
 
 /// Wire answer for [`Query::MultiRenamePreview`].
 ///
@@ -1661,6 +2192,16 @@ pub enum Event {
     /// paths, or mount actions. A consumer recovers by issuing
     /// [`Query::DiscoveredLocations`].
     LocationsChanged { generation: u64 },
+    /// One connection attempt advanced or settled, or the attempt registry
+    /// otherwise changed.
+    ///
+    /// Global and invalidation-only, exactly like [`Self::LocationsChanged`]:
+    /// it carries a monotonic registry generation and **nothing else** — no
+    /// attempt id, no stage, no endpoint, no error text — so a consumer that
+    /// missed it recovers by reading [`Query::ConnectionAttempts`] (or
+    /// [`Query::ConnectionAttempt`] for the id it already holds) without the
+    /// event stream ever becoming load-bearing (ADR-0004).
+    ConnectionAttemptsChanged { generation: u64 },
 }
 
 /// One row in a directory listing window.
@@ -3283,6 +3824,57 @@ pub enum ApiErrorKind {
     /// the other setting off. Nothing was deleted or trashed; `target` names
     /// what would have been.
     ConfirmationRequired,
+    /// A connection-attempt admission was refused because every
+    /// [`MAX_CONNECTION_ATTEMPT_PENDING`] slot is taken by work still in
+    /// flight.
+    ///
+    /// Distinct from [`Self::UndoBusy`] (a different busy condition on the
+    /// undo slot) and from [`Self::Ops`]/[`Self::InvalidArguments`], which is
+    /// what this condition used to surface as — a string a caller could only
+    /// parse. In-flight attempts are never evicted to make room, so the
+    /// recovery is to wait for one to finish, and `limit` names the cap
+    /// actually reached.
+    Busy {
+        /// The cap that was reached ([`MAX_CONNECTION_ATTEMPT_PENDING`]).
+        limit: u32,
+    },
+    /// A different, incompatible mutation of one endpoint is already in
+    /// flight, so this begin is refused rather than overlapped.
+    ///
+    /// Distinct from [`Self::Busy`]: the admission cap was **not** reached —
+    /// `endpoint` names the identity already being mutated. The recovery is to
+    /// wait for that attempt (or a `Query::ConnectionAttempts` read to see it),
+    /// not to wait for a free slot.
+    ConnectionAttemptEndpointBusy {
+        /// The endpoint identity already being mutated.
+        endpoint: String,
+    },
+    /// One connection attempt already serves
+    /// [`MAX_CONNECTION_ATTEMPT_SUBSCRIBERS`] subscribers, so the next
+    /// subscriber is refused rather than silently sharing the transport with
+    /// an unbounded fan-out.
+    ConnectionAttemptSubscriberLimit {
+        /// The attempt that is full.
+        attempt: u64,
+        /// The cap that was reached.
+        limit: u32,
+    },
+    /// An addressed connection attempt is neither pending nor retained.
+    ///
+    /// Its own kind rather than a bare [`Self::InvalidArguments`]: the caller's
+    /// request shape was fine, the id simply names no live attempt — the
+    /// recovery is to re-read [`Query::ConnectionAttempts`], not to fix
+    /// arguments.
+    ConnectionAttemptNotFound {
+        /// The unknown attempt id.
+        attempt: u64,
+    },
+    /// The operating system refused the connection-attempt worker thread.
+    ///
+    /// Separate from the attempt's own typed connect outcomes: nothing about
+    /// the endpoint failed, so a frontend must not present it as an
+    /// authentication or reachability problem.
+    ConnectionAttemptWorkerSpawn,
 }
 
 /// A serde- and schema-derived error every core failure converts into
@@ -3351,6 +3943,10 @@ pub struct PublicApiSurface {
     pub query_result_find: QueryResult,
     pub query_result_multi_rename_preview: QueryResult,
     pub query_result_connections: QueryResult,
+    pub query_result_connection_record: QueryResult,
+    pub query_result_connection_attempts: QueryResult,
+    pub query_result_connection_attempt: QueryResult,
+    pub query_result_connection_attempt_subscribers: QueryResult,
     pub query_result_rename_target: QueryResult,
     pub event: Event,
     pub event_job: Event,
@@ -4566,6 +5162,7 @@ mod tests {
             }),
             query_result_connections: QueryResult::Connections(vec![
                 ConnectionInfo {
+                    id: "c0a1b2c3d4e5f607".into(),
                     nickname: "nas".into(),
                     kind: ConnectionKind::Sftp,
                     host: "nas.local".into(),
@@ -4580,6 +5177,7 @@ mod tests {
                     credential_present: true,
                 },
                 ConnectionInfo {
+                    id: "c1f2e3d4c5b6a798".into(),
                     nickname: "team".into(),
                     kind: ConnectionKind::Smb,
                     host: "nas.local".into(),
@@ -4594,6 +5192,111 @@ mod tests {
                     credential_present: false,
                 },
             ]),
+            query_result_connection_record: QueryResult::ConnectionRecord(Some(ConnectionInfo {
+                id: "c0a1b2c3d4e5f607".into(),
+                nickname: "nas".into(),
+                kind: ConnectionKind::Sftp,
+                host: "nas.local".into(),
+                port: 22,
+                username: "alice".into(),
+                remote_root: Some("/media".into()),
+                auto_reconnect: true,
+                share: None,
+                location_id: "loc:sftp:alice@nas.local:22/media".into(),
+                connected: false,
+                availability: LocationAvailability::Unknown,
+                credential_present: true,
+            })),
+            query_result_connection_attempts: QueryResult::ConnectionAttempts(
+                ConnectionAttemptsResult::Window(ConnectionAttemptsWindow {
+                    generation: 12,
+                    pending: vec![ConnectionAttemptSnapshot {
+                        attempt: 7,
+                        generation: 11,
+                        registry_generation: 12,
+                        stage: ConnectionAttemptStage::AwaitingOs,
+                        endpoint: ConnectionEndpointInfo {
+                            kind: ConnectionAttemptKind::Smb,
+                            host: "nas.local".into(),
+                            port: 0,
+                            username: String::new(),
+                            remote_root: None,
+                            share: Some("Team".into()),
+                        },
+                        action: ConnectionAttemptAction::ConnectAndOpen,
+                        pending: Some(PendingConnectionAttemptInfo { subscribers: 2 }),
+                        terminal: None,
+                    }],
+                    terminal: vec![ConnectionAttemptSnapshot {
+                        attempt: 6,
+                        generation: 10,
+                        registry_generation: 12,
+                        stage: ConnectionAttemptStage::Finished,
+                        endpoint: ConnectionEndpointInfo {
+                            kind: ConnectionAttemptKind::Sftp,
+                            host: "nas.local".into(),
+                            port: 22,
+                            username: "alice".into(),
+                            remote_root: Some("/media".into()),
+                            share: None,
+                        },
+                        action: ConnectionAttemptAction::ConnectAndOpen,
+                        pending: None,
+                        terminal: Some(TerminalConnectionAttemptInfo {
+                            stage: ConnectionAttemptStage::Finished,
+                            connection: ConnectionOutcome::Connected {
+                                location: "loc:sftp:alice@nas.local:22/media".into(),
+                            },
+                            open: ConnectionAttemptOpen::Navigated,
+                            save: Some(SaveOutcome::Saved {
+                                id: Some("c0a1b2c3d4e5f607".into()),
+                            }),
+                            keychain: Some(KeychainOutcome::Stored),
+                            folder: Some(ConnectionAttemptFolderInfo {
+                                location: "loc:sftp:alice@nas.local:22/media".into(),
+                                root: "/media".into(),
+                                unavailable: None,
+                            }),
+                        }),
+                    }],
+                    offset: 0,
+                    len: CONNECTION_ATTEMPT_DEFAULT_WINDOW,
+                    terminal_total: 1,
+                    pending_total: 1,
+                    truncated: false,
+                }),
+            ),
+            query_result_connection_attempt: QueryResult::ConnectionAttempt(Some(
+                ConnectionAttemptSnapshot {
+                    attempt: 6,
+                    generation: 10,
+                    registry_generation: 12,
+                    stage: ConnectionAttemptStage::Finished,
+                    endpoint: ConnectionEndpointInfo {
+                        kind: ConnectionAttemptKind::Sftp,
+                        host: "nas.local".into(),
+                        port: 22,
+                        username: "alice".into(),
+                        remote_root: Some("/media".into()),
+                        share: None,
+                    },
+                    action: ConnectionAttemptAction::ConnectAndOpen,
+                    pending: None,
+                    terminal: Some(TerminalConnectionAttemptInfo {
+                        stage: ConnectionAttemptStage::Finished,
+                        connection: ConnectionOutcome::Failed {
+                            failure: ConnectionAttemptFailureKind::Cancelled,
+                            reason: "the connection attempt was cancelled".into(),
+                        },
+                        open: ConnectionAttemptOpen::NotConnected,
+                        save: None,
+                        keychain: None,
+                        folder: None,
+                    }),
+                },
+            )),
+            query_result_connection_attempt_subscribers:
+                QueryResult::ConnectionAttemptSubscribers { subscribers: 2 },
             job_submission: JobSubmission::Copy {
                 sources: vec![VPathRepr::from("/a.txt")],
                 destination: VPathRepr::from("/dst"),
@@ -5588,6 +6291,7 @@ mod tests {
     #[test]
     fn smb_connection_info_round_trips_share_without_password() {
         let info = ConnectionInfo {
+            id: "c0a1b2c3d4e5f607".into(),
             nickname: "team".into(),
             kind: ConnectionKind::Smb,
             host: "nas.local".into(),

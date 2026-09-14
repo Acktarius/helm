@@ -3,7 +3,7 @@ import type { ConnectionInfo, LocationInfo, ProviderKind } from "../generated/ap
 import { composeLocationStrip, availabilityCopy, providerGlyph, providerPresentation } from "./paneLocations";
 
 const location = (partial: Partial<LocationInfo> = {}): LocationInfo => ({ id: "loc:local:/", label: "Home", root: "/", kind: "Local", availability: "Available", ...partial });
-const connection = (partial: Partial<ConnectionInfo> = {}): ConnectionInfo => ({ nickname: "box", host: "box.test", port: 22, username: "me", remote_root: "/", auto_reconnect: false, kind: "sftp", credential_present: true, location_id: "loc:sftp:me@box.test:22/", connected: false, availability: "Unknown", ...partial });
+const connection = (partial: Partial<ConnectionInfo> = {}): ConnectionInfo => ({ id: "c-fixture-box", nickname: "box", host: "box.test", port: 22, username: "me", remote_root: "/", auto_reconnect: false, kind: "sftp", credential_present: true, location_id: "loc:sftp:me@box.test:22/", connected: false, availability: "Unknown", ...partial });
 
 describe("pane chrome presentations", () => {
   it("presents every ProviderKind with a stable icon and the core-owned label", () => {

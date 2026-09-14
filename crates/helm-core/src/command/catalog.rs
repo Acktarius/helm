@@ -1676,6 +1676,27 @@ mod tests {
             update_rendered.contains("\"id\"") && update_rendered.contains("\"nickname\""),
             "connections.update must address a record id and accept a nickname, got {update_rendered}"
         );
+        // The published schema must describe the tri-state the deserializer
+        // really accepts: for `remote_root`/`share` that is a nullable string
+        // (absent = keep, `null` = clear, string = set), never the
+        // auto-derived `ConnectionFieldUpdate` enum's
+        // `"keep"`/`"clear"`/`{"set":…}` spelling — a schema-following client
+        // sending `"keep"` would store the literal string.
+        let rendered_schema = serde_json::to_value(&update.args_schema).expect("schema serializes");
+        for field in ["remote_root", "share"] {
+            let property = rendered_schema
+                .pointer(&format!("/properties/{field}"))
+                .unwrap_or_else(|| panic!("`{field}` must be a published property"));
+            assert_eq!(
+                property.get("type"),
+                Some(&serde_json::json!(["string", "null"])),
+                "`{field}` must publish the nullable string the wire accepts, got {property}"
+            );
+            assert!(
+                property.get("allOf").is_none() && property.get("oneOf").is_none(),
+                "`{field}` must not publish the `ConnectionFieldUpdate` enum schema, got {property}"
+            );
+        }
 
         let rename = enumerated
             .iter()

@@ -21,9 +21,9 @@
 
 ## 4. Expose contracts and prove product effects
 
-- [ ] 4.1 Add saved-ID and attempt commands/queries/events, typed Busy/bounds/stale errors and resynchronization snapshots; redact secrets and sanitize server/error display text.
-- [ ] 4.2 Update API schemas, TypeScript generation, command registry and all CLI/desktop/TUI consumers together; document legacy compatibility and any unavoidable wire version change.
-- [ ] 4.3 Extend CLI entry-point tests for rename/restart, held/cancelled attempts, exact mounted marker and unchanged sibling pane; assert store/keychain outcomes after injected post-connect failures and all resource caps.
+- [x] 4.1 Add saved-ID and attempt commands/queries/events, typed Busy/bounds/stale errors and resynchronization snapshots; redact secrets and sanitize server/error display text.
+- [x] 4.2 Update API schemas, TypeScript generation, command registry and all CLI/desktop/TUI consumers together; document legacy compatibility and any unavoidable wire version change.
+- [x] 4.3 Extend CLI entry-point tests for rename/restart, held/cancelled attempts, exact mounted marker and unchanged sibling pane; assert store/keychain outcomes after injected post-connect failures and all resource caps.
 
 ## 5. Unify setup, trust and saved management
 

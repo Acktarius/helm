@@ -207,9 +207,10 @@ impl ConnectionAttemptKind {
         match raw {
             "sftp" => Ok(Self::Sftp),
             "smb" => Ok(Self::Smb),
-            other => Err(begin_core_error(format!(
-                "connection kind `{other}` is not supported; use `sftp` or `smb`"
-            ))),
+            other => Err(begin_argument_error(
+                "connections.attempt.begin",
+                format!("connection kind `{other}` is not supported; use `sftp` or `smb`"),
+            )),
         }
     }
 }
@@ -354,9 +355,12 @@ impl ConnectionAttemptAction {
         match raw {
             "connect_and_open" => Ok(Self::ConnectAndOpen),
             "save_only" => Ok(Self::SaveOnly),
-            other => Err(begin_core_error(format!(
-                "connection attempt action `{other}` is not supported; use `connect_and_open` or `save_only`"
-            ))),
+            other => Err(begin_argument_error(
+                "connections.attempt.begin",
+                format!(
+                    "connection attempt action `{other}` is not supported; use `connect_and_open` or `save_only`"
+                ),
+            )),
         }
     }
 }
@@ -434,6 +438,9 @@ pub struct TerminalConnectionAttempt {
     pub generation: u64,
     /// Non-secret endpoint context.
     pub endpoint: ConnectionEndpoint,
+    /// What the attempt was asked to do — carried into the terminal record so a
+    /// settled Save-only attempt is not mislabelled as a connect on the wire.
+    pub action: ConnectionAttemptAction,
     /// The terminal stage: [`ConnectionAttemptStage::Finished`] for a
     /// completion, or the stage an attempt had reached when it was cancelled
     /// or expired.
@@ -609,12 +616,27 @@ struct AttemptState {
     /// an OS mount that landed after Stop waiting is listed, not hidden.
     abandoned: BTreeSet<u64>,
     terminal: Vec<TerminalConnectionAttempt>,
+    /// How many oldest terminal outcomes retention has actually evicted. The
+    /// window's `truncated` flag reads this rather than comparing the retained
+    /// count against the cap, which was a false positive at exactly the cap
+    /// (nothing dropped yet).
+    terminal_evictions: u64,
     /// The credential a connected attempt authenticated with, held in memory
     /// so `connections.attempt.retry_keychain` can write the password the user
     /// actually typed after a failed first store. Never rendered, logged or
     /// snapshotted; dropped with the terminal record it belongs to.
     secrets: BTreeMap<u64, (String, String)>,
     next_generation: u64,
+    /// Monotonic counter of *registry* changes (admission, stage-retention,
+    /// terminal retention, retry mutation, cancellation, pruning) — what
+    /// [`ConnectionAttempts::generation`] reports.
+    ///
+    /// Distinct from `next_generation`, which names one attempt's own identity
+    /// and never moves again once that attempt is admitted. This one is the
+    /// workspace-wide "the attempt set changed" marker a frontend echoes back
+    /// to resynchronize, exactly as the catalogue's own generation works:
+    /// a frontier the caller can be stale against.
+    registry_generation: u64,
 }
 
 /// The cancellation signal one off-lock worker polls.
@@ -643,6 +665,9 @@ struct AppliedCompletion {
     /// Present for a live result; `None` for a cancelled attempt, whose late
     /// report only reconciles catalogue truth.
     endpoint: Option<ConnectionEndpoint>,
+    /// What the attempt was asked to do, carried from the pending record so the
+    /// terminal outcome reports the real action.
+    action: ConnectionAttemptAction,
     /// Every subscriber the shared result must be applied to, each with its
     /// own intent, save choice and consent.
     subscribers: Vec<(u64, AttemptSubscriber)>,
@@ -696,6 +721,33 @@ impl ConnectionAttempts {
     #[must_use]
     pub fn retained_count(&self) -> usize {
         lock_or_recover(&self.state).terminal.len()
+    }
+
+    /// How many oldest terminal outcomes retention has evicted.
+    ///
+    /// The window's `truncated` flag reads this: `terminal_total` reaching the
+    /// cap is not truncation, a dropped outcome is.
+    #[must_use]
+    pub fn evicted_terminal_count(&self) -> u64 {
+        lock_or_recover(&self.state).terminal_evictions
+    }
+
+    /// The workspace-wide attempt-registry generation.
+    ///
+    /// Moves on every change the attempt queries can observe — an admission, a
+    /// retained terminal outcome, a retry that rewrites one half, a
+    /// cancellation, or retention pruning. A frontend echoes the value it last
+    /// read; a query answered with a different one is the signal to
+    /// resynchronize (data, never an error).
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        lock_or_recover(&self.state).registry_generation
+    }
+
+    /// Bump the registry generation. Called under the lock, at every mutation
+    /// a query can observe, so a reader can never miss a change.
+    fn bump_registry_generation(state: &mut AttemptState) {
+        state.registry_generation = state.registry_generation.saturating_add(1);
     }
 
     /// Pending attempts, one view per shared group, oldest id first.
@@ -763,6 +815,20 @@ impl ConnectionAttempts {
             .iter()
             .find(|retained| retained.attempt == attempt)
             .cloned()
+    }
+
+    /// How many subscribers one pending attempt currently serves.
+    ///
+    /// `None` when the id names no pending attempt — a settled attempt has no
+    /// subscribers left to report.
+    #[must_use]
+    pub fn subscribers(&self, attempt: u64) -> Option<usize> {
+        let state = lock_or_recover(&self.state);
+        let leader = *state.members.get(&attempt)?;
+        if !state.pending.contains_key(&leader) {
+            return None;
+        }
+        state.subscribers.get(&leader).map(BTreeMap::len)
     }
 
     /// One more anonymous subscriber on a pending attempt.
@@ -861,6 +927,7 @@ impl ConnectionAttempts {
                 );
             }
             state.members.insert(attempt, leader);
+            Self::bump_registry_generation(&mut state);
             let generation = state
                 .pending
                 .get(&leader)
@@ -915,6 +982,7 @@ impl ConnectionAttempts {
             attempt,
             Instant::now() + endpoint.handoff_budget.unwrap_or(endpoint.kind.budget()),
         );
+        Self::bump_registry_generation(&mut state);
         Ok(Admission::Started(Box::new(AttemptWork {
             attempt,
             generation,
@@ -1100,9 +1168,19 @@ impl ConnectionAttempts {
                     handle.reported = true;
                 }
                 if state.abandoned.remove(&completion.attempt) {
+                    // The abandoned arm never builds a terminal record (its
+                    // `endpoint` is `None`), but the pending record's action is
+                    // still the honest value to carry.
+                    let action = state
+                        .pending
+                        .get(&completion.attempt)
+                        .map_or(ConnectionAttemptAction::ConnectAndOpen, |pending| {
+                            pending.action
+                        });
                     return Some(AppliedCompletion {
                         generation: completion.generation,
                         endpoint: None,
+                        action,
                         subscribers: Vec::new(),
                         done: AttemptDone::Abandoned,
                         verdict: AppliedVerdict::Abandoned,
@@ -1130,6 +1208,7 @@ impl ConnectionAttempts {
                 Some(AppliedCompletion {
                     generation: completion.generation,
                     endpoint: Some(pending.endpoint),
+                    action: pending.action,
                     subscribers: subscribers.into_iter().collect(),
                     done,
                     verdict: AppliedVerdict::Live,
@@ -1159,6 +1238,7 @@ impl ConnectionAttempts {
             attempt,
             generation: pending.generation,
             endpoint: pending.endpoint.clone(),
+            action: pending.action,
             stage: pending.stage,
             connection: Err(ConnectionAttemptFailure::Cancelled),
             open: ConnectionAttemptOpen::IntentStale,
@@ -1167,7 +1247,7 @@ impl ConnectionAttempts {
             folder: None,
             keychain: None,
         };
-        retain(&mut state.terminal, terminal.clone());
+        state.retain(terminal.clone());
         if remaining == 0 {
             retire_group(
                 &mut state,
@@ -1242,7 +1322,7 @@ impl ConnectionAttempts {
     fn retain_terminals(&self, terminals: impl IntoIterator<Item = TerminalConnectionAttempt>) {
         let mut state = lock_or_recover(&self.state);
         for terminal in terminals {
-            retain(&mut state.terminal, terminal);
+            state.retain(terminal);
         }
         let retained: BTreeSet<u64> = state
             .terminal
@@ -1252,6 +1332,7 @@ impl ConnectionAttempts {
         state
             .secrets
             .retain(|attempt, _| retained.contains(attempt));
+        Self::bump_registry_generation(&mut state);
     }
 
     /// Hold the credential a connected attempt authenticated with, so an
@@ -1273,6 +1354,7 @@ impl ConnectionAttempts {
     fn reserve_generation(&self) -> u64 {
         let mut state = lock_or_recover(&self.state);
         state.next_generation = state.next_generation.saturating_add(1);
+        Self::bump_registry_generation(&mut state);
         state.next_generation
     }
 
@@ -1280,12 +1362,17 @@ impl ConnectionAttempts {
     /// replaces the half it retried.
     fn update_terminal(&self, attempt: u64, change: impl FnOnce(&mut TerminalConnectionAttempt)) {
         let mut state = lock_or_recover(&self.state);
+        let mut changed = false;
         if let Some(terminal) = state
             .terminal
             .iter_mut()
             .find(|retained| retained.attempt == attempt)
         {
             change(terminal);
+            changed = true;
+        }
+        if changed {
+            Self::bump_registry_generation(&mut state);
         }
     }
 
@@ -1333,13 +1420,19 @@ fn settle_deadline(budget: Duration, attempt: Option<Instant>, now: Instant) -> 
 /// A retry addresses the attempt that just finished, so bounding the history
 /// must evict the oldest record, never refuse the new one: dropping the newest
 /// would make attempt 129+ invisible while `terminal_attempt` answered
-/// `NotFound` for every retry against it.
-fn retain(terminal: &mut Vec<TerminalConnectionAttempt>, outcome: TerminalConnectionAttempt) {
-    terminal.retain(|retained| retained.attempt != outcome.attempt);
-    while terminal.len() >= MAX_RETAINED_ATTEMPTS {
-        terminal.remove(0);
+/// `NotFound` for every retry against it. Every real eviction is counted, so
+/// the window's `truncated` flag names a dropped outcome rather than the cap
+/// merely being reached.
+impl AttemptState {
+    fn retain(&mut self, outcome: TerminalConnectionAttempt) {
+        self.terminal
+            .retain(|retained| retained.attempt != outcome.attempt);
+        while self.terminal.len() >= MAX_RETAINED_ATTEMPTS {
+            self.terminal.remove(0);
+            self.terminal_evictions = self.terminal_evictions.saturating_add(1);
+        }
+        self.terminal.push(outcome);
     }
-    terminal.push(outcome);
 }
 
 /// Retire one pending group with the same typed outcome for every remaining
@@ -1368,21 +1461,19 @@ fn retire_group(
     state.endpoints.retain(|_, current| *current != leader);
     for subscriber in subscribers.keys() {
         state.members.remove(subscriber);
-        retain(
-            &mut state.terminal,
-            TerminalConnectionAttempt {
-                attempt: *subscriber,
-                generation: pending.generation,
-                endpoint: pending.endpoint.clone(),
-                stage: pending.stage,
-                connection: Err(failure.clone()),
-                open,
-                save: None,
-                save_intent: None,
-                folder: None,
-                keychain: None,
-            },
-        );
+        state.retain(TerminalConnectionAttempt {
+            attempt: *subscriber,
+            generation: pending.generation,
+            endpoint: pending.endpoint.clone(),
+            action: pending.action,
+            stage: pending.stage,
+            connection: Err(failure.clone()),
+            open,
+            save: None,
+            save_intent: None,
+            folder: None,
+            keychain: None,
+        });
     }
 }
 
@@ -1434,10 +1525,39 @@ fn endpoint_key(endpoint: &ConnectionEndpoint) -> String {
     }
 }
 
-fn attempt_core_error(error: ConnectionAttemptError) -> CoreError {
-    CoreError::InvalidArguments {
-        id: "connections.attempt".to_owned(),
-        message: error.to_string(),
+/// Map the registry's own refusal onto the typed core error a frontend
+/// branches on.
+///
+/// The three variants that used to be flattened into
+/// `InvalidArguments`'s message now carry their own type:
+/// [`CoreError::ConnectionAttemptBusy`] for admission overflow,
+/// [`CoreError::ConnectionAttemptWindowTooLarge`] for an oversize query, and
+/// [`CoreError::ConnectionAttemptNotFound`] for an id that names no live
+/// attempt. The rest keep the argument-shape classification, because for them
+/// the caller really did send something the endpoint could not use.
+pub(crate) fn attempt_core_error(error: ConnectionAttemptError) -> CoreError {
+    match error {
+        ConnectionAttemptError::Busy { limit } => CoreError::ConnectionAttemptBusy { limit },
+        ConnectionAttemptError::WindowTooLarge { requested, max } => {
+            CoreError::ConnectionAttemptWindowTooLarge { requested, max }
+        }
+        ConnectionAttemptError::NotFound { attempt } => {
+            CoreError::ConnectionAttemptNotFound { attempt }
+        }
+        ConnectionAttemptError::WorkerSpawn(reason) => {
+            CoreError::ConnectionAttemptWorkerSpawn { reason }
+        }
+        // A subscriber overflow and an incompatible second mutation of one
+        // endpoint are both "this attempt is busy right now", which is the
+        // typed condition a caller waits out — not a bad argument. The
+        // endpoint case gets its own kind: the registry is not full, so
+        // reporting the admission cap would name a limit that was never hit.
+        ConnectionAttemptError::SubscriberLimit { attempt, limit } => {
+            CoreError::ConnectionAttemptSubscriberLimit { attempt, limit }
+        }
+        ConnectionAttemptError::EndpointBusy { endpoint } => {
+            CoreError::ConnectionAttemptEndpointBusy { endpoint }
+        }
     }
 }
 
@@ -1456,9 +1576,21 @@ fn routed_plan_error(args: &ConnectionAttemptBeginArgs, err: CoreError) -> CoreE
     }
 }
 
-fn begin_core_error(message: impl Into<String>) -> CoreError {
+/// The typed refusal an unparseable attempt request earns: the caller's
+/// *argument shape* was wrong (missing host, a share on an SMB attempt, a
+/// save-only begin with nothing to save), so this keeps the existing
+/// `InvalidArguments` classification naming `connections.attempt.begin`.
+///
+/// Capacity, bounds and unknown-id refusals are **not** routed through here:
+/// the caller's arguments were fine in those cases, and they carry their own
+/// typed [`CoreError`] variants ([`CoreError::ConnectionAttemptBusy`],
+/// [`CoreError::ConnectionAttemptWindowTooLarge`],
+/// [`CoreError::ConnectionAttemptNotFound`]) so no frontend has to match a
+/// message (frontend-api spec: "a typed bound error occurs without unbounded
+/// result allocation").
+fn begin_argument_error(command: &str, message: impl Into<String>) -> CoreError {
     CoreError::InvalidArguments {
-        id: "connections.attempt.begin".to_owned(),
+        id: command.to_owned(),
         message: message.into(),
     }
 }
@@ -1702,12 +1834,19 @@ pub(super) fn attempt_failure_core_error(failure: &ConnectionAttemptFailure) -> 
             candidates: candidates.clone(),
         },
         ConnectionAttemptFailure::NotConnected => {
-            begin_core_error("the connection attempt never tried to connect")
+            begin_argument_error(
+                "connections.attempt.open",
+                "the connection attempt never tried to connect",
+            )
         }
         ConnectionAttemptFailure::Cancelled => {
-            begin_core_error("the connection attempt was cancelled before it finished")
+            begin_argument_error(
+                "connections.attempt.open",
+                "the connection attempt was cancelled before it finished",
+            )
         }
-        ConnectionAttemptFailure::Deadline => begin_core_error(
+        ConnectionAttemptFailure::Deadline => begin_argument_error(
+            "connections.attempt.open",
             "the connection attempt did not finish within its deadline; it was stopped and its late result will not navigate",
         ),
     }
@@ -1717,6 +1856,9 @@ pub(super) fn attempt_failure_core_error(failure: &ConnectionAttemptFailure) -> 
 /// every subscriber that shared its transport.
 fn apply_attempt_completion(ws: &mut Workspace, completion: AppliedCompletion) -> Option<String> {
     let endpoint = completion.endpoint.clone()?;
+    // The action the attempt was admitted with, projected onto every terminal
+    // record it settles — a Save-only attempt must never read as a connect.
+    let action = completion.action;
     let mut credential = None;
     let mut folder_probe: Option<ConnectionAttemptFolder> = None;
     let connected: std::result::Result<String, ConnectionAttemptFailure> = match completion.done {
@@ -1808,6 +1950,7 @@ fn apply_attempt_completion(ws: &mut Workspace, completion: AppliedCompletion) -
             attempt: subscriber,
             generation: completion.generation,
             endpoint: endpoint.clone(),
+            action,
             stage: ConnectionAttemptStage::Finished,
             connection: connected.clone(),
             open,
@@ -1972,6 +2115,38 @@ impl Workspace {
         &self.connection_attempts
     }
 
+    /// The stable record id a nickname currently addresses, read from the
+    /// connections store.
+    ///
+    /// `None` when no store is attached or the nickname is absent — the
+    /// attempt query reports the save half as successful with no id rather than
+    /// inventing one, because the store, not this workspace, owns record
+    /// identity.
+    #[must_use]
+    pub fn saved_shortcut_id(&self, nickname: &str) -> Option<String> {
+        self.connection_store
+            .as_ref()
+            .and_then(|store| store.get(nickname).ok())
+            .map(|record| record.id)
+    }
+
+    /// Publish the current attempt-registry generation as an invalidating
+    /// event, when a listener exists.
+    ///
+    /// Invalidation-shaped: the payload is the generation, so a consumer that
+    /// missed it recovers by re-reading `Query::ConnectionAttempts` /
+    /// `Query::ConnectionAttempt`. Call it only when the registry really
+    /// changed — a consumer implementing the documented recovery does a read,
+    /// so publishing on an unchanged read would make read → event → read spin
+    /// forever. A bare workspace (tests, or a headless caller that never
+    /// subscribed) simply drops it — see [`Self::global_event_sender`].
+    pub(crate) fn publish_attempts_changed(&self) {
+        let generation = self.connection_attempts.generation();
+        let _ = self
+            .global_event_sender()
+            .send(crate::workspace::TaggedEvent::ConnectionAttemptsChanged { generation });
+    }
+
     /// Mint the id a legacy route's coordinator attempt runs under. The
     /// assist, saved-connect and auto-reconnect commands name no attempt, so
     /// core supplies one from the namespace reserved for routed attempts
@@ -2067,10 +2242,13 @@ impl Workspace {
     ) -> Result<u64> {
         args.reuse_listed |= reuse_listed;
         if wire_id && args.attempt >= ROUTED_ATTEMPT_BASE {
-            return Err(begin_core_error(format!(
-                "connection attempt id {} is reserved for core-minted routed attempts; use an id below {ROUTED_ATTEMPT_BASE}",
-                args.attempt
-            )));
+            return Err(begin_argument_error(
+                "connections.attempt.begin",
+                format!(
+                    "connection attempt id {} is reserved for core-minted routed attempts; use an id below {ROUTED_ATTEMPT_BASE}",
+                    args.attempt
+                ),
+            ));
         }
         let kind = ConnectionAttemptKind::from_wire(&args.kind)?;
         let action = match &args.action {
@@ -2091,7 +2269,10 @@ impl Workspace {
         // settled here, spawns no worker and never touches a pane.
         if action == ConnectionAttemptAction::SaveOnly {
             let save_intent = save_intent.ok_or_else(|| {
-                begin_core_error("a Save only request needs a shortcut to persist")
+                begin_argument_error(
+                    "connections.attempt.begin",
+                    "a Save only request needs a shortcut to persist",
+                )
             })?;
             let reservation = self
                 .connection_attempts
@@ -2113,6 +2294,7 @@ impl Workspace {
                 args.attempt,
                 generation,
                 endpoint,
+                action,
                 save_intent,
                 ConnectionAttemptFailure::NotConnected,
             );
@@ -2140,6 +2322,7 @@ impl Workspace {
                         attempt: args.attempt,
                         generation,
                         endpoint,
+                        action,
                         stage: ConnectionAttemptStage::Finished,
                         connection: Ok(id),
                         open,
@@ -2324,17 +2507,21 @@ impl Workspace {
             .terminal_attempt(attempt)
             .ok_or_else(|| {
                 if self.connection_attempts.pending_attempt(attempt).is_some() {
-                    begin_core_error(format!(
-                        "connection attempt {attempt} is still pending; nothing to open yet"
-                    ))
+                    begin_argument_error(
+                        "connections.attempt.open",
+                        format!(
+                            "connection attempt {attempt} is still pending; nothing to open yet"
+                        ),
+                    )
                 } else {
                     attempt_core_error(ConnectionAttemptError::NotFound { attempt })
                 }
             })?;
         let id = terminal.connection.clone().map_err(|failure| {
-            begin_core_error(format!(
-                "connection attempt {attempt} has no location to open: {failure:?}"
-            ))
+            begin_argument_error(
+                "connections.attempt.open",
+                format!("connection attempt {attempt} has no location to open: {failure:?}"),
+            )
         })?;
         let pane = self.active_side();
         self.open_location(&id, pane)
@@ -2352,9 +2539,12 @@ impl Workspace {
     pub fn retry_connection_attempt_save(&mut self, attempt: u64) -> Result<()> {
         let terminal = self.require_terminal_attempt(attempt)?;
         let intent = terminal.save_intent.ok_or_else(|| {
-            begin_core_error(format!(
+            begin_argument_error(
+                "connections.attempt.retry_save",
+                format!(
                 "connection attempt {attempt} has no shortcut to retry; nothing was asked to save"
-            ))
+            ),
+            )
         })?;
         let saved = persist_attempt_shortcut(self, intent);
         self.connection_attempts
@@ -2385,18 +2575,23 @@ impl Workspace {
         store_secret: bool,
     ) -> Result<()> {
         if !store_secret {
-            return Err(begin_core_error(
+            return Err(begin_argument_error(
+                "connections.attempt.retry_keychain",
                 "storing a password needs explicit consent; this retry carries none",
             ));
         }
         let terminal = self.require_terminal_attempt(attempt)?;
         terminal.connection.clone().map_err(|failure| {
-            begin_core_error(format!(
-                "connection attempt {attempt} has no successful sign-in to store: {failure:?}"
-            ))
+            begin_argument_error(
+                "connections.attempt.retry_keychain",
+                format!(
+                    "connection attempt {attempt} has no successful sign-in to store: {failure:?}"
+                ),
+            )
         })?;
         let account = self.credential_account(&terminal.endpoint).ok_or_else(|| {
-            begin_core_error(
+            begin_argument_error(
+                "connections.attempt.retry_keychain",
                 "only SFTP attempts store a Helm credential; SMB delegates to the operating system",
             )
         })?;
@@ -2407,9 +2602,10 @@ impl Workspace {
             .held_secret(attempt)
             .map(|(_, secret)| secret)
             .ok_or_else(|| {
-                begin_core_error(format!(
-                    "connection attempt {attempt} holds no live credential to store"
-                ))
+                begin_argument_error(
+                    "connections.attempt.retry_keychain",
+                    format!("connection attempt {attempt} holds no live credential to store"),
+                )
             })?;
         let outcome = self
             .credentials
@@ -2436,14 +2632,16 @@ impl Workspace {
     pub fn retry_connection_attempt_listing(&mut self, attempt: u64) -> Result<()> {
         let terminal = self.require_terminal_attempt(attempt)?;
         let id = terminal.connection.clone().map_err(|failure| {
-            begin_core_error(format!(
-                "connection attempt {attempt} has no location to list: {failure:?}"
-            ))
+            begin_argument_error(
+                "connections.attempt.retry_listing",
+                format!("connection attempt {attempt} has no location to list: {failure:?}"),
+            )
         })?;
         let folder = terminal.folder.clone().ok_or_else(|| {
-            begin_core_error(format!(
-                "connection attempt {attempt} has no target folder to list"
-            ))
+            begin_argument_error(
+                "connections.attempt.retry_listing",
+                format!("connection attempt {attempt} has no target folder to list"),
+            )
         })?;
         let location = self
             .list_locations(false)
@@ -2468,10 +2666,13 @@ impl Workspace {
             .update_terminal(attempt, |terminal| terminal.folder = Some(retried.clone()));
         match retried.access {
             Ok(()) => Ok(()),
-            Err(reason) => Err(begin_core_error(format!(
-                "the target folder `{}` still cannot be listed: {reason}",
-                retried.root
-            ))),
+            Err(reason) => Err(begin_argument_error(
+                "connections.attempt.retry_listing",
+                format!(
+                    "the target folder `{}` still cannot be listed: {reason}",
+                    retried.root
+                ),
+            )),
         }
     }
 
@@ -2485,9 +2686,10 @@ impl Workspace {
     pub fn retry_connection_attempt_open(&mut self, attempt: u64) -> Result<()> {
         let terminal = self.require_terminal_attempt(attempt)?;
         let id = terminal.connection.clone().map_err(|failure| {
-            begin_core_error(format!(
-                "connection attempt {attempt} has no location to open: {failure:?}"
-            ))
+            begin_argument_error(
+                "connections.attempt.retry_open",
+                format!("connection attempt {attempt} has no location to open: {failure:?}"),
+            )
         })?;
         let pane = self.active_side();
         self.open_location(&id, pane)?;
@@ -2505,9 +2707,12 @@ impl Workspace {
             .terminal_attempt(attempt)
             .ok_or_else(|| {
                 if self.connection_attempts.pending_attempt(attempt).is_some() {
-                    begin_core_error(format!(
-                        "connection attempt {attempt} is still pending; retry once it settles"
-                    ))
+                    begin_argument_error(
+                        "connections.attempt.retry",
+                        format!(
+                            "connection attempt {attempt} is still pending; retry once it settles"
+                        ),
+                    )
                 } else {
                     attempt_core_error(ConnectionAttemptError::NotFound { attempt })
                 }
@@ -2532,6 +2737,7 @@ impl Workspace {
         attempt: u64,
         generation: u64,
         endpoint: ConnectionEndpoint,
+        action: ConnectionAttemptAction,
         save_intent: SavedConnection,
         connection: ConnectionAttemptFailure,
     ) {
@@ -2542,6 +2748,7 @@ impl Workspace {
                 attempt,
                 generation,
                 endpoint,
+                action,
                 stage: ConnectionAttemptStage::Finished,
                 connection: Err(connection),
                 open: ConnectionAttemptOpen::NotConnected,
@@ -2586,16 +2793,21 @@ fn endpoint_from_args(
 ) -> Result<ConnectionEndpoint> {
     let host = args.host.trim();
     if host.is_empty() {
-        return Err(begin_core_error("connection attempt needs a host"));
+        return Err(begin_argument_error(
+            "connections.attempt.begin",
+            "connection attempt needs a host",
+        ));
     }
     if host.contains('@') || host.contains("://") {
-        return Err(begin_core_error(
+        return Err(begin_argument_error(
+            "connections.attempt.begin",
             "connection attempt host must not carry credentials or a scheme",
         ));
     }
     let share = args.share.clone().unwrap_or_default();
     if kind == ConnectionAttemptKind::Smb && share.trim().is_empty() {
-        return Err(begin_core_error(
+        return Err(begin_argument_error(
+            "connections.attempt.begin",
             "an SMB connection attempt needs a share name",
         ));
     }
@@ -3622,6 +3834,7 @@ mod tests {
                     handoff_budget: None,
                 },
                 stage: ConnectionAttemptStage::Finished,
+                action: ConnectionAttemptAction::ConnectAndOpen,
                 connection: Err(ConnectionAttemptFailure::Cancelled),
                 open: ConnectionAttemptOpen::IntentStale,
                 save: None,

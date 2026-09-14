@@ -40,6 +40,7 @@ fn location_and_connection_keep_availability_separate_from_action_facts() {
         smb_identity: None,
     };
     let connection = ConnectionInfo {
+        id: "c0a1b2c3d4e5f607".into(),
         nickname: "nas".into(),
         kind: ConnectionKind::Sftp,
         host: "nas".into(),

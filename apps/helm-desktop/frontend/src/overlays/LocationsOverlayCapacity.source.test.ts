@@ -43,6 +43,7 @@ describe("LocationsOverlay capacity rows", () => {
         available_bytes: 12 * 1024 ** 3,
       }],
       [{
+        id: "c-fixture-box",
         nickname: "box",
         host: "box.test",
         port: 22,

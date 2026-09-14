@@ -91,7 +91,16 @@ use crate::keymap::{
 };
 use crate::listing::{SortDirection as CoreSortDirection, SortKey as CoreSortKey};
 use crate::locations::{matching_smb_network_location, sftp_location_id};
-use crate::workspace::{PaneColumn, Tab, TaggedEvent, Workspace, WorkspaceEvent};
+use crate::workspace::{
+    ConnectionAttemptAction, ConnectionAttemptError, ConnectionAttemptFailure,
+    ConnectionAttemptKind, ConnectionAttemptOpen, ConnectionAttemptStage, ConnectionEndpoint,
+    PaneColumn, PendingConnectionAttempt, Tab, TaggedEvent, TerminalConnectionAttempt, Workspace,
+    WorkspaceEvent,
+};
+
+/// Attempt window a caller gets when it omits `len` — re-exported from the
+/// registry so the wire default and core's own default can never drift.
+const MAX_ATTEMPT_WINDOW_DEFAULT: u32 = crate::workspace::DEFAULT_ATTEMPT_WINDOW as u32;
 
 /// Map helm-api's wire [`ApiSortKey`] onto the engine's [`CoreSortKey`].
 ///
@@ -1196,6 +1205,61 @@ fn handle_query_core(
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::Connections(connections_snapshot(workspace)?))
         }
+        // The read that makes `connections.create`'s store-assigned id
+        // observable: `None` is a successful "no such record", because a
+        // frontend polling a record it just forgot must not read the absence
+        // as a transport failure (the same shape `Query::Job` documents).
+        Query::ConnectionRecord { id } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            let record = connections_snapshot(workspace)?
+                .into_iter()
+                .find(|info| info.id == id);
+            Ok(QueryResult::ConnectionRecord(record))
+        }
+        Query::ConnectionAttempts { query } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            // Apply whatever the off-lock attempt workers have already
+            // reported, so a read never shows a finished attempt as pending —
+            // the same reason `Query::NetworkShares` drains before answering.
+            //
+            // Publish only when this read actually applied a completion. The
+            // event is invalidation-only and its documented recovery *is* a
+            // read, so publishing on every read would make the loop
+            // read → event → read spin forever with nothing changed (the
+            // share-browse and discovery paths publish from the mutation that
+            // applied, never from the read).
+            if workspace.take_attempt_completions() > 0 {
+                workspace.publish_attempts_changed();
+            }
+            Ok(QueryResult::ConnectionAttempts(connection_attempts_page(
+                workspace, &query,
+            )?))
+        }
+        Query::ConnectionAttempt {
+            attempt,
+            generation,
+        } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            if workspace.take_attempt_completions() > 0 {
+                workspace.publish_attempts_changed();
+            }
+            Ok(QueryResult::ConnectionAttempt(connection_attempt_snapshot(
+                workspace, attempt, generation,
+            )))
+        }
+        Query::ConnectionAttemptSubscribe { attempt } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            // A subscriber that joins the shared transport still owns its own
+            // intent/consent in core's registry; this wire form is the
+            // anonymous one (`Workspace::connection_attempts().subscribe`).
+            let subscribers = workspace
+                .connection_attempts()
+                .subscribe(attempt)
+                .map_err(attempt_query_error)?;
+            Ok(QueryResult::ConnectionAttemptSubscribers {
+                subscribers: subscribers as u64,
+            })
+        }
     }
 }
 
@@ -1954,6 +2018,9 @@ fn connections_snapshot(workspace: &Workspace) -> Result<Vec<ConnectionInfo>> {
 
     let mut out = Vec::with_capacity(saved.len());
     for conn in saved {
+        // The stable record id this row answers with — additive on the wire,
+        // and the address every stable-ID command takes.
+        let record_id = conn.id.clone();
         let info = match conn.kind {
             CoreConnectionKind::Sftp => {
                 let root_for_id = conn.remote_root.as_deref().unwrap_or("/");
@@ -1972,6 +2039,7 @@ fn connections_snapshot(workspace: &Workspace) -> Result<Vec<ConnectionInfo>> {
                 };
 
                 ConnectionInfo {
+                    id: record_id,
                     nickname: conn.nickname,
                     kind: to_api_connection_kind(conn.kind),
                     host: conn.host,
@@ -1999,6 +2067,7 @@ fn connections_snapshot(workspace: &Workspace) -> Result<Vec<ConnectionInfo>> {
                             None => format!("loc:smb:{}", conn.host),
                         });
                 ConnectionInfo {
+                    id: record_id,
                     nickname: conn.nickname,
                     kind: to_api_connection_kind(conn.kind),
                     host: conn.host,
@@ -2024,6 +2093,317 @@ fn to_api_connection_kind(kind: CoreConnectionKind) -> ApiConnectionKind {
         CoreConnectionKind::Sftp => ApiConnectionKind::Sftp,
         CoreConnectionKind::Smb => ApiConnectionKind::Smb,
     }
+}
+
+/// Map the attempt registry's own refusal onto [`CoreError`].
+///
+/// A thin delegate to the registry module's mapping, so the error a query sees
+/// is byte-identical to the one the same condition produces on a command path
+/// — one classification, not two that can drift.
+fn attempt_query_error(error: ConnectionAttemptError) -> CoreError {
+    crate::workspace::attempt_core_error(error)
+}
+
+/// One bounded page of the attempt registry, or the re-anchoring generation
+/// when the caller's `generation` is stale.
+///
+/// The window is validated **before** anything is read: a `len` above
+/// [`MAX_ATTEMPT_WINDOW`] is refused with the typed bound, so an oversize
+/// request can never allocate the result it asked for (frontend-api spec:
+/// "129 requested terminal attempts → a typed bound error without unbounded
+/// result allocation").
+fn connection_attempts_page(
+    workspace: &Workspace,
+    query: &helm_api::ConnectionAttemptWindow,
+) -> Result<helm_api::ConnectionAttemptsResult> {
+    let len = query.len.unwrap_or(MAX_ATTEMPT_WINDOW_DEFAULT);
+    let attempts = workspace.connection_attempts();
+    let generation = attempts.generation();
+    if let Some(expected) = query.generation {
+        if expected != generation {
+            return Ok(helm_api::ConnectionAttemptsResult::ReAnchor { generation });
+        }
+    }
+    attempts
+        .check_window(len as usize)
+        .map_err(attempt_query_error)?;
+    let pending = attempts.pending();
+    let retained = attempts.terminal();
+    let terminal_total = retained.len();
+    let offset = query.offset as usize;
+    let terminal: Vec<_> = retained
+        .into_iter()
+        .skip(offset)
+        .take(len as usize)
+        .map(|attempt| terminal_attempt_snapshot(workspace, generation, attempt))
+        .collect();
+    Ok(helm_api::ConnectionAttemptsResult::Window(
+        helm_api::ConnectionAttemptsWindow {
+            generation,
+            pending: pending
+                .into_iter()
+                .map(|attempt| pending_attempt_snapshot(generation, attempt))
+                .collect(),
+            terminal,
+            offset: query.offset,
+            len,
+            terminal_total: terminal_total as u32,
+            pending_total: attempts.pending_count() as u32,
+            truncated: attempts.evicted_terminal_count() > 0,
+        },
+    ))
+}
+
+/// One attempt as a caller observes it, addressed by its caller-named id.
+///
+/// A `generation` the registry has moved past still answers — with the current
+/// snapshot and the current generation — because a stale read is a normal race
+/// on a polling path, not a failure. An id that is neither pending nor
+/// retained is the same: absence is data, so a frontend that polls a settled
+/// attempt keeps working.
+fn connection_attempt_snapshot(
+    workspace: &Workspace,
+    attempt: u64,
+    generation: Option<u64>,
+) -> Option<helm_api::ConnectionAttemptSnapshot> {
+    let attempts = workspace.connection_attempts();
+    let registry_generation = attempts.generation();
+    // A single-attempt read is not filtered by `generation`: stale *or*
+    // future, the answer is the current snapshot plus the current
+    // `registry_generation` the caller re-anchors on next — that field, not
+    // this request, is the re-anchoring value (see `Query::ConnectionAttempt`).
+    let _ = generation;
+    attempts
+        .pending_attempt(attempt)
+        .map(|pending| pending_attempt_snapshot(registry_generation, pending))
+        .or_else(|| {
+            attempts
+                .terminal_attempt(attempt)
+                .map(|terminal| terminal_attempt_snapshot(workspace, registry_generation, terminal))
+        })
+}
+
+fn pending_attempt_snapshot(
+    registry_generation: u64,
+    pending: PendingConnectionAttempt,
+) -> helm_api::ConnectionAttemptSnapshot {
+    helm_api::ConnectionAttemptSnapshot {
+        attempt: pending.attempt,
+        generation: pending.generation,
+        registry_generation,
+        stage: to_api_attempt_stage(pending.stage),
+        endpoint: to_api_attempt_endpoint(&pending.endpoint),
+        action: to_api_attempt_action(pending.action),
+        pending: Some(helm_api::PendingConnectionAttemptInfo {
+            subscribers: pending.subscribers as u64,
+        }),
+        terminal: None,
+    }
+}
+
+fn terminal_attempt_snapshot(
+    workspace: &Workspace,
+    registry_generation: u64,
+    terminal: TerminalConnectionAttempt,
+) -> helm_api::ConnectionAttemptSnapshot {
+    let attempt = terminal.attempt;
+    // The nickname the save claimed, read before `save` is consumed so the
+    // persisted record's stable id can be resolved for the answer.
+    let save_nickname = terminal
+        .save_intent
+        .as_ref()
+        .map(|intent| intent.nickname.clone());
+    helm_api::ConnectionAttemptSnapshot {
+        attempt,
+        generation: terminal.generation,
+        registry_generation,
+        stage: to_api_attempt_stage(terminal.stage),
+        endpoint: to_api_attempt_endpoint(&terminal.endpoint),
+        action: to_api_attempt_action(terminal.action),
+        pending: None,
+        terminal: Some(helm_api::TerminalConnectionAttemptInfo {
+            stage: to_api_attempt_stage(terminal.stage),
+            connection: to_api_connection_outcome(terminal.connection),
+            open: to_api_attempt_open(terminal.open),
+            save: terminal
+                .save
+                .map(|outcome| to_api_save_outcome(workspace, save_nickname.as_deref(), outcome)),
+            keychain: terminal.keychain.map(to_api_keychain_outcome),
+            folder: terminal
+                .folder
+                .map(|folder| helm_api::ConnectionAttemptFolderInfo {
+                    location: safe_display_text(&folder.location),
+                    root: safe_display_text(&folder.root),
+                    unavailable: folder.access.err().map(|reason| safe_display_text(&reason)),
+                }),
+        }),
+    }
+}
+
+fn to_api_attempt_stage(stage: ConnectionAttemptStage) -> helm_api::ConnectionAttemptStage {
+    use helm_api::ConnectionAttemptStage as Wire;
+    match stage {
+        ConnectionAttemptStage::Validating => Wire::Validating,
+        ConnectionAttemptStage::VerifyingHost => Wire::VerifyingHost,
+        ConnectionAttemptStage::CredentialsRequired => Wire::CredentialsRequired,
+        ConnectionAttemptStage::Authenticating => Wire::Authenticating,
+        ConnectionAttemptStage::AwaitingOs => Wire::AwaitingOs,
+        ConnectionAttemptStage::LocatingMount => Wire::LocatingMount,
+        ConnectionAttemptStage::Opening => Wire::Opening,
+        ConnectionAttemptStage::Finished => Wire::Finished,
+    }
+}
+
+fn to_api_attempt_action(action: ConnectionAttemptAction) -> helm_api::ConnectionAttemptAction {
+    match action {
+        ConnectionAttemptAction::ConnectAndOpen => {
+            helm_api::ConnectionAttemptAction::ConnectAndOpen
+        }
+        ConnectionAttemptAction::SaveOnly => helm_api::ConnectionAttemptAction::SaveOnly,
+    }
+}
+
+fn to_api_attempt_open(open: ConnectionAttemptOpen) -> helm_api::ConnectionAttemptOpen {
+    match open {
+        ConnectionAttemptOpen::NotRequested => helm_api::ConnectionAttemptOpen::NotRequested,
+        ConnectionAttemptOpen::Navigated => helm_api::ConnectionAttemptOpen::Navigated,
+        ConnectionAttemptOpen::IntentStale => helm_api::ConnectionAttemptOpen::IntentStale,
+        ConnectionAttemptOpen::NotConnected => helm_api::ConnectionAttemptOpen::NotConnected,
+    }
+}
+
+/// The endpoint half of an attempt snapshot.
+///
+/// Secret-free by construction — [`ConnectionEndpoint`] has no credential field
+/// at all — and every string is sanitized here for the same reason an error
+/// message is: the values came off the wire from a caller, so a URL user-info
+/// smuggled into a host or a start folder must not round-trip back out as
+/// display text.
+fn to_api_attempt_endpoint(endpoint: &ConnectionEndpoint) -> helm_api::ConnectionEndpointInfo {
+    helm_api::ConnectionEndpointInfo {
+        kind: match endpoint.kind {
+            ConnectionAttemptKind::Sftp => helm_api::ConnectionAttemptKind::Sftp,
+            ConnectionAttemptKind::Smb => helm_api::ConnectionAttemptKind::Smb,
+        },
+        host: safe_display_text(&endpoint.host),
+        port: endpoint.port,
+        username: safe_display_text(&endpoint.username),
+        remote_root: non_empty_display(&endpoint.remote_root),
+        share: non_empty_display(&endpoint.share),
+    }
+}
+
+fn to_api_connection_outcome(
+    connection: std::result::Result<String, ConnectionAttemptFailure>,
+) -> helm_api::ConnectionOutcome {
+    match connection {
+        Ok(location) => helm_api::ConnectionOutcome::Connected {
+            location: safe_display_text(&location),
+        },
+        Err(failure) => helm_api::ConnectionOutcome::Failed {
+            failure: to_api_attempt_failure_kind(&failure),
+            reason: safe_display_text(&attempt_failure_reason(&failure)),
+        },
+    }
+}
+
+fn to_api_attempt_failure_kind(
+    failure: &ConnectionAttemptFailure,
+) -> helm_api::ConnectionAttemptFailureKind {
+    use helm_api::ConnectionAttemptFailureKind as Wire;
+    match failure {
+        ConnectionAttemptFailure::CredentialsRequired { .. } => Wire::CredentialsRequired,
+        ConnectionAttemptFailure::Provider(_) | ConnectionAttemptFailure::ProviderTyped(_) => {
+            Wire::Provider
+        }
+        ConnectionAttemptFailure::OsMount(_) => Wire::OsMount,
+        ConnectionAttemptFailure::OsMountMissing { .. } => Wire::OsMountMissing,
+        ConnectionAttemptFailure::AmbiguousMount { .. } => Wire::AmbiguousMount,
+        ConnectionAttemptFailure::NotConnected => Wire::NotConnected,
+        ConnectionAttemptFailure::Deadline => Wire::Deadline,
+        ConnectionAttemptFailure::Cancelled => Wire::Cancelled,
+    }
+}
+
+/// The human-readable half of a typed connect failure.
+///
+/// Rendered from the failure's own data, never from a stored message that could
+/// contain a credential: a `CredentialsRequired` failure names the account, and
+/// a provider failure carries only its own reason text (sanitized by the
+/// caller). A provider's `VfsError` is rendered through `Debug` because
+/// `VfsError` has no `Display` — its fields are hosts, paths and op names, and
+/// the result still passes through [`safe_display_text`].
+fn attempt_failure_reason(failure: &ConnectionAttemptFailure) -> String {
+    match failure {
+        ConnectionAttemptFailure::CredentialsRequired { account } => {
+            format!("no credential for {account}")
+        }
+        ConnectionAttemptFailure::Provider(message) => message.clone(),
+        ConnectionAttemptFailure::ProviderTyped(err) => format!("{err:?}"),
+        ConnectionAttemptFailure::OsMount(message) => message.clone(),
+        ConnectionAttemptFailure::OsMountMissing { host, share, .. } => {
+            format!("the OS mount of {host}/{share} finished without a matching location")
+        }
+        ConnectionAttemptFailure::AmbiguousMount { host, share, .. } => {
+            format!("more than one mount matches {host}/{share}")
+        }
+        ConnectionAttemptFailure::NotConnected => {
+            "the connection attempt never tried to connect".to_owned()
+        }
+        ConnectionAttemptFailure::Deadline => {
+            "the connection attempt did not finish within its deadline".to_owned()
+        }
+        ConnectionAttemptFailure::Cancelled => {
+            "the connection attempt was cancelled before it finished".to_owned()
+        }
+    }
+}
+
+/// The shortcut-persistence half of a settled attempt.
+///
+/// The store's success text is a fixed marker (`"saved"`), not the record, so
+/// the persisted stable id is read back by the nickname the attempt asked to
+/// save — the group-2 carry-over that an id minted by a save must be
+/// observable. A store that cannot answer reports `Saved { id: None }` — an
+/// explicit "saved, address unknown" — rather than a fabricated empty id that
+/// would send a frontend to `Query::ConnectionRecord { id: "" }`.
+fn to_api_save_outcome(
+    workspace: &Workspace,
+    nickname: Option<&str>,
+    save: std::result::Result<String, String>,
+) -> helm_api::SaveOutcome {
+    match save {
+        Ok(_) => helm_api::SaveOutcome::Saved {
+            id: nickname.and_then(|nickname| workspace.saved_shortcut_id(nickname)),
+        },
+        Err(reason) => helm_api::SaveOutcome::Failed {
+            reason: safe_display_text(&reason),
+        },
+    }
+}
+
+fn to_api_keychain_outcome(keychain: std::result::Result<(), String>) -> helm_api::KeychainOutcome {
+    match keychain {
+        Ok(()) => helm_api::KeychainOutcome::Stored,
+        Err(reason) => helm_api::KeychainOutcome::Failed {
+            reason: safe_display_text(&reason),
+        },
+    }
+}
+
+/// Sanitize one display string, dropping it when nothing usable remains.
+fn non_empty_display(raw: &str) -> Option<String> {
+    let sanitized = safe_display_text(raw);
+    if sanitized.trim().is_empty() {
+        None
+    } else {
+        Some(sanitized)
+    }
+}
+
+/// The one sanitizer every attempt-originated display string goes through.
+fn safe_display_text(raw: &str) -> String {
+    crate::error::sanitize_display_text(raw)
 }
 
 /// Build the [`TabHistory`] answer for `Query::TabHistory` — the active
@@ -2466,6 +2846,9 @@ pub fn to_api_event(tagged: TaggedEvent) -> Option<Event> {
         TaggedEvent::Job { job, generation } => Some(Event::JobUpdated { job, generation }),
         TaggedEvent::LocationsChanged { generation } => {
             Some(Event::LocationsChanged { generation })
+        }
+        TaggedEvent::ConnectionAttemptsChanged { generation } => {
+            Some(Event::ConnectionAttemptsChanged { generation })
         }
     }
 }

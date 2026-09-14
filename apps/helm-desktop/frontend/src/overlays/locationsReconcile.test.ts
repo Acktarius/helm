@@ -6,7 +6,7 @@ vi.mock("../api", () => ({ query: (...args: unknown[]) => query(...args) }));
 vi.mock("../coreCommandGateway", () => ({ execute: vi.fn() }));
 import { createLocationMenuSnapshotRefresh, unprojectedLocationItems } from "./locations";
 const mounted = (id: string, kind: LocationInfo["kind"]): LocationInfo => ({ id, kind, label: id, root: `/${id}`, availability: "Available" });
-const saved: ConnectionInfo = { nickname: "SSH", host: "ssh.test", port: 22, username: "me", kind: "sftp", remote_root: "/", auto_reconnect: false, credential_present: false, location_id: "saved-ssh", connected: false, availability: "Unknown" };
+const saved: ConnectionInfo = { id: "c-fixture-ssh", nickname: "SSH", host: "ssh.test", port: 22, username: "me", kind: "sftp", remote_root: "/", auto_reconnect: false, credential_present: false, location_id: "saved-ssh", connected: false, availability: "Unknown" };
 const network: NetworkShares = { browse_supported: true, truncated: false, servers: [{ host: "nas", label: "nas", address: "smb://nas", truncated: false, shares: [{ host: "nas", share: "Storage", address: "smb://nas/Storage", mounts: [{ location_id: "mount-a", disconnect_supported: true }], saved_nicknames: [] }, { host: "nas", share: "Public", address: "smb://nas/Public", mounts: [{ location_id: "mount-b", disconnect_supported: true }], saved_nicknames: [] }] }] };
 beforeEach(() => { query.mockReset(); });
 it("disconnect then Back cannot resurrect a mount and preserves sibling/local/SFTP rows", async () => {

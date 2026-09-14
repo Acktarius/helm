@@ -339,6 +339,66 @@ pub enum CoreError {
     /// failed for an I/O reason other than "file missing" on list.
     #[error("connections store I/O error: {0}")]
     ConnectionsIo(String),
+    /// Every connection-attempt admission slot is taken by work still in
+    /// flight, so this begin is refused.
+    ///
+    /// Its own variant rather than the [`Self::InvalidArguments`] text this
+    /// used to be: the caller's arguments were fine, the registry was full, and
+    /// a frontend must branch on the condition (wait for one to finish) instead
+    /// of matching a message. In-flight attempts are never evicted to make
+    /// room.
+    #[error("at most {limit} connection attempts can be pending at once; wait for one to finish")]
+    ConnectionAttemptBusy {
+        /// The cap that was reached ([`crate::workspace::MAX_PENDING_ATTEMPTS`]).
+        limit: usize,
+    },
+    /// A different, incompatible mutation of one endpoint is already in
+    /// flight, so this begin is refused rather than overlapped.
+    ///
+    /// Distinct from [`Self::ConnectionAttemptBusy`]: the registry is not full,
+    /// this endpoint is serialized. `endpoint` names the identity already being
+    /// mutated, so a frontend can say what to wait for instead of reporting a
+    /// slot count that was never reached.
+    #[error(
+        "endpoint {endpoint} already has a connection attempt in flight; wait for it to finish"
+    )]
+    ConnectionAttemptEndpointBusy {
+        /// The endpoint identity already being mutated.
+        endpoint: String,
+    },
+    /// An addressed connection attempt is neither pending nor retained.
+    ///
+    /// Distinct from [`Self::InvalidArguments`]: the request shape was fine,
+    /// the id simply names no live attempt.
+    #[error("no connection attempt is recorded under id {attempt}")]
+    ConnectionAttemptNotFound {
+        /// The unknown attempt id.
+        attempt: u64,
+    },
+    /// One connection attempt already serves its full subscriber complement.
+    #[error("connection attempt {attempt} already serves {limit} subscribers")]
+    ConnectionAttemptSubscriberLimit {
+        /// The attempt that is full.
+        attempt: u64,
+        /// The cap that was reached
+        /// ([`crate::workspace::MAX_ATTEMPT_SUBSCRIBERS`]).
+        limit: usize,
+    },
+    /// A connection-attempt query asked for more rows than
+    /// [`crate::workspace::MAX_ATTEMPT_WINDOW`].
+    #[error("connection-attempt window {requested} exceeds the maximum of {max}")]
+    ConnectionAttemptWindowTooLarge {
+        /// What the caller asked for.
+        requested: usize,
+        /// The largest accepted request.
+        max: usize,
+    },
+    /// The operating system refused the connection-attempt worker thread.
+    #[error("could not start the connection worker: {reason}")]
+    ConnectionAttemptWorkerSpawn {
+        /// The operating system's own refusal text.
+        reason: String,
+    },
     /// `find.cancel` / `find.jump` / `find.feed_to_listbox` with no active
     /// [`crate::FindSession`] on the workspace.
     #[error("no find session is active")]
@@ -644,15 +704,190 @@ pub type Result<T> = std::result::Result<T, CoreError>;
 /// one".
 impl From<CoreError> for helm_api::ApiError {
     fn from(err: CoreError) -> Self {
-        let reason = err.to_string();
+        let reason = sanitize_display_text(&err.to_string());
         let (kind, target, action) = classify(&err);
         helm_api::ApiError {
             kind,
-            target,
+            target: target.as_deref().map(sanitize_display_text),
             reason,
-            action: action.map(str::to_owned),
+            action: action.map(sanitize_display_text),
         }
     }
+}
+
+/// Sanitize text that a frontend will display: neutralize control characters,
+/// redact URL user-info, and redact credential-looking assignments.
+///
+/// # Why this is not "just a message"
+/// A provider, an OS opener or a credential store can put anything into its
+/// error text, and some of those things are secrets: a hand-typed
+/// `sftp://user:password@host/path`, a `mount.cifs -o password=…` line an
+/// opener echoed back, a store diagnostic that inlined the value it rejected.
+/// That text reaches a frontend as [`helm_api::ApiError::reason`], so it is
+/// sanitized at the one boundary every core failure crosses rather than at
+/// each of a hundred call sites.
+///
+/// What it does, in order:
+/// 1. Every control character (`U+0000..=U+001F`, `U+007F`) becomes a space —
+///    a display-text guarantee, so a raw `\n`/`\r`/ESC cannot forge output or
+///    drive a terminal escape from a server-controlled string.
+/// 2. `scheme://user:secret@host` user-info is replaced by
+///    `scheme://REDACTED@host`.
+/// 3. `key = value` for a credential-shaped `key` (`password`, `passwd`,
+///    `pass`, `secret`, `token`, `credential`) is replaced by
+///    `key = REDACTED`, covering `password=…`, `--password …` and
+///    `-o password = …` spellings.
+///
+/// It never rewrites anything else, so ordinary diagnostic text (paths,
+/// host names, provider messages) crosses unchanged.
+pub fn sanitize_display_text(raw: &str) -> String {
+    let neutralized: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let userinfo = redact_url_userinfo(&neutralized);
+    redact_credential_assignments(&userinfo)
+}
+
+/// Credential-shaped key names, lowercased, that [`sanitize_display_text`]
+/// redacts a following value for.
+const CREDENTIAL_KEYS: [&str; 6] = [
+    "password",
+    "passwd",
+    "pass",
+    "secret",
+    "token",
+    "credential",
+];
+
+/// `scheme://user:secret@host` → `scheme://REDACTED@host`.
+fn redact_url_userinfo(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(scheme_at) = rest.find("://") {
+        let after_scheme = scheme_at + 3;
+        out.push_str(&rest[..after_scheme]);
+        let tail = &rest[after_scheme..];
+        // The user-info ends at the authority's `@` — whatever `@` appears
+        // before the first `/`, `?`, `#` or whitespace.
+        let authority_end = tail
+            .find(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#'))
+            .unwrap_or(tail.len());
+        let authority = &tail[..authority_end];
+        match authority.find('@') {
+            Some(at) => {
+                out.push_str("REDACTED@");
+                out.push_str(&authority[at + 1..]);
+            }
+            None => out.push_str(authority),
+        }
+        rest = &tail[authority_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `password = hunter2` → `password = REDACTED` (also `password=hunter2`,
+/// `--password hunter2`).
+fn redact_credential_assignments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    let bytes = text.as_bytes();
+    'outer: while cursor < text.len() {
+        let Some((start, key_len)) = credential_key_at(text, cursor) else {
+            let ch = text[cursor..].chars().next().unwrap_or(' ');
+            out.push(ch);
+            cursor += ch.len_utf8();
+            continue;
+        };
+        out.push_str(&text[cursor..start]);
+        out.push_str(&text[start..start + key_len]);
+        let mut probe = start + key_len;
+        // Skip the separator: `=`, `:`, whitespace, optionally repeated, plus
+        // any leading dashes of a `--password` spelling already inside `key`.
+        let mut separator_seen = false;
+        while probe < bytes.len() {
+            match bytes[probe] {
+                b'=' | b':' => {
+                    separator_seen = true;
+                    probe += 1;
+                }
+                b' ' | b'\t' => probe += 1,
+                _ => break,
+            }
+        }
+        // A flag spelling (`--password hunter2`, `mount -o pass Hunter2`)
+        // separates its value with whitespace rather than `=`, so a key that
+        // arrived as a flag counts the whitespace as the separator. A bare
+        // word (`password required`) still has no value to hide.
+        let is_flag = credential_key_is_flag(text, start);
+        if !separator_seen && !is_flag {
+            out.push_str(&text[start + key_len..probe]);
+            cursor = probe;
+            continue 'outer;
+        }
+        if !separator_seen && probe == start + key_len {
+            // A flag at the very end of the text has no value at all.
+            cursor = probe;
+            continue 'outer;
+        }
+        out.push_str(&text[start + key_len..probe]);
+        out.push_str("REDACTED");
+        // Consume the value: to the next whitespace, or to the end when the
+        // value was quoted (a quoted secret may contain spaces).
+        if probe < bytes.len() && matches!(bytes[probe], b'"' | b'\'') {
+            let quote = bytes[probe];
+            probe += 1;
+            while probe < bytes.len() && bytes[probe] != quote {
+                probe += 1;
+            }
+            probe = (probe + 1).min(bytes.len());
+        } else {
+            while probe < bytes.len() && !matches!(bytes[probe], b' ' | b'\t' | b',' | b';') {
+                probe += 1;
+            }
+        }
+        cursor = probe;
+    }
+    out
+}
+
+/// The credential-shaped key starting at `at`, if one does, as
+/// `(start_of_key, key_len)` — including a leading `-`/`--` of a flag
+/// spelling.
+fn credential_key_at(text: &str, at: usize) -> Option<(usize, usize)> {
+    let rest = &text[at..];
+    let (start, word_start) = if rest.starts_with("--") {
+        (at, at + 2)
+    } else if rest.starts_with('-') {
+        (at, at + 1)
+    } else {
+        (at, at)
+    };
+    // A key must begin a word: the character before it is not alphanumeric.
+    if start > 0 {
+        let prev = text[..start].chars().next_back()?;
+        if prev.is_alphanumeric() || prev == '_' {
+            return None;
+        }
+    }
+    let tail = &text[word_start..];
+    let word_len = tail
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(tail.len());
+    let word = tail[..word_len].to_ascii_lowercase();
+    if CREDENTIAL_KEYS.contains(&word.as_str()) {
+        Some((start, word_start - start + word_len))
+    } else {
+        None
+    }
+}
+
+/// True when the key at `start` was written as a flag (`--password`,
+/// `-passwd`), whose value is whitespace-separated (`--password hunter2`)
+/// rather than assigned (`password=hunter2`).
+fn credential_key_is_flag(text: &str, start: usize) -> bool {
+    text[start..].starts_with('-')
 }
 
 /// Convert a [`crate::SettingsError`] into a [`CoreError`] — one arm per
@@ -1003,6 +1238,51 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::ConnectionsIo,
             None,
             Some("check the connections file path and permissions"),
+        ),
+        // The three attempt outcomes get typed kinds, never the
+        // `InvalidArguments` text they used to borrow: a caller must branch on
+        // admission overflow vs. an oversize window vs. an unknown id without
+        // parsing `reason` (frontend-api spec: "a typed bound error occurs
+        // without unbounded result allocation").
+        CoreError::ConnectionAttemptBusy { limit } => (
+            Kind::Busy {
+                limit: u32::try_from(*limit).unwrap_or(u32::MAX),
+            },
+            None,
+            Some("wait for a pending connection attempt to finish, then retry"),
+        ),
+        CoreError::ConnectionAttemptEndpointBusy { endpoint } => (
+            Kind::ConnectionAttemptEndpointBusy {
+                endpoint: endpoint.clone(),
+            },
+            Some(endpoint.clone()),
+            Some("wait for the in-flight attempt on this endpoint to finish, then retry"),
+        ),
+        CoreError::ConnectionAttemptNotFound { attempt } => (
+            Kind::ConnectionAttemptNotFound { attempt: *attempt },
+            Some(attempt.to_string()),
+            Some("re-read Query::ConnectionAttempts for the current attempt ids"),
+        ),
+        CoreError::ConnectionAttemptSubscriberLimit { attempt, limit } => (
+            Kind::ConnectionAttemptSubscriberLimit {
+                attempt: *attempt,
+                limit: u32::try_from(*limit).unwrap_or(u32::MAX),
+            },
+            Some(attempt.to_string()),
+            Some("follow the attempt that already holds it instead of subscribing again"),
+        ),
+        CoreError::ConnectionAttemptWindowTooLarge { requested, max } => (
+            Kind::WindowLenExceeded {
+                requested: u32::try_from(*requested).unwrap_or(u32::MAX),
+                max: u32::try_from(*max).unwrap_or(u32::MAX),
+            },
+            None,
+            Some("request at most the maximum attempt window, paging with offset"),
+        ),
+        CoreError::ConnectionAttemptWorkerSpawn { .. } => (
+            Kind::ConnectionAttemptWorkerSpawn,
+            None,
+            Some("retry the connection attempt"),
         ),
         CoreError::NoFindSession => (
             Kind::NoFindSession,
@@ -1550,6 +1830,19 @@ mod tests {
             CoreError::SessionUnknownActiveSide("middle".into()),
             CoreError::SessionIo("no session store configured".into()),
             CoreError::KeymapIo("denied".into()),
+            // The attempt refusals are their own kinds, never one shared
+            // "attempts failed" bucket: an admission overflow, a full
+            // subscriber list, an unknown id and a refused worker are four
+            // different conditions with four different recoveries.
+            CoreError::ConnectionAttemptBusy { limit: 32 },
+            CoreError::ConnectionAttemptSubscriberLimit {
+                attempt: 7,
+                limit: 32,
+            },
+            CoreError::ConnectionAttemptNotFound { attempt: 7 },
+            CoreError::ConnectionAttemptWorkerSpawn {
+                reason: "resource temporarily unavailable".into(),
+            },
         ];
 
         let kinds: Vec<helm_api::ApiErrorKind> = samples
@@ -1561,6 +1854,112 @@ mod tests {
             distinct.len(),
             kinds.len(),
             "every CoreError variant sampled here must map to a distinct ApiErrorKind, got: {kinds:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod sanitize_tests {
+    use super::sanitize_display_text;
+
+    /// A secret that appears ONLY in error text must not reach the wire. The
+    /// positive control (`the value is present before sanitizing`) is what
+    /// makes the negative assertion meaningful.
+    const SECRET: &str = "sup3r-secret-xyzzy";
+
+    #[test]
+    fn url_userinfo_never_survives_sanitizing() {
+        let raw = format!(
+            "gvfs mount failed for smb://alice:{SECRET}@nas.local/Public: permission denied"
+        );
+        assert!(
+            raw.contains(SECRET),
+            "fixture sanity: the raw text really carries the secret"
+        );
+        let sanitized = sanitize_display_text(&raw);
+        assert!(
+            !sanitized.contains(SECRET),
+            "URL user-info must be redacted, got: {sanitized}"
+        );
+        assert!(
+            sanitized.contains("REDACTED@nas.local/Public"),
+            "the host and path must survive redaction, got: {sanitized}"
+        );
+    }
+
+    #[test]
+    fn credential_assignments_are_redacted_in_every_spelling() {
+        for raw in [
+            format!("mount failed: password={SECRET}"),
+            format!("mount failed: --password {SECRET}"),
+            format!("mount failed: password = {SECRET}"),
+            format!("store rejected passwd: '{SECRET}'"),
+            format!("token={SECRET}; retry"),
+            format!("credential = {SECRET}"),
+        ] {
+            assert!(raw.contains(SECRET), "fixture sanity: {raw}");
+            let sanitized = sanitize_display_text(&raw);
+            assert!(
+                !sanitized.contains(SECRET),
+                "a credential assignment must be redacted, got: {sanitized}"
+            );
+            assert!(
+                sanitized.contains("REDACTED"),
+                "the redaction must be visible rather than silent, got: {sanitized}"
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_diagnostic_text_crosses_unchanged() {
+        // The sanitizer must not mangle the paths, hosts and op names every
+        // other error already carries.
+        for raw in [
+            "no such file: /home/alice/Documents/report.pdf",
+            "permission denied for nas.local:/media",
+            "the connection attempt was cancelled before it finished",
+            "connection `nas` supplies record id `c0123` on create",
+        ] {
+            assert_eq!(
+                sanitize_display_text(raw),
+                raw,
+                "ordinary text must survive sanitizing"
+            );
+        }
+    }
+
+    #[test]
+    fn control_characters_are_neutralized() {
+        let raw = "listing failed\r\ninjected: \u{1b}[31mred\u{1b}[0m\tend";
+        let sanitized = sanitize_display_text(raw);
+        assert!(
+            !sanitized.chars().any(|character| character.is_control()),
+            "a control character must never reach display text, got: {sanitized:?}"
+        );
+        assert!(
+            sanitized.contains("listing failed") && sanitized.contains("injected"),
+            "the text itself must survive, got: {sanitized}"
+        );
+    }
+
+    /// The conversion every core failure crosses applies the sanitizer, so a
+    /// `VfsError` whose message echoed a credential cannot leak it through
+    /// `ApiError::reason`.
+    #[test]
+    fn api_error_reason_is_sanitized() {
+        let err = crate::CoreError::Vfs(helm_vfs::VfsError::Other {
+            message: format!("connect failed: sftp://alice:{SECRET}@nas.local/"),
+        });
+        let api: helm_api::ApiError = err.into();
+        assert!(
+            !api.reason.contains(SECRET),
+            "the wire reason must be sanitized, got: {}",
+            api.reason
+        );
+        let encoded = serde_json::to_string(&api).expect("ApiError serializes");
+        assert!(
+            !encoded.contains(SECRET),
+            "the serialized failure must not carry the secret: {encoded}"
         );
     }
 }

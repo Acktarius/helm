@@ -19,6 +19,10 @@ expression: rendered
     "query",
     "query_result_chord_resolution",
     "query_result_commands",
+    "query_result_connection_attempt",
+    "query_result_connection_attempt_subscribers",
+    "query_result_connection_attempts",
+    "query_result_connection_record",
     "query_result_connections",
     "query_result_context_scope",
     "query_result_cursor_path",
@@ -85,6 +89,18 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_commands": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_connection_attempt": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_connection_attempt_subscribers": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_connection_attempts": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_connection_record": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_connections": {
@@ -855,6 +871,114 @@ expression: rendered
           "type": "string",
           "enum": [
             "ConfirmationRequired"
+          ]
+        },
+        {
+          "description": "A connection-attempt admission was refused because every [`MAX_CONNECTION_ATTEMPT_PENDING`] slot is taken by work still in flight.\n\nDistinct from [`Self::UndoBusy`] (a different busy condition on the undo slot) and from [`Self::Ops`]/[`Self::InvalidArguments`], which is what this condition used to surface as — a string a caller could only parse. In-flight attempts are never evicted to make room, so the recovery is to wait for one to finish, and `limit` names the cap actually reached.",
+          "type": "object",
+          "required": [
+            "Busy"
+          ],
+          "properties": {
+            "Busy": {
+              "type": "object",
+              "required": [
+                "limit"
+              ],
+              "properties": {
+                "limit": {
+                  "description": "The cap that was reached ([`MAX_CONNECTION_ATTEMPT_PENDING`]).",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "A different, incompatible mutation of one endpoint is already in flight, so this begin is refused rather than overlapped.\n\nDistinct from [`Self::Busy`]: the admission cap was **not** reached — `endpoint` names the identity already being mutated. The recovery is to wait for that attempt (or a `Query::ConnectionAttempts` read to see it), not to wait for a free slot.",
+          "type": "object",
+          "required": [
+            "ConnectionAttemptEndpointBusy"
+          ],
+          "properties": {
+            "ConnectionAttemptEndpointBusy": {
+              "type": "object",
+              "required": [
+                "endpoint"
+              ],
+              "properties": {
+                "endpoint": {
+                  "description": "The endpoint identity already being mutated.",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "One connection attempt already serves [`MAX_CONNECTION_ATTEMPT_SUBSCRIBERS`] subscribers, so the next subscriber is refused rather than silently sharing the transport with an unbounded fan-out.",
+          "type": "object",
+          "required": [
+            "ConnectionAttemptSubscriberLimit"
+          ],
+          "properties": {
+            "ConnectionAttemptSubscriberLimit": {
+              "type": "object",
+              "required": [
+                "attempt",
+                "limit"
+              ],
+              "properties": {
+                "attempt": {
+                  "description": "The attempt that is full.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "limit": {
+                  "description": "The cap that was reached.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "An addressed connection attempt is neither pending nor retained.\n\nIts own kind rather than a bare [`Self::InvalidArguments`]: the caller's request shape was fine, the id simply names no live attempt — the recovery is to re-read [`Query::ConnectionAttempts`], not to fix arguments.",
+          "type": "object",
+          "required": [
+            "ConnectionAttemptNotFound"
+          ],
+          "properties": {
+            "ConnectionAttemptNotFound": {
+              "type": "object",
+              "required": [
+                "attempt"
+              ],
+              "properties": {
+                "attempt": {
+                  "description": "The unknown attempt id.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The operating system refused the connection-attempt worker thread.\n\nSeparate from the attempt's own typed connect outcomes: nothing about the endpoint failed, so a frontend must not present it as an authentication or reachability problem.",
+          "type": "string",
+          "enum": [
+            "ConnectionAttemptWorkerSpawn"
           ]
         }
       ]
@@ -2118,6 +2242,479 @@ expression: rendered
         }
       ]
     },
+    "ConnectionAttemptAction": {
+      "description": "What an attempt was asked to do.",
+      "oneOf": [
+        {
+          "description": "Connect the endpoint and, when a still-valid captured intent exists, open the resulting location in it.",
+          "type": "string",
+          "enum": [
+            "connect_and_open"
+          ]
+        },
+        {
+          "description": "Persist one shortcut with **no** network work and no pane change — the editor's \"Save only\" confirmation.",
+          "type": "string",
+          "enum": [
+            "save_only"
+          ]
+        }
+      ]
+    },
+    "ConnectionAttemptFailureKind": {
+      "description": "Machine-readable class of a connect refusal.",
+      "oneOf": [
+        {
+          "description": "A credential must be supplied before the attempt can continue.",
+          "type": "string",
+          "enum": [
+            "credentials_required"
+          ]
+        },
+        {
+          "description": "The provider refused the connection.",
+          "type": "string",
+          "enum": [
+            "provider"
+          ]
+        },
+        {
+          "description": "The bounded OS mount failed and no matching location appeared.",
+          "type": "string",
+          "enum": [
+            "os_mount"
+          ]
+        },
+        {
+          "description": "The mount finished but no matching location is listed.",
+          "type": "string",
+          "enum": [
+            "os_mount_missing"
+          ]
+        },
+        {
+          "description": "More than one mount matches, so the caller must choose one.",
+          "type": "string",
+          "enum": [
+            "ambiguous_mount"
+          ]
+        },
+        {
+          "description": "A Save only request never tried to connect.",
+          "type": "string",
+          "enum": [
+            "not_connected"
+          ]
+        },
+        {
+          "description": "The attempt did not finish inside its own bounded wait.",
+          "type": "string",
+          "enum": [
+            "deadline"
+          ]
+        },
+        {
+          "description": "The subscriber cancelled before the work finished.",
+          "type": "string",
+          "enum": [
+            "cancelled"
+          ]
+        }
+      ]
+    },
+    "ConnectionAttemptFolderInfo": {
+      "description": "The target-folder half of a settled attempt: a denied folder is a folder failure, never an offline endpoint.",
+      "type": "object",
+      "required": [
+        "location",
+        "root"
+      ],
+      "properties": {
+        "location": {
+          "description": "Connected location the folder belongs to.",
+          "type": "string"
+        },
+        "root": {
+          "description": "The folder that was asked for.",
+          "type": "string"
+        },
+        "unavailable": {
+          "description": "Sanitized reason the folder refuses, when it does.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "ConnectionAttemptKind": {
+      "description": "Which protocol a connection attempt speaks. Wire mirror of `helm_core::ConnectionAttemptKind`.",
+      "oneOf": [
+        {
+          "description": "SSH/SFTP endpoint, authenticated by Helm with an explicit or stored password.",
+          "type": "string",
+          "enum": [
+            "sftp"
+          ]
+        },
+        {
+          "description": "SMB endpoint, authenticated by the operating system. Helm never passes a password.",
+          "type": "string",
+          "enum": [
+            "smb"
+          ]
+        }
+      ]
+    },
+    "ConnectionAttemptOpen": {
+      "description": "The navigation half of a settled attempt.",
+      "oneOf": [
+        {
+          "description": "No pane was named, so there was nothing to navigate.",
+          "type": "string",
+          "enum": [
+            "not_requested"
+          ]
+        },
+        {
+          "description": "The captured tab was navigated to the connected location.",
+          "type": "string",
+          "enum": [
+            "navigated"
+          ]
+        },
+        {
+          "description": "The connection succeeded but the captured tab had moved, closed or been superseded — catalogue truth landed, navigation did not.",
+          "type": "string",
+          "enum": [
+            "intent_stale"
+          ]
+        },
+        {
+          "description": "The connection never produced a location to open.",
+          "type": "string",
+          "enum": [
+            "not_connected"
+          ]
+        }
+      ]
+    },
+    "ConnectionAttemptSnapshot": {
+      "description": "One connection attempt as a caller observes it, pending or settled.\n\n`pending` and `terminal` are mutually exclusive halves: while the attempt is in flight only the pending half is present; once it has an outcome only the terminal half is. The typed [`Self::stage`] and the separate connect/open/save/keychain/folder halves are what let a frontend tell \"connected but not saved\" from \"not connected\" without parsing a message (frontend-api spec, \"Attempt result\").",
+      "type": "object",
+      "required": [
+        "action",
+        "attempt",
+        "endpoint",
+        "generation",
+        "registry_generation",
+        "stage"
+      ],
+      "properties": {
+        "action": {
+          "description": "`\"connect_and_open\"` / `\"save_only\"` — what the attempt was asked to do.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ConnectionAttemptAction"
+            }
+          ]
+        },
+        "attempt": {
+          "description": "Caller-named attempt id this snapshot describes.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "endpoint": {
+          "description": "Non-secret endpoint context (`kind`/`host`/`port`/`username`, plus `remote_root` or `share`). A password is never part of this payload — the only secret-bearing field on the whole contract is `connections.attempt.begin`'s command argument.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ConnectionEndpointInfo"
+            }
+          ]
+        },
+        "generation": {
+          "description": "Monotonic generation the attempt carried when it was admitted.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "pending": {
+          "description": "The pending half, while the attempt is in flight. `None` once it has a terminal outcome.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PendingConnectionAttemptInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "registry_generation": {
+          "description": "Current workspace attempt-registry generation — the value to page against, always present so a stale read can re-anchor.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "stage": {
+          "description": "Typed stage, never text to parse.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ConnectionAttemptStage"
+            }
+          ]
+        },
+        "terminal": {
+          "description": "The terminal half, once the attempt settled. `None` while pending.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TerminalConnectionAttemptInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "ConnectionAttemptStage": {
+      "description": "The typed stage a pending attempt is in.\n\nA frontend reads this value; it never parses a message or invents a percentage (`design.md` decision 2).",
+      "oneOf": [
+        {
+          "description": "Arguments and endpoint shape are being checked.",
+          "type": "string",
+          "enum": [
+            "validating"
+          ]
+        },
+        {
+          "description": "The server's identity is being checked before any credential is used.",
+          "type": "string",
+          "enum": [
+            "verifying_host"
+          ]
+        },
+        {
+          "description": "A credential must be supplied before the attempt can continue.",
+          "type": "string",
+          "enum": [
+            "credentials_required"
+          ]
+        },
+        {
+          "description": "Credentials are being presented to the endpoint.",
+          "type": "string",
+          "enum": [
+            "authenticating"
+          ]
+        },
+        {
+          "description": "A bounded OS mount is running and is being waited on outside the lock.",
+          "type": "string",
+          "enum": [
+            "awaiting_os"
+          ]
+        },
+        {
+          "description": "The OS work finished and the matching mount is being located.",
+          "type": "string",
+          "enum": [
+            "locating_mount"
+          ]
+        },
+        {
+          "description": "The connected location is being registered and navigated to.",
+          "type": "string",
+          "enum": [
+            "opening"
+          ]
+        },
+        {
+          "description": "The attempt has a terminal outcome.",
+          "type": "string",
+          "enum": [
+            "finished"
+          ]
+        }
+      ]
+    },
+    "ConnectionAttemptWindow": {
+      "description": "One bounded attempt-window request.",
+      "type": "object",
+      "properties": {
+        "generation": {
+          "description": "Registry generation the caller last saw, when re-anchoring matters.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "len": {
+          "description": "Terminal attempts requested; absent means [`CONNECTION_ATTEMPT_DEFAULT_WINDOW`], zero means counts only.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "offset": {
+          "description": "First retained terminal attempt to return.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "ConnectionAttemptsResult": {
+      "description": "The bounded attempt list answer to [`Query::ConnectionAttempts`].\n\n`ReAnchor` is data, not an error: a caller whose `generation` is stale still needs a current value to page against, exactly as [`CatalogueResult::ReAnchor`] documents for the network catalogue.",
+      "oneOf": [
+        {
+          "description": "The requested window, plus the current registry generation.",
+          "type": "object",
+          "required": [
+            "generation",
+            "len",
+            "offset",
+            "pending",
+            "pending_total",
+            "status",
+            "terminal",
+            "terminal_total",
+            "truncated"
+          ],
+          "properties": {
+            "generation": {
+              "description": "Registry generation this page was taken at.",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "len": {
+              "description": "The `len` this page was taken with (the requested value, or [`CONNECTION_ATTEMPT_DEFAULT_WINDOW`] when none was given).",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "offset": {
+              "description": "Offset this page starts at within the retained terminal attempts.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "pending": {
+              "description": "Every pending attempt, oldest first. Bounded by core's admission cap.",
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ConnectionAttemptSnapshot"
+              }
+            },
+            "pending_total": {
+              "description": "Pending attempts in total — equals `pending.len()`, reported so a caller reads its bound instead of inferring one.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "window"
+              ]
+            },
+            "terminal": {
+              "description": "The requested page of retained terminal attempts, oldest first.",
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ConnectionAttemptSnapshot"
+              }
+            },
+            "terminal_total": {
+              "description": "Retained terminal attempts in total, before the window.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "truncated": {
+              "description": "Oldest retained terminal outcomes were dropped to stay within core's retention cap, so `terminal_total` is a prefix of what happened.",
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "description": "The caller's generation is stale; re-anchor against this one.",
+          "type": "object",
+          "required": [
+            "generation",
+            "status"
+          ],
+          "properties": {
+            "generation": {
+              "description": "Current generation to page against.",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "re_anchor"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "ConnectionEndpointInfo": {
+      "description": "Non-secret endpoint context of one attempt.",
+      "type": "object",
+      "required": [
+        "host",
+        "kind",
+        "port",
+        "username"
+      ],
+      "properties": {
+        "host": {
+          "description": "Hostname or IP.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "`\"sftp\"` / `\"smb\"`.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ConnectionAttemptKind"
+            }
+          ]
+        },
+        "port": {
+          "description": "TCP port (SFTP; `0` for SMB).",
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "remote_root": {
+          "description": "Sanitized SFTP start folder. `None` when the endpoint has none or the value could not be displayed safely.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "share": {
+          "description": "Sanitized SMB share name. `None` for SFTP.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "username": {
+          "description": "SFTP username (empty for SMB).",
+          "type": "string"
+        }
+      }
+    },
     "ConnectionInfo": {
       "description": "One saved remote connection — answers part of [`Query::Connections`].\n\nNon-secret fields only (nickname, kind, host, port, username, remote root, optional SMB share, auto-reconnect, shared location identity) plus separate availability, connected, and credential-presence facts. Secrets MUST NEVER appear here.",
       "type": "object",
@@ -2127,6 +2724,7 @@ expression: rendered
         "connected",
         "credential_present",
         "host",
+        "id",
         "kind",
         "location_id",
         "nickname",
@@ -2154,6 +2752,10 @@ expression: rendered
           "type": "boolean"
         },
         "host": {
+          "type": "string"
+        },
+        "id": {
+          "description": "Opaque, stable saved-record id — the address `connections.update` / `connections.rename` / `connections.forget` and [`Query::ConnectionRecord`] take.\n\nPersistence identity only, and deliberately **not** [`Self::location_id`]: that one is derived from the endpoint (`user@host:port#root` / `host/share`) and changes when the endpoint does, while this one survives a rename or an endpoint edit (`design.md` decision 1 — the saved-record namespace is distinct from the derived endpoint identity). Additive on the wire: a legacy caller that ignores it keeps working, and nickname-addressed commands remain valid adapters.",
           "type": "string"
         },
         "kind": {
@@ -2205,6 +2807,60 @@ expression: rendered
           "enum": [
             "smb"
           ]
+        }
+      ]
+    },
+    "ConnectionOutcome": {
+      "description": "The connect half of a settled attempt.",
+      "oneOf": [
+        {
+          "description": "The endpoint connected and this location id was registered.",
+          "type": "object",
+          "required": [
+            "location",
+            "outcome"
+          ],
+          "properties": {
+            "location": {
+              "description": "Registered location id to open.",
+              "type": "string"
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "connected"
+              ]
+            }
+          }
+        },
+        {
+          "description": "No location: the typed reason, sanitized.",
+          "type": "object",
+          "required": [
+            "failure",
+            "outcome",
+            "reason"
+          ],
+          "properties": {
+            "failure": {
+              "description": "Machine-readable reason class, never a message to parse.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/ConnectionAttemptFailureKind"
+                }
+              ]
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "failed"
+              ]
+            },
+            "reason": {
+              "description": "Sanitized, human-readable detail.",
+              "type": "string"
+            }
+          }
         }
       ]
     },
@@ -2887,6 +3543,29 @@ expression: rendered
           ],
           "properties": {
             "LocationsChanged": {
+              "type": "object",
+              "required": [
+                "generation"
+              ],
+              "properties": {
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "One connection attempt advanced or settled, or the attempt registry otherwise changed.\n\nGlobal and invalidation-only, exactly like [`Self::LocationsChanged`]: it carries a monotonic registry generation and **nothing else** — no attempt id, no stage, no endpoint, no error text — so a consumer that missed it recovers by reading [`Query::ConnectionAttempts`] (or [`Query::ConnectionAttempt`] for the id it already holds) without the event stream ever becoming load-bearing (ADR-0004).",
+          "type": "object",
+          "required": [
+            "ConnectionAttemptsChanged"
+          ],
+          "properties": {
+            "ConnectionAttemptsChanged": {
               "type": "object",
               "required": [
                 "generation"
@@ -3895,6 +4574,46 @@ expression: rendered
         }
       ]
     },
+    "KeychainOutcome": {
+      "description": "The keychain half of a settled attempt. Never carries the secret.",
+      "oneOf": [
+        {
+          "description": "The credential was written to the OS keychain.",
+          "type": "object",
+          "required": [
+            "outcome"
+          ],
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "stored"
+              ]
+            }
+          }
+        },
+        {
+          "description": "The write failed; sanitized reason, never the value.",
+          "type": "object",
+          "required": [
+            "outcome",
+            "reason"
+          ],
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "failed"
+              ]
+            },
+            "reason": {
+              "description": "Sanitized reason.",
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
     "KeymapPreset": {
       "description": "Keymap preset selection carried by [`KeymapSettingsSnapshot`].\n\nWire-level mirror of `helm_core::KeymapPreset` — see [`SortKey`]'s doc comment for why this is a distinct type rather than a shared one. Serialized with the settings file's own spelling (`helm-default`, `vanilla-tc`).\n\n[`Command::UpdateSettings`] deliberately carries `preset` as a plain `String` instead — see that variant's doc comment.",
       "oneOf": [
@@ -4644,6 +5363,21 @@ expression: rendered
         }
       }
     },
+    "PendingConnectionAttemptInfo": {
+      "description": "The in-flight half of one attempt.",
+      "type": "object",
+      "required": [
+        "subscribers"
+      ],
+      "properties": {
+        "subscribers": {
+          "description": "How many subscribers this shared attempt currently serves.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "Phase": {
       "description": "Execution's sub-phases — wire mirror of `helm_ops::Phase`.",
       "type": "string",
@@ -5336,6 +6070,107 @@ expression: rendered
           ]
         },
         {
+          "description": "One saved record, addressed by its stable id — the read that makes `connections.create`'s result observable.\n\nA created record's id is store-assigned, so a caller that dispatched `connections.create` cannot know what it minted; this answers with the persisted record (id included) and the same derived status flags [`Query::Connections`] reports. `None` when no record carries that id — absence is data here, the same shape [`Query::Job`] documents, because a frontend polling a record it just forgot must not read a refusal as a transport failure. Requires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).",
+          "type": "object",
+          "required": [
+            "ConnectionRecord"
+          ],
+          "properties": {
+            "ConnectionRecord": {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "description": "Stable record id from a create/update answer or [`Query::Connections`].",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "One bounded page over the observable connection attempts — pending first, then a window over the retained terminal outcomes.\n\n`len` defaults to [`CONNECTION_ATTEMPT_DEFAULT_WINDOW`] and is refused above [`CONNECTION_ATTEMPT_MAX_WINDOW`] with [`ApiErrorKind::WindowLenExceeded`] **before** any result allocation (the same discipline [`Query::NetworkCatalogue`] applies to [`CATALOGUE_MAX_LEN`]). A `generation` the workspace no longer shares answers [`ConnectionAttemptsResult::ReAnchor`] — data, not an error, because the caller still needs a generation to read against.\n\nEvery text field is sanitized and no payload carries a password, keychain value or secret-bearing store error.\n\nRequires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).",
+          "type": "object",
+          "required": [
+            "ConnectionAttempts"
+          ],
+          "properties": {
+            "ConnectionAttempts": {
+              "type": "object",
+              "properties": {
+                "query": {
+                  "default": {
+                    "offset": 0
+                  },
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/ConnectionAttemptWindow"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "One attempt, addressed by its caller-named id: its typed stage while pending, or its separate connect/open/save/keychain/folder outcomes once settled.\n\n`generation` is optional and advisory: unlike the windowed query, a single-attempt read is never filtered by it. A value the workspace has moved past *or* one from the future both answer with the current snapshot — the answer carries `registry_generation`, which is always current, so a frontend resynchronizes instead of failing. An id that is neither pending nor retained answers with `attempt: None` — a settled and forgotten attempt is a normal polling outcome, not a refusal.\n\nRequires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).",
+          "type": "object",
+          "required": [
+            "ConnectionAttempt"
+          ],
+          "properties": {
+            "ConnectionAttempt": {
+              "type": "object",
+              "required": [
+                "attempt"
+              ],
+              "properties": {
+                "attempt": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "generation": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Subscribe one more anonymous observer to a pending attempt's shared transport, so a second view can follow work it did not start.\n\n**Not idempotent** and there is no unsubscribe: each call consumes one of [`MAX_CONNECTION_ATTEMPT_SUBSCRIBERS`] slots on that attempt, and the slot is released only when the attempt settles. A frontend must therefore not issue this on every render or poll tick — the 33rd subscriber on one attempt is refused with [`ApiErrorKind::ConnectionAttemptSubscriberLimit`] and can lock real subscribers out. Subscribe once per view of the attempt. An attempt that is not pending is [`ApiErrorKind::ConnectionAttemptNotFound`].\n\nRequires a live workspace.",
+          "type": "object",
+          "required": [
+            "ConnectionAttemptSubscribe"
+          ],
+          "properties": {
+            "ConnectionAttemptSubscribe": {
+              "type": "object",
+              "required": [
+                "attempt"
+              ],
+              "properties": {
+                "attempt": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "One bounded page of the network catalogue for `view` — see [`CatalogueQuery`] / [`CatalogueResult`]. Default 64 rows, maximum [`CATALOGUE_MAX_LEN`], `len: 0` is a count-only read, and an oversize request is refused with [`ApiErrorKind::WindowLenExceeded`] before any source is read. A `generation` the workspace no longer shares answers [`CatalogueResult::ReAnchor`] — data, not an error, because the caller still needs a generation to page against.\n\nPerforms no network or capacity I/O: it reads already-cached facts. Requires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).",
           "type": "object",
           "required": [
@@ -5976,6 +6811,83 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Answers [`Query::ConnectionRecord`] — `None` when no record carries the id (see that query's doc comment for why absence is data).",
+          "type": "object",
+          "required": [
+            "ConnectionRecord"
+          ],
+          "properties": {
+            "ConnectionRecord": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ConnectionInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::ConnectionAttempts`] — a bounded window or a re-anchoring generation.",
+          "type": "object",
+          "required": [
+            "ConnectionAttempts"
+          ],
+          "properties": {
+            "ConnectionAttempts": {
+              "$ref": "#/definitions/ConnectionAttemptsResult"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::ConnectionAttempt`] — the current registry generation plus the attempt, when it exists.\n\n`None` is a successful answer naming absence: an id that is neither pending nor retained (settled and evicted, or never admitted) is a normal polling outcome, and the same shape [`Self::Job`] already uses keeps a caller from mistaking \"gone\" for a failed transport.",
+          "type": "object",
+          "required": [
+            "ConnectionAttempt"
+          ],
+          "properties": {
+            "ConnectionAttempt": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ConnectionAttemptSnapshot"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::ConnectionAttemptSubscribe`] — how many subscribers the shared attempt now serves.",
+          "type": "object",
+          "required": [
+            "ConnectionAttemptSubscribers"
+          ],
+          "properties": {
+            "ConnectionAttemptSubscribers": {
+              "type": "object",
+              "required": [
+                "subscribers"
+              ],
+              "properties": {
+                "subscribers": {
+                  "description": "Subscribers this attempt serves after the subscribe.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Answers [`Query::RenameTargetValidate`] — the identity evidence behind one captured listing row.",
           "type": "object",
           "required": [
@@ -6479,6 +7391,53 @@ expression: rendered
         }
       }
     },
+    "SaveOutcome": {
+      "description": "The shortcut-persistence half of a settled attempt.",
+      "oneOf": [
+        {
+          "description": "The record was persisted.",
+          "type": "object",
+          "required": [
+            "outcome"
+          ],
+          "properties": {
+            "id": {
+              "description": "Stable record id the save minted or replaced. `None` when the save succeeded but the store could not read the id back: a frontend must treat that as \"saved, address unknown\", never poll `Query::ConnectionRecord` with a fabricated empty id.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "saved"
+              ]
+            }
+          }
+        },
+        {
+          "description": "The save failed; the connection itself is unaffected.",
+          "type": "object",
+          "required": [
+            "outcome",
+            "reason"
+          ],
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "failed"
+              ]
+            },
+            "reason": {
+              "description": "Sanitized reason.",
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
     "SelectionSummary": {
       "description": "Bounded whole-selection aggregates for one opaque tab.\n\nThis is the footer/status contract: exact selected and hidden-selected counts, known bytes, and how many selected items still lack a size. It never carries names, ids, or listing rows.",
       "type": "object",
@@ -6876,6 +7835,74 @@ expression: rendered
           ],
           "format": "uint64",
           "minimum": 0.0
+        }
+      }
+    },
+    "TerminalConnectionAttemptInfo": {
+      "description": "The settled half of one attempt: separate connect / open / save / keychain / folder outcomes, so a frontend can tell \"connected but not saved\" from \"not connected\" without parsing a message.\n\nEvery text field here is sanitized (`sanitize_display_text`): control characters are neutralized, URL user-info and credential assignments are redacted, and a secret-bearing store error is reported as an opaque refusal rather than echoed.",
+      "type": "object",
+      "required": [
+        "connection",
+        "open",
+        "stage"
+      ],
+      "properties": {
+        "connection": {
+          "description": "The connect half: the registered location id, or why there is none.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ConnectionOutcome"
+            }
+          ]
+        },
+        "folder": {
+          "description": "The target-folder half, when a captured pane asked for one.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ConnectionAttemptFolderInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "keychain": {
+          "description": "The keychain half, when consent was given. Never a secret value.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/KeychainOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "open": {
+          "description": "The navigation half.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ConnectionAttemptOpen"
+            }
+          ]
+        },
+        "save": {
+          "description": "The shortcut-persistence half, when a save was requested.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SaveOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stage": {
+          "description": "Terminal stage — `Finished` for a completion, or the stage the attempt had reached when it was cancelled or expired.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ConnectionAttemptStage"
+            }
+          ]
         }
       }
     },

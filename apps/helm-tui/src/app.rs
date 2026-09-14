@@ -364,6 +364,7 @@ impl App {
     pub fn handle_events(&mut self, events: impl IntoIterator<Item = ApiEvent>) -> bool {
         let mut jobs = std::collections::HashMap::<JobId, u64>::new();
         let mut saw_listing = false;
+        let mut attempt_notice_changed = false;
         for event in events {
             match event {
                 ApiEvent::JobUpdated { job, generation } => {
@@ -378,6 +379,14 @@ impl App {
                     // The TUI has no discovered-locations view. Keep this
                     // global invalidation separate from listing redraws.
                 }
+                ApiEvent::ConnectionAttemptsChanged { .. } => {
+                    // Invalidation-only, exactly like `LocationsChanged`: the
+                    // manager's status line is what distinguishes a usable mount
+                    // from an unsaved record, so re-read it while it is open.
+                    if self.connections.is_some() {
+                        attempt_notice_changed |= self.refresh_attempt_notice();
+                    }
+                }
             }
         }
         jobs.retain(|job, generation| {
@@ -387,7 +396,7 @@ impl App {
         });
         let search_changed = self.refresh_visible_search();
         if jobs.is_empty() {
-            return saw_listing || search_changed;
+            return saw_listing || search_changed || attempt_notice_changed;
         }
 
         let refreshed = (|| -> Result<(), ApiError> {
@@ -836,6 +845,9 @@ impl App {
                     }
                     self.connections = Some(connections);
                     self.mode = UiMode::Connections;
+                    // The manager shows each record's save/keychain outcome, not
+                    // just the `Query::Connections` row, so read it on open.
+                    self.refresh_attempt_notice();
                 }
                 self.record_outcome(FeedOutcome::Executed { id: id.to_string() })
             }
@@ -1220,12 +1232,16 @@ impl App {
                 if let Some(connections) = self.connections.as_mut() {
                     connections.row_up();
                 }
+                // The status line follows the selected record, so re-read it
+                // rather than leave the previous row's outcome on screen.
+                self.refresh_attempt_notice();
                 FeedOutcome::Ignored
             }
             KeyCode::Down => {
                 if let Some(connections) = self.connections.as_mut() {
                     connections.row_down();
                 }
+                self.refresh_attempt_notice();
                 FeedOutcome::Ignored
             }
             KeyCode::Char('n') => {
@@ -1271,6 +1287,7 @@ impl App {
                 if let Some(connections) = self.connections.as_mut() {
                     connections.apply_result(rows);
                 }
+                self.refresh_attempt_notice();
                 FeedOutcome::Ignored
             }
             Err(error) => {
@@ -1566,6 +1583,7 @@ impl App {
                 if let Some(connections) = self.connections.as_mut() {
                     connections.apply_result(rows);
                 }
+                self.refresh_attempt_notice();
                 self.record_outcome(FeedOutcome::Executed { id: id.into() })
             }
             Err(error) => {
@@ -1576,6 +1594,83 @@ impl App {
                 self.record_outcome(FeedOutcome::Failed { message })
             }
         }
+    }
+
+    /// Re-read the selected record's terminal attempt and install the
+    /// user-visible status it implies.
+    ///
+    /// The frontend-api requirement is that all frontends can distinguish a
+    /// usable mount from an unsaved record. `Query::Connections` carries no
+    /// save/keychain outcome, so the manager reads the bounded attempt window
+    /// and surfaces the failure as a status line instead of looking identical
+    /// to a fully saved record. Returns whether the status changed.
+    fn refresh_attempt_notice(&mut self) -> bool {
+        let Some(connection) = self
+            .connections
+            .as_ref()
+            .and_then(ConnectionManagerState::selected_connection)
+            .cloned()
+        else {
+            return false;
+        };
+        let notice = self.connection_attempt_notice(&connection);
+        self.connections
+            .as_mut()
+            .is_some_and(|manager| manager.apply_attempt_notice(notice))
+    }
+
+    /// The status line the selected record's terminal attempt implies, if any.
+    ///
+    /// Only a *connected* attempt whose save or keychain half failed is worth
+    /// saying out loud: that is the "usable mount, unsaved record" state the
+    /// row would otherwise misreport as fully saved. The terminal half's
+    /// display strings are already sanitized on the way out of core, so the
+    /// manager can render them.
+    fn connection_attempt_notice(
+        &mut self,
+        connection: &helm_api::ConnectionInfo,
+    ) -> Option<String> {
+        let result = self
+            .shell
+            .with_workspace(|ws, registry, keymap| {
+                handle_query(
+                    Some(ws),
+                    registry,
+                    keymap,
+                    Query::ConnectionAttempts {
+                        query: helm_api::ConnectionAttemptWindow::default(),
+                    },
+                )
+            })
+            .ok()?;
+        let QueryResult::ConnectionAttempts(helm_api::ConnectionAttemptsResult::Window(window)) =
+            result
+        else {
+            return None;
+        };
+        // Newest first: the record's latest attempt is the one that describes
+        // its current state.
+        let terminal = window.terminal.into_iter().rev().find_map(|attempt| {
+            let terminal = attempt.terminal?;
+            match &terminal.connection {
+                helm_api::ConnectionOutcome::Connected { location }
+                    if *location == connection.location_id =>
+                {
+                    Some(terminal)
+                }
+                _ => None,
+            }
+        })?;
+        let (state, reason) = match (&terminal.keychain, &terminal.save) {
+            (Some(helm_api::KeychainOutcome::Failed { reason }), _) => {
+                ("password not saved", reason.clone())
+            }
+            (_, Some(helm_api::SaveOutcome::Failed { reason })) => {
+                ("record not saved", reason.clone())
+            }
+            _ => return None,
+        };
+        Some(format!("Connected — {state}: {reason}"))
     }
 
     fn record_connection_failure(&mut self, error: ApiError) -> FeedOutcome {
@@ -3272,9 +3367,18 @@ impl App {
         } else {
             0
         };
+        let notice_height = if projection.notice.is_some() {
+            body.height.saturating_sub(error_height).min(1)
+        } else {
+            0
+        };
         let projection = project_connections(
             connections,
-            ConnectionLayout::for_visible_rows(body.height.saturating_sub(error_height)),
+            ConnectionLayout::for_visible_rows(
+                body.height
+                    .saturating_sub(error_height)
+                    .saturating_sub(notice_height),
+            ),
         );
         if let Some(error) = projection.error.as_deref() {
             let marker = if projection.stale {
@@ -3291,11 +3395,26 @@ impl App {
                 Rect::new(body.x, body.y, body.width, error_height),
             );
         }
+        if let Some(notice) = projection.notice.as_deref() {
+            frame.render_widget(
+                Paragraph::new(format!("[STATUS] {notice}")).style(theme.warning),
+                Rect::new(
+                    body.x,
+                    body.y.saturating_add(error_height),
+                    body.width,
+                    notice_height,
+                ),
+            );
+        }
         let rows_area = Rect::new(
             body.x,
-            body.y.saturating_add(error_height),
+            body.y
+                .saturating_add(error_height)
+                .saturating_add(notice_height),
             body.width,
-            body.height.saturating_sub(error_height),
+            body.height
+                .saturating_sub(error_height)
+                .saturating_sub(notice_height),
         );
         if projection.rows.is_empty() && projection.error.is_none() {
             frame.render_widget(
@@ -6059,7 +6178,7 @@ mod tests {
     }
 
     #[test]
-    fn task_4_1_storage_failure_refreshes_live_mount_before_showing_error() {
+    fn task_4_1_storage_failure_keeps_mount_usable_and_shows_unsaved_status() {
         use std::sync::Arc;
 
         use crossterm::event::{KeyCode, KeyEvent};
@@ -6147,29 +6266,53 @@ mod tests {
 
         let failed = app.handle_key(KeyEvent::from(KeyCode::Enter));
 
-        assert!(matches!(
-            failed,
-            FeedOutcome::Failed { ref message }
-                if message.contains("fixture store refused after write")
-        ));
-        let manager = app.connections.as_ref().expect("manager remains open");
+        // The parameterized connect now runs as a coordinator attempt: the
+        // mount and its `locations.open` succeed on their own, and the keychain
+        // write is a *separate* terminal outcome. A store failure must not undo
+        // the usable mount, so the truthful outcome here is the successful
+        // open — never a Failed that would hide the live mount behind a store
+        // error (frontend-api spec: "all frontends can distinguish usable
+        // mount from unsaved record").
+        assert!(
+            matches!(failed, FeedOutcome::Executed { ref id } if id == "locations.open"),
+            "a keychain store failure must leave the refreshed live mount usable, got {failed:?}"
+        );
+
+        // The distinction must be *visible in the frontend*, not only in core
+        // state: reopening the manager shows a status line naming the usable
+        // mount whose store write failed, so an operator can tell it apart from
+        // a fully saved record (frontend-api spec: "all frontends can
+        // distinguish usable mount from unsaved record").
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+        let manager = app
+            .connections
+            .as_ref()
+            .expect("manager reopens on the live mount");
         assert!(manager.prompt.is_none(), "submitted secret must be dropped");
-        assert!(manager.connections()[0].connected);
-        assert!(manager.connections()[0].credential_present);
-        let location_id = manager.connections()[0].location_id.clone();
+        let projection = project_connections(manager, ConnectionLayout::for_size(100, 16));
+        let notice = projection
+            .notice
+            .expect("the unsaved-record status must be visible in the manager");
+        assert!(
+            notice.contains("Connected — password not saved"),
+            "the manager must say the mount is usable but the password was not saved, got {notice:?}"
+        );
+        assert!(
+            notice.contains("fixture store refused after write"),
+            "the visible status must carry the store's own refusal, got {notice:?}"
+        );
+        let refreshed = manager
+            .connections()
+            .iter()
+            .find(|connection| connection.nickname == "store-fails-after-mount")
+            .expect("the saved record is listed after the store failure");
+        assert!(refreshed.connected, "the live mount stays usable");
+        assert!(refreshed.credential_present);
+        let location_id = refreshed.location_id.clone();
         assert!(app.shell.with_workspace(|ws, _, _| ws
             .list_locations(false)
             .iter()
             .any(|location| location.id == location_id)));
-        let projection = crate::connections::project_connections(
-            manager,
-            crate::connections::ConnectionLayout::for_size(100, 16),
-        );
-        assert!(!projection.stale);
-        assert!(projection
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("fixture store refused after write")));
     }
 
     fn retain_task_4_2_password_retry(app: &mut App, secret: &str) {
@@ -6412,8 +6555,20 @@ mod tests {
     }
 
     fn task_4_4_saved_connection(nickname: &str, host: &str, port: u16, username: &str) -> String {
+        // Deterministic, store-shaped record id (`c` + 16 hex, the shape
+        // `ConnectionStore` mints). Writing the fixture in the *current* v1
+        // format keeps opening it from triggering lazy migration, so a
+        // byte-equality assertion on this file proves "nothing was written"
+        // instead of dissolving into a migration rewrite.
+        let id = nickname
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+            });
         format!(
-            r#"[[connection]]
+            r#"version = 1
+
+[[connection]]
 nickname = "{nickname}"
 kind = "sftp"
 host = "{host}"
@@ -6421,6 +6576,7 @@ port = {port}
 username = "{username}"
 remote_root = "/"
 auto_reconnect = true
+id = "c{id:016x}"
 "#
         )
     }
@@ -6799,6 +6955,7 @@ auto_reconnect = true
         credential_present: bool,
     ) -> helm_api::ConnectionInfo {
         helm_api::ConnectionInfo {
+            id: format!("c-record-{nickname}"),
             nickname: nickname.into(),
             kind: helm_api::ConnectionKind::Sftp,
             host: format!("{nickname}.example"),

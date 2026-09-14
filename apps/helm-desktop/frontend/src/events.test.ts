@@ -34,8 +34,9 @@ describe("reading an invalidation event", () => {
       { ListingInvalidated: { pane: "left", tab: 0 } },
       { JobUpdated: { job: 3, generation: 9 } },
       { LocationsChanged: { generation: 4 } },
+      { ConnectionAttemptsChanged: { generation: 5 } },
     ];
-    expect(variants.map(affectedTab)).toEqual([0, 0, null, null]);
+    expect(variants.map(affectedTab)).toEqual([0, 0, null, null, null]);
   });
 });
 
@@ -132,5 +133,29 @@ describe("a locations event invalidates only the cached locations query", () => 
     expect(locations).toEqual([12]);
     expect(listings).toEqual([]);
     expect(jobs).toEqual([]);
+  });
+});
+
+describe("a connection-attempts event reaches no desktop consumer yet", () => {
+  /**
+   * Group 4 of workspace-network-connections adds the attempt registry to the
+   * wire; the desktop attempt view is group-5 scope. Until it exists this
+   * event must not be mistaken for a listing, job, or locations change — the
+   * failure mode would be a panel refetching on unrelated connection work.
+   */
+  it("routes to no listing, job, or locations path", () => {
+    const listings: number[] = [];
+    const jobs: number[] = [];
+    const locations: number[] = [];
+
+    routeCoreEvent({ ConnectionAttemptsChanged: { generation: 7 } }, {
+      onListing: (tab) => listings.push(tab),
+      onJob: (job) => jobs.push(job),
+      onLocations: (generation) => locations.push(generation),
+    });
+
+    expect(listings).toEqual([]);
+    expect(jobs).toEqual([]);
+    expect(locations).toEqual([]);
   });
 });

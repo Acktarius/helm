@@ -672,7 +672,11 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("connections.update"),
         |ws, args: ConnectionsUpdateArgs| {
             // Read-modify-write against the stored record, so an omitted field
-            // keeps its value instead of being reset to a default.
+            // keeps its value instead of being reset to a default. The two
+            // optional-on-record fields (`remote_root`, `share`) go through
+            // `ConnectionFieldUpdate`, where an omitted field keeps, an
+            // explicit `null` clears, and a value sets — otherwise "clear a
+            // start folder" is not expressible at all (group-2 carry-over).
             let existing = ws
                 .connection_store()
                 .ok_or_else(|| CoreError::ConnectionsIo("no connection store configured".into()))?
@@ -681,6 +685,8 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                 Some(raw) => ConnectionKind::parse(&raw)?,
                 None => existing.kind,
             };
+            let remote_root = args.remote_root.apply(existing.remote_root);
+            let share = args.share.apply(existing.share);
             ws.update_saved_connection(
                 &args.id,
                 SavedConnection {
@@ -690,8 +696,8 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                     host: args.host.unwrap_or(existing.host),
                     port: args.port.unwrap_or(existing.port),
                     username: args.username.unwrap_or(existing.username),
-                    remote_root: args.remote_root.or(existing.remote_root),
-                    share: args.share.or(existing.share),
+                    remote_root,
+                    share,
                     auto_reconnect: args.auto_reconnect.unwrap_or(existing.auto_reconnect),
                 },
             )
@@ -709,47 +715,76 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     // the caller names the attempt; core owns its typed stage, generation,
     // deadline and retained terminal outcome, and the provider/OS work runs
     // on a worker without this workspace (see `connection_attempts`).
+    //
+    // Every one of these publishes the attempt registry's invalidation after
+    // it changes something, so a subscriber that is not also polling a query
+    // still learns the attempt moved — the same arrangement
+    // `locations.*` uses for the discovery snapshot. The event carries only a
+    // generation; the query is authoritative.
     registry.attach_handler::<ConnectionAttemptBeginArgs, _>(
         CommandId::new("connections.attempt.begin"),
         |ws, args: ConnectionAttemptBeginArgs| {
-            ws.begin_connection_attempt(args).map(|_generation| ())
+            let generation = ws.begin_connection_attempt(args)?;
+            ws.publish_attempts_changed();
+            Ok(generation).map(|_generation| ())
         },
     )?;
     registry.attach_handler::<ConnectionAttemptCancelArgs, _>(
         CommandId::new("connections.attempt.cancel"),
-        |ws, args: ConnectionAttemptCancelArgs| ws.cancel_connection_attempt(args.attempt),
+        |ws, args: ConnectionAttemptCancelArgs| {
+            ws.cancel_connection_attempt(args.attempt)?;
+            ws.publish_attempts_changed();
+            Ok(())
+        },
     )?;
     registry.attach_handler::<ConnectionAttemptOpenArgs, _>(
         CommandId::new("connections.attempt.open"),
-        |ws, args: ConnectionAttemptOpenArgs| ws.open_connection_attempt(args.attempt),
+        |ws, args: ConnectionAttemptOpenArgs| {
+            ws.open_connection_attempt(args.attempt)?;
+            ws.publish_attempts_changed();
+            Ok(())
+        },
     )?;
     // Retry only the failed half (`connection-attempts` spec: "Retry
     // save/keychain/open SHALL retry only that failed operation"). Each id
     // performs its own step and nothing else: Retry save does no network
     // work, Retry keychain does not reconnect, Retry open does not remount.
     //
-    // No production caller yet: the desktop editor's "Connected but not
-    // saved" / "Remember password" / "Open" actions and the CLI automation
-    // surface that dispatch these land in tasks 4.1–4.3 and 5.x. Until then
-    // they are catalogued, handler-attached and dispatchable, but no UI or
-    // script drives them.
+    // No production caller yet: neither the CLI automation surface nor any
+    // frontend dispatches these. The desktop editor's "Connected but not
+    // saved" / "Remember password" / "Open" actions (group 5) are the intended
+    // callers; the task 3.5 deferral covering that stays open.
     registry.attach_handler::<ConnectionAttemptRetryArgs, _>(
         CommandId::new("connections.attempt.retry_save"),
-        |ws, args: ConnectionAttemptRetryArgs| ws.retry_connection_attempt_save(args.attempt),
+        |ws, args: ConnectionAttemptRetryArgs| {
+            ws.retry_connection_attempt_save(args.attempt)?;
+            ws.publish_attempts_changed();
+            Ok(())
+        },
     )?;
     registry.attach_handler::<ConnectionAttemptKeychainArgs, _>(
         CommandId::new("connections.attempt.retry_keychain"),
         |ws, args: ConnectionAttemptKeychainArgs| {
-            ws.retry_connection_attempt_keychain(args.attempt, args.store_secret)
+            ws.retry_connection_attempt_keychain(args.attempt, args.store_secret)?;
+            ws.publish_attempts_changed();
+            Ok(())
         },
     )?;
     registry.attach_handler::<ConnectionAttemptRetryArgs, _>(
         CommandId::new("connections.attempt.retry_listing"),
-        |ws, args: ConnectionAttemptRetryArgs| ws.retry_connection_attempt_listing(args.attempt),
+        |ws, args: ConnectionAttemptRetryArgs| {
+            ws.retry_connection_attempt_listing(args.attempt)?;
+            ws.publish_attempts_changed();
+            Ok(())
+        },
     )?;
     registry.attach_handler::<ConnectionAttemptRetryArgs, _>(
         CommandId::new("connections.attempt.retry_open"),
-        |ws, args: ConnectionAttemptRetryArgs| ws.retry_connection_attempt_open(args.attempt),
+        |ws, args: ConnectionAttemptRetryArgs| {
+            ws.retry_connection_attempt_open(args.attempt)?;
+            ws.publish_attempts_changed();
+            Ok(())
+        },
     )?;
 
     registry.attach_handler::<FindStartArgs, _>(

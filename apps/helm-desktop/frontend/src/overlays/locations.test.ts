@@ -130,6 +130,7 @@ const connection = (overrides: Partial<ConnectionInfo>): ConnectionInfo => ({
   connected: false,
   credential_present: true,
   host: "box.test",
+  id: "c-fixture-conn-box",
   kind: "sftp",
   location_id: "conn-box",
   nickname: "Box",
