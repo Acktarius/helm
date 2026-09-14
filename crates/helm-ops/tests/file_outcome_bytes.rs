@@ -37,7 +37,7 @@ fn engine(vfs: &Arc<FakeVfs>) -> Engine {
 /// read from the fixture's own payloads, never typed as a bare number.
 #[test]
 fn settled_and_pending_rows_carry_the_items_own_measured_bytes_never_a_borrowed_or_fabricated_one()
- {
+{
     let ok_bytes = payload(23);
     let skip_bytes = payload(41);
     let fail_bytes = payload(59);
@@ -323,10 +323,14 @@ fn a_trash_rows_size_is_unknown_never_a_fabricated_zero() {
     // Snapshot first, release second, assert third: an assertion that fires
     // while the gate is still held would leave the engine's worker parked in
     // the fault forever, and `Engine`'s drop would then never return.
-    let mid = engine.file_outcomes(id, 0, 4).expect("mid-run trash window");
+    let mid = engine
+        .file_outcomes(id, 0, 4)
+        .expect("mid-run trash window");
     gate.release();
     assert_eq!(engine.wait(id), Some(JobState::Completed));
-    let after = engine.file_outcomes(id, 0, 4).expect("post-run trash window");
+    let after = engine
+        .file_outcomes(id, 0, 4)
+        .expect("post-run trash window");
 
     assert!(
         !first.is_empty() && !second.is_empty(),

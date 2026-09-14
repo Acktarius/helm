@@ -1,0 +1,447 @@
+//! Held failing tests for the OpenSpec change `workspace-network-recovery`
+//! (group 1, task 1.2): they define the targets the implementing groups land.
+//!
+//! Every test here is `#[ignore]`d so the routine suite stays green; each one
+//! FAILS when run unignored today, for the intended reason:
+//!
+//! - `slow_remote_connect_does_not_hold_local_restore`: restore awaits each
+//!   saved remote connect before opening any tab, so a held connect blocks
+//!   local readiness (see `inventory.md` § Startup ordering).
+//! - `unavailable_restored_remote_tab_refuses_stale_file_actions`: an
+//!   unresolvable remote route is silently redirected to the safe local root,
+//!   losing the destination intent, and `file.copy` then fails with
+//!   `NothingChosen` instead of a typed unavailable-route refusal.
+//! - `deliberate_disconnect_retains_destination_intent_without_reconnect`:
+//!   `disconnect_location` navigates tabs on the location to a safe local root
+//!   instead of leaving an Unavailable route that retains the destination.
+//!
+//! Run them explicitly with:
+//!
+//! ```text
+//! cargo test -p helm-core --test remote_recovery_held -- --ignored
+//! ```
+
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
+use std::io::ErrorKind;
+use std::net::{Ipv4Addr, TcpListener};
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use helm_api::{Command, PaneRoute, Query, QueryResult};
+use helm_core::{
+    build_registry, default_keymap, handle_command, handle_query, AutoReconnectOptions,
+    ConnectionKind, ConnectionStore, PaneSession, PaneSide, SavedConnection, Session, SessionStore,
+    TabSession, Workspace, WorkspaceRestoreReport,
+};
+use helm_platform::credentials::{
+    sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
+};
+use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+use helm_vfs::{LocalProvider, MountTable, VPath, VfsProvider};
+use serde_json::Value;
+
+/// How long a test waits for restore to finish *while the remote connect is
+/// still held* before concluding local readiness is hostage to the remote
+/// attempt. Generous on purpose: the assertion is about blocking structure,
+/// not about a tight timing budget.
+const LOCAL_READINESS_POLL: Duration = Duration::from_secs(3);
+/// Escape hatch for joining the restore thread after the held endpoint is
+/// released: releasing fails the connect fast, but the attempt's own SFTP
+/// budget (60 s) is the worst case if the release path ever regresses.
+const RESTORE_JOIN_BUDGET: Duration = Duration::from_secs(90);
+
+fn local_workspace(root: &std::path::Path) -> Workspace {
+    let provider =
+        Arc::new(LocalProvider::new(root.to_path_buf())) as Arc<dyn VfsProvider + Send + Sync>;
+    let mut mounts = MountTable::new();
+    mounts.mount(VPath::root(), provider);
+    Workspace::new(mounts, VPath::root(), VPath::root()).expect("local workspace")
+}
+
+/// One saved SFTP record per unique endpoint, flagged for auto-reconnect,
+/// plus the credential the connect needs to reach the network at all.
+fn seed_auto_reconnect_record(
+    workspace: &mut Workspace,
+    nickname: &str,
+    host: &str,
+    port: u16,
+) -> tempfile::TempDir {
+    let directory = tempfile::tempdir().expect("connection store tempdir");
+    let store = ConnectionStore::at(directory.path().join("connections.toml"));
+    store
+        .save(SavedConnection {
+            id: String::new(),
+            nickname: nickname.to_owned(),
+            kind: ConnectionKind::Sftp,
+            host: host.to_owned(),
+            port,
+            username: FIXTURE_USER.to_owned(),
+            remote_root: Some("/".to_owned()),
+            share: None,
+            auto_reconnect: true,
+        })
+        .expect("save connection");
+    workspace.set_connection_store(store);
+
+    let credentials = Arc::new(FakeCredentialStore::new());
+    credentials
+        .set(
+            SFTP_SERVICE,
+            &sftp_account(FIXTURE_USER, host, port),
+            FIXTURE_PASS,
+        )
+        .expect("seed fixture credential");
+    workspace.set_credential_store(credentials);
+    directory
+}
+
+fn save_session(directory: &std::path::Path, session: &Session) -> SessionStore {
+    let store = SessionStore::at(directory.join("session.toml"));
+    store.save(session).expect("save session fixture");
+    store
+}
+
+fn default_right_pane() -> PaneSession {
+    PaneSession {
+        active_tab: 0,
+        tabs: vec![TabSession::default()],
+    }
+}
+
+/// workspace-session delta, scenario "A slow remote does not hold local
+/// restore": a saved remote connect that stays pending MUST NOT delay local
+/// tabs becoming usable.
+///
+/// The held fixture is a TCP listener that accepts the SSH client and then
+/// never speaks: the SFTP connect stays pending until `release` drops the
+/// accepted session, which fails the connect. Restore runs on its own thread;
+/// the test asserts it completes *before* the release.
+#[test]
+#[ignore = "workspace-network-recovery group 3 lands this"]
+fn slow_remote_connect_does_not_hold_local_restore() {
+    let local = tempfile::tempdir().expect("local tempdir");
+    std::fs::create_dir_all(local.path().join("local")).expect("seed local dir");
+    std::fs::write(local.path().join("local/notes.txt"), b"notes").expect("seed local file");
+    let mut workspace = local_workspace(local.path());
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind held-connect listener");
+    let port = listener.local_addr().expect("listener addr").port();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let holder = thread::spawn(move || {
+        listener.set_nonblocking(true).expect("nonblocking");
+        let mut held = Vec::new();
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => held.push(stream),
+                Err(err) if err.kind() == ErrorKind::WouldBlock => {}
+                Err(err) => panic!("held-connect listener accept failed: {err}"),
+            }
+            if release_rx.try_recv().is_ok() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        // Dropping every accepted session fails the pending connect (EOF/RST).
+        drop(held);
+    });
+
+    let nickname = "Held Vault";
+    let _connections_directory =
+        seed_auto_reconnect_record(&mut workspace, nickname, "127.0.0.1", port);
+    let session_directory = tempfile::tempdir().expect("session store tempdir");
+    let session_store = save_session(
+        session_directory.path(),
+        &Session {
+            active_side: PaneSide::Left,
+            quick_view_enabled: false,
+            left: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    route: PaneRoute::file("/local".to_owned()),
+                    ..TabSession::default()
+                }],
+            },
+            right: default_right_pane(),
+        },
+    );
+
+    let (done_tx, done_rx) =
+        mpsc::channel::<(Workspace, helm_core::Result<WorkspaceRestoreReport>)>();
+    let restore = thread::spawn(move || {
+        let report = workspace.restore_session_with_auto_reconnect(
+            session_store,
+            VPath::root(),
+            Some(&AutoReconnectOptions {
+                insecure_accept_any_host_key: true,
+                ..AutoReconnectOptions::default()
+            }),
+        );
+        let _ = done_tx.send((workspace, report));
+    });
+
+    let poll_start = Instant::now();
+    let completed_while_held_outcome = loop {
+        match done_rx.try_recv() {
+            Ok(outcome) => break Some(outcome),
+            Err(mpsc::TryRecvError::Empty) => {
+                if poll_start.elapsed() >= LOCAL_READINESS_POLL {
+                    break None;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                panic!("restore thread died without reporting")
+            }
+        }
+    };
+
+    // Release the held connect whether or not the assertion below will fail,
+    // so the restore thread can always settle and join.
+    release_tx.send(()).expect("release held connect");
+    holder.join().expect("holder thread");
+    let completed_while_held = completed_while_held_outcome.is_some();
+    let (mut workspace, report) = match completed_while_held_outcome {
+        Some(outcome) => outcome,
+        None => done_rx
+            .recv_timeout(RESTORE_JOIN_BUDGET)
+            .expect("restore must settle once the held connect is released"),
+    };
+    restore.join().expect("restore thread");
+    assert!(
+        completed_while_held,
+        "local restore must complete while the saved remote connect is still held; \
+         today restore awaits the remote attempt before opening any tab"
+    );
+
+    let report = report.expect("restore stays non-fatal");
+    assert!(
+        report
+            .auto_reconnect
+            .failures
+            .iter()
+            .any(|(name, _)| name == nickname),
+        "the released-then-failed reconnect must be reported, got {:?}",
+        report.auto_reconnect.failures
+    );
+
+    let tab = workspace.column(PaneSide::Left).active();
+    assert_eq!(
+        tab.file().expect("local file tab").path(),
+        &VPath::parse("/local").expect("local path"),
+        "the local tab must restore at its saved path"
+    );
+
+    // Local listing and commands are usable: the listing enumerates the
+    // fixture entry and a cursor command dispatch succeeds against it.
+    let registry = build_registry().expect("registry");
+    let keymap = default_keymap().expect("keymap");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let listed = loop {
+        let tab_id = match handle_query(Some(&mut workspace), &registry, &keymap, Query::Workspace)
+            .expect("workspace query")
+        {
+            QueryResult::Workspace(snapshot) => snapshot.left.active_tab,
+            other => panic!("expected QueryResult::Workspace, got {other:?}"),
+        };
+        match handle_query(
+            Some(&mut workspace),
+            &registry,
+            &keymap,
+            Query::ListWindow {
+                tab: tab_id,
+                offset: 0,
+                len: 16,
+            },
+        )
+        .expect("list window query")
+        {
+            QueryResult::Window(window) if window.complete => {
+                break window.rows.iter().any(|row| row.name == "notes.txt")
+            }
+            QueryResult::Window(_) => {
+                assert!(Instant::now() < deadline, "local listing must settle");
+                thread::sleep(Duration::from_millis(5));
+            }
+            other => panic!("expected QueryResult::Window, got {other:?}"),
+        }
+    };
+    assert!(listed, "the restored local listing must contain notes.txt");
+    handle_command(
+        &mut workspace,
+        &registry,
+        Command::Execute {
+            id: "cursor.to".to_owned(),
+            args: serde_json::json!({ "index": 0 }),
+        },
+    )
+    .expect("a local pane command must dispatch while the remote outcome is only a report");
+}
+
+/// frontend-api delta, scenario "Unavailable route rejects stale file
+/// actions": a restored remote tab whose provider cannot be reached MUST keep
+/// its destination intent and refuse file actions with a typed unavailable
+/// error, never resolve them against a local listing.
+///
+/// The fixture plants a LOCAL decoy at the same VPath the saved remote route
+/// names, with a file whose basename matches the saved cursor/selection — the
+/// collision the restore guard exists for.
+#[test]
+#[ignore = "workspace-network-recovery group 2 lands this"]
+fn unavailable_restored_remote_tab_refuses_stale_file_actions() {
+    const REMOTE_PATH: &str = "/remote/sftp/host.test/22/alice/team";
+    let local = tempfile::tempdir().expect("local tempdir");
+    let collision = local.path().join("remote/sftp/host.test/22/alice/team");
+    std::fs::create_dir_all(&collision).expect("create local collision");
+    std::fs::write(collision.join("decoy.txt"), b"local").expect("write local decoy");
+    std::fs::create_dir_all(local.path().join("dest")).expect("create destination");
+
+    let provider = Arc::new(LocalProvider::new(local.path().to_path_buf()))
+        as Arc<dyn VfsProvider + Send + Sync>;
+    let mut mounts = MountTable::new();
+    mounts.mount(VPath::root(), Arc::clone(&provider));
+    let mut workspace = Workspace::new(mounts, VPath::root(), VPath::root()).expect("workspace");
+    let engine = helm_ops::Engine::new(provider, workspace.job_event_sink());
+    workspace.attach_engine(Arc::new(engine));
+
+    let session_directory = tempfile::tempdir().expect("session store tempdir");
+    let session_store = save_session(
+        session_directory.path(),
+        &Session {
+            active_side: PaneSide::Left,
+            quick_view_enabled: false,
+            left: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    route: PaneRoute::file(REMOTE_PATH.to_owned()),
+                    cursor_name: Some("decoy.txt".to_owned()),
+                    selected_names: vec!["decoy.txt".to_owned()],
+                    ..TabSession::default()
+                }],
+            },
+            right: PaneSession {
+                active_tab: 0,
+                tabs: vec![TabSession {
+                    route: PaneRoute::file("/dest".to_owned()),
+                    ..TabSession::default()
+                }],
+            },
+        },
+    );
+
+    workspace
+        .restore_session_with_auto_reconnect(session_store, VPath::root(), None)
+        .expect("failed remote restore stays non-fatal");
+
+    // Destination intent survives the outage: the tab still names the remote
+    // destination instead of silently presenting the safe local root.
+    let snapshot = workspace.session_snapshot();
+    let restored = &snapshot.left.tabs[0].route;
+    assert_eq!(
+        restored.file_path(),
+        Some(REMOTE_PATH),
+        "an unavailable remote route must retain its destination intent, got {restored:?}"
+    );
+
+    // A file action against the unavailable tab is refused as unavailable —
+    // never resolved against the local decoy listing. The typed
+    // unavailable-route error variant lands with group 2; until then the
+    // message text is the observable stand-in for that classification.
+    let registry = build_registry().expect("registry");
+    let err = handle_command(
+        &mut workspace,
+        &registry,
+        Command::Execute {
+            id: "file.copy".to_owned(),
+            args: Value::Null,
+        },
+    )
+    .expect_err("copy against an unavailable remote route must be refused");
+    assert!(
+        err.reason.contains("unavailable"),
+        "expected a typed unavailable-route refusal, got {err:?}"
+    );
+    assert!(
+        !local.path().join("dest/decoy.txt").exists(),
+        "the stale selection must never resolve against the local decoy"
+    );
+}
+
+/// remote-recovery delta, scenario "Deliberate disconnect": explicitly
+/// disconnecting a location with an open tab leaves the tab Unavailable with
+/// its destination intent retained, and does not reconnect on its own.
+#[test]
+#[ignore = "workspace-network-recovery group 2 lands this"]
+fn deliberate_disconnect_retains_destination_intent_without_reconnect() {
+    let server = FixtureServer::start(&[(
+        "team",
+        FixtureNode::Dir(&[("marker.txt", FixtureNode::File(b"remote"))]),
+    )]);
+    let local = tempfile::tempdir().expect("local tempdir");
+    let mut workspace = local_workspace(local.path());
+    let nickname = "Deliberate Vault";
+    let _connections_directory = seed_auto_reconnect_record(
+        &mut workspace,
+        nickname,
+        &server.addr().ip().to_string(),
+        server.addr().port(),
+    );
+
+    let location_id = workspace
+        .connect_saved(
+            nickname,
+            &AutoReconnectOptions {
+                insecure_accept_any_host_key: true,
+                ..AutoReconnectOptions::default()
+            },
+        )
+        .expect("connect saved record");
+    let remote_root = VPath::from_os_path(
+        &workspace
+            .list_locations(false)
+            .into_iter()
+            .find(|location| location.id == location_id)
+            .expect("registered remote location")
+            .root,
+    )
+    .expect("remote root VPath");
+    workspace
+        .open_location(&location_id, PaneSide::Left)
+        .expect("open remote location");
+    assert_eq!(
+        workspace
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("remote file tab")
+            .path(),
+        &remote_root,
+        "fixture: the tab stands on the remote root before disconnect"
+    );
+
+    workspace
+        .disconnect_location(&location_id)
+        .expect("deliberate disconnect");
+
+    let tab_path = workspace
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .map(|file| file.path().clone())
+        .ok();
+    assert_eq!(
+        tab_path.as_ref(),
+        Some(&remote_root),
+        "deliberate disconnect must retain the remote destination intent \
+         instead of redirecting the tab to a local root"
+    );
+    assert!(
+        !workspace
+            .list_locations(false)
+            .iter()
+            .any(|location| location.id == location_id),
+        "deliberate disconnect must stay disconnected until an explicit connect"
+    );
+}

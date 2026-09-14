@@ -27,7 +27,7 @@ Location covers that path by whole segments. If no matching remote is registered
   `/c`, and active side right is restored from a reachable FakeVfs fixture
 - **THEN** the workspace reports those paths, active tabs, and active side
 
-#### Scenario: Unreachable local path falls back per tab
+#### Scenario: Unreachable path falls back per tab
 
 - **WHEN** a snapshot local tab path cannot be opened and a sibling tab path can
 - **THEN** the bad tab opens at the safe local root and the good tab keeps

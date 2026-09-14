@@ -1,0 +1,31 @@
+{
+  "change": "workspace-network-recovery",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "CLI restore/collision/stop product proof",
+      "cmd": "cargo test -p helm-cli --test workspace_network_recovery",
+      "timeoutMs": 420000
+    },
+    {
+      "name": "Core held-recovery targets landed and green",
+      "cmd": "cargo test -p helm-core --test remote_recovery_held -- --ignored --test-threads 1",
+      "timeoutMs": 420000
+    },
+    {
+      "name": "Build current frontend for native acceptance",
+      "cmd": "cd apps/helm-desktop/frontend && npm run build",
+      "timeoutMs": 240000
+    },
+    {
+      "name": "Build instrumented native application after other checks",
+      "cmd": "cargo build -p helm-desktop --features e2e-testing --release",
+      "timeoutMs": 1500000
+    },
+    {
+      "name": "Native unavailable-route, retry and startup acceptance",
+      "cmd": "cd apps/helm-desktop/frontend && HELM_DESKTOP_BIN=../../../target/release/helm-desktop npx playwright test -c e2e/playwright.config.ts workspace-network-recovery.spec.ts",
+      "timeoutMs": 1200000
+    }
+  ]
+}

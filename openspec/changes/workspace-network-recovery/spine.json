@@ -1,0 +1,78 @@
+{
+  "change": "workspace-network-recovery",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "remote-recovery — Unavailable remote routes preserve destination intent",
+      "library": "crates/helm-core/src/workspace (tab route state, restore in session_persist.rs)",
+      "runtimeOwner": "Workspace::restore / Workspace tab open path (helm-core), driven by helm-cli and desktop shell session restore",
+      "writes": "session.toml remote File descriptors; WorkspaceRestoreReport issues",
+      "reads": "connections.toml saved records; registered remote Locations",
+      "uiConsumer": "desktop pane unavailable view (N14), helm-cli workspace queries, TUI",
+      "evidence": "crates/helm-core/tests/remote_recovery_held.rs (un-ignored by group 2) + group-2 tdd stamps"
+    },
+    {
+      "capability": "remote-recovery — Recovery actions follow the actual cause and provider",
+      "library": "crates/helm-core/src/workspace (unavailable-cause actions, reconnect/remount routing)",
+      "runtimeOwner": "workspace commands (connect/reconnect/go-home/parent) via helm-api dispatch",
+      "writes": "route transitions; connection attempts",
+      "reads": "unavailable cause, provider kind",
+      "uiConsumer": "desktop pane recovery actions, CLI",
+      "evidence": "group-2 tdd stamps (2.4, 2.5) + CLI tests in group 4"
+    },
+    {
+      "capability": "workspace-session / connection-manager — nonblocking restore, silent auto-reconnect",
+      "library": "crates/helm-core/src/workspace/{lifecycle.rs,connection_attempts.rs,session_persist.rs}",
+      "runtimeOwner": "Workspace::open/restore_session_with_auto_reconnect (helm-core), invoked by desktop shell startup and helm-cli",
+      "writes": "usable local/catalogue tabs; bounded secret-free startup failure report",
+      "reads": "session.toml, connections.toml auto_reconnect entries",
+      "uiConsumer": "desktop shell startup summary, CLI startup output",
+      "evidence": "crates/helm-core/tests/remote_recovery_held.rs slow_remote_connect_does_not_hold_local_restore (un-ignored by group 3)"
+    },
+    {
+      "capability": "remote-connect — observable provider-owned SFTP retry + Stop retrying",
+      "library": "crates/helm-vfs/src/sftp_conn.rs (retry instrumentation), helm-core attempt registry",
+      "runtimeOwner": "SftpProvider operations through the shared connection handle; connections.attempt stop control via helm-api",
+      "writes": "bounded attempt observations (id, generation, stage, next retry); typed waiter outcomes",
+      "reads": "provider disconnect classification",
+      "uiConsumer": "desktop N13 retry view + Stop retrying, operations details, CLI/TUI",
+      "evidence": "group-3 tdd stamps (3.3, 3.4) + helm-cli stop/stale tests (4.3)"
+    },
+    {
+      "capability": "operation-engine / queue-ui — truthful Waiting observation",
+      "library": "crates/helm-ops (job observation), apps/helm-desktop queue/details",
+      "runtimeOwner": "Engine job execution observing provider recovery attempts",
+      "writes": "job observations with waiting state and attempt references",
+      "reads": "provider attempt observations",
+      "uiConsumer": "operations bands/Active/History/details views",
+      "evidence": "group-3 tdd stamps (3.5) + group-5 frontend tests"
+    },
+    {
+      "capability": "frontend-api — recovery snapshots and addressed controls",
+      "library": "crates/helm-api (schemas, bounded windows)",
+      "runtimeOwner": "helm-api query/command handlers serving CLI/desktop/TUI",
+      "writes": "recovery snapshots, events with stable IDs/generations",
+      "reads": "core restore reports and attempt registry",
+      "uiConsumer": "helm-cli, desktop bridge, helm-tui",
+      "evidence": "group-4 tdd stamps + insta snapshots"
+    },
+    {
+      "capability": "desktop-shell / desktop-connections — startup summary and per-record recovery",
+      "library": "apps/helm-desktop (bridge diagnostics forwarding, connections UI)",
+      "runtimeOwner": "desktop shell startup bridge forwarding core restore report",
+      "writes": "dismissible startup count summary; per-record reasons",
+      "reads": "core bounded startup/restore diagnostics",
+      "uiConsumer": "desktop status notice + Saved connections surface",
+      "evidence": "group-5 frontend tests + native capture (6.2)"
+    },
+    {
+      "capability": "helm-cli-ls / desktop-playwright — product-loop proof",
+      "library": "apps/helm-cli tests, apps/helm-desktop/frontend/e2e",
+      "runtimeOwner": "helm-cli entry point; native Playwright harness",
+      "writes": "e2e evidence under design/workspace-refresh/evidence/workspace-network-recovery/",
+      "reads": "fixtures (held remote, SFTP interruption)",
+      "uiConsumer": "N/A",
+      "evidence": "group-4 CLI integration tests; group-6 native run results"
+    }
+  ]
+}

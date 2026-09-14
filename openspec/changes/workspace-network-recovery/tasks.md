@@ -1,8 +1,8 @@
 ## 1. Confirm all shared foundations
 
-- [ ] 1.1 Confirm workspace-network-connections is completed and synced, transitively browser/shell/operations; reconcile final route, attempt and job-observation deltas before implementation.
-- [ ] 1.2 Inventory existing SFTP retry ownership and transfer-resume guarantees, startup ordering and remote/local collision guards; add failing held-fixture tests for local readiness, stale remote actions and intentional disconnect.
-- [ ] 1.3 Map N13–N14 plus startup, deliberate-disconnect, denied/missing-folder and exhausted-job variants to existing harness controls; preserve provider-specific claims.
+- [x] 1.1 Confirm workspace-network-connections is completed and synced, transitively browser/shell/operations; reconcile final route, attempt and job-observation deltas before implementation.
+- [x] 1.2 Inventory existing SFTP retry ownership and transfer-resume guarantees, startup ordering and remote/local collision guards; add failing held-fixture tests for local readiness, stale remote actions and intentional disconnect.
+- [x] 1.3 Map N13–N14 plus startup, deliberate-disconnect, denied/missing-folder and exhausted-job variants to existing harness controls; preserve provider-specific claims.
 
 ## 2. Preserve unavailable remote routes
 

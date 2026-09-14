@@ -1,0 +1,120 @@
+<!-- forge-brief-specs-hash:3b9afe18eb0fa53c -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workspace network recovery — operator brief</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.55;
+         color: #1a1a1a; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.15rem; margin-top: 1.8rem; }
+  code { background: #f0f0f0; padding: 0.1em 0.3em; border-radius: 3px; }
+  .mermaid { background: #fafafa; border: 1px solid #e0e0e0; border-radius: 6px; padding: 1rem; }
+</style>
+</head>
+<body>
+
+<h1>Workspace network recovery — what will be built</h1>
+
+<h2>TL;DR</h2>
+<p>Today, when Helm restarts and a network location (SFTP or SMB) isn't reachable,
+the affected tab silently falls back to a local folder — losing where you were and
+showing files that have nothing to do with your remote work. After this change,
+Helm remembers the remote destination, keeps the tab clearly marked as
+unavailable with its last known contents, and gives you honest recovery actions
+(reconnect, retry, go home) instead of pretending nothing happened.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>Restarted Helm keeps your remote tabs pointed at their real destinations,
+    even when the server is down — no silent redirect to Home or a random local folder.</li>
+  <li>Local folders open instantly at startup; slow network reconnects no longer
+    block the rest of the app from becoming usable.</li>
+  <li>An unavailable pane shows what it last loaded (clearly labeled as stale),
+    why it went away, and only the actions that are actually safe — copy/delete
+    stay disabled until the connection is back.</li>
+  <li>SFTP reconnects retry visibly: you can watch the retry stage and press
+    <strong>Stop retrying</strong>, which tells you which transfers it will affect.</li>
+  <li>Transfers waiting on a connection show as <em>Waiting</em> in the operations
+    queue; failed work stays in Needs attention — recovery never hides failures.</li>
+  <li>One dismissible startup summary groups what went wrong (per server, with
+    reasons) instead of a pile of modal prompts.</li>
+  <li>Deliberately disconnecting a server keeps it disconnected — Helm won't
+    remount it behind your back until you ask, or until the next startup where
+    you opted in to reconnect.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Each pane tracks its destination as a typed route: local folder, remote
+server/folder, or — new in this change — <em>unavailable remote</em>. An
+unavailable remote keeps the server's identity, the folder path, the last error,
+and a small bounded copy of the last listing; it never falls through to a local
+folder that happens to share the path. At startup, local tabs open immediately
+while network reconnects run quietly in the background through the existing
+connection-attempt system; a remote tab becomes live only when its real mount is
+confirmed. Retrying stays owned by the provider (SFTP already has bounded
+retries inside its connection handle) — this change only makes those retries
+observable and stoppable, without adding a second retry loop anywhere. The
+operations queue reads the same recovery state, so a stuck transfer shows
+"Waiting for connection" only while the engine is genuinely blocked.</p>
+
+<pre class="mermaid">
+flowchart LR
+  S[Startup restore] -->|local folder| L[Usable immediately]
+  S -->|remote saved| A[Silent reconnect attempt]
+  A -->|mount confirmed| R[Live remote listing]
+  A -->|failed / no credentials| U[Unavailable pane: stale context + recovery actions]
+  U -->|Reconnect| A
+  U -->|Go to Home| L
+  R -.->|disconnect later| U
+  U -->|Forget| F[Record removed]
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li><strong>Breaking behavior change:</strong> a remote tab that can't connect at
+    startup no longer opens a local folder instead. It shows the unavailable
+    state with a Reconnect action. Truly broken local paths keep their existing
+    safe fallback.</li>
+  <li>New pane states matching the approved N13 (retrying) and N14 (unavailable)
+    mockups: breadcrumbs and last-known contents stay visible, clearly labeled.</li>
+  <li>A startup notification summarizes connection problems in one dismissible
+    banner; details live in Saved connections.</li>
+  <li>The operations drawer can show <em>Waiting for connection</em> on a transfer,
+    with a shared Stop retrying action that lists affected jobs before acting.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>A reconnect that finishes late could clobber a tab you repurposed meanwhile —
+    guarded by the generation checks inherited from the connections slice, and tested.</li>
+  <li>Stale last-loaded rows could be mistaken for live data — mitigated by visible
+    staleness labels and disabled unsafe actions; still the most important thing to
+    eyeball during visual review.</li>
+  <li>SMB reconnect goes through the OS; some failure states can't be driven by the
+    test harness and will be recorded as platform limits, not claimed as tested.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Resuming interrupted SMB copies mid-file (SFTP's existing byte-exact resume
+    stays, and is not extended to SMB).</li>
+  <li>Automatically restarting failed writes, new retry schedules, offline caches,
+    cloud sync, or any new background service.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ul>
+  <li><strong>Foundations</strong> (3 tasks) — confirm the connections slice is synced; inventory existing retry and restore behavior with failing tests.</li>
+  <li><strong>Unavailable routes</strong> (5 tasks) — core state, session persistence, collision safety, recovery actions, disconnect/forget semantics.</li>
+  <li><strong>Observable recovery</strong> (5 tasks) — startup ordering, bounded SFTP retry instrumentation, Stop retrying, operation observation.</li>
+  <li><strong>Shared contract</strong> (4 tasks) — API snapshots/schemas, CLI proof including byte-exact interrupted SFTP transfer.</li>
+  <li><strong>Recovery views</strong> (4 tasks) — N13/N14 panes, startup summary, queue integration, layouts/themes.</li>
+  <li><strong>Verification and finish</strong> (6 tasks) — full test sweep, native captures, N01–N22 walkthrough, docs, archive with ADR amendment.</li>
+</ul>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>
