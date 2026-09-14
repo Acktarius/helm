@@ -15,7 +15,7 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 4b | [workspace-keyboard-help-redesign](../../openspec/changes/archive/2026-09-08-workspace-keyboard-help-redesign/proposal.md) | Category/search shortcut reference, details, recovery and exact Keymap round trip; K01–K12 — **archived 2026-09-08** | 4a completed and synced |
 | 5 | [workspace-operations-redesign](../../openspec/changes/archive/2026-09-09-workspace-operations-redesign/proposal.md) | Individual operation bands, active-first queue/history, core-backed transfer details and four-view acceptance — **archived 2026-09-09** | 4 completed and synced |
 | 6 | [workspace-network-browser](../../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md) | Compact Locations, typed Network/server tabs, bounded discovery/share browsing and session route migration — **archived 2026-09-13** | 5 completed and synced |
-| 7 | [workspace-network-connections](../../openspec/changes/workspace-network-connections/proposal.md) | Stable saved IDs, shared connection attempts, unified editor, trust/sign-in and saved management — **implementation complete 2026-09-14; awaiting archive** | 6 completed and synced |
+| 7 | [workspace-network-connections](../../openspec/changes/archive/2026-09-14-workspace-network-connections/proposal.md) | Stable saved IDs, shared connection attempts, unified editor, trust/sign-in and saved management — **archived 2026-09-14 (ADR-0113, ADR-0114); Linux native capture green 2026-09-14** | 6 completed and synced |
 | 8 | [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | Retained unavailable remote tabs, prompt local restore, SFTP retry observation and truthful job recovery — **planned; artifacts complete** | 7 completed and synced |
 | 8a | [workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md) | Tabbed Find workspace, everyday depth control, reusable criteria, scoped/excluded/content search, bounded result refinement/preview and Close results — **planned; artifacts complete** | 8 completed and synced |
 | 8b | [workspace-favorites-navigation](../../openspec/changes/workspace-favorites-navigation/proposal.md) | Searchable Favorites & folders, visible GUI access, durable saved targets and explicit pane/tab navigation — **planned; artifacts complete** | 8a completed and synced (including network recovery) |
@@ -157,7 +157,7 @@ desktop behavior, migration where needed, and its own product/visual acceptance:
 | Change | Implementation tasks | Mockup ownership |
 | --- | --- | --- |
 | 6 — Network browser | [24 tasks](../../openspec/changes/archive/2026-09-13-workspace-network-browser/tasks.md) | N01–N05, N17, N19, N22 |
-| 7 — Connection setup and management | [28 tasks](../../openspec/changes/workspace-network-connections/tasks.md) | N06–N12, N15–N16, N18, N20–N21; integrates N19 |
+| 7 — Connection setup and management | [28 tasks](../../openspec/changes/archive/2026-09-14-workspace-network-connections/tasks.md) | N06–N12, N15–N16, N18, N20–N21; integrates N19 |
 | 8 — Remote recovery | [27 tasks](../../openspec/changes/workspace-network-recovery/tasks.md) | N13–N14 and recovery variants; final N01–N22 walkthrough |
 
 Browser first establishes typed routes and bounded navigation while keeping the

@@ -97,10 +97,10 @@ only when a matching network Location is listed.
 
 `locations.open_smb_assist` SHALL accept host, share, and an optional target
 pane. If a network Location already correlates to that host/share, it SHALL
-open that Location in the pane when provided and MUST NOT start a mount.
+open that Location only when the captured target pane/tab/route intent remains valid and MUST NOT start a mount.
 Otherwise it SHALL start the platform mount for the rebuilt plan URL with
 the interactive wait bound (five minutes), refresh OS network Locations, and
-open a newly correlated Location in the pane when provided. On Linux
+open a newly correlated Location only when that captured intent remains valid. On Linux
 desktop, that mount SHALL use GIO `mount_enclosing_volume` with GTK
 `MountOperation` so the session can show the OS credential dialog. Helm
 MUST NOT read or store the SMB password. CLI Open SHALL use the planner
@@ -134,6 +134,8 @@ MUST NOT claim it mounted the share.
 - **WHEN** the mount reports no error and no matching network Location is listed after the wait
 - **THEN** the command fails with a typed share-did-not-appear error and the pane path is unchanged
 
+Target capture and validation SHALL apply to direct, saved and attempt-based Open, including legacy compatibility entry points. Stop waiting SHALL abandon that subscriber's navigation; a later exact mount SHALL be listed without stealing a changed or closed tab. A successful child exit without an exact Location SHALL remain a typed failure.
+
 ### Requirement: Startup remount uses planner argv
 
 When auto-reconnect runs for a saved SMB connection, Helm SHALL run the same
@@ -161,3 +163,9 @@ Interactive Open, saved connect and startup reconnect SHALL reuse an existing mo
 - **WHEN** a network mount has no trustworthy SMB endpoint identity
 - **THEN** it remains openable by Location id but is not claimed as a match for an explicit SMB endpoint
 
+### Requirement: Late OS mount reconciliation preserves abandoned navigation
+The shared attempt coordinator SHALL reconcile exact SMB mounts after OS completion while respecting caller cancellation and captured tab generation. It SHALL never substitute another tab or infer success from an OS window closing.
+
+#### Scenario: Abandoned system sign-in
+- **WHEN** the user selects Stop waiting and the OS later returns a matching mount
+- **THEN** the mount is listed but the abandoned pane intent is not executed

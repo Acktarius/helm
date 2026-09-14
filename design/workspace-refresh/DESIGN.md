@@ -67,9 +67,10 @@ Match the reference's rectangular panes, gently rounded compact controls, corner
   in core. [22 mockups](NETWORK-MOCKUPS.md) are proposed references, not runtime
   evidence or approval to replace the existing provider split. Implementation
   follows operations in three changes: [browser](../../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md),
-  [connections](../../openspec/changes/workspace-network-connections/proposal.md)
+  [connections](../../openspec/changes/archive/2026-09-14-workspace-network-connections/proposal.md)
   and [recovery](../../openspec/changes/workspace-network-recovery/proposal.md).
-  Their artifacts are complete; [PLAN.md](PLAN.md) owns sequencing and status.
+  Their artifacts are complete; browser and connections are archived, recovery is
+pending, and [PLAN.md](PLAN.md) owns sequencing and status.
 - **Toolbar:** group navigation and common file tools; commands target the focused pane. Preserve the menu, command palette, and familiar shortcuts.
 - **Listings:** keep cursor and selection independent in both panes. Use existing Phosphor control icons and the themed file-icon work already underway.
 - **Operations:** the September 8 [operations extension](OPERATIONS.md) is implemented (finishing docs/evidence; not archived). Individually actionable single/two/many bands, an active-first Queue/History drawer, and a transfer-details dialog are in the desktop product. Each unfinished operation has its own labelled track and aligned state-valid controls. Details shows separate overall/current-file progress, paths, measured rate/time and bounded file outcomes from engine queries. Pause, cancellation, conflicts, failures, recovery and global Undo remain. Live captures: [evidence/workspace-operations-redesign](evidence/workspace-operations-redesign/). The four mockups remain proposal-level visual targets; original approved shell/settings images are unchanged. `comparison.md` in the evidence directory is a diagnostic draft — task 10.1 rewrites it.

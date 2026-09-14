@@ -7,7 +7,7 @@ model and mockups after supplying four screenshots of the running application.
 
 Implementation artifacts are complete in three sequential OpenSpec changes:
 [browser](../../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md),
-[connections](../../openspec/changes/workspace-network-connections/proposal.md)
+[connections](../../openspec/changes/archive/2026-09-14-workspace-network-connections/proposal.md)
 and [recovery](../../openspec/changes/workspace-network-recovery/proposal.md).
 See [delivery and verification](#delivery-and-verification) for tasks and screen
 ownership; shell and operations are archived and synced. Browser implementation is
@@ -443,14 +443,15 @@ captures; the Daylight concepts do not certify their contrast.
 ## Delivery and verification
 
 Implementation is tracked by three sequential OpenSpec changes after shell and
-operations, orders 6–8 in [PLAN.md](PLAN.md). Browser (order 6) is archived;
-connections (order 7) is implementation complete and awaiting native capture and
-archive; recovery (order 8) artifacts are complete and implementation is pending.
+operations, orders 6–8 in [PLAN.md](PLAN.md). Browser (order 6) is archived; connections (order 7) is archived 2026-09-14
+(ADR-0113, ADR-0114; Linux native capture green 2026-09-14, 3 passed / 0 failed,
+26 captures, no golden accepted); recovery (order 8) artifacts are complete and
+implementation is pending.
 
 | Change | Design and implementation tracker | Acceptance |
 | --- | --- | --- |
 | [workspace-network-browser](../../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md) | [Design](../../openspec/changes/archive/2026-09-13-workspace-network-browser/design.md) · [tasks](../../openspec/changes/archive/2026-09-13-workspace-network-browser/tasks.md) | N01–N05, N17, N19, N22; typed routes, session migration, exact share markers, bounded catalogue and nonblocking browse |
-| [workspace-network-connections](../../openspec/changes/workspace-network-connections/proposal.md) | [Design](../../openspec/changes/workspace-network-connections/design.md) · [tasks](../../openspec/changes/workspace-network-connections/tasks.md) | N06–N12, N15–N16, N18, N20–N21; N19 integration, stable IDs, one editor, shared attempts, trust, save failure and busy refusal — **implementation complete 2026-09-14; native capture pending** |
+| [workspace-network-connections](../../openspec/changes/archive/2026-09-14-workspace-network-connections/proposal.md) | [Design](../../openspec/changes/archive/2026-09-14-workspace-network-connections/design.md) · [tasks](../../openspec/changes/archive/2026-09-14-workspace-network-connections/tasks.md) | N06–N12, N15–N16, N18, N20–N21; N19 integration, stable IDs, one editor, shared attempts, trust, save failure and busy refusal — **archived 2026-09-14 (ADR-0113, ADR-0114); Linux native capture green 2026-09-14; no golden accepted** |
 | [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | [Design](../../openspec/changes/workspace-network-recovery/design.md) · [tasks](../../openspec/changes/workspace-network-recovery/tasks.md) | N13–N14 and recovery variants; retained remote intent, local startup readiness, provider retry and byte-exact transfer outcome |
 
 Every slice includes shared contracts, CLI domain-effect checks and desktop

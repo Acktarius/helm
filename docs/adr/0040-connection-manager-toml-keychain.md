@@ -77,7 +77,7 @@ params.
 
 ## Later change: workspace-network-connections (2026-09-14)
 
-`openspec/changes/workspace-network-connections/` gives each saved record a
+`openspec/changes/archive/2026-09-14-workspace-network-connections/` gives each saved record a
 stable opaque `id` beside its nickname and moves connect/open/save/keychain onto
 one bounded attempt coordinator. This note records the compatibility judgment;
 it does not supersede the decision above.

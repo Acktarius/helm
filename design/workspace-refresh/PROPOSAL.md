@@ -25,10 +25,11 @@ the overloaded network popover with a compact switcher and pane-based browsing,
 unifies setup/editing, and defines explicit connection, trust and recovery states.
 It retains SFTP and OS-assisted SMB. Implementation is tracked by
 [browser](../../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md),
-[connections](../../openspec/changes/workspace-network-connections/proposal.md),
+[connections](../../openspec/changes/archive/2026-09-14-workspace-network-connections/proposal.md),
 then [recovery](../../openspec/changes/workspace-network-recovery/proposal.md)
-after operations. Artifacts are complete; implementation is pending and these
-new images retain their proposed status awaiting visual review.
+after operations. Artifacts are complete: browser and connections are archived
+(2026-09-13 and 2026-09-14), recovery implementation is pending, and these new
+images retain their proposed status awaiting visual review.
 
 September 8 extension: [Operations redesign](OPERATIONS.md), with mockups for
 [one](operations-single.png), [two](operations-two.png),

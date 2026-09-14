@@ -116,3 +116,5 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0110 | A pointer target crosses to core as a captured scope core re-validates | Accepted | 2026-09-12 |
 | 0111 | Pointer and OS-drag behaviour is proven with real X input | Accepted | 2026-09-12 |
 | 0112 | Pane identity is a typed route; session.toml version 2 persists it | Accepted | 2026-09-13 |
+| 0113 | Saved connection identity is a stable record ID, not its nickname or endpoint | Accepted | 2026-09-14 |
+| 0114 | Core owns a bounded, cancellable connection-attempt lifecycle | Accepted | 2026-09-14 |

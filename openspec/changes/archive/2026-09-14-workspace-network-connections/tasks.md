@@ -42,4 +42,4 @@
 - [x] 6.3 Record actual e2e outcome and visual comparison under design/workspace-refresh/evidence/workspace-network-connections/; resolve image corrections and material differences before accepting goldens.
 - [x] 6.4 Update user-guide, running-helm, core-guide, connections.example.toml/schema, CLI/API documentation and support limits for attempts, IDs, credential consent and OS Stop waiting.
 - [x] 6.5 Update PLAN/NETWORKING/mockup coverage and AGENT-INDEX with actual status; reconcile the recovery slice with landed attempt/store contracts and update dependency/archive links.
-- [ ] 6.6 Review and resolve findings, commit, then archive only after required tests and product loops pass; run archive-to-adr judgment for saved identity and attempt ownership and commit the archive.
+- [x] 6.6 Review and resolve findings, commit, then archive only after required tests and product loops pass; run archive-to-adr judgment for saved identity and attempt ownership and commit the archive.

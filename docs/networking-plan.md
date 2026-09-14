@@ -20,14 +20,16 @@ instead of resolving through a same-shaped local path.
 
 **September 8 workspace follow-on:** the [network redesign](../design/workspace-refresh/NETWORKING.md)
 is now planned as [workspace-network-browser](../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md),
-[workspace-network-connections](../openspec/changes/workspace-network-connections/proposal.md)
+[workspace-network-connections](../openspec/changes/archive/2026-09-14-workspace-network-connections/proposal.md)
 and [workspace-network-recovery](../openspec/changes/workspace-network-recovery/proposal.md),
 in that order after shell and operations. All three have proposal/design/specs/tasks;
 **workspace-network-browser's implementation is complete as of 2026-09-13 (Linux
 native loop green 11 passed / 0 failed, captured 2026-09-13T14:15:52.425Z;
 goldens N01, N17, N19, N22; N02–N05 and scoped variants remain diagnostic;
-Windows/macOS runtime not claimed; archived 2026-09-13 as ADR-0112)**, connections/recovery implementation is
-pending. The [delivery plan](../design/workspace-refresh/PLAN.md)
+Windows/macOS runtime not claimed; archived 2026-09-13 as ADR-0112)**;
+**workspace-network-connections is archived 2026-09-14 (ADR-0113, ADR-0114;
+Linux native loop green, 26 captures at both sizes, no golden accepted)**;
+recovery implementation is pending. The [delivery plan](../design/workspace-refresh/PLAN.md)
 and [22-state walkthrough](../design/workspace-refresh/NETWORK-MOCKUPS.md) track
 the new navigation, setup and recovery experience. The recovery change explicitly
 proposes local readiness before remote completion and unavailable remote tabs;
