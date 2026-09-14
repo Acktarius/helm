@@ -474,9 +474,9 @@ Protocols Helm cannot browse or connect directly (NFS, WebDAV, AFP, …) show th
 own capability reason and a **Copy address** action, never a **Connect** button
 that would silently fail.
 
-**Connect to server** and **Manage saved** still open the existing dialogs below —
-they are the temporary setup/manage path until the connections slice replaces
-them; nothing about them changed in this release.
+**Connect to server** and **Manage saved** open the unified connection editor
+below: Add and Edit share one address-first form, per-protocol drafts and
+validation, so there is no separate temporary setup path.
 
 The dialog starts at **Server or address**, with an explicit **SFTP** or **SMB** selector.
 Paste `sftp://user@host:2222/path`, `smb://host/share`, or `\\host\share` to fill the
@@ -491,13 +491,15 @@ keeps the dialog open with **Saved. Not connected.**, and does not connect or mo
 Editing a saved SMB shortcut restores its exact Name and startup preference; its Name
 is read-only while you edit its connection details.
 
-**SFTP:** enter the username; **Advanced** contains Port and Starting folder.
-Connect uses the existing password/keychain flow and asks before trusting an unknown
-host key. A changed host key is refused; there is no accept-any-key shortcut.
-Passwords are never saved in the connection file. The connection manager
-(`connections.manager_open` in the command palette) also edits, connects, disconnects,
-and deletes saved records. Once connected, browse and copy with the same panes and
-queue as local disks.
+**SFTP:** enter the username; **Port** and **Starting folder** sit directly in the
+address-first form (there is no empty Advanced disclosure). Connect asks before
+trusting an unknown host key, showing its host, port, algorithm and complete
+fingerprint. A changed host key is refused and there is no accept-any-key shortcut.
+**Remember password** starts unchecked: you can sign in for this session without
+storing anything, and the password reaches the OS keychain only after a successful
+sign-in. A rejected password and a failed keychain write are separate messages.
+Passwords are never saved in the connection file. Once connected, browse and copy
+with the same panes and queue as local disks.
 
 **NAS / SMB:** browse a server through its Network/Server route (above), even when
 one of its shares is already mounted, or enter a share manually from setup. Each
@@ -518,8 +520,33 @@ the exact share to appear as a network Location before Helm opens it. Failure le
 the pane in place. Startup remount uses a short silent OS request without a login dialog.
 
 **Disconnect** acts only on the selected eligible mount and keeps its saved shortcut.
-Deleting a shortcut is separate from disconnecting. Busy, denied, timed-out, or changed
-mounts show an error instead of claiming success; Helm never forces an unmount.
+Forgetting a shortcut is separate from disconnecting. Busy, denied, timed-out, or changed
+mounts show an error instead of claiming success; Helm never forces an unmount. If a
+queued job is using the mount, Disconnect refuses and links to that queue item instead
+of interrupting the transfer.
+
+**Saved shortcuts.** The saved manager lists your records and shows the selected
+one's address, editable name and startup choice. Editing is explicit: **Save
+changes** persists, **Cancel** discards, and switching records or closing with
+unsaved edits asks first. **Forget** removes only that shortcut and its startup
+preference — live connections, files and system sign-in stay. Renaming never
+creates a second shortcut, and a name already in use is a field error rather than
+a silent overwrite.
+
+**While a connection runs.** You see the real stage (verifying the server,
+waiting for system sign-in, locating the mount…), never a fake percentage.
+**Cancel** stops work Helm can stop; **Stop waiting** is for an OS sign-in window
+Helm cannot close — it abandons your open request, says the system window may
+remain open, and a mount that arrives later appears in Locations without
+hijacking a tab you have since moved or closed. Outcomes are reported separately:
+**Connected but not saved** lets you **Retry save** (which does no network work)
+or continue without saving, and a start folder you cannot open offers **Choose
+folder** or **Retry listing** without asking for your password again. **Save
+only** stores the shortcut without connecting.
+
+This release is verified on Linux; Windows and macOS compile and are unit-tested,
+but no Windows or macOS runtime is claimed here. Disconnect supports the mounts
+each platform actually exposes and states a reason instead of forcing an unmount.
 Linux share browsing needs GVfs SMB support, and disconnect supports GVfs shares,
 not kernel/privileged mounts. Windows browsing uses the OS network service; disconnect
 supports exact mapped drives, not device-less UNC connections. macOS can disconnect a

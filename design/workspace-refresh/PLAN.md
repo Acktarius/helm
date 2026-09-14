@@ -15,13 +15,15 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 4b | [workspace-keyboard-help-redesign](../../openspec/changes/archive/2026-09-08-workspace-keyboard-help-redesign/proposal.md) | Category/search shortcut reference, details, recovery and exact Keymap round trip; K01–K12 — **archived 2026-09-08** | 4a completed and synced |
 | 5 | [workspace-operations-redesign](../../openspec/changes/archive/2026-09-09-workspace-operations-redesign/proposal.md) | Individual operation bands, active-first queue/history, core-backed transfer details and four-view acceptance — **archived 2026-09-09** | 4 completed and synced |
 | 6 | [workspace-network-browser](../../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md) | Compact Locations, typed Network/server tabs, bounded discovery/share browsing and session route migration — **archived 2026-09-13** | 5 completed and synced |
-| 7 | [workspace-network-connections](../../openspec/changes/workspace-network-connections/proposal.md) | Stable saved IDs, shared connection attempts, unified editor, trust/sign-in and saved management — **planned; artifacts complete** | 6 completed and synced |
+| 7 | [workspace-network-connections](../../openspec/changes/workspace-network-connections/proposal.md) | Stable saved IDs, shared connection attempts, unified editor, trust/sign-in and saved management — **implementation complete 2026-09-14; awaiting archive** | 6 completed and synced |
 | 8 | [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | Retained unavailable remote tabs, prompt local restore, SFTP retry observation and truthful job recovery — **planned; artifacts complete** | 7 completed and synced |
 | 8a | [workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md) | Tabbed Find workspace, everyday depth control, reusable criteria, scoped/excluded/content search, bounded result refinement/preview and Close results — **planned; artifacts complete** | 8 completed and synced |
 | 8b | [workspace-favorites-navigation](../../openspec/changes/workspace-favorites-navigation/proposal.md) | Searchable Favorites & folders, visible GUI access, durable saved targets and explicit pane/tab navigation — **planned; artifacts complete** | 8a completed and synced (including network recovery) |
 | 9 | [workspace-tui-redesign](../../openspec/changes/workspace-tui-redesign/proposal.md) | Modern terminal workspace, favorites picker, consistent task screens, Settings/Help and terminal visual/product acceptance — **planned; artifacts complete** | 8b completed and synced |
 
 Changes 0–6 are archived. Change 6 finished on September 13, 2026 (ADR-0112).
+Change 7 is implementation complete (core/API/CLI/desktop/TUI) and awaits its
+native capture and archive; change 8 is next in order.
 Predecessor contracts are synced. Route-safety regressions are in the archived
 change.
 Changes 6–9 (including 8a and 8b) have complete proposals, designs,
@@ -169,9 +171,16 @@ Artifacts are complete. Browser implementation (core/API/CLI/desktop) archived
 N01–N05/N17/N19/N22 capture and e2e (task 6.2) ran green (11 passed, 0 failed,
 captured 2026-09-13T14:15:52.425Z). Accepted goldens are N01, N17, N19, and N22
 only; N02–N05 and scoped variants stay diagnostic. Windows/macOS runtime is not
-claimed. Connections and recovery remain pending. The 22 images remain proposed
-references awaiting visual review and do not replace the original approved
-shell/settings targets. No existing task is reopened or marked complete.
+claimed. Connections (order 7) is implementation complete in core/API/CLI/desktop/
+TUI with its CLI product loop and desktop native spec landed; its Linux native
+capture ran green on 2026-09-14 (3 passed, 0 failed; 26 captures at 1280×800 and
+1024×768 in Daylight/Night plus Dark/System for the editor) and is recorded under
+[evidence/workspace-network-connections](evidence/workspace-network-connections/README.md).
+No golden is accepted: the mockups remain proposed references, and the eight
+states the native bridge cannot drive are recorded with their headless coverage.
+Recovery (order 8) remains pending. The 22 images remain
+proposed references awaiting visual review and do not replace the original
+approved shell/settings targets. No existing task is reopened or marked complete.
 
 ## Visual authority
 

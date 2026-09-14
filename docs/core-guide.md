@@ -640,6 +640,44 @@ store on a malformed or unknown version. See
 [running-helm.md](running-helm.md) "The workspace session" for the CLI-driven
 walkthrough and downgrade steps.
 
+### Saved connection records and the attempt coordinator
+
+Saved SFTP/SMB records live in a versioned `connections.toml` (`version = 1`) with
+one opaque, stable `id` per record. `connections.create` / `.update` / `.rename` /
+`.forget` address that id; the older nickname commands remain compatibility
+adapters resolved by unique name. A legacy file without `version` or per-record
+`id` is migrated in place on first read, preserving every other field and
+publishing the original bytes as `connections.toml.v1.bak`; the replacement is
+atomic, malformed/unknown schemas and duplicate ids fail typed without a rewrite,
+and a newer schema is never silently downgraded. The example schema sits beside
+the loader at
+[`crates/helm-core/examples/connections.example.toml`](../crates/helm-core/examples/connections.example.toml).
+Credentials stay in the OS keychain, keyed by the existing protocol/account
+identity — never in the store.
+
+`Workspace` also owns one bounded attempt coordinator
+(`crates/helm-core/src/workspace/connection_attempts.rs`): typed stages
+(validating, verifying host, credentials required, authenticating, awaiting OS,
+locating mount, opening, finished), a caller-named attempt id, generation,
+deadline and subscribers. Admission caps at 32 pending attempts and retention at
+128 terminal outcomes; each attempt accepts 32 subscribers, and terminal windows
+default to 64 with a hard cap of 128. Slow provider/OS work runs outside the
+workspace lock, so a held remote leaves local listing and navigation responsive.
+Cancel stops cancellable workers; **Stop waiting** abandons a subscriber's
+navigation for an OS window Helm cannot close, and a late mount reconciles into
+the catalogue without navigating a moved or closed tab. Results report connection,
+folder open, shortcut save and keychain write separately, and the `retry_*`
+commands re-run only the failed step (`retry_save` does no network work).
+Credential storage requires explicit, unchecked-by-default consent and successful
+authentication.
+
+Legacy `connections.connect` / `locations.connect` route through the same
+coordinator rather than a second lifecycle. Regression coverage lives in
+`crates/helm-core/tests/connection_attempt_wire.rs`,
+`network_connections_regressions.rs` and `legacy_connection_routing.rs`, with the
+product loop in `apps/helm-cli/tests/workspace_network_connections.rs`
+(`--opener` / `--credential` fixtures).
+
 ### Writing regression guards that don't flake
 
 The hard-won lesson of Phase 1: **count work, don't time it.**

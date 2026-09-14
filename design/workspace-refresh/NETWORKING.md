@@ -11,7 +11,8 @@ Implementation artifacts are complete in three sequential OpenSpec changes:
 and [recovery](../../openspec/changes/workspace-network-recovery/proposal.md).
 See [delivery and verification](#delivery-and-verification) for tasks and screen
 ownership; shell and operations are archived and synced. Browser implementation is
-archived 2026-09-13; connections and recovery remain pending in delivery order.
+archived 2026-09-13; connections implementation is complete (native capture
+pending); recovery remains pending in delivery order.
 
 ## Recommendation
 
@@ -249,11 +250,12 @@ this design pass and no protocol replacement is approved.
 | Pane route | Core discriminated File / Network / Server / Unavailable remote route; versioned session persistence, typed history and command availability |
 | Platform adapter | Existing OS discovery, share browse, open and disconnect; returns capabilities and structured reasons, never frontend shell strings |
 
-Stable saved IDs are **new work**: today's nickname is the upsert key. Migrate
-existing records once, preserving names, endpoints, startup flags and credential
-account keys; validate the new schema and keep an example next to its loader.
-Retain existing nickname CLI entry points through an unambiguous lookup. A
-rename changes a label, not endpoint identity, keychain account or active mount.
+Stable saved IDs **landed** with connections: the nickname is no longer the upsert
+key. Existing records migrate once, preserving names, endpoints, startup flags and
+credential account keys; the versioned schema is validated with an example next to
+its loader. Existing nickname CLI entry points remain through an unambiguous
+lookup. A rename changes a label, not endpoint identity, keychain account or
+active mount.
 
 Use additive, versioned API changes where possible: catalogue window query,
 attempt query/events, explicit begin/cancel commands, pane route and action
@@ -360,7 +362,33 @@ Windows/macOS runtime is not claimed; this slice is archived (ADR-0112). See
 the change's [evidence README](evidence/workspace-network-browser/README.md) and
 [comparison.md](evidence/workspace-network-browser/comparison.md) for the
 authoritative acceptance status.
-N06–N16, N18, N20–N21 remain out of this slice's scope (changes 7/8).
+N06–N16, N18 and N20–N21 belong to the connections (7) and recovery (8) slices,
+not this one.
+
+### Implementation status (workspace-network-connections, 2026-09-14)
+
+N06–N12, N15–N16, N18 and N20–N21 are this slice's mockup ownership, with N19
+integration (see [PLAN.md](PLAN.md)). Their product paths are implemented in
+core/API/CLI/desktop: the one address-first SMB/SFTP editor with per-protocol
+drafts and validation (N06, N07, N18), the trust step with the real algorithm and
+complete fingerprint (N09) and changed-key refusal (N10), credential entry with
+unchecked Remember password (N08), the typed connecting/OS-wait step (N11), the
+connected remote pane (N12), saved list/detail management with dirty-edit
+protection (N15), busy-disconnect refusal with a queue link (N16), separate save
+failure with Retry save / Continue without saving (N20) and Forget without
+disconnecting (N21). N19's mount-choice integration is shared with the browser slice.
+
+Core adds stable opaque saved-record IDs with a versioned, atomically migrated
+store, and one bounded attempt coordinator (typed stages, 32 pending / 32
+subscribers / 128 terminal caps, default-64/max-128 windows, cancel and OS Stop
+waiting, separate connection/open/save/keychain outcomes). CLI coverage is
+`apps/helm-cli/tests/workspace_network_connections.rs`; the desktop native spec is
+`apps/helm-desktop/frontend/e2e/workspace-network-connections.spec.ts`.
+**Implementation is complete; native capture is recorded separately** under
+[evidence/workspace-network-connections](evidence/workspace-network-connections/)
+and is not claimed here until that run reports. Windows/macOS runtime is not
+claimed. No e2e outcome has been recorded during planning; the coordinator fills
+this paragraph and the evidence README with the real result.
 
 ### Enumerated concept corrections
 
@@ -416,19 +444,24 @@ captures; the Daylight concepts do not certify their contrast.
 
 Implementation is tracked by three sequential OpenSpec changes after shell and
 operations, orders 6–8 in [PLAN.md](PLAN.md). Browser (order 6) is archived;
-connections and recovery artifacts are complete and implementation is pending.
+connections (order 7) is implementation complete and awaiting native capture and
+archive; recovery (order 8) artifacts are complete and implementation is pending.
 
 | Change | Design and implementation tracker | Acceptance |
 | --- | --- | --- |
 | [workspace-network-browser](../../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md) | [Design](../../openspec/changes/archive/2026-09-13-workspace-network-browser/design.md) · [tasks](../../openspec/changes/archive/2026-09-13-workspace-network-browser/tasks.md) | N01–N05, N17, N19, N22; typed routes, session migration, exact share markers, bounded catalogue and nonblocking browse |
-| [workspace-network-connections](../../openspec/changes/workspace-network-connections/proposal.md) | [Design](../../openspec/changes/workspace-network-connections/design.md) · [tasks](../../openspec/changes/workspace-network-connections/tasks.md) | N06–N12, N15–N16, N18, N20–N21; N19 integration, stable IDs, one editor, shared attempts, trust, save failure and busy refusal |
+| [workspace-network-connections](../../openspec/changes/workspace-network-connections/proposal.md) | [Design](../../openspec/changes/workspace-network-connections/design.md) · [tasks](../../openspec/changes/workspace-network-connections/tasks.md) | N06–N12, N15–N16, N18, N20–N21; N19 integration, stable IDs, one editor, shared attempts, trust, save failure and busy refusal — **implementation complete 2026-09-14; native capture pending** |
 | [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | [Design](../../openspec/changes/workspace-network-recovery/design.md) · [tasks](../../openspec/changes/workspace-network-recovery/tasks.md) | N13–N14 and recovery variants; retained remote intent, local startup readiness, provider retry and byte-exact transfer outcome |
 
 Every slice includes shared contracts, CLI domain-effect checks and desktop
-acceptance. Browser deliberately keeps the existing setup path until connections
-lands; recovery explicitly changes the previous remote fallback and startup
-ordering only after both predecessors complete and sync. The task lists are the
-execution authority; the state map above remains the design acceptance map.
+acceptance. Browser deliberately kept the existing setup path until connections
+landed; that path is now the unified editor. Recovery consumes the landed
+attempt/store contracts — stable record IDs, typed stages, separate
+connection/open/save/keychain outcomes, and cancel versus Stop waiting — rather
+than defining its own connection lifecycle, and still changes the previous remote
+fallback and startup ordering only after both predecessors complete and sync. The
+task lists are the execution authority; the state map above remains the design
+acceptance map.
 
 Each change drives the existing native harness at both desktop sizes and pane
 splits, with Daylight/Night/Dark/System, long names and density/icon variants.
@@ -459,9 +492,10 @@ explicit details and diagnostics.
 
 The recommended choices are pane-based discovery, explicit shortcut identity,
 one core attempt model, and retained unavailable remote routes. The three changes
-above track those decisions, with ADR judgment at implementation/archive because
-they change shared boundaries and restore behavior. Recovery explicitly amends
-ADR-0091's startup ordering and remote fallback. Current ADRs remain authoritative
-until then. Defer native
+above track those decisions, with ADR judgment at archive because they change
+shared boundaries and restore behavior; browser and connections landed the route,
+stable-ID and attempt contracts. Recovery explicitly amends ADR-0091's startup
+ordering and remote fallback. Current ADRs remain authoritative until the
+remaining changes archive. Defer native
 SMB replacement, new protocols, background transfer daemons, automatic OS
 mounting of discovered servers, secret export and unproven resume support.

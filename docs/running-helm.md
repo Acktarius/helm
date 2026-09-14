@@ -982,13 +982,17 @@ Nicknamed SFTP and SMB remotes persist as a small TOML file under the platform d
 dir — **not** passwords (SFTP secrets stay in the OS keychain; SMB has no password
 field; ADR-0037 / ADR-0040).
 Command ids `connections.list` / `connections.save` / `connections.delete` /
-`connections.connect` are palette-ready. **Desktop chrome (Phase 7-iii):** the
-connection manager overlay opens from the palette via `connections.manager_open`
-(no default chord) — list with connected/credential badges, save/edit/delete,
-connect with keychain or first-time password, structural TOFU accept / host-key
-mismatch refusal. **TUI chrome (V2-c):** press `Ctrl+P`, type **Open Connection
-Manager**, and press Enter. The palette queries the live command registry, so a
-keymap override of `palette.open` replaces the shipped `Ctrl+P` binding.
+`connections.connect` are palette-ready. **Desktop chrome
+(`workspace-network-connections`):** `connections.manager_open` (no default
+chord) opens a list/detail saved manager with an id-addressed Forget, explicit
+**Save changes** / **Cancel**, dirty-edit protection and exact-mount Disconnect
+that refuses while a job uses the mount and links to that queue item. Add and
+Edit open the same address-first editor as **Connect to server**, with
+per-protocol drafts, a structural host-key trust step and an
+unchecked-by-default **Remember password**. **TUI chrome (V2-c):** press `Ctrl+P`,
+type **Open Connection Manager**, and press Enter. The palette queries the live
+command registry, so a keymap override of `palette.open` replaces the shipped
+`Ctrl+P` binding.
 
 The TUI manager shows connected and credential status for each saved entry. Its list
 keys are Up/Down to select, `n` new, `e` edit, `c` connect, `x` disconnect, `o` open,
@@ -998,13 +1002,17 @@ Enter saves, and Esc cancels. The manager needs a terminal of at least 30 column
 rows; below that it keeps the mode open and asks for a resize.
 
 Connecting with a stored credential does not ask for a password. A first-time connect
-asks for the password, stores it only after a successful connection, and never writes it
-to `connections.toml`. A first-seen host key shows its host and port; `y` accepts that
-specific key and retries. A changed key is a mismatch with no accept action. After a
-successful connect Helm closes the manager and opens the remote root in the active pane.
-Disconnect keeps the saved entry; confirmed delete removes it. Passwords stay in the OS
-keychain, while nicknames, endpoints, roots, and auto-reconnect settings stay in the TOML
-store described below.
+asks for the password and offers **Remember password** unchecked: the secret is used for
+this attempt and reaches the OS keychain only after successful authentication and only
+when that choice was on; declining storage still connects. Neither path ever writes a
+password to `connections.toml`. A first-seen host key shows its host and port (the
+desktop editor also shows the real key algorithm and its complete SHA256 fingerprint);
+`y` accepts that specific key and retries. A changed key is a mismatch with no accept
+action. After a successful connect Helm closes the manager and opens the remote root in
+the active pane. Disconnect keeps the saved entry; a confirmed Forget removes it while
+keeping files, mounts and system credentials. Passwords stay in the OS keychain, while
+nicknames, endpoints, roots, and auto-reconnect settings stay in the TOML store
+described below.
 
 **Store path:** default `data_dir()/connections.toml`. Override with
 `--store` on `helm-cli connections …`, or `--connections-store` on
@@ -1097,6 +1105,7 @@ query connection-attempt 1                           # typed stage, then separat
 query connection-attempts --len 10                   # bounded page; --len 0 counts only
 query connection-attempt-subscribe 1                 # follow work this caller did not start
 exec connections.attempt.cancel {"attempt":1}        # cancels; does not claim an OS mount stopped
+exec connections.attempt.open {"attempt":1}         # explicit Open in the active pane after a settled connect
 ```
 
 `connections.attempt.retry_save` / `.retry_keychain` / `.retry_listing` /
@@ -1105,6 +1114,39 @@ all. `Event::ConnectionAttemptsChanged { generation }` invalidates these reads;
 the query is authoritative, so a missed event is recovered by re-reading (never
 by replaying the event). The nickname commands above are compatibility adapters
 resolved to the same stable record and the same core attempt lifecycle.
+
+**Attempt bounds and stages.** One coordinator owns every connect/open/save
+attempt. Admission is bounded to **32 pending attempts**, each attempt accepts at
+most **32 subscribers**, and at most **128 terminal outcomes** are retained —
+pending work is never evicted, and a distinct attempt past the pending cap
+returns a typed `Busy` instead of spawning unbounded work. Terminal windows
+default to 64 and cap at 128; an oversize window is a typed bounds error, not a
+silent truncation. Stages are typed — validating, verifying host, credentials
+required, authenticating, awaiting OS, locating mount, opening, finished — and
+never parsed from an error string or invented as a percentage. A script that must
+not wait on listing completion after dispatching an attempt can use `exec-nowait`
+(grammar table above); the attempt itself is observed through the queries rather
+than by blocking.
+
+**Cancel vs Stop waiting.** `connections.attempt.cancel` stops cancellable
+workers and reaches a typed terminal cancellation. An external OS sign-in window
+cannot be cancelled, so **Stop waiting** abandons that subscriber's navigation
+intent and states that the system window may remain open; a late mount still
+reconciles into the catalogue but never navigates a moved, closed or repurposed
+tab. `connections.attempt.open` remains the explicit way to open a successful
+connection once the original intent is no longer valid. Existing platform wait
+bounds stay in force (five-minute interactive and roughly two-second silent SMB
+handoff, 15-second share browse, and the provider's SFTP connect timeout).
+
+**Separate outcomes and credential consent.** A settled attempt reports
+connection, folder open, shortcut save and keychain write separately, so a usable
+mount with a failed save offers **Retry save** / **Continue without saving**
+(Retry save does no network work), and a denied start folder offers **Choose
+folder** / **Retry listing** without re-authenticating. **Save only** never
+connects. SFTP password storage requires explicit, unchecked-by-default
+**Remember password** consent and successful authentication; a rejected password
+and a failed keychain write are distinct outcomes, and a failed sign-in never
+stores its password.
 
 **Wire compatibility:** `ConnectionInfo.id` is **additive** — a client that
 ignores unknown fields keeps deserializing the same rows, and the
@@ -1137,10 +1179,26 @@ Product loop:
 (`forge e2e run`).
 
 Status: **shipped** (TOML store + commands + CLI + best-effort auto-connect +
-ADR-0091 reconnect-before-session-restore + fixture e2e).
-**Desktop connection manager (Phase 7-iii):** see the chrome note at the top of
-this section. **TUI connection manager (V2-c):** shipped through the same commands,
-with its release-binary PTY loop documented in §7.
+ADR-0091 reconnect-before-session-restore + fixture e2e). The
+`workspace-network-connections` slice (stable ids, versioned store, shared
+attempts, unified editor, trust/sign-in and saved management) is **implementation
+complete**; its native capture is recorded separately under
+`design/workspace-refresh/evidence/workspace-network-connections/` and is not
+claimed here until that run reports. **Desktop connection manager:** see the
+chrome note at the top of this section. **TUI connection manager (V2-c):** shipped
+through the same commands, with its release-binary PTY loop documented in §7.
+
+**Support limits.** This surface is proven on Linux through core/CLI fixtures and
+the desktop native harness; Windows and macOS compile and are unit-tested, but
+**no Windows or macOS runtime is claimed** by this slice. Disconnect is
+capability-driven and supports the mounts each platform actually exposes — Linux
+GVfs SMB shares (not kernel/privileged mounts), Windows exact mapped drives (not
+device-less UNC connections), and macOS SMB mounts that can be found and
+unmounted; an unsupported mount states the platform reason and never offers a
+force unmount. No environment variable was introduced by this change: the store
+path stays on `--store` / `--connections-store` (plus the default data dir), and
+the fixtures on `--opener` / `--credential`, so the `.env.example` files are
+unchanged.
 
 ### Find files (Phase 6 slice 6a — CLI/core)
 
