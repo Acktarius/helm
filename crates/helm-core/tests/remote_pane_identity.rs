@@ -381,10 +381,59 @@ fn missing_sftp_mount_refuses_a_same_shaped_local_path_and_reports_the_fallback(
     assert!(report.tab_failures[0]
         .reason
         .contains("no registered remote"));
+
+    // remote-recovery task 2.3: a known-remote path (the reserved
+    // `/remote/sftp` namespace) that cannot resolve becomes Unavailable —
+    // retaining its destination and basename intent — instead of opening
+    // the local collision at the same VPath, which the superseded
+    // safe-root fallback risked.
     let tab = workspace.column(PaneSide::Left).active();
-    assert_eq!(tab.file().expect("file fixture").path(), &VPath::root());
-    assert!(tab.file().expect("file fixture").cursor().is_none());
-    assert!(tab.file().expect("file fixture").selection().is_empty());
+    assert!(
+        tab.file().is_err(),
+        "must never open the local collision directory: no live listing at all"
+    );
+    let helm_api::PaneRoute::Unavailable {
+        path,
+        remote,
+        cause,
+        has_cached_context,
+    } = tab.route()
+    else {
+        panic!(
+            "expected the tab to become Unavailable, got {:?}",
+            tab.route()
+        );
+    };
+    assert_eq!(
+        path.as_str(),
+        "/remote/sftp/host.test/22/alice/team",
+        "destination intent is retained verbatim"
+    );
+    assert_eq!(
+        remote, None,
+        "a legacy path-only route retains unresolved intent, never a guessed identity"
+    );
+    assert_eq!(cause, helm_api::UnavailableCause::UnresolvedEndpoint);
+    assert!(!has_cached_context, "a cold restore invents no cached rows");
+
+    // Basename intent is RETAINED, never resolved against the local
+    // collision — the stronger guarantee this contract makes over the
+    // superseded fallback, which dropped the cursor/selection instead.
+    let snapshot = workspace.session_snapshot();
+    let restored = &snapshot.left.tabs[0];
+    assert_eq!(restored.cursor_name.as_deref(), Some("decoy.txt"));
+    assert_eq!(restored.selected_names, vec!["decoy.txt".to_owned()]);
+
+    // The local decoy file itself is untouched proof-positive: it still
+    // holds exactly the bytes this test wrote, never read or replaced.
+    let decoy_path = local
+        .path()
+        .join("remote/sftp/host.test/22/alice/team/decoy.txt");
+    assert_eq!(
+        std::fs::read(&decoy_path).expect("decoy still exists"),
+        b"local",
+        "the local decoy must never be read or altered by the unavailable route"
+    );
 }
 
 #[test]
@@ -413,6 +462,15 @@ fn failed_auto_reconnect_report_is_bounded_non_fatal_and_secret_free() {
         .expect("seed rejected fixture credential");
     workspace.set_credential_store(credentials);
 
+    let remote_path = sftp_mount_root(
+        FIXTURE_USER,
+        &server.addr().ip().to_string(),
+        server.addr().port(),
+        "/",
+    )
+    .join("team")
+    .to_string_lossy()
+    .into_owned();
     let session_directory = tempfile::tempdir().expect("session store tempdir");
     let session_store = SessionStore::at(session_directory.path().join("session.toml"));
     session_store
@@ -422,17 +480,7 @@ fn failed_auto_reconnect_report_is_bounded_non_fatal_and_secret_free() {
             left: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
-                    route: helm_api::PaneRoute::file(
-                        sftp_mount_root(
-                            FIXTURE_USER,
-                            &server.addr().ip().to_string(),
-                            server.addr().port(),
-                            "/",
-                        )
-                        .join("team")
-                        .to_string_lossy()
-                        .into_owned(),
-                    ),
+                    route: helm_api::PaneRoute::file(remote_path.clone()),
                     ..TabSession::default()
                 }],
             },
@@ -455,20 +503,45 @@ fn failed_auto_reconnect_report_is_bounded_non_fatal_and_secret_free() {
         .expect("failed reconnect remains non-fatal");
     let messages = report.failure_messages();
 
+    // Bounded, non-fatal, secret-free — unchanged by the Unavailable
+    // contract; only the tab's own tail state (below) changes.
     assert_eq!(report.auto_reconnect.failures.len(), 1);
     assert_eq!(report.tab_failures.len(), 1);
     assert_eq!(messages.len(), 2, "one message per bounded failure");
     assert!(messages.iter().any(|message| message.contains(nickname)));
     assert!(messages.iter().all(|message| !message.contains(secret)));
-    assert_eq!(
-        workspace
-            .column(PaneSide::Left)
-            .active()
-            .file()
-            .expect("file fixture")
-            .path(),
-        &VPath::root()
+
+    // remote-recovery task 2.3: the failed-to-reconnect saved SFTP path is a
+    // KNOWN remote destination (the reserved `/remote/sftp` namespace), so
+    // restore retains it as Unavailable rather than the superseded
+    // safe-root fallback.
+    let tab = workspace.column(PaneSide::Left).active();
+    assert!(
+        tab.file().is_err(),
+        "an unreachable saved endpoint must never present a live local listing"
     );
+    let helm_api::PaneRoute::Unavailable {
+        path,
+        remote,
+        cause,
+        ..
+    } = tab.route()
+    else {
+        panic!(
+            "expected the tab to become Unavailable, got {:?}",
+            tab.route()
+        );
+    };
+    assert_eq!(
+        path.as_str(),
+        remote_path,
+        "destination intent is retained verbatim"
+    );
+    assert_eq!(
+        remote, None,
+        "a legacy path-only route retains unresolved intent, never a guessed identity"
+    );
+    assert_eq!(cause, helm_api::UnavailableCause::UnresolvedEndpoint);
 }
 
 #[test]
@@ -535,10 +608,56 @@ fn registered_but_unmounted_sftp_path_cannot_fall_through_to_local_data() {
         .expect("stale remote falls back safely");
 
     assert_eq!(report.tab_failures.len(), 1);
+
+    // remote-recovery task 2.3: the Location metadata still names "Stale
+    // Vault" as registered, but its provider is no longer actually mounted
+    // — the exact "old mount path resolves locally" hazard the SMB-namespace
+    // extension guards against. Resolving through the mount table lands on
+    // whatever IS mounted at that VPath now (this fixture's local root), so
+    // the provider-kind check refuses it and restore must not fall through
+    // to the local collision.
     let tab = workspace.column(PaneSide::Left).active();
-    assert_eq!(tab.file().expect("file fixture").path(), &VPath::root());
-    assert!(tab.file().expect("file fixture").cursor().is_none());
-    assert!(tab.file().expect("file fixture").selection().is_empty());
+    assert!(
+        tab.file().is_err(),
+        "must never open the local collision directory: no live listing at all"
+    );
+    let helm_api::PaneRoute::Unavailable {
+        path,
+        remote,
+        cause,
+        ..
+    } = tab.route()
+    else {
+        panic!(
+            "expected the tab to become Unavailable, got {:?}",
+            tab.route()
+        );
+    };
+    assert_eq!(
+        path.as_str(),
+        remote_path.display(),
+        "destination intent is retained verbatim"
+    );
+    assert_eq!(
+        remote, None,
+        "a legacy path-only route retains unresolved intent, never a guessed identity"
+    );
+    assert_eq!(cause, helm_api::UnavailableCause::UnresolvedEndpoint);
+
+    // Basename intent is RETAINED, never resolved against the local
+    // collision — the stronger guarantee this contract makes over the
+    // superseded fallback, which dropped the cursor/selection instead.
+    let snapshot = workspace.session_snapshot();
+    let restored = &snapshot.left.tabs[0];
+    assert_eq!(restored.cursor_name.as_deref(), Some("decoy.txt"));
+    assert_eq!(restored.selected_names, vec!["decoy.txt".to_owned()]);
+
+    // The local decoy file itself is untouched proof-positive.
+    assert_eq!(
+        std::fs::read(collision.join("decoy.txt")).expect("decoy still exists"),
+        b"local",
+        "the local decoy must never be read or altered by the unavailable route"
+    );
 }
 
 #[test]
@@ -601,10 +720,55 @@ fn nested_local_mount_cannot_shadow_a_registered_sftp_provider() {
         .expect("shadowed remote falls back safely");
 
     assert_eq!(report.tab_failures.len(), 1);
+
+    // remote-recovery task 2.3: a nested local mount stacked directly on
+    // top of the registered remote's own VPath is the sharpest shadow case
+    // — `MountTable::resolve` picks the longest matching prefix, so the
+    // nested Local provider wins over the SFTP mount at the parent root.
+    // The provider-kind check inside the SFTP open path refuses it, and
+    // restore must not fall through to the shadow's local data.
     let tab = workspace.column(PaneSide::Left).active();
-    assert_eq!(tab.file().expect("file fixture").path(), &VPath::root());
-    assert!(tab.file().expect("file fixture").cursor().is_none());
-    assert!(tab.file().expect("file fixture").selection().is_empty());
+    assert!(
+        tab.file().is_err(),
+        "must never open the nested local shadow: no live listing at all"
+    );
+    let helm_api::PaneRoute::Unavailable {
+        path,
+        remote,
+        cause,
+        ..
+    } = tab.route()
+    else {
+        panic!(
+            "expected the tab to become Unavailable, got {:?}",
+            tab.route()
+        );
+    };
+    assert_eq!(
+        path.as_str(),
+        remote_path.display(),
+        "destination intent is retained verbatim"
+    );
+    assert_eq!(
+        remote, None,
+        "a legacy path-only route retains unresolved intent, never a guessed identity"
+    );
+    assert_eq!(cause, helm_api::UnavailableCause::UnresolvedEndpoint);
+
+    // Basename intent is RETAINED, never resolved against the shadow —
+    // the stronger guarantee this contract makes over the superseded
+    // fallback, which dropped the cursor/selection instead.
+    let snapshot = workspace.session_snapshot();
+    let restored = &snapshot.left.tabs[0];
+    assert_eq!(restored.cursor_name.as_deref(), Some("decoy.txt"));
+    assert_eq!(restored.selected_names, vec!["decoy.txt".to_owned()]);
+
+    // The shadow file itself is untouched proof-positive.
+    assert_eq!(
+        std::fs::read(shadow.path().join("decoy.txt")).expect("shadow still exists"),
+        b"local shadow",
+        "the local shadow must never be read or altered by the unavailable route"
+    );
 }
 
 #[test]

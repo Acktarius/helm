@@ -174,24 +174,89 @@ fn assert_typed_remote_decoy_refused(position: &str) -> Result<(), Box<dyn std::
         );
     }
     let tab = workspace.column(helm_core::PaneSide::Left).active();
-    assert_eq!(
-        tab.file()?.path(),
-        &VPath::root(),
-        "remote {position} must never open the local decoy path"
-    );
-    assert_eq!(
-        tab.file()?.session().path(),
-        &VPath::root(),
-        "no decoy listing is opened"
-    );
     if position == "current" {
+        // remote-recovery task 2.3: a typed remote route with no registered
+        // location becomes Unavailable — retaining the SAME endpoint
+        // identity, destination and basename intent it saved — instead of
+        // opening the local decoy at the same VPath (the superseded
+        // safe-root fallback both risked that AND dropped the cursor/
+        // selection; the Unavailable contract does neither).
         assert!(
-            tab.file()?.cursor().is_none(),
-            "remote cursor cannot bind to fallback files"
+            tab.file().is_err(),
+            "remote current must never open the local decoy path: no live listing exists at all"
         );
-        assert!(
-            tab.file()?.selection().is_empty(),
-            "remote marks cannot bind to fallback files"
+        let route = tab.route();
+        let helm_api::PaneRoute::Unavailable {
+            path,
+            remote: retained_remote,
+            cause,
+            has_cached_context,
+        } = &route
+        else {
+            return Err(format!("expected the tab to become Unavailable, got {route:?}").into());
+        };
+        let tab_id = tab.id();
+        assert_eq!(
+            path.as_str(),
+            "/mnt/team",
+            "the destination intent is retained verbatim"
+        );
+        assert_eq!(
+            retained_remote,
+            &Some(RemoteRouteIdentity::Smb {
+                host: "nas.example".into(),
+                share: "Team".into(),
+                relative_path: "".into(),
+            }),
+            "the typed endpoint identity is retained, never dropped or guessed anew"
+        );
+        assert_eq!(cause, &helm_api::UnavailableCause::UnreachableHost);
+        assert!(!has_cached_context, "a cold restore invents no cached rows");
+
+        // Basename intent is RETAINED, never resolved against the decoy —
+        // the stronger guarantee this contract makes over the superseded
+        // fallback, which dropped the cursor/selection instead.
+        let snapshot = workspace.session_snapshot();
+        let restored = &snapshot.left.tabs[0];
+        assert_eq!(restored.cursor_name.as_deref(), Some("budget.csv"));
+        assert_eq!(restored.selected_names, vec!["budget.csv".to_owned()]);
+
+        // Direct proof no local resolution occurred: the query panels poll
+        // for rows refuses instead of ever serving the decoy's contents.
+        let registry = helm_core::build_registry()?;
+        let keymap = helm_core::default_keymap()?;
+        match helm_core::handle_query(
+            Some(&mut workspace),
+            &registry,
+            &keymap,
+            helm_api::Query::ListWindow {
+                tab: tab_id,
+                offset: 0,
+                len: 16,
+            },
+        ) {
+            Ok(result) => {
+                return Err(format!(
+                    "ListWindow must refuse an unavailable tab, never serve the decoy's \
+                     contents, got {result:?}"
+                )
+                .into())
+            }
+            Err(err) => assert!(
+                matches!(err.kind, helm_api::ApiErrorKind::UnavailableRoute { .. }),
+                "got {err:?}"
+            ),
+        }
+    } else {
+        assert_eq!(
+            tab.file()?.path(),
+            &VPath::root(),
+            "remote {position} must never open the local decoy path"
+        );
+        assert_eq!(
+            tab.file()?.session().path(),
+            &VPath::root(),
+            "no decoy listing is opened"
         );
     }
     assert_eq!(std::fs::read_to_string(store.path())?, encoded);

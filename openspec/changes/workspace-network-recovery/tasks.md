@@ -6,11 +6,11 @@
 
 ## 2. Preserve unavailable remote routes
 
-- [ ] 2.1 Add core Unavailable state with endpoint/relative path, cause and bounded last-loaded context; disable stale file actions and distinguish no-cache restart from cached interruption.
-- [ ] 2.2 Retain remote intent in the predecessor's session schema without persisting rows, EntryIds or secrets; test restart, legacy unresolved SFTP identity and no guessed endpoint mapping.
-- [ ] 2.3 Resolve remote descriptors before former mount paths; prove missing SFTP and SMB providers cannot fall through to same-path local data or rebind unrelated basenames.
-- [ ] 2.4 Implement exact endpoint/folder recovery and generation-guarded rebind; test missing/denied folder actions, explicit Home and late reconnect after tab movement or close.
-- [ ] 2.5 Keep deliberate disconnect unavailable until explicit connect or a later opted-in startup; preserve Forget and busy-disconnect rules from the connections slice.
+- [x] 2.1 Add core Unavailable state with endpoint/relative path, cause and bounded last-loaded context; disable stale file actions and distinguish no-cache restart from cached interruption.
+- [x] 2.2 Retain remote intent in the predecessor's session schema without persisting rows, EntryIds or secrets; test restart, legacy unresolved SFTP identity and no guessed endpoint mapping.
+- [x] 2.3 Resolve remote descriptors before former mount paths; prove missing SFTP and SMB providers cannot fall through to same-path local data or rebind unrelated basenames.
+- [x] 2.4 Implement exact endpoint/folder recovery and generation-guarded rebind; test missing/denied folder actions, explicit Home and late reconnect after tab movement or close.
+- [x] 2.5 Keep deliberate disconnect unavailable until explicit connect or a later opted-in startup; preserve Forget and busy-disconnect rules from the connections slice.
 
 ## 3. Make startup and provider recovery observable
 

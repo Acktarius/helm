@@ -65,38 +65,44 @@ fn validate_route(path: &Path, route: &PaneRoute) -> Result<(), SessionError> {
             && !value.chars().any(char::is_control)
             && value.split('/').all(|part| part != ".." && part != ".")
     };
+    let remote_valid = |remote: &Option<RemoteRouteIdentity>| match remote {
+        None => true,
+        Some(RemoteRouteIdentity::Smb {
+            host,
+            share,
+            relative_path,
+        }) => {
+            host_valid(host)
+                && helm_platform::drives::SmbIdentity::new(host, share).is_some()
+                && relative_valid(relative_path)
+        }
+        Some(RemoteRouteIdentity::Sftp {
+            host,
+            port,
+            username,
+            root,
+            relative_path,
+        }) => {
+            host_valid(host)
+                && *port != 0
+                && !username.chars().any(char::is_control)
+                && root.starts_with('/')
+                && helm_vfs::VPath::parse(root).is_ok()
+                && relative_valid(relative_path)
+        }
+    };
     let valid = match route {
         PaneRoute::File { path: file, remote } => {
-            helm_vfs::VPath::parse(file.as_str()).is_ok()
-                && match remote {
-                    None => true,
-                    Some(RemoteRouteIdentity::Smb {
-                        host,
-                        share,
-                        relative_path,
-                    }) => {
-                        host_valid(host)
-                            && helm_platform::drives::SmbIdentity::new(host, share).is_some()
-                            && relative_valid(relative_path)
-                    }
-                    Some(RemoteRouteIdentity::Sftp {
-                        host,
-                        port,
-                        username,
-                        root,
-                        relative_path,
-                    }) => {
-                        host_valid(host)
-                            && *port != 0
-                            && !username.chars().any(char::is_control)
-                            && root.starts_with('/')
-                            && helm_vfs::VPath::parse(root).is_ok()
-                            && relative_valid(relative_path)
-                    }
-                }
+            helm_vfs::VPath::parse(file.as_str()).is_ok() && remote_valid(remote)
         }
         PaneRoute::Network { .. } => true,
         PaneRoute::Server { host, .. } => host_valid(host),
+        // Task 2.1 lands the shape; task 2.2 exercises the "known remote,
+        // unresolved endpoint" (`remote: None`) and legacy-migration cases
+        // this same validation already covers via `remote_valid`.
+        PaneRoute::Unavailable {
+            path: file, remote, ..
+        } => helm_vfs::VPath::parse(file.as_str()).is_ok() && remote_valid(remote),
     };
     if valid {
         Ok(())

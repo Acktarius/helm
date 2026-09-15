@@ -246,6 +246,32 @@ expression: rendered
           ]
         },
         {
+          "description": "A file-only operation or listing query targeted a [`PaneRoute::Unavailable`] route — distinct from [`Self::NotFileRoute`] (a catalogue route, never remote): this route names a genuine remote destination that cannot currently be listed, so nothing resolves against stale or unrelated local data. `cause` carries why (remote- recovery spec, \"Recovery actions follow the actual cause and provider\").",
+          "type": "object",
+          "required": [
+            "UnavailableRoute"
+          ],
+          "properties": {
+            "UnavailableRoute": {
+              "type": "object",
+              "required": [
+                "cause"
+              ],
+              "properties": {
+                "cause": {
+                  "description": "Why the destination is currently unavailable.",
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/UnavailableCause"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "The VFS provider itself failed (I/O, permission, not found, …).",
           "type": "string",
           "enum": [
@@ -5287,6 +5313,44 @@ expression: rendered
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "A known remote destination that cannot currently be listed.\n\nremote-recovery spec, \"Unavailable remote routes preserve destination intent\": retains the destination path and — when it is known — the authoritative endpoint identity, instead of falling back to a local root. `remote` is `None` only for the \"known remote, unresolved endpoint\" case (a legacy saved path with no recoverable identity; task 2.2/2.3): core never guesses a server or share to fill it in.\n\n`has_cached_context` is a bounded flag, never the cached rows themselves — snapshots omit cached file contents (frontend-api delta). `true` means core still holds a bounded last-loaded window in memory (a live pane that lost its provider); `false` means a cold restart or a route that never had one — core never manufactures rows to make this `true`.",
+          "type": "object",
+          "required": [
+            "cause",
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "cause": {
+              "$ref": "#/definitions/UnavailableCause"
+            },
+            "has_cached_context": {
+              "default": false,
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "unavailable"
+              ]
+            },
+            "path": {
+              "type": "string"
+            },
+            "remote": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/RemoteRouteIdentity"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -8049,6 +8113,67 @@ expression: rendered
           "$ref": "#/definitions/ThemeChoice"
         }
       }
+    },
+    "UnavailableCause": {
+      "description": "Why a [`PaneRoute::Unavailable`] destination cannot currently be listed.\n\nremote-recovery spec, \"Recovery actions follow the actual cause and provider\": distinguishes deliberate disconnect, missing credentials, rejected trust, unreachable host, missing folder and access denied — each drives a different recovery action, never a blind retry-everything.",
+      "oneOf": [
+        {
+          "description": "The user explicitly disconnected the location this route belongs to. Stays unavailable until an explicit connect (task 2.5).",
+          "type": "string",
+          "enum": [
+            "deliberate_disconnect"
+          ]
+        },
+        {
+          "description": "No credential is available to authenticate with the endpoint.",
+          "type": "string",
+          "enum": [
+            "missing_credentials"
+          ]
+        },
+        {
+          "description": "The server's presented host key was rejected (not merely unknown).",
+          "type": "string",
+          "enum": [
+            "rejected_trust"
+          ]
+        },
+        {
+          "description": "The endpoint could not be reached (connect/transport failure).",
+          "type": "string",
+          "enum": [
+            "unreachable_host"
+          ]
+        },
+        {
+          "description": "The retained relative directory no longer exists on the endpoint.",
+          "type": "string",
+          "enum": [
+            "missing_folder"
+          ]
+        },
+        {
+          "description": "The endpoint reached the server but refused access to the folder.",
+          "type": "string",
+          "enum": [
+            "access_denied"
+          ]
+        },
+        {
+          "description": "A saved remote path is known to be remote (reserved namespace or a prior typed identity) but no registered Location can resolve which endpoint it names — never guessed; requires an explicit location choice (workspace-session spec, \"A legacy SFTP path whose endpoint cannot be recovered\").",
+          "type": "string",
+          "enum": [
+            "unresolved_endpoint"
+          ]
+        },
+        {
+          "description": "A transport/provider failure that does not fit a more specific cause.",
+          "type": "string",
+          "enum": [
+            "transport_other"
+          ]
+        }
+      ]
     },
     "UndoInfo": {
       "description": "Bounded, frontend-neutral status for the workspace-global undo action.",

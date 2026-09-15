@@ -160,7 +160,10 @@ impl Workspace {
     }
 
     /// Capture endpoint intent from registered connection facts.
-    fn remote_identity_at(&self, target: &VPath) -> Option<helm_api::RemoteRouteIdentity> {
+    pub(super) fn remote_identity_at(
+        &self,
+        target: &VPath,
+    ) -> Option<helm_api::RemoteRouteIdentity> {
         let mut locations: Vec<_> = self.remote_locations.values().collect();
         locations.sort_by_key(|location| std::cmp::Reverse(location.root.components().count()));
         for location in locations {
@@ -285,7 +288,7 @@ impl Workspace {
         self.navigate_route_tab(side, index, route, HistoryMode::Push)
     }
 
-    fn navigate_route_tab(
+    pub(super) fn navigate_route_tab(
         &mut self,
         side: PaneSide,
         index: usize,
@@ -310,6 +313,35 @@ impl Workspace {
                 };
                 let remote = remote.or_else(|| self.remote_identity_at(&target));
                 self.navigate_file_tab(side, index, target, mode, remote)
+            }
+            helm_api::PaneRoute::Unavailable {
+                path,
+                remote,
+                cause,
+                ..
+            } => {
+                // No provider I/O (design decision 1): the wire path is
+                // parsed but never opened, resolved or checked against a
+                // mount — an Unavailable route is never a local path
+                // substitution.
+                let target = VPath::parse(path.as_str())?;
+                let count = self.column(side).tabs().len();
+                let tab =
+                    self.column_mut(side)
+                        .tab_mut(index)
+                        .ok_or(CoreError::TabIndexOutOfRange {
+                            side: side_label(side),
+                            index,
+                            count,
+                        })?;
+                let id = tab.id();
+                tab.apply_unavailable(target, remote, cause, mode);
+                self.size_jobs.remove(&id);
+                self.previous_selections.remove(&id);
+                self.cancel_pending_cursor_continuity(id);
+                self.sync_quick_view();
+                self.mark_session_dirty();
+                Ok(())
             }
             route => {
                 let count = self.column(side).tabs().len();

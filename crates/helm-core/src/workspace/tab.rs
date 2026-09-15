@@ -101,7 +101,8 @@ pub struct FileTab {
     context_token: u64,
 }
 
-/// A tab owns exactly one live route. Catalogue routes have no listing session.
+/// A tab owns exactly one live route. Catalogue and Unavailable routes have
+/// no listing session.
 pub struct Tab {
     id: TabId,
     history: History,
@@ -116,6 +117,63 @@ enum TabState {
         remote: Option<helm_api::RemoteRouteIdentity>,
     },
     Catalogue(helm_api::PaneRoute),
+    Unavailable(Box<UnavailableTab>),
+}
+
+/// Core-only state for a [`helm_api::PaneRoute::Unavailable`] tab (Task 2.1,
+/// `workspace-network-recovery`): a known remote destination that cannot
+/// currently be listed. Never a [`ListingSession`], never [`EntryId`]s — see
+/// design decision 1, "Unavailable is a route state, never a local path
+/// substitution".
+pub(super) struct UnavailableTab {
+    /// The destination VPath, e.g. under the core-owned `/remote/sftp`
+    /// namespace.
+    path: VPath,
+    /// The authoritative endpoint identity, when known. `None` only for
+    /// "known remote, unresolved endpoint" (task 2.2/2.3): core never
+    /// guesses one.
+    remote: Option<helm_api::RemoteRouteIdentity>,
+    cause: helm_api::UnavailableCause,
+    /// Intended cursor basename — retained destination/basename intent
+    /// (persisted state SHALL contain this, never stale rows or `EntryId`s).
+    cursor_name: Option<String>,
+    /// Intended selection basenames.
+    selected_names: Vec<String>,
+    /// Bounded last-loaded context: plain presentation rows, never a live
+    /// listing. `None` is a cold restart / no-cache state (nothing was ever
+    /// manufactured); `Some` (even an empty `Vec`) is a cached interruption
+    /// — a route that WAS live and lost its provider. Capped at
+    /// [`helm_api::MAX_ROW_WINDOW_LEN`]. Runtime-only: never persisted
+    /// (session schema carries destination/basename intent only).
+    cached: Option<Vec<Row>>,
+}
+
+impl UnavailableTab {
+    fn route(&self) -> helm_api::PaneRoute {
+        helm_api::PaneRoute::Unavailable {
+            path: self.path.display().into(),
+            remote: self.remote.clone(),
+            cause: self.cause,
+            has_cached_context: self.cached.is_some(),
+        }
+    }
+    pub(super) fn cursor_name(&self) -> Option<&str> {
+        self.cursor_name.as_deref()
+    }
+    pub(super) fn selected_names(&self) -> &[String] {
+        &self.selected_names
+    }
+    /// The retained destination VPath (task 2.4: what a matching-endpoint
+    /// reconnect must reopen — never a recomputed or near-match path).
+    pub(super) fn path(&self) -> &VPath {
+        &self.path
+    }
+    /// The retained endpoint identity, when known (task 2.4: what a
+    /// reconnect's freshly connected identity is compared against before any
+    /// rebind — never a near-match endpoint).
+    pub(super) fn remote(&self) -> Option<&helm_api::RemoteRouteIdentity> {
+        self.remote.as_ref()
+    }
 }
 
 impl Tab {
@@ -133,6 +191,16 @@ impl Tab {
     }
 
     pub(super) fn catalogue(id: TabId, route: helm_api::PaneRoute) -> crate::Result<Self> {
+        if let helm_api::PaneRoute::Unavailable {
+            path,
+            remote,
+            cause,
+            ..
+        } = route
+        {
+            let path = VPath::parse(path.as_str())?;
+            return Ok(Self::unavailable(id, path, remote, cause, None, Vec::new()));
+        }
         if matches!(route, helm_api::PaneRoute::File { .. }) {
             return Err(crate::CoreError::InvalidArguments {
                 id: "route".into(),
@@ -148,6 +216,34 @@ impl Tab {
         })
     }
 
+    /// Build a fresh [`TabState::Unavailable`] tab: a known remote
+    /// destination that cannot currently be listed, retaining its endpoint
+    /// identity, relative path, cause and destination/basename intent.
+    /// Never touches a provider.
+    pub(super) fn unavailable(
+        id: TabId,
+        path: VPath,
+        remote: Option<helm_api::RemoteRouteIdentity>,
+        cause: helm_api::UnavailableCause,
+        cursor_name: Option<String>,
+        selected_names: Vec<String>,
+    ) -> Self {
+        Self {
+            id,
+            history: History::new(),
+            state: TabState::Unavailable(Box::new(UnavailableTab {
+                path,
+                remote,
+                cause,
+                cursor_name,
+                selected_names,
+                cached: None,
+            })),
+            network_origin: false,
+            route_generation: 0,
+        }
+    }
+
     pub fn id(&self) -> TabId {
         self.id
     }
@@ -156,6 +252,10 @@ impl Tab {
         match &self.state {
             TabState::File { file, .. } => Ok(file),
             TabState::Catalogue(_) => Err(crate::CoreError::NotFileRoute),
+            TabState::Unavailable(u) => Err(crate::CoreError::UnavailableRoute {
+                cause: u.cause,
+                target: u.path.display(),
+            }),
         }
     }
 
@@ -163,6 +263,21 @@ impl Tab {
         match &mut self.state {
             TabState::File { file, .. } => Ok(file),
             TabState::Catalogue(_) => Err(crate::CoreError::NotFileRoute),
+            TabState::Unavailable(u) => Err(crate::CoreError::UnavailableRoute {
+                cause: u.cause,
+                target: u.path.display(),
+            }),
+        }
+    }
+
+    /// This tab's [`UnavailableTab`] state, when it is one — the read-only
+    /// counterpart to [`Self::file`] for the choke points that need the
+    /// retained destination/basename intent instead of a refusal
+    /// (`capture_tab`'s session snapshot).
+    pub(super) fn unavailable_state(&self) -> Option<&UnavailableTab> {
+        match &self.state {
+            TabState::Unavailable(u) => Some(u),
+            TabState::File { .. } | TabState::Catalogue(_) => None,
         }
     }
 
@@ -173,6 +288,7 @@ impl Tab {
                 remote: remote.clone(),
             },
             TabState::Catalogue(route) => route.clone(),
+            TabState::Unavailable(u) => u.route(),
         }
     }
 
@@ -219,7 +335,7 @@ impl Tab {
                 file.apply_navigation(path, session);
                 *remote = None;
             }
-            TabState::Catalogue(_) => {
+            TabState::Catalogue(_) | TabState::Unavailable(_) => {
                 self.state = TabState::File {
                     file: Box::new(FileTab::new(self.id, path, session)),
                     remote: None,
@@ -227,6 +343,51 @@ impl Tab {
             }
         }
         self.route_generation = self.route_generation.wrapping_add(1);
+    }
+    /// Navigate this tab to an Unavailable remote route (`Command::NavigateRoute`
+    /// with `PaneRoute::Unavailable`) — no provider I/O, exactly like
+    /// [`Self::apply_catalogue`]. A fresh navigation carries no retained
+    /// cursor/selection intent, matching a freshly opened file tab having no
+    /// cursor either; retained intent is what session restore seeds
+    /// (task 2.2/2.3).
+    pub(super) fn apply_unavailable(
+        &mut self,
+        path: VPath,
+        remote: Option<helm_api::RemoteRouteIdentity>,
+        cause: helm_api::UnavailableCause,
+        mode: HistoryMode,
+    ) {
+        self.history.record(self.route(), mode);
+        self.state = TabState::Unavailable(Box::new(UnavailableTab {
+            path,
+            remote,
+            cause,
+            cursor_name: None,
+            selected_names: Vec::new(),
+            cached: None,
+        }));
+        self.route_generation = self.route_generation.wrapping_add(1);
+    }
+    /// Refine (or update) an already-Unavailable tab's cause in place —
+    /// task 2.4's "denied/missing folder is distinct from transport
+    /// failure" reclassification, and task 2.5's deliberate-disconnect
+    /// marker on a tab that was already Unavailable on the disconnected
+    /// mount. Unlike [`Self::apply_unavailable`] this is never a fresh
+    /// navigation: path, remote identity and retained cursor/selection
+    /// intent are all left exactly as they were, and no history entry is
+    /// recorded — only the reason changes, not the destination.
+    ///
+    /// A no-op on a tab that is not currently `Unavailable`.
+    ///
+    /// Mutates tab state directly, same as every other tab-state change in
+    /// this module — it does **not** mark the session dirty itself. Every
+    /// call site must call `Workspace::mark_session_dirty` right after, or a
+    /// later flush (or a drop with nothing else dirty) can persist the
+    /// cause this just replaced (group-2 review fix 1).
+    pub(super) fn reclassify_unavailable(&mut self, cause: helm_api::UnavailableCause) {
+        if let TabState::Unavailable(u) = &mut self.state {
+            u.cause = cause;
+        }
     }
     pub(super) fn apply_catalogue(
         &mut self,

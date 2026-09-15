@@ -1,21 +1,17 @@
 //! Held failing tests for the OpenSpec change `workspace-network-recovery`
 //! (group 1, task 1.2): they define the targets the implementing groups land.
 //!
-//! Every test here is `#[ignore]`d so the routine suite stays green; each one
-//! FAILS when run unignored today, for the intended reason:
+//! `unavailable_restored_remote_tab_refuses_stale_file_actions` landed with
+//! group 2 (task 2.3), and `deliberate_disconnect_retains_destination_intent_without_reconnect`
+//! landed with group 2 (task 2.5) — neither is ignored any more. One stays
+//! `#[ignore]`d so the routine suite stays green; it FAILS when run
+//! unignored today, for the intended reason:
 //!
 //! - `slow_remote_connect_does_not_hold_local_restore`: restore awaits each
 //!   saved remote connect before opening any tab, so a held connect blocks
 //!   local readiness (see `inventory.md` § Startup ordering).
-//! - `unavailable_restored_remote_tab_refuses_stale_file_actions`: an
-//!   unresolvable remote route is silently redirected to the safe local root,
-//!   losing the destination intent, and `file.copy` then fails with
-//!   `NothingChosen` instead of a typed unavailable-route refusal.
-//! - `deliberate_disconnect_retains_destination_intent_without_reconnect`:
-//!   `disconnect_location` navigates tabs on the location to a safe local root
-//!   instead of leaving an Unavailable route that retains the destination.
 //!
-//! Run them explicitly with:
+//! Run the still-ignored one explicitly with:
 //!
 //! ```text
 //! cargo test -p helm-core --test remote_recovery_held -- --ignored
@@ -30,7 +26,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use helm_api::{Command, PaneRoute, Query, QueryResult};
+use helm_api::{Command, PaneRoute, Query, QueryResult, RemoteRouteIdentity, UnavailableCause};
 use helm_core::{
     build_registry, default_keymap, handle_command, handle_query, AutoReconnectOptions,
     ConnectionKind, ConnectionStore, PaneSession, PaneSide, SavedConnection, Session, SessionStore,
@@ -289,7 +285,6 @@ fn slow_remote_connect_does_not_hold_local_restore() {
 /// names, with a file whose basename matches the saved cursor/selection — the
 /// collision the restore guard exists for.
 #[test]
-#[ignore = "workspace-network-recovery group 2 lands this"]
 fn unavailable_restored_remote_tab_refuses_stale_file_actions() {
     const REMOTE_PATH: &str = "/remote/sftp/host.test/22/alice/team";
     let local = tempfile::tempdir().expect("local tempdir");
@@ -346,9 +341,12 @@ fn unavailable_restored_remote_tab_refuses_stale_file_actions() {
     );
 
     // A file action against the unavailable tab is refused as unavailable —
-    // never resolved against the local decoy listing. The typed
-    // unavailable-route error variant lands with group 2; until then the
-    // message text is the observable stand-in for that classification.
+    // never resolved against the local decoy listing. Strengthened (task
+    // 2.3) from the original placeholder text-match to the real typed
+    // variant: this saved route carried no typed remote identity (a bare
+    // legacy `/remote/sftp` path), so restore cannot guess an endpoint and
+    // the cause is specifically `UnresolvedEndpoint` — never `NothingChosen`
+    // or `NotFileRoute`, and never a guessed `UnreachableHost`.
     let registry = build_registry().expect("registry");
     let err = handle_command(
         &mut workspace,
@@ -359,6 +357,13 @@ fn unavailable_restored_remote_tab_refuses_stale_file_actions() {
         },
     )
     .expect_err("copy against an unavailable remote route must be refused");
+    assert_eq!(
+        err.kind,
+        helm_api::ApiErrorKind::UnavailableRoute {
+            cause: helm_api::UnavailableCause::UnresolvedEndpoint
+        },
+        "expected the typed unavailable-route refusal with the unresolved-endpoint cause, got {err:?}"
+    );
     assert!(
         err.reason.contains("unavailable"),
         "expected a typed unavailable-route refusal, got {err:?}"
@@ -372,8 +377,16 @@ fn unavailable_restored_remote_tab_refuses_stale_file_actions() {
 /// remote-recovery delta, scenario "Deliberate disconnect": explicitly
 /// disconnecting a location with an open tab leaves the tab Unavailable with
 /// its destination intent retained, and does not reconnect on its own.
+///
+/// task 2.5 corrected this test's own assertions (not the behavior it
+/// targets): a tab that becomes `TabState::Unavailable` never satisfies
+/// `Tab::file()` again — `.file()` is the choke point every file command
+/// funnels through refusing an unavailable route (task 2.1) — so the
+/// original body's `.file().map(...).ok()` check, written before the core
+/// Unavailable state existed, could never observe the retained destination
+/// through `.file()`. `Tab::route()` is the correct read for a state that is
+/// deliberately not a live listing.
 #[test]
-#[ignore = "workspace-network-recovery group 2 lands this"]
 fn deliberate_disconnect_retains_destination_intent_without_reconnect() {
     let server = FixtureServer::start(&[(
         "team",
@@ -425,17 +438,29 @@ fn deliberate_disconnect_retains_destination_intent_without_reconnect() {
         .disconnect_location(&location_id)
         .expect("deliberate disconnect");
 
-    let tab_path = workspace
-        .column(PaneSide::Left)
-        .active()
-        .file()
-        .map(|file| file.path().clone())
-        .ok();
+    assert!(
+        workspace.column(PaneSide::Left).active().file().is_err(),
+        "a deliberately disconnected tab must refuse file actions like any \
+         other Unavailable route — never keep serving a live listing over a \
+         mount that was just unmounted"
+    );
     assert_eq!(
-        tab_path.as_ref(),
-        Some(&remote_root),
-        "deliberate disconnect must retain the remote destination intent \
-         instead of redirecting the tab to a local root"
+        workspace.column(PaneSide::Left).active().route(),
+        PaneRoute::Unavailable {
+            path: remote_root.display().into(),
+            remote: Some(RemoteRouteIdentity::Sftp {
+                host: server.addr().ip().to_string(),
+                port: server.addr().port(),
+                username: FIXTURE_USER.to_owned(),
+                root: "/".to_owned(),
+                relative_path: String::new(),
+            }),
+            cause: UnavailableCause::DeliberateDisconnect,
+            has_cached_context: false,
+        },
+        "deliberate disconnect must retain the remote destination intent, \
+         with its identity and a DeliberateDisconnect cause, instead of \
+         redirecting the tab to a local root"
     );
     assert!(
         !workspace
@@ -443,5 +468,76 @@ fn deliberate_disconnect_retains_destination_intent_without_reconnect() {
             .iter()
             .any(|location| location.id == location_id),
         "deliberate disconnect must stay disconnected until an explicit connect"
+    );
+}
+
+/// remote-recovery delta: "Forgetting a saved record MUST NOT erase an open
+/// remote route." Preserved from the connections slice, extended to the
+/// Unavailable shape task 2.5 introduces: a tab left Unavailable by a
+/// deliberate disconnect keeps its destination intent verbatim after the
+/// saved record that named it is forgotten.
+#[test]
+fn forgetting_the_saved_record_does_not_erase_the_tabs_unavailable_route() {
+    let server = FixtureServer::start(&[(
+        "team",
+        FixtureNode::Dir(&[("marker.txt", FixtureNode::File(b"remote"))]),
+    )]);
+    let local = tempfile::tempdir().expect("local tempdir");
+    let mut workspace = local_workspace(local.path());
+    let nickname = "Forgettable Vault";
+    let _connections_directory = seed_auto_reconnect_record(
+        &mut workspace,
+        nickname,
+        &server.addr().ip().to_string(),
+        server.addr().port(),
+    );
+
+    let location_id = workspace
+        .connect_saved(
+            nickname,
+            &AutoReconnectOptions {
+                insecure_accept_any_host_key: true,
+                ..AutoReconnectOptions::default()
+            },
+        )
+        .expect("connect saved record");
+    workspace
+        .open_location(&location_id, PaneSide::Left)
+        .expect("open remote location");
+    workspace
+        .disconnect_location(&location_id)
+        .expect("deliberate disconnect");
+    let unavailable_route_before = workspace.column(PaneSide::Left).active().route();
+    let helm_api::PaneRoute::Unavailable { .. } = &unavailable_route_before else {
+        panic!(
+            "fixture: the tab must be Unavailable before forget, got {:?}",
+            unavailable_route_before
+        );
+    };
+
+    let saved_record_id = workspace
+        .list_saved_connections()
+        .expect("list saved connections")
+        .into_iter()
+        .find(|record| record.nickname == nickname)
+        .expect("the seeded record is still listed")
+        .id;
+    workspace
+        .forget_saved_connection(&saved_record_id)
+        .expect("forget the saved record");
+
+    assert_eq!(
+        workspace.column(PaneSide::Left).active().route(),
+        unavailable_route_before,
+        "forgetting the saved record must not touch the tab's retained \
+         Unavailable route at all"
+    );
+    assert!(
+        workspace
+            .list_saved_connections()
+            .expect("list saved connections")
+            .iter()
+            .all(|record| record.nickname != nickname),
+        "fixture: forget must actually remove the saved record"
     );
 }

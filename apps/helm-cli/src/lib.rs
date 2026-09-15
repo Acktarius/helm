@@ -4625,6 +4625,9 @@ fn format_route(route: &helm_api::PaneRoute) -> String {
         helm_api::PaneRoute::File { path, .. } => path.as_str().to_owned(),
         helm_api::PaneRoute::Network { .. } => "Network".into(),
         helm_api::PaneRoute::Server { host, .. } => format!("Server: {host}"),
+        helm_api::PaneRoute::Unavailable { path, cause, .. } => {
+            format!("Unavailable ({cause:?}): {}", path.as_str())
+        }
     }
 }
 
@@ -4670,6 +4673,15 @@ fn format_session_route(route: &helm_api::PaneRoute) -> String {
             filter,
             cursor,
         } => format!("Server({host}, filter={filter:?}, cursor={cursor:?})"),
+        helm_api::PaneRoute::Unavailable {
+            path,
+            remote,
+            cause,
+            has_cached_context,
+        } => format!(
+            "Unavailable({}, remote={remote:?}, cause={cause:?}, cached={has_cached_context})",
+            path.as_str()
+        ),
     }
 }
 

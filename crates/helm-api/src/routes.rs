@@ -33,6 +33,38 @@ pub enum RemoteRouteIdentity {
     },
 }
 
+/// Why a [`PaneRoute::Unavailable`] destination cannot currently be listed.
+///
+/// remote-recovery spec, "Recovery actions follow the actual cause and
+/// provider": distinguishes deliberate disconnect, missing credentials,
+/// rejected trust, unreachable host, missing folder and access denied —
+/// each drives a different recovery action, never a blind retry-everything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnavailableCause {
+    /// The user explicitly disconnected the location this route belongs to.
+    /// Stays unavailable until an explicit connect (task 2.5).
+    DeliberateDisconnect,
+    /// No credential is available to authenticate with the endpoint.
+    MissingCredentials,
+    /// The server's presented host key was rejected (not merely unknown).
+    RejectedTrust,
+    /// The endpoint could not be reached (connect/transport failure).
+    UnreachableHost,
+    /// The retained relative directory no longer exists on the endpoint.
+    MissingFolder,
+    /// The endpoint reached the server but refused access to the folder.
+    AccessDenied,
+    /// A saved remote path is known to be remote (reserved namespace or a
+    /// prior typed identity) but no registered Location can resolve which
+    /// endpoint it names — never guessed; requires an explicit location
+    /// choice (workspace-session spec, "A legacy SFTP path whose endpoint
+    /// cannot be recovered").
+    UnresolvedEndpoint,
+    /// A transport/provider failure that does not fit a more specific cause.
+    TransportOther,
+}
+
 /// The destination and view intent of a pane tab or history entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -59,6 +91,29 @@ pub enum PaneRoute {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<String>,
     },
+    /// A known remote destination that cannot currently be listed.
+    ///
+    /// remote-recovery spec, "Unavailable remote routes preserve destination
+    /// intent": retains the destination path and — when it is known — the
+    /// authoritative endpoint identity, instead of falling back to a local
+    /// root. `remote` is `None` only for the "known remote, unresolved
+    /// endpoint" case (a legacy saved path with no recoverable identity;
+    /// task 2.2/2.3): core never guesses a server or share to fill it in.
+    ///
+    /// `has_cached_context` is a bounded flag, never the cached rows
+    /// themselves — snapshots omit cached file contents (frontend-api
+    /// delta). `true` means core still holds a bounded last-loaded window
+    /// in memory (a live pane that lost its provider); `false` means a cold
+    /// restart or a route that never had one — core never manufactures rows
+    /// to make this `true`.
+    Unavailable {
+        path: crate::VPathRepr,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote: Option<RemoteRouteIdentity>,
+        cause: UnavailableCause,
+        #[serde(default)]
+        has_cached_context: bool,
+    },
 }
 
 impl PaneRoute {
@@ -70,10 +125,10 @@ impl PaneRoute {
         }
     }
 
-    /// File path, absent for catalogue routes.
+    /// File or unavailable-remote destination path, absent for catalogue routes.
     pub fn file_path(&self) -> Option<&str> {
         match self {
-            Self::File { path, .. } => Some(path.as_str()),
+            Self::File { path, .. } | Self::Unavailable { path, .. } => Some(path.as_str()),
             _ => None,
         }
     }

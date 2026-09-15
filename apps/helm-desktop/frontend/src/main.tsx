@@ -885,7 +885,13 @@ function App(props: AppProps) {
     if (ws == null) return null;
     const pane = ws.active_side === "left" ? ws.left : ws.right;
     const route = pane.tabs.find((tab) => tab.tab === pane.active_tab)?.route;
-    return route == null || route.kind === "file" ? null : route.kind;
+    // Compile-level only (workspace-network-recovery task 2.1): an
+    // Unavailable route is not a catalogue either — it stays outside this
+    // narrow "network | server" check exactly as before. Presenting it (and
+    // gating file commands on it in the shell) is group 5's task.
+    return route == null || (route.kind !== "network" && route.kind !== "server")
+      ? null
+      : route.kind;
   };
 
   const catalogueShell = {

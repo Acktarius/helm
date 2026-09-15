@@ -44,6 +44,37 @@ pub struct OpenIntent {
     pub route_generation: u64,
 }
 
+/// Whether `remote` (a retained Unavailable route's endpoint identity) names
+/// the EXACT endpoint `location` was just connected as — never a near-match
+/// endpoint or a different share (task 2.4).
+///
+/// SFTP: the connected `Location`'s id is deterministic from
+/// `user@host:port` + normalized root ([`crate::Location::sftp`]'s doc
+/// comment), so recomputing it from the retained identity and comparing ids
+/// is an exact-endpoint match with no string fuzz. SMB: `Location` ids are
+/// derived from the OS mount path, not reconstructable from identity alone,
+/// so the match instead compares the connected mount's own authoritative
+/// `smb_identity` against the retained host/share.
+fn unavailable_matches_connected(
+    remote: Option<&helm_api::RemoteRouteIdentity>,
+    location: &crate::Location,
+) -> bool {
+    match remote {
+        Some(helm_api::RemoteRouteIdentity::Sftp {
+            host,
+            port,
+            username,
+            root,
+            ..
+        }) => crate::Location::sftp(username, host, *port, root).id == location.id,
+        Some(helm_api::RemoteRouteIdentity::Smb { host, share, .. }) => location
+            .smb_identity
+            .as_ref()
+            .is_some_and(|smb| smb.matches_endpoint(host, share)),
+        None => false,
+    }
+}
+
 /// What one finished open did.
 #[derive(Debug)]
 pub struct OpenOutcome {
@@ -215,6 +246,12 @@ impl Workspace {
         else {
             return Ok(false);
         };
+        // Generation guard (design.md decision 1 / the connections slice's
+        // established subscriber/tab/route generation precedent): a late
+        // reconnect completion must never publish into a tab whose route
+        // has since changed — including a tab closed or navigated away
+        // between this intent's capture and this completion's apply. Every
+        // branch below runs only past this check.
         let current = self
             .column(intent.pane)
             .tab(index)
@@ -222,6 +259,64 @@ impl Workspace {
         if current != Some(intent.route_generation) {
             return Ok(false);
         }
+
+        // Task 2.4: an Unavailable tab whose retained identity is THIS
+        // EXACT endpoint (never a near-match endpoint, never a different
+        // share) recovers its retained relative folder and rebinds only
+        // the basenames still found there, instead of landing on the bare
+        // mount root — design.md decision 1, "resolve the exact endpoint/
+        // mount, open the intended folder... rebind only valid names
+        // before enabling file commands."
+        let retained = self
+            .column(intent.pane)
+            .tab(index)
+            .and_then(super::tab::Tab::unavailable_state)
+            .filter(|state| unavailable_matches_connected(state.remote(), &location))
+            .map(|state| {
+                (
+                    state.path().clone(),
+                    state.cursor_name().map(str::to_owned),
+                    state.selected_names().to_vec(),
+                )
+            });
+        if let Some((path, cursor_name, selected_names)) = retained {
+            return match self.navigate_tab(
+                intent.pane,
+                index,
+                path,
+                super::history::HistoryMode::Push,
+            ) {
+                Ok(()) => {
+                    if let Some(file) = self
+                        .column_mut(intent.pane)
+                        .tab_mut(index)
+                        .and_then(|tab| tab.file_mut().ok())
+                    {
+                        file.set_pending_rebind(cursor_name, selected_names);
+                    }
+                    Ok(true)
+                }
+                Err(err) => {
+                    // The endpoint reconnected but the retained folder
+                    // itself is unavailable for a specific, classified
+                    // reason (missing/denied/…): refine the cause in place
+                    // — never a silent transport retry, and never a
+                    // discarded destination/basename intent (remote-
+                    // recovery spec, "Permission failure").
+                    let cause = super::session_persist::classify_unavailable_cause(&err);
+                    if let Some(tab) = self.column_mut(intent.pane).tab_mut(index) {
+                        tab.reclassify_unavailable(cause);
+                    }
+                    // The cause just changed in place; without marking the
+                    // session dirty a later flush (or a drop with nothing
+                    // else dirty) can persist the cause this just replaced —
+                    // see `Tab::reclassify_unavailable`'s doc comment.
+                    self.mark_session_dirty();
+                    Ok(false)
+                }
+            };
+        }
+
         let target = VPath::from_os_path(&location.root).map_err(CoreError::Path)?;
         self.navigate_tab(
             intent.pane,

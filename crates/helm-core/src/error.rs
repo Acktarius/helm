@@ -9,6 +9,21 @@ pub enum CoreError {
     /// A file-only action or query targeted a catalogue tab.
     #[error("this action requires a file route")]
     NotFileRoute,
+    /// Task 2.1 (`workspace-network-recovery`): a file-only action, cursor/
+    /// selection query, or destination resolution targeted a tab whose
+    /// route is [`helm_api::PaneRoute::Unavailable`] — a known remote
+    /// destination that cannot currently be listed. Distinct from
+    /// [`Self::NotFileRoute`] (a catalogue route, never remote): this names
+    /// a genuine remote endpoint, so the choke point refuses instead of
+    /// resolving stale intent against unrelated local data (the F70 hazard
+    /// class this state must not widen).
+    #[error("the remote route `{target}` is unavailable: {cause:?}")]
+    UnavailableRoute {
+        /// Why the destination cannot currently be listed.
+        cause: helm_api::UnavailableCause,
+        /// The destination VPath the caller tried to act on.
+        target: String,
+    },
     /// Failure originating in the VFS provider.
     #[error(transparent)]
     Vfs(#[from] VfsError),
@@ -1008,6 +1023,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
     use helm_api::ApiErrorKind as Kind;
     match err {
         CoreError::NotFileRoute => (Kind::NotFileRoute, None, None),
+        CoreError::UnavailableRoute { cause, target } => (
+            Kind::UnavailableRoute { cause: *cause },
+            Some(target.clone()),
+            Some("reconnect the endpoint or choose a different destination"),
+        ),
         CoreError::Vfs(VfsError::HostKeyUntrusted {
             host,
             port,

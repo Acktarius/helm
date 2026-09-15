@@ -566,7 +566,30 @@ fn open_restored_tab(
     else {
         let id = TabId::new(*next_tab_id);
         *next_tab_id += 1;
-        let mut tab = Tab::catalogue(id, tab_session.route.clone())?;
+        let mut tab = if let helm_api::PaneRoute::Unavailable {
+            path,
+            remote,
+            cause,
+            ..
+        } = &tab_session.route
+        {
+            // Task 2.2: an already-typed Unavailable route persists for
+            // free through the v2 schema — restore round-trips the SAME
+            // destination/basename intent it saved, never a listing, so a
+            // local directory at the same VPath can never receive the
+            // stale cursor/selection (F70 hazard class).
+            let target = VPath::parse(path.as_str())?;
+            Tab::unavailable(
+                id,
+                target,
+                remote.clone(),
+                *cause,
+                tab_session.cursor_name.clone(),
+                tab_session.selected_names.clone(),
+            )
+        } else {
+            Tab::catalogue(id, tab_session.route.clone())?
+        };
         tab.seed_history(
             tab_session.history_back.clone(),
             tab_session.history_forward.clone(),
@@ -592,34 +615,101 @@ fn open_restored_tab(
         .filter_map(|location| VPath::from_os_path(&location.root).ok())
         .any(|root| path_has_prefix(&preferred, &root));
 
+    // Task 2.3 (workspace-network-recovery): a KNOWN remote destination —
+    // either a typed identity (SFTP or SMB alike; the reserved-namespace
+    // guard below is SFTP-only, so `remote.is_some()` is what extends this
+    // to SMB) or a legacy path inside core's reserved `/remote/sftp`
+    // namespace — that cannot currently open becomes Unavailable, retaining
+    // its destination intent, instead of silently opening the safe local
+    // root. An ordinary local path that merely failed to open (neither
+    // condition) keeps the existing safe-root fallback untouched (the
+    // workspace-session spec's "existing fallback scenarios... remain in
+    // force for local paths").
+    let known_remote_intent = remote.is_some() || is_reserved_remote;
+    // The retained destination is always the ORIGINALLY SAVED path, never a
+    // resolved-then-discarded candidate (`preferred` can be `safe_root`
+    // itself when resolution found nothing) — design decision 1: Unavailable
+    // is never a local path substitution. `None` only for a saved path that
+    // does not even parse, which has nothing to retain and keeps the
+    // existing local-fallback behavior instead.
+    let destination = VPath::parse(raw_path.as_str()).ok();
+
+    if remote_missing || (is_reserved_remote && !registered_remote) {
+        if let (true, Some(destination)) = (known_remote_intent, destination.clone()) {
+            // No provider was ever resolved for this saved path, so there is
+            // no `VfsError` to classify against — the best available cause
+            // is "known remote, but no registered endpoint covers it" for a
+            // typed identity, or a bare legacy reserved-namespace path with
+            // nothing to resolve it against at all.
+            let cause = if remote.is_some() {
+                helm_api::UnavailableCause::UnreachableHost
+            } else {
+                helm_api::UnavailableCause::UnresolvedEndpoint
+            };
+            return Ok(unavailable_restored_tab(
+                next_tab_id,
+                destination,
+                remote.clone(),
+                cause,
+                tab_session,
+                "no registered remote provider covers the saved SFTP path".to_owned(),
+            ));
+        }
+        let id = TabId::new(*next_tab_id);
+        *next_tab_id += 1;
+        let session = open_session(mounts, safe_root, clock, locations)?;
+        bus.spawn_pump(side, id, session.events());
+        let mut tab = Tab::new(id, safe_root.clone(), session);
+        tab.seed_history(
+            tab_session.history_back.clone(),
+            tab_session.history_forward.clone(),
+        );
+        return Ok((tab, None));
+    }
+
+    let opened = if is_reserved_remote {
+        open_sftp_session(mounts, &preferred, clock, locations)
+    } else {
+        open_session(mounts, &preferred, clock, locations)
+    };
     let (path, session, opened_saved_path, failure) =
-        if remote_missing || (is_reserved_remote && !registered_remote) {
-            (
+        match (opened, known_remote_intent, &destination) {
+            (Ok(session), ..) => (preferred, session, saved_path_parsed, None),
+            (Err(err), true, Some(destination)) => {
+                // Task 2.4: a mount DID resolve (either a typed identity's
+                // own registered Location, or — for a bare legacy path —
+                // whatever happens to be mounted at that VPath now, per
+                // `is_reserved_remote && registered_remote`), so `err` is a
+                // genuine open failure. A typed identity's failure is
+                // classified from the real `VfsError` — missing folder /
+                // access denied / rejected trust distinguished from a
+                // transport failure, never collapsed into `UnreachableHost`.
+                // A bare legacy path with no recoverable identity (`remote`
+                // is `None`) stays `UnresolvedEndpoint` regardless of the
+                // error shape: core still does not know which endpoint this
+                // even is, so classifying the failure text would misreport
+                // a "which server" problem as a "what went wrong on the
+                // server" one.
+                let cause = if remote.is_some() {
+                    classify_unavailable_cause(&err)
+                } else {
+                    helm_api::UnavailableCause::UnresolvedEndpoint
+                };
+                return Ok(unavailable_restored_tab(
+                    next_tab_id,
+                    destination.clone(),
+                    remote.clone(),
+                    cause,
+                    tab_session,
+                    format!("registered remote provider could not open the saved path: {err}"),
+                ));
+            }
+            (Err(_), ..) => (
                 safe_root.clone(),
                 open_session(mounts, safe_root, clock, locations)?,
                 false,
-                Some("no registered remote provider covers the saved SFTP path".to_owned()),
-            )
-        } else {
-            let opened = if is_reserved_remote {
-                open_sftp_session(mounts, &preferred, clock, locations)
-            } else {
-                open_session(mounts, &preferred, clock, locations)
-            };
-            match opened {
-                Ok(session) => (preferred, session, saved_path_parsed, None),
-                Err(err) => {
-                    let failure = is_reserved_remote.then(|| {
-                        format!("registered remote provider could not open the saved path: {err}")
-                    });
-                    (
-                        safe_root.clone(),
-                        open_session(mounts, safe_root, clock, locations)?,
-                        false,
-                        failure,
-                    )
-                }
-            }
+                None,
+            ),
         };
 
     let id = TabId::new(*next_tab_id);
@@ -659,6 +749,109 @@ fn open_restored_tab(
         tab.file()?.session().set_show_hidden(true);
     }
     Ok((tab, failure))
+}
+
+/// Build an Unavailable tab for a KNOWN remote destination that could not be
+/// resolved or opened during restore (task 2.3) — replacing the safe-root
+/// fallback for this case. No provider I/O: the destination and basename
+/// intent are retained exactly as saved, never a `ListingSession`, so a
+/// local directory at the same VPath can never receive the stale cursor or
+/// selection (F70 hazard class this state must not widen).
+///
+/// `cause` is the caller's classification (task 2.4): a genuine open
+/// failure is classified from its `VfsError` via
+/// [`classify_unavailable_cause`]; "no provider resolved at all" has nothing
+/// to classify and stays `UnreachableHost`/`UnresolvedEndpoint`.
+fn unavailable_restored_tab(
+    next_tab_id: &mut u64,
+    destination: VPath,
+    remote: Option<helm_api::RemoteRouteIdentity>,
+    cause: helm_api::UnavailableCause,
+    tab_session: &TabSession,
+    reason: String,
+) -> (Tab, Option<String>) {
+    let id = TabId::new(*next_tab_id);
+    *next_tab_id += 1;
+    let mut tab = Tab::unavailable(
+        id,
+        destination,
+        remote,
+        cause,
+        tab_session.cursor_name.clone(),
+        tab_session.selected_names.clone(),
+    );
+    tab.seed_history(
+        tab_session.history_back.clone(),
+        tab_session.history_forward.clone(),
+    );
+    (tab, Some(reason))
+}
+
+/// Classify a folder-open failure against an already-resolved endpoint into
+/// its specific [`helm_api::UnavailableCause`] (task 2.4 — the gap task 2.3
+/// deliberately left: the open-failure path collapsed every error into
+/// `UnreachableHost`). Missing-folder and denied-folder are distinguished
+/// from a genuine transport failure so the caller can offer a parent/
+/// location action instead of a connection retry loop (remote-recovery
+/// spec, "Recovery actions follow the actual cause and provider").
+///
+/// `helm_vfs::sftp_conn::is_reconnectable` draws the adjacent boundary
+/// (transport failure vs. ordinary status error) but is `pub(crate)` to
+/// `helm-vfs` — not reachable from here — and only answers a bool, not a
+/// specific cause. Its message-marker set is mirrored in [`classify_message`]
+/// rather than duplicated as a second, incompatible taxonomy; the typed
+/// [`helm_vfs::VfsError`] variants below are classified directly and never
+/// go through message matching at all.
+pub(super) fn classify_unavailable_cause(err: &CoreError) -> helm_api::UnavailableCause {
+    use helm_api::UnavailableCause;
+    use helm_vfs::VfsError;
+    match err {
+        CoreError::Vfs(VfsError::NotFound { .. } | VfsError::NotADirectory { .. }) => {
+            UnavailableCause::MissingFolder
+        }
+        CoreError::Vfs(VfsError::HostKeyMismatch { .. } | VfsError::HostKeyUntrusted { .. }) => {
+            UnavailableCause::RejectedTrust
+        }
+        CoreError::CredentialMissing(_) => UnavailableCause::MissingCredentials,
+        CoreError::Vfs(VfsError::Io { message } | VfsError::Other { message }) => {
+            classify_message(message)
+        }
+        _ => UnavailableCause::TransportOther,
+    }
+}
+
+/// Mirrors `helm_vfs::sftp_conn::is_reconnectable_io_message`'s marker set
+/// (that function is `pub(crate)` to `helm-vfs`): a permission-denied status
+/// is `AccessDenied`, a transport-death marker is `UnreachableHost`, and
+/// anything else unclassified stays `TransportOther` rather than guessing.
+fn classify_message(message: &str) -> helm_api::UnavailableCause {
+    use helm_api::UnavailableCause;
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("permission denied") {
+        return UnavailableCause::AccessDenied;
+    }
+    const TRANSPORT_MARKERS: &[&str] = &[
+        "i/o:",
+        "broken pipe",
+        "connection reset",
+        "connection aborted",
+        "unexpected end of file",
+        "unexpected eof",
+        "not connected",
+        "session closed",
+        "channel closed",
+        "disconnected",
+        "timeout",
+        "senderror",
+        "recverror",
+    ];
+    if TRANSPORT_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        return UnavailableCause::UnreachableHost;
+    }
+    UnavailableCause::TransportOther
 }
 
 fn open_sftp_session(
@@ -840,6 +1033,13 @@ fn capture_tab(tab: &Tab) -> TabSession {
         snapshot.sort_key = crate::dispatch::to_api_sort_key(key);
         snapshot.sort_direction = crate::dispatch::to_api_sort_direction(direction);
         snapshot.show_hidden = file.session().show_hidden();
+    } else if let Some(unavailable) = tab.unavailable_state() {
+        // remote-recovery spec: "Persisted state SHALL contain destination
+        // and basename intent, never stale rows or EntryIds" — no listing to
+        // resolve against, so the retained basenames round-trip verbatim
+        // instead of being dropped like a fallen-back tab's are.
+        snapshot.cursor_name = unavailable.cursor_name().map(str::to_owned);
+        snapshot.selected_names = unavailable.selected_names().to_vec();
     }
     snapshot
 }
@@ -875,6 +1075,101 @@ mod tests {
             for tab in ws.column(side).tabs() {
                 wait_complete(tab.file().expect("file fixture").session());
             }
+        }
+    }
+
+    /// Task 2.4: a folder-open failure classifies into the specific cause
+    /// the remote-recovery spec names, never a blind `UnreachableHost`
+    /// regardless of what actually went wrong. Every arm here is a
+    /// discriminating fixture: each constructed error differs from every
+    /// other in exactly the field the classifier must key on (variant, or
+    /// message content), so a classifier that ignored its input and
+    /// returned one constant cause would fail on the others.
+    #[test]
+    fn classify_unavailable_cause_maps_each_known_failure_shape() {
+        use helm_api::UnavailableCause;
+        use helm_vfs::VfsError;
+
+        let cases: &[(CoreError, UnavailableCause)] = &[
+            (
+                CoreError::Vfs(VfsError::NotFound {
+                    path: "/remote/sftp/host/22/alice/team/ghost".to_owned(),
+                }),
+                UnavailableCause::MissingFolder,
+            ),
+            (
+                CoreError::Vfs(VfsError::NotADirectory {
+                    path: "/remote/sftp/host/22/alice/team/file.txt".to_owned(),
+                }),
+                UnavailableCause::MissingFolder,
+            ),
+            (
+                CoreError::Vfs(VfsError::HostKeyMismatch {
+                    host: "host.test".to_owned(),
+                    port: 22,
+                    algorithm: "ssh-ed25519".to_owned(),
+                    fingerprint: "SHA256:changed".to_owned(),
+                }),
+                UnavailableCause::RejectedTrust,
+            ),
+            (
+                CoreError::Vfs(VfsError::HostKeyUntrusted {
+                    host: "host.test".to_owned(),
+                    port: 22,
+                    algorithm: "ssh-ed25519".to_owned(),
+                    fingerprint: "SHA256:unknown".to_owned(),
+                }),
+                UnavailableCause::RejectedTrust,
+            ),
+            (
+                CoreError::CredentialMissing("helm.sftp/alice@host.test:22".to_owned()),
+                UnavailableCause::MissingCredentials,
+            ),
+            (
+                CoreError::Vfs(VfsError::Io {
+                    message: "/remote/sftp/host/22/alice/team: permission denied".to_owned(),
+                }),
+                UnavailableCause::AccessDenied,
+            ),
+            (
+                CoreError::Vfs(VfsError::Other {
+                    message: "team: SFTP status: permission denied".to_owned(),
+                }),
+                UnavailableCause::AccessDenied,
+            ),
+            (
+                CoreError::Vfs(VfsError::Io {
+                    message: "i/o: broken pipe".to_owned(),
+                }),
+                UnavailableCause::UnreachableHost,
+            ),
+            (
+                CoreError::Vfs(VfsError::Io {
+                    message: "connection reset by peer".to_owned(),
+                }),
+                UnavailableCause::UnreachableHost,
+            ),
+            (
+                CoreError::Vfs(VfsError::Other {
+                    message: "the server closed the channel unexpectedly".to_owned(),
+                }),
+                UnavailableCause::TransportOther,
+            ),
+            (
+                CoreError::Vfs(VfsError::NoMount {
+                    path: "/remote/sftp/host/22/alice/team".to_owned(),
+                }),
+                UnavailableCause::TransportOther,
+            ),
+        ];
+
+        for (err, expected) in cases {
+            assert_eq!(
+                classify_unavailable_cause(err),
+                *expected,
+                "expected {expected:?} for {err:?}, got {:?}",
+                classify_unavailable_cause(err)
+            );
         }
     }
 

@@ -150,7 +150,13 @@ export function CataloguePanel(props: CataloguePanelProps) {
   });
 
   const rows = () => projection()?.rows ?? [];
-  const routeFilter = () => (props.route.kind === "file" ? "" : props.route.filter ?? "");
+  // Compile-level only: CataloguePanel is only ever mounted for a
+  // network/server route (see `activeCatalogueRouteKind`); Unavailable has
+  // no catalogue filter and never reaches here in practice.
+  const routeFilter = () =>
+    props.route.kind === "file" || props.route.kind === "unavailable"
+      ? ""
+      : props.route.filter ?? "";
   const filterText = () => draftFilter() ?? routeFilter();
   const serverHost = () => (props.route.kind === "server" ? props.route.host : null);
   const server = createMemo(() => {

@@ -3767,6 +3767,9 @@ impl App {
             let path = match &tab.route {
                 helm_api::PaneRoute::Network { .. } => "Network".into(),
                 helm_api::PaneRoute::Server { host, .. } => format!("Server: {host}"),
+                helm_api::PaneRoute::Unavailable { path, .. } => {
+                    format!("Unavailable: {}", path.as_str())
+                }
                 helm_api::PaneRoute::File { .. } => unreachable!(),
             };
             return Ok(PaneRender {

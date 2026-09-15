@@ -5,6 +5,10 @@ export function paneRouteLabel(route: PaneRoute): string {
     case "file": return route.path;
     case "network": return "Network";
     case "server": return route.host;
+    // Compile-level only: real presentation of Unavailable (breadcrumb,
+    // stale-context label, cause-specific actions) is group 5's task
+    // (workspace-network-recovery, N14).
+    case "unavailable": return route.path;
   }
 }
 

@@ -75,6 +75,14 @@ fn catalogue_restore_keeps_typed_history_without_opening_a_listing() {
     assert_eq!(ws.session_snapshot().left.tabs[0].route, route);
 }
 
+/// remote-recovery task 2.3: a typed SMB identity with no registered
+/// location becomes Unavailable — retaining the endpoint identity,
+/// destination and basename intent it saved — instead of opening the local
+/// decoy at the same VPath. This supersedes the earlier safe-root fallback
+/// (which risked exactly that collision and, even when it didn't collide,
+/// dropped the cursor/selection); the name stays accurate to the property
+/// this test has always proven: a local decoy at the saved VPath is never
+/// read.
 #[test]
 fn typed_remote_restore_falls_back_without_reading_a_local_decoy() {
     let dir = tempfile::tempdir().expect("directory");
@@ -102,12 +110,74 @@ fn typed_remote_restore_falls_back_without_reading_a_local_decoy() {
                 .build(),
         ),
     );
-    let ws =
-        Workspace::open_from_session(mounts, store, VPath::root()).expect("restore with fallback");
+    let mut ws = Workspace::open_from_session(mounts, store, VPath::root())
+        .expect("restore stays non-fatal");
     let tab = ws.column(PaneSide::Left).active();
-    assert_eq!(tab.route(), PaneRoute::file("/"));
-    assert!(tab.file().expect("safe local route").selection().is_empty());
-    assert!(tab.file().expect("safe local route").cursor().is_none());
+
+    // Never opened: no live listing sits behind the route at all, so the
+    // local decoy's rows can never be served — stronger than the old
+    // "opened the safe root instead" proof.
+    assert!(
+        tab.file().is_err(),
+        "an unavailable remote route must never open the local decoy directory"
+    );
+    let helm_api::PaneRoute::Unavailable {
+        path,
+        remote,
+        cause,
+        has_cached_context,
+    } = tab.route()
+    else {
+        panic!(
+            "expected the tab to become Unavailable, got {:?}",
+            tab.route()
+        );
+    };
+    let tab_id = tab.id();
+    assert_eq!(
+        path.as_str(),
+        "/decoy",
+        "destination intent is retained verbatim"
+    );
+    assert_eq!(
+        remote,
+        Some(helm_api::RemoteRouteIdentity::Smb {
+            host: "nas.example".into(),
+            share: "Team".into(),
+            relative_path: String::new(),
+        }),
+        "the typed endpoint identity is retained, never dropped or guessed anew"
+    );
+    assert_eq!(cause, helm_api::UnavailableCause::UnreachableHost);
+    assert!(!has_cached_context, "a cold restore invents no cached rows");
+
+    // Basename intent is RETAINED (not resolved against the decoy) — the
+    // stronger guarantee this contract makes over the superseded fallback,
+    // which used to drop the cursor/selection outright.
+    let snapshot = ws.session_snapshot();
+    let restored = &snapshot.left.tabs[0];
+    assert_eq!(restored.cursor_name.as_deref(), Some("victim"));
+    assert_eq!(restored.selected_names, vec!["victim".to_owned()]);
+
+    // Direct proof no local resolution occurred: the row-window query
+    // refuses instead of ever serving `victim` from the local decoy.
+    let registry = build_registry().expect("registry");
+    let keymap = helm_core::default_keymap().expect("keymap");
+    let err = helm_core::handle_query(
+        Some(&mut ws),
+        &registry,
+        &keymap,
+        helm_api::Query::ListWindow {
+            tab: tab_id,
+            offset: 0,
+            len: 16,
+        },
+    )
+    .expect_err("ListWindow must refuse an unavailable tab, never serve the decoy's rows");
+    assert!(
+        matches!(err.kind, helm_api::ApiErrorKind::UnavailableRoute { .. }),
+        "got {err:?}"
+    );
 }
 
 #[test]

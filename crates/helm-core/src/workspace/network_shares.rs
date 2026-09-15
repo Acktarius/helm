@@ -478,6 +478,15 @@ impl Workspace {
         {
             self.quick_view_session = None;
         }
+        // Task 2.5: every tab on this mount, live OR already Unavailable —
+        // `t.route().file_path()` answers for both (unlike `t.file()`,
+        // which is `Err` for an Unavailable tab and so would make an
+        // already-Unavailable tab on this exact mount invisible here, same
+        // as the busy-refusal's own affected-tab list above). Deliberate
+        // disconnect is the one case that DOES need to see them: an
+        // already-Unavailable tab's cause is refreshed to
+        // `DeliberateDisconnect` below, not left claiming a stale reason
+        // from before the location was ever reachable this session.
         let affected: Vec<_> = [PaneSide::Left, PaneSide::Right]
             .into_iter()
             .flat_map(|side| {
@@ -485,19 +494,55 @@ impl Workspace {
                     .tabs()
                     .iter()
                     .enumerate()
-                    .filter(|(_, t)| t.file().is_ok_and(|file| uses(file.path())))
+                    .filter(|(_, t)| {
+                        t.route()
+                            .file_path()
+                            .and_then(|p| VPath::parse(p).ok())
+                            .is_some_and(|p| uses(&p))
+                    })
                     .map(move |(i, _)| (side, i))
             })
             .collect();
-        let safe = self
-            .cached_drive_locations()
-            .into_iter()
-            .filter(|l| l.kind == LocationKind::System)
-            .filter_map(|l| VPath::from_os_path(&l.root).ok())
-            .find(|p| !uses(p))
-            .unwrap_or_else(VPath::root);
         for (side, index) in affected {
-            self.navigate_tab(side, index, safe.clone(), HistoryMode::Push)?;
+            // remote-recovery spec, "Deliberate disconnect": the tab
+            // retains destination intent with Connect and does not
+            // immediately reconnect — never navigated to a safe local root
+            // (design decision 1: only an explicit Home does that).
+            let already_unavailable = self
+                .column(side)
+                .tab(index)
+                .is_some_and(|tab| tab.unavailable_state().is_some());
+            if already_unavailable {
+                if let Some(tab) = self.column_mut(side).tab_mut(index) {
+                    tab.reclassify_unavailable(helm_api::UnavailableCause::DeliberateDisconnect);
+                }
+                // The cause just changed in place; without marking the
+                // session dirty a later flush (or a drop with nothing else
+                // dirty) can persist the cause this just replaced — see
+                // `Tab::reclassify_unavailable`'s doc comment.
+                self.mark_session_dirty();
+                continue;
+            }
+            let Some(path) = self
+                .column(side)
+                .tab(index)
+                .and_then(|tab| tab.file().ok())
+                .map(|file| file.path().clone())
+            else {
+                continue;
+            };
+            let remote = self.remote_identity_at(&path);
+            self.navigate_route_tab(
+                side,
+                index,
+                helm_api::PaneRoute::Unavailable {
+                    path: path.display().into(),
+                    remote,
+                    cause: helm_api::UnavailableCause::DeliberateDisconnect,
+                    has_cached_context: false,
+                },
+                HistoryMode::Push,
+            )?;
         }
         self.mounts.unmount_archives_under(&root);
         if let Some(target) = target {

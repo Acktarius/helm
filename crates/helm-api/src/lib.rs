@@ -48,7 +48,7 @@ pub use catalogue::{
     CatalogueRow, CatalogueWindow, DiscoveryCompletion, DiscoveryObservation, DiscoveryStatus,
     DiscoveryStatusSnapshot, ObservationState, CATALOGUE_DEFAULT_LEN, CATALOGUE_MAX_LEN,
 };
-pub use routes::{NetworkRouteView, PaneRoute, RemoteRouteIdentity};
+pub use routes::{NetworkRouteView, PaneRoute, RemoteRouteIdentity, UnavailableCause};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -3626,6 +3626,17 @@ pub struct PresentedHostKey {
 pub enum ApiErrorKind {
     /// A file-only operation targeted a catalogue route.
     NotFileRoute,
+    /// A file-only operation or listing query targeted a
+    /// [`PaneRoute::Unavailable`] route — distinct from [`Self::NotFileRoute`]
+    /// (a catalogue route, never remote): this route names a genuine remote
+    /// destination that cannot currently be listed, so nothing resolves
+    /// against stale or unrelated local data. `cause` carries why (remote-
+    /// recovery spec, "Recovery actions follow the actual cause and
+    /// provider").
+    UnavailableRoute {
+        /// Why the destination is currently unavailable.
+        cause: UnavailableCause,
+    },
     /// The VFS provider itself failed (I/O, permission, not found, …).
     Vfs,
     /// SSH host key is unknown (first-seen / TOFU decision point) — distinct
